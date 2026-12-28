@@ -25,7 +25,9 @@ name.
 
 A failed test is no problem here: its own part is already red.
 
-Usage: merge-parts.py PARTS OUT COUNT ATTEMPT
+Usage: merge-parts.py PARTS OUT COUNT ATTEMPT [app]
+
+With `app`, the parts are app.yml's: artifacts `app-part-<n>`, jobs `app-tests (<n>)`.
 """
 
 import json
@@ -87,13 +89,15 @@ def read_part(folder, attempt):
 
 
 def main():
-    if len(sys.argv) != 5:
-        print("usage: merge-parts.py PARTS OUT COUNT ATTEMPT", file=sys.stderr)
+    if len(sys.argv) not in (5, 6) or sys.argv[5:] not in ([], ["app"]):
+        print("usage: merge-parts.py PARTS OUT COUNT ATTEMPT [app]", file=sys.stderr)
         return 2
     parts, out = Path(sys.argv[1]), Path(sys.argv[2])
     part_count, attempt = int(sys.argv[3]), sys.argv[4]
     # Searched for, not looked up: the download gives each artifact a folder of
     # its own, but a lone one none.
+    suite = "app" if sys.argv[5:] else "yard"
+    job = "app-tests" if sys.argv[5:] else "tests"
     lists = sorted(parts.rglob("binaries.json"))
     if len(lists) != 1:
         print(f"merge-parts: error: {len(lists)} test lists, not one: `build` failed")
@@ -104,9 +108,9 @@ def main():
     problems, reports = [], []
     broken = False
     for number in range(1, part_count + 1):
-        report, why = read_part(parts / f"yard-part-{number}", attempt)
+        report, why = read_part(parts / f"{suite}-part-{number}", attempt)
         if why:
-            print(f"merge-parts: error: tests ({number}) {why}")
+            print(f"merge-parts: error: {job} ({number}) {why}")
             broken = True
         else:
             reports.append(report)

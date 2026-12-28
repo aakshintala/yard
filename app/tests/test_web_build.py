@@ -28,9 +28,23 @@ class WebBuild(unittest.TestCase):
                 self.assertEqual(result.returncode, 8, result.stderr.decode())
                 self.assertEqual((tmp / 'profile').read_text().strip(), expected)
 
+    def test_prebuilt_live_programs_are_copied_without_a_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / 'prebuilt').mkdir()
+            for name in ('yardd', 'yard', 'app_store'):
+                (tmp / 'prebuilt' / name).write_text(name)
+            env = dict(os.environ, CARGO='false', YARD_LIVE_PREBUILT=str(tmp / 'prebuilt'))
+            script = ROOT / 'app/.config/live-build.py'
+            subprocess.run(['python3', str(script), '--locked-target', str(tmp / 'target')], env=env, check=True)
+            for to in ('yardd', 'yard', 'examples/app_store'):
+                program = tmp / 'target/debug' / to
+                self.assertEqual(program.read_text(), Path(to).name)
+                self.assertTrue(os.access(program, os.X_OK), to)
+
     def test_scope(self):
         workflow = (ROOT / '.github/workflows/app.yml').read_text()
-        scope = workflow.split('      - id: scope\n', 1)[1].split('        run: |\n', 1)[1].split('      # The libraries', 1)[0]
+        scope = workflow.split('        id: scope\n', 1)[1].split('        run: |\n', 1)[1].split('      # The libraries', 1)[0]
         scope = '\n'.join(line[10:] for line in scope.splitlines())
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
@@ -57,9 +71,13 @@ class WebBuild(unittest.TestCase):
             ]:
                 output = tmp / 'output'
                 output.write_text('')
-                env = dict(os.environ, PATH=f'{tmp}:{os.environ["PATH"]}', EVENT=event, FILES=files, GITHUB_OUTPUT=str(output))
-                subprocess.run(['bash', '-e', '-c', scope], env=env, check=True, capture_output=True)
-                self.assertEqual(output.read_text().splitlines(), [f'release={release}', f'skip={skip}'], files)
+                # A pull request's `app` job only joins what the other jobs did.
+                for job in ('app', 'app-tests'):
+                    output.write_text('')
+                    env = dict(os.environ, PATH=f'{tmp}:{os.environ["PATH"]}', EVENT=event, FILES=files, GITHUB_OUTPUT=str(output), GITHUB_JOB=job)
+                    subprocess.run(['bash', '-e', '-c', scope], env=env, check=True, capture_output=True)
+                    code = skip == 'false' and (event == 'push' or job != 'app')
+                    self.assertEqual(output.read_text().splitlines(), [f'release={release}', f'skip={skip}', f'code={str(code).lower()}'], (job, files))
 
 
     def test_web_step_and_cache_warming(self):
@@ -72,9 +90,9 @@ class WebBuild(unittest.TestCase):
         self.assertEqual(len(caches), 1, 'a second Rust cache would prune the app Cargo home')
         cache = caches[0].split('      - ', 1)[0]
         self.assertIn('workspaces: app', cache)
-        self.assertIn('key: web-quick', cache)
+        self.assertIn('shared-key: app-web-quick', cache)
         self.assertIn("save-if: ${{ github.event_name == 'push' }}", cache)
-        live = app_job.split('      - id: live-cache\n', 1)[1].split('      - if: steps.scope.outputs.skip', 1)[0]
+        live = app_job.split('        id: live-cache\n', 1)[1].split('      - &', 1)[0]
         self.assertIn('uses: actions/cache/restore@', live)
         self.assertIn('path: ${{ runner.temp }}/yard-live', live)
         self.assertIn("hashFiles('yard/Cargo.lock'", live)

@@ -107,6 +107,8 @@ What each test job uploads, and how yardd finds it (D-858-1):
 
 ### The split
 
+#### yard.yml
+
 One Linux machine took about 26 minutes over a pull request, 22 of them in the tests. So on a pull request yard.yml runs these jobs at once (t-2306), each on a standard `ubuntu-latest` runner:
 
 | Job | What it runs | Waits for |
@@ -119,7 +121,7 @@ One Linux machine took about 26 minutes over a pull request, 22 of them in the t
 
 - `check` stays the one required job. It runs whatever the others ended as (`always()`), since GitHub takes a skipped required check as passed; a job that failed, was cancelled or was skipped fails it.
 - A docs-only change runs every job with its Rust steps skipped, and `check` uploads the empty report. No job is skipped, so `check` needs no exception for one.
-- The app job (app.yml) skips its steps the same way when a pull request changes only documentation: the `docs` pattern of yard.yml's scope step. Documentation that the app's tests or the yardd build read is never skipped: `yard/docs/design/app.md` (`app/tests/design_lines.rs`), `yard/docs/design/settings.md` (`yard/src/settings.rs`), and anything under `yard/briefs/` or `yard/console/`. A pull request that mixes documentation with another file, or whose changed files cannot be listed or are none, runs every step. A change to nothing under `app/`, `yard/` or app.yml still skips, as before.
+- app.yml skips its steps the same way when a pull request changes only documentation: the `docs` pattern of yard.yml's scope step. Documentation that the app's tests or the yardd build read is never skipped: `yard/docs/design/app.md` (`app/tests/design_lines.rs`), `yard/docs/design/settings.md` (`yard/src/settings.rs`), and anything under `yard/briefs/` or `yard/console/`. A pull request that mixes documentation with another file, or whose changed files cannot be listed or are none, runs every step. A change to nothing under `app/`, `yard/` or app.yml still skips, as before.
 - On main nothing is split: `check` runs every step itself. The steps are written once, in `check`, and the split's jobs name them by YAML alias. The build cache is saved on main only, and the split's jobs read it.
 - The tests read files by the path they were built at, so a part unpacks the archive over its own checkout, at the same path.
 
@@ -129,6 +131,24 @@ How the verdict reads it:
 - A part whose test fails is itself red, so a rerun of the failed jobs runs its tests again and then `check`. A part that ended green with only `check` red would run no test again.
 - A red part is therefore a failed job the verdict has to judge by the report of `check`, not as a job outside `ci_test_jobs`. The entry for `check` names them: `parts = ["tests (1)", "tests (2)", "tests (3)", "tests (4)"]` (t-2333). A pull request that changes the number of parts needs that list changed first; a name on it that no run has does no harm.
 - A rerun's uploads replace the same-named artifacts of the earlier attempt (`overwrite: true`); a part that passed keeps its report. A failed part's report from an earlier attempt is stale, since a rerun of the failed jobs runs that part again, and counts as none. Known gap: in a rerun of all jobs, a part that dies before its upload leaves its earlier successful report in the join. The part is red, so `check` is too.
+
+#### app.yml
+
+The app's check is split the same way (t-2605). On a pull request it runs:
+
+| Job | What it runs | Waits for |
+|---|---|---|
+| `app-build` | `cargo nextest archive`, once, and the full test list | |
+| `app-live` | the live tests' server (`yardd`, `yard`, `app_store`), once | |
+| `app-tests (1)` to `app-tests (4)` | one part of the suite each, `--partition hash:<n>/4`, from the archive | `app-build`, `app-live` |
+| `app-lint` | the web build's script tests, fmt, clippy | |
+| `app-web` | the web build and its browser test | |
+| `app` | no check of its own: joins the parts' reports, holds the quarantine entries against the full list, and passes only if every job above ended `success` | all of them |
+
+- `app` stays the one required job, under the rules `check` has above: `always()`, every needed job `success`, and on main no split (it runs every step itself, written once and named by alias elsewhere). A change that skips the steps runs every job with them skipped, and `app` uploads the empty report.
+- The server is built beside the test build, stripped, and handed to the parts as an artifact. A part sets `YARD_LIVE_PREBUILT`, with which `app/.config/live-build.py` copies those programs into the live target and builds nothing. The hash puts live tests (`live_tests::`, `qa::tests::`) in every part, so every part takes it.
+- The parts' artifacts are `app-part-<n>`, joined by `merge-parts.py ... app` into `app-junit-linux`. Their job names are not yard.yml's, since `ci_test_jobs` takes a part name once: the entry for `app` needs `parts = ["app-tests (1)", "app-tests (2)", "app-tests (3)", "app-tests (4)"]`. Until it has them a red part is an unforgiven job failure.
+- The pull request's jobs read the Rust cache main's `app` saves (one `shared-key`), and `app-live` its live-target cache.
 
 The parts are cut by a hash of each test's name, so a test stays in its part when others are added. The longest test sets the floor: more parts help only until one test is as long as a part.
 

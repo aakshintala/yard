@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -12,6 +13,11 @@ cargo = os.environ.get("CARGO", "cargo")
 
 
 def build(target):
+    # A split CI run builds the programs once, on another machine (app.yml).
+    prebuilt = os.environ.get("YARD_LIVE_PREBUILT")
+    if prebuilt:
+        take(Path(prebuilt), target / "debug")
+        return
     # Cargo supplies these for the app's test process, but not for nextest's
     # setup script. They belong to the app, not to the yard being built.
     env = {
@@ -24,6 +30,16 @@ def build(target):
         [cargo, "build", "--locked", "--bins", "--example", "app_store"],
         cwd=app / "../yard", env=env, check=True,
     )
+
+
+def take(prebuilt, debug):
+    (debug / "examples").mkdir(parents=True, exist_ok=True)
+    for name, to in (("yardd", "yardd"), ("yard", "yard"), ("app_store", "examples/app_store")):
+        # Renamed into place: a program another test has started is never written over.
+        new = debug / f"{to}.new"
+        shutil.copyfile(prebuilt / name, new)
+        new.chmod(0o755)
+        os.replace(new, debug / to)
 
 
 if len(sys.argv) == 3 and sys.argv[1] == "--locked-target":

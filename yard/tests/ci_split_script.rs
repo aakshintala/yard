@@ -9,7 +9,11 @@ use std::path::{Path, PathBuf};
 const CRATE: &str = env!("CARGO_MANIFEST_DIR");
 
 fn workflow() -> yaml_rust2::Yaml {
-    let path = Path::new(CRATE).join("../.github/workflows/yard.yml");
+    load("yard.yml")
+}
+
+fn load(name: &str) -> yaml_rust2::Yaml {
+    let path = Path::new(CRATE).join("../.github/workflows").join(name);
     let text = std::fs::read_to_string(path).unwrap();
     yaml_rust2::YamlLoader::load_from_str(&text)
         .unwrap()
@@ -174,6 +178,57 @@ fn a_part_records_how_it_ended_and_a_rerun_replaces_its_uploads() {
     assert_eq!(uploads, 4);
 }
 
+/// The app's required check is split the same way (t-2605): `app` needs every
+/// pull request job, runs whatever they ended as, fails unless each succeeded,
+/// and joins as many parts as the matrix runs.
+#[test]
+fn app_needs_every_job_of_its_split_and_joins_every_part() {
+    let workflow = load("app.yml");
+    let jobs = &workflow["jobs"];
+    let split: Vec<&str> = jobs
+        .as_hash()
+        .unwrap()
+        .iter()
+        .filter(|(_, job)| job["if"].as_str() == Some("github.event_name == 'pull_request'"))
+        .map(|(name, _)| name.as_str().unwrap())
+        .collect();
+    let app = &jobs["app"];
+    let needs: Vec<&str> = app["needs"]
+        .as_vec()
+        .unwrap()
+        .iter()
+        .map(|job| job.as_str().unwrap())
+        .collect();
+    assert_eq!(needs, split);
+    assert_eq!(app["if"].as_str(), Some("${{ always() }}"));
+    let steps = app["steps"].as_vec().unwrap();
+    let judge = steps
+        .iter()
+        .find(|step| step["env"]["NEEDS"].as_str() == Some("${{ toJSON(needs) }}"))
+        .expect("a step that reads `needs`");
+    let passes = |needs: &str| {
+        hermetic::command("bash")
+            .args(["-ec", judge["run"].as_str().unwrap()])
+            .env("NEEDS", needs)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(passes(r#"{"app-tests":{"result":"success"}}"#));
+    assert!(!passes(r#"{"app-tests":{"result":"skipped"}}"#));
+
+    let parts = jobs["app-tests"]["strategy"]["matrix"]["part"]
+        .as_vec()
+        .unwrap()
+        .len();
+    let join = format!(r#" {parts} "$GITHUB_RUN_ATTEMPT" app"#);
+    assert!(steps.iter().any(|step| {
+        let run = step["run"].as_str().unwrap_or_default();
+        run.contains("scripts/merge-parts.py") && run.trim().ends_with(&join)
+    }));
+}
+
 /// The list `build` uploads: two binaries, `yard` with a test the quarantine
 /// filter leaves out.
 const LIST: &str = r#"{"rust-suites": {
@@ -282,6 +337,32 @@ fn the_parts_reports_become_one_with_every_result_once() {
     assert_eq!(report.matches("<failure ").count(), 1);
     assert!(report.contains("left &lt; right"), "{report}");
     assert!(added(&root).is_empty());
+}
+
+#[test]
+fn the_apps_parts_are_read_under_their_own_names() {
+    let root = downloaded(
+        "merge-parts-app",
+        &[&[PASSED_A, FAILED_B, PASSED_C].concat()],
+    );
+    let parts = root.join("parts");
+    std::fs::rename(parts.join("yard-part-1"), parts.join("app-part-1")).unwrap();
+    let merge = |count: &str| {
+        hermetic::command("python3")
+            .arg(Path::new(CRATE).join("scripts/merge-parts.py"))
+            .arg(&parts)
+            .arg(root.join("out"))
+            .args([count, "2", "app"])
+            .output()
+            .unwrap()
+    };
+    let missing = merge("2");
+    assert!(!missing.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&missing.stdout),
+        "merge-parts: error: app-tests (2) uploaded no junit.xml\n"
+    );
+    assert!(merge("1").status.success());
 }
 
 /// Nothing is written, so yardd's verdict fails on the missing artifact.
