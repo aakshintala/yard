@@ -749,6 +749,7 @@ mod tests {
                 && ![
                     "settings-list",
                     "settings-foot",
+                    "settings-foot-hold",
                     "settings-version",
                     "settings-yardd",
                 ]
@@ -772,7 +773,7 @@ mod tests {
         assert!(ok(&mut d, "elements")["elements"].as_array().unwrap().len() > 1);
 
         assert_eq!(d.line("scroll-to no-such-key")["error"], "not found");
-        assert_eq!(d.line("scroll-to settings-foot")["error"], "not found");
+        assert_eq!(d.line("scroll-to back")["error"], "not found");
         assert_eq!(d.line("scroll nothing 10")["ok"], false);
     }
 

@@ -16,40 +16,40 @@ const HOUR_MS: i64 = 60 * MINUTE_MS;
 const DAY_MS: i64 = 24 * HOUR_MS;
 
 /// The least time between two recorded readings of one subscription.
-pub const READING_EVERY_MS: i64 = 15 * MINUTE_MS;
+pub(crate) const READING_EVERY_MS: i64 = 15 * MINUTE_MS;
 /// How long a recorded reading is kept.
-pub const KEPT_MS: i64 = 30 * DAY_MS;
+pub(crate) const KEPT_MS: i64 = 30 * DAY_MS;
 /// The window the burn rate is read over.
-pub const RATE_WINDOW_MS: i64 = DAY_MS;
+pub(crate) const RATE_WINDOW_MS: i64 = DAY_MS;
 
 /// One subscription's fuel, as `GET /api/system` `quota[]` gives it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Fuel {
-    pub provider: String,
-    pub quota_key: String,
+pub(crate) struct Fuel {
+    pub(crate) provider: String,
+    pub(crate) quota_key: String,
     /// The provider's name for a reader: the feed's, else made from its id.
-    pub service: String,
+    pub(crate) service: String,
     /// The quota's name for a reader: the feed's label, else made from its
     /// key.
-    pub limit: String,
+    pub(crate) limit: String,
     /// Percent left, as the latest reading gives it.
-    pub left: i64,
-    pub resets_at: Option<Timestamp>,
+    pub(crate) left: i64,
+    pub(crate) resets_at: Option<Timestamp>,
     /// Percentage points a day; `None` with fewer than two readings in the
     /// window.
-    pub rate_per_day: Option<f64>,
+    pub(crate) rate_per_day: Option<f64>,
     /// Projected percent left at the reset, rounded, below zero when it runs
     /// out; `None` with no rate or no reset.
-    pub at_reset: Option<i64>,
+    pub(crate) at_reset: Option<i64>,
     /// When it runs out, only when that is before its reset.
-    pub runs_out_at: Option<Timestamp>,
+    pub(crate) runs_out_at: Option<Timestamp>,
 }
 
 /// The burn rate over `readings` (`(at, percent_left)`, oldest first), in
 /// points a day: the sum of each drop from one reading to the next, a rise
 /// (a reset) counting zero, over the hours the readings span, times 24.
 /// `None` with fewer than two readings or no time between them.
-pub fn burn_rate(readings: &[(Timestamp, i64)]) -> Option<f64> {
+pub(crate) fn burn_rate(readings: &[(Timestamp, i64)]) -> Option<f64> {
     let (first, last) = (readings.first()?, readings.last()?);
     let span = last.0.0 - first.0.0;
     if readings.len() < 2 || span <= 0 {
@@ -65,7 +65,7 @@ pub fn burn_rate(readings: &[(Timestamp, i64)]) -> Option<f64> {
 /// `(at_reset, runs_out_at)` for `left` percent burning at `rate` points a
 /// day from `now` to `resets_at`: projected `left - rate * days`; below
 /// zero, it runs out in `left / rate` days. Both `None` with no reset.
-pub fn project(
+pub(crate) fn project(
     left: i64,
     rate: f64,
     now: Timestamp,
@@ -124,7 +124,7 @@ fn length_rank(quota_key: &str) -> usize {
 
 impl Fuel {
     /// The subscription's name on the page: its provider and its quota.
-    pub fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         format!("{} {}", self.provider, self.quota_key)
     }
 }
@@ -132,7 +132,7 @@ impl Fuel {
 /// When a subscription resets, in words, at local offset `offset_ms`: "resets
 /// in 40 min" within the hour, "resets in 3 h" within the day, "resets Mon
 /// 09:00" within the week, else "resets Dec 14"; "reset not known" with none.
-pub fn reset_words(now: Timestamp, resets_at: Option<Timestamp>, offset_ms: i64) -> String {
+pub(crate) fn reset_words(now: Timestamp, resets_at: Option<Timestamp>, offset_ms: i64) -> String {
     let Some(reset) = resets_at else {
         return "reset not known".to_string();
     };
@@ -168,7 +168,7 @@ impl Store {
     /// has one less than 15 minutes older; then drop readings over 30 days
     /// old. A provider's own reading (its tightest quota) is not recorded:
     /// which quota it follows can change between reads.
-    pub fn record_quota_history(&self, readings: &[QuotaReading]) -> Result<(), StoreError> {
+    pub(crate) fn record_quota_history(&self, readings: &[QuotaReading]) -> Result<(), StoreError> {
         let tx = self.transaction()?;
         for reading in readings {
             let (Some((provider, key)), Some(left)) = (
@@ -211,7 +211,7 @@ impl Store {
 
     /// A subscription's recorded readings since `since`, oldest first, as
     /// `(at, percent_left)`.
-    pub fn quota_history(
+    pub(crate) fn quota_history(
         &self,
         provider: &str,
         quota_key: &str,
@@ -232,7 +232,7 @@ impl Store {
     /// Each subscription the feed last listed with a percent left, and its
     /// fuel now: ordered by service name, ignoring case, and within a
     /// service session, daily, weekly, monthly, then the others by name.
-    pub fn fuel(&self) -> Result<Vec<Fuel>, StoreError> {
+    pub(crate) fn fuel(&self) -> Result<Vec<Fuel>, StoreError> {
         let now = self.now();
         let mut all = Vec::new();
         for mut reading in self.quota_readings()? {

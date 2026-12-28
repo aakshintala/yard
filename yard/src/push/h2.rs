@@ -9,7 +9,10 @@ use super::{Answer, parse_retry_after};
 
 /// Send `request`, an `https` request, over HTTP/2, all of it held to
 /// `limit`. `Err` when no answer came.
-pub fn send(request: ureq::http::Request<Vec<u8>>, limit: Duration) -> Result<Answer, String> {
+pub(crate) fn send(
+    request: ureq::http::Request<Vec<u8>>,
+    limit: Duration,
+) -> Result<Answer, String> {
     send_via(request, limit, 443, None)
 }
 

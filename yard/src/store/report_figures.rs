@@ -26,14 +26,14 @@ const HOUR_MS: f64 = 3_600_000.0;
 pub struct ReportFigures {
     /// Every day of the range, oldest first.
     pub days: Vec<DayFigures>,
-    pub lead_time: LeadTime,
+    pub(crate) lead_time: LeadTime,
     /// Review findings by cause.
-    pub findings: BTreeMap<String, u32>,
+    pub(crate) findings: BTreeMap<String, u32>,
     /// Ended jobs and activations with no cost recorded.
-    pub jobs_without_cost: u32,
+    pub(crate) jobs_without_cost: u32,
     /// The range's spend that belongs to no configured repo; 0 over one
     /// repo.
-    pub not_tied_usd: f64,
+    pub(crate) not_tied_usd: f64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -41,25 +41,25 @@ pub struct DayFigures {
     /// `YYYY-MM-DD`.
     pub day: String,
     pub merged: u32,
-    pub filed: u32,
+    pub(crate) filed: u32,
     /// Parks that began this day, by reason.
-    pub parks: BTreeMap<String, u32>,
+    pub(crate) parks: BTreeMap<String, u32>,
     /// What jobs and activations that ended this day recorded.
-    pub spend_usd: f64,
+    pub(crate) spend_usd: f64,
     /// `spend_usd` by kind of work: the parts add up to it.
-    pub spend_by_kind: KindSpend,
+    pub(crate) spend_by_kind: KindSpend,
 }
 
 /// Spend by kind of work, in the order console-api.md lists the kinds.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub struct KindSpend {
-    pub build: f64,
-    pub fix: f64,
-    pub review: f64,
-    pub prepare: f64,
-    pub roles: f64,
+pub(crate) struct KindSpend {
+    pub(crate) build: f64,
+    pub(crate) fix: f64,
+    pub(crate) review: f64,
+    pub(crate) prepare: f64,
+    pub(crate) roles: f64,
     /// A kind none of the five takes.
-    pub other: f64,
+    pub(crate) other: f64,
 }
 
 impl KindSpend {
@@ -81,9 +81,9 @@ impl KindSpend {
 /// Hours from filed to merged, over the tickets merged in the range; `None`
 /// when none merged.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub struct LeadTime {
-    pub median_hours: Option<f64>,
-    pub p90_hours: Option<f64>,
+pub(crate) struct LeadTime {
+    pub(crate) median_hours: Option<f64>,
+    pub(crate) p90_hours: Option<f64>,
 }
 
 /// The last `count` calendar dates up to `now`'s, oldest first. Half a day is

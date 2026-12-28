@@ -14,7 +14,7 @@ impl Facts {
     /// takes), and no approval of the head by the role the due head names is
     /// recorded: an approval by a role the repo no longer names does not
     /// count, so the review runs.
-    pub fn second_review_runs(&self) -> bool {
+    pub(crate) fn second_review_runs(&self) -> bool {
         self.second_review.as_ref().is_some_and(|due| {
             Some(&due.head) == self.head.as_ref()
                 && due.check.is_empty()
@@ -26,12 +26,12 @@ impl Facts {
 
     /// The effective review tier: the set tier, or the conductor's raise when
     /// that is higher. A raise never lowers the tier.
-    pub fn tier(&self, set: Tier) -> Tier {
+    pub(crate) fn tier(&self, set: Tier) -> Tier {
         self.raised.map_or(set, |raised| raised.max(set))
     }
 
     /// The tier used by a model job, including the special repeated diagnosis.
-    pub fn job_tier(&self, set: Tier, kind: JobKind) -> Tier {
+    pub(crate) fn job_tier(&self, set: Tier, kind: JobKind) -> Tier {
         match kind {
             JobKind::Review | JobKind::Behaviour | JobKind::Verify => self.tier(set),
             JobKind::Diagnose if self.diagnose_deep => Tier::Deep,
@@ -41,7 +41,7 @@ impl Facts {
 
     /// Whether an answer sent the ticket back to the job node `node`, which
     /// has not ended done since (`yard answer --then`).
-    pub fn rerunning(&self, node: &str) -> bool {
+    pub(crate) fn rerunning(&self, node: &str) -> bool {
         self.sent_back.as_deref() == Some(node)
     }
 
@@ -82,7 +82,7 @@ impl Facts {
 
     /// Whether the failure `check_failed` holds is on the head and is the
     /// check's (`node` `None`) or that `command` node's.
-    pub fn failed_here(&self, node: Option<&str>) -> bool {
+    pub(crate) fn failed_here(&self, node: Option<&str>) -> bool {
         self.check_failed
             .as_ref()
             .is_some_and(|failed| Some(&failed.commit) == self.head.as_ref())
@@ -92,7 +92,7 @@ impl Facts {
     /// What the last diagnosis ruled out, when it found no cause and no
     /// role has ruled on it or run it again since: the ticket parks with
     /// `cause_not_found` (review-rounds.md, section 2b).
-    pub fn cause_not_found(&self) -> Option<&[String]> {
+    pub(crate) fn cause_not_found(&self) -> Option<&[String]> {
         match &self.verdict {
             Some(Diagnosis::NotFound { ruled_out }) if !self.cause_ruled => Some(ruled_out),
             _ => None,
@@ -101,18 +101,18 @@ impl Facts {
 
     /// The fix needs a CI job's proof and none is named: the ticket parks
     /// with `no_ci_job` at `diagnose` (review-rounds.md, section 2c).
-    pub fn no_ci_job(&self) -> bool {
+    pub(crate) fn no_ci_job(&self) -> bool {
         self.proof_needed && self.ci_job.is_none()
     }
 
     /// The CI job whose `success` on the head proves the fix, when one must.
-    pub fn proof_job(&self) -> Option<&str> {
+    pub(crate) fn proof_job(&self) -> Option<&str> {
         self.ci_job.as_deref().filter(|_| self.proof_needed)
     }
 
     /// The open findings whose cause is `spec_gap` that no ruling has
     /// answered: the fix waits on a ruling (review-rounds.md, section 1d).
-    pub fn spec_gaps(&self) -> Vec<FindingId> {
+    pub(crate) fn spec_gaps(&self) -> Vec<FindingId> {
         self.open_findings
             .iter()
             .copied()
@@ -129,7 +129,7 @@ impl Facts {
     /// failed, not the change. No fix is sent them; the ticket parks for the
     /// tooling role, and its unpark runs the verify again (review-rounds.md,
     /// section 1d).
-    pub fn environment_findings(&self) -> Vec<FindingId> {
+    pub(crate) fn environment_findings(&self) -> Vec<FindingId> {
         self.open_findings
             .iter()
             .copied()
@@ -190,7 +190,7 @@ impl Facts {
     }
 
     /// The open findings [`STUCK`] verifies in a row have left open.
-    pub fn stuck(&self) -> Vec<FindingId> {
+    pub(crate) fn stuck(&self) -> Vec<FindingId> {
         self.left_open
             .iter()
             .filter(|(id, count)| *count >= STUCK && self.open_findings.contains(id))
@@ -259,10 +259,11 @@ impl Facts {
                 // and so would the end a job records through `yard job end`.
                 // A clear of the build output is yardd's, not the ticket's.
                 // The review worker's receipts and the fence's notes are
-                // yardd's too.
+                // yardd's too. A lane capacity record is dispatch bookkeeping.
                 Event::Other { name, .. }
                     if crate::store::is_wip(name)
                         || name == crate::store::BUILD_CLEARED
+                        || name == crate::dispatcher::LANE_OVER_CAP
                         || crate::store::is_review_note(name)
                         || super::super::is_fix_first_note(name) => {}
                 Event::JobEnded { .. } => {}
@@ -303,6 +304,7 @@ impl Facts {
                 },
             }
             match event {
+                Event::CiHistoryRead { .. } => {}
                 Event::Checked { commit, .. } | Event::CheckFailed { commit, .. } => {
                     match &mut same_head {
                         Some((last, count)) if *last == commit => *count += 1,
@@ -312,6 +314,7 @@ impl Facts {
                 Event::Other { name, .. }
                     if crate::store::is_wip(name)
                         || name == crate::store::BUILD_CLEARED
+                        || name == crate::dispatcher::LANE_OVER_CAP
                         || crate::store::is_review_note(name)
                         || super::super::is_fix_first_note(name) => {}
                 Event::JobEnded { .. }
@@ -338,6 +341,9 @@ impl Facts {
                 facts.sent_back = None;
             }
             match event {
+                Event::CiHistoryRead { commit, count, run } => {
+                    facts.ci_history_failures = (*count > 0).then(|| (commit.clone(), *count, *run));
+                }
                 Event::Claimed { worktree, .. } => facts.worktree = Some(worktree.clone()),
                 Event::WorktreeRerooted { worktree, .. } => {
                     facts.worktree = Some(worktree.clone());
@@ -1537,6 +1543,7 @@ impl Facts {
                     // A plain reason is no decision the repair answers.
                     let ruling = &ruling.clone().filter(|r| crate::conductor::names_decision(r));
                     facts.member_parks.clear();
+                    facts.ci_history_failures = None;
                     facts.lost.clear();
                     facts.token_lost.clear();
                     facts.ci_fix = None;

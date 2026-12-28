@@ -1,5 +1,6 @@
 //! Starting `yardd`: its socket, its checks, and the threads it runs.
 
+use crate::ports::github::reader::reading;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -692,6 +693,7 @@ pub(super) fn start_deployer(current: &crate::config::Live, yard: &Path, shared:
     let deployer = tools::Deployer::new(current, shared.workers.clone()).with_pr_text(Box::new(
         move |repo, pr, sha| {
             let live = live_ports(&read_config.get(), &read_yard, Some(repo), &read_tokens).ok()?;
+            let _reading = reading("service::deploy_pr_text");
             let text = crate::ports::github::GitHub::merged_pr(
                 &live.code_host,
                 repo,

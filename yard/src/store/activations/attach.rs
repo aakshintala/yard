@@ -91,7 +91,7 @@ impl Store {
     /// when it is attached already, renew its heartbeat. Refused, naming
     /// the holder, while another role's heartbeat is fresh, and on a closed
     /// topic. Returns the topic's root id.
-    pub fn attach_topic(&self, id: i64, role: &str) -> Result<i64, StoreError> {
+    pub(crate) fn attach_topic(&self, id: i64, role: &str) -> Result<i64, StoreError> {
         let tx = self.join()?;
         let topic = self.topic(id)?;
         if !topic.open {
@@ -147,7 +147,7 @@ impl Store {
 
     /// Detach `role`'s session from the topic `id` is in. Refused when
     /// another role holds it.
-    pub fn detach_topic(&self, id: i64, role: &str) -> Result<i64, StoreError> {
+    pub(crate) fn detach_topic(&self, id: i64, role: &str) -> Result<i64, StoreError> {
         let tx = self.join()?;
         let root = self.topic_root(id)?.id;
         let holder: Option<String> = self
@@ -177,7 +177,7 @@ impl Store {
 
     /// Open a topic with `new` and attach `new.sender`'s session to it, in
     /// one transaction (`yard topic attach --new`).
-    pub fn open_attached(&self, new: &NewPost) -> Result<Post, StoreError> {
+    pub(crate) fn open_attached(&self, new: &NewPost) -> Result<Post, StoreError> {
         let tx = self.transaction()?;
         if !new.kind.opens_topic() {
             return Err(StoreError::Activation(format!(

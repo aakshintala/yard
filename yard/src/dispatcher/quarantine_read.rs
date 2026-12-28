@@ -7,7 +7,7 @@ use crate::config::{QUARANTINE_DIR, QUARANTINE_FOLDERS};
 use crate::store::entry_ticket;
 
 /// How often a repo's quarantine on main is read.
-pub const QUARANTINE_READ_EVERY: Duration = Duration::from_secs(300);
+pub(crate) const QUARANTINE_READ_EVERY: Duration = Duration::from_secs(300);
 
 impl Dispatcher {
     /// For each repo that sets `merge_check`, once every
