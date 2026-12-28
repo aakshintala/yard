@@ -64,7 +64,7 @@ impl Lanes for LiveLanes {
         let running = shared.lock().running.clone();
         for host in hosts {
             let slots = shared.slots(host);
-            for job in store.unfinished_jobs_on(host)? {
+            for job in store.unfinished_jobs_placed_on(host)? {
                 let Some(handle) = job.handle.map(JobHandle) else {
                     continue;
                 };

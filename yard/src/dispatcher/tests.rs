@@ -9,6 +9,7 @@ mod check_sweep;
 mod ci_released;
 mod cpu;
 mod deploy;
+mod ended_checks;
 mod error_counts;
 mod fix_first;
 mod gone_close;
