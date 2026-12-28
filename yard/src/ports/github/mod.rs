@@ -1,6 +1,7 @@
 //! GitHub port, per-ticket forwarding, and failed-test log parsing.
 //! Edit this module when the port calls, forwarding, or log parsing change.
 
+mod aggregate;
 pub mod fake;
 pub mod live;
 pub mod main_run_cache;
