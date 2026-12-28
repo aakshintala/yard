@@ -1717,6 +1717,7 @@ fn a_slot_helper_token_runs_builds_and_reads_and_writes_nothing() {
         &["session", "search", "flake"][..],
         &["search", "flake"][..],
         &["query", "SELECT 1"][..],
+        &["page", "check", "-"][..],
         &["journal", "list"][..],
         &["journal", "show", "J-1"][..],
         &["ledger", "list"][..],
