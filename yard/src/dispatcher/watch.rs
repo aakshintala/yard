@@ -4,7 +4,7 @@
 //!
 //! | Condition | Holds while |
 //! |---|---|
-//! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition, with no hold, and not waiting with no running job at its merge on a merge hold, an overlap or a second review's approval (nor on `lane_cap` over an open overlap, or over a merge hold with the merge next; t-1383), has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events (a job whose supervisor is gone has no activity, so its ticket events decide), or an open PR with no running job, no ticket event inside [`STALL_MINUTES`] and, inside the same time, no read of its head's checks that showed one running (a check still running once the wait is `[waits] ci_minutes` old holds nothing back) |
+//! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition, with no hold, and not waiting with no running job at its merge on a merge hold, an overlap or a second review's approval (nor on `lane_cap` over an open overlap, or over a merge hold with the merge next; t-1383; nor on a `lane_cap` wait on a connected host with no lane or job slot free, its window counting from when one frees; t-2774), has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events (a job whose supervisor is gone has no activity, so its ticket events decide), or an open PR with no running job, no ticket event inside [`STALL_MINUTES`] and, inside the same time, no read of its head's checks that showed one running (a check still running once the wait is `[waits] ci_minutes` old holds nothing back) |
 //! | `churn:<ticket>` | the open ticket's last two parks share a reason, or [`CHURN_MERGES`] main merges or repairs came since its last green head |
 //! | `build-blockage:<host>` | the same holders fill all build slots for two hours |
 //! | `idle:<host>` | the connected host has had a lane free [`IDLE_MINUTES`] while a ticket it may take has waited on a lane as long |
@@ -181,13 +181,15 @@ impl Dispatcher {
 /// `job`, the newest activity of its running job (its job dir's last
 /// `events.jsonl` write or its stored session log), that alone decides, and
 /// ticket events never do; with none (an open PR with no running job, or a
-/// running job whose activity cannot be read), `events`' last alone. `wait` is
-/// the ticket's open wait.
+/// running job whose activity cannot be read), `events`' last alone, but not
+/// before `floor` (a lane wait's free-since, t-2774). `wait` is the ticket's
+/// open wait.
 pub(super) fn stall(
     events: &[EventRow],
     job: Option<Timestamp>,
     now: Timestamp,
     wait: Option<&OpenWait>,
+    floor: Option<Timestamp>,
 ) -> Option<String> {
     let last = events.iter().rev().find(|event| {
         !matches!(
@@ -196,7 +198,8 @@ pub(super) fn stall(
         )
     })?;
     let minutes = (now.0 - last.at.0) / 60_000;
-    let quiet = job.map_or(minutes, |job| (now.0 - job.0) / 60_000);
+    let since = floor.map_or(last.at, |floor| floor.max(last.at));
+    let quiet = job.map_or((now.0 - since.0) / 60_000, |job| (now.0 - job.0) / 60_000);
     if quiet < STALL_MINUTES {
         return None;
     }
@@ -688,7 +691,23 @@ impl Dispatcher {
             if !running.contains(&id) && self.checks_hold_stall(id, &events, now)? {
                 continue;
             }
-            if let Some(detail) = stall(&events, job, now, wait) {
+            // A ticket queued for a lane on a connected host runs no job
+            // (t-2774): none while that host has no lane or job slot free.
+            // A lane that frees starts the quiet clock, so a ticket not picked
+            // up within the window after it is still reported.
+            let mut floor = None;
+            if let Some(host) = wait
+                .filter(|wait| wait.reason == "lane_cap" && !running.contains(&id))
+                .and_then(|wait| wait.host.as_deref())
+                .filter(|host| connected(&self.config, &self.shared, host))
+            {
+                if self.free_lanes(host)? == 0 {
+                    continue;
+                }
+                // A lane not yet noted free this pass starts its clock now.
+                floor = Some(self.lanes_free_since.get(host).copied().unwrap_or(now));
+            }
+            if let Some(detail) = stall(&events, job, now, wait, floor) {
                 holds.insert(format!("stall:{id}"), detail);
             }
         }
@@ -833,10 +852,10 @@ mod tests {
     #[test]
     fn a_ticket_with_no_event_for_45_minutes_is_stalled() {
         let events = vec![event(1, "claim.done", json!({}), 0)];
-        assert_eq!(stall(&events, None, Timestamp(44 * MIN), None), None);
-        let detail = stall(&events, None, Timestamp(45 * MIN), None).unwrap();
+        assert_eq!(stall(&events, None, Timestamp(44 * MIN), None, None), None);
+        let detail = stall(&events, None, Timestamp(45 * MIN), None, None).unwrap();
         assert!(detail.contains("claim.done at 45 minutes ago"), "{detail}");
-        assert_eq!(stall(&[], None, Timestamp(99 * MIN), None), None);
+        assert_eq!(stall(&[], None, Timestamp(99 * MIN), None, None), None);
     }
 
     /// t-1167: a running job's own activity inside the window keeps its
@@ -845,11 +864,11 @@ mod tests {
     fn a_running_jobs_own_activity_decides_its_stall() {
         let events = vec![event(1, "job.model_picked", json!({}), 0)];
         let live = Some(Timestamp(10 * MIN));
-        assert_eq!(stall(&events, live, Timestamp(54 * MIN), None), None);
+        assert_eq!(stall(&events, live, Timestamp(54 * MIN), None, None), None);
         // A recent ticket event does not keep a quiet running job live.
         let busy = vec![event(1, "job.model_picked", json!({}), 50 * MIN)];
-        assert!(stall(&busy, live, Timestamp(55 * MIN), None).is_some());
-        let detail = stall(&events, live, Timestamp(55 * MIN), None).unwrap();
+        assert!(stall(&busy, live, Timestamp(55 * MIN), None, None).is_some());
+        let detail = stall(&events, live, Timestamp(55 * MIN), None, None).unwrap();
         assert!(detail.contains("last wrote 45 minutes ago"), "{detail}");
     }
 
