@@ -16,6 +16,15 @@ pub(super) struct BriefTexts {
     red: String,
 }
 
+impl BriefTexts {
+    /// `text` with each slot replaced by its text.
+    fn fill(&self, text: &str) -> String {
+        text.replace(EXISTING_WORK_SLOT, &self.existing)
+            .replace(KNOWN_FAILURES_SLOT, &self.known)
+            .replace(MAIN_RED_SLOT, &self.red)
+    }
+}
+
 impl Conductor<'_> {
     /// Whether the code `text` cites is on main as it says: every file it
     /// cites is at `origin/<main>` as it is now, and the code it quotes is in
@@ -499,13 +508,8 @@ impl Conductor<'_> {
             self.told_main_red
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        let fill = |text: &str| {
-            text.replace(EXISTING_WORK_SLOT, &texts.existing)
-                .replace(KNOWN_FAILURES_SLOT, &texts.known)
-                .replace(MAIN_RED_SLOT, &texts.red)
-        };
-        spec.brief = fill(&spec.brief);
-        spec.lane.news = spec.lane.news.as_deref().map(fill);
+        spec.brief = texts.fill(&spec.brief);
+        spec.lane.news = spec.lane.news.as_deref().map(|news| texts.fill(news));
         Ok(())
     }
 

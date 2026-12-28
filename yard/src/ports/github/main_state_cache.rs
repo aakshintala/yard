@@ -21,6 +21,9 @@ pub struct BaseReading {
     pub head: Option<CommitSha>,
 }
 
+/// One branch's reading and when it was made.
+type Branch = Arc<Mutex<Option<(Duration, BaseReading)>>>;
+
 /// One repo's readings. `drops` counts [`MainStateCache::forget`], so a read
 /// that was in flight across one is made again.
 #[derive(Default)]
@@ -28,7 +31,7 @@ struct Repo {
     drops: u64,
     /// Held while its branch is read, so callers that need it at once make
     /// one request set.
-    branches: HashMap<String, Arc<Mutex<Option<(Duration, BaseReading)>>>>,
+    branches: HashMap<String, Branch>,
 }
 
 #[derive(Default)]
