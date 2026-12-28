@@ -55,4 +55,4 @@ For example:
 {{docs}}
 ## Ticket {{ticket}}
 
-{{brief}
+{{brief}}
