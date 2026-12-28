@@ -2,7 +2,8 @@
 //!
 //! Holds: `claim`, `claim_for_close` (the same claim, ignoring open blockers;
 //! the conductor uses it only for a requested close), `renew_claim`,
-//! `release_claim`, `Held` (the claim a write is made under).
+//! `release_claim`, `Held` (the claim a write is made under), and repo merge
+//! lock leases, turn order and recovery of unread merge checks.
 //!
 //! Edit it for: Leases, sweep path claims.
 
@@ -23,7 +24,7 @@ pub(super) struct MergeWaiters(HashMap<String, VecDeque<MergeWaiter>>);
 
 struct MergeWaiter {
     ticket: TicketId,
-    claim_gen: Option<i64>,
+    had_claim: bool,
     event_seq: i64,
 }
 
@@ -47,8 +48,8 @@ pub(super) fn merge_waiters(conn: &Connection, instance: u64) -> Arc<Mutex<Merge
 }
 
 impl Store {
-    /// Whether an enqueued ticket still has the lane and merge visit it had
-    /// when it started waiting. No ticket history is loaded here.
+    /// Whether an enqueued ticket still has a lane and the same merge visit.
+    /// Claim generations change between passes; they do not define a turn.
     fn merge_waiter_eligible(
         &self,
         waiter: &MergeWaiter,
@@ -56,16 +57,16 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let valid: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM tickets t WHERE t.id = ?1 AND t.state = 'open'
-                AND (?2 IS NULL OR EXISTS (SELECT 1 FROM claims c
-                    WHERE c.ticket_id = t.id AND c.gen = ?2 AND c.expires_at > ?3))
+                AND (NOT ?2 OR EXISTS (SELECT 1 FROM claims c
+                    WHERE c.ticket_id = t.id))
                 AND NOT EXISTS (SELECT 1 FROM events e WHERE e.ticket_id = t.id
-                    AND e.seq > ?4 AND e.name IN ('parked', 'spend.stopped', 'check.failed',
+                    AND e.seq > ?3 AND e.name IN ('parked', 'spend.stopped', 'check.failed',
                         'job.started', 'push.done', 'head.adopted', 'ticket.closed',
                         'ticket.placed', 'review.asked_again', 'wait_ci.rerun',
                         'wait_ci.merged_main', 'wait_ci.merged_main_before_rerun',
                         'second_review.due', 'close.requested', 'merge.repair_started',
                         'worktree.moved'))) ",
-            params![waiter.ticket.0, waiter.claim_gen, now.0, waiter.event_seq],
+            params![waiter.ticket.0, waiter.had_claim, waiter.event_seq],
             |row| row.get(0),
         )?;
         Ok(valid
@@ -80,7 +81,7 @@ impl Store {
         ticket: TicketId,
         now: Timestamp,
     ) -> Result<MergeWaiter, StoreError> {
-        let claim_gen = self
+        let claim_gen: Option<i64> = self
             .conn
             .query_row(
                 "SELECT gen FROM claims WHERE ticket_id = ?1 AND expires_at > ?2",
@@ -95,7 +96,7 @@ impl Store {
         )?;
         Ok(MergeWaiter {
             ticket,
-            claim_gen,
+            had_claim: claim_gen.is_some(),
             event_seq,
         })
     }
@@ -584,12 +585,63 @@ impl Store {
             }
             return Ok(Some(TicketId(other)));
         }
-        // A later caller waits even when the lock is free: the oldest waiter
-        // must be allowed to take it on its next pass.
-        if let Some(first) = queue.front()
-            && first.ticket != ticket
+        // An interrupted pass's check is still this repo's current turn.
+        // Read it before admitting another waiter, even after its lease died.
+        let recovering: Option<i64> = tx
+            .query_row(
+                "SELECT l.ticket_id FROM merge_locks l JOIN tickets t ON t.id = l.ticket_id
+             WHERE l.repo = ?1 AND t.state = 'open' AND EXISTS (
+                 SELECT 1 FROM jobs j JOIN runs r ON r.id = j.run_id
+                 WHERE r.ticket_id = l.ticket_id AND j.kind = 'check'
+                   AND j.ended_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM events e
+                     WHERE e.ticket_id = l.ticket_id AND e.seq > COALESCE(
+                       (SELECT MAX(s.seq) FROM events s WHERE s.ticket_id = l.ticket_id
+                         AND s.name = 'job.started' AND json_extract(s.payload, '$.job') = j.id),
+                       r.after_seq, 0)
+                     AND e.name IN ('parked', 'spend.stopped', 'check.failed',
+                       'push.done', 'head.adopted', 'ticket.closed', 'ticket.placed',
+                       'review.asked_again', 'wait_ci.rerun', 'wait_ci.merged_main',
+                       'wait_ci.merged_main_before_rerun', 'second_review.due',
+                       'close.requested', 'merge.repair_started', 'worktree.moved')))",
+                [repo],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let recovering = match recovering.map(TicketId) {
+            Some(id)
+                if self.is_claimed(id)?
+                    && !self.is_held_at(id, now)?
+                    && self.merge_hold(id)?.is_none()
+                    && self.open_blockers(id)?.is_empty()
+                    && !self.stopped_by_owner(id)? =>
+            {
+                Some(id.0)
+            }
+            _ => None,
+        };
+        if let Some(other) = recovering
+            && other != ticket.0
         {
-            let first = first.ticket;
+            if !queue.iter().any(|waiter| waiter.ticket == ticket) {
+                queue.push_back(self.new_merge_waiter(ticket, now)?);
+            }
+            return Ok(Some(TicketId(other)));
+        }
+        // Keep an expired waiter's place, but skip it until it has a live
+        // lane again. Otherwise healthy lanes can all wait behind a ticket
+        // that cannot get a lane (or whose worker is disconnected).
+        let mut first = None;
+        for waiter in queue.iter() {
+            if !waiter.had_claim || self.is_claimed(waiter.ticket)? {
+                first = Some(waiter.ticket);
+                break;
+            }
+        }
+        if recovering != Some(ticket.0)
+            && let Some(first) = first
+            && first != ticket
+        {
             if !queue.iter().any(|waiter| waiter.ticket == ticket) {
                 queue.push_back(self.new_merge_waiter(ticket, now)?);
             }
@@ -601,9 +653,7 @@ impl Store {
             params![repo, ticket.0, holder, now.plus(lease).0],
         )?;
         tx.commit()?;
-        if queue.front().is_some_and(|waiter| waiter.ticket == ticket) {
-            queue.pop_front();
-        }
+        queue.retain(|waiter| waiter.ticket != ticket);
         Ok(None)
     }
 
@@ -715,6 +765,16 @@ impl Store {
         ticket: TicketId,
         holder: &str,
     ) -> Result<(), StoreError> {
+        // Keep an expired marker for a check whose result has not been read.
+        // It is recovery of this turn, not a new arrival behind the queue.
+        if self.unfinished_job(ticket, JobKind::Check)?.is_some() {
+            self.conn.execute(
+                "UPDATE merge_locks SET expires_at = ?4
+                 WHERE repo = ?1 AND ticket_id = ?2 AND holder = ?3",
+                params![repo, ticket.0, holder, self.now().0],
+            )?;
+            return Ok(());
+        }
         self.conn.execute(
             "DELETE FROM merge_locks WHERE repo = ?1 AND ticket_id = ?2 AND holder = ?3",
             params![repo, ticket.0, holder],
@@ -773,6 +833,10 @@ impl Drop for MergeLockKeeper {
 }
 
 #[cfg(test)]
+#[path = "claim_merge_turns_tests.rs"]
+mod merge_turn_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::store::testing::{store, ticket};
@@ -783,6 +847,8 @@ mod tests {
         let holder = ticket(&store, "holder", &[]).id;
         let oldest = ticket(&store, "oldest", &[]).id;
         let later = ticket(&store, "later", &[]).id;
+        store.claim(oldest, "b", LEASE).unwrap();
+        store.claim(later, "c", LEASE).unwrap();
         let repo = "example/widgets";
         assert_eq!(
             store.take_merge_lock(repo, holder, "a", LEASE).unwrap(),
@@ -797,13 +863,28 @@ mod tests {
             store.take_merge_lock(repo, later, "c", LEASE).unwrap(),
             Some(holder)
         );
+        // A subsequent pass reclaims the lane. That is still the same
+        // merge visit, not a new arrival behind the later ticket.
+        store.release_claim(oldest, "b").unwrap();
+        store.claim(oldest, "replacement", LEASE).unwrap();
         store.release_merge_lock(repo, holder, "a").unwrap();
+        for _ in 0..3 {
+            assert_eq!(
+                store.take_merge_lock(repo, later, "c", LEASE).unwrap(),
+                Some(oldest)
+            );
+        }
+        assert_eq!(
+            store
+                .take_merge_lock(repo, oldest, "replacement", LEASE)
+                .unwrap(),
+            None
+        );
+        store
+            .release_merge_lock(repo, oldest, "replacement")
+            .unwrap();
         assert_eq!(
             store.take_merge_lock(repo, later, "c", LEASE).unwrap(),
-            Some(oldest)
-        );
-        assert_eq!(
-            store.take_merge_lock(repo, oldest, "b", LEASE).unwrap(),
             None
         );
     }

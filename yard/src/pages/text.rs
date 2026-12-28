@@ -1,0 +1,167 @@
+//! Plain-text rendering of validated pages, without evaluating queries.
+
+use super::{Cell, Figure, Page, Part, Row};
+
+/// Render page content and identify only actual query-fed figures.
+pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
+    fn cell(value: &Cell) -> String {
+        match value {
+            Cell::String(s) => s.clone(),
+            Cell::Number(n) => n.to_string(),
+            Cell::Bool(b) => b.to_string(),
+            Cell::Null(()) => String::new(),
+        }
+    }
+    fn parts(items: &[Part], lines: &mut Vec<String>) {
+        for part in items {
+            match part {
+                Part::Heading { text }
+                | Part::Text { text }
+                | Part::Note { text }
+                | Part::Markdown { text }
+                | Part::Code { text, .. } => lines.push(text.clone()),
+                Part::Fold {
+                    title,
+                    parts: nested,
+                    ..
+                } => {
+                    lines.push(title.clone());
+                    parts(nested, lines);
+                }
+                Part::Stats { items } => {
+                    for item in items {
+                        match &item.value {
+                            Figure::Text(value) => lines.push(format!("{}: {value}", item.label)),
+                            Figure::Number(value) => lines.push(format!("{}: {value}", item.label)),
+                            Figure::Query(source) => {
+                                lines.push(item.label.clone());
+                                lines.push(format!("Filled by query: {}", source.query));
+                            }
+                        }
+                        if let Some(hint) = &item.hint {
+                            lines.push(hint.clone());
+                        }
+                    }
+                }
+                Part::BarChart {
+                    id,
+                    label,
+                    bars,
+                    from,
+                    ..
+                } => {
+                    lines.push(label.as_ref().unwrap_or(id).clone());
+                    if let Some(source) = from {
+                        lines.push(format!("Filled by query: {}", source.query));
+                    }
+                    if let Some(bars) = bars {
+                        for bar in bars {
+                            lines.push(format!("{}: {}", bar.name, bar.value));
+                        }
+                    }
+                }
+                Part::LineChart {
+                    id,
+                    label,
+                    labels,
+                    series,
+                    from,
+                    ..
+                } => {
+                    lines.push(label.as_ref().unwrap_or(id).clone());
+                    if let Some(source) = from {
+                        lines.push(format!("Filled by query: {}", source.query));
+                    }
+                    if let Some(labels) = labels {
+                        lines.push(labels.join(" | "));
+                    }
+                    if let Some(series) = series {
+                        for s in series {
+                            lines.push(format!(
+                                "{}: {}",
+                                s.name,
+                                s.values
+                                    .iter()
+                                    .map(ToString::to_string)
+                                    .collect::<Vec<_>>()
+                                    .join(" | ")
+                            ));
+                        }
+                    }
+                }
+                Part::Table {
+                    columns,
+                    rows,
+                    from,
+                    ..
+                } => {
+                    lines.push(
+                        columns
+                            .iter()
+                            .map(|c| c.title.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" | "),
+                    );
+                    if let Some(source) = from {
+                        lines.push(format!("Filled by query: {}", source.query));
+                    }
+                    if let Some(rows) = rows {
+                        for row in rows {
+                            let values = match row {
+                                Row::Array(values) => values.iter().map(cell).collect::<Vec<_>>(),
+                                Row::Object(values) => columns
+                                    .iter()
+                                    .map(|c| values.get(&c.id).map(cell).unwrap_or_default())
+                                    .collect(),
+                            };
+                            lines.push(values.join(" | "));
+                        }
+                    }
+                }
+                Part::Diff { path, old, new, .. } => {
+                    if let Some(path) = path {
+                        lines.push(path.clone());
+                    }
+                    lines.push(format!("Old: {old}"));
+                    lines.push(format!("New: {new}"));
+                }
+                Part::Timeline { items, from } => {
+                    if let Some(source) = from {
+                        lines.push(format!("Filled by query: {}", source.query));
+                    }
+                    if let Some(items) = items {
+                        for item in items {
+                            lines.push(format!("{}: {}", item.when, item.title));
+                            parts(&item.parts, lines);
+                        }
+                    }
+                }
+                Part::Graph { nodes, edges, .. } => {
+                    for node in nodes {
+                        lines.push(format!("{}: {}", node.id, node.title));
+                        if let Some(subtitle) = &node.subtitle {
+                            lines.push(subtitle.clone());
+                        }
+                    }
+                    for edge in edges {
+                        lines.push(format!(
+                            "{} -> {}{}",
+                            edge.from,
+                            edge.to,
+                            edge.label
+                                .as_ref()
+                                .map(|s| format!(": {s}"))
+                                .unwrap_or_default()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let mut lines = vec![page.title.clone()];
+    if let Some(note) = &page.note {
+        lines.push(note.clone());
+    }
+    parts(&page.parts, &mut lines);
+    Ok(lines.join("\n"))
+}

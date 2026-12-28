@@ -19,17 +19,19 @@ Screenshots of an app screen, on the phone or the Mac, mean the PNGs the app's h
 
 End the job with `yard job end <outcome> --form <file>`, where the file holds a JSON object. Write the form, and every log, patch or other scratch file, under `$TMPDIR`, never in the worktree: yard commits every file left in the worktree, and `yard job end` refuses a form inside it. yard checks the form and says which field is wrong; fix the form and run it again until it says `recorded`. Then stop: your last message is not read. Name no host, user name, token or path outside the repo in any field.
 
+The entire JSON form, including field names and punctuation, must be at most 16,384 bytes. Keep it concise without dropping required evidence.
+
 `done`, when every finding is fixed, refuted or proposed and the tests pass, or fail only in a test that also fails on main, named in `check`. Each text field is plain words a reader who has not seen the code follows, for the branch as it now stands (they replace the build's):
 
 - `changed`: at most 5 lines, one change per line: what a user of it sees or can do now.
 - `check`: at most 5 lines, each a command with the result to expect (`cargo test widget` passes 3 tests), or a thing to look at with what it should show. "Run the tests" is not one. It names each test you ran, with its command and result, and the test for any new behaviour that needs one, or why none is needed; a test that also fails on main is named with that said.
 - `left_out`: what the ticket asks for that the branch does not do, and why; `""` when nothing.
 - `weakened`: each test the branch deleted, skipped or made assert less, and why; `"none"` when none.
-- `claims`: one entry per finding, keyed `F-<id>`, each `{"claim": ..., "line": ...}` with `claim` one of:
+- `claims` is an optional object keyed by `F-<id>`; give one entry per finding. Each entry is `{"claim": "fixed", "line": "one nonblank line"}`; `claim` is `fixed`, `not_a_defect`, or `cannot`:
   - `fixed`, for a fix or a proposed doc line; `line` is `<file>:<line> <test name>`, or `<file>:<line> no test: <why>`.
   - `not_a_defect`, for a refutation; `line` gives its evidence in one line.
   - `cannot`, for a finding you could not fix; `line` says why.
-- `evidence`: for each finding that asks for a measurement or an explanation and not a change (a cause, a count of runs), keyed `F-<id>`: what you ran or read and what it showed, at most 20 lines. yard records it on its finding, shows it to the verify beside the finding and lists it in the PR's description, whether or not you changed a file. It is your claim, not a verdict: the verify checks it.
+- `evidence` is optional in the form. For each finding that asks for a measurement or an explanation and not a change (a cause, a count of runs), give an object entry keyed `F-<id>`: a nonblank string of at most 20 lines saying what you ran or read and what it showed. yard records it on its finding, shows it to the verify beside the finding and lists it in the PR's description, whether or not you changed a file. It is your claim, not a verdict: the verify checks it. When sent no finding, give one nonblank string of at most 20 lines instead.
 - Optional, each one string, never a list: `approach` (how the change works, at most 20 lines), `rejected` (approaches you tried or weighed and dropped, and why), `traps` (what misled you, for the next job), `state` (anything left half done).
 
 Before you claim `fixed`, read the finding again and check the code at the line you name: it must show the finding closed. A finding with no claim, or a claim other than `fixed`, is shown to the verify first.

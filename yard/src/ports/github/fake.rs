@@ -31,6 +31,7 @@ type RunActs = Vec<(&'static str, RunAttempt)>;
 /// unmergeable PR are different errors.
 pub struct FakeCodeHost {
     main_verdict_runs: super::main_run_cache::MainRunCache,
+    main_state: super::main_state_cache::MainStateCache,
     opened: RefCell<Vec<OpenPr>>,
     bodies: RefCell<Vec<(PrNumber, String)>>,
     titles: RefCell<Vec<(PrNumber, String)>>,
@@ -38,6 +39,9 @@ pub struct FakeCodeHost {
     /// `"write"` for each PR title or body set and `"base"` for each base
     /// read, in call order.
     order: RefCell<Vec<&'static str>>,
+    /// The name of each read a brief's texts can be written from, in call
+    /// order.
+    brief_reads: RefCell<Vec<&'static str>>,
     prs: RefCell<Vec<PrSnapshot>>,
     pr_created: RefCell<Vec<Option<Timestamp>>>,
     statuses: RefCell<Vec<(CommitSha, ReviewStatus)>>,
@@ -114,6 +118,9 @@ pub struct FakeCodeHost {
     comment_reads: RefCell<Vec<IssueNumber>>,
     failing_comments: Cell<Option<IssueNumber>>,
     issue_writes: RefCell<Vec<(IssueNumber, IssueWrite)>>,
+    /// Each milestone's title and whether it is closed.
+    milestones: RefCell<std::collections::BTreeMap<String, bool>>,
+    milestone_writes: RefCell<Vec<(String, bool)>>,
     /// What [`GitHub::held_tokens`] answers.
     held: RefCell<Vec<String>>,
     /// The repos that allow auto-merge, as [`GitHub::allows_auto_merge`]
@@ -188,11 +195,13 @@ impl FakeCodeHost {
     pub fn new() -> FakeCodeHost {
         FakeCodeHost {
             main_verdict_runs: Default::default(),
+            main_state: Default::default(),
             opened: RefCell::new(Vec::new()),
             bodies: RefCell::new(Vec::new()),
             titles: RefCell::new(Vec::new()),
             squashes: RefCell::new(Vec::new()),
             order: RefCell::new(Vec::new()),
+            brief_reads: Default::default(),
             prs: RefCell::new(Vec::new()),
             pr_created: RefCell::new(Vec::new()),
             statuses: RefCell::new(Vec::new()),
@@ -247,6 +256,8 @@ impl FakeCodeHost {
             comment_reads: RefCell::new(Vec::new()),
             failing_comments: Cell::new(None),
             issue_writes: RefCell::new(Vec::new()),
+            milestones: Default::default(),
+            milestone_writes: RefCell::new(Vec::new()),
             held: RefCell::new(Vec::new()),
             auto_merge: RefCell::new(Vec::new()),
             reopened: RefCell::new(Vec::new()),
@@ -496,6 +507,17 @@ impl FakeCodeHost {
     /// Every change yard wrote to an issue, oldest first.
     pub fn issue_writes(&self) -> Vec<(IssueNumber, IssueWrite)> {
         self.issue_writes.borrow().clone()
+    }
+
+    /// Whether the milestone titled `title` is closed; `None` when the fake
+    /// has none. Filing or writing an issue with a milestone makes it.
+    pub fn milestone_closed(&self, title: &str) -> Option<bool> {
+        self.milestones.borrow().get(title).copied()
+    }
+
+    /// Every milestone yard closed (`true`) or opened, oldest first.
+    pub fn milestone_writes(&self) -> Vec<(String, bool)> {
+        self.milestone_writes.borrow().clone()
     }
 
     /// An issue `open_issues` lists, in the order added; once set closed,
@@ -790,6 +812,12 @@ impl FakeCodeHost {
         self.read_limits.borrow().clone()
     }
 
+    /// Every call so far that looks up or reads a PR, or asks for main's
+    /// head, checks or finished runs, by method name.
+    pub fn brief_reads(&self) -> Vec<&'static str> {
+        self.brief_reads.borrow().clone()
+    }
+
     /// How many PR reads were asked so far, answered or not.
     pub fn pr_reads(&self) -> u32 {
         self.pr_reads.get()
@@ -969,6 +997,8 @@ impl FakeCodeHost {
 
     /// Set what [`GitHub::base_ci`] answers. Green at first.
     pub fn set_base(&self, ci: BaseCi) {
+        // A test changing main stands for a reading that has since aged.
+        self.main_state.forget_all();
         self.base.set(ci);
     }
 
@@ -988,6 +1018,8 @@ impl FakeCodeHost {
 
     /// [`FakeCodeHost::set_main_red`] on attempt `attempt` of run 9.
     pub fn set_main_red_attempt(&self, head: &str, failed: &[&str], attempt: u32) {
+        // A test changing main stands for a reading that has since aged.
+        self.main_state.forget_all();
         self.base.set(BaseCi::Red);
         let failed = failed.iter().map(|name| Check {
             name: name.to_string(),
@@ -1103,6 +1135,10 @@ impl Default for FakeCodeHost {
 }
 
 impl GitHub for FakeCodeHost {
+    fn main_state_cache(&self) -> Option<(&super::main_state_cache::MainStateCache, &str)> {
+        // The fake holds one base per repo, so any one key will do.
+        Some((&self.main_state, "the fake's base"))
+    }
     fn main_run_cache(&self) -> Option<&super::main_run_cache::MainRunCache> {
         Some(&self.main_verdict_runs)
     }
@@ -1139,6 +1175,7 @@ impl GitHub for FakeCodeHost {
         branch: &str,
         created_since: Option<Timestamp>,
     ) -> Result<Option<PrNumber>, PortError> {
+        self.brief_reads.borrow_mut().push("find_pr");
         let opened = self.opened.borrow();
         let prs = self.prs.borrow();
         let created = self.pr_created.borrow();
@@ -1183,6 +1220,7 @@ impl GitHub for FakeCodeHost {
     }
 
     fn fetch_pr(&self, _repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
+        self.brief_reads.borrow_mut().push("fetch_pr");
         self.pr_reads.set(self.pr_reads.get() + 1);
         if let Some(act) = self.on_read.borrow_mut().as_mut() {
             act();
@@ -1285,11 +1323,12 @@ impl GitHub for FakeCodeHost {
 
     fn merge(
         &self,
-        _repo: &str,
+        repo: &str,
         pr: PrNumber,
         head: &CommitSha,
         squash: &Squash,
     ) -> Result<CommitSha, PortError> {
+        let _moved = self.main_state.forget_after(repo);
         if let Some(act) = self.before_merge.take() {
             act();
         }
@@ -1432,7 +1471,8 @@ impl GitHub for FakeCodeHost {
     /// Reruns once per commit, as the live port does: the failed checks on
     /// PRs at `commit` still on their run's first attempt go back to pending
     /// on its next. Every call reports the runs rerun on `commit`.
-    fn rerun_failed(&self, _repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
+    fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
+        let _moved = self.main_state.forget_after(repo);
         if let Some(answer) = self.next_rerun.take() {
             return Ok(answer);
         }
@@ -1516,10 +1556,11 @@ impl GitHub for FakeCodeHost {
     /// `commit` is listed in [`FakeCodeHost::reruns`] once per call.
     fn rerun_failed_jobs(
         &self,
-        _repo: &str,
+        repo: &str,
         commit: &CommitSha,
         runs: &[RunAttempt],
     ) -> Result<Rerun, PortError> {
+        let _moved = self.main_state.forget_after(repo);
         // A run past the attempt asked of took a rerun already: it is
         // reported at its attempt, as the live port does, and not rerun.
         let asked = |run: &RunAttempt| {
@@ -1728,7 +1769,8 @@ impl GitHub for FakeCodeHost {
         Ok(current)
     }
 
-    fn rerun_run(&self, _repo: &str, run: RunAttempt) -> Result<(), PortError> {
+    fn rerun_run(&self, repo: &str, run: RunAttempt) -> Result<(), PortError> {
+        let _moved = self.main_state.forget_after(repo);
         self.fix_runs.borrow_mut().1.push(("rerun", run));
         Ok(())
     }
@@ -1812,6 +1854,7 @@ impl GitHub for FakeCodeHost {
     }
 
     fn base_ci(&self, _repo: &str) -> Result<BaseCi, PortError> {
+        self.brief_reads.borrow_mut().push("base_ci");
         Ok(self.base.get())
     }
 
@@ -1904,11 +1947,13 @@ impl GitHub for FakeCodeHost {
     }
 
     fn last_finished_run(&self, _repo: &str) -> Result<Option<Vec<FinishedMainRun>>, PortError> {
+        self.brief_reads.borrow_mut().push("last_finished_run");
         Ok(self.last_finished.borrow().clone())
     }
 
     /// The failed checks [`FakeCodeHost::set_main_red`] gave.
     fn base_failed(&self, _repo: &str) -> Result<Vec<Check>, PortError> {
+        self.brief_reads.borrow_mut().push("base_failed");
         Ok(self.base_failed.borrow().1.clone())
     }
 
@@ -1922,6 +1967,7 @@ impl GitHub for FakeCodeHost {
 
     /// The head [`FakeCodeHost::set_main_red`] gave.
     fn base_head(&self, _repo: &str) -> Result<Option<CommitSha>, PortError> {
+        self.brief_reads.borrow_mut().push("base_head");
         self.order.borrow_mut().push("base");
         if let Some(head) = self.base_heads.borrow_mut().pop_front() {
             return Ok(head);
@@ -2069,6 +2115,12 @@ impl GitHub for FakeCodeHost {
                 .unwrap_or(0)
                 + 1,
         );
+        if let Some(title) = &new.milestone {
+            self.milestones
+                .borrow_mut()
+                .entry(title.clone())
+                .or_insert(false);
+        }
         self.add_issue(Issue {
             number,
             title: new.title.clone(),
@@ -2093,6 +2145,12 @@ impl GitHub for FakeCodeHost {
             return Err(failed(format!("#{issue}: GitHub answered 404")));
         }
         self.issue_writes.borrow_mut().push((issue, write.clone()));
+        if let Some(Some(title)) = &write.milestone {
+            self.milestones
+                .borrow_mut()
+                .entry(title.clone())
+                .or_insert(false);
+        }
         self.edit_issue(issue, |found| {
             if let Some(title) = &write.title {
                 found.title = title.clone();
@@ -2113,6 +2171,27 @@ impl GitHub for FakeCodeHost {
             }
         });
         Ok(())
+    }
+
+    fn set_milestones_closed(
+        &self,
+        _repo: &str,
+        closed: &std::collections::BTreeMap<String, bool>,
+    ) -> Result<std::collections::BTreeSet<String>, PortError> {
+        let mut found = std::collections::BTreeSet::new();
+        for (title, is_closed) in self.milestones.borrow_mut().iter_mut() {
+            let Some(&want) = closed.get(title) else {
+                continue;
+            };
+            found.insert(title.clone());
+            if want != *is_closed {
+                *is_closed = want;
+                self.milestone_writes
+                    .borrow_mut()
+                    .push((title.clone(), want));
+            }
+        }
+        Ok(found)
     }
 
     fn upsert_comment(

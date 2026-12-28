@@ -341,7 +341,10 @@ fn a_failed_command_is_not_the_last_failed_check() {
         files: Vec::new(),
         log: "Diff in src/lib.rs".to_string(),
     };
-    let merged = Event::MainMerged { commit: sha("m1") };
+    let merged = Event::MainMerged {
+        commit: sha("m1"),
+        carried: false,
+    };
     let mut events = built_to("c1");
     events.extend([command.clone(), merged.clone()]);
     assert_eq!(Facts::fold(&events).last_check_failed, None);

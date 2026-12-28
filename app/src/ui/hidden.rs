@@ -44,7 +44,11 @@ pub fn open(st: &mut State) {
         st,
         move |f| nav::get(f, &origin).map(|n| hidden(&n)),
         |st, answer, _| {
-            if let Some((_, Screen::Hidden(h))) = st.screens.iter_mut().find(|(_, s)| matches!(s, Screen::Hidden(_))) {
+            if let Some((_, Screen::Hidden(h))) = st
+                .screens
+                .iter_mut()
+                .find(|(_, s)| matches!(s, Screen::Hidden(_)))
+            {
                 h.read = answer.map_or(Read::Failed, Read::Ready);
             }
         },
@@ -75,9 +79,7 @@ pub fn view(h: &Hidden, k: &Kit, back: bool, device: &Device) -> El {
             home::press_row(format!("hidden-{}", w.slug), w.name.clone(), move |st| {
                 channel::open(st, place.clone())
             })
-            .child(
-                home::sign_column(sign, 22.0, k),
-            )
+            .child(home::sign_column(sign, 22.0, k))
             .child(
                 text(w.name.clone())
                     .font(k.ty.ui)
@@ -159,10 +161,13 @@ mod tests {
             let mut rt = opened(&fake);
             crate::ui_tests::tap(&mut rt, &format!("hidden-{slug}"));
             rt.frame(1.0 / 60.0);
-            assert!(read(&mut rt, |st| matches!(
-                st.top(),
-                Screen::Channel(c) if c.place == Place::Channel(Channel::Work(slug.into()), name.into())
-            )), "{slug}");
+            assert!(
+                read(&mut rt, |st| matches!(
+                    st.top(),
+                    Screen::Channel(c) if c.place == Place::Channel(Channel::Work(slug.into()), name.into())
+                )),
+                "{slug}"
+            );
         }
     }
 
@@ -176,7 +181,10 @@ mod tests {
         let mut rt = runtime(&fake, kept(KEPT), PHONE);
         rt.update(|st, _| open(st));
         assert!(texts(&rt).contains(&"Loading".to_owned()));
-        until(&mut rt, |st| matches!(st.top(), Screen::Hidden(h) if matches!(h.read, Read::Ready(_))));
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Hidden(h) if matches!(h.read, Read::Ready(_))),
+        );
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "hidden-flaky-tests"));
         assert!(!texts(&rt).contains(&"No hidden channels".to_owned()));
@@ -188,7 +196,10 @@ mod tests {
         fake.serve("/api/nav", "{");
         let mut rt = runtime(&fake, kept(KEPT), PHONE);
         rt.update(|st, _| open(st));
-        until(&mut rt, |st| matches!(st.top(), Screen::Hidden(h) if matches!(h.read, Read::Failed)));
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Hidden(h) if matches!(h.read, Read::Failed)),
+        );
         rt.frame(1.0 / 60.0);
         let shown = texts(&rt);
         assert!(shown.contains(&"Could not read it".to_owned()));
