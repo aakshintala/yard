@@ -179,92 +179,6 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// A `yard set` of a model list lands between two jobs of one pass run by
-/// the real dispatcher: the job started before it keeps the model its
-/// `job.model_picked` recorded, and the next launch picks the new list.
-#[test]
-fn a_set_model_list_is_the_next_jobs_through_the_dispatcher_and_not_the_running_ones() {
-    use crate::ports::job_runner::FreshJobs;
-    use crate::service::{Ports, run_pass};
-    let lane = Lane::new("set-next", "test -f widget.txt");
-    let held = EndsItself {
-        jobs: &lane.jobs,
-        store: &lane.store,
-        ticket: lane.ticket,
-        spacing: &lane.spacing,
-    };
-    let launches = std::cell::Cell::new(0);
-    let fresh = crate::settings::fresh(&lane.config, &lane.store, |now, launch| {
-        // The second launch of the pass follows a `yard set` made while the
-        // first job ran.
-        launches.set(launches.get() + 1);
-        // A set value re-parses the file's text, which does not carry the
-        // paths this lane's config was given after its load.
-        let mut now = now.clone();
-        now.jobs.briefs = lane.config.jobs.briefs.clone();
-        now.harness = lane.config.harness.clone();
-        let now = &now;
-        let runner = RemoteJobRunner {
-            lane_token: no_lane_token(),
-            workers: lane.shared.workers.clone(),
-            host: "lane-host".to_string(),
-            policy: crate::cli::live_ports(
-                now,
-                &yard_binary(),
-                Some("example/widgets"),
-                &Default::default(),
-            )
-            .unwrap()
-            .jobs,
-            review: None,
-            order_review: None,
-            send_mid_run: true,
-        };
-        launch(&EndsItself {
-            jobs: &runner,
-            store: &lane.store,
-            ticket: lane.ticket,
-            spacing: &lane.spacing,
-        });
-        true
-    });
-    let before = std::cell::Cell::new(false);
-    let setting = |launch: crate::settings::Launch<'_>| {
-        if launches.get() == 1 && !before.replace(true) {
-            crate::settings::set(
-                &lane.config,
-                &lane.store,
-                "models.build",
-                Some("[\"model-a-large\"]"),
-                "flywheel",
-                "claude weekly at 9%",
-            )
-            .unwrap();
-        }
-        fresh(launch)
-    };
-    let jobs = FreshJobs {
-        held: &held,
-        fresh: &setting,
-    };
-    let ports = Ports {
-        store: &lane.store,
-        code_host: &lane.code_host,
-        jobs: &jobs,
-        git: &lane.git,
-    };
-    let _ = run_pass(ports, &lane.config, &lane.shared, "lane-host", lane.ticket);
-    let picked: Vec<String> = lane
-        .events()
-        .into_iter()
-        .filter(|event| event.name == "job.model_picked")
-        .map(|event| event.payload["model"].as_str().unwrap().to_string())
-        .collect();
-    assert!(picked.len() >= 2, "{:?}", lane.names());
-    assert_eq!(picked[0], "model-a", "the first job kept its own");
-    assert_eq!(picked[1], "model-a-large", "the next job took the list");
-}
-
 #[test]
 fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
     let lane = Lane::new("e2e", "test -f widget.txt");
@@ -367,7 +281,6 @@ fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
 
 #[test]
 fn a_sighting_reopened_ticket_can_reclaim_its_worktree_on_the_same_worker() {
-    use crate::ports::git::Git;
     use crate::store::TicketState;
 
     let lane = Lane::new("reopened-worktree", "test -f widget.txt");
@@ -392,11 +305,29 @@ fn a_sighting_reopened_ticket_can_reclaim_its_worktree_on_the_same_worker() {
         lane.store.ticket(lane.ticket).unwrap().state,
         TicketState::Open
     );
-    // This is the Git port call the next claim makes on the retained host.
-    // The store has reopened the ticket; the worker must not retain its close.
-    let recreated = lane.git.worktree("example/widgets", lane.ticket).unwrap();
-    assert_eq!(recreated.path, worktree);
-    assert!(recreated.path.exists());
+    lane.store
+        .place_ticket(lane.ticket, "fix", "role", "D-1-1", |_| Ok(()))
+        .unwrap();
+    // Run the conductor's claim, rather than calling the git port directly:
+    // the next fix must get a new worktree after the merged close.
+    lane.pass();
+    let events = lane.events();
+    let reopened = events
+        .iter()
+        .rposition(|event| event.name == "ticket.reopened")
+        .unwrap();
+    let after = &events[reopened + 1..];
+    let claim = after.iter().find(|event| event.name == "claim.done");
+    let claim = claim.unwrap_or_else(|| panic!("no new claim: {:?}", lane.names()));
+    assert_eq!(
+        claim.payload["worktree"]["path"].as_str(),
+        worktree.to_str()
+    );
+    assert!(
+        after.iter().any(|event| event.name == "fix.done"),
+        "the reopened ticket did not reach its fix: {:?}",
+        lane.names()
+    );
 }
 
 #[test]

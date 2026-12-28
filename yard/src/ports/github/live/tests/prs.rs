@@ -178,7 +178,10 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
             draft: false,
         }
     );
-    let merged = h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap();
+    let merged = {
+        let _reading = crate::ports::github::reader::reading("conductor::read_pr");
+        h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap()
+    };
     assert_eq!(merged.state, PrState::Merged);
     assert_eq!(
         merged.checks,
@@ -191,6 +194,26 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
     let closed = h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap();
     assert_eq!(closed.state, PrState::Closed);
     assert_eq!(closed.merge_commit, None);
+    // The record names who read each pull, and no one for any other request.
+    let calls = h.store.github_calls(Timestamp(0)).unwrap();
+    let (pulls, others): (Vec<_>, Vec<_>) = calls
+        .iter()
+        .map(|(_, call)| {
+            (
+                call.route.ends_with("/{pull_number}"),
+                call.caller.as_deref(),
+            )
+        })
+        .partition(|(pull, _)| *pull);
+    assert_eq!(
+        pulls.iter().map(|(_, caller)| *caller).collect::<Vec<_>>(),
+        [
+            Some("fetch_pr"),
+            Some("conductor::read_pr"),
+            Some("fetch_pr")
+        ]
+    );
+    assert!(others.iter().all(|(_, caller)| caller.is_none()));
 }
 
 #[test]

@@ -30,24 +30,27 @@ use crate::types::{TicketId, Tier};
 mod brief;
 pub(crate) mod edit;
 mod helpers;
+#[cfg(test)]
+pub(crate) use helpers::slot_checkout;
 mod start_failure;
 mod wake_model;
 mod warm;
+pub(crate) use wake_model::next_thread_model;
 #[cfg(test)]
 pub(crate) use warm::deny_every_tool;
 
 #[allow(unused_imports)] // Preserve the crate-visible path, currently used only by tests.
-pub(crate) use brief::brief_of;
-pub use brief::{compaction_of, restore, restored};
+pub(crate) use brief::{brief_of, shared_layout};
+pub(crate) use brief::{compaction_of, restore, restored};
 use brief::{run_before, session_age, start_brief, start_text};
-pub use edit::{
+pub(crate) use edit::{
     EditAsk, edit_output, finish_edit, remove_edit_worktree, run_edit_helper, wait_edit,
 };
 #[cfg(test)]
 use helpers::{HELPER_START_GRACE, settle_started};
-pub use helpers::{
+pub(crate) use helpers::{
     SlotPlace, cancel_helper, helper_output, helper_read, may_run_as_caller, poll_caller_helpers,
-    run_caller_helper, run_helper, run_slot_helper, slot_checkout, sweep_slot_helpers, wait_helper,
+    run_caller_helper, run_helper, run_slot_helper, sweep_slot_helpers, wait_helper,
 };
 use helpers::{cancel_helpers, poll_helpers};
 
@@ -56,7 +59,11 @@ use helpers::{cancel_helpers, poll_helpers};
 /// started. A row that cannot be ended or started is logged and left for
 /// the next tick; a start that fails before its job could launch ends the
 /// row `failed`, and one that fails after leaves it to be recovered by key.
-pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<i64>, StoreError> {
+pub(crate) fn tick(
+    store: &Store,
+    config: &Config,
+    jobs: &dyn JobRunner,
+) -> Result<Vec<i64>, StoreError> {
     store.set_activation_host(&config.service.host)?;
     // Each role's self-improvement run, when one is due (section 4).
     store.queue_due_improve()?;
@@ -617,6 +624,19 @@ fn restarted_run(store: &Store, row: &Activation) -> Result<Option<Activation>, 
     }))
 }
 
+/// Add decision posts rendered without revision markers to the delivery ledger.
+fn record_decision_revisions(
+    store: &Store,
+    text: &str,
+    revisions: &mut Vec<(i64, i64)>,
+) -> Result<(), String> {
+    for id in crate::brief::shown_decision_posts(store, text).map_err(|error| error.to_string())? {
+        let post = store.post(id).map_err(|error| error.to_string())?;
+        revisions.push((id, post.revision));
+    }
+    Ok(())
+}
+
 /// Build `row`'s brief, record it with the row running, and start its job.
 fn start(
     store: &Store,
@@ -1025,7 +1045,11 @@ fn start(
                     // not share, says what its conversation holds and what
                     // it did not take.
                     match before.session_id {
-                        Some(earlier) if informs => {
+                        Some(earlier)
+                            if informs
+                                || Owners::has_undelivered(store, subject, earlier)
+                                    .map_err(|error| error.to_string())? =>
+                        {
                             let held = store
                                 .role_session(earlier)
                                 .map_err(|error| error.to_string())?;
@@ -1067,6 +1091,8 @@ fn start(
                         .map(|reason| crate::brief::stopped_prompt(subject, row.ticket, reason));
                     let unseen = line.is_some()
                         && (before.again
+                            || Owners::has_undelivered(store, subject, session.id)
+                                .map_err(|error| error.to_string())?
                             || match (row.ticket, session.shown_event) {
                                 (Some(ticket), Some(shown)) => store
                                     .events(ticket)
@@ -1075,6 +1101,17 @@ fn start(
                                     .any(|event| event.seq > shown),
                                 _ => false,
                             }
+                            || (row.ticket.is_some()
+                                && !store
+                                    .role_actions(
+                                        &row.role,
+                                        Some(session.id),
+                                        row.ticket,
+                                        Some(last.shown_action),
+                                        None,
+                                    )
+                                    .map_err(|error| error.to_string())?
+                                    .is_empty())
                             || !store
                                 .edited_session_posts(session.id)
                                 .map_err(|error| error.to_string())?
@@ -1238,6 +1275,7 @@ fn start(
             shown.push(message.post);
         }
     }
+    record_decision_revisions(store, &given, &mut revisions)?;
     revisions.extend(owners.revisions());
     store
         .set_activation_handle(row.id, &handle.0)
@@ -1344,7 +1382,7 @@ fn improve_to_adopt(
 }
 
 /// The settings file in an activation's directory that holds the hooks.
-pub const HOOK_SETTINGS: &str = ".claude/settings.json";
+pub(crate) const HOOK_SETTINGS: &str = ".claude/settings.json";
 /// The hook commands `yardd` writes, each found again by this start.
 const HOOK_COMMANDS: [(&str, Option<&str>, &str); 2] = [
     ("PreCompact", None, "yard activation compact-note"),
@@ -1357,7 +1395,7 @@ const HOOK_COMMANDS: [(&str, Option<&str>, &str); 2] = [
 /// `on` false they are taken out. Every other setting and hook in the file
 /// is kept, and a file that already holds them is not written. No setting
 /// of the role's account is touched.
-pub fn hook_settings(dir: &Path, on: bool) -> Result<(), String> {
+pub(crate) fn hook_settings(dir: &Path, on: bool) -> Result<(), String> {
     use serde_json::{Map, Value, json};
     let path = dir.join(HOOK_SETTINGS);
     let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
@@ -1431,7 +1469,7 @@ pub fn hook_settings(dir: &Path, on: bool) -> Result<(), String> {
 /// The directory `yardd` owns for `role`'s activations, where the hook
 /// settings sit (section 10): one per role, so a role with the hooks off
 /// never takes them from another, and never the charters' own directory.
-pub fn activation_dir(charter: &Path, role: &str, state: &Path) -> std::path::PathBuf {
+pub(crate) fn activation_dir(charter: &Path, role: &str, state: &Path) -> std::path::PathBuf {
     charter
         .parent()
         .map_or_else(|| state.to_path_buf(), Path::to_path_buf)

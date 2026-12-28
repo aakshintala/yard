@@ -2,16 +2,16 @@
 //! with or without `after`; the search fixture answers every query. A test serves its own answer
 //! by path.
 
-pub const SEARCH: &str = fixture!("sessions/search.json");
+pub(crate) const SEARCH: &str = fixture!("sessions/search.json");
 
 /// Each run fixture: its number and its events.
-pub const RUNS: &[(&str, &str)] = &[
+pub(crate) const RUNS: &[(&str, &str)] = &[
     ("9", fixture!("sessions/9/events.json")),
     ("12", fixture!("sessions/12/events.json")),
     ("14", fixture!("sessions/14/events.json")),
 ];
 
-pub fn serve(path: &str) -> Option<&'static str> {
+pub(crate) fn serve(path: &str) -> Option<&'static str> {
     let rest = path.strip_prefix("/api/sessions/")?;
     if rest.starts_with("search?") {
         return Some(SEARCH);

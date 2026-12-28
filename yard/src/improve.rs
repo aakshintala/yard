@@ -13,18 +13,18 @@ use crate::config::Role;
 use crate::store::{ImprovePeriod, OWNER, PostKind, Store, StoreError};
 
 /// The run's preamble, in the briefs dir, and its budget.
-pub const PREAMBLE_FILE: &str = "improve.md";
-pub const PREAMBLE_MAX_BYTES: usize = 6000;
+pub(crate) const PREAMBLE_FILE: &str = "improve.md";
+pub(crate) const PREAMBLE_MAX_BYTES: usize = 6000;
 
 /// One input of the brief: its name for `yard improve inputs --input`, the
 /// heading it renders under, and its budget (`None`: the role's
 /// `charter_max_bytes`, or for the authority file `[roles]
 /// authority_max_bytes`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Input {
-    pub name: &'static str,
-    pub title: &'static str,
-    pub budget: Option<usize>,
+pub(crate) struct Input {
+    pub(crate) name: &'static str,
+    pub(crate) title: &'static str,
+    pub(crate) budget: Option<usize>,
 }
 
 const fn input(name: &'static str, title: &'static str, budget: usize) -> Input {
@@ -36,7 +36,7 @@ const fn input(name: &'static str, title: &'static str, budget: usize) -> Input 
 }
 
 /// The brief's inputs in brief order.
-pub const INPUTS: &[Input] = &[
+pub(crate) const INPUTS: &[Input] = &[
     input(
         "preamble",
         "How a self-improvement run works",
@@ -69,7 +69,7 @@ pub const INPUTS: &[Input] = &[
 ];
 
 /// What the report input says when no earlier run reported.
-pub const NO_REPORT: &str = "No earlier report.";
+pub(crate) const NO_REPORT: &str = "No earlier report.";
 
 /// What one input holds for the period.
 enum Rendered {
@@ -80,7 +80,7 @@ enum Rendered {
 }
 
 /// The budget of `input` in `role`'s brief.
-pub fn budget(input: &Input, role: &Role) -> usize {
+pub(crate) fn budget(input: &Input, role: &Role) -> usize {
     match (input.budget, input.name) {
         (Some(budget), _) => budget,
         (None, "authority") => role.authority_max_bytes,
@@ -132,14 +132,14 @@ fn rendered(
 }
 
 /// The line that replaces `n` items left out of `name`.
-pub fn left_out(n: usize, role: &str, name: &str) -> String {
+pub(crate) fn left_out(n: usize, role: &str, name: &str) -> String {
     format!("{n} left out; `yard improve inputs --role {role} --input {name}`\n")
 }
 
 /// The `improve` brief of `role`: `preamble` is `briefs/improve.md`,
 /// `authority` the authority file and `charter` the role's charter. Reads
 /// only.
-pub fn build(
+pub(crate) fn build(
     store: &Store,
     name: &str,
     role: &Role,
@@ -188,6 +188,7 @@ pub fn build(
     Ok(Brief {
         parts,
         stable_bytes,
+        cache_bytes: None,
         lessons_applied: Vec::new(),
         lessons_left_out: Vec::new(),
         lessons_always: Vec::new(),
@@ -202,7 +203,7 @@ pub fn build(
 
 /// `yard improve inputs`: input `input` of `role`'s current period whole,
 /// with no budget.
-pub fn input_text(store: &Store, role: &str, input: &str) -> Result<String, String> {
+pub(crate) fn input_text(store: &Store, role: &str, input: &str) -> Result<String, String> {
     let listed: Vec<&str> = INPUTS
         .iter()
         .map(|input| input.name)
@@ -232,7 +233,7 @@ pub fn input_text(store: &Store, role: &str, input: &str) -> Result<String, Stri
 /// posts, opens a topic to `owner`, proposes a charter edit as a decision to
 /// another role and posts its report to itself, and nothing else. `stdin`
 /// is a post's body when it is not given with `--text`.
-pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Option<String> {
+pub(crate) fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Option<String> {
     let allowed = match command {
         Command::Events(_)
         | Command::Read(_)

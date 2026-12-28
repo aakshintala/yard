@@ -8,14 +8,14 @@
 use super::*;
 
 /// The name records written with `--direct` carry: `direct:<uid>`.
-pub fn direct_name() -> String {
+pub(crate) fn direct_name() -> String {
     format!("direct:{}", crate::service::actor::own_uid())
 }
 
 /// The live adapters for a ticket in `repo`.
 pub struct LivePorts {
-    pub git: LiveGit,
-    pub code_host: LiveGitHub,
+    pub(crate) git: LiveGit,
+    pub(crate) code_host: LiveGitHub,
     pub jobs: LiveJobRunner,
 }
 
@@ -52,9 +52,21 @@ pub fn live_ports(
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    static RUNNER_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn runner_builds() -> u64 {
+    RUNNER_BUILDS.with(std::cell::Cell::get)
+}
+
 /// The job runner of [`live_ports`] alone, which opens no store: what a pick
 /// needs.
 pub fn live_job_runner(config: &Config, yard: &Path, repo: Option<&str>) -> LiveJobRunner {
+    #[cfg(test)]
+    RUNNER_BUILDS.with(|n| n.set(n.get() + 1));
     // The base branch and check are the ticket's repo's; with no ticket, or
     // one in a repo the config does not name, nothing runs that reads them.
     let repo = repo.and_then(|repo| config.repos.get(repo).cloned());
@@ -140,7 +152,7 @@ pub(crate) fn github_config(config: &Config, base_branch: &str) -> live_github::
 /// The GitHub adapter with both App keys, opening PRs against
 /// `base_branch`. Calls are logged through a connection of their own to the
 /// same database. Its tokens are kept in `tokens`.
-pub fn live_github(
+pub(crate) fn live_github(
     config: &Config,
     base_branch: &str,
     tokens: &TokenCache,

@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::trim::{Kind, Line, Reason, Section, Why};
 use super::{LINE_MAX, REPEATS, one_line};
-use crate::conductor::{Event, Facts, Shape, log_failures};
+use crate::conductor::{Event, Facts, log_failures};
 use crate::service::console::{doing_of, step_of};
 use crate::store::flakes::TICKET_REOPENED;
 use crate::store::{EventRow, Store, StoreError, TicketState, last_record};
@@ -107,24 +107,24 @@ fn span(ms: i64) -> String {
 
 /// A ticket that stopped or failed one way twice or more.
 pub(super) struct Repeat {
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     title: String,
     /// The event's name, or ``parked `<reason>` ``.
     way: String,
     times: i64,
     /// The seq of the newest.
-    pub newest: i64,
+    pub(crate) newest: i64,
     /// Whether the way is a stop, not a failure.
-    pub stop: bool,
+    pub(crate) stop: bool,
     /// The owner's marks on the stop ([`Store::park_marks`]).
-    pub marks: String,
+    pub(crate) marks: String,
     /// Why, for the newest few, newest first.
-    pub reasons: Vec<Reason>,
+    pub(crate) reasons: Vec<Reason>,
 }
 
 impl Repeat {
     /// The ticket, its title, the way and how often.
-    pub fn says(&self) -> String {
+    pub(crate) fn says(&self) -> String {
         format!(
             "{} {}: {} {} times",
             self.ticket,
@@ -231,7 +231,7 @@ impl Store {
                     })
                 })
                 .collect();
-            let shape = || Shape::from(&ticket);
+            let shape = || self.shape(&ticket);
             let facts = Facts::fold(&events);
             let step = step_of(shape(), &facts);
             // Back over the record to the event that moved it into the step.
@@ -248,7 +248,7 @@ impl Store {
                 format!(
                     "- {id} {}: {}, for {}; failed rounds: {}",
                     one_line(&ticket.title, LINE_MAX),
-                    doing_of(shape(), &facts),
+                    doing_of(shape(), &facts, &self.started_jobs(ticket.id)?),
                     span(now - since.0),
                     reasons.len()
                 ),

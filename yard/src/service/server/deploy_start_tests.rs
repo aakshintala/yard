@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::conductor::ConductorError;
-use crate::config::Config;
+use crate::config::{Config, HostKind, own_os};
 use crate::ports::PortError;
 use crate::ports::clock::fake::FakeClock;
 use crate::ports::git::fake::FakeGit;
@@ -375,7 +375,8 @@ fn start_refuses_a_host_it_cannot_leave_out_or_reach() {
 }
 
 /// `lane-b` is a Mac: a commit goes on it only once `check-macos` passed
-/// there, and a deploy that leaves it out does not wait.
+/// there, and a deploy that leaves it out does not wait. On a Mac yardd's own
+/// host is one too, and cannot be left out.
 #[test]
 fn start_puts_on_a_mac_only_a_commit_a_mac_has_tested() {
     let mut world = unconnected("mac-tested");
@@ -397,17 +398,35 @@ fn start_puts_on_a_mac_only_a_commit_a_mac_has_tested() {
     });
     assert!(world.server.shared.workers.insert(mac));
     world.repo.no_mac_pass.store(true, Ordering::Relaxed);
-    let said = [
-        "check-macos has not passed",
-        "does not go on lane-b",
-        "gh workflow run yard-macos.yml --repo example/widgets --ref main",
-        "--without lane-b",
-    ];
-    world.refuses(&["start"], &said);
-    world.refuses(&["start", GREEN], &said);
-    world.deploy(&["start", "--without", "lane-b"]).unwrap();
-    let first = world.store.deploy().unwrap().unwrap();
-    assert!(world.store.end_deploy(first.id, "stopped").unwrap());
+    let gh = "gh workflow run yard-macos.yml --repo example/widgets --ref main";
+    if HostKind::of(own_os()) == Some(HostKind::Mac) {
+        let said = [
+            "check-macos has not passed",
+            "does not go on lane-b, lane-host",
+            gh,
+        ];
+        world.refuses(&["start"], &said);
+        world.refuses(&["start", GREEN], &said);
+        let error = world.deploy(&["start"]).unwrap_err();
+        assert!(!error.contains("--without"), "{error}");
+        // Leaving out lane-b leaves yardd's own Mac, which has not passed.
+        let error = world.deploy(&["start", "--without", "lane-b"]).unwrap_err();
+        assert!(error.contains("does not go on lane-host"), "{error}");
+        assert!(!error.contains("lane-b"), "{error}");
+        assert!(world.store.newest_deploy().unwrap().is_none());
+    } else {
+        let said = [
+            "check-macos has not passed",
+            "does not go on lane-b",
+            gh,
+            "--without lane-b",
+        ];
+        world.refuses(&["start"], &said);
+        world.refuses(&["start", GREEN], &said);
+        world.deploy(&["start", "--without", "lane-b"]).unwrap();
+        let first = world.store.deploy().unwrap().unwrap();
+        assert!(world.store.end_deploy(first.id, "stopped").unwrap());
+    }
 
     world.repo.no_mac_pass.store(false, Ordering::Relaxed);
     let started = world.deploy(&["start"]).unwrap();
@@ -567,6 +586,41 @@ fn a_running_deploy_keeps_the_own_repo_it_started_with() {
     world.deploy(&["start"]).unwrap();
     let next = world.store.deploy().unwrap().unwrap();
     assert_eq!(next.own_repo.as_deref(), Some("example/widgets"));
+}
+
+/// The drain's zero caps hold until the deploy ends: a raised one would start
+/// a job or a check that the restart then cuts off.
+#[test]
+fn caps_are_not_raised_on_a_drained_host() {
+    let world = world("drain-caps");
+    world.deploy(&["start"]).unwrap();
+    let deploy = world.store.deploy().unwrap().unwrap();
+    let hosts: Vec<(String, Caps)> = world
+        .server
+        .config
+        .get()
+        .hosts
+        .keys()
+        .map(|host| (host.clone(), CAPS))
+        .collect();
+    assert!(world.store.begin_drain(deploy.id, &hosts).unwrap());
+    let caps = |args: &[&str]| {
+        let words = ["yard", "--config", "c", "caps", "--host", "lane-b"];
+        let cli = crate::cli::Cli::try_parse_from(words.iter().chain(args)).unwrap();
+        world.server.caps_command(&cli.command)
+    };
+    for args in [["--builds", "1"], ["--jobs", "1"]] {
+        let error = caps(&args).unwrap_err();
+        assert!(
+            matches!(error, CliError::Deploying(_)),
+            "{args:?}: {error:?}"
+        );
+        assert_eq!(world.store.job_cap("lane-b").unwrap(), Some(0), "{args:?}");
+        let builds = world.store.caps("lane-b").unwrap().unwrap().builds;
+        assert_eq!(builds, 0, "{args:?}");
+    }
+    // Lowering a cap, or setting the lanes the drain leaves, opens nothing.
+    caps(&["--builds", "0", "--jobs", "0", "--lanes", "2"]).unwrap();
 }
 
 #[test]

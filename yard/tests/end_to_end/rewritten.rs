@@ -347,6 +347,29 @@ fn a_push_that_landed_without_its_event_is_recorded_and_the_branch_moved_with_re
 }
 
 #[test]
+fn unread_trees_do_not_prove_a_rebuild_and_do_not_keep_the_review() {
+    let world = World::new().zero_fix_ci();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    parked_at_push(&world, ticket, "x1");
+    world.git.set_parents("b1", &["c1"]);
+    world.git.set_remote_head(Some("b1"));
+    world.git.unread_trees(&["a1", "b1"]);
+    unpark(&world, ticket);
+    let before = world.record(ticket).len();
+    let report = world.conductor("lane-a").run(ticket).unwrap();
+    let Outcome::Park(report) = report.outcome else {
+        panic!("unread rebuilt head must not be accepted: {report:?}");
+    };
+    assert_eq!(report.reason, ParkReason::HeadMoved);
+    let rows = world.record(ticket)[before..].to_vec();
+    assert!(!rows.contains(&"push.rebuilt".to_string()), "{rows:?}");
+    assert_ne!(
+        world.git.current_head(&world.worktree(ticket)).unwrap(),
+        sha("b1")
+    );
+}
+
+#[test]
 fn a_rebuild_whose_branch_was_moved_but_event_lost_is_recorded_not_taken_for_new_work() {
     let world = World::new().zero_fix_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
