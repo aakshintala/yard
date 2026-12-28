@@ -115,7 +115,14 @@ impl Store {
         Ok(picks.and_then(|picks| serde_json::from_str(&picks).ok()))
     }
 
-    /// Whether the owner picked the model of run `id`'s covered thread.
+    /// Whether run `id` started on a model the owner picked. Its trouble
+    /// and its hand-up go by this: a pick changed since is for later runs.
+    pub fn run_picked(&self, id: i64) -> Result<bool, StoreError> {
+        Ok(self.run_picks(id)?.is_some_and(|picks| picks.picked))
+    }
+
+    /// Whether the owner's pick of run `id`'s covered thread now names a
+    /// model, which is what a message sent into the run goes by.
     pub fn thread_picked(&self, id: i64) -> Result<bool, StoreError> {
         match (self.run_picks(id)?, self.owner_thread_of(id)?) {
             (Some(_), Some(root)) => Ok(self.thread_pick(root)?.0 != "auto"),

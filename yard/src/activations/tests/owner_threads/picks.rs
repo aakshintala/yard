@@ -34,6 +34,31 @@ fn a_picked_model_holds_through_every_sign_and_refuses_a_hand_up() {
 }
 
 #[test]
+fn a_pick_changed_mid_run_leaves_that_runs_trouble_and_hand_up_alone() {
+    for (was, then, runs) in [("haiku", "auto", HAIKU), ("auto", "haiku", SONNET)] {
+        let picked = was != "auto";
+        for hands_up in [true, false] {
+            let h = threads();
+            let (root, id) = opened(&h);
+            settle(&h, id);
+            pick(&h, root, was, "auto");
+            h.post(OWNER, ROLE, PostKind::Post, Some(root));
+            let id = started(&h, runs);
+            pick(&h, root, then, "auto");
+            if hands_up {
+                let refused = h.store.hand_up_activation(id, "A ruling.").is_err();
+                assert_eq!(refused, picked, "{was} to {then}");
+            } else {
+                h.store
+                    .end_activation(id, failed(), &job_end(Some("exit 1"), false))
+                    .unwrap();
+                assert_eq!(moves(&h).is_empty(), picked, "{was} to {then}");
+            }
+        }
+    }
+}
+
+#[test]
 fn auto_after_a_normal_run_stays_there_and_before_one_goes_on_from_start() {
     for (first, then) in [("opus", NORMAL), ("haiku", SONNET)] {
         let h = threads();

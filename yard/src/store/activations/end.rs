@@ -181,7 +181,7 @@ impl Store {
                 "A-{id} is on your role's normal model: decide it here"
             ));
         }
-        if self.thread_picked(id)? {
+        if self.run_picked(id)? {
             return refused(format!(
                 "the owner picked this model for this thread: answer what you can and say in \
                  your reply that the rest needs Opus (A-{id} does not hand up)"
@@ -713,7 +713,7 @@ impl Store {
         if reason == EndReason::Stopped
             || !self.hand_over(id)?.wake_model
             || self.owner_thread_of(id)?.is_none()
-            || self.thread_picked(id)?
+            || self.run_picked(id)?
         {
             return Ok(());
         }
