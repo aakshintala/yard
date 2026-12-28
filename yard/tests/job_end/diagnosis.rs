@@ -618,6 +618,22 @@ fn a_blocked_job_raises_todays_parks() {
     }
 }
 
+/// A bug-labelled task must tell its author to save a new failing test first,
+/// so the repository's red-commit check does not park an otherwise fixed bug.
+#[test]
+fn a_bug_labelled_task_asks_for_a_separate_failing_test_commit() {
+    let world = World::new("bug-label-red-commit");
+    let ticket = world.ticket();
+    world.store.label(ticket, "bug", false).unwrap();
+    world.reviews_approve(ticket);
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The fix."));
+    let report = world.run(ticket);
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let started = world.jobs.started();
+    let build = started.iter().find(|spec| spec.kind == JobKind::Build).unwrap();
+    assert!(build.brief.contains("commit it alone"), "{}", build.brief);
+}
+
 /// t-1532: the diagnosis's test is committed by itself before the build, so
 /// a repo whose CI wants it failing without the fix finds it in the
 /// branch's first commit.
