@@ -1063,6 +1063,22 @@ mod tests {
         let (payload, note) = reopened(&store, fixed);
         assert_eq!(payload["fix"], json!(42));
         assert!(note.contains("PR #42"));
+
+        store
+            .append_event(fixed, "close.requested", &json!({"reason": "quiet"}))
+            .unwrap();
+        store.close_ticket(fixed).unwrap();
+        store.reopen_sighted(fixed, "a", fixed).unwrap();
+        let (payload, note) = reopened(&store, fixed);
+        assert_eq!(payload["reason"], json!("quiet"));
+        assert_eq!(payload["fix"], Value::Null);
+        assert_eq!(
+            note,
+            format!(
+                "Reopened: its test failed again\n\nTest: a, failed on {fixed}\n\
+                 Closed as quiet. It starts again at diagnose."
+            )
+        );
     }
 
     /// The `ticket.reopened` of `ticket` and the note yard posted on it.
