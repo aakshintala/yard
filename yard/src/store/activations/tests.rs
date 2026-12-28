@@ -26,7 +26,6 @@ fn activating() -> Store {
         Activating {
             wake_on: Vec::new(),
             max_parallel: 3,
-            max_minutes: 30,
             max_tokens_per_day: None,
             improve_every_hours: 0,
             always_max_bytes: 8000,

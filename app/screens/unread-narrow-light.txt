@@ -11,25 +11,25 @@ inbox-mark-all-read "" 207 162 105 24 bg=#e0e0e0 ink=#202020 label="Mark all rea
 - "Mark all read" 219 164 81 20 bg=#e0e0e0 ink=#202020
 unread-50 "" 0 186 320 100 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
 - "Surveyor" 62 198 56 20 bg=#e0e0e0 ink=#202020
-- "in #console" 122 198 116 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:43" 242 198 62 20 bg=#e0e0e0 ink=#808080
+- "in #console" 122 203 116 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:43" 242 203 62 12 bg=#e0e0e0 ink=#808080
 - "Found it: the runner keeps /run between jobs." 62 220 242 40 bg=#e0e0e0 ink=#202020
 - "Replying to: Socket test fails on the box only" 62 262 242 12 bg=#e0e0e0 ink=#606060
 - "Switchyard" 62 299 69 20 bg=#e0e0e0 ink=#202020
-- "in General" 135 299 103 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:26" 243 299 62 20 bg=#e0e0e0 ink=#808080
+- "in General" 135 304 103 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:26" 243 304 62 12 bg=#e0e0e0 ink=#808080
 - "The queue runs on the box from tonight." 62 321 242 40 bg=#e0e0e0 ink=#202020
 - "Replying to: Moving the merge queue to the box" 62 363 242 12 bg=#e0e0e0 ink=#606060
 mark-owner "" 16 400 36 36 bg=#e0e0e0 ink=#202020
 - "Y" 30 412 8 12 bg=#e0e0e0 ink=#202020
 - "You" 62 400 24 20 bg=#e0e0e0 ink=#202020
-- "Direct" 90 400 151 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:10" 245 400 59 20 bg=#e0e0e0 ink=#808080
+- "Direct" 90 405 151 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:10" 245 405 59 12 bg=#e0e0e0 ink=#808080
 - "Only for the signed writes." 62 422 242 20 bg=#e0e0e0 ink=#202020
 - "Replying to: Touch ID on every answer" 62 444 242 12 bg=#e0e0e0 ink=#606060
 - "Design" 62 481 43 20 bg=#e0e0e0 ink=#202020
-- "Direct" 109 481 130 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 12:53" 243 481 61 20 bg=#e0e0e0 ink=#808080
+- "Direct" 109 486 130 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 12:53" 243 486 61 12 bg=#e0e0e0 ink=#808080
 - "Filed t-1166: the Inbox row." 62 503 242 20 under the bar
 home-bar "" 0 502 320 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 510 58 44 bg=#e0e0e0 ink=#606060 label="Home"

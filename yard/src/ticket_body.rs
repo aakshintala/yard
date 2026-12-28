@@ -7,7 +7,7 @@
 use crate::service::console::{heading, section};
 
 /// The most characters either part may hold before the filer is warned.
-pub const PART_MAX: usize = 600;
+pub(crate) const PART_MAX: usize = 600;
 
 /// The two parts, in the order they open a body.
 const PARTS: [&str; 2] = ["Problem", "After this"];
@@ -19,7 +19,7 @@ const WHERE: &str = "file paths, function names, code and other detail go furthe
 /// One warning line for each thing wrong with `body`'s two parts: a part
 /// that is missing or blank, over [`PART_MAX`] characters, or holding code.
 /// `whose` names the text the line is about. Nothing is refused for these.
-pub fn warnings(whose: &str, body: &str) -> Vec<String> {
+pub(crate) fn warnings(whose: &str, body: &str) -> Vec<String> {
     let mut lines = Vec::new();
     for part in PARTS {
         let warn = |what: String| format!("warning: {whose}: `## {part}` {what}");
@@ -46,7 +46,7 @@ pub fn warnings(whose: &str, body: &str) -> Vec<String> {
 
 /// Why `body` does not open with `## Problem` and then `## After this`, each
 /// with text; `None` when it does. Length and code are [`warnings`]' to say.
-pub fn opening_fault(body: &str) -> Option<String> {
+pub(crate) fn opening_fault(body: &str) -> Option<String> {
     let mut headings = body.lines().filter(|line| heading(line).is_some());
     let first = body.lines().find(|line| !line.trim().is_empty());
     let [problem, after] = PARTS;

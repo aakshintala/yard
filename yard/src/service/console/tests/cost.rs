@@ -348,8 +348,28 @@ fn session_events_cost_ignores_events_before_cursor() {
     let mut large = Fixture::new("session-cursor-large", history);
     let one = small.measure(Route::SessionEvents, None);
     let ten = large.measure(Route::SessionEvents, None);
-    compare(&[], Route::SessionEvents.name(), Axis::SessionEvents, &one, &ten)
-        .unwrap_or_else(|why| panic!("{why}\n1x: {one:?}\n10x: {ten:?}"));
+    compare(
+        &[],
+        Route::SessionEvents.name(),
+        Axis::SessionEvents,
+        &one,
+        &ten,
+    )
+    .unwrap_or_else(|why| panic!("{why}\n1x: {one:?}\n10x: {ten:?}"));
+}
+
+#[test]
+fn activity_cost_ignores_unshown_ticket_events() {
+    let mut small = Fixture::new("activity-cost-small", SMALL);
+    let mut history = SMALL;
+    history.events *= 10;
+    let mut large = Fixture::new("activity-cost-large", history);
+    let baseline = small.measure(Route::Activity, None);
+    let grown = large.measure(Route::Activity, None);
+    assert!(
+        compare(&[], "/api/activity", Axis::TicketEvents, &baseline, &grown).is_ok(),
+        "activity cost grows with unshown events: 1x {baseline:?}; 10x {grown:?}"
+    );
 }
 
 #[test]
