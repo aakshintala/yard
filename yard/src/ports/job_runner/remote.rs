@@ -1081,6 +1081,10 @@ impl<R: JobRunner> ReviewRouter<'_, R> {
 }
 
 impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
+    fn await_stop(&self, ticket: crate::types::TicketId) {
+        self.lanes.await_stop(ticket);
+    }
+
     /// Whether a model job ends through `yard job end` is the lane runner's
     /// to say: the conductor's no-result retry for a build depends on it,
     /// and the trait's default would turn it off for every pass.

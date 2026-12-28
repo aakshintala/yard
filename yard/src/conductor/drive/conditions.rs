@@ -850,14 +850,27 @@ impl Conductor<'_> {
         Ok(fix_quotes::survived_fix(&self.events(ticket)?, sent))
     }
 
-    /// The jobs `yard job stop` stopped on a ticket. Its own frame keeps the
-    /// folded facts off `run_job`'s stack.
+    /// The jobs `yard job stop` stopped, with the stopper and reason for
+    /// the park's explanation. Read the stop records once.
     #[inline(never)]
     pub(super) fn stopped_jobs(
         &self,
         ticket: TicketId,
     ) -> Result<Vec<(JobId, String)>, ConductorError> {
-        Ok(Facts::fold(&self.events(ticket)?).stopped)
+        Ok(self
+            .events(ticket)?
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::JobStopped { job, by, why, .. } => {
+                    let explanation = match why.filter(|why| !why.is_empty()) {
+                        Some(why) => format!("{by}: {why}"),
+                        None => by,
+                    };
+                    Some((job, explanation))
+                }
+                _ => None,
+            })
+            .collect())
     }
 
     pub(super) fn events(&self, ticket: TicketId) -> Result<Vec<Event>, ConductorError> {

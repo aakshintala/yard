@@ -43,8 +43,13 @@
       "id": 100,
       "kind": "post",
       "model": null,
-      "picked_up": [],
-      "picked_up_by_all": false,
+      "picked_up": [
+        {
+          "at": 1796212000000,
+          "role": "flywheel"
+        }
+      ],
+      "picked_up_by_all": true,
       "question": null,
       "quote": null,
       "reactions": [],
