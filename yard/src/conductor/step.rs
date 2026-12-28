@@ -93,6 +93,8 @@ pub enum Wait {
     BuildSlot(String),
     /// Another pass over the ticket holds its pass lock on this host.
     PassRunning,
+    /// A shared-failure history comparison failed and will be retried.
+    CiHistoryRead,
     /// CI was asked to rerun the failed jobs, and the PR still shows the
     /// attempt before; read the PR again later.
     Rerun,

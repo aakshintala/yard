@@ -303,6 +303,7 @@ impl Facts {
                 },
             }
             match event {
+                Event::CiHistoryRead { .. } => {}
                 Event::Checked { commit, .. } | Event::CheckFailed { commit, .. } => {
                     match &mut same_head {
                         Some((last, count)) if *last == commit => *count += 1,
@@ -339,6 +340,9 @@ impl Facts {
                 facts.sent_back = None;
             }
             match event {
+                Event::CiHistoryRead { commit, count, run } => {
+                    facts.ci_history_failures = (*count > 0).then(|| (commit.clone(), *count, *run));
+                }
                 Event::Claimed { worktree, .. } => facts.worktree = Some(worktree.clone()),
                 Event::WorktreeRerooted { worktree, .. } => {
                     facts.worktree = Some(worktree.clone());
@@ -1538,6 +1542,7 @@ impl Facts {
                     // A plain reason is no decision the repair answers.
                     let ruling = &ruling.clone().filter(|r| crate::conductor::names_decision(r));
                     facts.member_parks.clear();
+                    facts.ci_history_failures = None;
                     facts.lost.clear();
                     facts.token_lost.clear();
                     facts.ci_fix = None;
