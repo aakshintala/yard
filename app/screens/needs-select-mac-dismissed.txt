@@ -86,7 +86,7 @@ unread-50 "" 300 637 891 100 bg=#e0e0e0 ink=#202020 label="Socket test fails on 
 - "Replying to: Socket test fails on the box only" 362 707 813 12 bg=#e0e0e0 ink=#606060
 - "Switchyard" 362 756 69 20 bg=#e0e0e0 ink=#202020
 - "in General" 435 761 674 12 bg=#e0e0e0 ink=#a0a0a0
-- "2 Dec 13:26" 1114 761 62 12 bg=#c0c0c0 ink=#e0e0e0
+- "2 Dec 13:26" 1114 761 62 12 bg=#e0e0e0 ink=#a0a0a0
 - "The queue runs on the box from tonight." 362 782 813 20 bg=#e0e0e0 ink=#a0a0a0
 - "Replying to: Moving the merge queue to the box" 362 808 813 12 empty
 mark-owner "" 316 857 36 36 empty
