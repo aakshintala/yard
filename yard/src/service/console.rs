@@ -344,8 +344,7 @@ impl Console {
                 .map_or_else(|_| "unknown".to_string(), |addr| addr.to_string());
             let answer = self.command(
                 &method,
-                content_type.as_deref(),
-                authorization.as_deref(),
+                (content_type.as_deref(), authorization.as_deref()),
                 &body,
                 &from,
                 &mut || peer_closed(stream),
@@ -634,13 +633,13 @@ impl Console {
     fn command(
         &self,
         method: &str,
-        content_type: Option<&str>,
-        authorization: Option<&str>,
+        headers: (Option<&str>, Option<&str>),
         body: &[u8],
         from: &str,
         gone: &mut dyn FnMut() -> bool,
         measured: &mut super::requests::Guard<'_>,
     ) -> Answer {
+        let (content_type, authorization) = headers;
         use super::server::{Request as Command, Response};
         // Every answer is a `Response`, so the client reads one shape.
         let error = |status: u16, message: &str| {

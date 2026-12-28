@@ -75,6 +75,29 @@ impl Guard<'_> {
     }
 }
 
+impl Drop for Guard<'_> {
+    fn drop(&mut self) {
+        let elapsed = self
+            .start
+            .zip(crate::cpu_time::thread())
+            .and_then(|(start, end)| end.checked_sub(start));
+        let mut totals = self
+            .totals
+            .totals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let total = totals.entry(std::mem::take(&mut self.kind)).or_default();
+        total.count += 1;
+        if total.count == 1 {
+            total.cpu = elapsed;
+            total.max = elapsed;
+        } else {
+            total.cpu = total.cpu.zip(elapsed).map(|(a, b)| a.saturating_add(b));
+            total.max = total.max.zip(elapsed).map(|(a, b)| a.max(b));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,28 +158,5 @@ mod tests {
         let snapshot = requests.snapshot().0;
         assert_eq!(snapshot["kinds"][0]["count"], 1);
         assert_eq!(snapshot["kinds"][0]["kind"], "GET /api/tickets/{id}");
-    }
-}
-
-impl Drop for Guard<'_> {
-    fn drop(&mut self) {
-        let elapsed = self
-            .start
-            .zip(crate::cpu_time::thread())
-            .and_then(|(start, end)| end.checked_sub(start));
-        let mut totals = self
-            .totals
-            .totals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let total = totals.entry(std::mem::take(&mut self.kind)).or_default();
-        total.count += 1;
-        if total.count == 1 {
-            total.cpu = elapsed;
-            total.max = elapsed;
-        } else {
-            total.cpu = total.cpu.zip(elapsed).map(|(a, b)| a.saturating_add(b));
-            total.max = total.max.zip(elapsed).map(|(a, b)| a.max(b));
-        }
     }
 }
