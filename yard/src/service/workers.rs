@@ -253,7 +253,10 @@ impl Listener {
             connection.close();
         };
         // A revoke reaches the connection from here, not only once it is in
-        // the table.
+        // the table, and closes it by this check.
+        if let Some(check) = self.token_check(&proof) {
+            connection.set_token_check(check);
+        }
         let _pending = self.shared.workers.register_pending(&connection);
         // From the check that no worker is connected to the connection's
         // insertion, `yard host forget` waits: the stop list and the
@@ -282,10 +285,9 @@ impl Listener {
                 Ok(false) => return refuse("the worker's token is no longer live".to_string()),
                 Err(error) => return refuse(format!("yardd could not read its store: {error}")),
             }
+            #[cfg(test)]
+            self.shared.workers.pause_after_token_use();
             expires_at = *at;
-        }
-        if let Some(check) = self.token_check(&proof) {
-            connection.set_token_check(check);
         }
         // The review worker holds no lane's work: no ticket is placed on
         // it, it has no build slots and no worktrees to forget, and a pass

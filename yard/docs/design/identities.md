@@ -2,6 +2,8 @@
 
 Status: draft 3, 2026-12-02. Makes spec 4.6 ("the owner signs in with a passkey; each role and each lane gets its own token; lanes run as their own Unix user") buildable. Items marked UNVERIFIED are claims nobody has checked.
 
+Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The unbuilt plans for a Mac as yard’s only home, browser and QR sign-in, and one GitHub App per install are not planned. Role accounts are still being built.
+
 ## 0. The one rule
 
 `yardd` decides who is asking, from a credential, never from an argument. Every request resolves to one actor before it runs. The actor is written into every record the request makes. A socket anyone in its group can open, with `--by`, `--holder` and `--from` as text the caller types, would let any process act as anyone.
@@ -454,7 +456,6 @@ A daemon has no login Keychain, so a role's tool must keep its login in a file i
 | Pi | `~/.pi/agent/auth.json` (0600), written by `/login`; or a provider's key in the environment | Supported by its pages; UNVERIFIED in a service account |
 | Antigravity | An account login goes to the Keychain, with no file form given. An API key (`GEMINI_API_KEY`) works without one | Unsupported with a subscription. With an API key, UNVERIFIED |
 | Grok Build | `grok login --device-auth`, seen to work for a lane's account on Linux. Where it keeps the login on a Mac is UNVERIFIED | Unsupported until shown |
-| Muse | None known | Unsupported |
 
 - An unsupported tool is refused for a role on a Mac home, by name, in the config check and by `yard doctor`. Yard does not unlock a Keychain, log an account in, or run the tool as the person.
 - The person makes each login once per account, so a home with four roles on Claude Code has five tokens, the lanes' included. `yard doctor` says when a login is missing.
