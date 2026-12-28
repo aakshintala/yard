@@ -57,6 +57,8 @@ pub enum Target {
     Note(String),
     Unpark(String),
     ParkMove(String),
+    /// `POST /api/tickets/{id}/comments` ([`super::comments`]).
+    Comment(String),
     /// `POST /api/decisions/{id}/retract`: `id` is the decision's name.
     Retract(String),
     /// `POST /api/decisions/{id}/confirm`: the owner confirms a pending
@@ -150,6 +152,7 @@ impl Target {
             ("roles", "notes") => Some(Target::Note(id)),
             ("tickets", "unpark") => Some(Target::Unpark(id)),
             ("tickets", "park-move") => Some(Target::ParkMove(id)),
+            ("tickets", "comments") => Some(Target::Comment(id)),
             ("decisions", "retract") => Some(Target::Retract(id)),
             ("decisions", "confirm") => Some(Target::Confirm(id)),
             ("decisions", "end") => Some(Target::End(id)),
@@ -911,6 +914,7 @@ pub fn run(
             Ok((reply, Some(post.id)))
         }
         Target::Unpark(id) => unpark_write(store, id, body),
+        Target::Comment(id) => super::comments::write(store, id, body, by),
         Target::ParkMove(id) => {
             let ParkMove { to, why, topic } = parse(body)?;
             let ticket = ticket_id(id)?;
@@ -1305,20 +1309,51 @@ fn reply_write(
     };
     // Files alone make a reply, as a screenshot on its own (D-319-1, 1).
     // The quote is stored in the reply's transaction.
-    let (post, answered) = store.joined(|| -> Result<_, Refusal> {
+    let new = NewPost {
+        sender: OWNER.to_string(),
+        addressee: to,
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: Some(reply_to),
+        body: text,
+    };
+    let (post, answered) = send_reply(store, by, id, new, &tags, &files, seen, quote)?;
+    let reply = json!({
+        "ok": true,
+        "text": reply_text(&post, answered.as_ref()),
+        "post": post.id,
+    });
+    Ok((reply, Some(post.id)))
+}
+
+/// What a reply or a comment says was done.
+pub(super) fn reply_text(post: &Post, answered: Option<&Post>) -> String {
+    match answered {
+        Some(answer) => format!("Answered {} with {}", answer.addressee, answer.body),
+        None => format!("Reply sent to {}", post.addressee),
+    }
+}
+
+/// Write the owner's reply `new` in the thread of post `id`, answering the
+/// keep-list question it types a yes or no to, in one transaction. Returns
+/// the reply and that answer.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn send_reply(
+    store: &Store,
+    by: By<'_>,
+    id: i64,
+    new: NewPost,
+    tags: &[String],
+    files: &[i64],
+    seen: Option<i64>,
+    quote: Option<i64>,
+) -> Result<(Post, Option<Post>), Refusal> {
+    store.joined(|| -> Result<_, Refusal> {
         let typed = match by.signed_writes {
             true => None,
-            false => store.typed_answer(id, quote, &text)?,
+            false => store.typed_answer(id, quote, &new.body)?,
         };
-        let new = NewPost {
-            sender: OWNER.to_string(),
-            addressee: to,
-            kind: PostKind::Post,
-            ticket: None,
-            reply_to: Some(reply_to),
-            body: text,
-        };
-        let write = || store.new_post_files(&new, &tags, &files, OWNER, seen);
+        let write = || store.new_post_files(&new, tags, files, OWNER, seen);
         let post = match &typed {
             Some(typed) => store.before_answer(&typed.question.sender, write),
             None => write(),
@@ -1347,16 +1382,7 @@ fn reply_write(
         let answer = write_answer(store, typed.question.id, typed.body)?;
         store.record_owner_write(answer.id, by.label, by.signed)?;
         Ok((post, Some(answer)))
-    })?;
-    let reply = json!({
-        "ok": true,
-        "text": match answered {
-            Some(answer) => format!("Answered {} with {}", answer.addressee, answer.body),
-            None => format!("Reply sent to {}", post.addressee),
-        },
-        "post": post.id,
-    });
-    Ok((reply, Some(post.id)))
+    })
 }
 
 /// [`run`]'s `Answer` write, in its own frame (t-470).

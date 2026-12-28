@@ -29,6 +29,7 @@ mod check_sightings;
 mod claims;
 mod close_note;
 mod close_now;
+mod comments;
 pub use close_now::{CloseDone, withdrawn_line};
 mod commitments;
 mod conditions;
