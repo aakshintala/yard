@@ -12,12 +12,16 @@ Estimate lines added plus deleted, excluding generated files, lockfiles and `*.s
 
 End the job with `yard job end <outcome> --form - <<'EOF'`, then the form, a JSON object, then `EOF`. yard says which field is wrong; correct it and rerun until it says `recorded`. Then stop: your last message is not read. Name no host, user name, token or path outside the repo in any field.
 
+The entire JSON form, including field names and punctuation, must be at most 16,384 bytes. Keep it concise without dropping required evidence.
+
 `done`, with:
 
 - `questions`: a list of the questions, each with its options; `[]` when there are none.
 - `description`: `ok`, `problem`, `after` or `problem,after`: which of the two parts the ticket is missing. Default `ok`.
-- `estimate`: the lines you expect the change to add plus delete.
+- `estimate`: a whole number from 1 to 4,294,967,295, the lines you expect the change to add plus delete. Give it even for a small change; use 1 when you expect fewer than one counted line.
 - `split`, only with an `estimate` over `split_lines` and no `questions`: 2 or 3 slices, each with `title`, `body` (`## Problem`, `## After this` for the owner, no code; `## Done when`) and `leaves` (what then works).
+
+Each question must be a nonblank string. Each split slice is an object with only `title`, `body`, and `leaves`, all nonblank strings; its body starts with a filled `## Problem`, then a filled `## After this`. Optional `traps` is a string describing what misled you.
 
 `question`, only when this pass itself needs an answer no doc gives (one about the ticket goes in `questions`): `question`, `kind` (`design`, `process` or `tools`) and `checked` (what you read).
 
@@ -39,4 +43,4 @@ For example:
 {{docs}}
 ## Ticket {{ticket}}
 
-{{brief}}
+{{brief}

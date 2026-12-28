@@ -382,7 +382,7 @@ A fresh author session (section 4) is sent the newest handoff of each earlier au
 
 `approach`, `rejected`, `traps` and `state` are strings, and a job may give each as a list of strings instead (t-2520): yard joins the items with newlines, checks the joined string against the field's limits and stores that string, so every reader gets a string. An empty list is an empty string. A list holding anything but strings is refused, as is a list in any other text field.
 
-Forms are config beside the pipeline: `[forms.<name>]` lists each field with `required`, `max_lines` or `max_bytes`, and `readers` (`pr`, `reviewer`, `author`, `role`). The shipped forms are the table above. Every text field passes the leak scan before it is stored, and a form over 16 KB is refused.
+Forms are config beside the pipeline: `[forms.<name>]` lists each field with `required`, `max_lines` or `max_bytes`, and `readers` (`pr`, `reviewer`, `author`, `role`). The shipped forms are the table above. Every text field passes the leak scan before it is stored, and a JSON form over 16,384 bytes is refused. Each job's form brief states that total limit and its applicable field shapes, so jobs can submit a valid handoff without discovering the rules by refusal (t-2738).
 
 Reason for writing it at every job end: the form is the record of the work whether or not a later session reads it, it is the only thing a fresh session has when the old one cannot be resumed, and a job cannot know at its end which of those will happen.
 
