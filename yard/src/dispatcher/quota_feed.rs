@@ -13,14 +13,15 @@ use serde_json::Value;
 
 use crate::config::Quota;
 use crate::ports::job_runner::QuotaView;
+use crate::store::pace::MAX_PERIOD_MINUTES;
 use crate::store::{QuotaReading, Store};
 use crate::types::Timestamp;
 
 /// Reads the feed at a URL: its body, or why it could not.
-pub type Fetch = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+pub(crate) type Fetch = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 
 /// The feed's reader, kept by the dispatcher across ticks.
-pub struct Reader {
+pub(crate) struct Reader {
     fetch: Fetch,
     /// The read in flight, when one is.
     pending: Option<Receiver<Result<String, String>>>,
@@ -32,7 +33,7 @@ pub struct Reader {
 }
 
 impl Reader {
-    pub fn new(fetch: Fetch) -> Reader {
+    pub(crate) fn new(fetch: Fetch) -> Reader {
         Reader {
             fetch,
             pending: None,
@@ -42,7 +43,7 @@ impl Reader {
     }
 
     /// A reader that fetches over HTTP.
-    pub fn live() -> Reader {
+    pub(crate) fn live() -> Reader {
         Reader::new(Arc::new(get))
     }
 
@@ -50,7 +51,7 @@ impl Reader {
     /// none is in flight, a feed is set, `refresh_secs` have passed since
     /// the last began and a ticket is open. A read that fails leaves the
     /// last readings, which age out.
-    pub fn turn(&mut self, store: &Store, quota: &Quota, now: Duration) {
+    pub(crate) fn turn(&mut self, store: &Store, quota: &Quota, now: Duration) {
         if let Some(pending) = &self.pending {
             let body = match pending.try_recv() {
                 Ok(body) => body,
@@ -151,20 +152,20 @@ struct Feed {
 /// and the entries that could not, each with its id and why (models.md,
 /// section 2). An unreadable provider's last stored readings stand.
 #[derive(Debug, Default, PartialEq)]
-pub struct Parsed {
-    pub readings: Vec<QuotaReading>,
-    pub unreadable: Vec<(String, String)>,
+pub(crate) struct Parsed {
+    pub(crate) readings: Vec<QuotaReading>,
+    pub(crate) unreadable: Vec<(String, String)>,
 }
 
 /// The readings a feed body gives (D-183-1): per provider one reading under
 /// its `id`, with its status, the lowest percent left and that limit's
 /// reset, and one under `<id>#<key>` for each of its quotas. The tightest
-/// limit is chosen on the percent as the feed gives it; a reading keeps
-/// its whole part, so a floor read against it is never passed by rounding
-/// up. A disabled provider gives none and is not read. A provider entry
+/// limit is chosen on the percent as the feed gives it; a reading's `left`
+/// keeps its whole part, so a floor read against it is never passed by
+/// rounding up, and `left_hundredths` keeps the fraction for the pace. A disabled provider gives none and is not read. A provider entry
 /// that cannot be read is reported in `unreadable` (t-1380), and the other
 /// providers are still read. A body not of the feed's shape is an error.
-pub fn parse(body: &str) -> Result<Parsed, String> {
+pub(crate) fn parse(body: &str) -> Result<Parsed, String> {
     let feed: Feed =
         serde_json::from_str(body).map_err(|e| format!("not the feed's shape: {e}"))?;
     rfc3339(&feed.generated_at)
@@ -190,7 +191,8 @@ pub fn parse(body: &str) -> Result<Parsed, String> {
 /// `capturedAt` and `quotas` are required, and each quota's `key` and
 /// `status`. A quota's `percentRemaining` and `resetsAt` may be absent:
 /// without a percent the quota is left out of the lowest; without a reset
-/// it has none. Either present but bad, a null included, makes the entry
+/// it has none. Its `periodMinutes` is optional: one that is not a whole
+/// number of minutes up to a year is as if absent. Either present but bad, a null included, makes the entry
 /// unreadable.
 fn provider_readings(entry: &Value, id: &str) -> Result<Vec<QuotaReading>, String> {
     let status = text(entry, "status")?;
@@ -237,6 +239,10 @@ fn provider_readings(entry: &Value, id: &str) -> Result<Vec<QuotaReading>, Strin
         );
         read.service = service.clone();
         read.label = reader_name(quota, "label");
+        read.period_minutes = quota
+            .get("periodMinutes")
+            .and_then(Value::as_i64)
+            .filter(|minutes| (1..=MAX_PERIOD_MINUTES).contains(minutes));
         readings.push(read);
     }
     let (left, resets_at) = match lowest {
@@ -282,6 +288,8 @@ fn reading(
         source: "feed".to_string(),
         service: None,
         label: None,
+        period_minutes: None,
+        left_hundredths: left.map(|left| (left * 100.0).round() as i64),
     }
 }
 

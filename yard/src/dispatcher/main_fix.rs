@@ -12,32 +12,32 @@ use crate::store::{MainFix, NewTicket, StoreError, TicketState};
 use crate::types::{CommitSha, Tier};
 
 /// How many of main's newest commits are read back for the last green run.
-pub const GREEN_LOOKBACK: usize = 30;
+pub(crate) const GREEN_LOOKBACK: usize = 30;
 
-/// The lines of a failed job's log a fix ticket quotes, from its end.
+/// The lines of a failed job's log a fix ticket quotes before cleanup.
 const OUTPUT_LINES: usize = 40;
 
 /// The bytes of one failed job's log a fix ticket quotes, at most.
 const OUTPUT_BYTES: usize = 4_000;
 
 /// Whether a red run of main, named by its key, was filed or noted already.
-pub type Filed<'a> = dyn Fn(&str) -> bool + 'a;
+pub(crate) type Filed<'a> = dyn Fn(&str) -> bool + 'a;
 
 /// What a red run of main's head shows, read once for each run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MainRun {
-    pub head: CommitSha,
+    pub(crate) head: CommitSha,
     /// The run's identity: the head and the Actions run and attempt of each
     /// failed check, so a rerun of the head is a new run.
-    pub key: String,
+    pub(crate) key: String,
     /// The failed checks on the head.
-    pub failed: Vec<Check>,
+    pub(crate) failed: Vec<Check>,
     /// The failed jobs' logs on the head.
-    pub logs: Vec<FailedLog>,
+    pub(crate) logs: Vec<FailedLog>,
     /// The commits since the last green run, newest first, the head first,
     /// and that green commit; `None` when no green commit was found in
     /// [`GREEN_LOOKBACK`] commits or they could not be read.
-    pub range: Option<(Vec<CommitSha>, CommitSha)>,
+    pub(crate) range: Option<(Vec<CommitSha>, CommitSha)>,
 }
 
 /// The key of a red run: `head#run.attempt,...` over its failed checks'
@@ -62,7 +62,7 @@ fn run_key(head: &CommitSha, failed: &[Check]) -> String {
 /// the head cannot be named or `filed` says this run was filed already, so a
 /// tick while main stays red at one run costs a few calls. `counted` are the
 /// checks that decide main's colour, which also decide the last green run.
-pub fn read_main_run(
+pub(crate) fn read_main_run(
     github: &dyn GitHub,
     repo: &str,
     counted: &[String],
@@ -78,11 +78,26 @@ pub fn read_main_run(
     if github.base_head(repo)? != Some(head.clone()) {
         return Ok(None);
     }
+    read_main_run_at(github, repo, counted, filed, head, failed)
+}
+
+/// Finish the fix-ticket reading from the dispatcher's pinned head and
+/// failed checks. Those checks and the colour were read on this exact SHA,
+/// so resolving main again would add requests and could mix two heads.
+/// Logs and the range are fetched only for a run not already filed.
+pub(crate) fn read_main_run_at(
+    github: &dyn GitHub,
+    repo: &str,
+    counted: &[String],
+    filed: &Filed<'_>,
+    head: CommitSha,
+    failed: Vec<Check>,
+) -> Result<Option<MainRun>, PortError> {
     let key = run_key(&head, &failed);
     if filed(&key) {
         return Ok(None);
     }
-    let logs = github.failed_logs(repo, &head)?;
+    let logs = github.ended_failed_logs(repo, &head)?;
     // The range is the ticket's help, not its trigger: a read that fails
     // leaves it unknown.
     let range = match last_green(github, repo, &head, counted) {
@@ -131,7 +146,11 @@ impl Dispatcher {
     /// Main of `repo` is red by its `main_checks` and its push run has
     /// finished: file its fix, or note the run on the open fix that lists
     /// one of its failing names, once for each head.
-    pub(super) fn file_main_fix(&self, repo: &str) -> Result<(), Box<dyn std::error::Error>> {
+    pub(super) fn file_main_fix(
+        &self,
+        repo: &str,
+        reading: &crate::ports::github::MainReading,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let filed = |key: &str| {
             // A store that cannot say reads as filed: the next tick asks
             // again, and nothing is filed twice.
@@ -141,7 +160,7 @@ impl Dispatcher {
         let named: &[String] = settings.map_or(&[], |settings| {
             main_counted(&settings.main_checks, &settings.required_checks)
         });
-        let Some(run) = self.lanes.main_run(repo, named, &filed)? else {
+        let Some(run) = self.lanes.main_run_from(repo, named, &filed, reading)? else {
             return Ok(());
         };
         let counted = |name: &str| named.is_empty() || named.iter().any(|check| check == name);
@@ -202,7 +221,7 @@ impl Dispatcher {
             0 | 1 => String::new(),
             n => format!(" and {} more", n - 1),
         };
-        let new = NewTicket {
+        let mut new = NewTicket {
             github_issue: None,
             repo: repo.to_string(),
             title: format!("Main is red at {head}: {first}{more}"),
@@ -214,8 +233,67 @@ impl Dispatcher {
             tier: Tier::Normal,
         };
         let why = format!("main of {} is red at {head}", cut_name(repo, 60));
-        self.store
-            .file_main_fix(&new, &run.head.0, &run.key, &names, &why)?;
+        self.store.joined::<_, StoreError>(|| {
+            // Recheck inside the transaction before creating uploads.
+            if self.store.main_run_filed(repo, &run.key)? {
+                return Ok(());
+            }
+            let limits = crate::settings::file_limits(&self.config, &self.store);
+            let mut files = Vec::new();
+            for log in &logs {
+                if excerpt(&log.log) == log.log.trim_end() {
+                    continue;
+                }
+                let mut start = log.log.len().saturating_sub(limits.max_bytes as usize);
+                while !log.log.is_char_boundary(start) {
+                    start += 1;
+                }
+                match self.store.add_file(
+                    &format!("{}.log", log.job),
+                    &log.log.as_bytes()[start..],
+                    crate::store::YARDD,
+                    &limits,
+                ) {
+                    Ok(file) => {
+                        new.body.push_str(&format!(
+                            "\n\nFull log of `{}`: `yard file get {} --out \"$TMPDIR/{}.log\"`.",
+                            log.job, file.id, log.job
+                        ));
+                        if start > 0 {
+                            new.body.push_str(&format!(
+                                " Only the last {} bytes were kept (file size limit).",
+                                log.log.len() - start
+                            ));
+                        }
+                        files.push(file.id);
+                    }
+                    Err(_) => new.body.push_str(&format!(
+                        "\n\nFull log of `{}` was not kept: the file store refused it.",
+                        log.job
+                    )),
+                }
+            }
+            if let Some(ticket) =
+                self.store
+                    .file_main_fix(&new, &run.head.0, &run.key, &names, &why)?
+                && !files.is_empty()
+            {
+                for files in files.chunks(10) {
+                    // A self-addressed evidence post has no role recipient or tags.
+                    let post = self.store.new_post(&crate::store::NewPost {
+                        sender: crate::store::YARDD.to_string(),
+                        addressee: Some(crate::store::YARDD.to_string()),
+                        kind: crate::store::PostKind::Post,
+                        ticket: Some(ticket),
+                        reply_to: None,
+                        body: "Failed main run logs".to_string(),
+                    })?;
+                    self.store
+                        .attach_files(post.id, files, crate::store::YARDD)?;
+                }
+            }
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -310,9 +388,9 @@ fn body(
     }
     for log in logs {
         text.push_str(&format!(
-            "Output of `{}`, its last lines:\n\n```\n{}\n```\n\n",
+            "Output of `{}`, before post-job cleanup:\n\n```\n{}\n```\n\n",
             log.job,
-            tail(&log.log)
+            excerpt(&log.log)
         ));
     }
     text.push_str(
@@ -339,13 +417,69 @@ fn noted(run: &MainRun, checks: &[&Check], names: &[String], added: &[String]) -
     text
 }
 
-/// The end of a job's log: its last [`OUTPUT_LINES`] lines, cut to
-/// [`OUTPUT_BYTES`] from the end.
+/// Failure contexts share one per-job budget; never reach back beyond
+/// the failed step's Run group. Logs without Actions errors use the tail.
+fn excerpt(log: &str) -> String {
+    let lines: Vec<&str> = log.lines().collect();
+    let errors: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, line)| line.contains("##[error]").then_some(i))
+        .collect();
+    if errors.is_empty() {
+        return tail(log).to_string();
+    }
+    let mut selected = std::collections::BTreeSet::new();
+    let mut bytes = 0;
+    // Work backwards in rounds so each failure gets its nearest context
+    // before an earlier step can spend the entire budget.
+    let starts: Vec<usize> = errors
+        .iter()
+        .map(|&end| {
+            (0..=end)
+                .rev()
+                .find(|&i| lines[i].contains("##[group]Run "))
+                .unwrap_or(0)
+        })
+        .collect();
+    for distance in 0..OUTPUT_LINES {
+        for (&end, &start) in errors.iter().zip(&starts) {
+            let Some(i) = end.checked_sub(distance).filter(|&i| i >= start) else {
+                continue;
+            };
+            if selected.contains(&i) || selected.len() == OUTPUT_LINES {
+                continue;
+            }
+            if bytes + lines[i].len() < OUTPUT_BYTES {
+                selected.insert(i);
+                bytes += lines[i].len() + 1;
+            }
+        }
+    }
+    selected
+        .into_iter()
+        .map(|i| lines[i])
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The end of the log before GitHub Actions' post-job cleanup, bounded by
+/// [`OUTPUT_LINES`] and [`OUTPUT_BYTES`].
 fn tail(log: &str) -> &str {
-    let lines: Vec<&str> = log.trim_end().lines().collect();
-    let from = lines.len().saturating_sub(OUTPUT_LINES);
-    let skipped: usize = lines[..from].iter().map(|line| line.len() + 1).sum();
-    let mut text = log.trim_end().get(skipped..).unwrap_or_default();
+    let log = log
+        .split_inclusive('\n')
+        .scan(0, |offset, line| {
+            let start = *offset;
+            *offset += line.len();
+            Some((start, line))
+        })
+        .find(|(_, line)| line.contains("Post job cleanup:") || line.contains("Post job cleanup."))
+        .map_or(log, |(start, _)| &log[..start]);
+    let trimmed = log.trim_end();
+    let line_count = trimmed.lines().count();
+    let from = line_count.saturating_sub(OUTPUT_LINES);
+    let skipped: usize = trimmed.split_inclusive('\n').take(from).map(str::len).sum();
+    let mut text = &trimmed[skipped..];
     if text.len() > OUTPUT_BYTES {
         let mut start = text.len() - OUTPUT_BYTES;
         while !text.is_char_boundary(start) {

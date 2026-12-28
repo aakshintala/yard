@@ -15,16 +15,17 @@ use std::io;
 use std::path::Path;
 
 /// The copy of a run's report in its job dir.
-pub const FILE: &str = "test-report.xml";
+pub(crate) const FILE: &str = "test-report.xml";
 
 /// What a run's report says.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Report {
+pub(crate) enum Report {
     /// The tests it records as failed (a `<failure>` or `<error>`) and as
     /// passed (neither, nor `<skipped>`), each once, in report order.
     Read {
         failed: Vec<String>,
         passed: Vec<String>,
+        build_failed: Vec<String>,
     },
     /// The run left no report.
     Missing,
@@ -34,7 +35,7 @@ pub enum Report {
 
 impl Report {
     /// The report the run whose job dir is `dir` left.
-    pub fn of_dir(dir: &Path) -> Report {
+    pub(crate) fn of_dir(dir: &Path) -> Report {
         let text = match fs::read(dir.join(FILE)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Report::Missing,
             Err(error) => return Report::Unreadable(error.to_string()),
@@ -43,24 +44,36 @@ impl Report {
                 Err(_) => return Report::Unreadable("not UTF-8".to_string()),
             },
         };
-        match parse(&text) {
-            Ok((failed, passed)) => Report::Read { failed, passed },
+        match parse_with_build_failures(&text) {
+            Ok((failed, passed, build_failed)) => Report::Read {
+                failed,
+                passed,
+                build_failed,
+            },
             Err(reason) => Report::Unreadable(reason),
         }
     }
 
     /// The tests it records as failed; none when it could not be read.
-    pub fn failed(&self) -> Vec<String> {
+    pub(crate) fn failed(&self) -> Vec<String> {
         match self {
             Report::Read { failed, .. } => failed.clone(),
             _ => Vec::new(),
         }
     }
 
-    /// Whether it records `test` as passed; never when it could not be read.
-    pub fn passes(&self, test: &str) -> bool {
+    /// Failed cases whose own output reports that their build failed.
+    pub(crate) fn build_failed(&self) -> Vec<String> {
         match self {
-            Report::Read { failed, passed } => {
+            Report::Read { build_failed, .. } => build_failed.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether it records `test` as passed; never when it could not be read.
+    pub(crate) fn passes(&self, test: &str) -> bool {
+        match self {
+            Report::Read { failed, passed, .. } => {
                 passed.iter().any(|t| t == test) && !failed.iter().any(|t| t == test)
             }
             _ => false,
@@ -68,7 +81,7 @@ impl Report {
     }
 
     /// What the check's result records when it could not be read.
-    pub fn problem(&self) -> Option<String> {
+    pub(crate) fn problem(&self) -> Option<String> {
         match self {
             Report::Read { .. } => None,
             Report::Missing => Some("test report missing".to_string()),
@@ -79,7 +92,7 @@ impl Report {
 
 /// Remove a report left at `cwd/path` before a run, so the run's own is the
 /// only one read. A directory there is left alone.
-pub fn clear(cwd: &Path, path: &str) -> io::Result<()> {
+pub(crate) fn clear(cwd: &Path, path: &str) -> io::Result<()> {
     let report = cwd.join(path);
     if !inside(cwd, report.parent().unwrap_or(cwd))? {
         return Err(outside());
@@ -110,7 +123,7 @@ fn outside() -> io::Error {
 
 /// Copy the report a run left at `cwd/path` into its job dir `dir`; nothing
 /// when it left none.
-pub fn keep(cwd: &Path, path: &str, dir: &Path) -> io::Result<()> {
+pub(crate) fn keep(cwd: &Path, path: &str, dir: &Path) -> io::Result<()> {
     let report = cwd.join(path);
     if !inside(cwd, &report)? {
         return Err(outside());
@@ -128,13 +141,23 @@ pub fn keep(cwd: &Path, path: &str, dir: &Path) -> io::Result<()> {
 /// looks like a result is never read as one. Err when the text is not
 /// well-formed XML, its root is not `<testsuites>` or `<testsuite>`, or a
 /// testcase has no name.
-pub fn parse(xml: &str) -> Result<(Vec<String>, Vec<String>), String> {
+#[cfg(test)]
+pub(crate) fn parse(xml: &str) -> Result<(Vec<String>, Vec<String>), String> {
+    parse_with_build_failures(xml).map(|(failed, passed, _)| (failed, passed))
+}
+
+/// Failed, passed, and build-caused failed test names.
+type ParsedCases = (Vec<String>, Vec<String>, Vec<String>);
+
+fn parse_with_build_failures(xml: &str) -> Result<ParsedCases, String> {
     let mut failed: Vec<String> = Vec::new();
+    let mut build_failed: Vec<String> = Vec::new();
     let mut passed: Vec<String> = Vec::new();
     let mut stack: Vec<String> = Vec::new();
     let mut root = false;
     // The open testcase: its name, depth, and whether it failed or skipped.
     let mut case: Option<(String, usize, bool, bool)> = None;
+    let mut case_start = None;
     let mut rest = xml;
     'next: while let Some(at) = rest.find('<') {
         text(&rest[..at], !stack.is_empty())?;
@@ -162,6 +185,13 @@ pub fn parse(xml: &str) -> Result<(Vec<String>, Vec<String>), String> {
             }
             if let Some((test, depth, failure, skipped)) = case.take() {
                 if depth == stack.len() {
+                    if failure
+                        && case_start.take().is_some_and(|start| {
+                            build_failed_output(&xml[start..xml.len() - rest.len()])
+                        })
+                    {
+                        build_failed.push(test.clone());
+                    }
                     record(&mut failed, &mut passed, test, failure, skipped);
                 } else {
                     case = Some((test, depth, failure, skipped));
@@ -170,6 +200,7 @@ pub fn parse(xml: &str) -> Result<(Vec<String>, Vec<String>), String> {
             rest = &body[end + 1..];
             continue;
         }
+        let start = xml.len() - rest.len();
         let (name, attrs, empty, after) = tag(&rest[1..])?;
         rest = after;
         if stack.is_empty() {
@@ -194,7 +225,10 @@ pub fn parse(xml: &str) -> Result<(Vec<String>, Vec<String>), String> {
                 .ok_or("a testcase has no name")?;
             match empty {
                 true => record(&mut failed, &mut passed, test, false, false),
-                false => case = Some((test, stack.len(), false, false)),
+                false => {
+                    case_start = Some(start);
+                    case = Some((test, stack.len(), false, false));
+                }
             }
         }
         if !empty {
@@ -211,7 +245,17 @@ pub fn parse(xml: &str) -> Result<(Vec<String>, Vec<String>), String> {
         return Err(format!("<{open}> is never closed"));
     }
     text(rest, false)?;
-    Ok((failed, passed))
+    Ok((failed, passed, build_failed))
+}
+
+/// Whether captured output explicitly reports a failed build.
+pub(crate) fn build_failed_output(output: &str) -> bool {
+    output.lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains("error: could not compile")
+            || lower.contains("did not build:")
+            || lower.contains("build failed")
+    })
 }
 
 /// Text between tags: only white space outside the root element, and valid

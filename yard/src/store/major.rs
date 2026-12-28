@@ -14,7 +14,7 @@
 //! Edit it for: Minor and major decisions (`docs/design/roles.md`, section 2b).
 
 mod charter_changes;
-pub mod charter_diff;
+pub(crate) mod charter_diff;
 mod setting_approval;
 
 use std::path::Path;
@@ -59,7 +59,7 @@ pub(super) fn objected(p: &str) -> String {
 
 /// What a reply's first line makes of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DecisionVerdict {
+pub(crate) enum DecisionVerdict {
     /// `RATIFIED <id>`.
     Ratified,
     /// `OBJECTION <id>`.
@@ -67,7 +67,7 @@ pub enum DecisionVerdict {
 }
 
 impl DecisionVerdict {
-    pub fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             DecisionVerdict::Ratified => "RATIFIED",
             DecisionVerdict::Objection => "OBJECTION",
@@ -85,7 +85,7 @@ impl DecisionVerdict {
 /// The decision a verdict line names: by post id (`<n>` or `P-<n>`), or by
 /// the name its text gives it, `DECISION-<word>-<n>` (t-1010).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DecisionRef {
+pub(crate) enum DecisionRef {
     Post(i64),
     Name(String),
 }
@@ -94,7 +94,7 @@ impl DecisionRef {
     /// Whether `root` is the decision this names: its id, or a name its
     /// thread title or body carries as a whole token (D-1010-1). `title` is
     /// the thread's stored title, `""` when a rename never set one.
-    pub fn names(&self, root: &Post, title: &str) -> bool {
+    pub(crate) fn names(&self, root: &Post, title: &str) -> bool {
         match self {
             DecisionRef::Post(id) => root.id == *id,
             DecisionRef::Name(name) => decision_names(title)
@@ -141,7 +141,7 @@ fn decision_names(text: &str) -> impl Iterator<Item = &str> {
 /// its first word is `RATIFIED` or `OBJECTION`; an error when the rest of
 /// the line is not one decision id (`<n>`, `P-<n>` or
 /// `DECISION-<word>-<n>`). `None` for any other reply.
-pub fn verdict_line(body: &str) -> Option<Result<(DecisionVerdict, DecisionRef), String>> {
+pub(crate) fn verdict_line(body: &str) -> Option<Result<(DecisionVerdict, DecisionRef), String>> {
     let first = body
         .lines()
         .next()
@@ -178,7 +178,8 @@ pub fn verdict_line(body: &str) -> Option<Result<(DecisionVerdict, DecisionRef),
 
 /// The lines below a ratification's first line: its conditions, trimmed;
 /// empty for a bare `RATIFIED <id>`.
-pub fn conditions(body: &str) -> &str {
+#[cfg(test)]
+pub(crate) fn conditions(body: &str) -> &str {
     body.split_once('\n').map_or("", |(_, rest)| rest.trim())
 }
 
@@ -186,13 +187,13 @@ pub fn conditions(body: &str) -> &str {
 /// activation has: `Read at <12 hex>.` or `Read at: none.`, the line right
 /// under its one-line opening paragraph. A decision written with the line
 /// first is taken too.
-pub fn reads_at(body: &str) -> bool {
+pub(crate) fn reads_at(body: &str) -> bool {
     read_at_line(body).is_some()
 }
 
 /// The `Read at` line `reads_at` takes in `body`, as its index among the
 /// lines and the line itself, `\r` trimmed: one of the first two lines.
-pub fn read_at_line(body: &str) -> Option<(usize, &str)> {
+pub(crate) fn read_at_line(body: &str) -> Option<(usize, &str)> {
     body.lines()
         .take(2)
         .map(|line| line.trim_end_matches('\r'))
@@ -210,7 +211,7 @@ pub fn read_at_line(body: &str) -> Option<(usize, &str)> {
 
 /// Whether a decision stands now (section 2b).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DecisionStanding {
+pub(crate) enum DecisionStanding {
     /// In force: a minor decision, or a major one its ratifier ratified.
     Stands,
     /// A major decision its ratifier, named, has not ratified.
@@ -228,7 +229,7 @@ fn refused(reason: impl Into<String>) -> StoreError {
 impl Store {
     /// The newest decision that replaces post `id` and stands, as
     /// `yard read --decisions` counts it: none while no replacement stands.
-    pub fn replaced_by(&self, id: i64) -> Result<Option<i64>, StoreError> {
+    pub(crate) fn replaced_by(&self, id: i64) -> Result<Option<i64>, StoreError> {
         use rusqlite::OptionalExtension as _;
         let sql = format!(
             "SELECT r.id FROM posts r WHERE r.replaces = ?1 AND {} ORDER BY r.id DESC LIMIT 1",
@@ -242,7 +243,7 @@ impl Store {
 
     /// The role whose charter `body` is a diff of: a `---` and `+++` header
     /// pair naming the charter file `[roles.<name>] charter` names, and hunks.
-    pub fn charter_of(&self, body: &str) -> Option<String> {
+    pub(crate) fn charter_of(&self, body: &str) -> Option<String> {
         let diffed = Path::new(charter_diff::target(body)?);
         self.routing
             .charters
@@ -255,7 +256,7 @@ impl Store {
     /// applies to that charter as the file now stands: the test the `improve`
     /// scope's charter exception makes, so a body that only looks like a diff
     /// is a general decision.
-    pub fn charter_edit_of(&self, body: &str) -> Option<String> {
+    pub(crate) fn charter_edit_of(&self, body: &str) -> Option<String> {
         let role = self.charter_of(body)?;
         let text = std::fs::read_to_string(self.routing.charters.get(&role)?).ok()?;
         charter_diff::patch(&text, body).ok()?;
@@ -349,7 +350,7 @@ impl Store {
     }
 
     /// Where decision `post` stands now.
-    pub fn decision_standing(&self, post: &Post) -> Result<DecisionStanding, StoreError> {
+    pub(crate) fn decision_standing(&self, post: &Post) -> Result<DecisionStanding, StoreError> {
         let (replaced, ratified, objected): (bool, bool, bool) = self.conn.query_row(
             &format!(
                 "SELECT {}, EXISTS (SELECT 1 FROM posts v WHERE v.topic = p.id
@@ -373,7 +374,10 @@ impl Store {
 
     /// When decision post `post` came into force: its posting time, and for a
     /// major decision the time of its ratification (none while it awaits one).
-    pub fn decision_in_force_at(&self, post: &Post) -> Result<crate::types::Timestamp, StoreError> {
+    pub(crate) fn decision_in_force_at(
+        &self,
+        post: &Post,
+    ) -> Result<crate::types::Timestamp, StoreError> {
         if !post.decision.as_ref().is_some_and(|reach| reach.major) {
             return Ok(post.at);
         }
@@ -604,19 +608,13 @@ mod tests {
     fn replacement_lookup_does_not_scan_unrelated_posts() {
         let (mut store, _) = store();
         store
-            .atomically(|| {
-                for _ in 0..2_000 {
-                    store.new_post(&NewPost {
-                        sender: "surveyor".into(),
-                        addressee: Some("flywheel".into()),
-                        kind: PostKind::Post,
-                        ticket: None,
-                        reply_to: None,
-                        body: "unrelated".into(),
-                    })?;
-                }
-                Ok::<_, StoreError>(())
-            })
+            .conn
+            .execute(
+                "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM n WHERE x < 2000)
+             INSERT INTO posts (at, sender, addressee, kind, body)
+             SELECT ?1, 'surveyor', 'flywheel', 'post', 'unrelated' FROM n",
+                [store.now().0],
+            )
             .unwrap();
         let work = crate::store::testing::count_work(&mut store);
         let before = work.taken().1;

@@ -40,7 +40,7 @@ pub enum EndReason {
 
 impl EndReason {
     /// Whether an activation that ended so is started once more.
-    pub fn retried(self) -> bool {
+    pub(crate) fn retried(self) -> bool {
         matches!(
             self,
             EndReason::Unsettled
@@ -57,17 +57,17 @@ impl EndReason {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Declared {
     /// `settled` or `waiting`.
-    pub end: EndReason,
+    pub(crate) end: EndReason,
     /// The name it waits on, for `waiting`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub on: Option<String>,
+    pub(crate) on: Option<String>,
     /// Its `--why` line.
-    pub why: String,
-    pub at: Timestamp,
+    pub(crate) why: String,
+    pub(crate) at: Timestamp,
     /// The post `yard topic pass` was made on, when the declaration is a
     /// pass (D-1142-1; an alias of `--settled`).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub post: Option<i64>,
+    pub(crate) post: Option<i64>,
 }
 
 /// What `yard activation end` declares.
@@ -104,23 +104,28 @@ pub enum Exit {
 pub struct Ended {
     pub log: Option<String>,
     /// Last stderr line, read by the local activation runner for the host hold.
-    pub startup_error: Option<String>,
+    pub(crate) startup_error: Option<String>,
     /// The job's reported total; None when it reported none.
     pub tokens: Option<u64>,
-    pub tokens_in: Option<u64>,
-    pub tokens_out: Option<u64>,
-    pub cache_read: Option<u64>,
-    pub cache_write: Option<u64>,
+    pub(crate) tokens_in: Option<u64>,
+    pub(crate) tokens_out: Option<u64>,
+    pub(crate) cache_read: Option<u64>,
+    pub(crate) cache_write: Option<u64>,
     /// The job's wall time as its record gives it.
-    pub wall_ms: Option<u64>,
-    pub cost_usd: Option<f64>,
+    pub(crate) wall_ms: Option<u64>,
+    pub(crate) cost_usd: Option<f64>,
     /// Whether `cost_usd` is the harness session's total so far (P-467).
-    pub cost_per_session: Option<bool>,
+    pub(crate) cost_per_session: Option<bool>,
     /// The context in tokens the job's newest turn read (section 10).
-    pub last_context: Option<u64>,
+    pub(crate) last_context: Option<u64>,
     /// How many of its owner messages, counted from the last, the session
     /// was not seen to take; None when the job did not say.
-    pub owner_unread: Option<u32>,
+    pub(crate) owner_unread: Option<u32>,
+    /// How the job's harness ended when not well, as `Usage::failure` says.
+    pub(crate) failure: Option<String>,
+    /// When one shell command first failed twice with the same error text,
+    /// in milliseconds since the epoch.
+    pub(crate) repeated_error_at: Option<i64>,
 }
 
 // A cost is read from JSON, which has no NaN.
@@ -130,7 +135,37 @@ impl Store {
     /// `yard activation hand-up` (D-1777-1 point 3): running activation
     /// `id` leaves its subject to the normal model, which follows its clean
     /// exit. Refused from a run already on it.
-    pub fn hand_up_activation(&self, id: i64, why: &str) -> Result<(), StoreError> {
+    pub(crate) fn hand_up_activation(&self, id: i64, why: &str) -> Result<(), StoreError> {
+        self.hand_up(id, why, false)
+    }
+
+    /// [`Store::hand_up_activation`] for an earlier answer the owner said
+    /// was wrong (`--corrected`).
+    pub(crate) fn hand_up_corrected(&self, id: i64, why: &str) -> Result<(), StoreError> {
+        self.hand_up(id, why, true)
+    }
+
+    fn hand_up(&self, id: i64, why: &str, corrected: bool) -> Result<(), StoreError> {
+        let tx = self.transaction()?;
+        let why = self.check_hand_up(id, why)?;
+        self.conn.execute(
+            "UPDATE activations SET hand_up = ?2 WHERE id = ?1",
+            params![id, why],
+        )?;
+        // In an owner's thread this is the move, unless one is recorded
+        // already: the first sign stored stands.
+        let sign = match corrected {
+            true => "corrected",
+            false => "asked",
+        };
+        self.record_run_move(id, sign)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The reason of a hand-up by run `id`, refused from one that may make
+    /// none.
+    pub(in crate::store) fn check_hand_up(&self, id: i64, why: &str) -> Result<String, StoreError> {
         let refused = |why: String| Err(StoreError::Activation(why));
         let why = why.trim();
         if why.is_empty() || why.contains(['\n', '\r']) || why.len() > DECLARED_WHY_MAX {
@@ -138,7 +173,6 @@ impl Store {
                 "--why is one line of 1 to {DECLARED_WHY_MAX} bytes"
             ));
         }
-        let tx = self.transaction()?;
         if self.activation(id)?.state != ActivationState::Running {
             return refused(format!("A-{id} is not running"));
         }
@@ -147,12 +181,7 @@ impl Store {
                 "A-{id} is on your role's normal model: decide it here"
             ));
         }
-        self.conn.execute(
-            "UPDATE activations SET hand_up = ?2 WHERE id = ?1",
-            params![id, why],
-        )?;
-        tx.commit()?;
-        Ok(())
+        Ok(why.to_string())
     }
 
     /// `yard activation end` (section 3; D-1156-1): running activation `id`
@@ -162,7 +191,7 @@ impl Store {
     /// whose cause yardd closes, another alert not ended, or a commitment
     /// not done or dropped; an improve run settles by its report.
     /// `--waiting-on` names a configured role or the owner.
-    pub fn declare_activation_end(
+    pub(crate) fn declare_activation_end(
         &self,
         id: i64,
         declare: &Declare,
@@ -297,6 +326,22 @@ impl Store {
                 _ => None,
             },
             SubjectKind::Due => {
+                if subject.wake == Some(Wake::Sweep) {
+                    let open: Vec<String> = self
+                        .current_sweep_items(id)?
+                        .iter()
+                        .filter(|item| item.needs_answer())
+                        .map(crate::store::SweepItem::name)
+                        .collect();
+                    return Ok((!open.is_empty()).then(|| {
+                        format!(
+                            "still open: {}: unpark, answer, close or write a yard note on each stopped ticket, \
+                             reply to each alert, and mark each reminder done or drop it \
+                             with yard commitment",
+                            open.join(", ")
+                        )
+                    }));
+                }
                 // A plain due subject is the commitment itself; a repeating
                 // trigger's fire is its due post, which opens with the
                 // commitment's name.
@@ -367,7 +412,7 @@ impl Store {
     /// `crate::activations`); a second in a row alerts `owner` instead. A `stopped` end starts
     /// nothing. Another end with a new event on the subject while it ran
     /// queues a new activation.
-    pub fn end_activation(
+    pub(crate) fn end_activation(
         &self,
         id: i64,
         exit: Exit,
@@ -443,6 +488,32 @@ impl Store {
         );
         self.session_ended(row.session_id, now, run, row.resumed)?;
         let subject = row.subject()?;
+        let role_restart = reason == EndReason::Stopped
+            && self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM activation_role_restarts WHERE activation = ?1)",
+                [id],
+                |row| row.get::<_, bool>(0),
+            )?;
+        self.conn.execute(
+            "DELETE FROM activation_role_restarts WHERE activation = ?1",
+            [id],
+        )?;
+        let mut answered_owner = false;
+        if role_restart {
+            for root in self.subject_roots(&row.role, subject, row.ticket)? {
+                answered_owner |= self.conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM posts p LEFT JOIN posts parent ON parent.id = p.reply_to
+                     WHERE p.activation = ?1 AND p.reply_to IS NOT NULL AND p.topic = ?2
+                       AND (parent.sender = 'owner' OR p.addressee = 'owner'
+                            OR EXISTS(SELECT 1 FROM json_each(p.tags) WHERE value = 'owner')
+                            OR EXISTS(SELECT 1 FROM posts o WHERE (o.id = ?2 OR o.topic = ?2)
+                                      AND o.id < p.id AND o.sender = 'owner')))",
+                    params![id, root],
+                    |row| row.get::<_, bool>(0),
+                )?;
+            }
+        }
+        let restart_unanswered = role_restart && !answered_owner;
         // A role that runs well again ends its failed-twice alerts
         // (console-api.md, Alerts a role acts on).
         if matches!(reason, EndReason::Settled | EndReason::Waiting) {
@@ -473,18 +544,40 @@ impl Store {
             }
             _ => None,
         };
-        // A run that handed up, or was sent what needs the normal model, is
-        // followed by one run on it, in place of any restart or resume.
+        // A run that handed up, was sent what needs the normal model, or
+        // showed trouble in an owner's thread is followed by one run on it,
+        // in place of any restart or resume.
+        self.record_move_of_ended_run(id, ended.repeated_error_at)?;
+        self.move_on_trouble(&row, reason, ended)?;
         let hand = self.hand_over(id)?;
         if hand.moves() {
             self.move_session_to_normal(id)?;
         }
-        // Alert and reminder runs are never restarted: what they leave
-        // returns to a later sweep. Nor is a preparation run: its status note
-        // follows its first end, whatever that was (t-1772).
+        // Ordinary batches return their members to a later sweep. A failed
+        // handed-over run instead gets its own restart for the owed ruling.
+        // Preparation runs always end after their first run (t-1772).
         let reminders = self.is_reminder_run(subject)?;
         let prep = subject.kind == SubjectKind::StatusPrep;
-        if subject.kind == SubjectKind::Alerts || reminders || prep {
+        let handed_failure = hand.handed_from.is_some()
+            && matches!(reason, EndReason::Failed | EndReason::Timeout)
+            && (subject.kind == SubjectKind::Alerts || reminders);
+        if (subject.kind == SubjectKind::Alerts || reminders || prep) && !handed_failure {
+            if restart_unanswered {
+                let next = self.insert_activation(
+                    &row.role,
+                    subject,
+                    row.ticket,
+                    row.uncapped,
+                    YARDD,
+                    None,
+                    row.standup,
+                )?;
+                self.carry_owner_cause(id, next, true)?;
+                self.wake_ended_kept()?;
+                let row = self.activation(id)?;
+                tx.commit()?;
+                return Ok(row);
+            }
             if let Some(writes) = &writes {
                 let (card, more) = crate::store::alerts::writes_list::compacted_card(
                     &row.role,
@@ -514,10 +607,12 @@ impl Store {
         let attached = self.thread_attached(&row)?;
         // An event came while it ran: whatever it ended as, it starts a
         // fresh one (section 5). A stop dropped the ones before it.
-        let mut follow_up = row.again;
+        let mut follow_up = row.again || restart_unanswered;
         // Its ticket or subject is over, or is itself a failure alert: a
         // failed end alerts no one and restarts nothing (D-1075-1).
-        let over = reason.retried() && self.subject_settled(&row, subject)?;
+        let over = reason.retried()
+            && !handed_failure
+            && self.subject_settled(&row, subject, reason == EndReason::Timeout)?;
         if over {
             follow_up = false;
         } else if reason.retried() {
@@ -556,10 +651,28 @@ impl Store {
                         && before.is_none());
                 }
             };
+            // A shared part can contain alerts even after they were answered;
+            // inspect its frozen membership before returning anything to a sweep.
+            let has_alert = handed_failure
+                && subject.wake == Some(Wake::Sweep)
+                && self.conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM role_batch_members WHERE batch = ?1 AND kind = 'alert' AND handed = 0)",
+                    [subject.id],
+                    |row| row.get::<_, bool>(0),
+                )?;
+            if second_try && handed_failure {
+                if reminders {
+                    self.end_reminder_run(subject, reason)?;
+                } else {
+                    self.end_alert_batch(subject.id.unwrap_or_default())?;
+                }
+            }
             match second_try {
                 // A failure alert's own activation alerts no one, however
                 // it ends twice, and restarts no more (D-1075-1, 4).
-                true if self.subject_is_alert(subject)? => {}
+                true if subject.kind == SubjectKind::Alerts
+                    || has_alert
+                    || self.subject_is_alert(subject)? => {}
                 true => self.failed_twice(&row, subject, reason, writes.as_deref())?,
                 false => {
                     if let Some(writes) = &writes {
@@ -602,12 +715,12 @@ impl Store {
                 &row.role,
                 subject,
                 row.ticket,
-                self.owner_post_uncapped(None, Some(id))?,
+                (restart_unanswered && row.uncapped) || self.owner_post_uncapped(None, Some(id))?,
                 YARDD,
                 None,
                 row.standup,
             )?;
-            self.carry_owner_cause(id, next, false)?;
+            self.carry_owner_cause(id, next, restart_unanswered)?;
             if hand.moves() {
                 self.set_handed_from(next, id)?;
             }
@@ -622,6 +735,42 @@ impl Store {
         let row = self.activation(id)?;
         tx.commit()?;
         Ok(row)
+    }
+
+    /// Move `row`'s owner thread up when its run on a cheaper model showed
+    /// trouble (roles.md section 10, "Owner threads"): a repeated command
+    /// failure, or an end `failed`, `timeout` or `unsettled` that neither
+    /// the harness nor the host caused.
+    fn move_on_trouble(
+        &self,
+        row: &Activation,
+        reason: EndReason,
+        ended: &Ended,
+    ) -> Result<(), StoreError> {
+        let id = row.id;
+        if reason == EndReason::Stopped
+            || !self.hand_over(id)?.wake_model
+            || self.owner_thread_of(id)?.is_none()
+        {
+            return Ok(());
+        }
+        // A usage limit, a harness process that died, a lost lease, or a
+        // launch that used nothing is not the model's doing.
+        let interrupted = matches!(ended.failure.as_deref(), Some("limit" | "cut" | "lost"))
+            || (reason == EndReason::Failed && ended.tokens == Some(0));
+        let failed = !interrupted
+            && matches!(
+                reason,
+                EndReason::Failed | EndReason::Timeout | EndReason::Unsettled
+            );
+        let sign = match (ended.repeated_error_at.is_some(), failed) {
+            (true, _) => "repeated_error",
+            (false, true) => "run_failed",
+            (false, false) => return Ok(()),
+        };
+        self.conn
+            .execute("UPDATE activations SET to_normal = 1 WHERE id = ?1", [id])?;
+        self.record_run_move(id, sign)
     }
 
     /// `row` ended badly twice: raise its role's failed-twice alert, or add
@@ -720,15 +869,22 @@ impl Store {
         &self,
         row: &Activation,
         subject: Subject,
+        timeout: bool,
     ) -> Result<bool, StoreError> {
         if subject.kind == SubjectKind::Due
-            && subject.wake.is_none()
+            && matches!(subject.wake, None | Some(Wake::Fire))
             && let Some(id) = subject.id
         {
-            return Ok(matches!(
-                self.commitment(id)?.state,
-                CommitmentState::Done | CommitmentState::Dropped
-            ));
+            let commitment = match subject.wake {
+                Some(Wake::Fire) => self.fire_commitment(id)?,
+                _ => Some(self.commitment(id)?),
+            };
+            if let Some(commitment) = commitment {
+                return Ok(matches!(
+                    commitment.state,
+                    CommitmentState::Done | CommitmentState::Dropped
+                ));
+            }
         }
         if let Some(ticket) = row.ticket
             && self.ticket(ticket)?.state == TicketState::Closed
@@ -746,12 +902,32 @@ impl Store {
                     && post.kind == PostKind::Alert
                     && post.sender == YARDD
                     && post.addressee == row.role;
-                self.refuse_settled(root).is_err()
-                    || (!yardd_alert
+                // An ordinary run on a stand-up answers the owner's new
+                // request; the stand-up's earlier close does not answer it.
+                let ordinary_standup =
+                    row.standup.is_none() && self.standup_of_topic(root)?.is_some();
+                let cutoff = if subject.kind == SubjectKind::Topic {
+                    self.conn.query_row(
+                        "SELECT COALESCE(MAX(id), ?1) FROM posts
+                         WHERE (id = ?1 OR topic = ?1) AND sender != ?2 AND at <= ?3",
+                        params![root, row.role, row.queued_at.0],
+                        |row| row.get::<_, i64>(0),
+                    )?
+                } else {
+                    id
+                };
+                (!ordinary_standup && self.refuse_settled(root).is_err())
+                    || (timeout
+                        && row
+                            .declared
+                            .as_ref()
+                            .is_some_and(|declared| declared.end == EndReason::Settled))
+                    || (!timeout
+                        && !yardd_alert
                         && self.conn.query_row(
-                            "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
+                            "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?3
                                         AND (reply_to = ?2 OR topic = ?2))",
-                            params![row.role, id],
+                            params![row.role, id, cutoff],
                             |row| row.get(0),
                         )?)
             }
@@ -829,7 +1005,7 @@ impl Store {
                 false => EndReason::Failed,
             });
         }
-        let reminders = subject.wake == Some(Wake::Reminders);
+        let reminders = matches!(subject.wake, Some(Wake::Reminders | Wake::Sweep));
         let wake = subject.kind == SubjectKind::Due && subject.wake.is_some() && !reminders;
         // A `wake_on` match has nothing to settle: a clean exit settles it,
         // any other is `unsettled` (D-169-1, 5).
@@ -914,6 +1090,10 @@ impl Store {
                 }
                 !parked
             }
+            SubjectKind::Due if subject.wake == Some(Wake::Sweep) => !self
+                .current_sweep_items(id)?
+                .iter()
+                .any(crate::store::SweepItem::needs_answer),
             SubjectKind::Due if reminders => {
                 self.current_reminders(id)?.iter().all(|one| one.repeat)
             }
@@ -1010,7 +1190,9 @@ impl Store {
                 self.commitment(id)?.state,
                 CommitmentState::Open | CommitmentState::Fired
             ),
-            SubjectKind::Due if subject.wake == Some(Wake::Reminders) => false,
+            SubjectKind::Due if matches!(subject.wake, Some(Wake::Reminders | Wake::Sweep)) => {
+                false
+            }
             SubjectKind::Due => true,
             SubjectKind::Alerts
             | SubjectKind::Improve
@@ -1058,7 +1240,7 @@ impl Store {
                  SELECT at, id AS post FROM posts p
                  WHERE activation = ?1 AND sender = ?2
                    AND (ticket IS NULL OR ticket IS ?3)
-                   AND (addressee NOT IN (?2, 'all')
+                   AND (addressee NOT IN (?2, 'all', '')
                         OR (addressee = 'all' AND ?3 IS NOT NULL AND ticket = ?3
                             AND EXISTS (SELECT 1 FROM post_recipients r
                                         WHERE r.post = p.id

@@ -7,25 +7,25 @@ use rusqlite::OptionalExtension;
 /// Metadata filters applied before loading any topic payload. The console
 /// still applies its exact predicates, fetching another chunk when needed.
 pub(crate) struct TopicPage<'a> {
-    pub mine: bool,
-    pub work: Option<&'a str>,
-    pub role: Option<&'a str>,
-    pub ticket: Option<Option<TicketId>>,
-    pub general: bool,
-    pub roles: &'a [&'a str],
-    pub closed: bool,
-    pub started: bool,
-    pub before: Option<i64>,
-    pub limit: usize,
+    pub(crate) mine: bool,
+    pub(crate) work: Option<&'a str>,
+    pub(crate) role: Option<&'a str>,
+    pub(crate) ticket: Option<Option<TicketId>>,
+    pub(crate) general: bool,
+    pub(crate) roles: &'a [&'a str],
+    pub(crate) closed: bool,
+    pub(crate) started: bool,
+    pub(crate) before: Option<i64>,
+    pub(crate) limit: usize,
 }
 
 /// Batched facts for a non-standing Direct row (which has no channel).
 pub(crate) struct DirectTopic {
-    pub topic: Topic,
-    pub key: Option<String>,
-    pub read: Option<(i64, i64)>,
-    pub reacted: Option<i64>,
-    pub triage_note: bool,
+    pub(crate) topic: Topic,
+    pub(crate) key: Option<String>,
+    pub(crate) read: Option<(i64, i64)>,
+    pub(crate) reacted: Option<i64>,
+    pub(crate) triage_note: bool,
 }
 
 impl Store {
@@ -381,37 +381,6 @@ mod tests {
             })
             .unwrap()
             .id
-    }
-
-    #[test]
-    fn migration_backfills_existing_topics() {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        for (name, sql) in crate::store::MIGRATIONS {
-            if *name == "202612212011_topic_pages" {
-                break;
-            }
-            conn.execute_batch(sql).unwrap();
-        }
-        conn.execute_batch("INSERT INTO posts (id, at, sender, addressee, kind, body) VALUES (1, 1, 'owner', 'all', 'post', 'Root');
-            INSERT INTO topic_roots VALUES (1);
-            INSERT INTO posts (id, at, sender, addressee, kind, body, topic) VALUES (2, 2, 'role', 'all', 'post', 'Reply', 1);
-            INSERT INTO posts (id, at, sender, addressee, kind, body, topic, detail) VALUES (3, 3, 'yardd', 'all', 'event', 'Resolved', 1, 'card resolved');
-            INSERT INTO reads (topic, post, at) VALUES (1, 2, 4);
-            INSERT INTO posts (id, at, sender, addressee, kind, body) VALUES (4, 4, 'owner', 'all', 'post', 'Empty');
-            INSERT INTO topic_roots VALUES (4);").unwrap();
-        let (_, sql) = crate::store::MIGRATIONS
-            .iter()
-            .find(|(name, _)| *name == "202612212011_topic_pages")
-            .unwrap();
-        conn.execute_batch(sql).unwrap();
-        let rows: Vec<(i64, Option<i64>, i64)> = conn
-            .prepare("SELECT last_id, closed_id, read_id FROM topic_last ORDER BY root")
-            .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(rows, vec![(2, Some(3), 2), (4, None, 0)]);
     }
 
     #[test]

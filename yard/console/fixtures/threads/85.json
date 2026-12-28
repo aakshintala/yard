@@ -69,16 +69,10 @@
       "picked_up_by_all": true,
       "files": [],
       "reactions": [],
-      "folded": false
+      "folded": false,
+      "model": null
     }
   ],
-  "summary": {
-    "text": null,
-    "upto": null,
-    "at": null,
-    "pending": false,
-    "error": null
-  },
   "continues": {
     "id": 80,
     "title": "Sign-in page wording"
@@ -106,5 +100,8 @@
   "direct_in": null,
   "direct_role": null,
   "direct_split": false,
-  "standup": null
+  "standup": null,
+  "model_pick": null,
+  "effort_pick": null,
+  "model_now": null
 }

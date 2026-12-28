@@ -6,27 +6,36 @@ impl LiveJobRunner {
     /// Resolve what policy decides about a job: for a model job its model,
     /// after the cross-family rule, and its filled brief; for a check the
     /// repo's check settings.
-    pub fn prepare(&self, spec: &JobSpec) -> Result<Order, PortError> {
+    pub(crate) fn prepare(&self, spec: &JobSpec) -> Result<Order, PortError> {
         self.prepare_refusing(spec, &self.config.harness.refuse)
     }
 
     /// [`LiveJobRunner::prepare`] for a host that refuses the harnesses
     /// `refused`: no entry on one of them is picked, and an activation
     /// whose model runs on one is refused.
-    pub fn prepare_refusing(&self, spec: &JobSpec, refused: &[String]) -> Result<Order, PortError> {
+    pub(crate) fn prepare_refusing(
+        &self,
+        spec: &JobSpec,
+        refused: &[String],
+    ) -> Result<Order, PortError> {
         let mut order = self.prepare_order(spec, refused)?;
         // Every model session yardd starts, on every harness, is told to
         // run its commands in the foreground (harness.md, section 1). It
         // rides beside the prompt, not in it: a resume replaces the prompt,
         // and the supervisor puts the section first, before the brief and `ending`.
-        if order.prompt.is_some() {
+        // A warm-up sends its one fixed message and nothing beside it.
+        if order.prompt.is_some() && !order.warm_up {
             let every = self.config.briefs.read(EVERY_JOB_BRIEF).map_err(failed)?;
             // The CPU rule reaches every lane: a repo's `every-job.md`
             // replaces the first file, never this one (t-979).
-            let cpu = crate::briefs::Briefs::from(self.config.briefs.shared.clone())
-                .read(HOST_CPU_BRIEF)
-                .map_err(failed)?;
-            order.every_job = Some(format!("{}\n\n{}\n", every.trim_end(), cpu.trim_end()));
+            let shared = crate::briefs::Briefs::from(self.config.briefs.shared.clone());
+            let cpu = shared.read(HOST_CPU_BRIEF).map_err(failed)?;
+            let mut section = format!("{}\n\n{}", every.trim_end(), cpu.trim_end());
+            if matches!(spec.kind, JobKind::Build | JobKind::Fix | JobKind::Diagnose) {
+                let worktree = shared.read(JOB_WORKTREE_BRIEF).map_err(failed)?;
+                section.push_str(&format!("\n\n{}", worktree.trim_end()));
+            }
+            order.every_job = Some(format!("{section}\n"));
         }
         if let Some(model) = &order.model {
             order.harness = self.config.harness.serving(model);
@@ -71,10 +80,14 @@ impl LiveJobRunner {
             every_job: None,
             system: None,
             role_tools: None,
+            warm_up: false,
             auto_mode_settings: None,
             owner_messages: Vec::new(),
             token_limit: spec.token_limit,
             measure_build: false,
+            resume_session: None,
+            policy: None,
+            check_log: None,
         };
         if spec.kind == JobKind::Check {
             let mut check = CheckOrder {
@@ -121,14 +134,28 @@ impl LiveJobRunner {
             order.auto_mode_settings = job.auto_mode_settings.clone();
             order.owner_messages = job.owner_messages.clone();
             order.job_timeout_ms = Some(job.timeout_ms);
-            order.env = vec![
-                ("YARD_ACTIVATION".to_string(), job.id.to_string()),
-                ("YARD_TOKEN".to_string(), job.token.clone()),
-                (
-                    "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
-                    job.compact_window_tokens.to_string(),
-                ),
-            ];
+            order.warm_up = job.warm_up;
+            order.env = vec![(
+                "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
+                job.compact_window_tokens.to_string(),
+            )];
+            // A warm-up is no activation and reaches `yardd` as nobody.
+            if !job.warm_up {
+                order.env.splice(
+                    0..0,
+                    [
+                        ("YARD_ACTIVATION".to_string(), job.id.to_string()),
+                        ("YARD_TOKEN".to_string(), job.token.clone()),
+                    ],
+                );
+            }
+            // The role's output cap, for Claude Code's own limit on the output
+            // one command reads back (roles.md section 1); none when unset.
+            if let Some(chars) = job.command_output_max_chars {
+                order
+                    .env
+                    .push(("BASH_MAX_OUTPUT_LENGTH".to_string(), chars.to_string()));
+            }
             // The five-minute cache is set for this run only; `1h` is Claude Code's
             // own default and sets nothing (roles.md section 1).
             if job.prompt_cache.as_deref() == Some("5m") {
@@ -191,6 +218,16 @@ impl LiveJobRunner {
         };
         let briefs = &self.config.briefs;
         let mut template = briefs.read(&name).map_err(failed)?;
+        if matches!(spec.kind, JobKind::Build | JobKind::Fix)
+            && spec.conflict.is_none()
+            && spec.merge_review.is_none()
+            && spec.repair.is_none()
+        {
+            let rules = crate::briefs::Briefs::from(briefs.shared.clone())
+                .read(TESTS_BRIEF)
+                .map_err(failed)?;
+            template = format!("{}\n\n{template}", rules.trim_end());
+        }
         // A first review leads with the code-review method, from the
         // shipped briefs alone; the review brief follows and wins (t-1210).
         if spec.kind == JobKind::Review && spec.conflict.is_none() && spec.merge_review.is_none() {
@@ -245,7 +282,13 @@ impl LiveJobRunner {
             let none = failure.log.is_empty() && failure.tests.is_empty();
             let details = match none && failure.running.is_none() {
                 true => String::new(),
-                false => repair_section(details, failure, &output),
+                false => {
+                    let mut named = failure.clone();
+                    if job_log(&self.config.state, &named.log).is_err() {
+                        named.log.clear();
+                    }
+                    repair_section(details, &named, &output)
+                }
             };
             // A repair that resumes the session that wrote the code is
             // sent the failure, what is new and how to end: it holds the
@@ -285,7 +328,7 @@ impl LiveJobRunner {
 
     /// Start the job `order` describes under `key`: write its job dir once,
     /// then start its supervisor. A job already started under `key` is kept.
-    pub fn launch(&self, key: &str, order: &Order) -> Result<JobHandle, PortError> {
+    pub(crate) fn launch(&self, key: &str, order: &Order) -> Result<JobHandle, PortError> {
         check_key(key)?;
         if let Some(started) = self.find(key)? {
             return Ok(started);
@@ -306,7 +349,7 @@ impl LiveJobRunner {
             // leaves no inputs behind, so the fresh start under this key is
             // not bound to the resume's order.
             if let Some(from) = &order.resume {
-                self.resumable_id(from)?;
+                self.resumable(from, order)?;
             }
             self.write_order(key, order)?;
             if order.kind == JobKind::Helper {
@@ -421,7 +464,7 @@ impl LiveJobRunner {
     /// Leave a [`STOPPED`] tombstone under `key`, and under a check's base
     /// key, when nothing was ever launched there, then stop it as
     /// [`JobRunner::stop`] does: a launch handled later starts nothing.
-    pub fn tombstone(&self, key: &str, kind: JobKind) -> Result<(), PortError> {
+    pub(crate) fn tombstone(&self, key: &str, kind: JobKind) -> Result<(), PortError> {
         check_key(key)?;
         if !self.dir(key).is_dir() {
             self.write_dir(key, |temp| {
@@ -452,6 +495,13 @@ impl LiveJobRunner {
     /// Stop a job and, for a check, its base run and the base checkout.
     pub(super) fn stop_job_and_base(&self, key: &str) -> Result<(), PortError> {
         self.stop_run(key)?;
+        // The wait on a check that wanted a token has ended, so nothing else
+        // would clear what says that it goes on.
+        let marker = self.dir(key).join(TOKEN_LOST);
+        if marker.exists() {
+            remove_if_present(&self.dir(key).join(BASE_WAIT))?;
+            remove_if_present(&marker)?;
+        }
         // The dir went while it was stopped, or under the read of its kind:
         // nothing is left to stop.
         if self.kind_if_present(key)? != Some(JobKind::Check) {
@@ -527,7 +577,8 @@ impl LiveJobRunner {
     }
 
     /// How long the model job `key` has left before its order's timeout,
-    /// counted from when its supervisor took the job dir: `None` when the
+    /// counted from when its supervisor took the job dir, its waits for build
+    /// slots left out as [`slot_waits::allowed`] counts them: `None` when the
     /// order sets none, or the job dir holds no order or no lock.
     pub(super) fn time_left(&self, key: &str) -> Result<Option<Duration>, PortError> {
         let Some(limit) = self.job_timeout_ms(key)? else {
@@ -539,7 +590,9 @@ impl LiveJobRunner {
             started => started.map_err(io_failed(&lock))?,
         };
         let ran = started.elapsed().unwrap_or_default();
-        Ok(Some(Duration::from_millis(limit).saturating_sub(ran)))
+        let waited = slot_waits::total(&self.dir(key).join(slot_waits::DIR));
+        let allowed = slot_waits::allowed(Duration::from_millis(limit), waited);
+        Ok(Some(allowed.saturating_sub(ran)))
     }
 
     /// The timeout the order in the job dir `key` sets, in milliseconds.
@@ -557,7 +610,8 @@ impl LiveJobRunner {
         let marker = dir.join(TIMED_OUT);
         if !marker.exists() {
             let limit = self.job_timeout_ms(key)?.unwrap_or(0);
-            let note = supervise::timeout_note(Duration::from_millis(limit));
+            let waited = slot_waits::total(&dir.join(slot_waits::DIR));
+            let note = supervise::timeout_note(Duration::from_millis(limit), waited);
             let _ = supervise::append(&dir.join("stderr"), &format!("\n{note}"));
             supervise::write_atomic(&marker, &note).map_err(io_failed(&marker))?;
         }
@@ -565,6 +619,22 @@ impl LiveJobRunner {
         let lock = read(&lock)?.ok_or_else(|| failed(format!("no lock under key {key}")))?;
         self.end(key, &lock, "timeout", "the job ran past its timeout")?;
         Ok(JobState::Failed)
+    }
+
+    /// Whether the check `key` cannot start its next run because this runner
+    /// lost its token in a restart: a run with none would fail to
+    /// authenticate. Marks it [`TOKEN_LOST`]: its wait ends there, and goes
+    /// on once the gate gives it a new token ([`JobRunner::give_token`]).
+    /// One the gate gives none ends as failed with `token_lost`, and the
+    /// conductor runs it again as a new job (D-497-1).
+    fn token_missing(&self, key: &str) -> Result<bool, PortError> {
+        let marker = self.dir(key).join(TOKEN_LOST);
+        if !self.lost_token(key) {
+            remove_if_present(&marker)?;
+            return Ok(false);
+        }
+        fs::write(&marker, "").map_err(io_failed(&marker))?;
+        Ok(true)
     }
 
     /// Wait for a check. A check that failed as a run (see [`CheckEnd`]) is
@@ -594,6 +664,10 @@ impl LiveJobRunner {
         let Some(ended) = self.supervised(key, timeout)? else {
             return Ok(None);
         };
+        // Not a pass or a failure: its result reads as lost.
+        if self.order_unread(key) {
+            return Ok(Some(JobState::Failed));
+        }
         if check_state(&ended) == JobState::Succeeded {
             return Ok(Some(JobState::Succeeded));
         }
@@ -603,6 +677,9 @@ impl LiveJobRunner {
         let failed = if end == CheckEnd::Failed && !self.builds_alone(key) {
             let rerun = rerun_key(key);
             if !self.dir(&rerun).join("lock").exists() {
+                if self.token_missing(key)? {
+                    return Ok(Some(JobState::Failed));
+                }
                 self.start_rerun(key, &rerun)?;
             }
             let left = timeout.saturating_sub(begun.elapsed());
@@ -613,6 +690,18 @@ impl LiveJobRunner {
             // `check_tests` that matches none of them) leaves it failed.
             let failed = self.after_rerun(key)?.failed;
             if check_state(&again) == JobState::Succeeded && failed.is_empty() {
+                // With no named tests, a build error is still a failed check,
+                // not evidence that the check itself is flaky.
+                let first_log = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
+                let no_named_report = self
+                    .report(key)
+                    .is_none_or(|report| report.failed().is_empty());
+                if no_named_report
+                    && crate::ports::job_runner::test_report::build_failed_output(&first_log)
+                {
+                    self.stop_base(key)?;
+                    return Ok(Some(JobState::Failed));
+                }
                 self.stop_base(key)?;
                 return Ok(Some(JobState::Succeeded));
             }
@@ -650,15 +739,9 @@ impl LiveJobRunner {
             return Ok(Some(JobState::Failed));
         }
         let base = base_key(key);
-        // A check whose token this runner lost in a restart gets no base
-        // run: one with no token would fail to authenticate. The check
-        // fails marked `token_lost`, and the conductor runs it again as a
-        // new job with a fresh token (D-497-1). A base run already started
-        // keeps going.
-        if !self.dir(&base).join("lock").exists() && self.lost_token(key) {
-            let marker = self.dir(key).join(TOKEN_LOST);
-            fs::write(&marker, "").map_err(io_failed(&marker))?;
-            self.stop_base(key)?;
+        self.drop_interrupted_base(key)?;
+        // A base run this runner started keeps going: it has its token.
+        if !self.dir(&base).join("lock").exists() && self.token_missing(key)? {
             return Ok(Some(JobState::Failed));
         }
         let left = timeout.saturating_sub(begun.elapsed());

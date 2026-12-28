@@ -8,33 +8,35 @@ home-list "" 0 109 300 647 bg=#e0e0e0 ink=#202020
 needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
-- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
-- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
-- "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
+recent "" 0 145 300 36 bg=#e0e0e0 ink=#202020 label="Recent"
+- "Recent" 16 153 43 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 181 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
 - "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
-- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
-- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
-- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
-working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
-- "Coordinator" 48 434 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 438 5 12 bg=#e0e0e0 ink=#202020
-idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
-- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
-working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
-- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
-stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
-- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
-- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
-- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
-home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
-- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
-- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
-home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
-- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+- "Identities" 48 293 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 297 5 12 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 401 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 429 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 483 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 470 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 474 5 12 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 521 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 508 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 559 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 546 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 597 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 584 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 622 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 651 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 691 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 695 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 727 268 20 bg=#e0e0e0 ink=#202020
 side-settings "" 5 756 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 side-glance "" 49 756 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
@@ -82,19 +84,28 @@ select-217 "" 300 565 891 64 bg=#e0e0e0 ink=#202020 label="Fiber's main is red"
 inbox-unread "Unread" 300 643 70 12 bg=#e0e0e0 ink=#808080
 inbox-mark-all-read "" 1078 637 105 24 bg=#e0e0e0 ink=#202020 label="Mark all read"
 - "Mark all read" 1090 639 81 20 bg=#e0e0e0 ink=#202020
-unread-50 "" 300 661 891 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "#console" 316 669 859 12 bg=#e0e0e0 ink=#808080
-- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 316 683 859 40 bg=#e0e0e0 ink=#202020
-- "Surveyor: Found it: the runner keeps /run between jobs." 316 725 859 12 bg=#e0e0e0 ink=#606060
-- "General" 316 753 859 12 bg=#e0e0e0 ink=#404040
-- "Moving the merge queue to the box." 316 767 859 20 bg=#e0e0e0 ink=#202020
-- "Switchyard: The queue runs on the box from tonight." 316 789 859 12 bg=#e0e0e0 ink=#e0e0e0
-- "Flywheel" 316 817 859 12 empty
-- "Should every answer ask for Touch ID?" 316 831 859 20 empty
-- "You: Only for the signed writes." 316 853 859 12 empty
-- "Direct" 316 881 859 12 empty
-- "Design" 316 895 859 20 empty
-- "Design: Filed t-1166: the Inbox row." 316 917 859 12 empty
+unread-50 "" 300 661 891 80 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "Surveyor" 362 673 56 20 bg=#e0e0e0 ink=#202020
+- "in #console" 422 673 687 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:43" 1113 673 62 20 bg=#e0e0e0 ink=#808080
+- "Found it: the runner keeps /run between jobs." 362 695 813 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Socket test fails on the box only" 362 717 813 12 bg=#e0e0e0 ink=#606060
+- "Switchyard" 362 754 69 20 bg=#e0e0e0 ink=#202020
+- "in General" 435 754 674 20 bg=#e0e0e0 ink=#202040
+- "2 Dec 13:26" 1114 754 62 20 bg=#e0e0e0 ink=#202040
+- "The queue runs on the box from tonight." 362 776 813 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Moving the merge queue to the box" 362 798 813 12 cut by the foot ink=#606369ff
+mark-owner "" 316 835 36 36 empty
+- "Y" 330 847 8 12 empty
+- "You" 362 835 24 20 empty
+- "Direct" 390 835 722 20 empty
+- "2 Dec 13:10" 1116 835 59 20 empty
+- "Only for the signed writes." 362 857 813 20 empty
+- "Replying to: Touch ID on every answer" 362 879 813 12 empty
+- "Design" 362 916 43 20 empty
+- "Direct" 409 916 701 20 empty
+- "2 Dec 12:53" 1114 916 61 20 empty
+- "Filed t-1166: the Inbox row." 362 938 813 20 empty
 select-bar "" 300 751 892 41 bg=#e0e0e0 ink=#202020
 - "Select all" 328 762 56 20 bg=#e0e0e0 ink=#202020
 dismiss-chosen "" 1092 760 84 24 bg=#e0e0e0 ink=#202020 label="Dismiss 2"

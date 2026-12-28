@@ -6,8 +6,8 @@
 //! fold, at its root's `at` (D-844-1).
 
 use rune::{El, Tx, col, el, row, text};
-use rune_kit::{Kit, Markdown};
 use rune_kit::markdown::MissingImage;
+use rune_kit::{Kit, Markdown};
 
 use super::entry::{entry_with, marked_sign};
 use super::{Channel, find, hm, home, keep, mark_of};
@@ -22,7 +22,7 @@ use crate::ui::{Fit as _, Screen, State, links};
 
 /// What a read of the standing topic found: its top-level posts after the root.
 pub(super) struct Standing {
-    pub posts: Result<Vec<Post>, ReadError>,
+    pub(crate) posts: Result<Vec<Post>, ReadError>,
 }
 
 /// Reads the standing topic `page` names, when it names one. It tells `yardd` nothing: the owner
@@ -174,7 +174,7 @@ pub(super) enum Item<'a> {
 }
 
 impl Item<'_> {
-    pub fn at(&self) -> i64 {
+    pub(crate) fn at(&self) -> i64 {
         match self {
             Item::Thread(r) => r.at,
             Item::Message(p) => p.at,
@@ -263,7 +263,16 @@ pub(super) fn message(
                 direct: true,
             };
             let root = markdown(p, at, nav, k);
-            el().w_full().child(entry_with(&as_row(p, t), None, origin, nav, k, phone, false, Some(root)))
+            el().w_full().child(entry_with(
+                &as_row(p, t),
+                None,
+                origin,
+                nav,
+                k,
+                phone,
+                false,
+                Some(root),
+            ))
         }
         None => {
             let marked = c.unread_marks.contains(&p.id);
@@ -343,7 +352,7 @@ fn alone(
         .child(crate::ui::image::face::button(
             mark_of(nav, &p.sender, 28.0, k),
             &p.sender,
-            nav.and_then(|n| n.picture(&p.sender)),
+            nav.and_then(|n| n.drawn(&p.sender)),
             28.0,
         ))
         .child(body);
@@ -387,28 +396,32 @@ pub(super) fn markdown(p: &Post, at: At, nav: Option<&Nav>, k: &Kit) -> El {
 }
 
 /// Draw the text of a post, including a channel's locally shortened root.
-pub(super) fn markdown_text(body: &str, repo: Option<&str>, at: At, nav: Option<&Nav>, k: &Kit) -> El {
+pub(super) fn markdown_text(
+    body: &str,
+    repo: Option<&str>,
+    at: At,
+    nav: Option<&Nav>,
+    k: &Kit,
+) -> El {
     let shown = links::link(body, &links::Known::of(nav, None, repo));
     el().key(format!("body-{}", at.post))
         .w_full()
         .min_w(0.0)
         .on_selection_change(post_actions::selected(at))
-        .child(
-        crate::ui::theme::select_tree(
+        .child(crate::ui::theme::select_tree(
             crate::ui::tables::build(
-Markdown::new(&shown)
-                .scroll_wide(true)
-                .html_as_text(true)
-                .wrap_anywhere(true)
-                .missing_image(MissingImage::AltText)
-                .selectable(!post_actions::phone())
-                .on_link_tx(links::press),
-&shown,
-k,
-),
+                Markdown::new(&shown)
+                    .scroll_wide(true)
+                    .html_as_text(true)
+                    .wrap_anywhere(true)
+                    .missing_image(MissingImage::AltText)
+                    .selectable(!post_actions::phone())
+                    .on_link_tx(links::press),
+                &shown,
+                k,
+            ),
             k,
-        ),
-    )
+        ))
 }
 
 #[cfg(test)]

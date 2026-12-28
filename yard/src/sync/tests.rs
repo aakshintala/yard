@@ -146,6 +146,56 @@ fn under_only_label_an_unlabelled_issue_makes_a_ticket_once_labelled() {
 }
 
 #[test]
+fn changes_during_a_listing_are_revisited_on_the_next_poll() {
+    use crate::types::Timestamp;
+    use std::cell::Cell;
+
+    // Both a formerly ineligible issue and an already listed stale issue
+    // must be read again when another listed issue has a later timestamp.
+    for was_eligible in [false, true] {
+        let (store, clock) = store();
+        let github = FakeCodeHost::new();
+        let start = Timestamp(1_800_000_000_000);
+        clock.step(start);
+        github.set_time(Timestamp(start.0 - 20_000));
+        github.add_issue(issue(1, "member", &["yard"]));
+        if !was_eligible {
+            store
+                .set_poll_since(
+                    REPO,
+                    &github_time(Timestamp(start.0 - 10_000)),
+                    Some("yard"),
+                )
+                .unwrap();
+        }
+        github.set_time(Timestamp(start.0 + 25_000));
+        github.add_issue(issue(2, "member", &["yard"]));
+        let calls = Cell::new(0);
+        super::poll(&store, &config(), &github, REPO, &same, &|| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                github.set_time(Timestamp(start.0 + 20_000));
+                github.edit_issue(IssueNumber(1), |issue| {
+                    issue.title = "Changed during listing".into()
+                });
+            }
+            true
+        })
+        .unwrap();
+        run_poll(&store, &github);
+        let id = store
+            .ticket_for_issue(REPO, IssueNumber(1))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            store.ticket(id).unwrap().title,
+            "Changed during listing",
+            "was_eligible={was_eligible}"
+        );
+    }
+}
+
+#[test]
 fn an_outside_issue_becomes_one_ticket_across_two_polls() {
     let (store, _clock) = store();
     let github = FakeCodeHost::new();
@@ -1644,6 +1694,85 @@ fn a_hold_set_again_starts_the_quiet_clock_over() {
 }
 
 #[test]
+fn a_new_sighting_on_a_github_reopened_merged_issue_reopens_its_ticket() {
+    let (store, _clock) = store();
+    let github = FakeCodeHost::new();
+    github.add_issue(issue(1, "member", &["yard"]));
+    let id = run_poll(&store, &github).made[0];
+    triage(&store, id);
+    store
+        .append_event(id, "merge.done", &json!({"commit": "fixed-head"}))
+        .unwrap();
+    finish_close(&store, &github, id);
+    github.set_issue_state(IssueNumber(1), IssueState::Open);
+    github.add_comment(
+        IssueNumber(1),
+        comment(
+            1,
+            "tester",
+            "Failed again on fixed-head, which contains the fix.",
+        ),
+    );
+
+    run_poll(&store, &github);
+
+    assert_eq!(
+        github.issue_state(REPO, IssueNumber(1)).unwrap(),
+        IssueState::Open,
+        "yard must not close the issue again after a new authorized sighting"
+    );
+    assert_eq!(store.ticket(id).unwrap().state, TicketState::Open);
+    assert_eq!(named(&store, id, "ticket.reopened").len(), 1);
+}
+
+#[test]
+fn merged_issue_reopen_without_new_authorized_sighting_is_undone() {
+    let (store, _clock) = store();
+    let github = FakeCodeHost::new();
+    github.add_issue(issue(1, "member", &["yard"]));
+    let id = run_poll(&store, &github).made[0];
+    triage(&store, id);
+    store
+        .append_event(id, "merge.done", &json!({"commit": "fixed-head"}))
+        .unwrap();
+    finish_close(&store, &github, id);
+    github.set_issue_state(IssueNumber(1), IssueState::Open);
+    github.add_comment(IssueNumber(1), comment(1, "member", "Please reopen."));
+    run_poll(&store, &github);
+    assert_eq!(store.ticket(id).unwrap().state, TicketState::Closed);
+    assert_eq!(
+        github.issue_state(REPO, IssueNumber(1)).unwrap(),
+        IssueState::Closed
+    );
+    assert!(named(&store, id, "ticket.reopened").is_empty());
+}
+
+#[test]
+fn sighting_on_head_without_fix_leaves_merged_issue_closed() {
+    let (store, _clock) = store();
+    let github = FakeCodeHost::new();
+    github.add_issue(issue(1, "member", &["yard"]));
+    let id = run_poll(&store, &github).made[0];
+    triage(&store, id);
+    store
+        .append_event(id, "merge.done", &json!({"commit": "fixed-head"}))
+        .unwrap();
+    finish_close(&store, &github, id);
+    // The sighting producer leaves the issue closed for a head without the fix.
+    github.add_comment(
+        IssueNumber(1),
+        comment(1, "tester", "Failed on an older head."),
+    );
+    run_poll(&store, &github);
+    assert_eq!(store.ticket(id).unwrap().state, TicketState::Closed);
+    assert_eq!(
+        github.issue_state(REPO, IssueNumber(1)).unwrap(),
+        IssueState::Closed
+    );
+    assert!(named(&store, id, "ticket.reopened").is_empty());
+}
+
+#[test]
 fn a_sighting_reopens_a_ticket_closed_quiet_and_its_issue() {
     let (store, clock) = store();
     let github = FakeCodeHost::new();
@@ -1998,6 +2127,102 @@ fn the_first_poll_after_an_import_does_not_reread_an_unchanged_closed_issue() {
         imported,
         "the poll read the closed issue's comments again"
     );
+}
+
+#[test]
+fn an_untouched_import_is_redacted_on_sync() {
+    use crate::ports::github::redact::{Redacting, Redactor};
+    const TOKEN: &str = "ghs_held0123456789token";
+    let (store, clock) = store();
+    let github = FakeCodeHost::new();
+    github.hold_tokens(&[TOKEN]);
+    github.set_time(store.now());
+    let mut imported = issue(1, "member", &["yard"]);
+    imported.body = format!("A token: {TOKEN}");
+    github.add_issue(imported);
+    clock.advance(std::time::Duration::from_secs(5));
+    let redactor = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
+    let redacting = Redacting {
+        code_host: &github,
+        redactor: &redactor,
+    };
+    let clean = |text: &str| redacting.clean(text);
+    crate::import::github(&store, &config(), &github, REPO, &[], false, "surveyor").unwrap();
+    for _ in 0..2 {
+        poll(&store, &config(), &redacting, REPO, &clean).unwrap();
+        publish(&store, &config(), &redacting, REPO, &clean).unwrap();
+    }
+    let body = github.issue(IssueNumber(1)).unwrap().body;
+    assert!(!body.contains(TOKEN), "imported body was not redacted");
+    assert_eq!(replaced_notices(&store), 0);
+}
+
+/// Make a ticket for issue `number`, whose body is [`SECRET`], as an import
+/// does; `on_github` says whether the issue is there to read.
+fn import_secret(store: &Store, github: &FakeCodeHost, number: i64, on_github: bool) {
+    let mut imported = issue(number, "member", &["yard"]);
+    imported.body = SECRET.to_string();
+    if on_github {
+        github.add_issue(imported.clone());
+    }
+    let ticket = polled_ticket(&config().repos[REPO], REPO, "surveyor", &imported);
+    store.import_ticket(&ticket, "surveyor").unwrap().unwrap();
+}
+
+/// Record an import that began at `began`, as `yard import github` does.
+fn record_import(store: &Store, began: Timestamp) {
+    let import = IssueImport {
+        began,
+        had_tickets: false,
+    };
+    store.record_import(REPO, &import, Some("yard")).unwrap();
+}
+
+#[test]
+fn an_issue_that_cannot_be_read_leaves_the_rest_of_an_import_redacted() {
+    let (store, clock) = store();
+    let github = FakeCodeHost::new();
+    github.set_time(store.now());
+    let clean = |text: &str| text.replace("lid", "[redacted]");
+    // #98 is older than the import; #99 is part of it.
+    import_secret(&store, &github, 98, false);
+    clock.advance(std::time::Duration::from_secs(5));
+    let began = store.now();
+    import_secret(&store, &github, 99, false);
+    import_secret(&store, &github, 1, true);
+    record_import(&store, began);
+    clock.advance(std::time::Duration::from_secs(5));
+
+    let failed = poll(&store, &config(), &github, REPO, &clean).unwrap_err();
+
+    assert!(failed.to_string().contains("#99"), "{failed}");
+    assert_eq!(github.issue(IssueNumber(1)).unwrap().body, clean(SECRET));
+}
+
+#[test]
+fn a_stopped_poll_leaves_the_rest_of_an_import_to_the_next() {
+    let (store, clock) = store();
+    let github = FakeCodeHost::new();
+    github.set_time(store.now());
+    let clean = |text: &str| text.replace("lid", "[redacted]");
+    clock.advance(std::time::Duration::from_secs(5));
+    let began = store.now();
+    import_secret(&store, &github, 1, true);
+    import_secret(&store, &github, 2, true);
+    record_import(&store, began);
+    let body = |number| github.issue(IssueNumber(number)).unwrap().body;
+
+    // Yes to the poll and to the first issue, then no.
+    let asked = std::cell::Cell::new(0);
+    let twice = || {
+        asked.set(asked.get() + 1);
+        asked.get() <= 2
+    };
+    super::poll(&store, &config(), &github, REPO, &clean, &twice).unwrap();
+    assert_eq!((body(1), body(2)), (clean(SECRET), SECRET.to_string()));
+
+    poll(&store, &config(), &github, REPO, &clean).unwrap();
+    assert_eq!(body(2), clean(SECRET));
 }
 
 #[test]

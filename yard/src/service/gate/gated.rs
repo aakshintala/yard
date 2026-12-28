@@ -1,6 +1,7 @@
 //! The job runner that starts jobs through the build and job caps.
 
 use super::*;
+use crate::ports::job_runner::Fill;
 
 /// A job runner whose builds and checks never start over the cap, and that
 /// starts no job for a ticket past the spend brake.
@@ -52,6 +53,11 @@ pub struct Gated<'a> {
     pub paused: &'a dyn Fn() -> Option<String>,
 }
 
+/// The [`Fill`] of a start whose spec is already whole.
+fn filled(_: &mut JobSpec) -> Result<(), PortError> {
+    Ok(())
+}
+
 impl Gated<'_> {
     /// Stop the ticket at a job boundary when the spend brake says so. The
     /// job the conductor recorded under `key` is ended as not started, so
@@ -97,7 +103,9 @@ impl Gated<'_> {
     /// Whether the record shows `yard job stop` stopped the job under `key`.
     fn job_stopped(&self, spec: &JobSpec, key: &str) -> Result<bool, PortError> {
         let read = |error| failed(format!("reading the job's stop: {error}"));
-        let stopped = self.store.stopped_job_ids(spec.ticket).map_err(read)?;
+        let mut stopped = self.store.stopped_job_ids(spec.ticket).map_err(read)?;
+        // A check a placement ended takes no slot either (t-1964).
+        stopped.extend(self.store.superseded_checks(spec.ticket).map_err(read)?);
         if stopped.is_empty() {
             return Ok(false);
         }
@@ -230,9 +238,17 @@ impl Gated<'_> {
             // A waiter was refused inside its pass, which held its claim: one
             // with no live claim lost its lane, and one that was stopped, held
             // or closed will not ask again.
-            let live = stopped(&self.store.events(ticket).map_err(reading)?).is_none()
+            let events = self.store.events(ticket).map_err(reading)?;
+            let live = stopped(&events).is_none()
+                && !self.store.ticket(ticket).map_err(reading)?.run_mark
                 && self.store.is_claimed(ticket).map_err(reading)?
-                && !self.store.is_held(ticket).map_err(reading)?;
+                && !self.store.is_held(ticket).map_err(reading)?
+                && (crate::store::blocker_allows_pass(&events)
+                    || self
+                        .store
+                        .open_blockers(ticket)
+                        .map_err(reading)?
+                        .is_empty());
             let found = match live {
                 true => job_ask_in(self.store, ticket, &effective, host).map_err(reading)?,
                 false => None,
@@ -274,8 +290,65 @@ impl JobRunner for Gated<'_> {
         self.slots.number(key)
     }
 
+    fn keep_slot(&self, host: &str, spec: &JobSpec) -> Option<bool> {
+        let (ticket, kind) = (spec.ticket, spec.kind);
+        let slots = match host {
+            crate::store::REVIEW_WORKER => self.review_slots?,
+            _ if host == self.host() => self.slots,
+            _ => return None,
+        };
+        // A failed read leaves the cap the slots have.
+        if let Err(error) = (self.apply_caps)() {
+            eprintln!("yardd: reading the build cap of {host}: {error}");
+        }
+        // The rank the job's own build or check asks with.
+        let mut need = Need {
+            first: spec.command.is_some(),
+            ..(self.need)(ticket)
+        }
+        .on_host(self.store, host);
+        // With no job slot free its job could not start, so no slot that
+        // comes free is held for it.
+        need.takes_job = takes_a_job(kind);
+        let pool = self.pool(self.to_review(kind));
+        let can_start = pool.job_room_now(ticket, &need);
+        // Jobs counted on another host's slots are read here alone.
+        need.takes_job &= std::ptr::eq(pool, slots);
+        let kept = can_start && slots.keep_for(ticket, &need);
+        if !kept {
+            // It still waits for its job slot, behind the build slot.
+            self.slots.keep_job_waiter(ticket);
+            if let Some(review) = self.review_slots {
+                review.keep_job_waiter(ticket);
+            }
+        }
+        Some(kept)
+    }
+
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        self.launch(key, spec, |spec, route| {
+        self.start_within(key, spec, self.queue)
+    }
+
+    fn start_within(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        bound: Duration,
+    ) -> Result<JobHandle, PortError> {
+        self.launch(key, spec, bound.min(self.queue), &filled, |spec, route| {
+            self.jobs.start_routed(key, spec, route)
+        })
+    }
+
+    fn start_filled(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        bound: Option<Duration>,
+        fill: &Fill,
+    ) -> Result<JobHandle, PortError> {
+        let bound = bound.map_or(self.queue, |bound| bound.min(self.queue));
+        self.launch(key, spec, bound, fill, |spec, route| {
             self.jobs.start_routed(key, spec, route)
         })
     }
@@ -337,8 +410,21 @@ impl JobRunner for Gated<'_> {
         spec: &JobSpec,
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
-        self.launch(key, spec, |spec, route| {
+        self.launch(key, spec, self.queue, &filled, |spec, route| {
             self.jobs.resume_routed(key, from, spec, prompt, route)
+        })
+    }
+
+    fn resume_filled(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        fill: &Fill,
+    ) -> Result<JobHandle, PortError> {
+        self.launch(key, spec, self.queue, fill, |spec, route| {
+            let news = spec.lane.news.as_deref().unwrap_or_default();
+            self.jobs.resume_routed(key, from, spec, news, route)
         })
     }
 
@@ -364,6 +450,9 @@ impl JobRunner for Gated<'_> {
 
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
         let state = self.jobs.wait(job)?;
+        if self.renew_token(job, state)? {
+            return self.wait(job);
+        }
         if !self.built_alone(job, state) {
             self.free_handle(job);
             self.slots.end_split(job);
@@ -384,6 +473,9 @@ impl JobRunner for Gated<'_> {
         let Some(state) = self.jobs.wait_for(job, timeout)? else {
             return Ok(None);
         };
+        if self.renew_token(job, state)? {
+            return Ok(None);
+        }
         self.free_handle(job);
         if !self.built_alone(job, state) {
             self.slots.end_split(job);
@@ -403,6 +495,28 @@ impl Gated<'_> {
     /// whose tests have not started.
     fn built_alone(&self, job: &JobHandle, state: JobState) -> bool {
         state == JobState::Succeeded && self.jobs.awaits_test(job)
+    }
+
+    /// Whether the check `job`, which ended a wait in `state`, only wanted a
+    /// new lane token to go on, and has it now: its slot stays held.
+    fn renew_token(&self, job: &JobHandle, state: JobState) -> Result<bool, PortError> {
+        Ok(state == JobState::Failed && self.give_token(job)?)
+    }
+
+    /// Mint the check `job` a new lane token when its runner restarted and
+    /// lost the one it was launched with (worker.md section 6a). Whether it
+    /// needed one. With this holder's claim gone nothing is minted, and the
+    /// next holder's wait finds the check as it was.
+    fn give_token(&self, job: &JobHandle) -> Result<bool, PortError> {
+        if !self.jobs.needs_token(job) {
+            return Ok(false);
+        }
+        let ticket = crate::worker::key_ticket(&job.0)
+            .and_then(|ticket| ticket.parse().ok())
+            .ok_or_else(|| failed(format!("key {} names no ticket", job.0)))?;
+        let token = self.lane_token(ticket, &job.0, JobKind::Check)?;
+        self.jobs.give_token(job, token)?;
+        Ok(true)
     }
 
     /// Take a test slot for the split check `job` within `bound` and start
@@ -432,7 +546,9 @@ impl Gated<'_> {
             self.slots.free_test(&key);
             return Ok(());
         }
-        let started = self.jobs.start_test(job, number, self.slots.test_threads());
+        let started = self
+            .give_token(job)
+            .and_then(|_| self.jobs.start_test(job, number, self.slots.test_threads()));
         if started.is_err() {
             self.slots.free_test(&key);
         }
@@ -468,8 +584,26 @@ impl Gated<'_> {
         &self,
         key: &str,
         spec: &JobSpec,
+        queue: Duration,
+        fill: &Fill,
         go: impl FnOnce(&JobSpec, Option<bool>) -> Result<JobHandle, PortError>,
     ) -> Result<JobHandle, PortError> {
+        if self
+            .store
+            .pause()
+            .map_err(|error| failed(format!("reading the global pause: {error}")))?
+            .is_some()
+        {
+            return Err(PortError::RateLimited {
+                port: "yardd",
+                wait: self.retry,
+                message: format!(
+                    "launching is paused, so the {} job waits for `yard resume`",
+                    spec.kind
+                ),
+                held_by: HeldBy::Paused,
+            });
+        }
         if let Some(repo) = (self.paused)() {
             return Err(PortError::RateLimited {
                 port: "yardd",
@@ -563,7 +697,7 @@ impl Gated<'_> {
             };
             match self.slots.take_refreshing_marked(
                 key,
-                self.queue,
+                queue,
                 &need,
                 &noted,
                 &mut || false,
@@ -677,7 +811,12 @@ impl Gated<'_> {
                 }
             }
         }
-        let started = {
+        // The job is let through: what only a starting job reads is read now,
+        // outside the fence, so a slow read holds back no Stop.
+        let mut spec_filled = spec.clone();
+        let filling = fill(&mut spec_filled);
+        let spec = &spec_filled;
+        let started = filling.and_then(|()| {
             let _fence = self.starts.start(spec.ticket);
             // A slot may have been waited on: the claim may have gone since.
             let ready = match slot {
@@ -707,11 +846,17 @@ impl Gated<'_> {
                         route,
                     )
                 })
-        };
+        });
         match started {
             Ok(handle) => {
+                // A build slot kept for the ticket is its job's to claim.
+                if job {
+                    for slots in [Some(self.slots), self.review_slots].into_iter().flatten() {
+                        slots.keep_until(spec.ticket, key);
+                        slots.bind(key, &handle);
+                    }
+                }
                 self.slots.bind(key, &handle);
-                job_slots.bind(key, &handle);
                 if build_only {
                     self.slots
                         .mark_split(&handle, key, (self.need)(spec.ticket));

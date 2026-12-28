@@ -16,60 +16,60 @@ use crate::types::{JobId, TicketId, Tier, Timestamp};
 /// and cost.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
 pub struct Spend {
-    pub tokens: i64,
-    pub wall_ms: i64,
+    pub(crate) tokens: i64,
+    pub(crate) wall_ms: i64,
     /// The cost of its jobs, estimated or not, in USD. `None` when a model
     /// job (any but a check), ended or not, has no cost, so the sum would
     /// leave it out.
-    pub cost_usd: Option<f64>,
+    pub(crate) cost_usd: Option<f64>,
     /// How much of `cost_usd` is the runner's estimate. A cost whose record
     /// lacks the flag counts as estimated: it is not known to be exact.
-    pub estimated_usd: f64,
+    pub(crate) estimated_usd: f64,
 }
 
 /// The ended jobs of one step and runner that recorded no cost: all of
 /// them, and how many of those ended before `cost_source` was kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
-pub struct Costless {
-    pub count: i64,
-    pub before_source: i64,
+pub(crate) struct Costless {
+    pub(crate) count: i64,
+    pub(crate) before_source: i64,
 }
 
 /// [`Costless`] jobs by step, then runner.
-pub type CostlessJobs =
+pub(crate) type CostlessJobs =
     std::collections::BTreeMap<String, std::collections::BTreeMap<String, Costless>>;
 
 /// What a ticket's model jobs cost, as the spend brake counts it
 /// (`docs/design/models.md`, section 3): each job's recorded cost, and a
 /// started job with none at [`JobCostMedians::of`] its step and tier.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct BrakeSpend {
+pub(crate) struct BrakeSpend {
     /// The tokens the jobs reported, input plus output.
-    pub tokens: i64,
+    pub(crate) tokens: i64,
     /// Recorded and estimated cost, in USD.
-    pub cost_usd: f64,
+    pub(crate) cost_usd: f64,
     /// The part of `cost_usd` the runner itself estimated. A cost whose
     /// record lacks the flag counts as estimated: it is not known to be exact.
-    pub runner_estimated_usd: f64,
+    pub(crate) runner_estimated_usd: f64,
     /// The jobs with no cost counted at a median.
-    pub estimated_jobs: i64,
+    pub(crate) estimated_jobs: i64,
     /// The jobs with no cost and no median to take, counted as $0.
-    pub zero_jobs: i64,
+    pub(crate) zero_jobs: i64,
 }
 
 /// The upper median cost of a repo's jobs that recorded one, by step and the
 /// tier recorded on the job, and by step across tiers.
 #[derive(Debug, Clone, Default)]
-pub struct JobCostMedians {
+pub(crate) struct JobCostMedians {
     by_tier: HashMap<(String, String), f64>,
     by_step: HashMap<String, f64>,
 }
 
 impl JobCostMedians {
-    fn from_rows(rows: &[CostRow]) -> Self {
+    fn from_rows(rows: &CostRows) -> Self {
         let mut by_tier: HashMap<(String, String), Vec<f64>> = HashMap::new();
         let mut by_step: HashMap<String, Vec<f64>> = HashMap::new();
-        for row in rows {
+        for row in rows.iter() {
             let Some(cost) = row.cost_usd else { continue };
             by_step.entry(row.kind.clone()).or_default().push(cost);
             if let Some(tier) = &row.tier {
@@ -92,7 +92,7 @@ impl JobCostMedians {
     /// What a job of `kind` run under `tier` with no cost counts as: the
     /// median of its step and tier, else of its step across tiers, else
     /// `None`, which counts as $0.
-    pub fn of(&self, kind: &str, tier: Option<&str>) -> Option<f64> {
+    pub(crate) fn of(&self, kind: &str, tier: Option<&str>) -> Option<f64> {
         tier.and_then(|tier| self.by_tier.get(&(kind.to_string(), tier.to_string())))
             .or_else(|| self.by_step.get(kind))
             .copied()
@@ -102,16 +102,16 @@ impl JobCostMedians {
 /// A repo's job cost medians, and what each of its merged tickets spent.
 #[derive(Debug, Clone, Default)]
 pub struct RepoSpends {
-    pub medians: JobCostMedians,
-    pub merged: Vec<MergedSpend>,
+    pub(crate) medians: JobCostMedians,
+    pub(crate) merged: Vec<MergedSpend>,
 }
 
 /// What one merged ticket spent, and its effective tier
 /// ([`Store::effective_tier`]).
 #[derive(Debug, Clone, Default)]
-pub struct MergedSpend {
-    pub tier: Tier,
-    pub spend: BrakeSpend,
+pub(crate) struct MergedSpend {
+    pub(crate) tier: Tier,
+    pub(crate) spend: BrakeSpend,
 }
 
 /// The columns a ticket's effective tier is read from: its set tier and the
@@ -149,6 +149,25 @@ fn upper_median(mut values: Vec<f64>) -> f64 {
     values[values.len() / 2]
 }
 
+/// A query's cost rows. Read them through [`CostRows::iter`], which tests
+/// count, so a scan of all of them for each ticket shows.
+struct CostRows(Vec<CostRow>);
+
+impl CostRows {
+    fn iter(&self) -> impl Iterator<Item = &CostRow> {
+        self.0.iter().inspect(|_| {
+            #[cfg(test)]
+            ROWS_VISITED.with(|visited| visited.set(visited.get() + 1));
+        })
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many cost rows this thread has visited.
+    static ROWS_VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Fold a ticket's rows into what it spent. A job never started (no handle)
 /// spent nothing.
 fn brake_spend<'a>(
@@ -180,23 +199,23 @@ fn brake_spend<'a>(
 
 /// A repo's main turning red or green, as `yardd` read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MainChange {
+pub(crate) struct MainChange {
     /// `owner/name`.
-    pub repo: String,
-    pub red: bool,
-    pub at: Timestamp,
+    pub(crate) repo: String,
+    pub(crate) red: bool,
+    pub(crate) at: Timestamp,
 }
 
 /// A job that has not ended: its key, kind and handle, when one was recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnfinishedJob {
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     pub key: String,
-    pub kind: JobKind,
-    pub handle: Option<String>,
+    pub(crate) kind: JobKind,
+    pub(crate) handle: Option<String>,
     /// Ordered from the review worker (its row carries the launch's nonce),
     /// which holds the job, not this host. Where the job runs, never a grant.
-    pub to_review_worker: bool,
+    pub(crate) to_review_worker: bool,
 }
 
 const SPEND: &str = "
@@ -242,7 +261,8 @@ impl Store {
     /// The tickets `holder` has a claim row on, a lapsed lease included: a job
     /// that died leaves its row until the claim is released, which is how the
     /// watch finds a ticket whose job died.
-    pub fn claimed_by(&self, holder: &str) -> Result<Vec<TicketId>, StoreError> {
+    #[cfg(test)]
+    pub(crate) fn claimed_by(&self, holder: &str) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT ticket_id FROM claims WHERE holder = ?1 ORDER BY ticket_id")?;
@@ -253,7 +273,8 @@ impl Store {
     }
 
     /// What one ticket has spent.
-    pub fn spend(&self, ticket: TicketId) -> Result<Spend, StoreError> {
+    #[cfg(test)]
+    pub(crate) fn spend(&self, ticket: TicketId) -> Result<Spend, StoreError> {
         let spend = self.conn.query_row(
             &format!("SELECT {SPEND} FROM tickets WHERE id = ?1"),
             [ticket.0],
@@ -267,11 +288,7 @@ impl Store {
 
     /// The model jobs (any but a check) of the tickets `filter` picks, a
     /// clause on `tickets` with one parameter.
-    fn cost_rows(
-        &self,
-        filter: &str,
-        value: &dyn rusqlite::ToSql,
-    ) -> Result<Vec<CostRow>, StoreError> {
+    fn cost_rows(&self, filter: &str, value: &dyn rusqlite::ToSql) -> Result<CostRows, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT tickets.id, jobs.kind, jobs.tier, jobs.tokens, jobs.cost_usd,
                     COALESCE(jobs.cost_estimated, 1) = 1, jobs.handle IS NOT NULL,
@@ -294,14 +311,14 @@ impl Store {
                     started_at: row.get(7)?,
                 })
             })?
-            .collect::<Result<_, _>>()?;
-        Ok(rows)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(CostRows(rows))
     }
 
     /// The upper median cost of `repo`'s jobs by step and tier, and what
     /// each of its merged tickets spent by [`BrakeSpend`], with its effective
     /// tier ([`Store::effective_tier`]).
-    pub fn repo_spends(&self, repo: &str) -> Result<RepoSpends, StoreError> {
+    pub(crate) fn repo_spends(&self, repo: &str) -> Result<RepoSpends, StoreError> {
         let rows = self.cost_rows("tickets.repo = ?1", &repo)?;
         let medians = JobCostMedians::from_rows(&rows);
         let mut merged = self.conn.prepare(&format!(
@@ -315,11 +332,20 @@ impl Store {
                 Ok((row.get(0)?, effective_tier(row, 1)?))
             })?
             .collect::<Result<_, _>>()?;
+        // Grouped once: a scan of every row for each merged ticket grows with
+        // the product of the two.
+        let mut of_ticket: std::collections::HashMap<i64, Vec<&CostRow>> = Default::default();
+        for row in rows.iter() {
+            of_ticket.entry(row.ticket).or_default().push(row);
+        }
         let merged = merged
             .into_iter()
-            .map(|(id, tier)| MergedSpend {
-                tier,
-                spend: brake_spend(rows.iter().filter(|row| row.ticket == id), &medians),
+            .map(|(id, tier)| {
+                let own = of_ticket.get(&id).into_iter().flatten().copied();
+                MergedSpend {
+                    tier,
+                    spend: brake_spend(own, &medians),
+                }
             })
             .collect();
         Ok(RepoSpends { medians, merged })
@@ -340,7 +366,7 @@ impl Store {
     /// What `ticket` spent by [`BrakeSpend`], its jobs with no cost counted
     /// at `medians`; with `until`, only the jobs started by then (the cost
     /// at a stop that recorded none).
-    pub fn brake_spend(
+    pub(crate) fn brake_spend(
         &self,
         ticket: TicketId,
         medians: &JobCostMedians,
@@ -361,7 +387,7 @@ impl Store {
     /// visible. A job ended before `cost_source` existed is counted too, and
     /// apart in `before_source`. Checks and jobs whose reason or log explicitly
     /// says they never started are excluded. An unknown start is still counted.
-    pub fn jobs_without_cost(&self) -> Result<CostlessJobs, StoreError> {
+    pub(crate) fn jobs_without_cost(&self) -> Result<CostlessJobs, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT jobs.kind, COALESCE(jobs.harness, 'unknown'), COUNT(*),
                     SUM(jobs.cost_source IS NULL)
@@ -395,7 +421,9 @@ impl Store {
     /// as $0, by step: those whose repo has no costed job of their step to
     /// take a median from. Unlike [`Store::jobs_without_cost`], a job counted
     /// at a median is left out.
-    pub fn jobs_at_zero(&self) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
+    pub(crate) fn jobs_at_zero(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
         let check = super::text(&JobKind::Check)?;
         let mut statement = self.conn.prepare(
             "SELECT DISTINCT tickets.repo FROM jobs
@@ -441,13 +469,23 @@ impl Store {
     /// The jobs placed on `host` that have not ended, oldest first: the host
     /// each job was started on, else its run's (a host check keeps its
     /// lane's run).
-    pub fn unfinished_jobs_placed_on(&self, host: &str) -> Result<Vec<UnfinishedJob>, StoreError> {
-        self.unfinished_where("COALESCE(jobs.host, runs.host) = ?1", [host])
+    pub(crate) fn unfinished_jobs_placed_on(
+        &self,
+        host: &str,
+    ) -> Result<Vec<UnfinishedJob>, StoreError> {
+        self.unfinished_where("1 = 1", [])?
+            .into_iter()
+            .try_fold(Vec::new(), |mut jobs, job| {
+                if self.job_host(&job.key)?.as_deref() == Some(host) {
+                    jobs.push(job);
+                }
+                Ok(jobs)
+            })
     }
 
     /// The jobs sent to the review worker that have not ended, whichever
     /// host's run started them, oldest first.
-    pub fn unfinished_review_jobs(&self) -> Result<Vec<UnfinishedJob>, StoreError> {
+    pub(crate) fn unfinished_review_jobs(&self) -> Result<Vec<UnfinishedJob>, StoreError> {
         self.unfinished_where("jobs.review_nonce IS NOT NULL", [])
     }
 
@@ -488,7 +526,7 @@ impl Store {
     }
 
     /// Whether `holder` has a live claim on the ticket.
-    pub fn holds_claim(&self, ticket: TicketId, holder: &str) -> Result<bool, StoreError> {
+    pub(crate) fn holds_claim(&self, ticket: TicketId, holder: &str) -> Result<bool, StoreError> {
         let held = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM claims
              WHERE ticket_id = ?1 AND holder = ?2 AND expires_at > ?3)",
@@ -551,7 +589,7 @@ impl Store {
 
     /// Write a consistent copy of the database to `path` with `VACUUM INTO`.
     /// A plain copy of a WAL database can be torn. Fails when `path` exists.
-    pub fn backup_into(&self, path: &Path) -> Result<(), StoreError> {
+    pub(crate) fn backup_into(&self, path: &Path) -> Result<(), StoreError> {
         self.conn
             .execute("VACUUM INTO ?1", [path.to_string_lossy()])?;
         Ok(())
@@ -575,7 +613,11 @@ impl Store {
 
     /// Keep what a red main's failed checks read as, or forget it with
     /// `None`, for the brief to name (parks.md section 1).
-    pub fn set_main_failed(&self, repo: &str, detail: Option<&str>) -> Result<(), StoreError> {
+    pub(crate) fn set_main_failed(
+        &self,
+        repo: &str,
+        detail: Option<&str>,
+    ) -> Result<(), StoreError> {
         match detail {
             Some(detail) => self.conn.execute(
                 "INSERT INTO main_failed (repo, detail) VALUES (?1, ?2)
@@ -590,7 +632,7 @@ impl Store {
     }
 
     /// The failed checks last read for red main `repo`.
-    pub fn main_failed(&self, repo: &str) -> Result<Option<String>, StoreError> {
+    pub(crate) fn main_failed(&self, repo: &str) -> Result<Option<String>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -602,7 +644,10 @@ impl Store {
     }
 
     /// Every change of a main from `since` on, oldest first.
-    pub fn main_changes_since(&self, since: Timestamp) -> Result<Vec<MainChange>, StoreError> {
+    pub(crate) fn main_changes_since(
+        &self,
+        since: Timestamp,
+    ) -> Result<Vec<MainChange>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT repo, state, at FROM main_states WHERE at >= ?1 ORDER BY seq")?;
@@ -961,5 +1006,27 @@ mod tests {
         let opened = Store::open(&copy, clock).unwrap();
         assert_eq!(opened.list_tickets().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_repos_spends_visit_each_cost_row_a_fixed_number_of_times() {
+        let (store, _) = store();
+        for n in 0..5 {
+            let id = ticket(&store, &format!("merged {n}"), &[]).id;
+            let run = store.start_run(id, "h").unwrap();
+            let job = store.new_job(run, id, JobKind::Build).unwrap();
+            store
+                .finish_job(job.id, JobState::Succeeded, "log", Some(100))
+                .unwrap();
+            store.end_run(run, "wait").unwrap();
+            store
+                .append_event(id, "merge.done", &json!({"pr": 1, "commit": "m"}))
+                .unwrap();
+        }
+        ROWS_VISITED.with(|visited| visited.set(0));
+        let spends = store.repo_spends("example/widgets").unwrap();
+        assert_eq!(spends.merged.len(), 5);
+        // Once for the medians and once to group them by ticket.
+        assert_eq!(ROWS_VISITED.with(std::cell::Cell::get), 10);
     }
 }

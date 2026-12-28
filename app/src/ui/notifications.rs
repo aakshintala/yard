@@ -22,30 +22,40 @@ use crate::client::picture::WriteError;
 use crate::client::push::{self, Push, Switches};
 use crate::platform::notify::Allowed;
 
-pub struct Notifications {
+pub(crate) struct Notifications {
     /// `GET /api/push`, as Settings last read it; `None` when that read failed.
-    pub push: Option<Push>,
+    pub(crate) push: Option<Push>,
     /// The switches as the owner last set them, while that save is out.
-    pub pending: Option<Switches>,
+    pub(crate) pending: Option<Switches>,
     /// This device's label, as it is edited.
-    pub label: TextEdit,
+    pub(crate) label: TextEdit,
     /// This device's notifications.
-    pub status: Status,
+    pub(crate) status: Status,
     /// A write is out.
-    pub busy: bool,
+    pub(crate) busy: bool,
     /// The line the last write left.
-    pub said: Option<String>,
+    pub(crate) said: Option<String>,
 }
 
 impl Notifications {
-    pub fn new(push: Option<Push>, status: Status, label: String) -> Notifications {
-        Notifications { push, pending: None, label: TextEdit::new(label), status, busy: false, said: None }
+    pub(crate) fn new(push: Option<Push>, status: Status, label: String) -> Notifications {
+        Notifications {
+            push,
+            pending: None,
+            label: TextEdit::new(label),
+            status,
+            busy: false,
+            said: None,
+        }
     }
 }
 
 /// The three switches, in the console's order and words.
 const SWITCHES: [(&str, &str); 3] = [
-    ("needs_you", "A thread needs you: a question, a post that tags you, a record to confirm"),
+    (
+        "needs_you",
+        "A thread needs you: a question, a post that tags you, a record to confirm",
+    ),
     ("alerts", "An alert"),
     ("replies", "Every reply in my threads"),
 ];
@@ -139,7 +149,7 @@ fn landed(screen: &mut Screen, answer: Result<String, WriteError>) {
     }
 }
 
-pub fn view(n: &Notifications, k: &Kit, back: bool, _device: &Device) -> El {
+pub(crate) fn view(n: &Notifications, k: &Kit, back: bool, _device: &Device) -> El {
     let off = n.push.as_ref().and_then(|p| p.app_off.clone());
     let mut body = col().w_full();
     body = match &off {
@@ -148,7 +158,8 @@ pub fn view(n: &Notifications, k: &Kit, back: bool, _device: &Device) -> El {
     };
     body = match &n.push {
         Some(p) => console(body, n, p, off.is_some(), k),
-        None => body.child(note("Could not read the switches and devices", k).key("notifications-unread")),
+        None => body
+            .child(note("Could not read the switches and devices", k).key("notifications-unread")),
     };
     if let Some(said) = &n.said {
         body = body.child(note(said.clone(), k).key("notifications-said"));
@@ -178,7 +189,9 @@ fn this_device(out: El, n: &Notifications, k: &Kit) -> El {
     let press = |words: &str, key: &str, go: fn(&mut State)| {
         row().px(16.0).pt(12.0).child(
             super::wrapping(words.to_owned(), k, |b| {
-                b.variant(ButtonVariant::Contrast).disabled(s.asking).on_press(go)
+                b.variant(ButtonVariant::Contrast)
+                    .disabled(s.asking)
+                    .on_press(go)
             })
             .key(key.to_owned()),
         )
@@ -191,7 +204,8 @@ fn this_device(out: El, n: &Notifications, k: &Kit) -> El {
                 .pt(12.0)
                 .gap(8.0)
                 .child(
-                    TextInput::new(&n.label).selection_color(crate::ui::theme::selection(k))
+                    TextInput::new(&n.label)
+                        .selection_color(crate::ui::theme::selection(k))
                         .label("This device's name")
                         .width(None)
                         .read_only(n.busy)
@@ -218,10 +232,14 @@ fn this_device(out: El, n: &Notifications, k: &Kit) -> El {
     match s.allowed {
         Some(Allowed::Off) => out
             .child(note("Notifications are off in system settings", k).key("notifications-line"))
-            .child(press("Open settings", "notifications-settings", notify::open_settings)),
-        Some(Allowed::Unavailable) => {
-            out.child(note("This build of the app can not show notifications", k).key("notifications-line"))
-        }
+            .child(press(
+                "Open settings",
+                "notifications-settings",
+                notify::open_settings,
+            )),
+        Some(Allowed::Unavailable) => out.child(
+            note("This build of the app can not show notifications", k).key("notifications-line"),
+        ),
         Some(Allowed::Yes) => {
             let on = s.line.as_deref() == Some(notify::ON);
             named(out.child(
@@ -236,9 +254,11 @@ fn this_device(out: El, n: &Notifications, k: &Kit) -> El {
                 .key("notifications-twice")
             }))
         }
-        None | Some(Allowed::NotAsked) => {
-            named(out.child(press("Turn on notifications", "notifications-turn-on", notify::ask)))
-        }
+        None | Some(Allowed::NotAsked) => named(out.child(press(
+            "Turn on notifications",
+            "notifications-turn-on",
+            notify::ask,
+        ))),
     }
 }
 
@@ -257,7 +277,14 @@ fn console(mut out: El, n: &Notifications, p: &Push, app_off: bool, k: &Kit) -> 
                 .py(6.0)
                 .gap(12.0)
                 .items_center()
-                .child(text(words).font(k.ty.ui).color(k.c.text_base).wrap().grow(1.0).min_w(0.0))
+                .child(
+                    text(words)
+                        .font(k.ty.ui)
+                        .color(k.c.text_base)
+                        .wrap()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
                 .child(
                     Switch::new(on)
                         .disabled(n.busy)
@@ -269,7 +296,11 @@ fn console(mut out: El, n: &Notifications, p: &Push, app_off: bool, k: &Kit) -> 
         );
     }
     out = out.child(heading("Devices", k));
-    let shown: Vec<_> = p.devices.iter().filter(|d| !(app_off && d.kind == "apns")).collect();
+    let shown: Vec<_> = p
+        .devices
+        .iter()
+        .filter(|d| !(app_off && d.kind == "apns"))
+        .collect();
     if shown.is_empty() {
         out = out.child(note("No device has notifications on.", k).key("notifications-none"));
     }
@@ -289,7 +320,11 @@ fn console(mut out: El, n: &Notifications, p: &Push, app_off: bool, k: &Kit) -> 
 }
 
 fn device(d: &push::Device, busy: bool, k: &Kit) -> El {
-    let what = if d.kind == "apns" { "Yard app" } else { "Home Screen page" };
+    let what = if d.kind == "apns" {
+        "Yard app"
+    } else {
+        "Home Screen page"
+    };
     let sent = match d.last_sent_at {
         Some(at) => format!("Last sent to {}", super::when(at)),
         None => "Nothing sent yet".to_owned(),
@@ -310,11 +345,20 @@ fn device(d: &push::Device, busy: bool, k: &Kit) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text(d.label.clone()).font(k.ty.ui).color(k.c.text_base).wrap())
+                .child(
+                    text(d.label.clone())
+                        .font(k.ty.ui)
+                        .color(k.c.text_base)
+                        .wrap(),
+                )
                 .child(
                     text(detail)
                         .font(k.ty.small)
-                        .color(if d.failing { k.c.danger.fg } else { k.c.text_muted })
+                        .color(if d.failing {
+                            k.c.danger.fg
+                        } else {
+                            k.c.text_muted
+                        })
                         .wrap(),
                 ),
         )
@@ -383,7 +427,11 @@ mod tests {
         ] {
             assert!(shown.contains(&words.to_owned()), "{words} in {shown:?}");
         }
-        for key in ["notifications-remove-1", "notifications-remove-2", "notifications-remove-3"] {
+        for key in [
+            "notifications-remove-1",
+            "notifications-remove-2",
+            "notifications-remove-3",
+        ] {
             assert!(has(&rt, key), "{key}");
         }
         compare(&mut rt, "notifications-devices-phone");
@@ -415,8 +463,14 @@ mod tests {
             // Off, the thumb is at the left: its middle, the track right of it, the page beside.
             let (thumb, track, page) = (at(x + h * 0.75), at(x + w - h * 0.4), at(x - h * 0.4));
             let apart = |a: [u8; 3], b: [u8; 3]| (0..3).any(|i| a[i].abs_diff(b[i]) >= 0x20);
-            assert!(apart(track, page), "dark={dark}: track {track:?}, page {page:?}");
-            assert!(apart(track, thumb), "dark={dark}: track {track:?}, thumb {thumb:?}");
+            assert!(
+                apart(track, page),
+                "dark={dark}: track {track:?}, page {page:?}"
+            );
+            assert!(
+                apart(track, thumb),
+                "dark={dark}: track {track:?}, thumb {thumb:?}"
+            );
         }
     }
 
@@ -427,16 +481,28 @@ mod tests {
         let mut after = push_on();
         after["settings"]["replies"] = json!(true);
         fake.after_write("POST /api/push/settings", "/api/push", after.to_string());
-        fake.answer_writes(200, r#"{"ok":true,"settings":{"needs_you":true,"alerts":true,"replies":true}}"#);
+        fake.answer_writes(
+            200,
+            r#"{"ok":true,"settings":{"needs_you":true,"alerts":true,"replies":true}}"#,
+        );
         click(&mut rt, "notifications-switch-replies");
         settled(&mut rt);
         let written = fake.written();
         assert_eq!(written.len(), 1, "{written:?}");
         let (method, url, body) = &written[0];
-        assert_eq!((method, url.as_str()), (&Method::Json, format!("{KEPT}/api/push/settings").as_str()));
+        assert_eq!(
+            (method, url.as_str()),
+            (&Method::Json, format!("{KEPT}/api/push/settings").as_str())
+        );
         let body: Value = serde_json::from_slice(body).unwrap();
-        assert_eq!(body, json!({"needs_you": true, "alerts": true, "replies": true}));
-        assert!(!has(&rt, "notifications-said"), "a saved switch says nothing");
+        assert_eq!(
+            body,
+            json!({"needs_you": true, "alerts": true, "replies": true})
+        );
+        assert!(
+            !has(&rt, "notifications-said"),
+            "a saved switch says nothing"
+        );
         let on = crate::ui_tests::read(&mut rt, |st| match st.top() {
             Screen::Notifications(n) => n.push.as_ref().map(|p| p.settings.replies),
             _ => None,
@@ -448,7 +514,10 @@ mod tests {
     fn a_refused_save_says_why_and_the_switch_goes_back() {
         let fake = Arc::new(Fake::console());
         let mut rt = sheet(&fake, &push_on());
-        fake.answer_writes(400, r#"{"ok":false,"error":"bad_request","text":"The switches could not be saved"}"#);
+        fake.answer_writes(
+            400,
+            r#"{"ok":false,"error":"bad_request","text":"The switches could not be saved"}"#,
+        );
         click(&mut rt, "notifications-switch-alerts");
         settled(&mut rt);
         assert!(has(&rt, "notifications-said"), "{:?}", texts(&rt));
@@ -461,7 +530,10 @@ mod tests {
 
     fn alerts_and_pending(rt: &mut Runtime<State>) -> (Option<bool>, Option<bool>) {
         crate::ui_tests::read(rt, |st| match st.top() {
-            Screen::Notifications(n) => (n.push.as_ref().map(|p| p.settings.alerts), n.pending.map(|s| s.alerts)),
+            Screen::Notifications(n) => (
+                n.push.as_ref().map(|p| p.settings.alerts),
+                n.pending.map(|s| s.alerts),
+            ),
             _ => (None, None),
         })
     }
@@ -470,18 +542,28 @@ mod tests {
     fn a_refused_save_whose_read_also_fails_still_puts_the_switch_back() {
         let fake = Arc::new(Fake::console());
         let mut rt = sheet(&fake, &push_on());
-        fake.answer_writes(400, r#"{"ok":false,"error":"bad_request","text":"The switches could not be saved"}"#);
+        fake.answer_writes(
+            400,
+            r#"{"ok":false,"error":"bad_request","text":"The switches could not be saved"}"#,
+        );
         fake.fail_reads("/api/push", Some(500));
         click(&mut rt, "notifications-switch-alerts");
         settled(&mut rt);
         assert!(has(&rt, "notifications-said"), "{:?}", texts(&rt));
-        assert_eq!(alerts_and_pending(&mut rt), (Some(true), None), "the read failed and the switch is back");
+        assert_eq!(
+            alerts_and_pending(&mut rt),
+            (Some(true), None),
+            "the read failed and the switch is back"
+        );
         // A later toggle submits what the console holds, not the refused value.
         click(&mut rt, "notifications-switch-replies");
         settled(&mut rt);
         let written = fake.written();
         let body: Value = serde_json::from_slice(&written[1].2).unwrap();
-        assert_eq!(body, json!({"needs_you": true, "alerts": true, "replies": true}));
+        assert_eq!(
+            body,
+            json!({"needs_you": true, "alerts": true, "replies": true})
+        );
     }
 
     #[test]
@@ -511,24 +593,37 @@ mod tests {
         fake.answer_writes(200, r#"{"ok":true}"#);
         fake.hold_reads("/api/push");
         click(&mut rt, "notifications-switch-replies");
-        crate::ui_tests::until(&mut rt, |st| matches!(st.top(), Screen::Notifications(n) if !n.busy));
+        crate::ui_tests::until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Notifications(n) if !n.busy),
+        );
         // The second switch is saving when the first save's read lands.
         fake.hold_writes();
         click(&mut rt, "notifications-switch-alerts");
         fake.release_reads();
         crate::ui_tests::until(&mut rt, |st| st.settings_landed == st.settings_read);
         let (devices, pending) = crate::ui_tests::read(&mut rt, |st| match st.top() {
-            Screen::Notifications(n) => (n.push.as_ref().unwrap().devices.len(), n.pending.map(|s| s.alerts)),
+            Screen::Notifications(n) => (
+                n.push.as_ref().unwrap().devices.len(),
+                n.pending.map(|s| s.alerts),
+            ),
             _ => unreachable!("still on the sheet"),
         });
-        assert_eq!((devices, pending), (3, Some(false)), "the read left the sheet as it was");
+        assert_eq!(
+            (devices, pending),
+            (3, Some(false)),
+            "the read left the sheet as it was"
+        );
         let mut last = first.clone();
         last["settings"]["alerts"] = json!(false);
         fake.serve("/api/push", last.to_string());
         fake.release_writes();
         settled(&mut rt);
         assert_eq!(alerts_and_pending(&mut rt), (Some(false), None));
-        assert!(has(&rt, "notifications-device-9"), "the read after the second save landed");
+        assert!(
+            has(&rt, "notifications-device-9"),
+            "the read after the second save landed"
+        );
     }
 
     #[test]
@@ -536,8 +631,15 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = sheet(&fake, &push_on());
         let mut after = push_on();
-        after["devices"].as_array_mut().unwrap().retain(|d| d["id"] != 2);
-        fake.after_write("DELETE /api/push/subscriptions/2", "/api/push", after.to_string());
+        after["devices"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|d| d["id"] != 2);
+        fake.after_write(
+            "DELETE /api/push/subscriptions/2",
+            "/api/push",
+            after.to_string(),
+        );
         fake.answer_writes(200, r#"{"ok":true,"text":"The device is removed"}"#);
         click(&mut rt, "notifications-remove-2");
         settled(&mut rt);
@@ -546,7 +648,10 @@ mod tests {
         assert_eq!(written[0].0, Method::Delete);
         assert_eq!(written[0].1, format!("{KEPT}/api/push/subscriptions/2"));
         let shown = texts(&rt);
-        assert!(shown.contains(&"The device is removed".to_owned()), "{shown:?}");
+        assert!(
+            shown.contains(&"The device is removed".to_owned()),
+            "{shown:?}"
+        );
         assert!(!shown.contains(&"Mac, Safari".to_owned()), "{shown:?}");
         assert!(!has(&rt, "notifications-remove-2"));
     }
@@ -555,12 +660,18 @@ mod tests {
     fn send_a_test_says_what_the_console_answered() {
         let fake = Arc::new(Fake::console());
         let mut rt = sheet(&fake, &push_on());
-        fake.answer_writes(200, r#"{"ok":true,"text":"A test is on its way to every device"}"#);
+        fake.answer_writes(
+            200,
+            r#"{"ok":true,"text":"A test is on its way to every device"}"#,
+        );
         click(&mut rt, "notifications-test");
         settled(&mut rt);
         let written = fake.written();
         assert_eq!(written.len(), 1, "{written:?}");
-        assert_eq!((&written[0].0, written[0].1.as_str()), (&Method::Json, format!("{KEPT}/api/push/test").as_str()));
+        assert_eq!(
+            (&written[0].0, written[0].1.as_str()),
+            (&Method::Json, format!("{KEPT}/api/push/test").as_str())
+        );
         assert!(texts(&rt).contains(&"A test is on its way to every device".to_owned()));
     }
 
@@ -573,7 +684,10 @@ mod tests {
         assert!(texts(&rt).contains(&"No device has notifications on.".to_owned()));
         click(&mut rt, "notifications-test");
         settled(&mut rt);
-        assert!(fake.written().is_empty(), "a disabled Send a test sends nothing");
+        assert!(
+            fake.written().is_empty(),
+            "a disabled Send a test sends nothing"
+        );
     }
 
     #[test]
@@ -584,8 +698,14 @@ mod tests {
         let rt = sheet(&fake, &push);
         let shown = texts(&rt);
         assert!(shown.contains(&"Push to the app is off: set apns_topic in [console]".to_owned()));
-        assert!(shown.contains(&"iPhone, Safari".to_owned()), "the pages stay listed");
-        assert!(!has(&rt, "notifications-remove-3"), "the app's device is not listed");
+        assert!(
+            shown.contains(&"iPhone, Safari".to_owned()),
+            "the pages stay listed"
+        );
+        assert!(
+            !has(&rt, "notifications-remove-3"),
+            "the app's device is not listed"
+        );
         assert!(!shown.contains(&"Turn on notifications".to_owned()));
     }
 }

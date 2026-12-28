@@ -324,7 +324,7 @@ fn a_job_a_rebooted_host_no_longer_has_ends_lost_and_the_next_pass_starts_anew()
         holder: "lane-host",
         lease,
     };
-    let (next, left_behind) = store.reserve_job(held, run, JobKind::Build).unwrap();
+    let (next, left_behind) = store.reserve_job(held, run, JobKind::Build, true).unwrap();
     assert!(!left_behind, "the lost job was reserved again");
     assert_ne!(next.id, lost.id);
     let unfinished = store.unfinished_jobs_on("lane-host").unwrap();

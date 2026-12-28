@@ -18,6 +18,14 @@ pub(super) fn latest(d: &Detail) -> Option<i64> {
         .or_else(|| d.steps.iter().rev().find_map(|s| s.at))
 }
 
+/// A close without a merge, as the service's position names it; an empty reason is valid.
+pub(super) fn close_reason(d: &Detail) -> Option<&str> {
+    match d.position.as_deref()? {
+        "closed" => Some(""),
+        position => position.strip_prefix("closed: "),
+    }
+}
+
 /// The status block's sentence, then its quiet second part: Markdown text (a park's or wait's
 /// reason, drawn on its own) and plain words after it.
 pub(super) fn status(d: &Detail, taker: &str) -> (String, Option<String>, Option<String>) {
@@ -32,7 +40,11 @@ pub(super) fn status(d: &Detail, taker: &str) -> (String, Option<String>, Option
                 cause.to_owned()
             };
             let reason = d.park.as_ref().map(|p| p.reason.trim().to_owned());
-            let since = since.map(|s| format!("Since {s}."));
+            let since = match d.park.as_ref().and_then(|p| p.sweep_wait.as_ref()) {
+                Some(sweep) => Some(format!("Waiting for the sweep at {}. Waiting since {}.",
+                    crate::ui::when(sweep.at), crate::ui::when(sweep.since))),
+                None => since.map(|s| format!("Since {s}.")),
+            };
             (format!("Parked for {}: {cause}.", home::name(taker)), reason, since)
         }
         Kind::Running => {
@@ -40,6 +52,11 @@ pub(super) fn status(d: &Detail, taker: &str) -> (String, Option<String>, Option
             (format!("{}{on}", capital(&position)), None, since.map(|s| format!("Started {s}")))
         }
         Kind::Done => {
+            if let Some(reason) = close_reason(d) {
+                let when = d.closed_at.map(crate::ui::when).map(|a| format!(" {a}")).unwrap_or_default();
+                let reason = if reason.is_empty() { String::new() } else { format!(": {reason}") };
+                return (format!("Closed{when}{reason}"), None, None);
+            }
             let rounds = d.review.as_ref().map_or(d.rounds, |r| r.round.max(d.rounds));
             let at = d.closed_at.or_else(|| latest(d)).map(crate::ui::when);
             let plural = if rounds == 1 { "" } else { "s" };

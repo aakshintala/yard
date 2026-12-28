@@ -409,6 +409,22 @@ fn limited(on: &Cell<bool>) -> Result<(), PortError> {
 }
 
 impl GitHub for Limited<'_> {
+    fn commit_runs(
+        &self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<Vec<yard::ports::github::CommitRun>, PortError> {
+        self.inner.commit_runs(repo, commit)
+    }
+
+    fn ended_runs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        runs: &[yard::ports::github::RunAttempt],
+    ) -> Result<Vec<yard::ports::github::RunAttempt>, PortError> {
+        self.inner.ended_runs(repo, commit, runs)
+    }
     fn pending_runs(&self, _repo: &str, _reference: &str) -> Result<Vec<Check>, PortError> {
         match self.runs_down.get() {
             true => Err(PortError::Failed {
@@ -515,6 +531,14 @@ impl GitHub for Limited<'_> {
 
     fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
         self.inner.past_reruns(repo, commit)
+    }
+
+    fn ended_failed_logs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+    ) -> Result<Vec<yard::ports::github::FailedLog>, PortError> {
+        self.inner.ended_failed_logs(repo, commit)
     }
 
     fn failed_logs(
@@ -668,7 +692,13 @@ fn a_behind_read_after_a_refusal_neither_parks_on_a_stale_read_nor_on_the_confli
             // Two merges of main on the head: the conflict cap is spent.
             for _ in 0..2 {
                 let commit = head.clone();
-                world.append(ticket, &Event::MainMerged { commit });
+                world.append(
+                    ticket,
+                    &Event::MainMerged {
+                        commit,
+                        carried: false,
+                    },
+                );
             }
             world.git.set_merge_main(MergeMain::Merged(sha("m1")));
             let report = conductor.run(ticket).unwrap();

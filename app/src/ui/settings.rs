@@ -21,14 +21,14 @@ use crate::client::push::{self, Push};
 use crate::client::settings::{self as client, Settings as Read};
 use crate::client::system::{self, System};
 
-pub struct Settings {
+pub(crate) struct Settings {
     /// `None` until the reads land; then each read, `None` when it failed.
-    pub read: Option<(Option<Read>, Option<System>)>,
+    pub(crate) read: Option<(Option<Read>, Option<System>)>,
     /// `GET /api/push`: whether push to the app is off, the switches and the devices. `None`
     /// when the read failed.
-    pub push: Option<Push>,
+    pub(crate) push: Option<Push>,
     /// The console's address, as kept, shown at the foot.
-    pub origin: String,
+    pub(crate) origin: String,
 }
 
 /// A screen's head: Back when a screen is under it, then its title.
@@ -62,7 +62,7 @@ fn head_in(title: &str, quiet: &str, back: bool, k: &Kit, device: &Device) -> El
 
 /// Opens Settings: from the gear at the top right of home under 900 points, from the foot of
 /// the left column from 900, and from the Mac's menu.
-pub fn open(st: &mut State) {
+pub(crate) fn open(st: &mut State) {
     let origin = st.kept().unwrap_or_default();
     let settings = Settings { read: None, push: None, origin };
     super::open_place(st, Screen::Settings(settings));
@@ -73,7 +73,7 @@ pub fn open(st: &mut State) {
 /// Mac): from 900 points it is not drawn while Settings shows, and is back when another place
 /// is picked (console-api.md, Moving about), as System keeps it. Below 900 it would be the only
 /// screen, so Settings opens over it and Back returns to it.
-pub fn open_from_menu(st: &mut State, _: &mut Tx) {
+pub(crate) fn open_from_menu(st: &mut State, _: &mut Tx) {
     if st.open().any(|s| matches!(s, Screen::Settings(_))) {
         return;
     }
@@ -473,7 +473,7 @@ fn foot(system: Option<&System>, origin: &str, device: &Device, k: &Kit) -> El {
         )
 }
 
-pub fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
     let seen = col()
         .w_full()
         .child(heading("What you see", k))
@@ -841,6 +841,18 @@ pub(super) mod tests {
         reach(rt, "settings-stop-lane");
         click(rt, "settings-stop-lane");
         settled(rt);
+    }
+
+    #[test]
+    fn stop_lane_empty_reason_draws_question() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = settings(&fake);
+        stop_lane(&mut rt);
+        let drawing = crate::ui_tests::drawing(&mut rt);
+        assert!(
+            drawing.contains("\"Why are you stopping it?\" "),
+            "the empty reason must draw its question: {drawing}"
+        );
     }
 
     #[test]

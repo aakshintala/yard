@@ -57,6 +57,50 @@ impl Server {
         crate::cli::share_read(command, store, &config, shares)
     }
 
+    /// `yard ticket place`, then the end of any check the placement
+    /// superseded. No start of the ticket runs between the two, so a check
+    /// waiting for a build slot cannot take it.
+    pub(super) fn place(
+        &self,
+        command: &Command,
+        ticket: TicketId,
+        request: &Request,
+        caller: &Caller,
+    ) -> Result<Output, CliError> {
+        let _fence = self.shared.starts.stop(ticket);
+        let placed = self.execute_on_store(command, request, caller)?;
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+        let now = self.clock.now();
+        let checks = crate::cli::end_superseded_checks(
+            &store,
+            ticket,
+            &|key| self.shared.withdraw_build(key),
+            &|key| {
+                crate::service::hosts::stop_or_lease(
+                    self.lanes.stop_job(ticket, key),
+                    &self.config.get(),
+                    &self.shared,
+                    now.0,
+                )?;
+                Ok(())
+            },
+            // The dispatcher tries it again, and `yard status` lists it.
+            &|key, error| {
+                eprintln!("yardd: stopping {ticket}'s check {key}: {error}");
+                match store.job_host(key) {
+                    Ok(Some(host)) => {
+                        self.shared
+                            .stop_failed(key.to_string(), ticket, &host, error, now)
+                    }
+                    Ok(None) => {}
+                    Err(error) => eprintln!("yardd: reading {key}'s host: {error}"),
+                }
+            },
+        )?;
+        crate::service::pass::free_ended(&store, &self.shared, &checks)?;
+        Ok(placed)
+    }
+
     /// A command the store runs, with the caller's grants and the table's
     /// guard: every command [`Self::execute`] does not run itself.
     pub(super) fn execute_on_store(
@@ -140,6 +184,15 @@ impl Server {
                     &pushed,
                     &guard,
                 )
+            }
+            // GitHub is read before an external hold is written, with
+            // the token of the ticket's repo (move.md, section 3).
+            Command::Ticket {
+                command: TicketCommand::Hold(args),
+            } if args.reads_github() => {
+                let repo = store.ticket(args.ticket)?.repo;
+                let (_, github) = self.lanes.move_ports(&repo)?;
+                crate::cli::hold_external(&store, &*github, args)
             }
             // A ticket made in yard gets its issue before the
             // command returns (`docs/design/move.md`, section 5).
@@ -658,6 +711,9 @@ impl Server {
         request: &Request,
         caller: &Caller,
     ) -> Result<Output, CliError> {
+        // A plain helper runs in its role's account, so no reload changes that
+        // from here until it is recorded running.
+        let _accounts = (slot.is_none() && edit.is_none()).then(|| self.shared.hold_accounts());
         let config = self.config.get();
         let output = matches!(
             &request.command,
@@ -1046,9 +1102,13 @@ impl Server {
 
     pub(super) fn config_reload(&self, caller: &Caller) -> Result<Output, CliError> {
         let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
-        let changed =
-            super::super::reload::reload(&self.config, &store, &self.shared, &caller.actor.name())
-                .map_err(|why| CliError::Service(format!("config reload: {why}")))?;
+        let (changed, ignored) = super::super::reload::reload_with_ignored(
+            &self.config,
+            &store,
+            &self.shared,
+            &caller.actor.name(),
+        )
+        .map_err(|why| CliError::Service(format!("config reload: {why}")))?;
         // The reload has applied: a store that cannot be read here is said,
         // not turned into a refusal.
         let mut notes = Vec::new();
@@ -1057,15 +1117,22 @@ impl Server {
                 notes.push(format!("could not read the set values: {error}"));
                 Vec::new()
             });
-        let mut value = json!({ "changed": changed });
+        let mut value = json!({ "changed": changed, "ignored": ignored });
         if !shadowed.is_empty() {
             value["shadowed"] = shadowed
                 .iter()
                 .map(|(key, by)| json!({"key": key, "by": by}))
                 .collect();
         }
+        let mut text = super::super::reload::reloaded_text(&changed, &shadowed);
+        for item in &ignored {
+            text.push_str(&format!(
+                "\n{}: set value ignored: {}",
+                item.key, item.reason
+            ));
+        }
         Ok(Output {
-            text: super::super::reload::reloaded_text(&changed, &shadowed),
+            text,
             value,
             code: 0,
             raw: false,

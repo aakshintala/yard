@@ -68,6 +68,47 @@ fn an_owners_note_starts_a_post_activation_its_reply_settles() {
 }
 
 #[test]
+fn an_old_reply_does_not_settle_a_new_failed_owner_request() {
+    for sender in ["surveyor", ROLE] {
+        let h = harness("");
+        let root = h.post("owner", ROLE, PostKind::Post, None);
+        h.tick();
+        let old = h.post(ROLE, "", PostKind::Post, Some(root));
+        h.tick();
+        // Keep the completed first run identical; vary only the old reply's sender.
+        crate::store::testing::execute(
+            &h.store,
+            "UPDATE posts SET sender = ?1 WHERE id = ?2",
+            rusqlite::params![sender, old],
+        );
+        h.clock.advance(Duration::from_secs(1));
+        h.post("owner", ROLE, PostKind::Post, Some(root));
+        let [run] = h.tick().try_into().unwrap();
+        assert!(h.store.topic(root).unwrap().open);
+        assert_eq!(h.row(run).subject, format!("topic:{root}"));
+        assert_eq!(h.row(run).retry_of, None);
+        h.store
+            .end_activation(
+                run,
+                crate::store::Exit::Job { succeeded: false },
+                &crate::store::Ended::default(),
+            )
+            .unwrap();
+        assert_eq!(h.row(run).end_reason, Some(EndReason::Failed));
+        let retries: Vec<_> = h
+            .rows()
+            .into_iter()
+            .filter(|row| row.retry_of == Some(run))
+            .collect();
+        assert_eq!(
+            retries.len(),
+            1,
+            "old sender {sender}: a new unanswered request needs its retry"
+        );
+    }
+}
+
+#[test]
 fn a_brief_records_the_roles_first_pick_up_of_the_posts_it_shows() {
     let h = harness("");
     let note = h.post("owner", ROLE, PostKind::Post, None);
@@ -335,4 +376,44 @@ fn a_note_tagging_another_role_starts_it_too_and_the_addressee_only_once() {
             ("switchyard".to_string(), format!("topic:{note}")),
         ]
     );
+}
+
+/// A role with an account of its own (roles.md section 7): its session's
+/// token is good from that account alone.
+#[test]
+fn a_session_in_its_roles_account_gets_a_token_bound_to_it() {
+    // SAFETY: geteuid cannot fail.
+    let uid = unsafe { libc::geteuid() };
+    let account = crate::accounts::user_name(uid).unwrap();
+    for (role, bound) in [
+        (String::new(), None),
+        (format!("account = {account:?}\n"), Some(uid)),
+    ] {
+        let h = harness(&role);
+        h.jobs.hold(true);
+        h.post("surveyor", ROLE, PostKind::Post, None);
+        assert_eq!(h.tick().len(), 1);
+        let [spec] = h.jobs.started().try_into().unwrap();
+        let hash = crate::service::actor::hash(&spec.activation.unwrap().token);
+        let token = h.store.token_by_hash(&hash).unwrap().unwrap();
+        assert_eq!(token.bind_uid, bound, "{role}");
+    }
+}
+
+#[test]
+fn a_start_fails_on_an_unknown_account_or_an_unreachable_runner() {
+    for (role, gone, said) in [
+        ("account = \"no-such-user-here\"\n", false, "no such user"),
+        ("", true, "cannot be reached"),
+    ] {
+        let h = harness(role);
+        h.jobs.unreachable(gone);
+        h.post("surveyor", ROLE, PostKind::Post, None);
+        assert!(h.tick().is_empty());
+        let row = h.rows().remove(0);
+        assert_eq!(h.row(row.id).end_reason, Some(EndReason::Failed), "{said}");
+        let log = std::fs::read_to_string(h.row(row.id).log.unwrap()).unwrap();
+        assert!(log.contains(said), "{log}");
+        assert!(h.jobs.started().is_empty());
+    }
 }

@@ -18,8 +18,8 @@ use yard::ports::job_runner::{
 };
 use yard::types::Tier;
 
+use super::world::*;
 use crate::hermetic;
-use crate::world::*;
 
 #[test]
 fn a_build_that_records_done_passes_to_the_check_with_no_status_line() {
@@ -302,6 +302,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         family: "example".to_string(),
         provider: "model:example/builder".to_string(),
         quota_key: None,
+        equal: false,
     };
     let mut models = HashMap::new();
     for tier in Tier::ALL {

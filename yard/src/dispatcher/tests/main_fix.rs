@@ -98,7 +98,25 @@ impl Lanes for RedRun {
 
 /// A dispatcher over `lanes` and its store.
 fn red_main(name: &str, lanes: Arc<RedRun>) -> (Dispatcher, Store, TempDir) {
-    let (config, dir) = config(name);
+    red_main_config(name, lanes, |_| {})
+}
+
+fn red_main_config(
+    name: &str,
+    lanes: Arc<RedRun>,
+    configure: impl FnOnce(&mut Config),
+) -> (Dispatcher, Store, TempDir) {
+    let (mut config, dir) = config(name);
+    config.console = crate::config::testing::parse(
+        &format!(
+            "{}\n[console]\nlisten = \"127.0.0.1:0\"\n",
+            crate::config::testing::full("yard.db")
+        ),
+        dir.path(),
+    )
+    .unwrap()
+    .console;
+    configure(&mut config);
     let clock: Arc<dyn Clock> =
         Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
     let store = Store::open(&config.database, clock.clone()).unwrap();
@@ -159,6 +177,155 @@ fn a_red_run_files_one_urgent_ticket_with_its_range_and_tests() {
     assert!(notes(&store, fix.id).is_empty());
 }
 
+/// Failure output must survive clean-up after the failed step.
+#[test]
+fn a_red_run_keeps_failure_output_before_long_cleanup() {
+    let lanes = Arc::new(RedRun::new());
+    lanes.red("ccc333", &[], "aaa111", &["net::a"]);
+    {
+        let mut log = lanes.log.lock().unwrap();
+        log.push_str("thread 'net::a' panicked: expected response 200, got 500\n");
+        log.push_str(&"Post job cleanup: git configuration removed\n".repeat(100));
+    }
+    let (mut dispatcher, store, _dir) = red_main("fix-cleanup", lanes);
+    dispatcher.tick().unwrap();
+    let filed = fixes(&store);
+    assert_eq!(filed.len(), 1);
+    assert!(
+        filed[0].body.contains("expected response 200, got 500"),
+        "failure output missing from filed ticket: {}",
+        filed[0].body
+    );
+}
+
+/// GitHub's timestamped post-job marker must not hide a preceding failure.
+#[test]
+fn a_red_run_keeps_failure_before_timestamped_cleanup() {
+    let lanes = Arc::new(RedRun::new());
+    lanes.red("ccc333", &[], "aaa111", &["net::a"]);
+    {
+        let mut log = lanes.log.lock().unwrap();
+        log.push_str("thread 'net::a' panicked: distinct failure\n");
+        log.push_str("2026-12-02T07:28:45.9876977Z Post job cleanup.\n");
+        log.push_str(&"cleanup output\n".repeat(100));
+    }
+    let (mut dispatcher, store, _dir) = red_main("fix-timestamped-cleanup", lanes);
+    dispatcher.tick().unwrap();
+    let filed = fixes(&store);
+    assert_eq!(filed.len(), 1);
+    assert!(filed[0].body.contains("distinct failure"));
+}
+
+/// CRLF offsets preserve UTF-8 failure output and the last 40 full lines.
+#[test]
+fn a_red_run_keeps_crlf_failure_before_cleanup() {
+    for marker in ["Post job cleanup:", "Post job cleanup."] {
+        let lanes = Arc::new(RedRun::new());
+        lanes.red("ccc333", &[], "aaa111", &["net::a"]);
+        {
+            let mut log = lanes.log.lock().unwrap();
+            *log = format!(
+                "test net::a ... FAILED\r\n{}failure: café\r\n{marker}\r\ncleanup\r\n",
+                "earlier output\r\n".repeat(45)
+            );
+        }
+        let (mut dispatcher, store, _dir) = red_main("fix-crlf-cleanup", lanes);
+        dispatcher.tick().unwrap();
+        let filed = fixes(&store);
+        assert_eq!(filed.len(), 1);
+        assert!(filed[0].body.contains("failure: café"));
+        assert!(!filed[0].body.contains(marker));
+        assert_eq!(filed[0].body.matches("earlier output").count(), 39);
+    }
+}
+
+/// Error annotations retain each failed step, and the complete log is
+/// available to the ticket's lane without GitHub credentials.
+#[test]
+fn a_long_red_log_attaches_full_evidence_for_the_lane() {
+    let lanes = Arc::new(RedRun::new());
+    lanes.red("ccc333", &[], "aaa111", &["net::a"]);
+    {
+        let mut log = lanes.log.lock().unwrap();
+        log.push_str("##[group]Run first test\nfirst failure details\n##[error]first failed\n");
+        log.push_str(&"intervening output\n".repeat(100));
+        log.push_str("##[group]Run second test\nsecond failure details\n##[error]second failed\n");
+        log.push_str(&"Post job cleanup: removed\n".repeat(100));
+    }
+    let full = lanes.log.lock().unwrap().clone();
+    let (mut dispatcher, store, _dir) = red_main("fix-full-log", lanes);
+    dispatcher.tick().unwrap();
+    let fix = &fixes(&store)[0];
+    assert!(fix.body.contains("first failure details"));
+    assert!(fix.body.contains("second failure details"));
+    assert!(!fix.body.contains("intervening output"));
+    let id: i64 = fix
+        .body
+        .split("yard file get ")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let lane = format!("lane:{}", fix.id);
+    let row = store.readable_file(id, &lane).unwrap();
+    assert_eq!(store.file_bytes(&row).unwrap(), full.as_bytes());
+    let post = store.post(row.post.unwrap()).unwrap();
+    assert_eq!(post.ticket, Some(fix.id));
+    assert!(store.post_activations(&post).unwrap().is_empty());
+    dispatcher.tick().unwrap();
+    assert_eq!(fixes(&store).len(), 1);
+}
+
+#[test]
+fn oversized_red_log_keeps_a_character_aligned_suffix() {
+    let lanes = Arc::new(RedRun::new());
+    lanes.red("ccc333", &[], "aaa111", &["net::a"]);
+    lanes.log.lock().unwrap().push_str(&"é\n".repeat(100));
+    let full = lanes.log.lock().unwrap().clone();
+    let (mut dispatcher, store, _dir) = red_main_config("fix-log-limit", lanes, |config| {
+        config.console.as_mut().unwrap().file_max_bytes = 101;
+    });
+    dispatcher.tick().unwrap();
+    let fix = &fixes(&store)[0];
+    assert!(fix.body.contains("file size limit"));
+    let id: i64 = fix
+        .body
+        .split("yard file get ")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let row = store
+        .readable_file(id, &format!("lane:{}", fix.id))
+        .unwrap();
+    let bytes = store.file_bytes(&row).unwrap();
+    assert!(bytes.len() <= 101);
+    let suffix = std::str::from_utf8(&bytes).unwrap();
+    assert!(full.ends_with(suffix));
+    assert!(!suffix.is_empty());
+}
+
+#[test]
+fn refused_red_log_still_files_the_excerpt() {
+    let lanes = Arc::new(RedRun::new());
+    lanes.red("ccc333", &[], "aaa111", &["net::a"]);
+    lanes.log.lock().unwrap().push_str(&"cleanup\n".repeat(100));
+    let (mut dispatcher, store, _dir) = red_main_config("fix-log-refused", lanes, |config| {
+        config.console.as_mut().unwrap().file_kinds.clear();
+    });
+    dispatcher.tick().unwrap();
+    let fix = &fixes(&store)[0];
+    assert!(fix.body.contains("was not kept"));
+    assert!(!fix.body.contains("yard file get"));
+    assert!(fix.body.contains("cleanup"));
+}
+
 /// A run still going files nothing: only a finished red run does.
 #[test]
 fn a_pending_run_files_nothing() {
@@ -182,7 +349,9 @@ fn a_repeat_failure_notes_the_open_ticket_and_files_nothing() {
     let fix = fixes(&store)[0].id;
 
     lanes.red("ddd444", &["ccc333"], "aaa111", &["net::a"]);
+    dispatcher.clock.sleep(Duration::from_secs(60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     dispatcher.tick().unwrap();
     assert_eq!(fixes(&store).len(), 1, "the same test files nothing new");
     let noted = notes(&store, fix);
@@ -197,10 +366,14 @@ fn a_repeat_failure_notes_the_open_ticket_and_files_nothing() {
         "aaa111",
         &["net::a", "net::c"],
     );
+    dispatcher.clock.sleep(Duration::from_secs(60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     // Only `net::c` is failing now: it joined the list, so it matches.
     lanes.red("fff666", &["eee555"], "aaa111", &["net::c"]);
+    dispatcher.clock.sleep(Duration::from_secs(60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     assert_eq!(fixes(&store).len(), 1);
     let noted = notes(&store, fix);
     assert_eq!(noted.len(), 3, "{noted:?}");
@@ -220,7 +393,9 @@ fn a_different_breakage_files_its_own_ticket() {
     let (mut dispatcher, store, _dir) = red_main("fix-other", lanes.clone());
     dispatcher.tick().unwrap();
     lanes.red("ddd444", &["ccc333"], "aaa111", &["disk::b"]);
+    dispatcher.clock.sleep(Duration::from_secs(60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     let filed = fixes(&store);
     assert_eq!(filed.len(), 2);
     assert!(filed[1].body.contains("- `disk::b`"));
@@ -231,7 +406,9 @@ fn a_different_breakage_files_its_own_ticket() {
         "aaa111",
         &["disk::b", "net::a"],
     );
+    dispatcher.clock.sleep(Duration::from_secs(60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     assert_eq!(fixes(&store).len(), 2);
     assert_eq!(notes(&store, filed[0].id).len(), 1, "the oldest takes it");
     assert!(notes(&store, filed[1].id).is_empty());
@@ -247,13 +424,17 @@ fn a_red_run_after_the_fix_closed_files_a_new_ticket() {
     dispatcher.tick().unwrap();
     let first = fixes(&store)[0].id;
     *lanes.ci.lock().unwrap() = BaseCi::Green;
+    dispatcher.clock.sleep(Duration::from_secs(60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     assert_eq!(store.ticket(first).unwrap().state, TicketState::Open);
 
     store.close_ticket(first).unwrap();
     lanes.red("ddd444", &[], "ccc333", &["net::a"]);
     *lanes.ci.lock().unwrap() = BaseCi::Red;
+    dispatcher.clock.sleep(Duration::from_secs(60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     let filed = fixes(&store);
     assert_eq!(filed.len(), 2);
     assert_eq!(store.ticket(first).unwrap().state, TicketState::Closed);
@@ -305,7 +486,9 @@ fn a_rerun_at_the_same_commit_is_a_new_run() {
 
     *lanes.attempt.lock().unwrap() = 2;
     lanes.red("ccc333", &[], "aaa111", &["net::a", "net::c"]);
+    dispatcher.clock.sleep(Duration::from_secs(60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     dispatcher.tick().unwrap();
     assert_eq!(fixes(&store).len(), 1);
     let noted = notes(&store, fix);
@@ -314,7 +497,9 @@ fn a_rerun_at_the_same_commit_is_a_new_run() {
 
     store.close_ticket(fix).unwrap();
     *lanes.attempt.lock().unwrap() = 3;
+    dispatcher.clock.sleep(Duration::from_secs(60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     let filed = fixes(&store);
     assert_eq!(filed.len(), 2, "a red rerun after the close files again");
     assert!(

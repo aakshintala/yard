@@ -30,7 +30,7 @@ use super::{Park, Post, Store, StoreError, TicketState};
 
 /// The key of the owner's alert for the park whose topic is `topic`: one
 /// per topic, so one per taker.
-pub fn stale_park_key(topic: i64) -> String {
+pub(crate) fn stale_park_key(topic: i64) -> String {
     format!("{STALE_PARK_PREFIX}{topic}")
 }
 
@@ -85,7 +85,7 @@ impl Store {
     /// was unparked, moved or settled, its ticket closed, or its taker acted
     /// on it since the alert. It looks at open alerts, not at transitions,
     /// so alerts left open before this pass existed are resolved too.
-    pub fn alert_stale_parks(
+    pub(crate) fn alert_stale_parks(
         &self,
         stale_hours: u32,
         absent_minutes: u32,
@@ -924,78 +924,196 @@ mod tests {
     #[test]
     fn a_taker_post_that_lands_during_the_scan_is_never_alerted_over() {
         use std::sync::Arc;
-        use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+        use std::time::Instant;
 
         use crate::ports::clock::fake::FakeClock;
         use crate::types::Timestamp;
 
-        // Every STEP-th VM step of the scan is a point the post may land at.
         const STEP: i32 = 1;
-        let dir = crate::testing::TempDir::new("stale_parks", "race");
-        // One store set up once, copied for each run: a taker waiting, its
-        // park four hours old.
-        let template = dir.join("template.db");
-        let (id, topic) = {
-            let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
-            let store = Store::open(&template, clock.clone())
-                .unwrap()
-                .with_routing(crate::store::testing::routing());
-            let found = parked(&store);
-            store.waiter_opened("flywheel", None).unwrap();
-            found
-        };
-        let at = 1_000 + 4 * 3_600_000;
-        let run = |name: &str, fire_at: usize| -> (usize, Option<i64>, Vec<i64>) {
-            let path = dir.join(name);
-            std::fs::copy(&template, &path).unwrap();
-            let clock = Arc::new(FakeClock::new(Timestamp(at)));
-            let mut store = Store::open(&path, clock)
-                .unwrap()
-                .with_routing(crate::store::testing::routing());
-            let other = rusqlite::Connection::open(&path).unwrap();
-            other.busy_timeout(Duration::ZERO).unwrap();
-            let calls = Arc::new(AtomicUsize::new(0));
-            let landed = Arc::new(AtomicI64::new(0));
-            let (counter, flag) = (calls.clone(), landed.clone());
-            let _ = store.conn.progress_handler(
-                STEP,
-                Some(move || {
-                    if counter.fetch_add(1, Ordering::SeqCst) + 1 == fire_at {
+
+        // Each worker has its own database and two long-lived connections.
+        struct Race {
+            _dir: crate::testing::TempDir,
+            store: Store,
+            calls: Arc<AtomicUsize>,
+            landed: Arc<AtomicI64>,
+            fire_at: Arc<AtomicUsize>,
+            counting: Arc<AtomicBool>,
+        }
+        impl Race {
+            fn new() -> Self {
+                let dir = crate::testing::TempDir::new("stale_parks", "race");
+                let path = dir.join("race.db");
+                let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+                let store = Store::open(&path, clock.clone())
+                    .unwrap()
+                    .with_routing(crate::store::testing::routing());
+                let (id, topic) = parked(&store);
+                store.waiter_opened("flywheel", None).unwrap();
+                drop(store);
+                let mut store = Store::open(&path, clock.clone())
+                    .unwrap()
+                    .with_routing(crate::store::testing::routing());
+                store
+                    .conn
+                    .execute_batch("DROP TRIGGER events_no_delete")
+                    .unwrap();
+                // A separate, read-only reference for checking every logical table
+                // and resetting the AUTOINCREMENT counters, not a per-run backup.
+                let baseline = dir.join("baseline.db");
+                let mut reference = rusqlite::Connection::open(&baseline).unwrap();
+                rusqlite::backup::Backup::new(&store.conn, &mut reference)
+                    .unwrap()
+                    .run_to_completion(100, Duration::ZERO, None)
+                    .unwrap();
+                drop(reference);
+                store
+                    .conn
+                    .execute(
+                        "ATTACH DATABASE ?1 AS baseline",
+                        [baseline.to_str().unwrap()],
+                    )
+                    .unwrap();
+                clock.advance(HOUR * 4);
+                let at = 1_000 + 4 * 3_600_000;
+                let other = rusqlite::Connection::open(&path).unwrap();
+                other.busy_timeout(Duration::ZERO).unwrap();
+                let calls = Arc::new(AtomicUsize::new(0));
+                let landed = Arc::new(AtomicI64::new(0));
+                let fire_at = Arc::new(AtomicUsize::new(usize::MAX));
+                let counting = Arc::new(AtomicBool::new(false));
+                let (counter, flag, target, active) = (
+                    calls.clone(),
+                    landed.clone(),
+                    fire_at.clone(),
+                    counting.clone(),
+                );
+                let _ = store.conn.progress_handler(STEP, Some(move || {
+                    if active.load(Ordering::Relaxed) && counter.fetch_add(1, Ordering::Relaxed) + 1 == target.load(Ordering::Relaxed) {
                         let wrote = other.execute(
                             "INSERT INTO posts (at, sender, addressee, kind, reply_to, body, topic, ticket)
                              VALUES (?1, 'flywheel', 'owner', 'post', ?2, 'on it', ?2, ?3)",
                             rusqlite::params![at, topic, id.0],
                         );
                         if wrote.is_ok() {
-                            flag.store(other.last_insert_rowid(), Ordering::SeqCst);
+                            flag.store(other.last_insert_rowid(), Ordering::Relaxed);
                         }
                     }
                     false
-                }),
-            );
-            let written = store.alert_stale_parks(4, 30).unwrap();
-            let post = Some(landed.load(Ordering::SeqCst)).filter(|id| *id > 0);
-            (
-                calls.load(Ordering::SeqCst),
-                post,
-                written.iter().map(|alert| alert.id).collect(),
-            )
-        };
-        let (total, _, written) = run("count.db", usize::MAX);
-        assert_eq!(written.len(), 1, "nothing posted: alerted");
-        assert!(total > 1);
-        let mut landed_once = false;
-        for k in 1..=total {
-            let (_, post, written) = run(&format!("k{k}.db"), k);
-            landed_once |= post.is_some();
-            if let Some(post) = post {
-                // An alert is fine only if it was written before the post.
-                assert!(
-                    written.iter().all(|alert| *alert < post),
-                    "post at step {k}"
-                );
+                }));
+                Self {
+                    _dir: dir,
+                    store,
+                    calls,
+                    landed,
+                    fire_at,
+                    counting,
+                }
+            }
+
+            fn reset(&self) {
+                self.fire_at.store(usize::MAX, Ordering::Relaxed);
+                self.store.conn.execute_batch(
+                    "BEGIN;
+                     PRAGMA defer_foreign_keys = ON;
+                     DELETE FROM events WHERE seq > COALESCE((SELECT MAX(seq) FROM baseline.events), 0);
+                     DELETE FROM posts WHERE id > COALESCE((SELECT MAX(id) FROM baseline.posts), 0);
+                     DELETE FROM subscriptions; INSERT INTO subscriptions SELECT * FROM baseline.subscriptions;
+                     DELETE FROM topic_roots; INSERT INTO topic_roots SELECT * FROM baseline.topic_roots;
+                     DELETE FROM topic_last; INSERT INTO topic_last SELECT * FROM baseline.topic_last;
+                     DELETE FROM live_roots; INSERT INTO live_roots SELECT * FROM baseline.live_roots;
+                     DELETE FROM post_recipients; INSERT INTO post_recipients SELECT * FROM baseline.post_recipients;
+                     DELETE FROM role_alerts; INSERT INTO role_alerts SELECT * FROM baseline.role_alerts;
+                     DELETE FROM post_names; INSERT INTO post_names SELECT * FROM baseline.post_names;
+                     DELETE FROM topic_page_keys; INSERT INTO topic_page_keys SELECT * FROM baseline.topic_page_keys;
+                     DELETE FROM recent_keys; INSERT INTO recent_keys SELECT * FROM baseline.recent_keys;
+                     DELETE FROM role_thread_totals; INSERT INTO role_thread_totals SELECT * FROM baseline.role_thread_totals;
+                     DELETE FROM console_general_last; INSERT INTO console_general_last SELECT * FROM baseline.console_general_last;
+                     DELETE FROM writes WHERE seq > COALESCE((SELECT MAX(seq) FROM baseline.writes), 0);
+                     DELETE FROM sqlite_sequence;
+                     INSERT INTO sqlite_sequence SELECT * FROM baseline.sqlite_sequence;
+                     COMMIT;"
+                ).unwrap();
+            }
+
+            fn differences(&self) -> Vec<String> {
+                self.fire_at.store(usize::MAX, Ordering::Relaxed);
+                let mut statement = self.store.conn.prepare(
+                    "SELECT name FROM pragma_table_list WHERE schema = 'main' AND type IN ('table', 'virtual') AND name NOT LIKE 'sqlite_stat%'"
+                ).unwrap();
+                let names = statement
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .unwrap();
+                names.map(Result::unwrap).filter(|name| {
+                    let name = name.replace('"', "\"\"");
+                    let sql = format!("SELECT EXISTS(SELECT * FROM (SELECT * FROM main.\"{name}\" EXCEPT SELECT * FROM baseline.\"{name}\")) OR EXISTS(SELECT * FROM (SELECT * FROM baseline.\"{name}\" EXCEPT SELECT * FROM main.\"{name}\"))");
+                    self.store.conn.query_row(&sql, [], |row| row.get::<_, bool>(0)).unwrap()
+                }).collect()
+            }
+
+            fn scan(&self, step: usize) -> (usize, Option<i64>, Vec<i64>) {
+                self.calls.store(0, Ordering::Relaxed);
+                self.landed.store(0, Ordering::Relaxed);
+                self.fire_at.store(step, Ordering::Relaxed);
+                self.counting.store(true, Ordering::Relaxed);
+                let written = self.store.alert_stale_parks(4, 30).unwrap();
+                self.counting.store(false, Ordering::Relaxed);
+                let post = Some(self.landed.load(Ordering::Relaxed)).filter(|id| *id > 0);
+                (
+                    self.calls.load(Ordering::Relaxed),
+                    post,
+                    written.iter().map(|alert| alert.id).collect(),
+                )
             }
         }
+
+        let race = Race::new();
+        let (total, _, written) = race.scan(usize::MAX);
+        eprintln!(
+            "scan VM steps: {total}; changed tables: {:?}",
+            race.differences()
+        );
+        assert_eq!(written.len(), 1, "nothing posted: alerted");
+        assert!(total > 1);
+        race.reset();
+        assert_eq!(race.differences(), Vec::<String>::new(), "count run reset");
+        let (mut reset_time, mut scan_time) = (Duration::ZERO, Duration::ZERO);
+        for k in 1..=50 {
+            let start = Instant::now();
+            race.scan(k);
+            scan_time += start.elapsed();
+            let start = Instant::now();
+            race.reset();
+            reset_time += start.elapsed();
+        }
+        eprintln!("50 runs: scan {scan_time:?}, put-back {reset_time:?}");
+        let landed_once = std::thread::scope(|scope| {
+            let mut workers = Vec::new();
+            for worker in 0..4 {
+                workers.push(scope.spawn(move || {
+                    let race = Race::new();
+                    let mut landed_once = false;
+                    for k in (worker + 1..=total).step_by(4) {
+                        let (_, post, written) = race.scan(k);
+                        landed_once |= post.is_some();
+                        if let Some(post) = post {
+                            assert!(
+                                written.iter().all(|alert| *alert < post),
+                                "post at step {k}"
+                            );
+                        }
+                        race.reset();
+                    }
+                    assert_eq!(race.differences(), Vec::<String>::new(), "last run reset");
+                    landed_once
+                }));
+            }
+            workers
+                .into_iter()
+                .map(|worker| worker.join().unwrap())
+                .fold(false, |a, b| a | b)
+        });
         assert!(landed_once, "some step let the post land");
     }
 

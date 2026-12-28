@@ -72,7 +72,7 @@ pub struct Until {
     /// Its row in `park_untils_held`; 0 for one that is pending.
     pub(super) held: i64,
     /// The trigger as stored, and as every surface shows it.
-    pub trigger: String,
+    pub(crate) trigger: String,
     pub(super) set_seq: i64,
     pub(super) set_post: i64,
     pub(super) set_at: i64,
@@ -135,6 +135,9 @@ impl Store {
         }
         if matches!(when, When::Shared(Trigger::MainGreen { .. })) {
             return Err(refused("only a commitment waits for main".to_string()));
+        }
+        if matches!(when, When::Shared(Trigger::RunEnded { .. })) {
+            return Err(refused("only a commitment waits for a run".to_string()));
         }
         if when.ticket() == Some(ticket) {
             return Err(refused(format!("it is on {ticket}, the ticket stopped")));
@@ -248,7 +251,7 @@ impl Store {
     /// Make `until`, held by [`Store::check_until`], pending on `ticket` for
     /// the stop by `by`, in place of the pending trigger, which it returns.
     /// Called in the transaction that records the stop.
-    pub fn set_until(
+    pub(crate) fn set_until(
         &self,
         ticket: TicketId,
         by: &str,
@@ -277,14 +280,14 @@ impl Store {
     }
 
     /// End the hold on `until`: its command recorded no stop.
-    pub fn discard_until(&self, until: &Until) -> Result<(), StoreError> {
+    pub(crate) fn discard_until(&self, until: &Until) -> Result<(), StoreError> {
         self.conn
             .execute("DELETE FROM park_untils_held WHERE id = ?1", [until.held])?;
         Ok(())
     }
 
     /// The trigger `ticket` unparks on, while one is pending.
-    pub fn pending_until(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+    pub(crate) fn pending_until(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -392,7 +395,7 @@ impl Store {
 
     /// Drop, fire or give up each pending trigger. The dispatcher calls it
     /// on each tick, with the names of the configured hosts.
-    pub fn settle_untils(&self, hosts: &[String]) -> Result<(), StoreError> {
+    pub(crate) fn settle_untils(&self, hosts: &[String]) -> Result<(), StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT ticket_id, stopped_by, trigger, set_seq, set_post, set_at,
                     met_at IS NOT NULL
@@ -423,7 +426,36 @@ impl Store {
         Ok(())
     }
 
-    fn settle_until(&self, row: &Pending, hosts: &BTreeSet<&str>) -> Result<(), StoreError> {
+    fn settle_until(&self, listed: &Pending, hosts: &BTreeSet<&str>) -> Result<(), StoreError> {
+        // A stop can replace the listed trigger before this transaction begins.
+        // Judge the current row, including any fact met since the listing.
+        let row = self
+            .conn
+            .query_row(
+                "SELECT stopped_by, trigger, set_seq, set_post, set_at, met_at IS NOT NULL
+             FROM park_untils WHERE ticket_id = ?1 AND outcome IS NULL",
+                [listed.ticket.0],
+                |row| {
+                    Ok(Pending {
+                        ticket: listed.ticket,
+                        by: row.get(0)?,
+                        until: Until {
+                            held: 0,
+                            trigger: row.get(1)?,
+                            set_seq: row.get(2)?,
+                            set_post: row.get(3)?,
+                            set_at: row.get(4)?,
+                        },
+                        met: row.get(5)?,
+                        skip_parks: Some(listed.ticket),
+                    })
+                },
+            )
+            .optional()?;
+        let Some(row) = row else {
+            return Ok(());
+        };
+        let row = &row;
         let ticket = row.ticket;
         // The taker's action wins over a trigger met on the same tick.
         if !self.park_still_parked(ticket, row.until.set_seq)? {
@@ -605,7 +637,8 @@ impl Store {
             Trigger::TicketJobEnded(_)
             | Trigger::DeployDone
             | Trigger::CiEnded(_)
-            | Trigger::MainGreen { .. } => row.met,
+            | Trigger::MainGreen { .. }
+            | Trigger::RunEnded { .. } => row.met,
         };
         if fired {
             return Ok(Stands::Fired);

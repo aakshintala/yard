@@ -1,11 +1,15 @@
 //! `yard gh-token`, `yard settings` and `yard status`.
 
+mod github;
+use github::github_status;
+
 use std::sync::Arc;
 
 use serde_json::{Value, json};
 
 use super::super::actor::{self};
 use super::super::authz;
+use super::super::gate::BuildSlots;
 use super::super::{Shared, holder};
 use crate::cli::{CliError, Output};
 use crate::config::Config;
@@ -21,7 +25,7 @@ use crate::store::{Store, StoreError, TicketState};
 /// `github_calls` row with the actor, the repo and how it ended, refused or
 /// not. A token whose row cannot be written is withheld. The text is the
 /// bare token; the value is `{token, expires_at}`.
-pub fn gh_token(
+pub(crate) fn gh_token(
     config: &Config,
     actor: &actor::Actor,
     repo: &str,
@@ -59,6 +63,10 @@ pub(super) fn record_gh_token(
         route: repo.to_string(),
         status: None,
         remaining: None,
+        rate_limit: None,
+        rate_reset: None,
+        rate_resource: None,
+        installation_token: None,
         ticket: None,
         actor: Some(actor.name()),
         outcome: Some(outcome.to_string()),
@@ -123,7 +131,7 @@ pub(super) fn test_threads_of(config: &Config, shared: &Shared, name: &str) -> O
 /// `register` and latest `capacity` gave them, and its `test_threads`
 /// (`docs/design/settings.md`, "Worker files"). A worker not connected has
 /// no version or ceilings to show.
-pub fn settings(config: &Config, shared: &Shared) -> (Value, String) {
+pub(crate) fn settings(config: &Config, shared: &Shared) -> (Value, String) {
     let count = |n: Option<u32>| n.map_or("none".to_string(), |n| n.to_string());
     let mut hosts = Vec::new();
     let mut lines = Vec::new();
@@ -297,7 +305,7 @@ fn serving(
 /// dispatcher tick that has run [`dispatcher::LONG_TICK_MINUTES`] or more,
 /// else null; the text line `dispatcher: this tick has run <age>, now <step>`).
 /// `GET /api/status` returns the same payload.
-pub fn status(
+pub(crate) fn status(
     config: &Config,
     clock: &Arc<dyn Clock>,
     shared: &Shared,
@@ -354,14 +362,14 @@ pub fn status(
     // A job sent to the review worker runs under its slots, so a lane whose
     // review or verify job runs there is not waiting either.
     let review_running = shared.slots(crate::store::REVIEW_WORKER).job_tickets();
-    let waiting = |taking: &[crate::types::TicketId], slots: &super::super::gate::BuildSlots| {
+    let waiting = |taking: &[crate::types::TicketId], slots: &BuildSlots| {
         let running = slots.job_tickets();
         taking
             .iter()
             .filter(|id| !running.contains(id) && !review_running.contains(id))
             .count()
     };
-    let jobs_text = |slots: &super::super::gate::BuildSlots, cap: Option<u32>| match cap {
+    let jobs_text = |slots: &BuildSlots, cap: Option<u32>| match cap {
         Some(cap) => format!("{} of {cap}", slots.jobs_in_use()),
         None => slots.jobs_in_use().to_string(),
     };
@@ -436,6 +444,7 @@ pub fn status(
             "test_threads": test_threads,
             "guards": host_slots.gauges_json(),
             "held": held_json,
+            "kept": kept_json(&host_slots),
             "worker_token": super::super::workers::TokenState::json(token),
             "worker": worker_json(&worker),
             "serves": serves,
@@ -484,6 +493,7 @@ pub fn status(
             host_lines.push(format!("\n  {}", sizes.join("; ")));
         }
         host_lines.extend(held_line);
+        host_lines.extend(kept_line(&host_slots));
     }
     // The review worker registers as its own host, with job slots and no
     // lanes (worker.md section 6a); it is shown while connected, and when
@@ -505,6 +515,7 @@ pub fn status(
             "job_slots": {"in_use": review_slots.jobs_in_use(), "cap": cap},
             "test_threads": test_threads_of(config, shared, review),
             "held": review_held,
+            "kept": kept_json(&review_slots),
             "worker": worker_json(&worker),
         }));
         host_lines.push(format!(
@@ -520,6 +531,7 @@ pub fn status(
             worker_line(&worker)
         ));
         host_lines.extend(review_held_line);
+        host_lines.extend(kept_line(&review_slots));
     }
     let unplaced: Vec<_> = state
         .unplaced
@@ -612,8 +624,15 @@ pub fn status(
         .iter()
         .map(|park| store.pending_until(park.ticket))
         .collect::<Result<Vec<_>, _>>()?;
+    let sweep_waits = parks
+        .iter()
+        .map(|park| store.stop_sweep_wait(park.ticket))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (github, github_text) = github_status(&store)?;
     let outage = store.outage()?;
+
     let value = json!({
+        "github": github,
         "host": config.service.host,
         "paused": state.paused,
         "pause_reason": state.pause_reason,
@@ -626,12 +645,13 @@ pub fn status(
         })).collect::<Vec<_>>(),
         "running": state.running,
         "parked": parked,
-        "parks": parks.iter().zip(&unparks).map(|(park, unparks)| json!({
+        "parks": parks.iter().zip(&unparks).zip(&sweep_waits).map(|((park, unparks), sweep)| json!({
             "ticket": park.ticket,
             "reason": park.reason,
             "taker": park.taker,
             "since": park.since,
             "unparks": unparks,
+            "sweep_wait": sweep,
         })).collect::<Vec<_>>(),
         "merge_held": merge_held.iter().map(|(ticket, hold)| json!({
             "ticket": ticket,
@@ -759,7 +779,14 @@ pub fn status(
             text += &format!("\n  {line}");
         }
     }
-    let running = state.running.iter().map(ToString::to_string).collect();
+    let mut running = Vec::new();
+    for id in &state.running {
+        // One entry a ticket, naming its group's running members.
+        running.push(match store.members_at(&store.ticket(*id)?)? {
+            Some(members) if !members.is_empty() => format!("{id} ({members})"),
+            _ => id.to_string(),
+        });
+    }
     text += &format!("\nrunning: {}", list(running));
     text += &match parks.len() {
         0 => "\nparked: none".to_string(),
@@ -804,6 +831,7 @@ pub fn status(
     if let Some(line) = crate::conductor::event_read::status_line() {
         text += &format!("\n{line}");
     }
+    text += &github_text;
     text += &host_lines.concat();
     for (ticket, (repo, why)) in &state.unplaced {
         text += &format!("\nunplaced: {ticket} ({repo}): {why}");
@@ -819,7 +847,7 @@ pub fn status(
     for (step, count) in &at_zero {
         text += &format!("\njobs_at_zero: {step}\t{count}");
     }
-    for (park, unparks) in parks.iter().zip(&unparks) {
+    for ((park, unparks), sweep) in parks.iter().zip(&unparks).zip(&sweep_waits) {
         let minutes = (now.0 - park.since.0).max(0) / 60_000;
         text += &format!(
             "\npark: {}\t{}\t{}\t{}",
@@ -828,6 +856,13 @@ pub fn status(
             park.taker,
             age(minutes)
         );
+        if let Some(sweep) = sweep {
+            text += &format!(
+                "\twaiting for sweep at {} (waiting {})",
+                crate::store::shown_at(crate::types::Timestamp(sweep.at)),
+                age((now.0 - sweep.since).max(0) / 60_000)
+            );
+        }
         if let Some(trigger) = unparks {
             let trigger = crate::store::shown_trigger(trigger);
             text += &format!("\tunparks when {trigger}");
@@ -896,6 +931,24 @@ pub(super) fn age(minutes: i64) -> String {
         m if m < 24 * 60 => format!("{}h {}m", m / 60, m % 60),
         m => format!("{}d {}h", m / (24 * 60), m / 60 % 24),
     }
+}
+
+/// The build slot kept for a ticket that waited for one, with the seconds
+/// left once its job started (worker.md section 6); null when none is.
+fn kept_json(slots: &BuildSlots) -> Value {
+    match slots.kept() {
+        Some((ticket, left)) => json!({"ticket": ticket, "left_secs": left}),
+        None => Value::Null,
+    }
+}
+
+/// [`kept_json`] as a text line.
+fn kept_line(slots: &BuildSlots) -> Option<String> {
+    let (ticket, left) = slots.kept()?;
+    Some(match left {
+        Some(left) => format!("\n  kept: a build slot for {ticket}, {left}s left"),
+        None => format!("\n  kept: a build slot for {ticket}, whose job is starting"),
+    })
 }
 
 /// Each slot `host`'s builds hold, with its holder: ticket, job, when its

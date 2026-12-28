@@ -2,6 +2,39 @@
 
 use super::*;
 
+/// A terminal build still needs a conductor pass to close its job row even
+/// when a blocker was added after the build started.
+#[test]
+fn a_build_ended_after_a_blocker_is_added_must_not_stand_down() {
+    let (config, _dir) = config("blocked-ended-build");
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock).unwrap();
+    let id = ticket(&store, "building", &[]).id;
+    let blocker = ticket(&store, "blocker", &[]).id;
+    store
+        .claim(id, &holder(&config.service.host), Duration::from_secs(3600))
+        .unwrap();
+    at_build(&store, id);
+    let run = store.start_run(id, &config.service.host).unwrap();
+    let job = store.new_job(run, id, JobKind::Build).unwrap();
+    store.block(id, blocker).unwrap();
+    store
+        .end_job_with_form(
+            id,
+            Some(&job.key),
+            &job.key,
+            "done",
+            r#"{"changed":"Build completed.","check":"Tests passed.","left_out":"","weakened":"none","state":"done"}"#,
+        )
+        .unwrap();
+    assert_eq!(store.unfinished_jobs(id).unwrap().len(), 1);
+    assert!(
+        !stands_down(&store, id, false).unwrap(),
+        "ended build is skipped with its job row still unfinished while its blocker is open"
+    );
+}
+
 #[test]
 fn raised_build_uses_normal_quota_and_host_fit() {
     use crate::types::Tier;
@@ -22,7 +55,14 @@ fn raised_build_uses_normal_quota_and_host_fit() {
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!()
         }
-        fn harness_gap(&self, _: TicketId, _: &str, kind: JobKind, tier: Tier) -> Option<bool> {
+        fn harness_gap(
+            &self,
+            _: &Store,
+            _: TicketId,
+            _: &str,
+            kind: JobKind,
+            tier: Tier,
+        ) -> Option<bool> {
             Some(kind == JobKind::Build && tier != Tier::Normal)
         }
     }
@@ -143,6 +183,7 @@ fn a_marked_off_entry_with_a_depleted_one_leaves_no_entry_and_no_pass_runs() {
         quota_key: None,
         display: None,
         harness: harness.map(str::to_string),
+        equal: false,
     };
     let list = vec![
         entry("marked", "p-free", Some("claude")),
@@ -224,6 +265,7 @@ impl Lanes for HostRefuses {
 
     fn pick(
         &self,
+        _: &Store,
         _: TicketId,
         _: &str,
         _: crate::ports::job_runner::JobKind,
@@ -232,6 +274,7 @@ impl Lanes for HostRefuses {
     ) -> Option<crate::ports::job_runner::Pick> {
         let out = quota.held["p-out"].clone();
         Some(crate::ports::job_runner::Pick {
+            paces: Vec::new(),
             chosen: None,
             skipped: vec![
                 (
@@ -261,6 +304,7 @@ fn an_entry_the_host_refuses_does_not_count_as_one_that_may_run() {
         quota_key: None,
         display: None,
         harness: None,
+        equal: false,
     };
     let list = vec![entry("free", "p-free"), entry("out", "p-out")];
     config.models.build = crate::config::Step(crate::config::Tiers {
@@ -975,4 +1019,53 @@ fn a_park_after_a_close_request_admits_the_close_unless_the_close_or_owner_parke
         shared.lock().running.remove(&id);
         shared.lock().on_host.remove(&id);
     }
+}
+
+/// A close whose save parked for a workflow change and was then released
+/// takes its pass with every lane of the host taken: the close stands
+/// (parks.md 3b), so it starts no lane wait (t-2200).
+#[test]
+fn a_released_workflow_close_is_admitted_with_every_lane_taken() {
+    let (config, _dir) = config("released-workflow-close");
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock).unwrap();
+    let id = ticket(&store, "released close", &[]).id;
+    let shared = Arc::new(Shared::new(1));
+    let lanes = caps(&store, &config, &shared, &config.service.host)
+        .unwrap()
+        .lanes;
+    for n in 0..lanes {
+        let filler = ticket(&store, &format!("filler {n}"), &[]).id;
+        store
+            .claim(
+                filler,
+                &holder(&config.service.host),
+                Duration::from_secs(3600),
+            )
+            .unwrap();
+        shared.lock().running.insert(filler);
+        shared
+            .lock()
+            .on_host
+            .insert(filler, config.service.host.clone());
+    }
+    let close = json!({"reason": "abandon", "by": "owner"});
+    store.append_event(id, "close.requested", &close).unwrap();
+    let park = json!({"reason": "workflow_edit", "step": "after_merge", "seen": "", "logs": []});
+    store.append_event(id, "parked", &park).unwrap();
+    store
+        .append_event(id, UNPARKED, &json!({ "by": "owner" }))
+        .unwrap();
+    let verdict = admit(
+        &store,
+        &config,
+        &Failing,
+        &shared,
+        id,
+        None,
+        &mut Default::default(),
+    )
+    .unwrap();
+    assert!(verdict.is_ok(), "{verdict:?}");
 }

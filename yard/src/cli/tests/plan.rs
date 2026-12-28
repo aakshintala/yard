@@ -13,6 +13,7 @@ fn entry(model: &str, family: &str) -> live::Model {
         family: family.to_string(),
         provider: format!("model:{model}"),
         quota_key: None,
+        equal: false,
     }
 }
 

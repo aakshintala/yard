@@ -14,7 +14,7 @@ use yard::ports::job_runner::{JobKind, JobOutput, JobState, Usage};
 use yard::store::TicketKind;
 use yard::types::TicketId;
 
-use crate::world::*;
+use super::world::*;
 
 /// The harness session each job of `ticket` reported, with its kind.
 fn job_sessions(world: &World, ticket: TicketId) -> Vec<(JobKind, String)> {

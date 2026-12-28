@@ -80,11 +80,11 @@ pub enum Cause {
 
 impl Cause {
     /// The causes a review may give a finding.
-    pub const REVIEW: [Cause; 3] = [Cause::Implementation, Cause::SpecGap, Cause::TestGap];
+    pub(crate) const REVIEW: [Cause; 3] = [Cause::Implementation, Cause::SpecGap, Cause::TestGap];
     /// The causes a verify may change a finding's cause to in its `causes`.
     /// It gives `older` by listing the finding in `preexisting`, and
     /// `regression` to each finding it adds.
-    pub const VERIFY: [Cause; 4] = [
+    pub(crate) const VERIFY: [Cause; 4] = [
         Cause::Implementation,
         Cause::SpecGap,
         Cause::TestGap,
@@ -104,50 +104,63 @@ impl std::fmt::Display for Cause {
     }
 }
 
+/// The findings a verify raised, on `commit` by `job`.
+#[derive(Debug, Clone, Copy)]
+pub struct NewFindings<'a> {
+    pub commit: &'a CommitSha,
+    pub job: JobId,
+    /// As [`Verdict::new`].
+    pub new: &'a [String],
+    /// As [`Verdict::blocks_main`].
+    pub blocks_main: &'a [usize],
+    /// As [`Verdict::branch`].
+    pub branch: &'a [String],
+}
+
 /// What a scoped verify answered, as [`Store::record_verify`] records it.
 #[derive(Debug, Clone, Copy)]
 pub struct Verdict<'a> {
-    pub commit: &'a CommitSha,
-    pub job: JobId,
+    pub(crate) commit: &'a CommitSha,
+    pub(crate) job: JobId,
     /// The findings the verify was sent: those it leaves out of `open` close.
-    pub sent: &'a [FindingId],
-    pub open: &'a [FindingId],
+    pub(crate) sent: &'a [FindingId],
+    pub(crate) open: &'a [FindingId],
     /// Of `open`, those held for surveyor.
-    pub surveyor: &'a [FindingId],
+    pub(crate) surveyor: &'a [FindingId],
     /// New P1 findings on lines the fix diff added or changed: each takes
     /// the cause `regression`.
-    pub new: &'a [String],
+    pub(crate) new: &'a [String],
     /// The places in `new` of those marked `blocks_main` (t-683).
-    pub blocks_main: &'a [usize],
+    pub(crate) blocks_main: &'a [usize],
     /// Findings about behaviour this change did not introduce: each closes,
     /// takes the cause `older` and gets a ticket of its own.
-    pub preexisting: &'a [(FindingId, NewTicket)],
+    pub(crate) preexisting: &'a [(FindingId, NewTicket)],
     /// Findings whose cause the verify changed, with the new cause.
-    pub causes: &'a [(FindingId, Cause)],
+    pub(crate) causes: &'a [(FindingId, Cause)],
     /// Defects the verify saw in code the fix did not touch: each is filed
     /// as a ticket, once per text across every record.
-    pub elsewhere: &'a [(String, NewTicket)],
+    pub(crate) elsewhere: &'a [(String, NewTicket)],
     /// Defects the verify saw outside the fix diff, on lines the ticket's
     /// branch adds or changes: each is a new open finding with the cause
     /// `branch` (t-1034).
-    pub branch: &'a [String],
+    pub(crate) branch: &'a [String],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Finding {
     pub id: FindingId,
-    pub review: ReviewId,
+    pub(crate) review: ReviewId,
     pub body: String,
     pub state: FindingState,
     /// NULL in the store reads as [`Cause::Implementation`].
     pub cause: Cause,
     /// The reviewer said the change does not fix its repo's red main.
-    pub blocks_main: bool,
+    pub(crate) blocks_main: bool,
     /// Its review's brief did not ask about red main, so `blocks_main` was
     /// never assessed: it is not deferred for a red main.
-    pub unasked: bool,
+    pub(crate) unasked: bool,
     /// The follow-up ticket a deferred finding was filed as.
-    pub follow_up: Option<TicketId>,
+    pub(crate) follow_up: Option<TicketId>,
 }
 
 /// The cause in column `index`: NULL reads as [`Cause::Implementation`].
@@ -164,7 +177,8 @@ impl Store {
     /// and the event `event` builds from their ids: one transaction under the
     /// claim, so the record never shows a review without its findings or
     /// findings without their review. A review with no findings approves.
-    pub fn record_review(
+    #[cfg(test)]
+    pub(crate) fn record_review(
         &self,
         held: Held<'_>,
         kind: ReviewKind,
@@ -183,7 +197,7 @@ impl Store {
     /// [`FindingState::Noted`], never open. `findings` are the blocking ones,
     /// and only their ids reach `event`.
     #[allow(clippy::too_many_arguments)]
-    pub fn record_review_marked(
+    pub(crate) fn record_review_marked(
         &self,
         held: Held<'_>,
         kind: ReviewKind,
@@ -277,7 +291,7 @@ impl Store {
 
     /// How many of the ticket's findings are open and how many are not,
     /// across every round. Notes are neither: they are never resolved.
-    pub fn finding_counts(&self, ticket: TicketId) -> Result<(i64, i64), StoreError> {
+    pub(crate) fn finding_counts(&self, ticket: TicketId) -> Result<(i64, i64), StoreError> {
         let (open, noted) = (text(&FindingState::Open)?, text(&FindingState::Noted)?);
         Ok(self.conn.query_row(
             "SELECT COALESCE(SUM(state = ?2), 0), COALESCE(SUM(state != ?2), 0)
@@ -290,7 +304,7 @@ impl Store {
 
     /// The findings named by `ids` that belong to the ticket, open or closed,
     /// oldest first.
-    pub fn findings_named(
+    pub(crate) fn findings_named(
         &self,
         ticket: TicketId,
         ids: &[FindingId],
@@ -339,9 +353,9 @@ impl Store {
     /// `regression`, and one per entry of `branch` with the cause `branch`;
     /// file one ticket per `elsewhere` text no record has
     /// filed yet, appending `sighting.filed`; and append the event `event`
-    /// builds from the open ids (new ones last), the surveyor ids and every
-    /// cause this verify set.
-    pub fn record_verify(
+    /// builds from the open ids (new ones last), the surveyor ids, every
+    /// cause this verify set, and the still-open ids not sent to it.
+    pub(crate) fn record_verify(
         &self,
         held: Held<'_>,
         verdict: Verdict<'_>,
@@ -349,11 +363,10 @@ impl Store {
             &[FindingId],
             &[FindingId],
             &Causes,
+            &[FindingId],
         ) -> Result<(String, Value), serde_json::Error>,
     ) -> Result<Vec<FindingId>, StoreError> {
         let state = text(&FindingState::Closed)?;
-        let open = text(&FindingState::Open)?;
-        let kind = text(&ReviewKind::Verify)?;
         let Verdict {
             commit,
             job,
@@ -428,50 +441,120 @@ impl Store {
                 causes.insert(FindingId(*id), Cause::Older);
             }
             self.file_each(held.ticket, "finding.filed", "finding", &file)?;
-            let mut ids = Vec::with_capacity(new.len() + branch.len());
-            if !new.is_empty() || !branch.is_empty() {
-                let review: i64 = self.conn.query_row(
-                    "INSERT INTO reviews (ticket_id, kind, commit_id, job_id, at)
-                     VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
-                    params![held.ticket.0, kind, commit.0, job.0, self.now().0],
-                    |row| row.get(0),
-                )?;
-                let regression = text(&Cause::Regression)?;
-                // A verify's new finding is a P1 on the fix diff: it blocks.
-                let severity = text(&Severity::Blocks)?;
-                for (n, body) in new.iter().enumerate() {
-                    let blocks = i64::from(blocks_main.contains(&n));
-                    let id = self.conn.query_row(
-                        "INSERT INTO findings
-                             (review_id, body, state, cause, blocks_main, severity)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
-                        params![review, body, open, regression, blocks, severity],
-                        |row| row.get(0),
-                    )?;
-                    ids.push(FindingId(id));
-                    causes.insert(FindingId(id), Cause::Regression);
-                }
-                // A defect on the branch's own lines outside the fix diff
-                // goes to the next fix round like any open finding (t-1034).
-                let cause = text(&Cause::Branch)?;
-                for body in branch {
-                    let id = self.conn.query_row(
-                        "INSERT INTO findings
-                             (review_id, body, state, cause, blocks_main, severity)
-                         VALUES (?1, ?2, ?3, ?4, 0, ?5) RETURNING id",
-                        params![review, body, open, cause, severity],
-                        |row| row.get(0),
-                    )?;
-                    ids.push(FindingId(id));
-                    causes.insert(FindingId(id), Cause::Branch);
-                }
-            }
+            let ids = self.insert_verify_findings(
+                held.ticket,
+                NewFindings {
+                    commit,
+                    job,
+                    new,
+                    blocks_main,
+                    branch,
+                },
+            )?;
+            let (regressions, on_branch) = ids.split_at(new.len());
+            causes.extend(regressions.iter().map(|id| (*id, Cause::Regression)));
+            causes.extend(on_branch.iter().map(|id| (*id, Cause::Branch)));
             self.file_each(held.ticket, "sighting.filed", "text", elsewhere)?;
+            // The verdict can close only findings it was sent. A review may
+            // have raised other findings while this verify was in flight; the
+            // event is the complete open set, not just the verdict's scope.
+            let unsent: Vec<_> = still
+                .iter()
+                .map(|finding| finding.id)
+                .filter(|id| !sent.contains(id))
+                .collect();
+            kept.extend_from_slice(&unsent);
             kept.extend_from_slice(&ids);
-            let (name, payload) = event(&kept, &surveyor, &causes)?;
+            let (name, payload) = event(&kept, &surveyor, &causes, &unsent)?;
             self.append_event(held.ticket, &name, &payload)?;
             Ok(ids)
         })
+    }
+
+    /// Keep what a verify that waits for a build slot, whose verdict is not
+    /// recorded, saw beyond its answers, in one transaction: file a ticket
+    /// per `elsewhere` text no record has, and keep its new findings,
+    /// appending `event` naming them. A job's findings are kept once.
+    pub fn keep_verify_findings(
+        &self,
+        held: Held<'_>,
+        findings: NewFindings<'_>,
+        elsewhere: &[(String, NewTicket)],
+        event: impl FnOnce(&[FindingId]) -> Result<(String, Value), serde_json::Error>,
+    ) -> Result<(), StoreError> {
+        let kind = text(&ReviewKind::Verify)?;
+        self.while_held(held, || {
+            let kept: bool = self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM reviews WHERE job_id = ?1 AND kind = ?2)",
+                params![findings.job.0, kind],
+                |row| row.get(0),
+            )?;
+            if kept {
+                return Ok(());
+            }
+            self.file_each(held.ticket, "sighting.filed", "text", elsewhere)?;
+            let ids = self.insert_verify_findings(held.ticket, findings)?;
+            if !ids.is_empty() {
+                let (name, payload) = event(&ids)?;
+                self.append_event(held.ticket, &name, &payload)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Insert a verify's new findings, then its branch findings, under one
+    /// review, inside the caller's transaction. Returns their ids in order.
+    fn insert_verify_findings(
+        &self,
+        ticket: TicketId,
+        findings: NewFindings<'_>,
+    ) -> Result<Vec<FindingId>, StoreError> {
+        let NewFindings {
+            commit,
+            job,
+            new,
+            blocks_main,
+            branch,
+        } = findings;
+        let mut ids = Vec::with_capacity(new.len() + branch.len());
+        if new.is_empty() && branch.is_empty() {
+            return Ok(ids);
+        }
+        let open = text(&FindingState::Open)?;
+        let review: i64 = self.conn.query_row(
+            "INSERT INTO reviews (ticket_id, kind, commit_id, job_id, at)
+             VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
+            params![
+                ticket.0,
+                text(&ReviewKind::Verify)?,
+                commit.0,
+                job.0,
+                self.now().0
+            ],
+            |row| row.get(0),
+        )?;
+        // A verify's new finding is a P1 on the fix diff: it blocks. A
+        // defect on the branch's own lines outside the fix diff goes to the
+        // next fix round like any open finding (t-1034).
+        let severity = text(&Severity::Blocks)?;
+        let regression = text(&Cause::Regression)?;
+        let on_branch = text(&Cause::Branch)?;
+        let new = new
+            .iter()
+            .enumerate()
+            .map(|(n, body)| (body, &regression, blocks_main.contains(&n)));
+        let branch = branch.iter().map(|body| (body, &on_branch, false));
+        for (body, cause, blocks) in new.chain(branch) {
+            let id = self.conn.query_row(
+                "INSERT INTO findings
+                     (review_id, body, state, cause, blocks_main, severity)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
+                params![review, body, open, cause, i64::from(blocks), severity],
+                |row| row.get(0),
+            )?;
+            ids.push(FindingId(id));
+        }
+        Ok(ids)
     }
 
     /// Defer open findings of a ticket that fixes a red main, under its
@@ -480,7 +563,7 @@ impl Store {
     /// [`FindingState::Deferred`] naming it, and append `finding.deferred`
     /// {`finding`, `ticket`} (order.md, Amendment 2026-12-12). A finding no
     /// longer open is skipped. Returns the tickets created.
-    pub fn defer_findings(
+    pub(crate) fn defer_findings(
         &self,
         held: Held<'_>,
         deferred: &[(FindingId, NewTicket)],
@@ -543,7 +626,7 @@ impl Store {
     /// the stop again, so a stop the settle does not lift stays the last
     /// record, or `unparked`, which releases one it does. A finding not open
     /// on the ticket fails with [`StoreError::NotOpen`], writing nothing.
-    pub fn settle_findings_with_ruling(
+    pub(crate) fn settle_findings_with_ruling(
         &self,
         ticket: TicketId,
         findings: &[FindingId],
@@ -1250,8 +1333,12 @@ mod tests {
         open: &[FindingId],
         surveyor: &[FindingId],
         causes: &Causes,
+        unsent: &[FindingId],
     ) -> serde_json::Result<(String, Value)> {
         let mut payload = json!({"open": open, "surveyor": surveyor});
+        if !unsent.is_empty() {
+            payload["unsent"] = json!(unsent);
+        }
         if !causes.is_empty() {
             payload["causes"] = json!(causes);
         }
@@ -1390,6 +1477,49 @@ mod tests {
                 .iter()
                 .any(|e| e.name == "finding.filed")
         );
+    }
+
+    #[test]
+    fn verify_records_unsent_review_findings_but_not_new_regressions() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+        let commit = CommitSha("c1".to_string());
+        store.claim(id, "lane-a", LEASE).unwrap();
+        let (_, findings) = store
+            .record_review(
+                held(id),
+                ReviewKind::Code,
+                &commit,
+                job,
+                &causeless(&["first", "later"]),
+                reviewed,
+            )
+            .unwrap();
+        let new = ["regression".to_string()];
+        let verdict = Verdict {
+            commit: &commit,
+            job,
+            sent: &findings[..1],
+            open: &[],
+            surveyor: &[],
+            blocks_main: &[],
+            new: &new,
+            preexisting: &[],
+            causes: &[],
+            elsewhere: &[],
+            branch: &[],
+        };
+        let added = store.record_verify(held(id), verdict, verified).unwrap();
+        let events = store.events(id).unwrap();
+        let payload = &events
+            .iter()
+            .find(|event| event.name == "verify.done")
+            .unwrap()
+            .payload;
+        assert_eq!(payload["unsent"], json!([findings[1]]));
+        assert_eq!(payload["open"], json!([findings[1], added[0]]));
     }
 
     /// A verify that names a finding both open and pre-existing keeps it

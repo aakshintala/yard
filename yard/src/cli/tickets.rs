@@ -5,7 +5,10 @@
 //! Edit it for: A change to what a ticket command does or prints.
 
 use super::*;
+
+mod external;
 use crate::store::Job;
+pub(crate) use external::hold_external;
 
 pub(super) fn commitment_command(
     command: &CommitmentCommand,
@@ -127,14 +130,14 @@ fn opening_warnings(ticket: &Ticket, body: &str) -> Vec<String> {
 }
 
 /// A title `yard ticket create` or `yard ticket edit --title` takes: at most
-/// `[tickets] title_max` characters (descriptions.md, section 7). `yard
+/// 80 characters (descriptions.md, section 6). `yard
 /// import` does not ask: an issue's title is GitHub's.
-pub(super) fn title_fits(title: &str, config: &Config) -> Result<(), CliError> {
-    let max = config.tickets.title_max;
+pub(super) fn title_fits(title: &str) -> Result<(), CliError> {
+    let max = crate::config::DEFAULT_TITLE_MAX;
     let length = title.chars().count();
     match length > max {
         true => Err(CliError::Usage(format!(
-            "the title is {length} characters, over the limit of {max} ([tickets] title_max)"
+            "the title is {length} characters, over the limit of {max}"
         ))),
         false => Ok(()),
     }
@@ -171,7 +174,7 @@ pub(super) fn ticket_command(
                 return Err(CliError::NeedsService("ticket new --host"));
             }
             no_blank_label(&new.labels)?;
-            title_fits(&new.title, config)?;
+            title_fits(&new.title)?;
             if let Some(reason) = crate::store::bad_summary(&new.summary) {
                 return Err(CliError::Usage(reason));
             }
@@ -283,14 +286,23 @@ pub(super) fn ticket_command(
             "--why goes with --merge-only: a start hold needs no reason".to_string(),
         )),
         TicketCommand::Hold(HoldArgs {
+            clear: false,
+            external,
+            ..
+        }) if !external.is_empty() => Err(CliError::Service(
+            "--external reads GitHub: run it through yardd or with --direct".to_string(),
+        )),
+        TicketCommand::Hold(HoldArgs {
             ticket,
             until,
             sighting,
             issue,
+            external,
             clear,
             ..
         }) => {
-            hold(store, *ticket, until.as_deref(), *sighting, issue, *clear)?;
+            let until = until.as_deref();
+            hold(store, *ticket, until, *sighting, issue, external, *clear)?;
             show(store, *ticket)
         }
         TicketCommand::Capture(TicketCaptureArgs {
@@ -380,22 +392,30 @@ pub(super) fn ticket_command(
                 )));
             }
             let name = named_decision.name();
-            let rows = store.place_ticket(*ticket, node, by, &name, |rows| {
-                guard()?;
-                let events = rows
-                    .iter()
-                    .map(Event::from_row)
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|error| error.to_string())?;
-                match pipeline.placement_refused(
-                    *ticket,
-                    node,
-                    &crate::conductor::Facts::fold(&events),
-                ) {
-                    Some(reason) => Err(reason),
-                    None => Ok(()),
-                }
-            })?;
+            let ends_checks = pipeline.writes_code(node);
+            let rows = store.place_ticket_ending_checks(
+                *ticket,
+                node,
+                by,
+                &name,
+                ends_checks,
+                |rows| {
+                    guard()?;
+                    let events = rows
+                        .iter()
+                        .map(Event::from_row)
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|error| error.to_string())?;
+                    match pipeline.placement_refused(
+                        *ticket,
+                        node,
+                        &crate::conductor::Facts::fold(&events),
+                    ) {
+                        Some(reason) => Err(reason),
+                        None => Ok(()),
+                    }
+                },
+            )?;
             let text = format!(
                 "{ticket} placed at {node} of pipeline {} under {name}; {}",
                 pipeline.name,
@@ -490,7 +510,7 @@ pub(super) fn ticket_command(
         }) => {
             no_blank_label(labels)?;
             if let Some(title) = title {
-                title_fits(title, config)?;
+                title_fits(title)?;
             }
             if let Some(reason) = summary.as_deref().and_then(crate::store::bad_summary) {
                 return Err(CliError::Usage(reason));
@@ -682,6 +702,7 @@ pub(super) fn run_pass(
         kinds: crate::dispatcher::host_kinds(env.config, None),
     };
     let conductor = Conductor {
+        told_main_red: Default::default(),
         fresh: None,
         hosts: Some(&hosts),
         others: None,
@@ -784,17 +805,14 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
     }
 }
 
-/// `yard ticket hold`: set the named holds, or with `clear` remove them, or
-/// every hold when none is named. A hold is set only on a ticket that is
-/// not running.
-pub(super) fn hold(
+/// The holds `yard ticket hold` names, its external ones aside.
+fn named_holds(
     store: &Store,
-    ticket: TicketId,
     until: Option<&str>,
     sighting: bool,
     issues: &[i64],
     clear: bool,
-) -> Result<(), CliError> {
+) -> Result<Vec<Hold>, CliError> {
     let usage = |text: &str| Err(CliError::Usage(text.to_string()));
     let mut holds = Vec::new();
     match until {
@@ -819,25 +837,57 @@ pub(super) fn hold(
             issue: IssueNumber(*issue),
         });
     }
+    Ok(holds)
+}
+
+/// The refusal of a hold on a ticket a job may be running.
+fn running(ticket: TicketId, holder: &str) -> CliError {
+    CliError::Usage(format!(
+        "{ticket} is running (claimed by {holder}): hold it once it stops"
+    ))
+}
+
+/// `yard ticket hold`: set the named holds, or with `clear` remove them, or
+/// every hold when none is named. A hold is set only on a ticket that is
+/// not running. Setting an external hold reads GitHub: [`hold_external`].
+pub(super) fn hold(
+    store: &Store,
+    ticket: TicketId,
+    until: Option<&str>,
+    sighting: bool,
+    issues: &[i64],
+    external: &[String],
+    clear: bool,
+) -> Result<(), CliError> {
+    let holds = named_holds(store, until, sighting, issues, clear)?;
     if clear {
-        if holds.is_empty() {
+        let external = external
+            .iter()
+            .map(|url| external::parse(url))
+            .collect::<Result<Vec<_>, _>>()?;
+        if holds.is_empty() && external.is_empty() {
             store.clear_hold(ticket, None)?;
         }
         for hold in &holds {
             store.clear_hold(ticket, Some(hold))?;
         }
+        for hold in &external {
+            store.clear_external_hold(ticket, &hold.repo, hold.number)?;
+        }
         return Ok(());
     }
     if holds.is_empty() {
-        return usage("name a hold: --until <YYYY-MM-DD>, --sighting or --issue <n>; or --clear");
+        return Err(CliError::Usage(
+            "name a hold: --until <YYYY-MM-DD>, --sighting, --issue <n> or --external <url>; \
+             or --clear"
+                .to_string(),
+        ));
     }
     for hold in &holds {
         match store.hold(ticket, hold) {
             // Checked by the store in the transaction that inserts the hold.
             Err(StoreError::AlreadyClaimed { holder, .. }) => {
-                return usage(&format!(
-                    "{ticket} is running (claimed by {holder}): hold it once it stops"
-                ));
+                return Err(running(ticket, &holder));
             }
             other => other?,
         }
@@ -898,6 +948,9 @@ pub(super) fn short_show(store: &Store, id: TicketId) -> Result<String, CliError
     }
     for hold in store.holds(id)? {
         lines.push(format!("held {}", hold_line(store, &hold)));
+    }
+    for hold in store.external_holds(id)? {
+        lines.push(format!("waiting on {}", hold.name));
     }
     if let Some(hold) = store.merge_hold(id)? {
         lines.push(format!("merge held by {}: {}", hold.by, escape(&hold.why)));
@@ -1001,7 +1054,8 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
         .iter()
         .map(Event::from_row)
         .collect::<Result<Vec<_>, _>>()?;
-    let effective = conductor::Facts::fold(&events).tier(ticket.tier);
+    let facts = conductor::Facts::fold(&events);
+    let effective = facts.tier(ticket.tier);
     // Where a close saved the unmerged work, until yardd deletes the ref.
     let mut saved = None;
     // The builds that quit with no edit, and where each moved (models.md
@@ -1070,6 +1124,10 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     for hold in &holds {
         text += &format!("\nheld {}", hold_line(store, hold));
     }
+    let external = store.external_holds(id)?;
+    for hold in &external {
+        text += &format!("\nwaiting on {}", hold.name);
+    }
     let merge_hold = store.merge_hold(id)?;
     if let Some(hold) = &merge_hold {
         text += &format!(
@@ -1091,6 +1149,18 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
             };
         }
     }
+    // The running members of its group (console-api.md, "Running members"),
+    // when no park holds it.
+    let place = conductor::place(store.shape(&ticket), &facts, None).position;
+    if let conductor::Position::Run(step) = place
+        && store.is_claimed(id)?
+        && store.open_park(id)?.is_none()
+        && let Some(members) =
+            conductor::members_at(store.shape(&ticket), &facts, step, &store.started_jobs(id)?)
+        && !members.is_empty()
+    {
+        text += &format!("\nrunning: {members}");
+    }
     // Why it waits now (worker.md section 6b).
     let waiting = store.shown_wait(id)?;
     if let Some(waiting) = &waiting {
@@ -1103,6 +1173,25 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
                 text += &format!(": {detail}");
             }
         }
+    }
+    // When the ticket's build-slot wait began (worker.md section 6b): it
+    // holds across a change of reason, and is none for a parked, held or
+    // closed ticket.
+    let slot_wait = match store.slot_wait(id)?.and_then(|wait| wait.since_ms) {
+        Some(since)
+            if holds.is_empty()
+                && store.open_park(id)?.is_none()
+                && ticket.state != crate::store::TicketState::Closed =>
+        {
+            Some(since)
+        }
+        _ => None,
+    };
+    if let Some(since) = slot_wait {
+        text += &format!(
+            "\nbuild-slot wait since {}; the reason above can change without losing its place",
+            crate::store::shown_at(Timestamp(since))
+        );
     }
     let jobs = store.jobs(id)?;
     let spent = Spent::of(&jobs);
@@ -1163,11 +1252,13 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     value["effective_tier"] = json!(effective);
     value["blocked_by"] = json!(blockers);
     value["holds"] = json!(holds);
+    value["external"] = json!(external);
     value["merge_hold"] = json!(merge_hold);
     value["spent"] = json!(spent);
     value["priority_effective"] = json!(priority.level);
     value["priority_from"] = json!(priority.from);
     value["waiting"] = waiting.map_or(Value::Null, |waiting| waiting.json());
+    value["slot_wait_since"] = json!(slot_wait);
     // Left out when there is none, so the record reads as it did.
     if !on_author.is_empty() {
         value["author_family_jobs"] = on_author

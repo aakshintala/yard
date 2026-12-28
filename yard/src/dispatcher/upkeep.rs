@@ -1,5 +1,5 @@
 //! Chores the tick does besides launching: triage, grouping CI failures,
-//! activations, summaries, session logs, deleting old spans and saves, and
+//! activations, session logs, deleting old spans and saves, and
 //! syncing issues.
 
 use super::*;
@@ -65,6 +65,12 @@ impl Dispatcher {
         if !(activating || callers()) {
             return;
         }
+        // A reload may have moved a role since this tick took its config: the
+        // jobs would go to one account and their tokens to another.
+        let Some(_accounts) = self.shared.admit_accounts(&self.config, &self.live) else {
+            self.shared.wake.raise();
+            return;
+        };
         let result = self
             .lanes
             .activation_jobs()
@@ -140,37 +146,6 @@ impl Dispatcher {
         }
     }
 
-    /// Start, stop and end the console's summary jobs (`docs/design/
-    /// console-api.md`, Summarise) on `[service] host`'s job runner, while
-    /// that host is connected and a job is queued or running.
-    pub(super) fn summarise(&self) {
-        let host = &self.config.service.host;
-        match self.store.live_summary_jobs() {
-            Ok(live) if live.is_empty() => return,
-            Ok(_) => {}
-            Err(error) => {
-                eprintln!("yardd: summaries: {error}");
-                return;
-            }
-        }
-        if !connected(&self.config, &self.shared, host) {
-            let now = self.clock.now().0;
-            crate::summaries::host_down(&self.store, &self.config, &self.shared, now);
-            return;
-        }
-        let result = self
-            .lanes
-            .activation_jobs()
-            .map_err(|error| error.to_string())
-            .and_then(|jobs| {
-                crate::summaries::tick(&self.store, &self.config, &*jobs)
-                    .map_err(|error| error.to_string())
-            });
-        if let Err(error) = result {
-            eprintln!("yardd: summaries: {error}");
-        }
-    }
-
     /// The session log (`docs/design/harness.md`, section 3) of the jobs
     /// this host ran itself: the new events of each, as a worker sends a
     /// lane host's. Then the events past `[session_log] keep_days` go.
@@ -196,6 +171,9 @@ impl Dispatcher {
                     && let Err(error) = std::fs::remove_dir_all(dir.path())
                 {
                     eprintln!("yardd: removing the job directory {key}: {error}");
+                }
+                if whole {
+                    self.log_read.borrow_mut().remove(&key);
                 }
             }
         }
@@ -230,17 +208,38 @@ impl Dispatcher {
             return Ok(ended);
         }
         let mut next = self.store.log_next(key).map_err(|e| e.to_string())?;
+        // Where line `next` starts, when an earlier pass read up to it: the
+        // lines stored already are then not read again.
+        let length = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+        let (mut at, mut skip) = match self.log_read.borrow().get(key) {
+            Some(&(line, at)) if line == next && at <= length => (at, 0),
+            _ => (0, next),
+        };
         loop {
-            let (lines, eof) =
-                crate::ports::job_runner::builtin::read_events(dir, next, crate::worker::LOG_BATCH)
-                    .map_err(|e| e.to_string())?;
+            let (lines, eof, end) = crate::ports::job_runner::builtin::read_events_at(
+                dir,
+                at,
+                skip,
+                crate::worker::LOG_BATCH,
+            )
+            .map_err(|e| e.to_string())?;
             if lines.is_empty() {
                 return Ok(ended);
             }
+            let expected = next + lines.len() as u64;
             next = self
                 .store
                 .log_append(key, next, &lines)
                 .map_err(|e| e.to_string())?;
+            if next != expected {
+                // Another writer stored lines meanwhile: the next pass finds
+                // its place by line.
+                return Ok(false);
+            }
+            (at, skip) = (end, 0);
+            self.log_read
+                .borrow_mut()
+                .insert(key.to_string(), (next, at));
             if eof {
                 return Ok(ended);
             }
@@ -339,17 +338,33 @@ impl Dispatcher {
         }
     }
 
-    /// Delete the refs closes saved unmerged work to, 30 days after each
-    /// close, and record each deletion. One that fails is tried next tick.
-    pub(super) fn delete_old_saves(&self, now: Timestamp) {
+    /// Delete saved refs after 30 days, retrying failures. A reopened ticket
+    /// closed without another completion event may wait until the next start.
+    pub(super) fn delete_old_saves(&mut self, now: Timestamp) {
         let before = Timestamp(now.0.saturating_sub(SAVED_WORK_KEPT.as_millis() as i64));
-        let tickets = match self.store.closed_saves_before(before) {
+        let read = || -> Result<BTreeSet<TicketId>, StoreError> {
+            let mut tickets: BTreeSet<_> = match self.saves_before {
+                Some(after) => self.store.closed_saves_between(after, before)?,
+                None => self.store.closed_saves_before(before)?,
+            }
+            .into_iter()
+            .collect();
+            for &id in &self.saves_failed {
+                if self.store.closed_save_due(id, before)? {
+                    tickets.insert(id);
+                }
+            }
+            Ok(tickets)
+        };
+        let tickets = match read() {
             Ok(tickets) => tickets,
             Err(error) => {
                 eprintln!("yardd: reading saved work to delete: {error}");
                 return;
             }
         };
+        self.saves_before = Some(before);
+        self.saves_failed.clear();
         for ticket in tickets {
             let deleted = self
                 .lanes
@@ -367,6 +382,7 @@ impl Dispatcher {
                 });
             if let Err(error) = deleted {
                 eprintln!("yardd: deleting {ticket}'s saved work: {error}");
+                self.saves_failed.insert(ticket);
             }
         }
     }

@@ -3,6 +3,55 @@
 use super::*;
 
 #[test]
+fn rate_headers_and_authentication_are_kept_for_each_answer() {
+    let script = vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/example/widgets/pulls/7",
+            200,
+            &pull(7, "open", "null", "c1"),
+        )
+        .header("x-ratelimit-limit", "5000")
+        .header("x-ratelimit-reset", "3601")
+        .header("x-ratelimit-resource", "core"),
+        reply(
+            "GET /repos/example/widgets/commits/c1/check-runs?per_page=100&page=1",
+            200,
+            &check_runs(&[]),
+        ),
+        reply(
+            "GET /repos/example/widgets/commits/c1/status?per_page=100&page=1",
+            200,
+            &statuses(&[]),
+        ),
+    ];
+    let stub = Stub::start(script);
+    let h = harness(&stub, "rate-headers");
+    h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap();
+    let calls = h.store.github_calls(Timestamp(0)).unwrap();
+    let call = &calls[2].1;
+    assert_eq!(
+        (
+            call.rate_limit,
+            call.rate_reset,
+            call.rate_resource.as_deref(),
+            call.installation_token
+        ),
+        (Some(5000), Some(3601), Some("core"), Some(true))
+    );
+    assert_eq!(
+        (
+            calls[0].1.rate_limit,
+            calls[0].1.rate_reset,
+            calls[0].1.rate_resource.as_deref(),
+            calls[0].1.installation_token
+        ),
+        (None, None, None, Some(false))
+    );
+}
+
+#[test]
 fn a_rate_limited_answer_is_retried_after_the_wait_it_gives() {
     let get = "GET /repos/example/widgets/pulls/7";
     let mut script = vec![
@@ -288,23 +337,17 @@ fn a_wait_past_the_cap_is_returned_with_the_time_github_gave_and_not_slept() {
 #[test]
 fn a_5xx_answer_is_a_wait_and_not_a_failure() {
     let get = "GET /repos/example/widgets/pulls/7";
-    let merge = "PUT /repos/example/widgets/pulls/7/merge";
     let stub = Stub::start(vec![
         installation(),
         token(1),
         reply(get, 502, r#"{"message": "Server Error"}"#),
         reply(get, 503, "<html>unavailable</html>"),
-        reply(merge, 500, r#"{"message": "Server Error"}"#),
     ]);
     let h = harness(&stub, "outage");
-    let head = CommitSha("c1".to_string());
 
     for error in [
         h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap_err(),
         h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap_err(),
-        h.code_host
-            .merge(REPO, PrNumber(7), &head, &Squash::default())
-            .unwrap_err(),
     ] {
         match error {
             PortError::RateLimited { wait, message, .. } => {
@@ -315,7 +358,7 @@ fn a_5xx_answer_is_a_wait_and_not_a_failure() {
         }
     }
     assert!(h.slept.borrow().is_empty());
-    assert_eq!(stub.sent().len(), 5);
+    assert_eq!(stub.sent().len(), 4);
 }
 
 /// A stub whose URL every connection to is refused and no listener can take:

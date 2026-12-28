@@ -9,7 +9,11 @@ pub(super) fn lead(batch: i64) -> String {
 /// The members of `batch` that its subject has no room to list whole, in
 /// order: a run lists the others. The first is always listed, cut when it is
 /// larger than the budget alone.
-pub fn reminders_over(store: &Store, role: &Role, batch: i64) -> Result<Vec<i64>, BriefError> {
+pub(crate) fn reminders_over(
+    store: &Store,
+    role: &Role,
+    batch: i64,
+) -> Result<Vec<i64>, BriefError> {
     let mut used = heading("Subject").len() + lead(batch).len();
     let mut kept = 0;
     let entries = entries(store, batch)?;
@@ -27,21 +31,23 @@ pub fn reminders_over(store: &Store, role: &Role, batch: i64) -> Result<Vec<i64>
 pub(super) fn entries(store: &Store, batch: i64) -> Result<Vec<String>, BriefError> {
     store
         .current_reminders(batch)?
-        .into_iter()
-        .map(|one| {
-            let repeating = match one.repeat {
-                true => " (repeating)",
-                false => "",
-            };
-            Ok(format!(
-                "{}{repeating} when {}: {}\n{}\n",
-                one.name(),
-                crate::store::shown_trigger(&one.trigger),
-                plain(one.text.trim_end()),
-                ticket_facts(store, &one)?
-            ))
-        })
+        .iter()
+        .map(|one| entry(store, one))
         .collect()
+}
+
+pub(super) fn entry(store: &Store, one: &Commitment) -> Result<String, BriefError> {
+    let repeating = match one.repeat {
+        true => " (repeating)",
+        false => "",
+    };
+    Ok(format!(
+        "{}{repeating} when {}: {}\n{}\n",
+        one.name(),
+        crate::store::shown_trigger(&one.trigger),
+        plain(one.text.trim_end()),
+        ticket_facts(store, one)?
+    ))
 }
 
 /// The line of the ticket a timed reminder is about: its state, step and last

@@ -32,6 +32,7 @@ printf '%s' "${YARD_DELEGATED-unset}" > "$dir/run-$n.delegated"
 printf '%s' "${YARD_JOB-unset}" > "$dir/run-$n.job"
 printf '%s' "${YARD_TOKEN-unset}" > "$dir/run-$n.token"
 printf '%s' "${CLAUDE_CODE_AUTO_COMPACT_WINDOW-unset}" > "$dir/run-$n.window"
+printf '%s' "${BASH_MAX_OUTPUT_LENGTH-unset}" > "$dir/run-$n.output"
 printf '%s' "${FORCE_PROMPT_CACHING_5M-unset}" > "$dir/run-$n.cache5m"
 printf '%s' "${YARD_URL-unset}" > "$dir/run-$n.url"
 printf '%s' "${YARD_CONFIG-unset}" > "$dir/run-$n.config"
@@ -86,6 +87,7 @@ impl Setup {
             family: name.to_string(),
             provider: format!("model:{name}"),
             quota_key: None,
+            equal: false,
         };
         let models = HashMap::from([
             (
@@ -308,6 +310,7 @@ impl Setup {
             builder: None,
             tier: Tier::Normal,
             repair: None,
+            check_log: None,
             conflict: None,
             merge_review: None,
             activation: None,
@@ -549,6 +552,7 @@ pub(super) fn entry(model: &str, family: &str) -> Model {
         family: family.to_string(),
         provider: format!("p-{family}"),
         quota_key: None,
+        equal: false,
     }
 }
 

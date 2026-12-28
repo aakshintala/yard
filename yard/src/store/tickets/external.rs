@@ -1,0 +1,157 @@
+//! Holds on another repo's GitHub issue or pull request.
+//!
+//! Edit it for: putting, ending or reading a ticket's external holds.
+
+use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+
+use super::super::{Store, StoreError};
+use super::Hold;
+use crate::ports::github::ExternalState;
+use crate::types::{IssueNumber, TicketId, Timestamp};
+
+/// An external hold as `yard ticket show` and the console give it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ExternalHold {
+    pub url: String,
+    /// `<owner>/<repo>#<n>`.
+    pub name: String,
+    pub state: ExternalState,
+    /// The last read that worked.
+    pub checked_at: Timestamp,
+}
+
+/// An external hold about to be written, with what the read before it found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewExternalHold {
+    pub repo: String,
+    pub number: IssueNumber,
+    pub url: String,
+    pub state: ExternalState,
+    pub checked_at: Timestamp,
+    /// The newest comment's time and link: older comments are never news.
+    pub comment: Option<(Timestamp, String)>,
+}
+
+impl Store {
+    /// The ticket's external holds, by repo and number.
+    pub fn external_holds(&self, id: TicketId) -> Result<Vec<ExternalHold>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT url, repo, number, state, checked_at FROM external_holds
+             WHERE ticket_id = ?1 ORDER BY repo, number",
+        )?;
+        let holds = statement
+            .query_map([id.0], |row| {
+                let (repo, number): (String, i64) = (row.get(1)?, row.get(2)?);
+                let state: String = row.get(3)?;
+                Ok(ExternalHold {
+                    url: row.get(0)?,
+                    name: format!("{repo}#{number}"),
+                    state: ExternalState::from_word(&state),
+                    checked_at: Timestamp(row.get(4)?),
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(holds)
+    }
+
+    /// Whether the ticket is already held on `repo`'s `number`.
+    pub fn has_external_hold(
+        &self,
+        id: TicketId,
+        repo: &str,
+        number: IssueNumber,
+    ) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM external_holds
+                 WHERE ticket_id = ?1 AND repo = ?2 AND number = ?3",
+                params![id.0, repo, number.0],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// Refuse an external hold on a closed ticket, or on one a job may be
+    /// running: a live claim ([`StoreError::AlreadyClaimed`]) on a ticket
+    /// that is not parked. A parked ticket keeps its claim and runs no job.
+    pub fn external_holdable(&self, id: TicketId) -> Result<(), StoreError> {
+        self.open_ticket(id)?;
+        let live = self
+            .conn
+            .query_row(
+                "SELECT holder, expires_at FROM claims WHERE ticket_id = ?1 AND expires_at > ?2",
+                params![id.0, self.now().0],
+                |row| Ok((row.get(0)?, Timestamp(row.get(1)?))),
+            )
+            .optional()?;
+        match live {
+            Some((holder, expires_at)) if !self.parked(id)? => Err(StoreError::AlreadyClaimed {
+                ticket: id,
+                holder,
+                expires_at,
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Put `holds` ([`Store::hold`]'s rules) and `external` on a ticket, all
+    /// or none. An external hold the ticket has is left as it was.
+    pub fn hold_with_external(
+        &self,
+        id: TicketId,
+        holds: &[Hold],
+        external: &[NewExternalHold],
+    ) -> Result<(), StoreError> {
+        let tx = self.transaction()?;
+        for hold in holds {
+            self.put_hold(id, hold)?;
+        }
+        self.external_holdable(id)?;
+        let mut added = 0;
+        for hold in external {
+            added += self.conn.execute(
+                "INSERT OR IGNORE INTO external_holds (ticket_id, repo, number, url, state,
+                     checked_at, comment_at, comment_url, set_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    id.0,
+                    hold.repo,
+                    hold.number.0,
+                    hold.url,
+                    hold.state.word(),
+                    hold.checked_at.0,
+                    hold.comment.as_ref().map(|(at, _)| at.0),
+                    hold.comment.as_ref().map(|(_, url)| url),
+                    self.now().0,
+                ],
+            )?;
+        }
+        if added > 0 {
+            self.note_ticket_action(id, "hold set")?;
+            // A held ticket waits on no limit (worker.md section 6b).
+            self.end_open_wait(id)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Remove the ticket's hold on `repo`'s `number`; one it lacks changes
+    /// nothing.
+    pub fn clear_external_hold(
+        &self,
+        id: TicketId,
+        repo: &str,
+        number: IssueNumber,
+    ) -> Result<(), StoreError> {
+        self.ticket(id)?;
+        self.note_ticket_action(id, "hold cleared")?;
+        self.conn.execute(
+            "DELETE FROM external_holds WHERE ticket_id = ?1 AND repo = ?2 AND number = ?3",
+            params![id.0, repo, number.0],
+        )?;
+        Ok(())
+    }
+}

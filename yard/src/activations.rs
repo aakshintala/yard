@@ -7,7 +7,8 @@
 //! ([`Store::startable_activations`], [`Store::end_activation`]).
 //!
 //! Holds: Activations started by the dispatcher's tick as job kind
-//! `activation`, ended with a reason read from the store.
+//! `activation`, ended with a reason read from the store. Brief construction
+//! and restoration live in `activations/brief.rs`.
 //!
 //! Edit it for: `yard activation start`, `stop` (`docs/design/roles.md`,
 //! sections 3, 5, 6, 7 and 8).
@@ -26,19 +27,30 @@ use crate::store::{
 };
 use crate::types::{TicketId, Tier};
 
+mod brief;
 pub(crate) mod edit;
 mod helpers;
+#[cfg(test)]
+pub(crate) use helpers::slot_checkout;
 mod start_failure;
 mod wake_model;
+mod warm;
+pub(crate) use wake_model::next_thread_model;
+#[cfg(test)]
+pub(crate) use warm::deny_every_tool;
 
-pub use edit::{
+#[allow(unused_imports)] // Preserve the crate-visible path, currently used only by tests.
+pub(crate) use brief::brief_of;
+pub(crate) use brief::{compaction_of, restore, restored};
+use brief::{run_before, session_age, start_brief, start_text};
+pub(crate) use edit::{
     EditAsk, edit_output, finish_edit, remove_edit_worktree, run_edit_helper, wait_edit,
 };
 #[cfg(test)]
 use helpers::{HELPER_START_GRACE, settle_started};
-pub use helpers::{
+pub(crate) use helpers::{
     SlotPlace, cancel_helper, helper_output, helper_read, may_run_as_caller, poll_caller_helpers,
-    run_caller_helper, run_helper, run_slot_helper, slot_checkout, sweep_slot_helpers, wait_helper,
+    run_caller_helper, run_helper, run_slot_helper, sweep_slot_helpers, wait_helper,
 };
 use helpers::{cancel_helpers, poll_helpers};
 
@@ -47,7 +59,11 @@ use helpers::{cancel_helpers, poll_helpers};
 /// started. A row that cannot be ended or started is logged and left for
 /// the next tick; a start that fails before its job could launch ends the
 /// row `failed`, and one that fails after leaves it to be recovered by key.
-pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<i64>, StoreError> {
+pub(crate) fn tick(
+    store: &Store,
+    config: &Config,
+    jobs: &dyn JobRunner,
+) -> Result<Vec<i64>, StoreError> {
     store.set_activation_host(&config.service.host)?;
     // Each role's self-improvement run, when one is due (section 4).
     store.queue_due_improve()?;
@@ -79,8 +95,7 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
         eprintln!("yardd: commitments on kept helper jobs: {error}");
     }
     // Ended batches release unanswered members before this boundary's sweep.
-    store.sweep_alerts()?;
-    store.sweep_reminders()?;
+    store.sweep_roles()?;
     let mut started = Vec::new();
     for row in store.startable_activations()? {
         // A previous launch in this same batch may have tripped the hold.
@@ -106,6 +121,8 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
             }
         }
     }
+    // After the starts, so a session started now counts as the cache's use.
+    warm::pass(store, config, jobs);
     Ok(started)
 }
 
@@ -298,330 +315,10 @@ fn read_cut(
         cost_per_session: result.usage.cost_per_session,
         last_context: result.usage.last_context,
         owner_unread: result.usage.owner_unread,
+        failure: result.usage.failure,
+        repeated_error_at: result.usage.repeated_error_at,
     };
     Ok(((ended, seen), result.cut))
-}
-
-/// The brief `name` gets for `subject` from the store as it is now, with
-/// `owners` given as messages of their own and `read_at` the `shown_seq` its
-/// prompt will record. `turn` is whether it is for a stand-up's run.
-#[allow(clippy::too_many_arguments)] // what one brief is built from, each named at the call
-pub(crate) fn brief_of(
-    store: &Store,
-    config: &Config,
-    name: &str,
-    charter_path: &Path,
-    subject: Subject,
-    carried: Option<i64>,
-    owners: Owners,
-    read_at: i64,
-    turn: bool,
-) -> Result<crate::brief::Brief, String> {
-    let role = config.role(name);
-    let read = |path: &Path| {
-        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
-    };
-    let charter = read(charter_path)?;
-    // Read each brief, so an owner's edit is in the next one.
-    let authority = config.authority.read()?;
-    // Every run reads the names, its own brief or not (roles.md section 6).
-    let owned = crate::brief::role_names(store, config).map_err(|error| error.to_string())?;
-    let names: Vec<(&str, &str)> = owned
-        .iter()
-        .map(|(id, name)| (id.as_str(), name.as_str()))
-        .collect();
-    match subject.kind {
-        // The self-improvement run has its own brief (section 4).
-        SubjectKind::Improve => {
-            let preamble = crate::briefs::with_role_names(
-                &config.jobs.briefs,
-                &names,
-                &crate::briefs::improve_preamble(&config.jobs.briefs)?,
-            )?;
-            crate::improve::build(store, name, &role, &preamble, &authority, &charter)
-        }
-        // The status note has its own brief, ending on the facts pack.
-        SubjectKind::Status => crate::status_note::build(
-            store,
-            &config.jobs.briefs,
-            &role,
-            subject.id.unwrap_or_default(),
-            &names,
-            &authority,
-            &charter,
-        ),
-        _ => {
-            let preamble = crate::briefs::activation_preamble(&config.jobs.briefs, &names)?;
-            let triage = crate::brief::triage_for(store, config, name, subject)?;
-            crate::brief::build_carrying(
-                store, name, &role, subject, &preamble, &authority, &charter, &triage, carried,
-                owners, read_at, turn,
-            )
-            .map_err(|error| error.to_string())
-        }
-    }
-}
-
-/// [`brief_of`] for `row`'s activation: a stand-up activation ends on the
-/// stand-up's text and ask (section 4), at a start and after a compaction.
-#[allow(clippy::too_many_arguments)] // `brief_of`'s, with the row
-fn activation_brief(
-    store: &Store,
-    config: &Config,
-    row: &Activation,
-    charter_path: &Path,
-    subject: Subject,
-    carried: Option<i64>,
-    owners: Owners,
-    read_at: i64,
-) -> Result<crate::brief::Brief, String> {
-    let mut brief = brief_of(
-        store,
-        config,
-        &row.role,
-        charter_path,
-        subject,
-        carried,
-        owners,
-        read_at,
-        row.standup.is_some(),
-    )?;
-    if let Some(standup) = row.standup
-        && subject.kind == SubjectKind::Topic
-    {
-        let read = |name: &str| {
-            std::fs::read_to_string(config.jobs.briefs.join(name))
-                .map_err(|error| error.to_string())
-        };
-        let text = read(crate::standup::BRIEF_FILE)?;
-        let ask = read(crate::standup::ask_file(row.role == store.standup_chair()))?;
-        let part = crate::standup::part(&text, &ask, standup, subject.id.unwrap_or_default())?;
-        crate::standup::into_brief(&mut brief, part);
-    }
-    Ok(brief)
-}
-
-/// What `yard activation restore` prints for activation `id` after a
-/// compaction (section 10): the brief as built now, with the subject header
-/// in place of part 6, the sequence number the store was read at and the
-/// record of the brief's fixed part the text carries
-/// ([`crate::brief::Brief::fixed_record`]). It records nothing: the caller
-/// records the compaction with [`restored`]
-/// once the text has been printed, so a restore that never reached the
-/// harness is not counted as one that did.
-pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, String), String> {
-    let row = store.activation(id).map_err(|error| error.to_string())?;
-    let role = config.role(&row.role);
-    let charter_path = role
-        .charter
-        .as_ref()
-        .ok_or_else(|| format!("[roles.{}] names no charter", row.role))?;
-    let subject = Subject::parse(&row.subject).map_err(|error| error.to_string())?;
-    // Taken before the brief reads the store, as at a start.
-    let shown_seq = store.write_seq().map_err(|error| error.to_string())?;
-    // One text and no messages after it: the owner's posts are whole in it.
-    let owners = Owners::default();
-    let brief = activation_brief(
-        store,
-        config,
-        &row,
-        charter_path,
-        subject,
-        None,
-        owners,
-        shown_seq,
-    )?;
-    let text = crate::brief::restore(store, &role, &brief, subject)
-        .map_err(|error| error.to_string())?
-        + &store
-            .restore_tail(row.session_id)
-            .map_err(|error| error.to_string())?;
-    let cheaper = store
-        .hand_over(id)
-        .map_err(|error| error.to_string())?
-        .wake_model;
-    let text = note_cheaper(config, text, cheaper)?;
-    Ok((text, shown_seq, brief.fixed_record()))
-}
-
-/// Record the compaction of activation `id` that [`restore`]'s text put
-/// state back after, with the context size before and after it from `hook`,
-/// the hook's input as [`compaction_of`] reads it. True when it added the
-/// record.
-pub fn restored(
-    store: &Store,
-    id: i64,
-    hook: &serde_json::Value,
-    shown_seq: i64,
-    fixed_hash: Option<&str>,
-) -> Result<bool, String> {
-    let (before, after, mark) = compaction_of(hook);
-    store
-        .record_compaction(&crate::store::Compaction {
-            activation: id,
-            before,
-            after,
-            mark,
-            shown_seq,
-            fixed_hash: fixed_hash.map(str::to_string),
-        })
-        .map_err(|error| error.to_string())
-}
-
-/// The context size before and after a compaction, and the harness's id
-/// for it, from the `SessionStart` hook's input: its `before`, `after` and
-/// `mark` when the caller has read them already, or else the last
-/// `compact_boundary` line of the transcript at `transcript_path`
-/// (`compactMetadata.preTokens` and `postTokens`), when no turn of the model
-/// follows it. The mark is `turns:<n>`, the model's turns in the transcript:
-/// the hook runs before the session's next turn, so every run for one
-/// compaction sees the same count whether or not its boundary line is
-/// written yet, and a later compaction, which needs a turn between, a
-/// larger one. A hook input that leads to no transcript gives no mark, and
-/// [`restored`] records no compaction for it.
-pub fn compaction_of(hook: &serde_json::Value) -> (Option<u64>, Option<u64>, Option<String>) {
-    let read = |value: &serde_json::Value| {
-        (
-            value["before"].as_u64(),
-            value["after"].as_u64(),
-            value["mark"].as_str().map(str::to_string),
-        )
-    };
-    if hook.get("before").is_some() || hook.get("mark").is_some() {
-        return read(hook);
-    }
-    let Some(path) = hook["transcript_path"].as_str() else {
-        return (None, None, None);
-    };
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return (None, None, None);
-    };
-    let lines: Vec<&str> = text.lines().collect();
-    let turns = lines
-        .iter()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|line| line["type"] == "assistant")
-        .count();
-    let mark = Some(format!("turns:{turns}"));
-    // The last boundary line, which is this compaction's only if no turn of
-    // the model follows it: the hook runs before the session's next turn,
-    // and when this compaction's own boundary is not written yet the last
-    // one is an earlier compaction's, whose id and sizes are not this
-    // one's.
-    let boundary = lines.iter().enumerate().rev().find_map(|(at, line)| {
-        line.contains("\"compact_boundary\"").then_some(())?;
-        serde_json::from_str::<serde_json::Value>(line)
-            .ok()
-            .map(|value| (at, value))
-    });
-    let current = boundary.filter(|(at, _)| {
-        !lines[at + 1..]
-            .iter()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .any(|line| line["type"] == "assistant")
-    });
-    match current {
-        Some((_, line)) => {
-            let meta = &line["compactMetadata"];
-            (
-                meta["preTokens"].as_u64(),
-                meta["postTokens"].as_u64(),
-                mark,
-            )
-        }
-        None => (None, None, mark),
-    }
-}
-
-/// What the session-age rule says of resuming role session `session`, whose
-/// last turn ran on `was`, on the model `name` (`crate::session_age`).
-fn session_age(
-    store: &Store,
-    config: &Config,
-    session: Option<&crate::store::RoleSession>,
-    ended_at: Option<crate::types::Timestamp>,
-    was: Option<&str>,
-    recorded: Option<&str>,
-    name: &str,
-) -> Result<Verdict, String> {
-    let serving = |model: Option<&str>| model.and_then(|model| config.harness_for(model));
-    let next = serving(Some(name));
-    let ttl = next.map_or(
-        Duration::from_secs(crate::session_age::UNMEASURED_TTL_MINUTES * 60),
-        |(harness, table)| table.cache_ttl(harness),
-    );
-    let size = match session {
-        Some(session) => store
-            .session_transcript(session.id)
-            .map_err(|error| error.to_string())?,
-        None => None,
-    };
-    Ok(crate::session_age::decide(
-        &crate::session_age::LastTurn {
-            model: was,
-            harness: serving(was).map(|(harness, _)| harness),
-            at: session
-                .and_then(|session| session.last_ended_at)
-                .or(ended_at),
-            size,
-            lifetime: crate::session_age::recorded_lifetime(recorded),
-        },
-        &crate::session_age::NextTurn {
-            model: Some(name),
-            harness: next.map(|(harness, _)| harness),
-            now: store.now(),
-            ttl,
-            max_tokens: config.jobs.role_resume_max_tokens,
-        },
-    ))
-}
-
-/// The handoff a role session started fresh for its size is sent: `before`'s
-/// final text whole, and the unsettled findings of its ticket's PR. Also the
-/// id of the activation whose final text the handoff carries whole, which the
-/// brief then leaves out (`None` when the handoff carries no final text).
-fn activation_handoff(store: &Store, before: &Activation) -> Result<(String, Option<i64>), String> {
-    let final_text = before
-        .log
-        .as_deref()
-        .and_then(|log| std::fs::read_to_string(log).ok())
-        .unwrap_or_default();
-    let carried = (!final_text.trim().is_empty()).then_some(before.id);
-    let findings = match before.ticket {
-        Some(ticket) => store
-            .open_findings(ticket)
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .map(|finding| (finding.id.0, finding.body))
-            .collect(),
-        None => Vec::new(),
-    };
-    let label = format!("A-{}", before.id);
-    let handoff = crate::session_age::handoff(Some((&label, &final_text)), &findings);
-    Ok((handoff, carried))
-}
-
-/// The run a new one of `row` goes by, and the run it takes over from: the
-/// `unsettled` end it restarts, else its session's last, unless it starts
-/// fresh because it takes over from a cheaper run.
-fn run_before(
-    store: &Store,
-    row: &Activation,
-    unsettled: Option<&Activation>,
-) -> Result<(Option<Activation>, Option<i64>), String> {
-    let handed_from = store
-        .hand_over(row.id)
-        .map_err(|error| error.to_string())?
-        .handed_from;
-    let before = match unsettled {
-        Some(earlier) => Some(earlier.clone()),
-        // Its restart goes on from it, as any run's does.
-        None if handed_from.is_some() && row.retry_of.is_none() => None,
-        None => store
-            .session_before(row)
-            .map_err(|error| error.to_string())?,
-    };
-    Ok((before, handed_from))
 }
 
 /// Record whether run `id` is on a cheaper model, as it starts, and take
@@ -641,61 +338,6 @@ fn keep_model_note(
     store
         .set_on_wake_model(id, cheaper)
         .map_err(|error| error.to_string())
-}
-
-/// The brief a run of `row` starts from, and the handoff that follows it:
-/// what `handed`, a run its session starts fresh for its size, and
-/// `handed_from`, a cheaper run it takes over from, leave it.
-fn start_brief(
-    store: &Store,
-    config: &Config,
-    row: &Activation,
-    charter_path: &Path,
-    subject: Subject,
-    (handed, handed_from): (Option<&Activation>, Option<i64>),
-    read_at: i64,
-) -> Result<(crate::brief::Brief, String), String> {
-    let (mut handoff, mut carried) = match handed {
-        Some(before) => activation_handoff(store, before)?,
-        None => (String::new(), None),
-    };
-    // The fixed part between its two lines, as after every compaction.
-    let mut owners = Owners::fresh(store, &row.role, subject).map_err(|error| error.to_string())?;
-    if let Some(from) = handed_from {
-        let (taken_over, taken, owner_posts) = handed_over(store, config, from)?;
-        handoff = format!("{taken_over}\n\n{handoff}").trim_end().to_string();
-        carried = carried.or(taken);
-        owners
-            .also(store, &row.role, &owner_posts)
-            .map_err(|error| error.to_string())?;
-    }
-    let brief = activation_brief(
-        store,
-        config,
-        row,
-        charter_path,
-        subject,
-        carried,
-        owners,
-        read_at,
-    )?;
-    Ok((brief, handoff))
-}
-
-/// The prompt of a run started fresh: the brief, its handoff, that it is on a
-/// cheaper model when it is, then the owner's words that follow it.
-fn start_text(
-    config: &Config,
-    brief: &crate::brief::Brief,
-    handoff: &str,
-    cheaper: bool,
-) -> Result<String, String> {
-    let text = brief.framed();
-    let text = match handoff.is_empty() {
-        true => text,
-        false => format!("{}\n\n{handoff}", text.trim_end()),
-    };
-    Ok(brief.owners.close(note_cheaper(config, text, cheaper)?))
 }
 
 /// Record run `id` as running on `brief`, woken for `reason`, on a cheaper
@@ -725,60 +367,41 @@ fn mark_started(
     Ok(())
 }
 
-/// `text`, saying that the run is on a cheaper model when it is.
-fn note_cheaper(config: &Config, text: String, cheaper: bool) -> Result<String, String> {
-    if !cheaper {
+/// `text`, saying that the run is on a cheaper model when it is, and in an
+/// owner's thread how it hands up a correction.
+fn note_cheaper(config: &Config, text: String, wake_key: &str) -> Result<String, String> {
+    if wake_key == wake_model::NORMAL {
         return Ok(text);
     }
-    let note = crate::briefs::shared(&config.jobs.briefs, crate::briefs::CHEAPER_RUN_FILE)?;
+    let read = |name| crate::briefs::shared(&config.jobs.briefs, name);
+    let mut note = read(crate::briefs::CHEAPER_RUN_FILE)?;
+    if wake_key.starts_with(wake_model::OWNER_THREAD) {
+        note = format!("{note}\n\n{}", read(crate::briefs::OWNER_THREAD_RUN_FILE)?);
+    }
     Ok(format!("{}\n\n{note}", text.trim_end()))
 }
 
-/// What a run is told of the run `from` it takes over from (D-1777-1 point
-/// 3, D-1777-2): that run's final text and open findings, what it left open,
-/// and each message that arrived for the normal model, whole. The owner's
-/// words are not in yard's text: their posts come back by id.
-fn handed_over(
+/// What a run on the normal model, in the owner's thread of `root`, is told
+/// of what cheaper runs posted there: empty with nothing to tell.
+fn moved_thread(
     store: &Store,
     config: &Config,
-    from: i64,
-) -> Result<(String, Option<i64>, Vec<i64>), String> {
-    let read = |name| crate::briefs::shared(&config.jobs.briefs, name);
-    let before = store.activation(from).map_err(|error| error.to_string())?;
-    let (handoff, carried) = activation_handoff(store, &before)?;
-    let hand = store.hand_over(from).map_err(|error| error.to_string())?;
-    let mut parts = vec![handoff, read(crate::briefs::HANDED_UP_FILE)?];
-    if let Some(why) = hand.hand_up {
-        parts.push(read(crate::briefs::HANDED_UP_WHY_FILE)?.replace("{{why}}", &why));
-    }
-    let messages = store
-        .handed_messages(from)
+    role: &str,
+    root: i64,
+    taking_over: bool,
+) -> Result<String, String> {
+    let answers = store
+        .earlier_thread_answers(role, root, taking_over)
         .map_err(|error| error.to_string())?;
-    let mut owner_posts = Vec::new();
-    let mut others = Vec::new();
-    if !messages.is_empty() {
-        parts.push(read(crate::briefs::HANDED_UP_MESSAGES_FILE)?);
+    if answers.is_empty() {
+        return Ok(String::new());
     }
-    for (id, text) in messages {
-        let post = store.post(id).map_err(|error| error.to_string())?;
-        match store.owners_own(&post).map_err(|error| error.to_string())? {
-            true if owner_posts.contains(&id) => {}
-            true => owner_posts.push(id),
-            false => others.push(text),
-        }
-    }
-    if !owner_posts.is_empty() {
-        let ids: Vec<String> = owner_posts.iter().map(|id| format!("P-{id}")).collect();
-        parts
-            .push(read(crate::briefs::HANDED_UP_OWNER_FILE)?.replace("{{posts}}", &ids.join(", ")));
-    }
-    parts.extend(others);
-    let parts: Vec<&str> = parts
+    let posts: Vec<String> = answers
         .iter()
-        .map(|part| part.trim_end())
-        .filter(|part| !part.is_empty())
+        .map(|(id, body)| format!("P-{id}:\n{body}"))
         .collect();
-    Ok((parts.join("\n\n"), carried, owner_posts))
+    let part = crate::briefs::shared(&config.jobs.briefs, crate::briefs::THREAD_MOVED_FILE)?;
+    Ok(part.replace("{{posts}}", &posts.join("\n\n")))
 }
 
 /// The job of an activation: what it is told and nothing of a ticket's.
@@ -805,6 +428,7 @@ fn activation_spec(worktree: PathBuf, brief: String, activation: ActivationJob) 
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         docs: String::new(),
@@ -880,6 +504,29 @@ fn leave_over_reminders(store: &Store, role: &Role, subject: Subject) -> Result<
             .map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+/// Settle what a part of the shared sweep runs with, just before it starts:
+/// those its brief has no room for go to a further part of the same boundary,
+/// and the members that need the role's own model leave a cheaper run. Room
+/// comes first: what leaves for it can be all that kept the models apart.
+fn split_part(
+    store: &Store,
+    role: &Role,
+    role_name: &str,
+    subject: Subject,
+    normal: &Model,
+) -> Result<(), String> {
+    let (Some(Wake::Sweep), Some(batch)) = (subject.wake, subject.id) else {
+        return Ok(());
+    };
+    let failed = |error: crate::store::StoreError| error.to_string();
+    let over = crate::brief::sweep_over(store, role, batch).map_err(|error| error.to_string())?;
+    store.split_part(batch, &over, false).map_err(failed)?;
+    if let Some((_, marked)) = wake_model::part_choice(store, role, role_name, batch, normal)? {
+        store.split_part(batch, &marked, true).map_err(failed)?;
+    }
+    store.record_part_members(batch).map_err(failed)
 }
 
 /// What a launched run's prompt leaves in its session.
@@ -977,6 +624,19 @@ fn restarted_run(store: &Store, row: &Activation) -> Result<Option<Activation>, 
     }))
 }
 
+/// Add decision posts rendered without revision markers to the delivery ledger.
+fn record_decision_revisions(
+    store: &Store,
+    text: &str,
+    revisions: &mut Vec<(i64, i64)>,
+) -> Result<(), String> {
+    for id in crate::brief::shown_decision_posts(store, text).map_err(|error| error.to_string())? {
+        let post = store.post(id).map_err(|error| error.to_string())?;
+        revisions.push((id, post.revision));
+    }
+    Ok(())
+}
+
 /// Build `row`'s brief, record it with the row running, and start its job.
 fn start(
     store: &Store,
@@ -1027,6 +687,7 @@ fn start(
     // A batch's run is counted as having delivered each of its reminders, so
     // those its brief has no room for leave the batch before it is built.
     leave_over_reminders(store, &role, subject)?;
+    split_part(store, &role, &row.role, subject, normal)?;
     // The model, by what woke the run and what its session holds. A restart
     // whose session is new goes by the one it follows.
     let sessions = [
@@ -1037,7 +698,17 @@ fn start(
     let (model, mut wake_key) = (choice.model, choice.key);
     let name = model.recorded();
     let reason = wake_model::run_reason(store, row, subject)?;
-    let prompt_cache = prompt_cache_of(config, &role, &name, &reason);
+    let owner_cache = choice.thread.and_then(|_| {
+        role.owner_threads
+            .as_ref()
+            .and_then(|owner| owner.prompt_cache.as_ref())
+    });
+    let prompt_cache = if let Some(cache) = owner_cache {
+        (config.harness_for(&name).map(|(harness, _)| harness) == Some("claude"))
+            .then(|| cache.clone())
+    } else {
+        prompt_cache_of(config, &role, &name, &reason)
+    };
     // Without the hooks that put state back, a session is never compacted
     // on purpose: one whose last turn read more than half the window starts
     // fresh, and so does one whose last turn's size is not known, since a
@@ -1080,7 +751,10 @@ fn start(
             aged.as_ref(),
             before.ended_at,
             before.model.as_deref(),
-            before.prompt_cache.as_deref(),
+            before
+                .prompt_cache
+                .as_deref()
+                .filter(|_| owner_cache.is_none()),
             &name,
         )?),
         (Some(before), Some(aged), None) => Some(session_age(
@@ -1089,7 +763,10 @@ fn start(
             Some(aged),
             None,
             before.model.as_deref(),
-            before.prompt_cache.as_deref(),
+            before
+                .prompt_cache
+                .as_deref()
+                .filter(|_| owner_cache.is_none()),
             &name,
         )?),
         _ => None,
@@ -1129,27 +806,35 @@ fn start(
         }
         _ => false,
     };
-    let resume = before.as_ref().filter(|_| !past_half).and_then(|before| {
-        let session = match (&unsettled, &session) {
-            (Some(_), _) if earlier_reset || words_unread => return None,
-            (Some(_), _) => None,
-            (None, Some(session)) if session.job.is_some() => Some(session),
-            (None, _) => return None,
-        };
-        let ended_well = unsettled.is_some()
-            || stopped.is_some()
-            || matches!(
-                before.end_reason,
-                Some(EndReason::Waiting | EndReason::Settled | EndReason::Interrupted)
-            );
-        let handle = before.handle.clone().map(JobHandle)?;
-        (ended_well
-            && age == Some(Verdict::Resume)
-            && before.model.as_deref() == Some(name.as_str())
-            && jobs.same_harness(&handle, &name)
-            && jobs.can_resume(&handle))
-        .then_some((before, session, handle))
-    });
+    let unseen = config
+        .harness_for(&name)
+        .and_then(|(name, _)| harness::Driver::named(name))
+        .is_some_and(|driver| driver.role_capabilities().compaction == harness::Compaction::Unseen);
+    // Held messages are resumed within the same job by the supervisor.
+    let resume = before
+        .as_ref()
+        .filter(|_| !past_half && (!unseen || row.retry_of.is_some()))
+        .and_then(|before| {
+            let session = match (&unsettled, &session) {
+                (Some(_), _) if earlier_reset || words_unread => return None,
+                (Some(_), _) => None,
+                (None, Some(session)) if session.job.is_some() => Some(session),
+                (None, _) => return None,
+            };
+            let ended_well = unsettled.is_some()
+                || stopped.is_some()
+                || matches!(
+                    before.end_reason,
+                    Some(EndReason::Waiting | EndReason::Settled | EndReason::Interrupted)
+                );
+            let handle = before.handle.clone().map(JobHandle)?;
+            (ended_well
+                && age == Some(Verdict::Resume)
+                && before.model.as_deref() == Some(name.as_str())
+                && jobs.same_harness(&handle, &name)
+                && jobs.can_resume(&handle))
+            .then_some((before, session, handle))
+        });
     // A stand-up turn whose topic session has no conversation yet, and none
     // reset (`yard session reset` and an unrestored compaction both stamp
     // `reset_at`: each asks for a fresh start), goes on from the role's
@@ -1158,7 +843,8 @@ fn start(
     // adopts that conversation as its job (section 4).
     let adopt = match (&resume, row.standup, &session) {
         (None, Some(standup), Some(session))
-            if subject.kind == SubjectKind::Topic
+            if !unseen
+                && subject.kind == SubjectKind::Topic
                 && session.job.is_none()
                 && session.reset_at.is_none() =>
         {
@@ -1189,10 +875,43 @@ fn start(
     {
         return Ok(false);
     }
-    let text = start_text(config, &brief, &handoff, wake_key != wake_model::NORMAL)?;
+    let mut handoff = handoff;
+    if let Some(root) = choice.thread {
+        let normal_name = normal.recorded();
+        if wake_key == wake_model::NORMAL {
+            let part = moved_thread(store, config, &row.role, root, handed_from.is_some())?;
+            handoff = format!("{handoff}\n\n{part}").trim().to_string();
+        }
+        if choice.required {
+            store
+                .record_required_move(&row.role, root, row.id, &normal_name)
+                .map_err(|error| error.to_string())?;
+        }
+        store
+            .set_owner_thread(row.id, root, &normal_name)
+            .map_err(|error| error.to_string())?;
+    }
+    let text = start_text(config, &brief, &handoff, &wake_key)?;
     let owner_messages = brief.owners.texts();
     let token = crate::service::actor::generate(Kind::Role)
         .map_err(|_| "no random bytes for a token".to_string())?;
+    // A role with an account of its own runs there: its token is good only
+    // from that account, and a runner that cannot be reached fails the start
+    // before anything is recorded of it (roles.md section 7).
+    let account = match &role.account {
+        Some(account) => Some(
+            crate::accounts::user(account)
+                .ok_or_else(|| {
+                    format!(
+                        "[roles.{}] account {account}: this host has no such user",
+                        row.role
+                    )
+                })?
+                .0,
+        ),
+        None => None,
+    };
+    jobs.ready(&key).map_err(|error| error.to_string())?;
     mark_started(
         store,
         row.id,
@@ -1218,11 +937,12 @@ fn start(
         .now()
         .plus(Duration::from_secs((role.activation_max_minutes + 1) * 60));
     store
-        .issue_activation_token(
+        .issue_activation_token_for(
             row.id,
             &row.role,
             &crate::service::actor::hash(&token),
             expires,
+            account,
         )
         .map_err(|error| error.to_string())?;
     let worktree = activation_dir(charter_path, &row.role, &config.jobs.state);
@@ -1237,6 +957,7 @@ fn start(
         worktree,
         text,
         ActivationJob {
+            warm_up: false,
             outputs: None,
             id: row.id,
             model: name.clone(),
@@ -1245,6 +966,7 @@ fn start(
             timeout_ms: (role.activation_max_minutes + 1) * 60_000,
             token,
             compact_window_tokens: role.compact_window_tokens,
+            command_output_max_chars: role.command_output_max_chars,
             prompt_cache: prompt_cache.clone(),
             role_tools: role.tools.clone(),
             auto_mode_settings: Some(auto_mode_settings),
@@ -1282,9 +1004,9 @@ fn start(
     };
     // A resume prompt, saying as a brief does that its run is on a cheaper
     // model, then ending on the owner's words that follow it.
-    let cheaper = wake_key != wake_model::NORMAL;
+    let noted = wake_key.clone();
     let close = |owners: &Owners, text: String| -> Result<String, String> {
-        Ok(owners.close(note_cheaper(config, text, cheaper)?))
+        Ok(owners.close(note_cheaper(config, text, &noted)?))
     };
     let mut attempt = match resume {
         Some((before, session, from)) => {
@@ -1323,7 +1045,11 @@ fn start(
                     // not share, says what its conversation holds and what
                     // it did not take.
                     match before.session_id {
-                        Some(earlier) if informs => {
+                        Some(earlier)
+                            if informs
+                                || Owners::has_undelivered(store, subject, earlier)
+                                    .map_err(|error| error.to_string())? =>
+                        {
                             let held = store
                                 .role_session(earlier)
                                 .map_err(|error| error.to_string())?;
@@ -1365,6 +1091,8 @@ fn start(
                         .map(|reason| crate::brief::stopped_prompt(subject, row.ticket, reason));
                     let unseen = line.is_some()
                         && (before.again
+                            || Owners::has_undelivered(store, subject, session.id)
+                                .map_err(|error| error.to_string())?
                             || match (row.ticket, session.shown_event) {
                                 (Some(ticket), Some(shown)) => store
                                     .events(ticket)
@@ -1373,6 +1101,17 @@ fn start(
                                     .any(|event| event.seq > shown),
                                 _ => false,
                             }
+                            || (row.ticket.is_some()
+                                && !store
+                                    .role_actions(
+                                        &row.role,
+                                        Some(session.id),
+                                        row.ticket,
+                                        Some(last.shown_action),
+                                        None,
+                                    )
+                                    .map_err(|error| error.to_string())?
+                                    .is_empty())
                             || !store
                                 .edited_session_posts(session.id)
                                 .map_err(|error| error.to_string())?
@@ -1432,8 +1171,10 @@ fn start(
         },
     };
     // The owner's words move a run to the role's `model` when its prompt
-    // gives one for the first time, judged now that the prompt is built.
+    // gives one for the first time, judged now that the prompt is built. In
+    // an owner's thread they are what the cheaper model is there for.
     if wake_key != wake_model::NORMAL
+        && !wake_key.starts_with(wake_model::OWNER_THREAD)
         && move_up_on_owner_words(
             store,
             config,
@@ -1534,6 +1275,7 @@ fn start(
             shown.push(message.post);
         }
     }
+    record_decision_revisions(store, &given, &mut revisions)?;
     revisions.extend(owners.revisions());
     store
         .set_activation_handle(row.id, &handle.0)
@@ -1580,14 +1322,12 @@ fn start(
 }
 
 /// How long the prompt cache of the harness serving `model` keeps a
-/// session after its last turn: the driver's own, half an hour when no
-/// harness serves the model (section 4).
+/// session after its last turn, including any configured override.
 fn cache_ttl(config: &Config, model: &str) -> Duration {
-    let secs = config
-        .harness_for(model)
-        .and_then(|(name, _)| harness::Driver::named(name))
-        .map_or(30 * 60, harness::Driver::cache_ttl_secs);
-    Duration::from_secs(secs)
+    config.harness_for(model).map_or_else(
+        || Duration::from_secs(harness::Driver::default_cache_ttl_secs("")),
+        |(name, table)| table.cache_ttl(name),
+    )
 }
 
 /// The `improve` run of stand-up `standup` whose conversation `name`'s
@@ -1642,7 +1382,7 @@ fn improve_to_adopt(
 }
 
 /// The settings file in an activation's directory that holds the hooks.
-pub const HOOK_SETTINGS: &str = ".claude/settings.json";
+pub(crate) const HOOK_SETTINGS: &str = ".claude/settings.json";
 /// The hook commands `yardd` writes, each found again by this start.
 const HOOK_COMMANDS: [(&str, Option<&str>, &str); 2] = [
     ("PreCompact", None, "yard activation compact-note"),
@@ -1655,7 +1395,7 @@ const HOOK_COMMANDS: [(&str, Option<&str>, &str); 2] = [
 /// `on` false they are taken out. Every other setting and hook in the file
 /// is kept, and a file that already holds them is not written. No setting
 /// of the role's account is touched.
-pub fn hook_settings(dir: &Path, on: bool) -> Result<(), String> {
+pub(crate) fn hook_settings(dir: &Path, on: bool) -> Result<(), String> {
     use serde_json::{Map, Value, json};
     let path = dir.join(HOOK_SETTINGS);
     let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
@@ -1729,7 +1469,7 @@ pub fn hook_settings(dir: &Path, on: bool) -> Result<(), String> {
 /// The directory `yardd` owns for `role`'s activations, where the hook
 /// settings sit (section 10): one per role, so a role with the hooks off
 /// never takes them from another, and never the charters' own directory.
-pub fn activation_dir(charter: &Path, role: &str, state: &Path) -> std::path::PathBuf {
+pub(crate) fn activation_dir(charter: &Path, role: &str, state: &Path) -> std::path::PathBuf {
     charter
         .parent()
         .map_or_else(|| state.to_path_buf(), Path::to_path_buf)

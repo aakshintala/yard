@@ -46,10 +46,13 @@ printf '%s\n' '{{"type":"result","is_error":false,"session_id":"s","result":"don
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         docs: String::new(),
         activation: Some(ActivationJob {
+            warm_up: false,
+            command_output_max_chars: None,
             id: 9,
             model: "model-a".into(),
             timeout_ms: 60_000,

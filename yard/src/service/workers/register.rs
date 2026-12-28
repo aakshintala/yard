@@ -12,8 +12,8 @@
 
 use std::io::{BufRead, BufReader, Read};
 use std::net::TcpStream;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::tokens::{expected_token, same, token_live};
@@ -30,16 +30,17 @@ use crate::worker::protocol::{BUILD, Message, UNKNOWN_BUILD, VERSION};
 /// passes this (t-538): `jobs` comes last, and when the line is longer its
 /// first `MAX_REGISTER` bytes must hold everything before `jobs` and prove
 /// the token. Only then is the rest read, at most [`MAX_LINE`] in all.
-pub const MAX_REGISTER: u64 = 64 * 1024;
+pub(crate) const MAX_REGISTER: u64 = 64 * 1024;
 
 /// How long a peer has to send its whole `register`.
-pub const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Why a `register` was refused: `detail` goes to yardd's log, and to the
 /// peer only once it has proven its token.
 pub(super) struct Refusal {
     pub(super) detail: String,
     pub(super) proven: bool,
+    pub(super) unknown_host: bool,
     /// For a worker of another build: what brings its host to yardd's.
     pub(super) update: Option<UpdateOrder>,
 }
@@ -49,6 +50,7 @@ impl Refusal {
         Refusal {
             detail,
             proven: false,
+            unknown_host: false,
             update: None,
         }
     }
@@ -57,6 +59,7 @@ impl Refusal {
         Refusal {
             detail,
             proven: true,
+            unknown_host: false,
             update: None,
         }
     }
@@ -212,9 +215,10 @@ impl Listener {
         }
         let config = self.config.get();
         let Some(configured) = config.hosts.get(host) else {
-            return Err(Refusal::unproven(format!(
-                "host {host} is not in yard.toml"
-            )));
+            return Err(Refusal {
+                unknown_host: true,
+                ..Refusal::unproven(format!("host {host} is not in yard.toml"))
+            });
         };
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
             .map_err(|error| Refusal::unproven(format!("reading the store: {error}")))?;
@@ -304,27 +308,17 @@ impl Listener {
             return None;
         };
         let (config, hash, identity) = (self.config.clone(), hash.clone(), identity.clone());
+        let store = Mutex::new(None);
         Some(Arc::new(move || {
-            Store::open_configured(&config.get(), Arc::new(SystemClock))
-                .and_then(|store| token_live(&store, &hash, &identity))
-                .is_ok_and(|row| row.is_some())
+            let mut store = store.lock().unwrap_or_else(|error| error.into_inner());
+            if store.is_none() {
+                *store = Store::open_configured(&config.get(), Arc::new(SystemClock)).ok();
+            }
+            store
+                .as_ref()
+                .and_then(|store| token_live(store, &hash, &identity).ok().flatten())
+                .is_some()
         }))
-    }
-
-    /// Whether `message` is a heartbeat of a worker that registered with the
-    /// file once the store holds a `worker:<host>` row: it is closed there.
-    pub(super) fn superseded(&self, proof: &Proof, host: &str, message: &Message) -> bool {
-        *proof == Proof::File
-            && matches!(message, Message::Heartbeat { .. })
-            && self.issued_since(host)
-    }
-
-    /// Whether the store now holds a `worker:<host>` row, so a worker that
-    /// registered with the file is closed at its next heartbeat.
-    fn issued_since(&self, host: &str) -> bool {
-        Store::open_configured(&self.config.get(), Arc::new(SystemClock))
-            .and_then(|store| store.tokens_of(&format!("worker:{host}")))
-            .is_ok_and(|rows| !rows.is_empty())
     }
 }
 

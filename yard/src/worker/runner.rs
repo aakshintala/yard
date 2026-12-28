@@ -52,9 +52,12 @@ mod tools;
 mod watch;
 
 use git::{git, git_out};
-pub use role::RoleRunner;
-pub use tools::TOOLS_GONE;
+pub(crate) use role::RoleRunner;
+pub(crate) use tools::TOOLS_GONE;
 pub(crate) use tools::link_version;
+
+/// The folder in a role's home its sessions run in ([`Runner::role_folder`]).
+const ROLE_FOLDER: &str = "session";
 
 /// How long `watch` gives a job dir's supervisor to take its lock.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
@@ -65,7 +68,7 @@ const TOKEN_RETRY: Duration = Duration::from_secs(1);
 
 /// What a deploy note names as unpinned for a model job on a host whose
 /// `worker.toml` has no `[skills]`: no harness has a per-job skills dir.
-pub const NO_SKILLS_TABLE: &str = "every harness (worker.toml has no [skills])";
+pub(crate) const NO_SKILLS_TABLE: &str = "every harness (worker.toml has no [skills])";
 
 /// The most a `fetch` reply carries, whatever `max` it was asked for.
 const FETCH_MAX: u64 = 4 << 20;
@@ -162,6 +165,7 @@ pub struct Runner {
     watching: Mutex<HashSet<String>>,
     /// The lane tokens of launched checks, in memory only, for their base runs.
     tokens: Tokens,
+    base_runs: crate::ports::job_runner::live::BaseRuns,
     output_roots: crate::ports::job_runner::live::OutputRoots,
     /// Set by [`Runner::stop`]: `serve` takes no more connections.
     stopping: AtomicBool,
@@ -188,6 +192,7 @@ impl Runner {
             served: AtomicU64::new(0),
             watching: Mutex::new(HashSet::new()),
             tokens: Tokens::default(),
+            base_runs: Default::default(),
             output_roots: Default::default(),
             stopping: AtomicBool::new(false),
             confined: false,
@@ -196,14 +201,15 @@ impl Runner {
 
     /// Take a connection only from a user other than the runner's own
     /// (`yard runner --confined`): the worker's.
-    pub fn confined(mut self, confined: bool) -> Runner {
+    pub(crate) fn confined(mut self, confined: bool) -> Runner {
         self.confined = confined;
         self
     }
 
     /// Stop serving: close every worker connection, remove the socket and
     /// make [`Runner::serve`] return. Jobs already started keep running.
-    pub fn stop(&self) {
+    #[cfg(test)]
+    pub(crate) fn stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         for peer in self.lock_peers().iter() {
             let writer = peer.writer.lock().unwrap_or_else(PoisonError::into_inner);
@@ -216,7 +222,7 @@ impl Runner {
 
     /// Bind the socket at the config's `runner` path, mode 0660, replacing a
     /// socket a runner before this one left.
-    pub fn bind(&self) -> std::io::Result<UnixListener> {
+    pub(crate) fn bind(&self) -> std::io::Result<UnixListener> {
         let path = &self.config.runner;
         if let Ok(meta) = fs::symlink_metadata(path) {
             use std::os::unix::fs::FileTypeExt;
@@ -239,7 +245,7 @@ impl Runner {
 
     /// Wait on every job left unfinished by an earlier runner, then serve each
     /// worker connection on its own thread until the listener fails.
-    pub fn serve(self: &Arc<Runner>, listener: UnixListener) -> std::io::Result<()> {
+    pub(crate) fn serve(self: &Arc<Runner>, listener: UnixListener) -> std::io::Result<()> {
         self.adopt_unmarked_checks();
         self.watch_unfinished();
         for stream in listener.incoming() {
@@ -305,6 +311,7 @@ impl Runner {
             Message::ToolsOf { id, key } => (id, self.tools_of(&key)),
             Message::Result { id, key } => (id, self.result(&key)),
             Message::Tokens { id, key } => (id, self.tokens(&key)),
+            Message::Session { id, key, ended } => (id, self.session_facts(&key, ended)),
             Message::HubAnswers { id, key, within_ms } => (id, self.hub_answers(&key, within_ms)),
             Message::StopSession {
                 id,
@@ -329,9 +336,13 @@ impl Runner {
                 id,
                 ticket,
                 base_branch,
+                reopens,
                 call,
                 token,
-            } => (id, self.git(peer, ticket, &base_branch, call, token)),
+            } => (
+                id,
+                self.git(peer, ticket, &base_branch, reopens, call, token),
+            ),
             Message::JobGit {
                 id,
                 job,
@@ -353,6 +364,10 @@ impl Runner {
                     .map_err(|e| failed(e.to_string())),
             ),
             Message::Cargo { id, repos } => (id, self.cargo(&repos)),
+            Message::Build { id } => (
+                id,
+                Ok(Answer::Value(serde_json::json!(super::protocol::BUILD))),
+            ),
             Message::ToolsTree {
                 id,
                 repo,
@@ -528,6 +543,7 @@ impl Runner {
             None => config,
         })
         .with_tokens(self.tokens.clone())
+        .with_base_runs(self.base_runs.clone())
         .with_output_roots(self.output_roots.clone())
     }
 
@@ -809,7 +825,13 @@ impl Runner {
                 Some(review) => self.review_checkout(order, review)?,
                 None => order.clone(),
             };
-            let order = self.with_host_env(&order);
+            let mut order = self.with_host_env(&order);
+            // An empty worktree is the role's own folder, which yardd does
+            // not enter: a session's, and a plain helper's that named none.
+            if order.worktree.as_os_str().is_empty() {
+                order.worktree = self.role_folder(key)?;
+            }
+            let order = order;
             // A runner that is not confined runs as the worker's user, so
             // the worker's `send` comes from the jobs' own uid.
             let config = LiveConfig {
@@ -825,6 +847,7 @@ impl Runner {
             order.tools = self.pick_tools(key, &order)?;
             let started = LiveJobRunner::new(config)
                 .with_tokens(self.tokens.clone())
+                .with_base_runs(self.base_runs.clone())
                 .with_output_roots(self.output_roots.clone())
                 .launch(key, &order)?;
             if held.is_some() {
@@ -1022,6 +1045,19 @@ impl Runner {
     /// The review runner answers a job it has with `{handle, nonce, head}`,
     /// so `yardd` can write the job's receipt from a `find` that returns its
     /// start early; a lane host's runner with the handle alone.
+    /// The folder a role's sessions run in, `session` beside the job
+    /// directories in the role's home, made on first use (roles.md section
+    /// 7). Only a role's runner has one.
+    fn role_folder(&self, key: &str) -> Result<PathBuf, PortError> {
+        if self.config.role.is_none() {
+            return Err(failed(format!("launch {key}: the order names no worktree")));
+        }
+        let folder = self.config.state.with_file_name(ROLE_FOLDER);
+        fs::create_dir_all(&folder)
+            .map_err(|error| failed(format!("{}: {error}", folder.display())))?;
+        Ok(folder)
+    }
+
     fn find(&self, key: &str) -> Result<Answer, PortError> {
         let found = self.live(key).find(key)?;
         let Some(handle) = found else {
@@ -1058,6 +1094,16 @@ impl Runner {
                 self.watch_again(key);
                 value(serde_json::Value::Null)
             }
+            TestCall::NeedsToken => value(self.live(key).needs_token(&handle).into()),
+            TestCall::GiveToken { token } => {
+                self.locked(ticket, || self.live(key).give_token(&handle, token))??;
+                // One whose build awaits its test job is watched from that
+                // job's start: a wait now would end with the build again.
+                if !self.live(key).awaits_test(&handle) {
+                    self.watch_again(key);
+                }
+                value(serde_json::Value::Null)
+            }
         }
     }
 
@@ -1074,7 +1120,8 @@ impl Runner {
     }
 
     /// The tombstone for `ticket`: [`REMOVED`] once its worktree is removed, and
-    /// [`CLOSED`] once the worker deletes its branch, closing it.
+    /// [`CLOSED`] (optionally followed by the reopen count) once the worker
+    /// deletes its branch. A later reopening can clear a close at claim.
     fn closed(&self, ticket: &str) -> PathBuf {
         self.config.state.join("closed").join(ticket)
     }
@@ -1180,7 +1227,7 @@ pub(crate) fn peer_ids(fd: RawFd) -> Option<(u32, u32)> {
 /// worker's token nor extend its own lease. A role runner has no lease, and
 /// reaches neither the store nor a key ([`RoleRunner`]). Empty when it is
 /// confined.
-pub fn unconfined(config: &WorkerConfig) -> Vec<String> {
+pub(crate) fn unconfined(config: &WorkerConfig) -> Vec<String> {
     let mut found = Vec::new();
     if fs::File::open(&config.token_file).is_ok() {
         found.push(format!(

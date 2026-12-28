@@ -12,7 +12,6 @@ use crate::{Clock, Driver, Ended, Event, Handle, Outcome, Spec};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -36,7 +35,6 @@ pub(crate) fn attempt(
 ) -> Outcome {
     match spec.driver {
         Driver::Fiber => return crate::fiber::attempt(spec, handle, clock, on),
-        Driver::Muse => return crate::muse::attempt(spec, handle, clock, on),
         Driver::Grok => return crate::grok::attempt(spec, handle, clock, on),
         Driver::Antigravity => return crate::antigravity::attempt(spec, handle, clock, on),
         Driver::Claude => {}
@@ -53,34 +51,36 @@ pub(crate) fn attempt(
         Session::Fresh(id) | Session::Resume(id) => id.to_string(),
     };
     let mut parser = Parser::new(spec.resume.is_some()).opening(&spec.prompt, &spec.owner_messages);
-    let spawned = Command::new(&spec.program)
-        .args(claude::argv(&spec.model, spec.effort.as_deref(), session))
-        .args(
-            // A settings file holds the run's other settings: Claude Code
-            // takes the last `--settings` only.
-            spec.keep_days
-                .iter()
-                .filter(|_| {
-                    (spec.startup.as_ref()).is_none_or(|startup| startup.settings_file.is_none())
-                })
-                .flat_map(|days| claude::keep_args(*days)),
-        )
-        .args(spec.startup.iter().flat_map(claude::startup_args))
-        .current_dir(&spec.cwd)
-        .envs(spec.env.iter().map(|(k, v)| (k, v)))
-        .envs(
-            spec.startup
-                .iter()
-                .flat_map(|_| claude::STARTUP_ENV.iter().copied()),
-        )
-        // The prompt goes in on stdin: a brief can be longer than the
-        // operating system lets one argument be.
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // Its own group, so a stop also ends the commands the model started.
-        .process_group(0)
-        .spawn();
+    let spawned = handle.spawn(
+        Command::new(&spec.program)
+            .args(claude::argv(&spec.model, spec.effort.as_deref(), session))
+            .args(
+                // A settings file holds the run's other settings: Claude Code
+                // takes the last `--settings` only.
+                spec.keep_days
+                    .iter()
+                    .filter(|_| {
+                        (spec.startup.as_ref())
+                            .is_none_or(|startup| startup.settings_file.is_none())
+                    })
+                    .flat_map(|days| claude::keep_args(*days)),
+            )
+            .args(spec.startup.iter().flat_map(claude::startup_args))
+            .current_dir(&spec.cwd)
+            .envs(spec.env.iter().map(|(k, v)| (k, v)))
+            .envs(
+                spec.startup
+                    .iter()
+                    .flat_map(|_| claude::STARTUP_ENV.iter().copied()),
+            )
+            // The prompt goes in on stdin: a brief can be longer than the
+            // operating system lets one argument be.
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            // Its own group, so a stop also ends the commands the model started.
+            .process_group(0),
+    );
     let mut child = match spawned {
         Ok(c) => c,
         Err(e) => {
@@ -123,6 +123,7 @@ pub(crate) fn attempt(
     let watched = watch(child, &mut parser, Some(&stdin), spec, handle, clock, on);
     let mut out = parser.finish(watched.clean, watched.stderr, Some(&launched));
     out.ended = watched.ended;
+    out.in_flight = watched.in_flight;
     out.exit_code = watched.code;
     out
 }
@@ -133,6 +134,10 @@ pub(crate) trait Stream {
     fn line(&mut self, line: &str) -> Vec<Event>;
     /// Whether the model's last action was a tool call still running.
     fn in_tool(&self) -> bool;
+    /// State at a watchdog stop; implementations use only observed stream facts.
+    fn in_flight(&self) -> crate::InFlight {
+        crate::InFlight::Neither
+    }
     /// What is left once the stream has ended.
     fn flush(&mut self) -> Vec<Event>;
     /// The stdout reader could not decode or read a record.
@@ -154,6 +159,9 @@ impl Stream for Parser {
     fn in_tool(&self) -> bool {
         Parser::in_tool(self)
     }
+    fn in_flight(&self) -> crate::InFlight {
+        Parser::in_flight(self)
+    }
     fn flush(&mut self) -> Vec<Event> {
         Parser::flush(self)
     }
@@ -167,12 +175,13 @@ impl Stream for Parser {
 
 /// How the watched process ended.
 pub(crate) struct Watched {
-    pub ended: Ended,
-    pub clean: bool,
+    pub(crate) ended: Ended,
+    pub in_flight: Option<crate::InFlight>,
+    pub(crate) clean: bool,
     /// Its exit code; `None` when a signal ended it.
-    pub code: Option<i32>,
+    pub(crate) code: Option<i32>,
     /// The tail of its stderr.
-    pub stderr: String,
+    pub(crate) stderr: String,
 }
 
 /// Standard input held open as a channel to the session.
@@ -192,7 +201,6 @@ pub(crate) fn watch(
     on: &mut dyn FnMut(&Event),
 ) -> Watched {
     let pid = child.id() as libc::pid_t;
-    handle.harness.store(child.id(), Ordering::SeqCst);
     let close_stdin = || {
         if let Some(stdin) = stdin {
             stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -242,16 +250,21 @@ pub(crate) fn watch(
 
     let mut last = clock.now();
     let mut ended = Ended::Exited;
+    let mut in_flight = None;
     let mut killed: Option<Instant> = None;
-    let mut exited = false;
-    let mut drained = true;
+    // Bound the drain after observing the leader's exit even if a descendant
+    // keeps a pipe busy. Allow a tick for output already in flight.
+    let mut exit_seen: Option<Instant> = None;
     // False once both pipes have closed. The harness may close them and
     // run on, so the windows and the stop flag are still checked, once a
     // tick, until it exits.
     let mut open = true;
     loop {
+        if exit_seen.is_some_and(|at| at.elapsed() >= TICK) {
+            break;
+        }
         let got = if open {
-            rx.recv_timeout(TICK)
+            rx.recv_timeout(exit_seen.map_or(TICK, |at| TICK.saturating_sub(at.elapsed())))
         } else {
             std::thread::sleep(TICK);
             Err(mpsc::RecvTimeoutError::Timeout)
@@ -275,29 +288,14 @@ pub(crate) fn watch(
             }
             Ok(Pipe::Unreadable) => stream.unreadable(),
             Ok(Pipe::Stderr) => last = clock.now(),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                // The harness has exited and a whole tick passed with
-                // nothing left in its pipes: the run is over even if a pipe
-                // has not closed.
-                if exited && drained {
-                    break;
-                }
-            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => open = false,
         }
-        if !exited {
-            if has_exited(pid) {
-                exited = true;
-                // One more quiet tick after the exit is seen, so output
-                // written just before it is still read.
-                drained = false;
-                continue;
-            }
-        } else {
-            drained = true;
+        if exit_seen.is_none() && has_exited(pid) {
+            exit_seen = Some(Instant::now());
         }
         let now = clock.now();
-        if exited {
+        if exit_seen.is_some() {
             continue;
         }
         // A call waiting on the owner is not idleness.
@@ -314,10 +312,14 @@ pub(crate) fn watch(
                 let why = if handle.stopping() {
                     Some(Ended::Stopped)
                 } else {
-                    expired(now, last, spec.deadline, window)
+                    let deadline = spec.deadline.as_ref().map(|d| d.instant(now));
+                    expired(now, last, deadline, window)
                 };
                 if let Some(why) = why {
                     ended = why;
+                    if matches!(why, Ended::Idle | Ended::ToolIdle) {
+                        in_flight = Some(stream.in_flight());
+                    }
                     killed = Some(now);
                     signal(pid, libc::SIGTERM);
                 }
@@ -339,7 +341,7 @@ pub(crate) fn watch(
         on(&ev);
     }
     let status = child.wait().ok();
-    handle.harness.store(0, Ordering::SeqCst);
+    *handle.harness.lock().unwrap_or_else(|e| e.into_inner()) = 0;
     let clean = status.is_some_and(|s| s.success());
     let code = status.and_then(|s| s.code());
     let stderr = {
@@ -348,6 +350,7 @@ pub(crate) fn watch(
     };
     Watched {
         ended,
+        in_flight,
         clean,
         code,
         stderr,

@@ -95,7 +95,7 @@ impl Conductor<'_> {
             brief,
             facts,
             self.diagnosis_report(ticket.id)?,
-            ticket.kind == TicketKind::Bug,
+            bug_ticket(ticket),
         );
         let brief = with_plan(brief, facts);
         // A build job that succeeded after every job the record names
@@ -227,6 +227,58 @@ impl Conductor<'_> {
         Ok(self.append(ticket.id, &Event::Built { job, commit, node })?)
     }
 
+    /// Take dirty work only once, before any job after a check placement.
+    pub(super) fn commit_placed_author_work(
+        &self,
+        ticket: TicketId,
+        facts: &Facts,
+        worktree: &Worktree,
+    ) -> Result<bool, Halt> {
+        if facts.placed.as_deref() != Some("check") || facts.merge_repair.is_some() {
+            return Ok(false);
+        }
+        let after = self.placed_after(ticket, facts)?;
+        let jobs = self.store.jobs(ticket)?;
+        let events = self.store.events(ticket)?;
+        if events
+            .iter()
+            .rev()
+            .take_while(|e| e.name != "ticket.placed")
+            .any(|e| e.name == "worktree.moved")
+            || jobs.iter().any(|job| job.id > after)
+        {
+            return Ok(false);
+        }
+        let Some(job) = jobs.iter().rev().find(|job| job.id <= after) else {
+            return Ok(false);
+        };
+        if !matches!(job.kind, JobKind::Build | JobKind::Fix) || job.state.is_none() {
+            return Ok(false);
+        }
+        let stopped = events
+            .iter()
+            .any(|e| e.name == "job.stopped" && e.payload["job"] == job.id.0);
+        let completed = events.iter().any(|e| {
+            matches!(
+                e.name.as_str(),
+                "build.done" | "fix.done" | "check.fixed" | "check.repaired" | "check.unchanged"
+            ) && e.payload["job"] == job.id.0
+        });
+        let handoff_failed = self
+            .store
+            .handoff(job.id)?
+            .is_some_and(|h| h.outcome != "done");
+        if (job.state == Some(JobState::Failed) || stopped || handoff_failed || !completed)
+            && self.git.changed(worktree)?
+        {
+            let commit =
+                self.commit_job_work(ticket, job.id, worktree, "Save work before placed check")?;
+            self.append(ticket, &Event::WorktreeMoved { commit })?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// [`Self::step`]'s `Check` arm, in its own frame (t-470).
     pub(super) fn check_step(&self, at: StepRun<'_>, brief: String) -> Result<(), Halt> {
         let StepRun {
@@ -241,6 +293,9 @@ impl Conductor<'_> {
         // An imported ticket placed at a check may have no build or fix on
         // record. Capture its actual branch head before dispatching the check.
         if facts.head.is_none() {
+            if self.commit_placed_author_work(ticket.id, facts, worktree)? {
+                return Ok(());
+            }
             let commit = self.git.current_head(worktree)?;
             self.append(ticket.id, &Event::WorktreeMoved { commit })?;
             return Ok(());
@@ -250,7 +305,11 @@ impl Conductor<'_> {
         // check anywhere else proves nothing, so a mark a role changed or
         // cleared since, or a pass running on another host, parks the
         // ticket for a ruling on its proof.
-        if let Some(host) = &facts.proof_host {
+        // A member's job already runs once this is called for its end.
+        let resumed = at.member.is_some_and(Member::has_job);
+        if let Some(host) = &facts.proof_host
+            && !resumed
+        {
             let marked = self.store.ticket(ticket.id)?.host_mark;
             if marked.as_deref() != Some(host.as_str()) || self.host != *host {
                 return Err(Halt::Park(ParkReport {
@@ -277,12 +336,7 @@ impl Conductor<'_> {
             // running its checks has not shown the failure gone, and
             // one whose failed checks are all outside `main_checks`
             // is not red (repos.md section 4).
-            let (red, running) = self.main_read(ticket)?;
-            if running || red.is_some() {
-                let what = red.map_or_else(
-                    || "the checks still running on main".to_string(),
-                    |red| red.what(),
-                );
+            if let Some(what) = self.main_red_wait(ticket, facts)? {
                 return Err(Halt::Wait(step, Wait::MainRed(what)));
             }
             if self.merge_main_before_rerun(
@@ -327,7 +381,12 @@ impl Conductor<'_> {
         }
         // A merge of main a pass made and died before recording is
         // recorded as such, so it keeps its repair grant.
-        if self.unrecorded_head(ticket.id, worktree, commit)? {
+        // For a group both are done before any member starts
+        // (`run_group`): a review may be running in the worktree by now.
+        if at.member.is_none()
+            && (self.unrecorded_head(ticket.id, worktree, commit)?
+                || self.commit_placed_author_work(ticket.id, facts, worktree)?)
+        {
             return Ok(());
         }
         let commit = commit.clone();
@@ -338,6 +397,7 @@ impl Conductor<'_> {
         // worktree with uncommitted changes is not the tree the
         // receipt names: it is checked as it is, and receipts nothing.
         let receipt = match self.store.unfinished_job(ticket.id, JobKind::Check)? {
+            _ if resumed => None,
             Some(_) => None,
             // A check after an unchanged repair or `--recheck` is
             // asked for fresh: no receipt answers it.
@@ -384,6 +444,7 @@ impl Conductor<'_> {
             builder: None,
             tier: self.tier(ticket.id, step, JobKind::Check)?,
             repair: None,
+            check_log: None,
             conflict: None,
             merge_review: None,
             activation: None,
@@ -395,9 +456,25 @@ impl Conductor<'_> {
             failed_first: facts.failed_last.clone(),
             compare_base: self.shape(ticket).pipeline.groups_check(),
         };
-        let (job, state, result, _) = self.run_job(step, run, &spec, Some(&commit), false)?;
+        if let Some(member) = at.member
+            && !resumed
+        {
+            *member.receipt.borrow_mut() = receipt.clone();
+        }
+        let ran = self.run_job_read(step, run, &spec, Some(&commit), false, None, at.member)?;
+        let Some((job, state, result, _)) = ran else {
+            return Err(Halt::Error(ConductorError::Missing("a job to run")));
+        };
+        let receipt = match at.member {
+            Some(member) => member.receipt.take(),
+            None => receipt,
+        };
         // A commit made while the check ran was not checked.
-        if self.worktree_moved(ticket.id, worktree, &commit)? {
+        // While a review still runs there the worktree is not read: the push
+        // looks at it again.
+        if !(at.member.is_some() && self.others_review(ticket.id, job)?)
+            && self.worktree_moved(ticket.id, worktree, &commit)?
+        {
             return Ok(());
         }
         if state == JobState::Failed {
@@ -513,7 +590,7 @@ impl Conductor<'_> {
         // again on one of the same tests: the merge and rerun were tried once
         // for this failure, so it goes to the fix, with no second merge of
         // main and no rerun (t-1104).
-        let (failures, fix_first) = self.ci_failures(ticket, facts, pr, None)?;
+        let (failures, fix_first, build_failed) = self.ci_failures(ticket, facts, pr, None)?;
         // A stale quarantine entry is the branch's own to rename or delete:
         // no merge of main or rerun changes it, so it goes to the fix
         // (t-1252). The same for what `fix_first_pattern` names (t-1770).
@@ -544,7 +621,23 @@ impl Conductor<'_> {
             }
             return self.ci_fix_or_park(ticket, facts, pr, seen, None);
         }
-        let lacks = self.lacks_fix(ticket, need(&facts.pushed, "a pushed commit")?, &failures)?;
+        let flake_failures: Vec<String> = failures
+            .iter()
+            .filter(|failure| !build_failed.contains(failure))
+            .cloned()
+            .collect();
+        let mut lacks = self.lacks_fix(
+            ticket,
+            need(&facts.pushed, "a pushed commit")?,
+            &flake_failures,
+        )?;
+        // A gate's failure or a cancelled run's is no sighting here either
+        // (D-2569-1).
+        if !lacks.is_empty() {
+            let pushed = need(&facts.pushed, "a pushed commit")?;
+            let sightable = self.sightable(ticket, pushed, &flake_failures)?;
+            lacks = self.lacks_fix(ticket, pushed, &sightable)?;
+        }
         if !lacks.is_empty() {
             self.store.reopen_failed_flakes_with_lacks(
                 ticket.id,
@@ -570,14 +663,10 @@ impl Conductor<'_> {
             }
             return self.ci_fix_or_park(ticket, facts, pr, seen, None);
         }
-        if self.merge_main_before_rerun(
-            ticket.id,
-            step,
-            worktree,
-            need(&facts.head, "a commit")?,
-            failures,
-            Vec::new(),
-        )? {
+        let head = need(&facts.head, "a commit")?;
+        let carry = !failures.is_empty() && self.ci_covers_merge(facts, head, true);
+        let failures = (failures, Vec::new());
+        if self.merge_main_recording(ticket.id, step, worktree, head, failures, None, carry)? {
             return Ok(());
         }
         // Main is in the branch: a check no rerun can help goes to its
@@ -607,7 +696,14 @@ impl Conductor<'_> {
         }
         let commit = need(&facts.pushed, "a pushed commit")?.clone();
         let github = self.code_host.for_ticket(ticket.id);
-        match github.rerun_failed(&ticket.repo, &commit)? {
+        if let Some(cache) = github.main_run_cache() {
+            cache.forget(&ticket.repo, &commit.0);
+        }
+        let answer = github.rerun_failed(&ticket.repo, &commit);
+        if let Some(cache) = github.main_run_cache() {
+            cache.forget(&ticket.repo, &commit.0);
+        }
+        match answer? {
             Rerun::Requested { runs, tests } => {
                 let event = Event::RerunRequested {
                     commit,
@@ -654,10 +750,27 @@ impl Conductor<'_> {
         // failures already: its unforgiven tests are the new failures, and
         // a failed check stays one, whatever main's own red names.
         let verdict = self.settings().ci_verdict().is_some();
-        let (new, jobs) = match verdict {
+        let (new, jobs, mut build_failed) = match verdict {
             true => self
                 .last_verdict(ticket.id, &commit)?
-                .map(|posted| (posted.new, posted.failures.other))
+                .map(|posted| {
+                    let excluded: Vec<String> = posted
+                        .new
+                        .iter()
+                        .filter(|entry| {
+                            let bare = entry
+                                .strip_suffix(crate::conductor::verdict::FIXES_MAIN_TARGET)
+                                .unwrap_or(entry);
+                            posted
+                                .failures
+                                .build_failed
+                                .iter()
+                                .any(|test| test.to_string() == bare)
+                        })
+                        .cloned()
+                        .collect();
+                    (posted.new, posted.failures.other, excluded)
+                })
                 .unwrap_or_default(),
             false => Default::default(),
         };
@@ -698,16 +811,27 @@ impl Conductor<'_> {
         // `ci_verdict` has them in `new`.
         let tests = match verdict {
             true => Vec::new(),
-            false => self.ci_failures(ticket, facts, pr, Some(&checks))?.0,
+            false => {
+                let (tests, _, excluded) = self.ci_failures(ticket, facts, pr, Some(&checks))?;
+                build_failed.extend(excluded);
+                tests
+            }
         };
         // A test whose flake ticket is closed has failed again, its rerun
         // included: that ticket opens again, not a new one.
-        let failed: Vec<String> = new.iter().chain(&tests).cloned().collect();
+        let failed: Vec<String> = new
+            .iter()
+            .chain(&tests)
+            .filter(|test| !build_failed.contains(test))
+            .cloned()
+            .collect();
         let lacks = self.lacks_fix(ticket, &commit, &failed)?;
         // A branch's own repeated failure is only noted there (D-1520-1).
         let excepted = self.excepted_failures(ticket, facts, &commit, &lacks)?;
+        // A gate's failure and a cancelled run's reopen no flake ticket.
+        let flaked = self.sightable(ticket, &commit, &failed)?;
         self.store
-            .reopen_failed_flakes_with_lacks(ticket.id, &failed, &commit, &lacks, &excepted)?;
+            .reopen_failed_flakes_with_lacks(ticket.id, &flaked, &commit, &lacks, &excepted)?;
         // No `fix_ci` job to start: the failure is recorded for the failure
         // groups only, and the caller parks or fixes as before.
         if !fixes_ci {
@@ -723,6 +847,7 @@ impl Conductor<'_> {
                 rerun_failed,
                 new,
                 jobs,
+                build_failed,
                 tests,
             },
         )?;
@@ -785,6 +910,7 @@ impl Conductor<'_> {
                 true => {
                     let event = Event::MainMerged {
                         commit: head.clone(),
+                        carried: false,
                     };
                     self.append_merge(ticket.id, worktree, event, &head)?;
                 }
@@ -800,8 +926,18 @@ impl Conductor<'_> {
         self.settle_overlap(ticket.id)?;
         let seen = match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
-                self.append_new_merge(ticket.id, worktree, recorded, &commit, |commit| {
-                    Event::MainMerged { commit }
+                // CI failing on the pushed head, or its failed jobs rerun
+                // with no pass since, is a merge after a CI failure.
+                let ci_failed = matches!(pr, Some(PrRead::Ready(read))
+                    if read.checks.iter().any(|check| check.state == CheckState::Failed))
+                    || facts.ci_failed_on(facts.pushed.as_ref())
+                    || (facts.rerun == facts.pushed && facts.ci_passed != facts.pushed);
+                let carry = self.ci_covers_merge(facts, recorded, ci_failed);
+                self.append_new_merge(ticket.id, worktree, recorded, &commit, |head| {
+                    Event::MainMerged {
+                        carried: carry && head == commit,
+                        commit: head,
+                    }
                 })?;
                 return Ok(());
             }
@@ -887,7 +1023,12 @@ impl Conductor<'_> {
         // of the loop, each recorded with its findings.
         // Then the review of a merge of main's resolution, when one
         // is due.
-        let due = {
+        let due = if let Some(member) = at.member
+            && let Some(kind) = member.review
+            && !self.shape(ticket).pipeline.has_read(&member.node, facts)
+        {
+            Some((kind, member.node.clone()))
+        } else {
             let shape = self.shape(ticket);
             shape.pipeline.review_due(shape, facts).map(|node| {
                 let kind = match node.kind {
@@ -914,6 +1055,7 @@ impl Conductor<'_> {
                     facts,
                     SECOND_REVIEW,
                     JobKind::Review,
+                    None,
                 )?);
                 return self.second_review_step(at, brief, asked);
             }
@@ -924,7 +1066,8 @@ impl Conductor<'_> {
             _ => JobKind::Review,
         };
         if kind != ReviewKind::Merge {
-            brief.push_str(&self.placed_review(ticket, facts, &review_node, job_kind)?);
+            let member = at.member.map(|member| member.node.as_str());
+            brief.push_str(&self.placed_review(ticket, facts, &review_node, job_kind, member)?);
         }
         // A review left behind by a pass that died is the review of
         // the commit it started on: on another head it is discarded,
@@ -975,6 +1118,7 @@ impl Conductor<'_> {
                     builder: None,
                     tier: self.tier(ticket.id, step, JobKind::Review)?,
                     repair: None,
+                    check_log: None,
                     conflict: None,
                     merge_review: Some(sections.join("\n\n")),
                     activation: None,
@@ -986,11 +1130,25 @@ impl Conductor<'_> {
                     failed_first: Vec::new(),
                     compare_base: false,
                 };
-                self.job_read(step, run, &spec, Some(&commit), Some(facts.placements))?
+                self.job_read(
+                    step,
+                    run,
+                    &spec,
+                    Some(&commit),
+                    Some(facts.placements),
+                    at.member,
+                )?
             }
             _ => {
                 let spec = self.step_spec(at, job_kind, worktree, brief, Vec::new())?;
-                self.job_read(step, run, &spec, Some(&commit), Some(facts.placements))?
+                self.job_read(
+                    step,
+                    run,
+                    &spec,
+                    Some(&commit),
+                    Some(facts.placements),
+                    at.member,
+                )?
             }
         };
         let Some((job, result)) = ran else {
@@ -1049,6 +1207,7 @@ impl Conductor<'_> {
         facts: &Facts,
         node: &str,
         kind: JobKind,
+        member: Option<&str>,
     ) -> Result<String, Halt> {
         let pipeline = self.shape(ticket).pipeline;
         let owing: Vec<_> = pipeline.owing(node, facts).collect();
@@ -1056,7 +1215,7 @@ impl Conductor<'_> {
             return Ok(String::new());
         }
         let after = owing.iter().filter_map(|placed| placed.after).max();
-        while let Some(job) = self.store.unfinished_job(ticket.id, kind)?
+        while let Some(job) = self.store.unfinished_job_of(ticket.id, kind, member)?
             && Some(job.id) <= after
         {
             self.jobs.stop(&job.key)?;
@@ -1207,7 +1366,7 @@ impl Conductor<'_> {
             .and_then(|mut spec| {
                 spec.family_preference = prefers.then(|| Box::new(firsts.clone()));
                 let read = Some(facts.placements);
-                self.job_read(at.step, at.run, &spec, Some(&commit), read)
+                self.job_read(at.step, at.run, &spec, Some(&commit), read, None)
             });
         let (job, result) = match ran {
             Ok(Some(done)) => done,
@@ -1295,6 +1454,25 @@ impl Conductor<'_> {
             return self.fix_ci_step(at, brief, failure);
         }
         let worktree = need(&facts.worktree, "a worktree")?;
+        // An existing first commit cannot be changed. Ask only while the
+        // author can still save the test first; CI judges the commit itself.
+        let brief = if bug_ticket(ticket)
+            && !matches!(
+                &facts.verdict,
+                Some(Diagnosis::Confirmed { test: Some(_), .. })
+                    | Some(Diagnosis::Confirmed {
+                        test_patch: Some(_),
+                        ..
+                    })
+            )
+            && {
+                let head = self.git.current_head(worktree)?;
+                self.git.merge_base(worktree, &head)?.as_ref() == Some(&head)
+            } {
+            with_diagnosis(brief, facts, self.diagnosis_report(ticket.id)?, true)
+        } else {
+            brief
+        };
         // A red main's fix sends only what leaves main red to a fix: a
         // pass that stopped after a review, or a mark set since, defers the
         // rest here. With nothing left, the next pass moves on.
@@ -1326,7 +1504,7 @@ impl Conductor<'_> {
                 findings.clear();
                 let commit = need(&facts.pushed, "a pushed commit")?;
                 let github = self.code_host.for_ticket(ticket.id);
-                let logs = github.failed_logs(&ticket.repo, commit)?;
+                let logs = github.ended_failed_logs(&ticket.repo, commit)?;
                 // Yardd's own round on that head, or a role's ruling.
                 match &facts.ci_fix {
                     Some(fix) if &fix.commit == commit => {
@@ -1386,6 +1564,7 @@ impl Conductor<'_> {
         let findings = fix_quotes::with_quotes(findings, &quotes, &survived);
         let mut spec = self.step_spec(at, JobKind::Fix, worktree, brief, findings)?;
         spec.lane.fix_again = !survived.is_empty();
+        spec.check_log = failed_check.map(|failure| failure.log.clone());
         let (job, result) = self.job(at.step, at.run, &spec, None)?;
         // The head is where the worktree is, not what the record says:
         // a crash after the commit leaves nothing to commit on the
@@ -1547,7 +1726,12 @@ impl Conductor<'_> {
             None => None,
         };
         let ci_alone = ci.is_some_and(|ci| ci.alone);
-        let findings = self.store.open_findings(ticket.id)?;
+        let mut findings = self.store.open_findings(ticket.id)?;
+        // A group's review may raise findings beside this verify: no fix has
+        // answered them.
+        if at.member.is_some() {
+            findings.retain(|finding| !facts.beside.contains(&finding.id));
+        }
         let diff = match base == &commit {
             _ if ci_alone && findings.is_empty() => format!(
                 "`git diff {base}..{commit}`: the CI fix and any repair of it. The section \
@@ -1797,64 +1981,99 @@ impl Conductor<'_> {
             }
         }
         let elsewhere = filed_elsewhere;
-        // A verify that could not check any remaining finding because its
-        // own slot request timed out must be retried, not recorded as a
-        // verdict that sends the ticket to fix. Use the effective causes
-        // after refusing unsupported environment claims and filing findings.
+        // A verify whose every failed command is a slot wait yardd recorded
+        // for it is run again, whatever else is open (parks.md section 1).
+        // Its verdict is not recorded, so nothing closes and no fix starts;
+        // its new and branch findings are kept for the next verify and its
+        // `elsewhere` defects on main are filed. Use the
+        // effective causes after refusing unsupported environment claims
+        // and filing findings.
         let current = self.store.open_findings(ticket.id)?;
-        let remaining: Vec<_> = current
+        let mut environment = current
             .iter()
             .filter(|finding| open.contains(&finding.id))
             .filter(|finding| !preexisting.iter().any(|(filed, _)| *filed == finding.id))
-            .collect();
-        if !remaining.is_empty()
-            && new.is_empty()
-            && branch.is_empty()
-            && remaining.iter().all(|finding| {
+            .filter(|finding| {
                 causes
                     .iter()
                     .find(|(known, _)| *known == finding.id)
                     .map_or(finding.cause, |(_, cause)| *cause)
                     == crate::store::Cause::Environment
             })
-            && let Some(wait) = self.blocked_on_slots(step, ticket.id, job, &result.log)?
+            .peekable();
+        // A cause that stands keeps the command an earlier verify named.
+        if environment.peek().is_some()
+            && failed.iter().all(|(_, text)| is_slot_wait(text))
+            && environment.all(|finding| {
+                failed
+                    .iter()
+                    .chain(&facts.verify_failed)
+                    .find(|(known, _)| *known == finding.id)
+                    .is_some_and(|(_, text)| is_slot_wait(text))
+            })
+            && self.recorded_slot_wait(ticket.id, job)?.is_some()
         {
-            return Err(wait);
+            let node = self.shape(ticket).pipeline.verify_node(facts).to_string();
+            self.store.keep_verify_findings(
+                self.held(ticket.id),
+                NewFindings {
+                    commit: &commit,
+                    job,
+                    new: &new,
+                    blocks_main: &blocks_main,
+                    branch: &branch,
+                },
+                &elsewhere,
+                |findings| {
+                    Event::VerifyFindingsKept {
+                        job,
+                        commit: commit.clone(),
+                        findings: findings.to_vec(),
+                        node: Some(node),
+                    }
+                    .to_row()
+                },
+            )?;
+            if let Some(wait) = self.blocked_on_slots(step, ticket.id, job, &result.log)? {
+                return Err(wait);
+            }
         }
         let warning = (!warnings.is_empty()).then(|| warnings.join("\n"));
         // Closing, filing, the new findings and `verify.done` go in
         // together, so the record never shows a verify without what it
         // closed, filed and added.
-        let event = |open: &[FindingId], surveyor: &[FindingId], causes: &Causes| {
-            let (open, surveyor) = (open.to_vec(), surveyor.to_vec());
-            let commit = commit.clone();
-            Event::Verified {
-                reading: reading.clone(),
-                job,
-                commit,
-                unquoted: unquoted
-                    .iter()
-                    .copied()
-                    .filter(|id| open.contains(id))
-                    .collect(),
-                failed: failed
-                    .iter()
-                    .filter(|(id, _)| open.contains(id))
-                    .cloned()
-                    .collect(),
-                refused: refused
-                    .iter()
-                    .copied()
-                    .filter(|id| open.contains(id))
-                    .collect(),
-                open,
-                surveyor,
-                causes: causes.clone(),
-                node: Some(self.shape(ticket).pipeline.verify_node(facts).to_string()),
-                warning: warning.clone(),
-            }
-            .to_record()
-        };
+        let event =
+            |open: &[FindingId], surveyor: &[FindingId], causes: &Causes, unsent: &[FindingId]| {
+                let (open, surveyor) = (open.to_vec(), surveyor.to_vec());
+                let commit = commit.clone();
+                Event::Verified {
+                    reading: reading.clone(),
+                    job,
+                    commit,
+                    unquoted: unquoted
+                        .iter()
+                        .copied()
+                        .filter(|id| open.contains(id))
+                        .collect(),
+                    failed: failed
+                        .iter()
+                        .filter(|(id, _)| open.contains(id))
+                        .cloned()
+                        .collect(),
+                    refused: refused
+                        .iter()
+                        .copied()
+                        .filter(|id| open.contains(id))
+                        .collect(),
+                    unsent: unsent.to_vec(),
+                    open,
+                    surveyor,
+                    causes: causes.clone(),
+                    node: Some(self.shape(ticket).pipeline.verify_node(facts).to_string()),
+                    warning: warning.clone(),
+                }
+                .to_record()
+            };
         let verdict = Verdict {
             commit: &commit,
             job,
@@ -1869,9 +2088,11 @@ impl Conductor<'_> {
             branch: &branch,
         };
         let by = self.recorded_by(job, JobKind::Verify)?;
-        let event = |open: &[FindingId], surveyor: &[FindingId], causes: &Causes| {
-            event(open, surveyor, causes).map(|record| recorded_by(record, by.as_deref()))
-        };
+        let event =
+            |open: &[FindingId], surveyor: &[FindingId], causes: &Causes, unsent: &[FindingId]| {
+                event(open, surveyor, causes, unsent)
+                    .map(|record| recorded_by(record, by.as_deref()))
+            };
         self.store
             .record_verify(self.held(ticket.id), verdict, event)?;
         self.defer_for_red_main(ticket)?;
@@ -1891,6 +2112,18 @@ fn names_the_failure(text: &str) -> bool {
     // parts filled.
     rest.match_indices("`:").any(|(at, delimiter)| {
         !rest[..at].trim().is_empty() && !rest[at + delimiter.len()..].trim().is_empty()
+    })
+}
+
+/// Whether the error line of a verify's failed evidence, "`<command>`:
+/// <last error line>", is `yard slot run` giving up on a slot
+/// ([`crate::cli::slot_run::no_slot_line`]). The command is not read: it may
+/// quote that line and fail for another reason.
+fn is_slot_wait(text: &str) -> bool {
+    text.rsplit_once("`:").is_some_and(|(_, error)| {
+        let error = error.trim_start();
+        let error = error.strip_prefix("yard: ").unwrap_or(error);
+        error.starts_with("no build slot")
     })
 }
 

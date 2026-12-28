@@ -11,9 +11,11 @@ use super::{Answer, LOCK_WAIT, Runner, TOKEN_RETRY, link_version, token_held};
 use crate::ports::PortError;
 use crate::ports::job_runner::live::{BASE_SUFFIX, BASE_WAIT, check_key};
 use crate::ports::job_runner::{
-    JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobState, split,
+    JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobState, split, supervise,
 };
-use crate::worker::protocol::{Ended, EventLines, FILES, JobDirState, JobFile, Message, RERUN_LOG};
+use crate::worker::protocol::{
+    Ended, EventLines, FILES, JobDirState, JobFile, Message, RERUN_LOG, SessionFacts,
+};
 use crate::worker::{failed, files_key, job_file, key_kind, key_ticket};
 
 /// How recent a check's `exit` must be for a check with no `base-wait` file
@@ -78,7 +80,7 @@ impl Runner {
             }
             // A split check's test job is waited on under its check's key,
             // whose own job dir ended with the build.
-            if unfinished
+            if (unfinished || self.config.state.join(&job.key).join(BASE_WAIT).is_file())
                 && let Some(check) = job.key.strip_suffix(split::TEST_SUFFIX)
                 && key_kind(check) == Some(JobKind::Check)
             {
@@ -195,9 +197,9 @@ impl Runner {
 
     /// The end of a check whose shell ended but whose wait then failed with
     /// `error`, as its rerun or base run could not be started or waited on:
-    /// it failed. The error is added to its log, and its `base-wait`
-    /// file goes, so the worker no longer lists it as running. Its result
-    /// is what the runner can still read, else an empty one.
+    /// it failed. The error is added to its log, and both the check's and
+    /// its split test's `base-wait` files go, so they can be removed. Its result
+    /// is what the runner can still read, else a lost check's.
     fn failed_after_exit(&self, key: &str, error: &PortError) -> Ended {
         eprintln!("yard runner: waiting on {key} after it ended: {error}; it failed");
         let dir = self.config.state.join(key);
@@ -213,7 +215,11 @@ impl Runner {
                 log: stdout.display().to_string(),
                 tokens: None,
                 usage: Default::default(),
-                output: JobOutput::None,
+                // Nothing says the change is at fault: it runs again.
+                output: match key_kind(key) {
+                    Some(JobKind::Check) => JobOutput::lost_check(),
+                    _ => JobOutput::None,
+                },
                 errors: None,
                 cut: false,
             });
@@ -237,6 +243,7 @@ impl Runner {
             );
         }
         let _ = fs::remove_file(dir.join(BASE_WAIT));
+        let _ = fs::remove_file(self.config.state.join(split::test_key(key)).join(BASE_WAIT));
         self.ended_with(key, JobState::Failed, log_name, result)
     }
 
@@ -244,8 +251,11 @@ impl Runner {
     /// `exit` and files as its dir holds them.
     fn ended_with(&self, key: &str, state: JobState, log: &str, result: JobResult) -> Ended {
         let exit = files_key(&self.config.state, key);
-        let exit =
-            fs::read_to_string(self.config.state.join(exit).join("exit")).unwrap_or_default();
+        let exit = match &result.output {
+            // One whose files could not be read is lost, whatever it exited.
+            JobOutput::Check { exit, .. } if exit == supervise::LOST => exit.clone(),
+            _ => fs::read_to_string(self.config.state.join(exit).join("exit")).unwrap_or_default(),
+        };
         let files = FILES
             .iter()
             .filter(|name| **name != RERUN_LOG || log == RERUN_LOG)
@@ -292,14 +302,13 @@ impl Runner {
 
     /// The whole lines of the job's `events.jsonl` from line `from` on: at
     /// least one, and no more once `max` bytes are read. A line still being
-    /// written, with no newline yet, is left for the next call.
+    /// written, with no newline yet, is left for the next call until exit.
     pub(crate) fn events(&self, key: &str, from: u64, max: u64) -> Result<Answer, PortError> {
         check_key(key)?;
         let dir = self.config.state.join(key);
-        let (lines, eof) = crate::ports::job_runner::builtin::read_whole_events(&dir, from, max)
-            .map_err(|error| failed(format!("events {key}: {error}")))?;
-        let partial =
-            fs::read(dir.join("events.jsonl")).is_ok_and(|b| b.last().is_some_and(|c| *c != b'\n'));
+        let (lines, eof, partial) =
+            crate::ports::job_runner::builtin::read_events_with_partial(&dir, from, max)
+                .map_err(|error| failed(format!("events {key}: {error}")))?;
         serde_json::to_value(EventLines {
             lines,
             eof,
@@ -328,6 +337,22 @@ impl Runner {
         Ok(Answer::Value(
             reported.map_or(serde_json::Value::Null, Into::into),
         ))
+    }
+
+    /// What the model job `key` left on record ([`SessionFacts`]).
+    pub(super) fn session_facts(&self, key: &str, ended: bool) -> Result<Answer, PortError> {
+        check_key(key)?;
+        let live = self.live(key);
+        let job = JobHandle(key.to_string());
+        let facts = SessionFacts {
+            can_resume: live.can_resume(&job),
+            harness: live.harness_name(key),
+            finished_at: live.finished_at(&job).map(|at| at.0),
+            compactions: live.compactions_confirmed(&job, ended)?,
+            supervisor_gone: live.supervisor_gone(key),
+        };
+        let value = serde_json::to_value(facts).map_err(|e| failed(e.to_string()))?;
+        Ok(Answer::Value(value))
     }
 
     pub(super) fn hub_answers(&self, key: &str, within_ms: u64) -> Result<Answer, PortError> {

@@ -17,17 +17,17 @@ use crate::store::TicketState;
 /// workflow's median it has run.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Candidate {
-    pub run: RunAttempt,
+    pub(crate) run: RunAttempt,
     /// The ticket whose branch it runs on.
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// That ticket is a `fixes_main` one: never cancelled for another fix.
-    pub fixes_main: bool,
+    pub(crate) fixes_main: bool,
     /// Its time run over its workflow's median; `None` when no median is
     /// known, and such a run is never cancelled.
-    pub done: Option<f64>,
+    pub(crate) done: Option<f64>,
     /// What of its workflow's median it had still to run: the time a runner
     /// it frees saves the fix, at most (measure 8 of section 7).
-    pub left_secs: Option<u64>,
+    pub(crate) left_secs: Option<u64>,
 }
 
 /// The runs to cancel for a fix that needs `needed` runners: the least
@@ -147,8 +147,10 @@ impl Conductor<'_> {
                     return Err(error.into());
                 }
                 Err(error) => {
+                    let mut refused = payload.clone();
+                    refused["reason"] = json!("cancel refused");
                     self.store
-                        .append_event(chosen.ticket, CI_REQUEUED, &payload)?;
+                        .append_event(chosen.ticket, CI_REQUEUED, &refused)?;
                     return Err(error.into());
                 }
             };
@@ -193,6 +195,7 @@ impl Conductor<'_> {
         }
         let effective = self.store.effective_priorities()?;
         let github = self.code_host.for_ticket(ticket.id);
+        let facts = Facts::fold(&self.events(ticket.id)?);
         for payload in owed {
             // The rerun endpoint takes the run alone; an event written before
             // it recorded `attempt` is requeued all the same (t-913).
@@ -223,7 +226,27 @@ impl Conductor<'_> {
             if waits {
                 continue;
             }
-            github.rerun_run(&ticket.repo, run)?;
+            // A run id identifies a fixed head. List the live PR head's runs
+            // before rerunning so an old run cannot cancel the new head's CI.
+            let Some(pr) = facts.pr else {
+                continue;
+            };
+            let head = github.fetch_pr(&ticket.repo, pr)?.head;
+            let runs = github.commit_runs(&ticket.repo, &head.0)?;
+            if !runs.iter().any(|candidate| candidate.run.run == run.run) {
+                let mut ended = payload.clone();
+                ended["reason"] = json!("run is not on the PR head");
+                self.store.append_event(ticket.id, CI_REQUEUED, &ended)?;
+                continue;
+            }
+            if let Some(cache) = github.main_run_cache() {
+                cache.forget(&ticket.repo, &head.0);
+            }
+            let answer = github.rerun_run(&ticket.repo, run);
+            if let Some(cache) = github.main_run_cache() {
+                cache.forget(&ticket.repo, &head.0);
+            }
+            answer?;
             self.store.append_event(ticket.id, CI_REQUEUED, payload)?;
         }
         Ok(())

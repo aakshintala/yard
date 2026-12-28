@@ -10,7 +10,9 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::super::{EventRow, Store, StoreError};
-use super::{HELD, HOLD_MAIN, Hold, TICKET_FIXES_MAIN, UNKNOWN_FILER};
+#[cfg(test)]
+use super::HOLD_MAIN;
+use super::{HELD, Hold, TICKET_FIXES_MAIN, UNKNOWN_FILER};
 use crate::types::{IssueNumber, TicketId, Timestamp};
 
 /// A hold as its row's key and date: kind, issue (0 unless an issue hold)
@@ -25,7 +27,7 @@ fn hold_row(hold: &Hold) -> (&'static str, i64, Option<i64>) {
 
 impl Store {
     /// Whether the ticket has a hold that has not ended.
-    pub fn is_held(&self, id: TicketId) -> Result<bool, StoreError> {
+    pub(crate) fn is_held(&self, id: TicketId) -> Result<bool, StoreError> {
         self.is_held_at(id, self.now())
     }
 
@@ -98,15 +100,19 @@ impl Store {
     }
 
     /// Remove the ticket's hold of `hold`'s kind (for an issue hold, on that
-    /// issue; a date hold's date is not compared), or every hold with `None`.
+    /// issue; a date hold's date is not compared), or every hold, external ones
+    /// included, with `None`.
     /// Removing a hold the ticket lacks changes nothing.
-    pub fn clear_hold(&self, id: TicketId, hold: Option<&Hold>) -> Result<(), StoreError> {
+    pub(crate) fn clear_hold(&self, id: TicketId, hold: Option<&Hold>) -> Result<(), StoreError> {
         self.ticket(id)?;
         self.note_ticket_action(id, "hold cleared")?;
         match hold {
-            None => self
-                .conn
-                .execute("DELETE FROM holds WHERE ticket_id = ?1", [id.0])?,
+            None => {
+                self.conn
+                    .execute("DELETE FROM external_holds WHERE ticket_id = ?1", [id.0])?;
+                self.conn
+                    .execute("DELETE FROM holds WHERE ticket_id = ?1", [id.0])?
+            }
             Some(hold) => {
                 let (kind, issue, _) = hold_row(hold);
                 self.conn.execute(
@@ -121,7 +127,7 @@ impl Store {
     /// The ticket's holds that have not ended: a date hold whose date the
     /// clock has reached has ended by itself. Date first, then sighting, then
     /// issues by number.
-    pub fn holds(&self, id: TicketId) -> Result<Vec<Hold>, StoreError> {
+    pub(crate) fn holds(&self, id: TicketId) -> Result<Vec<Hold>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT kind, issue, until FROM holds
              WHERE ticket_id = ?1 AND (until IS NULL OR until > ?2)
@@ -157,7 +163,8 @@ impl Store {
     /// marked earlier: nothing else merges before that one (section 4).
     /// A merge is recorded once per mark: asking again returns the record.
     /// The caller records before it acts, so a failed write holds the act.
-    pub fn record_hold_passed(
+    #[cfg(test)]
+    pub(crate) fn record_hold_passed(
         &self,
         id: TicketId,
         step: &str,
@@ -169,7 +176,7 @@ impl Store {
     /// for a red main, [`HOLD_RELEASE`] for a red release run (order.md,
     /// Amendment 2026-12-09). The record carries the cause, and Activity
     /// says which hold the merge went through.
-    pub fn record_hold_passed_for(
+    pub(crate) fn record_hold_passed_for(
         &self,
         id: TicketId,
         step: &str,

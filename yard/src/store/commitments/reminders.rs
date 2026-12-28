@@ -17,11 +17,11 @@ use crate::types::{TicketId, Timestamp};
 
 /// The refusal of `--on-time` on a repeating `every:` trigger.
 const ON_TIME_EVERY: &str = "--on-time works with at: or in: only; a repeating reminder waits \
-                             for the next sweep, up to 10 minutes";
+                             for the next sweep";
 
 /// The refusal of `--on-time` on a trigger that waits for an event.
-const ON_TIME_EVENT: &str = "--on-time works with at: or in: only; an event reminder starts its \
-                             run when the event happens";
+const ON_TIME_EVENT: &str = "--on-time works with at: or in: only; an event reminder waits for \
+                             the shared sweep, or with it off starts when the event happens";
 
 /// Refuse `--on-time` unless `trigger` is an `at:` or `in:` one. One that is
 /// no trigger at all passes, for the add to refuse in its own words.
@@ -81,7 +81,7 @@ pub(super) fn check_no_event(
 impl Store {
     /// Run `add` of a commitment and keep `no_event` with it: what a timed
     /// reminder waits for that no event tells.
-    pub fn add_commitment_standing_in(
+    pub(crate) fn add_commitment_standing_in(
         &self,
         no_event: &str,
         add: impl FnOnce() -> Result<Commitment, StoreError>,
@@ -97,7 +97,7 @@ impl Store {
     }
 
     /// Run `add` of a commitment and mark it as needing the normal model.
-    pub fn add_commitment_on_normal_model(
+    pub(crate) fn add_commitment_on_normal_model(
         &self,
         add: impl FnOnce() -> Result<Commitment, StoreError>,
     ) -> Result<Commitment, StoreError> {
@@ -111,7 +111,7 @@ impl Store {
     /// it is about, in place of the adding run's (`--ticket`, D-1477-1).
     /// Refused, storing nothing, for a trigger that is not timed or a ticket
     /// that does not exist. A closed one is taken.
-    pub fn add_commitment_about(
+    pub(crate) fn add_commitment_about(
         &self,
         ticket: TicketId,
         trigger: &str,
@@ -155,15 +155,30 @@ impl Store {
         }
     }
 
-    /// Leave a fired timed reminder for the role's next sweep. False, writing
-    /// nothing, for an event reminder or one added with `--on-time`, whose
-    /// fire starts its run at once. A fire already waiting keeps its place, so
-    /// a later `every:` fire does not move it past a boundary it was due at.
-    pub(super) fn wait_for_sweep(&self, id: i64, at: Timestamp) -> Result<bool, StoreError> {
+    /// Leave a fired reminder for the role's next sweep. False, writing
+    /// nothing, for one added with `--on-time`, whose fire starts its run at
+    /// once. An event reminder waits only with the shared sweep on, and never
+    /// when the owner's own act fired it. A fire already waiting keeps its
+    /// place, so a later `every:` fire does not move it past a boundary it was
+    /// due at. `match_post` is the `due` post of a repeating trigger's match,
+    /// which waits as itself.
+    pub(super) fn wait_for_sweep(
+        &self,
+        id: i64,
+        match_post: Option<i64>,
+        at: Timestamp,
+    ) -> Result<bool, StoreError> {
+        let events = self.routing.sweep.minutes > 0 && !self.owner_wake.get();
+        if let Some(post) = match_post {
+            if events {
+                self.wait_fire(post, at)?;
+            }
+            return Ok(events);
+        }
         Ok(self.conn.execute(
             "UPDATE commitments SET waiting_since = COALESCE(waiting_since, ?2)
-             WHERE id = ?1 AND fire_at IS NOT NULL AND on_time = 0",
-            params![id, at.0],
+             WHERE id = ?1 AND (fire_at IS NOT NULL OR ?3) AND on_time = 0",
+            params![id, at.0, events],
         )? > 0)
     }
 
@@ -171,7 +186,7 @@ impl Store {
     /// reminders waiting since it or before go to one batch and one run per
     /// role, the longest waiting first. A boundary with a batch takes no more
     /// members.
-    pub fn sweep_reminders(&self) -> Result<(), StoreError> {
+    pub(crate) fn sweep_reminders(&self) -> Result<(), StoreError> {
         let boundary = self.now().0.div_euclid(600_000) * 600_000;
         self.joined(|| {
             let mut statement = self.conn.prepare(
@@ -180,6 +195,9 @@ impl Store {
                  AND NOT EXISTS (SELECT 1 FROM reminder_batch_members m
                    JOIN reminder_batches b ON b.id = m.batch
                    WHERE m.commitment = c.id AND b.ended_at IS NULL)
+                 AND NOT EXISTS (SELECT 1 FROM role_batch_members m
+                   JOIN role_batches b ON b.id = m.batch
+                   WHERE m.kind = 'reminder' AND m.item = c.id AND b.ended_at IS NULL)
                  ORDER BY c.role, c.waiting_since, c.id",
             )?;
             let waiting = statement
@@ -233,7 +251,7 @@ impl Store {
 
     /// The members of reminder batch `batch` that are still open or fired:
     /// what its run is about.
-    pub fn current_reminders(&self, batch: i64) -> Result<Vec<Commitment>, StoreError> {
+    pub(crate) fn current_reminders(&self, batch: i64) -> Result<Vec<Commitment>, StoreError> {
         let mut current = Vec::new();
         for id in self.reminder_members(batch)? {
             let commitment = self.commitment(id)?;
@@ -251,7 +269,11 @@ impl Store {
     /// room for them: they wait for the next sweep with the wait they came
     /// with, so ahead of all that began waiting later however long this batch
     /// was queued, and this run is not counted as theirs.
-    pub fn leave_to_next_sweep(&self, batch: i64, reminders: &[i64]) -> Result<(), StoreError> {
+    pub(crate) fn leave_to_next_sweep(
+        &self,
+        batch: i64,
+        reminders: &[i64],
+    ) -> Result<(), StoreError> {
         self.joined(|| {
             for id in reminders {
                 self.conn.execute(
@@ -285,7 +307,7 @@ impl Store {
     /// or restarted: what it leaves returns to a sweep.
     pub(in crate::store) fn is_reminder_run(&self, subject: Subject) -> Result<bool, StoreError> {
         Ok(match (subject.kind, subject.wake, subject.id) {
-            (SubjectKind::Due, Some(Wake::Reminders), _) => true,
+            (SubjectKind::Due, Some(Wake::Reminders | Wake::Sweep), _) => true,
             (SubjectKind::Due, None, Some(id)) => self.commitment(id)?.fire_at.is_some(),
             _ => false,
         })
@@ -305,6 +327,7 @@ impl Store {
             EndReason::Settled | EndReason::Waiting | EndReason::Unsettled
         );
         let members = match subject.wake {
+            Some(Wake::Sweep) => return self.end_role_batch(id, clean),
             Some(Wake::Reminders) => {
                 self.end_reminder_batch(id)?;
                 self.reminder_members(id)?
@@ -329,7 +352,7 @@ impl Store {
     /// next sweep. After a clean one an `every:` fire is delivered, and an
     /// `at:` or `in:` one still open returns once. An `every:` fire that came
     /// during the run is already waiting and keeps its place.
-    fn return_reminder(&self, id: i64, clean: bool) -> Result<(), StoreError> {
+    pub(in crate::store) fn return_reminder(&self, id: i64, clean: bool) -> Result<(), StoreError> {
         let commitment = self.commitment(id)?;
         let returns = match (commitment.repeat, commitment.state) {
             (true, CommitmentState::Open) => !clean,

@@ -5,7 +5,7 @@
 //! worker process needs to set up or look at.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
@@ -83,6 +83,14 @@ impl Job {
             .is_some_and(|pid| unsafe { libc::kill(pid, 0) } == 0)
     }
 
+    /// Whether the command still runs.
+    pub fn command_runs(&self) -> bool {
+        let pid = fs::read_to_string(&self.command).ok();
+        let pid = pid.and_then(|text| text.trim().parse::<i32>().ok());
+        // SAFETY: signal 0 only tests that the process exists.
+        pid.is_some_and(|pid| unsafe { libc::kill(pid, 0) } == 0)
+    }
+
     /// Kill the supervisor and its command with SIGKILL: the job's dir is left
     /// with no `exit`, as when the host loses a job.
     pub fn kill_supervisor(&mut self) {
@@ -97,6 +105,81 @@ impl Job {
             unsafe { libc::kill(pid, libc::SIGKILL) };
         }
         let _ = self.supervisor.wait();
+    }
+}
+
+/// A claimed ticket with an unfinished job of `kind` on the host, its `n`th,
+/// whose supervisor runs in the state dir `state`. The command runs in
+/// `scratch`, which holds its marks.
+pub fn supervised_job(yard: &Yard, state: &Path, scratch: &Path, n: u32, kind: JobKind) -> Job {
+    let store: Store = yard.store();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: REPO.to_string(),
+            title: format!("Build widget {n}"),
+            body: "It should hold three items.".to_string(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let holder = format!("run@{HOST}");
+    store
+        .claim(ticket, &holder, Duration::from_secs(3600))
+        .unwrap();
+    // Placed on the host, or a register would stop the job as one of a
+    // ticket that is not there.
+    store
+        .append_event(ticket, "placed", &serde_json::json!({ "host": HOST }))
+        .unwrap();
+    let run = store.start_run(ticket, HOST).unwrap();
+    let job = store.new_job(run, ticket, kind).unwrap();
+    store.set_job_handle(job.id, &job.key).unwrap();
+    let dir = state.join(&job.key);
+    fs::create_dir_all(&dir).unwrap();
+    let name = format!("{kind:?}").to_lowercase();
+    fs::write(dir.join("kind"), name).unwrap();
+    fs::write(dir.join("findings"), "").unwrap();
+    fs::write(dir.join("prompt.md"), "Do the work.").unwrap();
+    let marks = scratch.join(format!("{}.marks", job.key));
+    fs::create_dir_all(&marks).unwrap();
+    let runs = marks.join("runs");
+    let release = marks.join("release");
+    let command = marks.join("command.pid");
+    let script = format!(
+        "echo $$ > '{}'; echo run >> '{}'; while [ ! -e '{}' ]; do sleep 0.1; done",
+        command.display(),
+        runs.display(),
+        release.display()
+    );
+    let cwd = scratch.to_path_buf();
+    let supervisor = hermetic::command(env!("CARGO_BIN_EXE_yard"))
+        .arg("supervise")
+        .arg("--dir")
+        .arg(&dir)
+        .arg("--cwd")
+        .arg(&cwd)
+        .args(["--", "sh", "-c", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = Instant::now() + Duration::from_secs(30);
+    while !(dir.join("lock").exists() && runs.exists()) {
+        assert!(Instant::now() < started, "the supervisor never started");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Job {
+        ticket,
+        dir,
+        runs,
+        release,
+        command,
+        supervisor,
     }
 }
 
@@ -196,8 +279,13 @@ impl Rig {
     pub fn start_runner(&mut self) {
         assert!(self.runner.is_none(), "the runner already runs");
         self.write_url();
-        self.runner = Some(self.spawn("runner"));
         let socket = self.socket();
+        match fs::remove_file(&socket) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("cannot remove stale runner socket: {error}"),
+        }
+        self.runner = Some(self.spawn("runner"));
         let deadline = Instant::now() + Duration::from_secs(30);
         while !std::path::Path::new(&socket).exists() {
             assert!(
@@ -246,7 +334,9 @@ impl Rig {
             .map(|line| format!("{line}\n"))
             .collect();
         kept.push_str(&format!("url = \"http://{}\"\n", self.yard.listen()));
-        fs::write(&self.config, kept).unwrap();
+        let temporary = self.config.with_extension("toml.tmp");
+        fs::write(&temporary, kept).unwrap();
+        fs::rename(temporary, &self.config).unwrap();
     }
 
     /// Kill the worker with SIGKILL and reap it.
@@ -314,80 +404,11 @@ impl Rig {
         self.yard.store().worker_gone(HOST, 1).unwrap();
     }
 
-    /// A claimed ticket with an unfinished job of `kind` on the worker host,
-    /// whose supervisor runs in the worker's state dir.
+    /// [`supervised_job`] on the worker host.
     pub fn job(&mut self, kind: JobKind) -> Job {
         self.jobs += 1;
-        let n = self.jobs;
-        let store: Store = self.yard.store();
-        let ticket = store
-            .new_ticket(&NewTicket {
-                github_issue: None,
-                repo: REPO.to_string(),
-                title: format!("Build widget {n}"),
-                body: "It should hold three items.".to_string(),
-                kind: TicketKind::Task,
-                internal: false,
-                blocked_by: Vec::new(),
-                tier: Tier::Normal,
-            })
-            .unwrap()
-            .id;
-        let holder = format!("run@{HOST}");
-        store
-            .claim(ticket, &holder, Duration::from_secs(3600))
-            .unwrap();
-        // Placed on the host, or a register would stop the job as one of a
-        // ticket that is not there.
-        store
-            .append_event(ticket, "placed", &serde_json::json!({ "host": HOST }))
-            .unwrap();
-        let run = store.start_run(ticket, HOST).unwrap();
-        let job = store.new_job(run, ticket, kind).unwrap();
-        store.set_job_handle(job.id, &job.key).unwrap();
-        let dir = self.dir.join("state").join(&job.key);
-        fs::create_dir_all(&dir).unwrap();
-        let name = format!("{kind:?}").to_lowercase();
-        fs::write(dir.join("kind"), name).unwrap();
-        fs::write(dir.join("findings"), "").unwrap();
-        fs::write(dir.join("prompt.md"), "Do the work.").unwrap();
-        let marks = self.dir.join(format!("{}.marks", job.key));
-        fs::create_dir_all(&marks).unwrap();
-        let runs = marks.join("runs");
-        let release = marks.join("release");
-        let command = marks.join("command.pid");
-        let script = format!(
-            "echo $$ > '{}'; echo run >> '{}'; while [ ! -e '{}' ]; do sleep 0.1; done",
-            command.display(),
-            runs.display(),
-            release.display()
-        );
-        let cwd = self.dir.join("worktrees");
-        let supervisor = hermetic::command(env!("CARGO_BIN_EXE_yard"))
-            .arg("supervise")
-            .arg("--dir")
-            .arg(&dir)
-            .arg("--cwd")
-            .arg(&cwd)
-            .args(["--", "sh", "-c", &script])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let started = Instant::now() + Duration::from_secs(30);
-        while !(dir.join("lock").exists() && runs.exists()) {
-            assert!(Instant::now() < started, "the supervisor never started");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        Job {
-            ticket,
-            dir,
-            runs,
-            release,
-            command,
-            supervisor,
-        }
+        let state = self.dir.join("state");
+        supervised_job(&self.yard, &state, &self.dir, self.jobs, kind)
     }
 
     /// The jobs the store has on `ticket`.

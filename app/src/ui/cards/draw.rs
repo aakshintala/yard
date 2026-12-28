@@ -282,7 +282,7 @@ fn option(
 /// for each option, and a foot with Add a note and, once an option is picked, Send answer.
 /// Hairlines part them. Answered, it folds to one row: a tick (the owner's answer's receipt
 /// tick), the question, the option chosen, and Show. A form card on it draws under it.
-pub fn question(
+pub(crate) fn question(
     t: &Thread,
     thread: &client::Thread,
     p: &Post,
@@ -714,8 +714,13 @@ fn field(f: &Field, form: &Form, on: bool, id: u64, post: u64, k: &Kit) -> El {
                 s = s.step(*step as f32);
             }
             if on {
+                let (min, max, step) = (*min, *max, *step);
                 s = s.on_change(move |st: &mut State, v: f32, _| {
-                    set_value(st, id, post, &key, number(v as f64))
+                    // Rune draws in f32; recover the chosen grid point using the card's f64
+                    // bounds and step, rather than sending f32's decimal approximation.
+                    let v = f64::from(v);
+                    let v = step.map_or(v, |step| min + ((v - min) / step).round() * step);
+                    set_value(st, id, post, &key, number(v.clamp(min, max)))
                 });
             }
             s.build(k)

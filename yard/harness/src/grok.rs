@@ -43,7 +43,7 @@ const API_KEY: &str = "XAI_API_KEY";
 
 /// The session a run is started with.
 #[derive(Debug, Clone, Copy)]
-pub enum Session<'a> {
+pub(crate) enum Session<'a> {
     /// A new session under this id.
     Fresh(&'a str),
     /// The session of this id, continued.
@@ -52,7 +52,7 @@ pub enum Session<'a> {
 
 /// Argv for a run, without the program. The prompt is not in it: standard
 /// input carries it, since a brief can be longer than one argument may be.
-pub fn argv(model: &str, session: Session, workspace: &Path) -> Vec<String> {
+pub(crate) fn argv(model: &str, session: Session, workspace: &Path) -> Vec<String> {
     let mut args: Vec<String> = [
         "--no-auto-update",
         "-p",
@@ -265,6 +265,17 @@ impl process::Stream for Parser {
     fn in_tool(&self) -> bool {
         Parser::in_tool(self)
     }
+    fn in_flight(&self) -> crate::InFlight {
+        if let Some(call) = self.calls.first() {
+            crate::InFlight::ToolCall {
+                name: call.name.clone(),
+            }
+        } else if self.saw_stdout && self.end.is_none() {
+            crate::InFlight::ModelRequest { after_tool: None }
+        } else {
+            crate::InFlight::Neither
+        }
+    }
     fn flush(&mut self) -> Vec<Event> {
         Parser::flush(self)
     }
@@ -317,17 +328,18 @@ pub(crate) fn attempt(
     let (Session::Fresh(id) | Session::Resume(id)) = session;
     let mut parser = Parser::new(Some(id));
     let launched = spec.resume.as_deref();
-    let spawned = Command::new(&spec.program)
-        .args(argv(&spec.model, session, &spec.cwd))
-        .current_dir(&spec.cwd)
-        .envs(spec.env.iter().map(|(k, v)| (k, v)))
-        .env_remove(API_KEY)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // Its own group, so a stop also ends the commands the model started.
-        .process_group(0)
-        .spawn();
+    let spawned = handle.spawn(
+        Command::new(&spec.program)
+            .args(argv(&spec.model, session, &spec.cwd))
+            .current_dir(&spec.cwd)
+            .envs(spec.env.iter().map(|(k, v)| (k, v)))
+            .env_remove(API_KEY)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            // Its own group, so a stop also ends the commands the model started.
+            .process_group(0),
+    );
     let mut child = match spawned {
         Ok(c) => c,
         Err(e) => return parser.finish(false, format!("{}: {e}", spec.program), launched),
@@ -351,6 +363,7 @@ pub(crate) fn attempt(
     };
     let mut out = parser.finish(watched.clean, watched.stderr, kept);
     out.ended = watched.ended;
+    out.in_flight = watched.in_flight;
     out.exit_code = watched.code;
     out.version = crate::version(spec.driver, &spec.program)
         .ok()

@@ -4,6 +4,27 @@
 use super::*;
 
 #[test]
+fn repair_brief_does_not_advertise_an_unavailable_full_log() {
+    let setup = Setup::new("repair-unavailable-log");
+    let runner = LiveJobRunner::new(setup.config());
+    let missing = setup.config().state.join("missing-check-log");
+    assert!(!missing.exists());
+    let spec = JobSpec {
+        repair: Some(CheckFailure {
+            tests: vec!["example::fails".to_string()],
+            running: None,
+            log: missing.to_string_lossy().into_owned(),
+        }),
+        ..setup.spec(JobKind::Build)
+    };
+    let prompt = runner.prepare(&spec).unwrap().prompt.unwrap();
+    assert!(
+        !prompt.contains(missing.to_str().unwrap()),
+        "repair brief advertises a full log that cannot be read: {prompt}"
+    );
+}
+
+#[test]
 fn each_model_job_kind_has_a_brief_and_the_examples_in_them_parse() {
     let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
     for kind in [
@@ -130,6 +151,9 @@ fn no_brief_says_once_about_yard_job_end() {
     let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
     for entry in fs::read_dir(&briefs).unwrap() {
         let path = entry.unwrap().path();
+        if path.is_dir() {
+            continue;
+        }
         let brief = fs::read_to_string(&path).unwrap();
         assert_eq!(
             sentence_with_once_about_job_end(&brief),
@@ -169,6 +193,9 @@ fn every_brief_with_the_ticket_fills_the_docs_section() {
     let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
     for entry in fs::read_dir(&briefs).unwrap() {
         let path = entry.unwrap().path();
+        if path.is_dir() {
+            continue;
+        }
         let brief = fs::read_to_string(&path).unwrap();
         if brief.contains("{{brief}}") {
             assert!(brief.contains("{{docs}}"), "{}", path.display());
@@ -293,18 +320,19 @@ fn a_review_of_a_branch_behind_main_does_not_see_mains_later_key_as_removed() {
 }
 
 /// The question pass runs after every claim and usually finds nothing, so its
-/// brief, as `prepare` assembles it, stays short around the ticket: under 450
-/// words for a `task`, which gets the two more checks and the description
-/// check again, and under 220 for a `bug` or `sweep`. The description check
+/// brief, as `prepare` assembles it, stays short around the ticket: under 600
+/// words for a `task`, which gets the stop rules of `questions-task.md`, and
+/// under 250 for a `bug` or `sweep`. The description check
 /// (`docs/design/descriptions.md`, section 3) is about 90 of them. The
 /// `## How to end` section, the form every author brief ends with, is counted
-/// on its own: under 325 words, about 45 of them the `estimate` and `split` fields.
+/// on its own: under 500 words (t-2296 raised it from 325 to 400 for the
+/// refused-command rule; t-2738 raised it for the form's limits and types).
 #[test]
 fn the_question_brief_is_short() {
     for (kind, limit) in [
-        (TicketKind::Task, 450),
-        (TicketKind::Bug, 220),
-        (TicketKind::Sweep, 220),
+        (TicketKind::Task, 600),
+        (TicketKind::Bug, 250),
+        (TicketKind::Sweep, 250),
     ] {
         let prompt = question_prompt(kind);
         let ticket = "Add the widget\n\nIt should hold three items.";
@@ -321,13 +349,14 @@ fn the_question_brief_is_short() {
             .expect("the ticket line comes last");
         assert!(ticket.trim().is_empty(), "{kind:?}: {ticket}");
         let words = end.split_whitespace().count();
-        assert!(words < 325, "{kind:?}: how to end: {words} words");
+        assert!(words < 500, "{kind:?}: how to end: {words} words");
     }
 }
 
-/// Only a `task` ticket's question brief asks for the two more checks.
+/// Only a `task` ticket's question brief adds the stop rules of
+/// `questions-task.md`, just before its ending.
 #[test]
-fn only_a_task_question_brief_holds_the_two_more_checks() {
+fn only_a_task_question_brief_holds_the_stop_rules() {
     let section =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/questions-task.md"))
             .unwrap();
@@ -338,23 +367,30 @@ fn only_a_task_question_brief_holds_the_two_more_checks() {
     );
     for kind in [TicketKind::Bug, TicketKind::Sweep] {
         assert!(
-            !question_prompt(kind).contains("Two more checks"),
+            !question_prompt(kind).contains("When a question may stop this ticket"),
             "{kind:?}"
         );
     }
 }
 
-/// The task check keeps real choices and design-first tickets stopped, while
-/// handing a stated behaviour's document to the build.
+/// The task rules stop only what a builder must not decide, send a stated
+/// behaviour's document to the build, and tell the builder which reading to
+/// take and where to name it.
 #[test]
 fn task_question_brief_carries_design_to_build() {
     let task = question_prompt(TicketKind::Task);
     for text in [
-        "The ticket leaves the behaviour itself open, or contradicts a design document.",
-        "never ask which document owns it",
-        "form's `state` for the build",
-        "its design must be agreed first: it still stops",
-        "Ask whether to split them.",
+        "### When a question may stop this ticket",
+        "The ticket contradicts itself or a design document",
+        "Leave out every other question",
+        "The builder takes the reading that fits the docs and the existing code",
+        "never ask:",
+        "which document owns the behaviour",
+        "the build writes it into the owning document in the same pull request",
+        "unless the ticket itself says its design must be agreed first",
+        "whether to split a fix from the test, fake, helper or check it changes",
+        "The ticket says its design must be agreed first. Quote that line.",
+        "put the behaviour and its owning document in the form's optional `state`",
     ] {
         assert!(task.contains(text), "missing {text}: {task}");
     }
@@ -362,13 +398,13 @@ fn task_question_brief_carries_design_to_build() {
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/build.md")).unwrap();
     assert!(build.contains("question pass names an owning document in its `state`"));
     assert!(build.contains("update that document with the ticket's behaviour"));
+    assert!(build.contains("take the reading that fits the docs and the existing code"));
+    assert!(build.contains("name that choice in the pull request"));
     let design = fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/design/review-rounds.md"),
     )
     .unwrap();
-    assert!(design.contains(
-        "> - The ticket leaves the behaviour itself open, or contradicts a design document. Name the choice left open, or quote the line it contradicts."
-    ));
+    assert!(design.contains("### When a question may stop this ticket"));
 }
 
 /// The question brief `prepare` builds for a ticket of `kind`.
@@ -401,7 +437,10 @@ fn the_merge_brief_runs_the_check_and_the_touched_files_tests() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/merge.md");
     let brief = fs::read_to_string(path).unwrap();
     assert!(brief.contains(
-        "Run the repo's formatter directly (it compiles nothing), then clippy and the conflicted files' tests through `yard slot run --`. A failure in code identical to main's is main's, not yours: name it in `traps` and finish."
+        "Run the repo's formatter, and any script test sure to compile nothing, directly; then clippy and the conflicted files' other tests through `yard slot run --`."
+    ));
+    assert!(brief.contains(
+        "A failure in code identical to main's is main's, not yours: name it in `traps` and finish."
     ));
     assert!(!brief.contains("until it passes"));
     assert!(!brief.contains("committed and the check passes."));
@@ -415,8 +454,8 @@ fn the_merge_brief_runs_the_check_and_the_touched_files_tests() {
 /// build and fix briefs also say to finish the code before asking for one.
 #[test]
 fn the_briefs_that_send_commands_through_a_slot_say_what_a_formatter_does() {
-    let shipped = "A formatter compiles nothing: run it directly in the worktree, never through `yard slot run`. Finish writing the code before you ask for a slot.";
-    let merge = "Run the repo's formatter directly (it compiles nothing), then clippy and the conflicted files' tests through `yard slot run --`.";
+    let shipped = "A formatter compiles nothing: run it directly in the worktree, never through `yard slot run`.";
+    let merge = "Run the repo's formatter, and any script test sure to compile nothing, directly; then clippy and the conflicted files' other tests through `yard slot run --`.";
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let silent: Vec<&str> = [
         ("briefs/build.md", shipped),
@@ -427,6 +466,8 @@ fn the_briefs_that_send_commands_through_a_slot_say_what_a_formatter_does() {
     .filter(|(name, says)| {
         let brief = fs::read_to_string(root.join(name)).unwrap();
         !brief.contains(says)
+            || (*name != "briefs/merge.md"
+                && !brief.contains("Finish writing the code before you ask for a slot."))
     })
     .map(|(name, _)| name)
     .collect();
@@ -434,6 +475,34 @@ fn the_briefs_that_send_commands_through_a_slot_say_what_a_formatter_does() {
         silent.is_empty(),
         "do not say to run a formatter without a slot: {silent:?}"
     );
+}
+
+/// t-2014: short script tests that cannot compile bypass build slots.
+#[test]
+fn test_briefs_exempt_noncompiling_script_tests_from_slots() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let rule = "A script test that compiles nothing, such as a Python test file that builds nothing and starts no build, runs directly in the worktree, never through `yard slot run`. If it may compile anything, or you are not sure, use a slot.";
+    let silent: Vec<_> = ["briefs/build.md", "briefs/fix.md", "briefs/fix-ci.md"]
+        .into_iter()
+        .filter(|name| !fs::read_to_string(root.join(name)).unwrap().contains(rule))
+        .collect();
+    assert!(
+        silent.is_empty(),
+        "missing script test slot rule: {silent:?}"
+    );
+    let merge = fs::read_to_string(root.join("briefs/merge.md")).unwrap();
+    assert!(merge.contains("Run the repo's formatter, and any script test sure to compile nothing, directly; then clippy and the conflicted files' other tests through `yard slot run --`."));
+}
+
+/// t-2014: the slot and CI-fix designs agree with the script-test briefs.
+#[test]
+fn slot_and_ci_fix_docs_exempt_noncompiling_script_tests() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let rule = "except that a script test that compiles nothing and starts no build runs directly in the worktree; if it may compile anything or the job is not sure, it uses a slot";
+    for name in ["docs/design/repos.md", "docs/design/ci-throughput.md"] {
+        let doc = fs::read_to_string(root.join(name)).unwrap();
+        assert!(doc.contains(rule), "missing script test slot rule: {name}");
+    }
 }
 
 /// t-553: `reproduce.local` means reproduced on the job's own host, and
@@ -448,14 +517,40 @@ fn the_diagnose_brief_reads_local_as_reproduced_here() {
     assert!(!brief.contains("local check runs"));
 }
 
+/// t-2220: a diagnosis's reproduction runs the current code and can pass
+/// once the bug is fixed; a command that only reads stored history (a past
+/// ticket's events) is evidence, not a reproduction. The build is told to
+/// make the reproduction pass, so one that no code change can pass parks it.
+#[test]
+fn the_diagnose_brief_requires_a_reproduction_that_runs_current_code() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/diagnose.md");
+    let brief = fs::read_to_string(path).unwrap();
+    assert!(brief.contains(
+        "It runs the current code and can pass once the bug is fixed: a command that only reads stored history, such as a past ticket's events, is evidence, not a reproduction."
+    ));
+}
+
 /// t-553: the reviewer reads the tests the author's `check` names against
-/// the diff, and a missing or weak test for a claim is a finding.
+/// the diff, and a missing or weak test for a non-cosmetic claim is a finding.
 #[test]
 fn the_review_brief_checks_the_named_tests_against_the_diff() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/review.md");
     let brief = fs::read_to_string(path).unwrap();
+    for name in ["review.md", "review-behaviour.md", "review-merge.md"] {
+        let text = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("briefs")
+                .join(name),
+        )
+        .unwrap();
+        assert!(!text.contains("local check has already passed"), "{name}");
+        assert!(
+            text.contains("Don't lint, which the local check does before the push"),
+            "{name}"
+        );
+    }
     assert!(brief.contains(
-        "The author's `check` names the tests it ran: read each against the diff. A claim with no test, or with a test that would pass on broken code, is a `test_gap` finding."
+        "The author's `check` names the tests it ran: read each against the diff. A claim for which no test, at any layer, would fail if the claim were false is a `test_gap` finding, unless its failure would only be annoying or look slightly off; something untrue shown is never in that group."
     ));
 }
 
@@ -527,20 +622,20 @@ fn a_repo_with_its_own_build_brief_gets_it_and_an_edit_reaches_the_next_job() {
     let build = setup.spec(JobKind::Build);
 
     let prompt = repo.prepare(&build).unwrap().prompt.unwrap();
-    assert!(prompt.starts_with("# OWN-1 t-3"), "{prompt}");
+    assert!(prompt.contains("# OWN-1 t-3"), "{prompt}");
     let prompt = other.prepare(&build).unwrap().prompt.unwrap();
-    assert!(prompt.starts_with("# Build a ticket"), "{prompt}");
+    assert!(prompt.contains("# Build a ticket"), "{prompt}");
     // A file the repo's directory lacks is `[jobs] briefs`'.
     let prompt = repo
         .prepare(&setup.spec(JobKind::Fix))
         .unwrap()
         .prompt
         .unwrap();
-    assert!(prompt.starts_with("# Fix review findings on"), "{prompt}");
+    assert!(prompt.contains("# Fix review findings on"), "{prompt}");
 
     fs::write(own.join("build.md"), "# OWN-2 {{ticket}}\n").unwrap();
     let prompt = repo.prepare(&build).unwrap().prompt.unwrap();
-    assert!(prompt.starts_with("# OWN-2 t-3"), "{prompt}");
+    assert!(prompt.contains("# OWN-2 t-3"), "{prompt}");
 }
 
 /// repos.md, "A repo's own briefs": the order of a model job carries the
@@ -589,5 +684,46 @@ fn the_shipped_build_and_fix_briefs_name_no_one_repos_commands() {
         }
         assert!(!shipped.contains("cargo"), "{name}");
         assert!(shipped.contains(rule), "{name}");
+    }
+}
+
+/// t-2296: a refused command the job does not need does not end the job. The
+/// five briefs that can meet a refusal carry the same rule under their
+/// `denied` bullet, and name where the job says what it went on without: the
+/// branch's `left_out` for a build or fix, `traps` for a diagnosis or merge.
+/// A question's form does not ask where to record a refusal it went on without.
+#[test]
+fn the_briefs_carry_on_past_a_refused_command_the_job_does_not_need() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let rule = "A command is needed when the ticket names it, or when without it you cannot make the change or prove it. When a refused command is not needed, such as tidying, carry on without it and end as you otherwise would. Never reword, split or wrap a refused command, or reach the same effect another way. A skipped test or check is never \"not needed\": a job that cannot prove its change still ends `denied`.";
+    for (name, says) in [
+        (
+            "build.md",
+            "also say here what it left out of the branch, and why.",
+        ),
+        (
+            "fix.md",
+            "also say here what it left out of the branch, and why.",
+        ),
+        (
+            "diagnose.md",
+            "name it in `traps`: the refusal, and what you went on without.",
+        ),
+        (
+            "merge.md",
+            "name it in `traps`: the refusal, and what you went on without.",
+        ),
+        ("questions.md", ""),
+    ] {
+        let brief = fs::read_to_string(root.join("briefs").join(name)).unwrap();
+        assert!(brief.contains(rule), "{name}");
+        if says.is_empty() {
+            assert!(
+                !brief.contains("`left_out`") && !brief.contains("name it in `traps`"),
+                "{name}"
+            );
+        } else {
+            assert!(brief.contains(says), "{name}");
+        }
     }
 }

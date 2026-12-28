@@ -15,8 +15,11 @@ use super::*;
 /// skipped (a job that fails on a limit marks its provider out, so its retry
 /// takes another entry), as is one whose reading is `depleted` or under its
 /// provider's `min_left`; of those left, an entry whose reading is known to
-/// have room is taken before one with no reading, each in list order.
-pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
+/// have room is taken before one with no reading, each in list order. Where
+/// that entry has neighbours marked `equal`, the pace of their subscriptions
+/// may move the pick to one of them ([`by_pace`]).
+#[cfg(test)]
+pub(crate) fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
     pick_with_fallback(list, spec, list.last().map(Model::name).as_deref())
 }
 
@@ -125,20 +128,40 @@ fn pick_with_fallback(list: &[Model], spec: &JobSpec, fallback: Option<&str>) ->
             entry.model == id && !marked_off(entry, spec) && quota_bar(entry).is_none()
         })
     });
+    let mut paces = Vec::new();
     let chosen = same.or(session).or_else(|| {
-        (0..=2).find_map(|at| {
+        let first = (0..=2).find_map(|at| {
             let ranked = |i: &usize| may(i) && rank(&list[*i]) == at;
             (0..list.len())
                 .filter(ranked)
                 .find(known)
                 .or_else(|| (0..list.len()).find(ranked))
-        })
+        })?;
+        // A plan-verify's fallback of the planner's family may run, but
+        // only when the walk reaches it: no pace moves the pick there.
+        let last_resort = |i: usize| {
+            reviews && spec.family_preference.is_none() && spec.authors.contains(&list[i].family)
+        };
+        let may_move = |i: &usize| {
+            may(i) && known(i) && rank(&list[*i]) == rank(&list[first]) && !last_resort(*i)
+        };
+        let (taken, compared) = by_pace(list, quota, first, may_move);
+        paces = compared;
+        Some(taken)
     });
+    // The pace a compared entry was read at.
+    let pace_of = |name: &str| {
+        paces
+            .iter()
+            .find(|(of, _)| of == name)
+            .map(|(_, pace)| *pace)
+    };
     let skipped = list
         .iter()
         .zip(&barred)
+        .enumerate()
         .take(chosen.unwrap_or(list.len()))
-        .map(|(entry, why)| {
+        .map(|(at, (entry, why))| {
             // An entry that may run, passed over for one of a family the
             // preference puts first.
             let later = chosen.is_some_and(|i| rank(entry) > rank(&list[i]));
@@ -151,6 +174,17 @@ fn pick_with_fallback(list: &[Model], spec: &JobSpec, fallback: Option<&str>) ->
                 ),
                 (..) if later && rank(entry) == 2 => family_why(&entry.family),
                 (..) if later => format!("family {} ran a first review", entry.family),
+                (..) if known(&at) => {
+                    let taken = chosen.map(|i| list[i].name()).unwrap_or_default();
+                    match (pace_of(&entry.name()), pace_of(&taken)) {
+                        (Some(pace), Some(best)) => format!(
+                            "its pace is {}: {taken}, its equal, has {}",
+                            shown_pace(pace),
+                            shown_pace(best)
+                        ),
+                        _ => format!("no pace to compare with {taken}, its equal"),
+                    }
+                }
                 (..) => format!(
                     "no reading of {}: tried after an entry known to have room",
                     entry.provider
@@ -170,11 +204,58 @@ fn pick_with_fallback(list: &[Model], spec: &JobSpec, fallback: Option<&str>) ->
         list: listed,
         marked,
         harness_gap: false,
+        paces,
     }
 }
 
+/// How much higher, in hundredths, an equal's pace must be before a pick
+/// leaves the first of the equals for it, so picks do not flip on every
+/// reading.
+const PACE_MARGIN: i64 = 10;
+
+/// The entry to take in place of `first`, the one the walk found, and the
+/// paces compared: of `first` and the entries marked equal to it that
+/// `may_move` allows, the one with the highest pace, when that is over
+/// [`PACE_MARGIN`] above `first`'s. The earlier of two alike is taken. An
+/// entry with no pace is neither left nor taken for it (models.md,
+/// section 3).
+fn by_pace(
+    list: &[Model],
+    quota: &QuotaView,
+    first: usize,
+    may_move: impl Fn(&usize) -> bool,
+) -> (usize, Vec<(String, i64)>) {
+    let pace = |i: usize| quota.pace(&list[i].provider, list[i].quota_key.as_deref());
+    let start = (0..=first).rev().find(|i| !list[*i].equal).unwrap_or(0);
+    let after = list[start + 1..].iter().take_while(|entry| entry.equal);
+    let compared: Vec<(usize, i64)> = (start..=start + after.count())
+        .filter(|i| *i == first || may_move(i))
+        .filter_map(|i| Some((i, pace(i)?)))
+        .collect();
+    let Some(own) = pace(first).filter(|_| compared.len() > 1) else {
+        return (first, Vec::new());
+    };
+    let best = compared.iter().map(|(_, pace)| *pace).max().unwrap_or(own);
+    let taken = match best > own + PACE_MARGIN {
+        true => compared.iter().find(|(_, pace)| *pace == best),
+        false => None,
+    };
+    (
+        taken.map_or(first, |(i, _)| *i),
+        compared
+            .iter()
+            .map(|(i, pace)| (list[*i].name(), *pace))
+            .collect(),
+    )
+}
+
+/// A pace in hundredths as a reader sees it: 93 is `0.93`.
+fn shown_pace(pace: i64) -> String {
+    format!("{}.{:02}", pace / 100, pace % 100)
+}
+
 /// The model id of an entry's name, `<model>[:<effort>]`, effort left out.
-pub fn model_id(name: &str) -> &str {
+pub(crate) fn model_id(name: &str) -> &str {
     match name.rsplit_once(':') {
         Some((id, "low" | "medium" | "high" | "xhigh" | "max")) => id,
         _ => name,
@@ -183,13 +264,13 @@ pub fn model_id(name: &str) -> &str {
 
 /// Why an entry of a family that wrote the change may not run a review,
 /// behaviour or verify job.
-pub fn family_why(family: &str) -> String {
+pub(crate) fn family_why(family: &str) -> String {
     format!("family {family} wrote the change")
 }
 
 /// What a pick says of an entry passed over for its harness, before the
 /// harness's name.
-pub const MARKED_OFF: &str = "the ticket is marked not-harness:";
+pub(crate) const MARKED_OFF: &str = "the ticket is marked not-harness:";
 
 /// Whether the ticket's `not-harness:` marks pass `entry` over.
 pub(super) fn marked_off(entry: &Model, spec: &JobSpec) -> bool {
@@ -203,7 +284,7 @@ pub(super) fn marked_off(entry: &Model, spec: &JobSpec) -> bool {
 /// names for an entry: such an entry is passed over, with that reason, and
 /// the pick is a harness gap when no entry is chosen and the ticket's
 /// `not-harness` marks pass over each entry the host leaves (D-164-1).
-pub fn pick_refused(
+pub(crate) fn pick_refused(
     list: &[Model],
     spec: &JobSpec,
     refuses: impl Fn(&Model) -> Option<String>,
@@ -214,17 +295,27 @@ pub fn pick_refused(
 
 /// [`pick_refused`] with the list's fallback named: the last entry of the
 /// list as configured, which a role's pin (a one-entry `list`) does not move.
-pub fn pick_refused_with(
+pub(crate) fn pick_refused_with(
     list: &[Model],
     spec: &JobSpec,
     fallback: Option<String>,
     refuses: impl Fn(&Model) -> Option<String>,
 ) -> Pick {
-    let usable: Vec<Model> = list
-        .iter()
-        .filter(|entry| refuses(entry).is_none())
-        .cloned()
-        .collect();
+    // An entry kept is equal to the one kept before it only when every entry
+    // between them is marked so: a refused first of the equals leaves the
+    // next one first, not equal to what came before the group.
+    let mut usable: Vec<Model> = Vec::new();
+    let mut joined = true;
+    for entry in list {
+        joined &= entry.equal;
+        if refuses(entry).is_none() {
+            usable.push(Model {
+                equal: joined,
+                ..entry.clone()
+            });
+            joined = true;
+        }
+    }
     let mut pick = pick_with_fallback(&usable, spec, fallback.as_deref());
     pick.harness_gap = pick.chosen.is_none()
         && !list.is_empty()
@@ -256,7 +347,7 @@ pub fn pick_refused_with(
 
 /// Why no entry of a step's list may run: each entry and the rule that
 /// passed over it.
-pub fn unusable(kind: JobKind, tier: Tier, skipped: &[(String, String)]) -> String {
+pub(crate) fn unusable(kind: JobKind, tier: Tier, skipped: &[(String, String)]) -> String {
     let entries: Vec<String> = skipped
         .iter()
         .map(|(model, why)| format!("{model} ({why})"))

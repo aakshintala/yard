@@ -1,6 +1,6 @@
 # eval
 
-The paired eval's measures (`docs/design/eval.md`, ticket E3). One script, `measure.py`, standard library only. Every path is an argument; the rules are in `config` (JSON), written before the run and not changed after. Fill `prices` (dollars per million tokens, by model) before the run: an unpriced model is named as unfilled.
+The paired eval will not run; the bench uses the shared parts. The paired eval's measures (`docs/design/eval.md`, ticket E3). One script, `measure.py`, standard library only. Every path is an argument; the rules are in `config` (JSON), written before the run and not changed after. Fill `prices` (dollars per million tokens, by model) before the run: an unpriced model is named as unfilled.
 
 | Command | Prints |
 |---|---|
@@ -56,20 +56,6 @@ The triage role then writes `user_visible` (true or false) for every bug in the 
 
 Nothing is held or marked on the product repo: the pool's issues are closed, so no real lane takes one.
 
-### Steps for the role (surveyor, at the start of t-189, E5)
-
-A lane cannot do these: it may not file on the mirrors or write the triage role's text. Surveyor runs them after this ticket's tools are merged and E2's mirrors can be made, in this order:
-
-1. Write the lanes file from the old tools' journals, then: `python3 -I eval/pool.py build --product <owner/name> --cutoff <day> --out eval/<run>/pool.json`. The triage role reads what it left out, adds to the hand list what no signal caught (and runs it again), and writes `user_visible` for each bug.
-2. `python3 -I eval/draw.py draw --pool eval/<run>/pool.json --seed <n> --dir eval/<run>` (exit 2 is a short pool: the eval waits).
-3. The triage role writes `eval/<run>/NN.md` for each pair and `reserve-<issue>.md` for each reserve. Then `python3 -I eval/draw.py check --dir eval/<run> --repo-dir <clone>` must pass. For each issue whose text it cannot make pass: `python3 -I eval/draw.py pass-over --dir eval/<run> --issue <N> --repo-dir <clone>`, write the new issue's text, and check again.
-4. When `check` passes and no more is to be passed over: `python3 -I eval/draw.py start --dir eval/<run>`. After it, a failing frozen text is no longer passed over.
-5. For each pair 01 to 10: `python3 -I eval/mirror.py make ...` and `check ...` (Mirrors), then `python3 -I eval/mirror.py file --product <owner/name> --pair NN --dir eval/<run>`. It is done when issue NN is open on both mirrors.
-6. For a pair dropped for a setup fault: `python3 -I eval/draw.py use-reserve --dir eval/<run> --replaces NN`, then make, check and file the new pair (11 to 16) as in step 4. If it logs an empty place, there is nothing to file: the run goes on one pair short.
-7. If section 8 stops the whole run early: stop every ticket in flight and record it as stopped by the run with the step it had reached, and log the pairs not started as not owed (section 8, "The run stops early").
-
-Tests: `python3 -m unittest discover -s eval` from `yard/`.
-
 ## The bench's draw
 
 `pool_yard.py` and `draw.py bench` draw a bench `run` suite from yard's own tickets (`docs/design/bench.md`, section 4; D-567-1). `pool_yard.py` reads yard's store through `yard --json query` (tickets, events, decisions), a clone of the repo and the repo's merged PRs through `gh`; `bench_scan.py` is the suite files' private-string scan, with private names in the file `BENCH_PRIVATE_PATTERNS` names, outside the repo.
@@ -103,6 +89,10 @@ Tests: `python3 -m unittest discover -s eval` from `yard/`.
 ## CI verdict measures
 
 `python3 -I eval/verdict_measures.py --db <copy of yard.db> [--repo NAME] [--days 7] [--before-weeks 4]` prints measures 1, 2 and 4 of `docs/design/ci-throughput.md` section 7 for the last week and for the four weeks before it: failed heads while main was red or green, runner-hours and runs per merged ticket, forgiven and masked failures. `eval/test_verdict_measures.py` tests it.
+
+## Help-page use
+
+`python3 -I eval/help_use.py --db <copy of yard.db> [--since <UTC>] [--until <UTC>]` prints how many role sessions of the window opened a yard help page, the help calls, and help's share of all the text read. Sessions whose logs were pruned are counted apart, as `sessions_pruned`, so compare windows where that is 0. The yard role runs both figures once the change is live, on one copy of `yard.db`: before with `--until` the UTC time t-2098's first slice went live, after with `--since` the UTC time t-2199 went live. The figures are pending and will be posted on t-2199 (D-2199-2). For scale, one morning's sessions before t-2098's slices read: 156 of 187 opened a help page, about 8% of the text (counted by hand for that ticket, not by this script, so not the before figure). `eval/test_help_use.py` tests it.
 
 ## The daily harness canary
 

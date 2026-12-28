@@ -1,5 +1,5 @@
-//! Whether a push edits a workflow, and whether it changes a workflow's
-//! `permissions:` (`docs/design/identities.md`, section 5, D-161-1).
+//! Whether a push edits a workflow, and whether its held head requires an
+//! owner answer (`docs/design/identities.md`, section 5, D-161-1).
 //!
 //! A workflow path counts when its text at the head to be pushed differs
 //! from its text at the remote branch's head and from its text at the newest
@@ -12,48 +12,41 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 use crate::ports::git::WorkflowFile;
 
-/// The workflow paths a push changes, and of those the ones whose
-/// `permissions:` change, with the two sides each path was compared on.
+/// The workflow paths a push changes, and those needing an owner answer,
+/// with the two sides each path was compared on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct WorkflowEdits {
-    pub paths: Vec<String>,
-    pub permissions: Vec<String>,
-    pub changes: Vec<WorkflowChange>,
+pub(crate) struct WorkflowEdits {
+    pub(crate) paths: Vec<String>,
+    pub(crate) permissions: Vec<String>,
+    pub(crate) changes: Vec<WorkflowChange>,
 }
 
 /// A workflow file a push changes: its text on the side the push is measured
 /// against (the remote branch's, else the base branch's) and at the head to
-/// be pushed, and whether its `permissions:` change. `None` is a side with
+/// be pushed, and whether it needs an owner answer. `None` is a side with
 /// no file.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkflowChange {
-    pub path: String,
-    pub before: Option<String>,
-    pub after: Option<String>,
-    pub permissions: bool,
+pub(crate) struct WorkflowChange {
+    pub(crate) path: String,
+    pub(crate) before: Option<String>,
+    pub(crate) after: Option<String>,
+    pub(crate) permissions: bool,
 }
 
-/// What `files` say a push of their head changes. A `permissions:` change is
-/// the key added, changed or removed at any level, against the remote
-/// branch's file (the base branch's when the remote has none), or a new file
-/// (absent on both), which takes the repo's default token permissions when
-/// it names none. A file deleted whole changes none.
-pub fn workflow_edits(files: &[WorkflowFile]) -> WorkflowEdits {
+/// What `files` say a push of their head changes. A remaining workflow
+/// requires an answer unless every job's effective permissions are explicitly
+/// at most `contents: read`. A file deleted whole requires none.
+pub(crate) fn workflow_edits(files: &[WorkflowFile]) -> WorkflowEdits {
     let mut edits = WorkflowEdits::default();
     for file in files {
         if file.head == file.remote || file.head == file.base {
             continue;
         }
         edits.paths.push(file.path.clone());
-        // Against what the push changes: the remote branch's file, or, with
-        // none there, the base branch's. A file the branch pushed with its
-        // permissions approved is not asked again by a fix round, and one
-        // that puts the base's permissions back over a changed remote is.
+        // The question's comparison uses the remote file, or the base file
+        // when the remote has none; the decision itself uses only the head.
         let reference = file.remote.as_ref().or(file.base.as_ref());
-        let changed = file
-            .head
-            .as_ref()
-            .is_some_and(|head| Some(permissions(head)) != reference.map(|text| permissions(text)));
+        let changed = file.head.as_ref().is_some_and(|head| !read_only(head));
         if changed {
             edits.permissions.push(file.path.clone());
         }
@@ -73,7 +66,7 @@ pub fn workflow_edits(files: &[WorkflowFile]) -> WorkflowEdits {
 /// `None` when `message` is another failure. The case the blob compare lets
 /// through: a branch that put a workflow back to the base branch's content
 /// is not held, and its push can still be refused.
-pub fn refused_for_workflows(message: &str) -> Option<Vec<String>> {
+pub(crate) fn refused_for_workflows(message: &str) -> Option<Vec<String>> {
     if !message.contains("refusing to allow") || !message.contains("create or update workflow") {
         return None;
     }
@@ -81,61 +74,77 @@ pub fn refused_for_workflows(message: &str) -> Option<Vec<String>> {
     let mut rest = message;
     while let Some(at) = rest.find("`.github/workflows/") {
         let from = &rest[at + 1..];
-        let end = from.find('`')?;
+        // An unterminated path ends the list: the message is still a refusal.
+        let Some(end) = from.find('`') else {
+            break;
+        };
         paths.push(from[..end].to_string());
         rest = &from[end + 1..];
     }
     Some(paths)
 }
 
-/// Every `permissions:` key in a workflow's text, as the mapping keys above
-/// it joined by `.` and its value: `permissions` for the top level,
-/// `jobs.build.permissions` for a job's. The text is read as YAML, so a key
-/// in a flow mapping (`build: {permissions: {contents: read}}`) counts and a
-/// block scalar's text or a comment does not. Text that is not YAML comes
-/// back whole, so any change to it asks.
-fn permissions(text: &str) -> Vec<(String, String)> {
+/// Whether every job has explicit access no greater than contents: read.
+fn read_only(text: &str) -> bool {
     let Ok(documents) = YamlLoader::load_from_str(text) else {
-        return vec![("<unparsed>".to_string(), text.to_string())];
+        return false;
     };
-    let mut found = Vec::new();
-    for document in &documents {
-        collect(document, &mut Vec::new(), &mut found);
-    }
-    found.sort();
-    found
-}
-
-fn collect(node: &Yaml, keys: &mut Vec<String>, found: &mut Vec<(String, String)>) {
-    match node {
-        Yaml::Hash(map) => {
-            for (key, value) in map {
-                let key = match key {
-                    Yaml::String(key) => key.clone(),
-                    other => format!("{other:?}"),
-                };
-                if key == "permissions" {
-                    let path = keys
-                        .iter()
-                        .map(String::as_str)
-                        .chain(["permissions"])
-                        .collect::<Vec<_>>()
-                        .join(".");
-                    found.push((path, format!("{value:?}")));
-                } else {
-                    keys.push(key);
-                    collect(value, keys, found);
-                    keys.pop();
-                }
+    let [Yaml::Hash(root)] = documents.as_slice() else {
+        return false;
+    };
+    let key = |name: &str| Yaml::String(name.to_string());
+    let valid = |value: &Yaml| match value {
+        Yaml::String(word) => matches!(word.as_str(), "read-all" | "write-all"),
+        Yaml::Hash(map) => map.iter().all(|(scope, level)| {
+            let Some(scope) = scope.as_str() else {
+                return false;
+            };
+            let Some(level) = level.as_str() else {
+                return false;
+            };
+            match scope {
+                "id-token" => matches!(level, "none" | "write"),
+                "models" => matches!(level, "none" | "read"),
+                "actions"
+                | "attestations"
+                | "checks"
+                | "contents"
+                | "deployments"
+                | "discussions"
+                | "issues"
+                | "packages"
+                | "pages"
+                | "pull-requests"
+                | "repository-projects"
+                | "security-events"
+                | "statuses" => matches!(level, "none" | "read" | "write"),
+                _ => false,
             }
-        }
-        Yaml::Array(items) => {
-            for item in items {
-                collect(item, keys, found);
-            }
-        }
-        _ => {}
+        }),
+        _ => false,
+    };
+    let safe = |value: &Yaml| {
+        valid(value)
+            && matches!(value, Yaml::Hash(map) if map.iter().all(|(scope, level)| {
+                level.as_str() == Some("none")
+                    || (scope.as_str() == Some("contents") && level.as_str() == Some("read"))
+            }))
+    };
+    let top = root.get(&key("permissions"));
+    if top.is_some_and(|value| !valid(value)) {
+        return false;
     }
+    let Some(Yaml::Hash(jobs)) = root.get(&key("jobs")) else {
+        return false;
+    };
+    !jobs.is_empty()
+        && jobs.iter().all(|(name, job)| {
+            if name.as_str().is_none() {
+                return false;
+            }
+            let Yaml::Hash(job) = job else { return false };
+            job.get(&key("permissions")).or(top).is_some_and(safe)
+        })
 }
 
 #[cfg(test)]
@@ -190,7 +199,7 @@ mod tests {
     fn a_new_workflow_asks_with_or_without_a_permissions_key() {
         let bare = "on: push\njobs:\n  a:\n    runs-on: x\n";
         assert_eq!(edits(Some(bare), None, None).permissions.len(), 1);
-        assert_eq!(edits(Some(CI), None, None).permissions.len(), 1);
+        assert!(edits(Some(CI), None, None).permissions.is_empty());
     }
 
     #[test]
@@ -264,14 +273,62 @@ mod tests {
     }
 
     #[test]
-    fn keys_are_read_with_their_path() {
-        let job = "jobs:\n  build:\n    permissions:\n      contents: write\n  test:\n    steps:\n      - name: x\n        run: y\n";
-        let found = permissions(job);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].0, "jobs.build.permissions");
-        let top = permissions(CI);
-        assert_eq!(top.len(), 1);
-        assert_eq!(top[0].0, "permissions");
+    fn a_refusal_whose_path_is_unterminated_is_still_known() {
+        let message = "git push failed: remote: refusing to allow a GitHub App to create or \
+             update workflow `.github/workflows/ci.yml` and `.github/workflows/old.yml";
+        assert_eq!(
+            refused_for_workflows(message),
+            Some(vec![".github/workflows/ci.yml".to_string()])
+        );
+    }
+
+    #[test]
+    fn head_permissions_are_checked_for_every_job() {
+        for block in [
+            "{}",
+            "{contents: read}",
+            "{contents: none}",
+            "{contents: read, issues: none}",
+            "{id-token: none, models: none}",
+        ] {
+            let head = format!(
+                "permissions: {block}\njobs: {{a: {{runs-on: x}}, b: {{permissions: {block}}}}}\n"
+            );
+            assert!(
+                edits(Some(&head), None, None).permissions.is_empty(),
+                "{head}"
+            );
+        }
+        for block in [
+            "{issues: read}",
+            "{unknown: none}",
+            "{contents: write}",
+            "read-all",
+            "write-all",
+            "[broken]",
+        ] {
+            let head =
+                format!("permissions: {{contents: read}}\njobs: {{a: {{permissions: {block}}}}}\n");
+            assert_eq!(
+                edits(Some(&head), None, None).permissions.len(),
+                1,
+                "{head}"
+            );
+        }
+        for head in [
+            "jobs: {a: {runs-on: x}}",
+            "jobs: [",
+            "permissions: {unknown: read}\njobs: {a: {permissions: {}}}",
+            "permissions: {contents: read}\njobs: {a: {}, b: {permissions: {issues: read}}}",
+        ] {
+            assert_eq!(edits(Some(head), None, None).permissions.len(), 1, "{head}");
+        }
+        let default = "jobs: {a: {runs-on: x}}";
+        assert!(
+            edits(Some(CI), Some(default), Some(default))
+                .permissions
+                .is_empty()
+        );
     }
 
     #[test]
@@ -304,13 +361,14 @@ mod tests {
         let head = CI.replace("cargo test", "cargo test --all");
         let edit = edits(Some(&head), Some(&remote), Some(CI));
         assert_eq!(edit.paths.len(), 1);
-        assert_eq!(edit.permissions.len(), 1);
-        // The remote's own permissions, kept through another edit, ask nothing.
+        assert!(edit.permissions.is_empty());
+        // Even unchanged wider permissions require an owner answer.
         let kept = remote.replace("cargo test", "cargo test --all");
-        assert!(
+        assert_eq!(
             edits(Some(&kept), Some(&remote), Some(CI))
                 .permissions
-                .is_empty()
+                .len(),
+            1
         );
     }
 }

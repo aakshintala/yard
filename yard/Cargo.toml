@@ -5,6 +5,8 @@ edition = "2024"
 description = "Ticket store, conductor and message board for an agent software factory"
 license = "MIT"
 publish = false
+# Integration tests are declared below.
+autotests = false
 
 [workspace]
 members = [".", "harness"]
@@ -21,7 +23,8 @@ ring = "0.17"
 # `hooks`: the authorizer and progress handler `yard query` runs under.
 # `backup`: a test store in memory is restored from a template; here too so
 # `cargo build` resolves rusqlite as `cargo test` does.
-rusqlite = { version = "0.43", features = ["bundled", "hooks", "backup", "functions"] }
+# `column_metadata`: test-only work accounting recognizes event content columns.
+rusqlite = { version = "0.43", features = ["bundled", "hooks", "backup", "functions", "column_metadata"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -59,8 +62,20 @@ getrandom-02 = { package = "getrandom", version = "0.2", features = ["std"] }
 lazy_static = { version = "1", features = ["spin_no_std"] }
 num-traits = { version = "0.2", features = ["libm"] }
 
+# The integration tests are one program, `suite`, which names each file of
+# tests/ as a module: one link, not one a file. `lane_uid` stays apart, as
+# yard.yml runs it by name as other users. A test in `suite` fails on a file
+# that neither holds.
+[[test]]
+name = "suite"
+path = "tests/suite.rs"
+
+[[test]]
+name = "lane_uid"
+path = "tests/lane_uid.rs"
+
 [dev-dependencies]
-rusqlite = { version = "0.43", features = ["bundled", "hooks", "backup", "functions"] }
+rusqlite = { version = "0.43", features = ["bundled", "hooks", "backup", "functions", "column_metadata"] }
 rsa = { version = "0.9", features = ["pem"] }
 
 # Builders read test output, panics and logs, which need only file and
@@ -68,6 +83,19 @@ rsa = { version = "0.9", features = ["pem"] }
 # rebuilds link faster and target/ smaller (t-622).
 [profile.dev]
 debug = "line-tables-only"
+
+# Measured on the same four test filters (t-2300), seconds: baseline ->
+# optimized dependencies: topics 211.83 -> 236.24, receipts 68.56 -> 53.35,
+# stale parks 238.09 -> 204.19, compaction 57.93 -> 68.54; total 576.41 ->
+# 562.32. Cold test build 273.62 -> 237.13, one-line rebuild 23.46 -> 26.97.
+# Also optimizing workspace code at level 1: topics 200.80, receipts 19.43,
+# stale parks 229.18, compaction 48.88 (total 498.29); cold build 447.61,
+# rebuild 54.19. Its rebuild exceeds the baseline by more than 20%, so it
+# does not qualify despite the faster tests.
+# Single runs on a shared host; package-specific overrides below still apply.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
 
 # Test-only: debug-built RSA key generation takes seconds.
 [profile.dev.package.num-bigint-dig]

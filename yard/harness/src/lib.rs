@@ -19,16 +19,18 @@ pub mod claude;
 pub mod codex;
 pub mod fiber;
 pub mod grok;
+#[cfg(test)]
+#[path = "../../src/testing/hermetic.rs"]
+pub(crate) mod hermetic;
 mod inbox;
-pub mod muse;
 pub mod pricing;
 mod process;
 pub mod status;
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub(crate) use inbox::Inbox;
@@ -162,6 +164,21 @@ pub enum Sent {
     Ended,
 }
 
+/// What the parser last saw when an idle watchdog fired. A model request
+/// means a turn is running without an open tool, not proof a request was sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InFlight {
+    ToolCall {
+        name: String,
+    },
+    ModelRequest {
+        after_tool: Option<String>,
+    },
+    #[default]
+    Neither,
+}
+
 /// One attempt's result.
 #[derive(Debug, Clone, Default)]
 pub struct Outcome {
@@ -197,11 +214,15 @@ pub struct Outcome {
     /// The tail of the harness's stderr.
     pub stderr: String,
     pub ended: Ended,
+    /// Snapshot at the idle stop, before shutdown can change the stream.
+    pub in_flight: Option<InFlight>,
     /// How many of [`Spec::owner_messages`], counted from the last, the
     /// session was not seen to take. A further attempt gives them again.
     /// Always 0 on a harness that takes one message: a turn that ran had it
     /// whole.
     pub owner_unread: usize,
+    /// The last ending command, if Fiber's reviewer denied it. The form is omitted.
+    pub denied_ending: Option<(String, String)>,
 }
 
 /// The harnesses this crate can drive.
@@ -211,9 +232,6 @@ pub enum Driver {
     /// Sessions run in Fiber's hub, a daemon reached over a socket; they do
     /// not get the job's environment.
     Fiber,
-    /// Muse's own CLI, `muse exec`: it bills the Muse subscription. Its
-    /// runs take no message mid-run, so a send is `held`.
-    Muse,
     /// Grok Build, `grok -p`: it bills the plan `grok` is signed in to. Its
     /// runs take no message mid-run, so a send is `held`.
     Grok,
@@ -285,16 +303,6 @@ impl Driver {
                 rules: false,
                 hooks: false,
             },
-            Driver::Muse => RoleCapabilities {
-                reviewer: false,
-                compaction: Compaction::Reported,
-                resume_by_id: true,
-                clean_start: false,
-                environment: false,
-                system_text: true,
-                rules: false,
-                hooks: false,
-            },
             Driver::Grok | Driver::Antigravity => RoleCapabilities {
                 reviewer: false,
                 compaction: Compaction::Unseen,
@@ -313,45 +321,41 @@ impl Driver {
         match name {
             "claude" => Some(Driver::Claude),
             "fiber" => Some(Driver::Fiber),
-            "muse" => Some(Driver::Muse),
             "grok" => Some(Driver::Grok),
             "antigravity" => Some(Driver::Antigravity),
             _ => None,
         }
     }
 
-    pub const NAMES: [&str; 5] = ["claude", "fiber", "muse", "grok", "antigravity"];
+    pub const NAMES: [&str; 4] = ["claude", "fiber", "grok", "antigravity"];
 
     /// The variable and value that make this harness compact a session at
     /// `tokens` of context, set in the job's environment. `None` for a
-    /// harness that takes none: a Fiber session gets no environment, and Muse
-    /// has no such variable, nor has Grok Build.
+    /// harness that takes none: a Fiber session gets no environment, and
+    /// Grok Build has no such variable.
     pub fn compact_window(self, tokens: u64) -> Option<(String, String)> {
         match self {
             Driver::Claude => Some((claude::COMPACT_WINDOW_VAR.to_string(), tokens.to_string())),
-            Driver::Fiber | Driver::Muse | Driver::Grok | Driver::Antigravity => None,
+            Driver::Fiber | Driver::Grok | Driver::Antigravity => None,
         }
     }
 
     /// How long the model's prompt cache keeps a session's context after
-    /// its last turn, in seconds: Claude Code's `-p` writes an hour's
-    /// cache. A Fiber session (codex among its models), a Muse one and a
-    /// Grok Build one are taken at half an hour, codex's. Antigravity's
-    /// unmeasured cache uses the five-minute default
-    /// (`docs/design/roles.md`, section 4).
-    pub fn cache_ttl_secs(self) -> u64 {
-        match self {
-            Driver::Claude => 60 * 60,
-            Driver::Fiber | Driver::Muse | Driver::Grok => 30 * 60,
-            Driver::Antigravity => 5 * 60,
+    /// its last turn, in seconds. Claude Code writes an hour's cache;
+    /// Fiber and Grok use the existing half-hour estimate, and
+    /// Antigravity and unknown tools use five minutes until measured.
+    pub fn default_cache_ttl_secs(name: &str) -> u64 {
+        match Self::named(name) {
+            Some(Driver::Claude) => 60 * 60,
+            Some(Driver::Fiber | Driver::Grok) => 30 * 60,
+            Some(Driver::Antigravity) | None => 5 * 60,
         }
     }
 
     /// The directory this harness keeps the files of the sessions run in
     /// `cwd` in, on this host, as the user `var` reads the environment of.
     /// `None` for a harness whose sessions are kept elsewhere: Fiber's are
-    /// in its hub, Muse's are found by session id (`muse::session_log`), and
-    /// Grok Build's stay in its own store.
+    /// in its hub, and Grok Build's stay in its own store.
     pub fn sessions_dir(
         self,
         cwd: &std::path::Path,
@@ -359,7 +363,7 @@ impl Driver {
     ) -> Option<PathBuf> {
         match self {
             Driver::Claude => claude::sessions_dir(cwd, var),
-            Driver::Fiber | Driver::Muse | Driver::Grok | Driver::Antigravity => None,
+            Driver::Fiber | Driver::Grok | Driver::Antigravity => None,
         }
     }
 
@@ -386,6 +390,47 @@ impl Driver {
             )),
             _ => Ok(()),
         }
+    }
+}
+
+/// When the job is stopped whatever it is doing: at `at`, or later by what
+/// `extra` answers once `at` has come. `extra` is read again at each look,
+/// since what it counts may grow while the job runs.
+#[derive(Clone)]
+pub struct Deadline {
+    at: Instant,
+    extra: Option<Arc<dyn Fn() -> Duration + Send + Sync>>,
+}
+
+impl Deadline {
+    pub fn extended(at: Instant, extra: impl Fn() -> Duration + Send + Sync + 'static) -> Deadline {
+        Deadline {
+            at,
+            extra: Some(Arc::new(extra)),
+        }
+    }
+
+    /// The instant the job is stopped at, as it stands at `now`.
+    pub fn instant(&self, now: Instant) -> Instant {
+        match &self.extra {
+            Some(extra) if now >= self.at => self.at + extra(),
+            _ => self.at,
+        }
+    }
+}
+
+impl From<Instant> for Deadline {
+    fn from(at: Instant) -> Deadline {
+        Deadline { at, extra: None }
+    }
+}
+
+impl std::fmt::Debug for Deadline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Deadline")
+            .field("at", &self.at)
+            .field("extended", &self.extra.is_some())
+            .finish()
     }
 }
 
@@ -424,7 +469,7 @@ pub struct Spec {
     pub resume: Option<String>,
     pub idle: Duration,
     pub tool_idle: Duration,
-    pub deadline: Option<Instant>,
+    pub deadline: Option<Deadline>,
     /// Between the stop signal and the kill.
     pub grace: Duration,
     /// Days the harness keeps this session's file, where it has a setting
@@ -442,7 +487,7 @@ pub struct Spec {
     /// "An activation's launch"): none of the startup material a role does
     /// not use, and the brief's fixed part in the system prompt, where it
     /// is cached across sessions. None for every other job, and ignored by
-    /// Fiber and Muse.
+    /// Fiber.
     pub startup: Option<Startup>,
     /// Whether the session `resume` names last ran at this spec's model and
     /// effort, as the job that left it was ordered. A resumed Fiber session
@@ -479,10 +524,6 @@ mod role_capability_tests {
         assert!(Driver::Claude.role_capabilities().reviewer);
         assert_eq!(
             Driver::Fiber.role_capabilities().compaction,
-            Compaction::Reported
-        );
-        assert_eq!(
-            Driver::Muse.role_capabilities().compaction,
             Compaction::Reported
         );
         for driver in [Driver::Grok, Driver::Antigravity] {
@@ -578,6 +619,9 @@ mod role_capability_tests {
 /// How Claude Code starts an activation ([`Spec::startup`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Startup {
+    /// One request and no more: a single turn, and no session file kept
+    /// (`--max-turns 1 --no-session-persistence`).
+    pub one_shot: bool,
     /// The file whose text is appended to Claude Code's system prompt: the
     /// brief's fixed part. None appends nothing, as on a resume, which
     /// keeps the system prompt the session started with.
@@ -599,7 +643,7 @@ pub struct Handle {
     pub(crate) inbox: Arc<Inbox>,
     held: Arc<AtomicUsize>,
     /// The pid of the harness that runs under this process, 0 for none.
-    pub(crate) harness: Arc<AtomicU32>,
+    pub(crate) harness: Arc<Mutex<u32>>,
 }
 
 /// While it lives, the run waits on someone outside it, and the idle and
@@ -632,14 +676,23 @@ impl Handle {
         self.stop.load(Ordering::SeqCst)
     }
 
-    /// The pid of the harness process now running or not yet waited for:
-    /// whoever reaps this process's children must leave it. `None` between
-    /// attempts, and always for Fiber, whose sessions run below its hub.
-    pub fn harness_pid(&self) -> Option<u32> {
-        match self.harness.load(Ordering::SeqCst) {
-            0 => None,
-            pid => Some(pid),
-        }
+    /// Spawn and publish an attempt under the same lock used by the reaper.
+    pub(crate) fn spawn(
+        &self,
+        command: &mut std::process::Command,
+    ) -> std::io::Result<std::process::Child> {
+        let mut pid = self.harness.lock().unwrap_or_else(|e| e.into_inner());
+        let child = command.spawn()?;
+        *pid = child.id();
+        Ok(child)
+    }
+
+    /// Run a reaper pass while preventing another attempt from spawning.
+    /// The current harness, if any, must be left for its driver to wait for.
+    /// `None` between attempts and for Fiber, whose sessions run below its hub.
+    pub fn with_harness_pid<T>(&self, f: impl FnOnce(Option<u32>) -> T) -> T {
+        let pid = self.harness.lock().unwrap_or_else(|e| e.into_inner());
+        f(if *pid == 0 { None } else { Some(*pid) })
     }
 
     /// Hold the idle windows while a tool call waits on the owner: the wait
@@ -658,8 +711,8 @@ impl Handle {
     /// Claude Code takes it on its standard input while a turn runs: `sent`
     /// once the stream shows the model was given it, `held` when the
     /// attempt ends first. Fiber takes it as the hub's steer request while
-    /// its turn runs: `sent` once the hub applies it, else `held`. A Muse
-    /// or a Grok Build run takes none mid-run, so its answer is always `held`. A held
+    /// its turn runs: `sent` once the hub applies it, else `held`. A Grok
+    /// Build run takes none mid-run, so its answer is always `held`. A held
     /// message is given in one more turn before the run's end. `ended` once the run was found with nothing waiting, or is over.
     pub fn send(&self, message: &str) -> Sent {
         self.inbox.send(message)
@@ -855,6 +908,47 @@ pub fn version(driver: Driver, program: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hermetic;
+
+    #[test]
+    fn a_reaper_pass_excludes_spawning_the_next_attempt() {
+        let handle = Handle::default();
+        let dir = hermetic::temp_path("harness-spawn");
+        std::fs::create_dir(&dir).unwrap();
+        let marker = dir.join("started");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = handle.with_harness_pid(|pid| {
+            assert_eq!(pid, None);
+            let next = handle.clone();
+            let child_marker = marker.clone();
+            let worker = std::thread::spawn(move || {
+                // Confirm contention while the pass is held, without relying
+                // on how long this thread or the child takes to run.
+                tx.send(matches!(
+                    next.harness.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ))
+                .unwrap();
+                let mut child = next
+                    .spawn(
+                        hermetic::command("sh")
+                            .args(["-c", "touch \"$1\"", "sh"])
+                            .arg(child_marker),
+                    )
+                    .unwrap();
+                let pid = child.id();
+                assert!(child.wait().unwrap().success());
+                pid
+            });
+            assert!(rx.recv().unwrap());
+            assert!(!marker.exists(), "child started during the reaper pass");
+            worker
+        });
+        let pid = worker.join().unwrap();
+        assert!(marker.exists());
+        handle.with_harness_pid(|current| assert_eq!(current, Some(pid)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_5xx_or_one_401_is_a_passing_failure() {

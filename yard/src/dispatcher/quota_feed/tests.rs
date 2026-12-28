@@ -15,6 +15,9 @@ use crate::store::TicketKind;
 use crate::testing::TempDir;
 use crate::types::{TicketId, Tier};
 
+#[path = "tests/pace.rs"]
+mod pace;
+
 const NOW: &str = "2026-12-13T12:00:00Z";
 
 fn now() -> Timestamp {
@@ -75,6 +78,7 @@ fn entry(model: &str, provider: &str, quota_key: Option<&str>) -> Model {
         provider: provider.to_string(),
         quota_key: quota_key.map(str::to_string),
         harness: None,
+        equal: false,
     }
 }
 
@@ -93,6 +97,7 @@ fn spec(quota: QuotaView) -> JobSpec {
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         activation: None,

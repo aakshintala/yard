@@ -12,7 +12,7 @@ use crate::brief::{cut, plain, when};
 use crate::types::Timestamp;
 
 /// The label a ticket an `improve` activation filed carries.
-pub const IMPROVE_LABEL: &str = "improve";
+pub(crate) const IMPROVE_LABEL: &str = "improve";
 
 /// A period reaches back at most this far, and so does the owner's input.
 const WEEK_MS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -35,7 +35,7 @@ const PAIR_TEXT_MAX: usize = 200;
 /// The costliest activations the cost input lists.
 const COSTLIEST: usize = 10;
 /// Two `ticket` decisions recur when they share a run of this many words.
-pub const SHARED_WORDS: usize = 8;
+pub(crate) const SHARED_WORDS: usize = 8;
 
 /// An activation's tokens: the sum of its four usage fields when it has
 /// any (the live runner's `tokens` leaves the cache out), else its reported
@@ -57,14 +57,14 @@ const WROTE: &str = "(EXISTS (SELECT 1 FROM posts WHERE activation = a.id)
 /// What a run reviews: from `since` to `now`, and the last run's report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImprovePeriod {
-    pub since: Timestamp,
-    pub now: Timestamp,
-    pub report: Option<Post>,
+    pub(crate) since: Timestamp,
+    pub(crate) now: Timestamp,
+    pub(crate) report: Option<Post>,
 }
 
 impl Store {
     /// Record a `yard` command yardd refused from activation `activation`.
-    pub fn record_refusal(
+    pub(crate) fn record_refusal(
         &self,
         activation: i64,
         command: &str,
@@ -97,7 +97,7 @@ impl Store {
     /// activation yet, or with one `improve` queued or running, gets none.
     /// Nothing is stored: a restart runs a missed one once. Returns the
     /// ids queued.
-    pub fn queue_due_improve(&self) -> Result<Vec<i64>, StoreError> {
+    pub(crate) fn queue_due_improve(&self) -> Result<Vec<i64>, StoreError> {
         let now = self.now().0;
         let tx = self.transaction()?;
         let mut queued = Vec::new();
@@ -184,7 +184,7 @@ impl Store {
     /// new when in the period. One that names roles ([`NAMED`]) is to those
     /// only; one that names none goes by its thread
     /// ([`Store::owner_thread_is_to`]) (D-1793-1).
-    pub fn improve_owner(
+    pub(crate) fn improve_owner(
         &self,
         role: &str,
         period: &ImprovePeriod,
@@ -237,7 +237,7 @@ impl Store {
     /// Misses on `role`'s posts in the period, with the post's first 300
     /// bytes, and `spec_gap` misses against it, newest first; then its
     /// `--not-a-gap` rulings, newest first.
-    pub fn improve_misses(
+    pub(crate) fn improve_misses(
         &self,
         role: &str,
         period: &ImprovePeriod,
@@ -305,23 +305,30 @@ impl Store {
     /// Parks routed to `role` in the period, newest first: one entry per
     /// park, with its ticket, reason, how it ended and the activations
     /// that took it.
-    pub fn improve_parks(
+    pub(crate) fn improve_parks(
         &self,
         role: &str,
         period: &ImprovePeriod,
     ) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT CAST(a.subject_id AS INTEGER) AS seq, e.ticket_id,
+            "WITH taken AS (
+                 SELECT id, queued_at, CAST(subject_id AS INTEGER) AS seq FROM activations
+                 WHERE role = ?1 AND subject_kind = 'park' AND queued_at >= ?2
+                 UNION ALL
+                 SELECT a.id, a.queued_at, m.item FROM activations a
+                 JOIN role_batch_members m ON a.subject_id = 'S-' || m.batch
+                 WHERE a.role = ?1 AND a.subject_kind = 'due' AND a.queued_at >= ?2
+                   AND m.kind = 'stop' AND m.launched = 1)
+             SELECT a.seq AS seq, e.ticket_id,
                     json_extract(e.payload, '$.reason'), t.state,
                     EXISTS (SELECT 1 FROM events u WHERE u.ticket_id = e.ticket_id
                             AND u.seq > e.seq AND u.name = 'unparked'),
                     json_group_array(a.id), MAX(a.queued_at)
-             FROM activations a
-             JOIN events e ON e.seq = CAST(a.subject_id AS INTEGER)
+             FROM taken a
+             JOIN events e ON e.seq = a.seq
              JOIN tickets t ON t.id = e.ticket_id
-             WHERE a.role = ?1 AND a.subject_kind = 'park' AND a.queued_at >= ?2
-             GROUP BY seq
-             ORDER BY MAX(a.queued_at) DESC, seq DESC",
+             GROUP BY a.seq
+             ORDER BY MAX(a.queued_at) DESC, a.seq DESC",
         )?;
         let rows = statement.query_map(params![role, period.since.0], |row| {
             let (seq, ticket): (i64, i64) = (row.get(0)?, row.get(1)?);
@@ -345,7 +352,7 @@ impl Store {
     /// Each activation of `role` in the period that ended `unsettled`,
     /// `timeout`, `failed` or `compacted`, newest first, with its restart and how that
     /// ended, and the first 600 bytes of the final text of each.
-    pub fn improve_retries(
+    pub(crate) fn improve_retries(
         &self,
         role: &str,
         period: &ImprovePeriod,
@@ -429,7 +436,11 @@ impl Store {
     /// reason; median and 90th percentile tokens per activation by subject
     /// kind against the previous period of the same length; and the 10
     /// costliest activations.
-    pub fn improve_cost(&self, role: &str, period: &ImprovePeriod) -> Result<String, StoreError> {
+    pub(crate) fn improve_cost(
+        &self,
+        role: &str,
+        period: &ImprovePeriod,
+    ) -> Result<String, StoreError> {
         let length = period.now.0 - period.since.0;
         // id, subject kind, end reason, tokens, brief bytes
         type Row = (i64, String, String, i64, i64);
@@ -498,7 +509,7 @@ impl Store {
     /// Every other activation of `role` in the period, newest first: one
     /// line of subject, ticket, end reason and tokens. Parks and retries
     /// are in their own inputs.
-    pub fn improve_activations(
+    pub(crate) fn improve_activations(
         &self,
         role: &str,
         period: &ImprovePeriod,
@@ -527,7 +538,7 @@ impl Store {
     /// with no write. A fire is its `due` post; the activations that took it
     /// are found separately, since fires of an `every:` trigger that come
     /// while one is queued fold into it, and a failed one is retried.
-    pub fn improve_repeating(
+    pub(crate) fn improve_repeating(
         &self,
         role: &str,
         period: &ImprovePeriod,
@@ -560,7 +571,10 @@ impl Store {
                  SELECT MIN(id) FROM activations
                  WHERE role = ?1 AND subject_kind = 'due'
                    AND (subject_id = ?3 OR subject_id IN (SELECT 'R-' || batch
-                        FROM reminder_batch_members WHERE commitment = ?3))
+                        FROM reminder_batch_members WHERE commitment = ?3
+                        UNION SELECT 'S-' || batch FROM role_batch_members
+                        WHERE (kind = 'reminder' AND item = ?3)
+                           OR (kind = 'fire' AND item = ?2)))
                    AND retry_of IS NULL AND COALESCE(started_at, queued_at) >= ?4
                  UNION
                  SELECT a.id FROM activations a JOIN taken t ON a.retry_of = t.id)
@@ -625,7 +639,7 @@ impl Store {
     /// `role`'s commitments added, fired or closed in the period, repeating
     /// ones too, and every one fired and not done whenever it fired: those
     /// first, then newest first.
-    pub fn improve_commitments(
+    pub(crate) fn improve_commitments(
         &self,
         role: &str,
         period: &ImprovePeriod,
@@ -674,7 +688,7 @@ impl Store {
     /// activations' run times overlapped, then pairs of its `repo`
     /// decisions in the period naming the same document in the same repo,
     /// then questions and alerts by or to it, newest first.
-    pub fn improve_cross(
+    pub(crate) fn improve_cross(
         &self,
         role: &str,
         period: &ImprovePeriod,
@@ -752,7 +766,7 @@ impl Store {
     /// first; then pairs of its `ticket` decisions in the period, posts and
     /// rulings, on different tickets, whose texts share a run of 8 words,
     /// newest first.
-    pub fn improve_reach(
+    pub(crate) fn improve_reach(
         &self,
         role: &str,
         period: &ImprovePeriod,
@@ -815,7 +829,7 @@ impl Store {
     /// `role`'s journal lines written in the period, open and closed,
     /// newest first (section 4): a line that recurs can become a lesson or
     /// a commitment.
-    pub fn improve_journal(
+    pub(crate) fn improve_journal(
         &self,
         role: &str,
         period: &ImprovePeriod,
@@ -846,7 +860,7 @@ impl Store {
 
     /// `role`'s live lessons, most left out in the period first, then
     /// oldest last applied first (never applied first of all).
-    pub fn improve_lessons(
+    pub(crate) fn improve_lessons(
         &self,
         role: &str,
         period: &ImprovePeriod,
@@ -951,7 +965,7 @@ fn is_headline(line: &str) -> bool {
 }
 
 /// `text` lowercased, with punctuation dropped, as words.
-pub fn normal_words(text: &str) -> Vec<String> {
+pub(crate) fn normal_words(text: &str) -> Vec<String> {
     text.to_lowercase()
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { ' ' })
@@ -962,7 +976,7 @@ pub fn normal_words(text: &str) -> Vec<String> {
 }
 
 /// A run of `n` words `one` and `two` share, if any.
-pub fn shared_run(one: &[String], two: &[String], n: usize) -> Option<String> {
+pub(crate) fn shared_run(one: &[String], two: &[String], n: usize) -> Option<String> {
     if one.len() < n || two.len() < n {
         return None;
     }
@@ -1006,7 +1020,6 @@ mod tests {
             Activating {
                 wake_on: Vec::new(),
                 max_parallel: 4,
-                max_minutes: 60,
                 max_tokens_per_day: None,
                 improve_every_hours: every,
                 always_max_bytes: 8000,
@@ -1214,17 +1227,28 @@ mod tests {
     #[test]
     fn an_old_direct_post_to_all_goes_by_its_thread_not_the_conversation() {
         let (store, _) = store(24);
-        let standing = crate::store::legacy_standing_topic(&store, ROLE);
         let at = 10 * DAY_MS - DAY_MS;
-        let say = |sender: &str, to: i64, body: &str| {
+        // The threads an old conversation became: each Direct with its role.
+        let top = |sender: &str, body: &str| {
             let id = post(&store, (sender, "all", "post"), at, body);
-            set(&store, id, "topic", standing.into());
+            store
+                .conn
+                .execute(
+                    "INSERT INTO direct_splits (root, role) VALUES (?1, ?2)",
+                    rusqlite::params![id, ROLE],
+                )
+                .unwrap();
+            id
+        };
+        let say = |sender: &str, thread: i64, to: i64, body: &str| {
+            let id = post(&store, (sender, "all", "post"), at, body);
+            set(&store, id, "topic", thread.into());
             set(&store, id, "reply_to", to.into());
             id
         };
-        let theirs = say("surveyor", standing, "Theirs.");
-        say("owner", theirs, "in surveyor's");
-        let tagged = say("chief", standing, "To another.");
+        let theirs = top("surveyor", "Theirs.");
+        say("owner", theirs, theirs, "in surveyor's");
+        let tagged = top("chief", "To another.");
         set(
             &store,
             tagged,
@@ -1232,12 +1256,10 @@ mod tests {
             r#"["coordinator"]"#.to_string().into(),
         );
         // Two steps up the `reply_to` chain to the thread's top-level message.
-        let step = say("chief", tagged, "More.");
-        say("owner", step, "in chief's, coordinator tagged");
-        let mine = say("owner", standing, "top-level");
-        say("owner", mine, "under the owner's");
-
-        store.move_direct_threads().unwrap();
+        let step = say("chief", tagged, tagged, "More.");
+        say("owner", tagged, step, "in chief's, coordinator tagged");
+        let mine = top("owner", "top-level");
+        say("owner", mine, mine, "under the owner's");
 
         assert_eq!(
             owner_bodies(&store, ROLE),

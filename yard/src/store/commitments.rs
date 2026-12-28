@@ -9,6 +9,9 @@
 //! `yardd` itself knows (`live:`, job end, host free, deploy) are parsed
 //! here and fired in `fact_triggers.rs`.
 //!
+//! Ticket event trigger tests live in `commitments/tests/events.rs`; other
+//! commitment tests remain inline.
+//!
 //! Edit it for: `yard commitment`, triggers (`docs/design/roles.md`).
 
 use rusqlite::{OptionalExtension, Row, params};
@@ -17,6 +20,7 @@ use serde::{Deserialize, Serialize};
 mod ci_ended;
 mod main_green;
 mod reminders;
+mod run_ended;
 
 pub use ci_ended::CiEnd;
 
@@ -41,17 +45,18 @@ pub const TRIGGER_FORMS: &str = "ticket:<id>:closed, ticket:<id>:merged, \
      ticket:<id>:parked, ticket:<id>:parked:<reason>, post:<kind>, \
      post:<kind>:<ticket>, topic:<id>:closed, live:<ticket>, job:<id>:ended, \
      ticket:<id>:job_ended, ticket:<id>:ci_ended, main:<owner>/<name>:green:<sha>, \
+     run:<owner>/<name>:<run id>:ended, \
      host:<name>:free, deploy:done, at:<YYYY-MM-DDTHH:MM>[Z], \
      in:<n>m, in:<n>h, in:<n>d";
 
 /// The trigger forms a repeating commitment may name (section 2a), as the
 /// refusal of any other lists them.
-pub const REPEAT_FORMS: &str = "ticket:*:new, ticket:*:closed, ticket:*:merged, \
+pub(crate) const REPEAT_FORMS: &str = "ticket:*:new, ticket:*:closed, ticket:*:merged, \
      ticket:*:parked, ticket:*:parked:<reason>, post:<kind> (not post:due), every:<n>h, \
      every:<n>d";
 
 /// The most repeating commitments a role may hold (section 2a).
-pub const REPEAT_MAX: usize = 10;
+pub(crate) const REPEAT_MAX: usize = 10;
 
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
@@ -98,6 +103,8 @@ pub enum Trigger {
     /// The repo's main has passed at this commit, a prefix of its id, or a
     /// later one (`main_green.rs`).
     MainGreen { repo: String, sha: String },
+    /// The repo's workflow run with this id has ended (`run_ended.rs`).
+    RunEnded { repo: String, run: i64 },
     /// The dispatcher's tick that finds a lane or build slot free on the
     /// connected host with this name.
     HostFree(String),
@@ -108,7 +115,7 @@ pub enum Trigger {
 impl Trigger {
     /// Parse a trigger in its stored form: any form but `in:`. A ticket is
     /// `t-<n>` or `<n>`. Any other form is refused with the list of forms.
-    pub fn parse(written: &str) -> Result<Trigger, StoreError> {
+    pub(crate) fn parse(written: &str) -> Result<Trigger, StoreError> {
         let bad = || StoreError::BadTrigger(written.to_string());
         if let Some(at) = written.strip_prefix("at:") {
             return parse_at(at).map(Trigger::At).ok_or_else(bad);
@@ -150,6 +157,14 @@ impl Trigger {
                     sha: sha.to_string(),
                 }
             }
+            (Some("run"), (Some(run), Some("ended"), None))
+                if id.split('/').filter(|part| !part.is_empty()).count() == 2 =>
+            {
+                Trigger::RunEnded {
+                    repo: id.to_string(),
+                    run: run.parse().ok().filter(|run| *run > 0).ok_or_else(bad)?,
+                }
+            }
             (Some("live"), (None, _, _)) => Trigger::Live(ticket(id)?),
             (Some("job"), (Some("ended"), None, _)) => {
                 Trigger::JobEnded(id.parse().ok().filter(|id| *id > 0).ok_or_else(bad)?)
@@ -164,7 +179,7 @@ impl Trigger {
     }
 
     /// The ticket the trigger names, if any.
-    pub fn ticket(&self) -> Option<TicketId> {
+    pub(crate) fn ticket(&self) -> Option<TicketId> {
         match self {
             Trigger::Closed(ticket)
             | Trigger::Merged(ticket)
@@ -177,6 +192,7 @@ impl Trigger {
             | Trigger::At(_)
             | Trigger::JobEnded(_)
             | Trigger::MainGreen { .. }
+            | Trigger::RunEnded { .. }
             | Trigger::HostFree(_)
             | Trigger::DeployDone => None,
         }
@@ -494,41 +510,41 @@ pub(super) fn civil_from_days(days: i64) -> (i64, i64, i64) {
 pub struct Commitment {
     /// Shown as `C-<id>`.
     pub id: i64,
-    pub role: String,
+    pub(crate) role: String,
     /// The trigger as written.
     pub trigger: String,
-    pub ticket: Option<TicketId>,
-    pub fire_at: Option<Timestamp>,
-    pub text: String,
+    pub(crate) ticket: Option<TicketId>,
+    pub(crate) fire_at: Option<Timestamp>,
+    pub(crate) text: String,
     pub state: CommitmentState,
-    pub created_at: Timestamp,
-    pub created_by: String,
-    pub activation: Option<i64>,
-    pub fired_at: Option<Timestamp>,
-    pub fired_post: Option<i64>,
-    pub closed_at: Option<Timestamp>,
-    pub closed_by: Option<String>,
-    pub closed_text: Option<String>,
+    pub(crate) created_at: Timestamp,
+    pub(crate) created_by: String,
+    pub(crate) activation: Option<i64>,
+    pub(crate) fired_at: Option<Timestamp>,
+    pub(crate) fired_post: Option<i64>,
+    pub(crate) closed_at: Option<Timestamp>,
+    pub(crate) closed_by: Option<String>,
+    pub(crate) closed_text: Option<String>,
     /// Added with `--repeat`: it fires on every match and stays open.
-    pub repeat: bool,
+    pub(crate) repeat: bool,
     /// How many times it has fired.
     pub fires: i64,
     /// On a kept helper job (`yard job run --keep`): the subject its end
     /// starts the role on, written `<kind>:<id>`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub subject: Option<String>,
+    pub(crate) subject: Option<String>,
     /// Added with `--even-if-closed`: its ticket's close fires it.
-    pub even_if_closed: bool,
+    pub(crate) even_if_closed: bool,
     /// The ticket a timed reminder is about, whose facts its run is given.
     /// Its close settles nothing.
-    pub about_ticket: Option<TicketId>,
+    pub(crate) about_ticket: Option<TicketId>,
     /// Marked by its role: the run it wakes is on the role's `model`.
-    pub normal_model: bool,
+    pub(crate) normal_model: bool,
 }
 
 impl Commitment {
     /// `C-<id>`.
-    pub fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         format!("C-{}", self.id)
     }
 }
@@ -618,7 +634,7 @@ impl Store {
 
     /// [`Store::add_commitment`] for `--even-if-closed`: the close of its
     /// ticket fires it, whatever it waits for (section 2a).
-    pub fn add_commitment_even_if_closed(
+    pub(crate) fn add_commitment_even_if_closed(
         &self,
         role: &str,
         trigger: &str,
@@ -631,7 +647,7 @@ impl Store {
     /// [`Store::add_commitment`] for `--on-time`: its fire starts a run at
     /// once instead of waiting for the sweep. Refused for any trigger but
     /// `at:` and `in:` (D-1476-1).
-    pub fn add_commitment_on_time(
+    pub(crate) fn add_commitment_on_time(
         &self,
         role: &str,
         trigger: &str,
@@ -644,13 +660,13 @@ impl Store {
 
     /// Refuse `--on-time` with `--repeat`, or with any trigger but `at:` and
     /// `in:` (D-1476-1).
-    pub fn check_on_time(&self, trigger: &str) -> Result<(), StoreError> {
+    pub(crate) fn check_on_time(&self, trigger: &str) -> Result<(), StoreError> {
         reminders::check_on_time(trigger, self.now())
     }
 
     /// Refuse a one-shot `at:` or `in:` add without `--no-event`, naming the
     /// events to wait on, and `--no-event` on any other trigger.
-    pub fn check_no_event(
+    pub(crate) fn check_no_event(
         &self,
         trigger: &str,
         repeat: bool,
@@ -848,19 +864,34 @@ impl Store {
 
     /// The tokens of the activations a commitment's fires started, by its
     /// id, by a fire's `due` post, which opens with the commitment's name, or
-    /// by a sweep's batch, whose tokens its members share equally:
+    /// by a sweep's batch, whose tokens its members share equally (a shared
+    /// sweep's part: the members its run was launched with):
     /// the sum of their `tokens_in`, `cache_read`, `cache_write` and `tokens_out`.
-    pub fn commitment_tokens(&self, commitment: &Commitment) -> Result<i64, StoreError> {
+    pub(crate) fn commitment_tokens(&self, commitment: &Commitment) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
             "SELECT COALESCE(SUM((COALESCE(tokens_in, 0) + COALESCE(cache_read, 0)
                                  + COALESCE(cache_write, 0) + COALESCE(tokens_out, 0))
+                 -- One share for each of its matches in a sweep's part.
+                 * MAX(1, (SELECT count(*) FROM role_batch_members m
+                           WHERE 'S-' || m.batch = subject_id AND m.launched = 1
+                             AND ((m.kind = 'reminder' AND m.item = ?4)
+                               OR (m.kind = 'fire'
+                                   AND (SELECT body FROM posts WHERE id = m.item) LIKE ?3))))
                  / MAX(1, (SELECT count(*) FROM reminder_batch_members
-                           WHERE 'R-' || batch = subject_id))), 0)
+                           WHERE 'R-' || batch = subject_id),
+                          (SELECT count(*) FROM role_batch_members
+                           WHERE 'S-' || batch = subject_id AND launched = 1))), 0)
              FROM activations
              WHERE role = ?1 AND subject_kind = 'due'
                AND (subject_id = ?2
                     OR subject_id IN (SELECT 'R-' || batch FROM reminder_batch_members
                                       WHERE commitment = ?4)
+                    OR subject_id IN (SELECT 'S-' || m.batch FROM role_batch_members m
+                                      WHERE m.launched = 1
+                                        AND ((m.kind = 'reminder' AND m.item = ?4)
+                                          OR (m.kind = 'fire'
+                                              AND (SELECT body FROM posts WHERE id = m.item)
+                                                  LIKE ?3)))
                     OR (subject_id LIKE 'F-%'
                         AND (SELECT body FROM posts WHERE id = CAST(substr(subject_id, 3) AS INTEGER))
                             LIKE ?3))",
@@ -890,7 +921,7 @@ impl Store {
     /// ticket of the topic root for a `topic:<id>:closed` trigger (even when
     /// the closing answer names another), else the ticket of the post that
     /// fired it.
-    pub fn commitment_ticket(
+    pub(crate) fn commitment_ticket(
         &self,
         commitment: &Commitment,
     ) -> Result<Option<TicketId>, StoreError> {
@@ -932,7 +963,11 @@ impl Store {
 
     /// Mark an open or fired commitment as needing the role's normal model,
     /// or clear the mark. Refused, writing nothing, on a closed one.
-    pub fn mark_commitment(&self, id: i64, normal_model: bool) -> Result<Commitment, StoreError> {
+    pub(crate) fn mark_commitment(
+        &self,
+        id: i64,
+        normal_model: bool,
+    ) -> Result<Commitment, StoreError> {
         self.joined(|| {
             let commitment = self.commitment(id)?;
             if !matches!(
@@ -956,7 +991,7 @@ impl Store {
     /// role, with `text`. Refused, writing nothing, on any other state, a
     /// blank text for a drop, a text over [`TEXT_MAX_BYTES`], and `done` on
     /// a time trigger that has not fired.
-    pub fn close_commitment(
+    pub(crate) fn close_commitment(
         &self,
         id: i64,
         state: CommitmentState,
@@ -1168,7 +1203,7 @@ impl Store {
 
     /// Fire every open commitment whose time has come, each once, and
     /// return the `due` posts. The dispatcher calls it on each tick.
-    pub fn fire_due(&self) -> Result<Vec<Post>, StoreError> {
+    pub(crate) fn fire_due(&self) -> Result<Vec<Post>, StoreError> {
         let tx = self.transaction()?;
         let now = self.now();
         let mut statement = self.conn.prepare(&format!(
@@ -1388,8 +1423,9 @@ impl Store {
             },
             _ => Subject::of(SubjectKind::Due, Some(commitment.id)),
         };
-        // A timed reminder waits for the role's next sweep.
-        if wake && !self.wait_for_sweep(commitment.id, at)? {
+        // A reminder waits for the role's next sweep, unless it is urgent.
+        let match_post = (subject.wake == Some(Wake::Fire)).then_some(post.id);
+        if wake && !self.wait_for_sweep(commitment.id, match_post, at)? {
             self.activate_on_fire(&commitment.role, subject, post.ticket)?;
         }
         Ok(Some(post))
@@ -1441,148 +1477,7 @@ mod tests {
             .unwrap()
     }
 
-    #[test]
-    fn triggers_parse_to_their_stored_form_and_any_other_form_is_refused() {
-        let t4 = TicketId(4);
-        for (written, parsed) in [
-            ("ticket:t-4:closed", Trigger::Closed(t4)),
-            ("ticket:4:merged", Trigger::Merged(t4)),
-            ("ticket:t-4:parked", Trigger::Parked(t4, None)),
-            (
-                "ticket:4:parked:ci_failed",
-                Trigger::Parked(t4, Some(ParkReason::CiFailed)),
-            ),
-        ] {
-            assert_eq!(Trigger::parse(written).unwrap(), parsed);
-        }
-        for bad in [
-            "",
-            "ticket",
-            "ticket:t-4",
-            "ticket:x:closed",
-            "ticket:t-0:closed",
-            "ticket:t-4:opened",
-            "ticket:t-4:closed:x",
-            "ticket:t-4:parked:nonsense",
-            "ticket:t-4:parked:ci_failed:x",
-            "ticket:*:new",
-            "post",
-            "post:nonsense",
-            "post:post:x",
-            "post:post:t-4:x",
-            // The older kinds are `post` now, and no post is `closed`.
-            "post:note",
-            "post:reply:t-4",
-            "post:closed:4",
-            "topic:x:closed",
-            "topic:0:closed",
-            "topic:5",
-            "topic:5:open",
-            "topic:5:closed:x",
-            "at:2026-12-02T10:00",
-            "at:2026-12-02 10:00Z",
-            "at:2026-02-29T10:00Z",
-            "at:2026-04-31T10:00Z",
-            "at:2026-13-01T10:00Z",
-            "at:2026-12-02T24:00Z",
-            "at:2026-12-02T10:60Z",
-            "at:+026-12-02T10:00Z",
-            "in:5m",
-        ] {
-            let error = Trigger::parse(bad).unwrap_err();
-            assert!(matches!(&error, StoreError::BadTrigger(_)), "{bad}");
-            assert!(error.to_string().contains(TRIGGER_FORMS), "{bad}: {error}");
-        }
-    }
-
-    /// Each trigger, with the events that must fire it and some that must
-    /// not, on its own ticket and on another.
-    #[test]
-    fn each_trigger_fires_once_on_its_event_and_not_on_others() {
-        // Every event a trigger names, and two no trigger names.
-        let events = [
-            ("after_merge.done", json!({"unblocked": []})),
-            ("merge.done", json!({"pr": 1, "commit": "c"})),
-            ("parked", parked("job_failed")),
-            ("parked", parked("ci_failed")),
-            ("build.done", json!({})),
-            ("after_merge.noted", json!({})),
-        ];
-        // Each trigger, the event that fires it, and the events that do.
-        let cases: [(&str, usize, &[usize]); 4] = [
-            ("closed", 0, &[0]),
-            ("merged", 1, &[1]),
-            ("parked", 2, &[2, 3]),
-            ("parked:ci_failed", 3, &[3]),
-        ];
-        for (suffix, firing, fire) in cases {
-            let (name, payload) = events[firing].clone();
-            let (store, _) = store();
-            let id = ticket(&store, "one", &[]).id;
-            let other = ticket(&store, "two", &[]).id;
-            let added = store
-                .add_commitment("surveyor", &format!("ticket:{id}:{suffix}"), "look", CAP)
-                .unwrap();
-
-            store.append_event(other, name, &payload).unwrap();
-            for (index, (other_name, other_payload)) in events.iter().enumerate() {
-                if !fire.contains(&index) {
-                    store.append_event(id, other_name, other_payload).unwrap();
-                }
-            }
-            assert!(due(&store, "surveyor").is_empty(), "{suffix} fired early");
-            assert_eq!(
-                store.commitment(added.id).unwrap().state,
-                CommitmentState::Open
-            );
-
-            let event = store.append_event(id, name, &payload).unwrap();
-            store.append_event(id, name, &payload).unwrap();
-            let posts = due(&store, "surveyor");
-            assert_eq!(posts.len(), 1, "{suffix}");
-            let post = &posts[0];
-            assert_eq!(post.sender, "yardd");
-            assert_eq!(post.ticket, Some(id));
-            assert_eq!(
-                below(post),
-                format!(
-                    "C-{}: look\ntrigger: ticket:{id}:{suffix}\nevent: {name}",
-                    added.id
-                )
-            );
-            let fired = store.commitment(added.id).unwrap();
-            assert_eq!(fired.state, CommitmentState::Fired);
-            assert_eq!(fired.fired_at, Some(event.at));
-            assert_eq!(fired.fired_post, Some(post.id));
-        }
-    }
-
-    #[test]
-    fn two_commitments_on_one_event_both_fire() {
-        let (store, _) = store();
-        let id = ticket(&store, "one", &[]).id;
-        let a = store
-            .add_commitment("surveyor", &format!("ticket:{id}:merged"), "a", CAP)
-            .unwrap();
-        let b = store
-            .add_commitment("flywheel", &format!("ticket:{id}:merged"), "b", CAP)
-            .unwrap();
-        store
-            .append_event(id, "merge.done", &json!({"pr": 1, "commit": "c"}))
-            .unwrap();
-        assert_eq!(due(&store, "surveyor").len(), 1);
-        assert_eq!(due(&store, "flywheel").len(), 1);
-        assert_eq!(
-            due(&store, "surveyor")[0].headline(),
-            "surveyor has owed a reply here for 1 minute"
-        );
-        for c in [a, b] {
-            assert_eq!(
-                store.commitment(c.id).unwrap().state,
-                CommitmentState::Fired
-            );
-        }
-    }
+    mod events;
 
     fn state(store: &Store, id: i64) -> CommitmentState {
         store
@@ -1712,7 +1607,6 @@ mod tests {
             Activating {
                 wake_on: Vec::new(),
                 max_parallel: 4,
-                max_minutes: 60,
                 max_tokens_per_day: None,
                 improve_every_hours: 0,
                 always_max_bytes: 8000,
@@ -2677,7 +2571,6 @@ mod tests {
                 Activating {
                     wake_on: vec!["ticket:*:parked".to_string()],
                     max_parallel: 4,
-                    max_minutes: 60,
                     max_tokens_per_day: None,
                     improve_every_hours: 0,
                     always_max_bytes: 8000,

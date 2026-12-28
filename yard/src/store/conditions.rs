@@ -20,6 +20,7 @@
 //! | `quota:<step>` | no entry of the step's model list may run on quota | `[alerts] quota` |
 //! | `stall:<ticket>` | the claimed ticket, or its open PR, with no event for 45 minutes (nor a head check seen running in them): the watch (pipeline.md, "The watch"; D-1148-1) | `[alerts] stall`, unset: the role of the ticket's repo |
 //! | `churn:<ticket>` | the ticket parked twice in a row for the same reason, or 3 main merges or repairs since its last green head | `[alerts] churn`, unset: the same |
+//! | `build-blockage:<host>` | the same commands fill the host's build slots for two hours | the chief, or `[alerts] idle` when no chief is configured |
 //! | `idle:<host>` | the host with free lanes while placeable tickets have waited 10 minutes | `[alerts] idle` |
 //! | `yardd:memory`, `yardd:cpu` | `yardd`'s own process over its limit for 6 samples in a row; no ticket (`store::yardd_samples`) | `[alerts] yardd`, else `[alerts] host` |
 //! | `fit:<step>` | a ready ticket no host can run every step of: `<step>` is the earliest step any host cannot run, and each host is named with its own first such step (models.md M6) | `[alerts] fit`, else `[alerts] host` |
@@ -55,11 +56,11 @@ pub struct OpenCondition {
     pub name: String,
     /// The role its alert goes to.
     pub role: String,
-    pub since: Timestamp,
+    pub(crate) since: Timestamp,
     /// The tickets waiting on it.
     pub tickets: Vec<TicketId>,
     /// Whether its alert is written.
-    pub alerted: bool,
+    pub(crate) alerted: bool,
     /// What the alert names: a red main's failed checks, the runs a CI wait
     /// is stuck on.
     pub detail: Option<String>,
@@ -71,14 +72,14 @@ pub(super) const SPANS_MIGRATION: &str = super::baseline::BASELINE;
 
 /// One condition's line of `waits[]` (parks.md section 5).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WaitStat {
-    pub condition: String,
+pub(crate) struct WaitStat {
+    pub(crate) condition: String,
     /// Times it opened in the window.
-    pub opened: u32,
+    pub(crate) opened: u32,
     /// Seconds it was open in the window, an open one counted to now.
-    pub open_secs: i64,
+    pub(crate) open_secs: i64,
     /// The most tickets it held at once, over its spans in the window.
-    pub peak_tickets: u32,
+    pub(crate) peak_tickets: u32,
 }
 
 /// Which of Amendment 15's five alerts condition `name` raises, if one.
@@ -100,12 +101,13 @@ fn host_wait(name: &str) -> bool {
 
 /// The condition a ticket marked `host:<host>` waits on when its step has no
 /// harness entry that host can run (D-164-1).
-pub fn harness_condition(host: &str) -> String {
+#[cfg(test)]
+pub(crate) fn harness_condition(host: &str) -> String {
     format!("host:{host}:harness")
 }
 
 /// The host of a `host:<name>:harness` condition, or `None` for any other.
-pub fn harness_host(name: &str) -> Option<&str> {
+pub(crate) fn harness_host(name: &str) -> Option<&str> {
     name.strip_prefix("host:")?.strip_suffix(":harness")
 }
 
@@ -158,6 +160,7 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
         "fit" => "no host can run the pipeline".to_string(),
         "stall" => "no event for 45 minutes".to_string(),
         "churn" => "goes round without moving on".to_string(),
+        "build-blockage" => "build slots held for two hours".to_string(),
         "idle" => "lanes free while tickets wait".to_string(),
         "yardd" => format!("yardd is over its {} limit", yardd_figure(what)),
         _ => format!("open {minutes} minutes"),
@@ -210,6 +213,9 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
              apart. `yard status --history` prints them.",
             yardd_figure(what)
         ),
+        "build-blockage" => format!(
+            "{what} has had all build slots held by the same commands for two hours or more:"
+        ),
         "idle" => format!(
             "{what} has lanes free while tickets placeable on it have waited 10 minutes or more:"
         ),
@@ -230,17 +236,17 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
 
 /// The headline of the alert that `repo`'s release run is red (order.md,
 /// Amendment 2026-12-09).
-pub fn release_headline(repo: &str) -> String {
+pub(crate) fn release_headline(repo: &str) -> String {
     format!("The nightly release is red on {repo}, so merges are held")
 }
 
 /// The line that closes the alert that `repo`'s release run was red.
-pub fn release_cleared(repo: &str) -> String {
+pub(crate) fn release_cleared(repo: &str) -> String {
     format!("A release run passed on {repo}. Merges go on.")
 }
 
 /// The condition a red release run of `repo` holds merges under.
-pub fn release_condition(repo: &str) -> String {
+pub(crate) fn release_condition(repo: &str) -> String {
     format!("release:{repo}")
 }
 
@@ -334,7 +340,11 @@ impl Store {
 
     /// Record that `ticket` waits on condition `name`, opening it if it is
     /// not open. Returns when it opened.
-    pub fn condition_hold(&self, name: &str, ticket: TicketId) -> Result<Timestamp, StoreError> {
+    pub(crate) fn condition_hold(
+        &self,
+        name: &str,
+        ticket: TicketId,
+    ) -> Result<Timestamp, StoreError> {
         let tx = self.join()?;
         let key = self.condition_key(name)?;
         let opened = self.open_condition(&key, name)?;
@@ -352,7 +362,8 @@ impl Store {
     /// Record that `ticket` waits on harness condition `name` at the step
     /// whose job is `kind`: held as [`Self::condition_hold`] holds, and the
     /// detail its alert names is one `<ticket> at <kind>` per holder.
-    pub fn harness_hold(
+    #[cfg(test)]
+    pub(crate) fn harness_hold(
         &self,
         name: &str,
         ticket: TicketId,
@@ -383,7 +394,7 @@ impl Store {
     /// Each holder of harness condition `name` with the kind of job and the
     /// tier it waits at, oldest ticket first. A holder with none recorded is
     /// left out.
-    pub fn harness_holders(
+    pub(crate) fn harness_holders(
         &self,
         name: &str,
     ) -> Result<Vec<(TicketId, JobKind, Tier)>, StoreError> {
@@ -411,7 +422,7 @@ impl Store {
     /// `not-harness` mark since the wait began: the mark it was held under is
     /// gone, so the gap may be too. Read from yardd's own state, so it holds
     /// while the host's worker is not connected.
-    pub fn harness_unmarked(&self, name: &str) -> Result<Vec<TicketId>, StoreError> {
+    pub(crate) fn harness_unmarked(&self, name: &str) -> Result<Vec<TicketId>, StoreError> {
         let key = self.condition_key(name)?;
         let rows: Vec<(i64, Option<String>)> = self
             .conn
@@ -497,7 +508,7 @@ impl Store {
     /// as what its alert names: opened when it was not, its holders
     /// replaced. For a condition `yardd` reads whole each tick: a host's
     /// worker, a repo's main.
-    pub fn condition_set(
+    pub(crate) fn condition_set(
         &self,
         name: &str,
         tickets: &[TicketId],
@@ -529,7 +540,11 @@ impl Store {
     /// `detail` as what its alert names. For a condition `yardd` opens on
     /// what it reads and that holds whether or not a ticket waits on it: a
     /// red release run (order.md, Amendment 2026-12-09).
-    pub fn condition_open(&self, name: &str, detail: Option<&str>) -> Result<(), StoreError> {
+    pub(crate) fn condition_open(
+        &self,
+        name: &str,
+        detail: Option<&str>,
+    ) -> Result<(), StoreError> {
         let tx = self.join()?;
         let key = self.condition_key(name)?;
         self.open_condition(&key, name)?;
@@ -545,7 +560,7 @@ impl Store {
 
     /// The repos whose release run `yardd` last read red: each with an open
     /// `release:<repo>` condition.
-    pub fn release_held(&self) -> Result<std::collections::BTreeSet<String>, StoreError> {
+    pub(crate) fn release_held(&self) -> Result<std::collections::BTreeSet<String>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT substr(key, 9) FROM conditions WHERE key LIKE 'release:%'")?;
@@ -564,7 +579,7 @@ impl Store {
     /// while this runs is read in the transaction or writes after it, so its
     /// hold is never replaced with a stale snapshot; no holder left closes
     /// it. Nothing is opened for no holder.
-    pub fn quota_keep(
+    pub(crate) fn quota_keep(
         &self,
         name: &str,
         add: &[(TicketId, Vec<String>)],
@@ -675,7 +690,7 @@ impl Store {
     /// `after_minutes`: the check and the write are one transaction, so two
     /// passes cannot both write it. `detail`, when given, is stored as what
     /// the alert names. Returns whether it wrote.
-    pub fn condition_alert(
+    pub(crate) fn condition_alert(
         &self,
         name: &str,
         after_minutes: u32,
@@ -687,7 +702,7 @@ impl Store {
     /// [`Self::condition_alert`], with `since` the time the wait began
     /// when it began before the condition opened: a queued check's own
     /// clock. The owner's card gives how long since then.
-    pub fn condition_alert_since(
+    pub(crate) fn condition_alert_since(
         &self,
         name: &str,
         after_minutes: u32,
@@ -777,7 +792,8 @@ impl Store {
     /// ticket holds only once past its own limit. The dispatcher's sweep, so
     /// a condition no pass comes back to (a host that is down) still
     /// alerts. Returns how many it wrote.
-    pub fn alert_due_conditions(&self, after_minutes: u32) -> Result<usize, StoreError> {
+    #[cfg(test)]
+    pub(crate) fn alert_due_conditions(&self, after_minutes: u32) -> Result<usize, StoreError> {
         self.alert_due_conditions_except(after_minutes, &|_| false)
     }
 
@@ -785,7 +801,7 @@ impl Store {
     /// names: one whose cause cannot be read now. The first alert step of
     /// the dispatcher's pass: the owner's cards of the pass's alerts wait
     /// for [`Store::alert_owner_quiet`], so more than three go as one.
-    pub fn alert_due_conditions_except(
+    pub(crate) fn alert_due_conditions_except(
         &self,
         after_minutes: u32,
         skip: &dyn Fn(&str) -> bool,
@@ -810,7 +826,11 @@ impl Store {
     /// release closes it; one closed after its alert writes the clearing
     /// note to the same role, replying to the alert. Returns whether it
     /// closed.
-    pub fn condition_release(&self, name: &str, ticket: TicketId) -> Result<bool, StoreError> {
+    pub(crate) fn condition_release(
+        &self,
+        name: &str,
+        ticket: TicketId,
+    ) -> Result<bool, StoreError> {
         let tx = self.join()?;
         let key = self.condition_key(name)?;
         self.conn.execute(
@@ -844,7 +864,7 @@ impl Store {
     /// the wait is over for every holder, and the condition closes as
     /// [`Self::condition_close`] does. A ticket that did not hold it changes
     /// nothing. Returns whether it closed.
-    pub fn condition_clear(&self, name: &str, ticket: TicketId) -> Result<bool, StoreError> {
+    pub(crate) fn condition_clear(&self, name: &str, ticket: TicketId) -> Result<bool, StoreError> {
         let tx = self.join()?;
         let key = self.condition_key(name)?;
         let held = self
@@ -865,7 +885,11 @@ impl Store {
 
     /// Set what open condition `name` names: its alert's detail, and the line
     /// a brief shows. Nothing when it is not open.
-    pub fn condition_detail(&self, name: &str, detail: Option<&str>) -> Result<(), StoreError> {
+    pub(crate) fn condition_detail(
+        &self,
+        name: &str,
+        detail: Option<&str>,
+    ) -> Result<(), StoreError> {
         let key = self.condition_key(name)?;
         self.conn.execute(
             "UPDATE conditions SET detail = ?2 WHERE key = ?1",
@@ -876,7 +900,7 @@ impl Store {
 
     /// Close condition `name` whoever holds it, with the clearing note when
     /// it had alerted. Returns whether it was open.
-    pub fn condition_close(&self, name: &str) -> Result<bool, StoreError> {
+    pub(crate) fn condition_close(&self, name: &str) -> Result<bool, StoreError> {
         let tx = self.join()?;
         let key = self.condition_key(name)?;
         let closed = self.close_condition(&key, name)?;
@@ -947,7 +971,8 @@ impl Store {
             let post = self.post(root)?;
             match self.is_root(&post)? {
                 true if self.refuse_settled(root).is_ok() => {
-                    self.resolve_topic(root, super::commitments::YARDD, Some(body))?;
+                    let note = (!name.starts_with("build-blockage:")).then_some(body);
+                    self.resolve_topic(root, super::commitments::YARDD, note)?;
                 }
                 true => {}
                 false => {
@@ -969,12 +994,19 @@ impl Store {
 
     /// The role condition `name`'s alert goes to: the first `[alerts]`
     /// names for it, the owner when no key routes it.
-    pub fn condition_role(&self, name: &str) -> String {
+    pub(crate) fn condition_role(&self, name: &str) -> String {
         self.condition_roles_now(name).0
     }
 
     /// [`Self::condition_role`] and the other roles sent the same.
     fn condition_roles_now(&self, name: &str) -> (String, Vec<String>) {
+        if name.starts_with("build-blockage:") {
+            if let Some(chief) = &self.chief {
+                return (chief.clone(), Vec::new());
+            }
+            let list = &self.routing.alerts.idle;
+            return (list.first().to_string(), Vec::new());
+        }
         let alerts = &self.routing.alerts;
         match alerts.condition(name, |of| self.role_of(of)) {
             Some(list) => (list.first().to_string(), list.rest().to_vec()),
@@ -1017,7 +1049,10 @@ impl Store {
     /// close or now, and the most tickets one of them held at once. A span
     /// that opened before the window is not counted and nothing is clipped.
     /// Longest open first.
-    pub fn wait_report(&self, since: Timestamp) -> Result<(Vec<WaitStat>, Timestamp), StoreError> {
+    pub(crate) fn wait_report(
+        &self,
+        since: Timestamp,
+    ) -> Result<(Vec<WaitStat>, Timestamp), StoreError> {
         let added: i64 = self.conn.query_row(
             "SELECT applied_at FROM migrations WHERE name = ?1",
             [SPANS_MIGRATION],
@@ -1082,7 +1117,7 @@ impl Store {
     /// The daily delete of `condition_spans` (D-158-1): closed rows that
     /// closed before `before` go, and the cut moves forward to `before`,
     /// never back. Returns the rows deleted.
-    pub fn prune_condition_spans(&self, before: Timestamp) -> Result<usize, StoreError> {
+    pub(crate) fn prune_condition_spans(&self, before: Timestamp) -> Result<usize, StoreError> {
         let tx = self.transaction()?;
         let deleted = self.conn.execute(
             "DELETE FROM condition_spans WHERE closed_at IS NOT NULL AND closed_at < ?1",
@@ -1097,14 +1132,21 @@ impl Store {
         Ok(deleted)
     }
 
-    /// The names of the conditions `ticket` holds.
-    pub fn conditions_held(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
-        Ok(self
-            .open_conditions()?
-            .into_iter()
-            .filter(|open| open.tickets.contains(&ticket))
-            .map(|open| open.name)
-            .collect())
+    /// The names of the conditions `ticket` holds, oldest first. Reads only
+    /// that ticket's: no other condition or holder.
+    pub(crate) fn conditions_held(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT c.key, c.role FROM condition_holders h JOIN conditions c ON c.key = h.key
+             WHERE h.ticket = ?1 ORDER BY c.opened_at, c.key",
+        )?;
+        let names = statement
+            .query_map([ticket.0], |row| {
+                let key: String = row.get(0)?;
+                let role: Option<String> = row.get(1)?;
+                Ok(read_name(&key, role.as_deref()))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(names)
     }
 
     /// Every open condition, oldest first.
@@ -1184,9 +1226,11 @@ impl Store {
                 None,
             )?;
             // A red run's alert waits for no sweep (roles.md, "Alert
-            // sweeps").
+            // sweeps"), and a red main's for no shared one.
             if kind == PostKind::Alert
-                && (name.starts_with("release:") || name.starts_with("workflow:"))
+                && (name.starts_with("release:")
+                    || name.starts_with("workflow:")
+                    || (self.routing.sweep.minutes > 0 && name.starts_with("main:")))
             {
                 self.immediate_alert(&post)?;
             }
@@ -1951,6 +1995,28 @@ mod tests {
         assert_eq!(
             detail.as_deref(),
             Some(format!("Out: {} ({small}); {} ({deep}).", now["p"], now["p-y"]).as_str())
+        );
+    }
+
+    #[test]
+    fn the_conditions_a_ticket_is_held_by_are_its_own_oldest_first() {
+        let (store, clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        store
+            .condition_set("main:example/widgets", &[a, b], None)
+            .unwrap();
+        clock.advance(std::time::Duration::from_secs(1));
+        store.condition_set("disk", &[a], None).unwrap();
+        clock.advance(std::time::Duration::from_secs(1));
+        store.condition_set("other", &[b], None).unwrap();
+        assert_eq!(
+            store.conditions_held(a).unwrap(),
+            ["main:example/widgets", "disk"]
+        );
+        assert_eq!(
+            store.conditions_held(b).unwrap(),
+            ["main:example/widgets", "other"]
         );
     }
 }

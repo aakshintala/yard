@@ -3,6 +3,102 @@
 
 use super::*;
 use crate::ports::clock::fake::FakeClock;
+use crate::ports::job_runner::CheckCommand;
+use crate::types::Priority;
+
+#[test]
+fn waiting_builds_share_queue_refresh_reads() {
+    fn measure(waiters: usize) -> usize {
+        let slots = Arc::new(BuildSlots::new(1));
+        slots.reserve("holder", None);
+        slots.set_refresh(Duration::from_millis(200));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let mut threads = Vec::new();
+        for n in 0..waiters {
+            let slots = slots.clone();
+            let reads = reads.clone();
+            threads.push(std::thread::spawn(move || {
+                slots.take_refreshing_marked(
+                    &format!("waiter-{n}"),
+                    Duration::from_millis(1100),
+                    &need("small", 0, 0),
+                    &|_| {},
+                    &mut || false,
+                    &mut |_| {
+                        reads.fetch_add(1, Ordering::SeqCst);
+                        false
+                    },
+                    &mut |_| None,
+                )
+            }));
+        }
+        slots.until(|taken| taken.queued == waiters);
+        for thread in threads {
+            let _ = thread.join().unwrap();
+        }
+        reads.load(Ordering::SeqCst)
+    }
+    let one = measure(1);
+    let count = measure(8);
+    assert!(one > 0, "the single waiter did not refresh");
+    assert!(count <= 64, "eight waiters made {count} refresh reads");
+    assert!(
+        count <= 8 * (one + 2),
+        "one waiter made {one} reads, eight made {count}"
+    );
+}
+
+/// A stalled reader must not stop everyone else's refreshes.
+#[test]
+fn another_waiter_refreshes_when_a_reader_stalls() {
+    let slots = Arc::new(BuildSlots::new(1));
+    slots.reserve("holder", None);
+    slots.set_refresh(Duration::from_millis(40));
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let first_slots = slots.clone();
+    let first = std::thread::spawn(move || {
+        let mut blocked = false;
+        first_slots.take_refreshing_marked(
+            "first",
+            Duration::from_millis(800),
+            &need("small", 0, 0),
+            &|_| {},
+            &mut || false,
+            &mut |_| {
+                if !blocked {
+                    blocked = true;
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                }
+                false
+            },
+            &mut |_| None,
+        )
+    });
+    started_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let (refreshed_tx, refreshed_rx) = std::sync::mpsc::channel();
+    let second_slots = slots.clone();
+    let second = std::thread::spawn(move || {
+        second_slots.take_refreshing_marked(
+            "second",
+            Duration::from_millis(800),
+            &need("small", 0, 0),
+            &|_| {},
+            &mut || false,
+            &mut |_| {
+                let _ = refreshed_tx.send(());
+                false
+            },
+            &mut |_| None,
+        )
+    });
+    let refreshed = refreshed_rx.recv_timeout(Duration::from_secs(2));
+    release_tx.send(()).unwrap();
+    let _ = first.join().unwrap();
+    let _ = second.join().unwrap();
+    assert!(refreshed.is_ok(), "a stalled reader stopped refreshes");
+}
 
 /// `count` slots whose places are timed by a clock the test moves.
 fn timed(count: u32) -> (Arc<BuildSlots>, Arc<FakeClock>) {
@@ -45,6 +141,171 @@ fn waiting(
     };
     slots.until_queued(queued);
     taking
+}
+
+/// Urgency outranks merge checks and host marks, but not a red main's fix.
+#[test]
+fn urgent_build_takes_the_next_fitting_slot() {
+    let slots = Arc::new(BuildSlots::new(1));
+    slots.reserve("occupied", None);
+    let ordinary = waiting(&slots, "ordinary", check(), 1);
+    let marked = waiting(
+        &slots,
+        "marked",
+        Need {
+            marked: true,
+            ticket: Some(TicketId(2)),
+            ..check()
+        },
+        2,
+    );
+    let merge = waiting(
+        &slots,
+        "merge",
+        Need {
+            first: true,
+            ticket: Some(TicketId(3)),
+            ..check()
+        },
+        3,
+    );
+    let urgent = waiting(
+        &slots,
+        "urgent",
+        Need {
+            level: Priority::Urgent,
+            ticket: Some(TicketId(4)),
+            ..run()
+        },
+        4,
+    );
+    let fix = waiting(
+        &slots,
+        "fix",
+        Need {
+            fix: true,
+            ticket: Some(TicketId(5)),
+            ..check()
+        },
+        5,
+    );
+    slots.free_key("occupied");
+    assert_eq!(fix.join().unwrap(), Ok(1));
+    slots.free_key("fix");
+    assert_eq!(urgent.join().unwrap(), Ok(1));
+    slots.free_key("urgent");
+    assert_eq!(marked.join().unwrap(), Ok(1));
+    slots.free_key("marked");
+    assert_eq!(merge.join().unwrap(), Ok(1));
+    slots.free_key("merge");
+    assert_eq!(ordinary.join().unwrap(), Ok(1));
+}
+
+/// Urgent checks use first wait even when a later one is a merge check.
+#[test]
+fn urgent_builds_keep_first_wait_order() {
+    let (slots, clock) = timed(1);
+    slots.reserve("occupied", None);
+    let urgent = Need {
+        level: Priority::Urgent,
+        ..check()
+    };
+    let merge = Need {
+        first: true,
+        ticket: Some(TicketId(2)),
+        ..urgent.clone()
+    };
+    assert!(ask(&slots, "older", &urgent).is_err());
+    clock.advance(Duration::from_secs(1));
+    assert!(ask(&slots, "merge", &merge).is_err());
+    slots.free_key("occupied");
+    assert_eq!(ask(&slots, "merge", &merge), QUEUED);
+    assert_eq!(ask(&slots, "older", &urgent), Ok(1));
+}
+
+/// Retained checks in one tier reserve memory in first-wait order, not by
+/// whether they are merge checks.
+#[test]
+fn retained_priority_checks_reserve_memory_in_first_wait_order() {
+    for fix in [false, true] {
+        let (slots, clock) = timed(2);
+        slots.set_gauges(Some(reading(13_000, 100)));
+        slots.reserve("occupied-1", None);
+        slots.reserve("occupied-2", None);
+        let older = Need {
+            mem_mb: 8_000,
+            fix,
+            level: Priority::Urgent,
+            ..check()
+        };
+        let newer = Need {
+            ticket: Some(TicketId(2)),
+            mem_mb: 4_000,
+            first: true,
+            ..older.clone()
+        };
+        let ordinary = Need {
+            ticket: Some(TicketId(3)),
+            mem_mb: 3_000,
+            ..check()
+        };
+        assert!(ask(&slots, "older", &older).is_err());
+        clock.advance(Duration::from_secs(1));
+        assert!(ask(&slots, "newer", &newer).is_err());
+        slots.free_key("occupied-1");
+        slots.free_key("occupied-2");
+        let held = ask(&slots, "ordinary", &ordinary).unwrap_err();
+        assert_eq!(
+            held,
+            HeldBack::Urgent {
+                ticket: Some(TicketId(1))
+            }
+        );
+        assert_eq!(ask(&slots, "older", &older), Ok(1));
+    }
+}
+
+/// A retained urgent check explains why a lower-ranked build waits.
+#[test]
+fn urgent_wait_has_a_distinct_cause() {
+    let (slots, clock) = timed(1);
+    slots.reserve("occupied", None);
+    assert!(ask(&slots, "ordinary", &check()).is_err());
+    clock.advance(Duration::from_secs(1));
+    assert!(
+        ask(
+            &slots,
+            "urgent",
+            &Need {
+                level: Priority::Urgent,
+                ..check()
+            }
+        )
+        .is_err()
+    );
+    slots.free_key("occupied");
+    let held = ask(&slots, "ordinary", &check()).unwrap_err();
+    assert_eq!(held.cause(), "urgent");
+    assert!(held.to_string().contains("urgent ticket"));
+}
+
+/// An urgent build that exceeds its repo ceiling leaves a slot for others.
+#[test]
+fn urgent_build_that_does_not_fit_does_not_block() {
+    let slots = Arc::new(BuildSlots::new(2));
+    slots.reserve_with("occupied", None, need("large", 0, 0));
+    let urgent = Need {
+        level: Priority::Urgent,
+        builds: Some(1),
+        ..need("large", 0, 0)
+    };
+    let waiting_slots = slots.clone();
+    let waiter = std::thread::spawn(move || {
+        waiting_slots.take("urgent", Duration::from_millis(200), &urgent)
+    });
+    slots.until_queued(1);
+    assert_eq!(ask(&slots, "other", &check()), Ok(2));
+    assert!(waiter.join().unwrap().is_err());
 }
 
 const QUEUED: Result<u32, HeldBack> = Err(HeldBack::Queued {
@@ -228,6 +489,25 @@ fn an_absent_merge_check_keeps_the_slot_from_an_older_build() {
 }
 
 #[test]
+fn an_ineligible_queued_merge_check_does_not_hold_a_free_slot() {
+    let slots = Arc::new(BuildSlots::new(2));
+    let limited = Need {
+        builds: Some(1),
+        ..need("limited", 0, 0)
+    };
+    slots.reserve_with("holder", None, limited.clone());
+    let merge = Need {
+        first: true,
+        ..limited
+    };
+    let waiter = waiting(&slots, "merge", merge, 1);
+    let result = ask(&slots, "other", &need("other", 0, 0));
+    slots.withdraw("merge");
+    waiter.join().unwrap().unwrap_err();
+    assert_eq!(result, Ok(2));
+}
+
+#[test]
 fn an_absent_check_the_host_does_not_fit_holds_nobody_back() {
     let slots = BuildSlots::new(2);
     let large = Need {
@@ -250,10 +530,10 @@ fn a_rerun_keeps_the_place_of_its_jobs_last_ask() {
     slots.reserve("x", None);
     assert!(ask(&slots, "j.slot.1", &run()).is_err());
     clock.advance(Duration::from_secs(100));
-    assert!(ask(&slots, "older-check", &check()).is_err());
+    assert!(ask(&slots, "older-check", &of(2, check())).is_err());
     let again = waiting(&slots, "j.slot.2", run(), 1);
     slots.free_key("x");
-    assert!(ask(&slots, "older-check", &check()).is_err());
+    assert!(ask(&slots, "older-check", &of(2, check())).is_err());
     assert_eq!(again.join().unwrap(), Ok(1));
 
     // At once, too: yardd is not told that a run is over.
@@ -268,15 +548,45 @@ fn a_rerun_keeps_the_place_of_its_jobs_last_ask() {
 }
 
 #[test]
+fn a_ticket_resuming_in_a_new_job_keeps_its_first_unserved_slot_wait() {
+    let (slots, clock) = timed(1);
+    slots.reserve("holder", None);
+    let older = Need {
+        ticket: Some(TicketId(1)),
+        ..run()
+    };
+    let later = Need {
+        ticket: Some(TicketId(2)),
+        ..check()
+    };
+    assert_eq!(ask(&slots, "old-job.slot.1", &older), Err(HeldBack::Full));
+    clock.advance(Duration::from_secs(1));
+    assert_eq!(ask(&slots, "later-check", &later), Err(HeldBack::Full));
+    clock.advance(Duration::from_secs(1));
+    slots.free_key("holder");
+    assert_eq!(ask(&slots, "new-job.slot.1", &older), Ok(1));
+}
+
+/// A run that names no ticket has its job's place alone.
+#[test]
 fn a_jobs_place_ends_five_minutes_after_its_last_ask() {
     let (slots, clock) = timed(1);
     slots.reserve("x", None);
-    assert!(ask(&slots, "j.slot.1", &run()).is_err());
+    let run = Need {
+        ticket: None,
+        ..run()
+    };
+    assert!(ask(&slots, "j.slot.1", &run).is_err());
     clock.advance(Duration::from_secs(300));
-    assert!(ask(&slots, "check", &check()).is_err());
+    assert!(ask(&slots, "check", &of(2, check())).is_err());
     clock.advance(Duration::from_secs(1));
     slots.free_key("x");
-    assert_eq!(ask(&slots, "j.slot.2", &run()), QUEUED);
+    assert_eq!(
+        ask(&slots, "j.slot.2", &run),
+        Err(HeldBack::Queued {
+            ticket: Some(TicketId(2))
+        })
+    );
 }
 
 /// The first of two runs of one job keeps the job's place; the second joins
@@ -416,5 +726,404 @@ fn an_absent_check_loses_a_rank_its_ticket_no_longer_has() {
         };
         assert_eq!(ask_later(true), QUEUED);
         assert_eq!(ask_later(false), Ok(1));
+    }
+}
+
+/// A ledger that answers only with each ticket's count of parks, unparks and
+/// closes.
+#[derive(Default)]
+struct Stops(std::sync::atomic::AtomicI64);
+impl HoldLedger for Stops {
+    fn kept(&self, _: &crate::store::SlotHold) -> Result<(), String> {
+        Ok(())
+    }
+    fn claimed(&self, _: &str, _: Option<u32>) -> Result<(), String> {
+        Ok(())
+    }
+    fn dropped(&self, _: &str) {}
+    fn stops(&self, ticket: TicketId) -> Option<i64> {
+        (ticket == TicketId(1)).then(|| self.0.load(Ordering::SeqCst))
+    }
+}
+
+/// `need` as ticket `id`'s.
+fn of(id: i64, need: Need) -> Need {
+    Need {
+        ticket: Some(TicketId(id)),
+        ..need
+    }
+}
+
+/// Ticket 1 waits, its job ends, and `between` happens; ticket 2 asks, and
+/// ticket 1 asks again from a new job: what it is told as the slot is free.
+fn back_after(
+    between: impl FnOnce(&BuildSlots, &Stops),
+) -> (Arc<BuildSlots>, Result<u32, HeldBack>) {
+    let (slots, clock) = timed(1);
+    let stops = Arc::new(Stops::default());
+    slots.keep_in("lane-host", stops.clone());
+    slots.reserve("x", None);
+    assert!(ask(&slots, "old.slot.1", &of(1, run())).is_err());
+    clock.advance(Duration::from_secs(1));
+    between(&slots, &stops);
+    assert!(ask(&slots, "other", &of(2, check())).is_err());
+    clock.advance(Duration::from_secs(600));
+    assert!(ask(&slots, "other", &of(2, check())).is_err());
+    slots.free_key("x");
+    let got = ask(&slots, "new.slot.1", &of(1, run()));
+    (slots, got)
+}
+
+#[test]
+fn a_tickets_place_outlasts_five_minutes_and_ends_when_it_parks_or_closes() {
+    assert_eq!(back_after(|_, _| {}).1, Ok(1));
+    let parked = back_after(|_, stops| {
+        stops.0.fetch_add(1, Ordering::SeqCst);
+    });
+    assert!(matches!(parked.1, Err(HeldBack::Queued { .. })));
+}
+
+#[test]
+fn a_tickets_place_ends_when_its_guard_claims_a_slot() {
+    let (slots, got) = back_after(|_, _| {});
+    assert_eq!(got, Ok(1));
+    assert_eq!(slots.claim("new.slot.1", None), Ok(true));
+    slots.free_key("new.slot.1");
+    slots.reserve("y", None);
+    assert!(ask(&slots, "other", &of(2, check())).is_err());
+    slots.free_key("y");
+    assert!(matches!(
+        ask(&slots, "next.slot.1", &of(1, run())),
+        Err(HeldBack::Queued { .. })
+    ));
+}
+
+/// Every freed slot has new arrivals asking first; the ticket that began to
+/// wait before them gets the next one it asks for.
+#[test]
+fn under_sustained_arrivals_a_returning_ticket_gets_the_next_freed_slot() {
+    let (slots, clock) = timed(1);
+    slots.reserve("x", None);
+    assert!(ask(&slots, "old.slot.1", &of(1, run())).is_err());
+    for n in 0..20 {
+        clock.advance(Duration::from_secs(30));
+        let key = format!("later-{n}");
+        assert!(ask(&slots, &key, &of(2 + n, check())).is_err());
+    }
+    let again = waiting(&slots, "new.slot.1", of(1, run()), 1);
+    slots.free_key("x");
+    assert!(ask(&slots, "newest", &of(30, check())).is_err());
+    assert_eq!(again.join().unwrap(), Ok(1));
+}
+
+/// A run that began to wait before the ticket's claim asks again after it: the
+/// ticket's new place begins at that ask, not at the run's first.
+#[test]
+fn a_late_run_after_a_claim_begins_the_tickets_place_anew() {
+    let (slots, clock) = timed(1);
+    slots.reserve("x", None);
+    assert!(ask(&slots, "j.slot.1", &of(1, run())).is_err());
+    clock.advance(Duration::from_secs(1));
+    assert!(ask(&slots, "other", &of(2, check())).is_err());
+    slots.free_key("x");
+    assert_eq!(ask(&slots, "j.slot.2", &of(1, run())), Ok(1));
+    assert_eq!(slots.claim("j.slot.2", None), Ok(true));
+    clock.advance(Duration::from_secs(1));
+    assert!(ask(&slots, "j.slot.1", &of(1, run())).is_err());
+    assert!(ask(&slots, "other", &of(2, check())).is_err());
+    slots.free_key("j.slot.2");
+    assert!(matches!(
+        ask(&slots, "k.slot.1", &of(1, run())),
+        Err(HeldBack::Queued {
+            ticket: Some(TicketId(2))
+        })
+    ));
+}
+
+/// The guard names its command's pid after a second run of the ticket began to
+/// wait: that run's wait is still the ticket's place.
+#[test]
+fn naming_the_pid_of_a_claimed_slot_keeps_a_place_begun_since() {
+    let (slots, clock) = timed(1);
+    assert_eq!(ask(&slots, "a.slot.1", &of(1, run())), Ok(1));
+    assert_eq!(slots.claim("a.slot.1", None), Ok(true));
+    assert!(ask(&slots, "b.slot.1", &of(1, run())).is_err());
+    assert_eq!(slots.claim("a.slot.1", Some(42)), Ok(true));
+    clock.advance(Duration::from_secs(1));
+    assert!(ask(&slots, "other", &of(2, check())).is_err());
+    clock.advance(Duration::from_secs(600));
+    assert!(ask(&slots, "other", &of(2, check())).is_err());
+    slots.free_key("a.slot.1");
+    assert_eq!(ask(&slots, "c.slot.1", &of(1, run())), Ok(1));
+}
+
+/// One slot, held, that ticket 1 waits for with no job, then freed.
+fn freed_for_ticket_1() -> (Arc<BuildSlots>, Arc<FakeClock>) {
+    let (slots, clock) = timed(1);
+    slots.reserve("x", None);
+    assert!(!slots.keep_for(TicketId(1), &of(1, check())));
+    slots.end_pass(TicketId(1));
+    clock.advance(Duration::from_secs(1));
+    slots.free_key("x");
+    (slots, clock)
+}
+
+/// The same, with the slot kept and the ticket's job started.
+fn kept_for_job() -> (Arc<BuildSlots>, Arc<FakeClock>) {
+    let (slots, clock) = freed_for_ticket_1();
+    assert!(slots.keep_for(TicketId(1), &of(1, check())));
+    slots.keep_until(TicketId(1), "job");
+    (slots, clock)
+}
+
+/// A later build asks before the ticket's pass, and again before its job's
+/// command: the ticket's job gets the slot (t-2493).
+#[test]
+fn a_kept_slot_goes_to_its_tickets_job_though_a_later_build_asks_first() {
+    let (slots, _) = freed_for_ticket_1();
+    assert_eq!(ask(&slots, "later", &of(2, check())), QUEUED);
+    assert!(slots.keep_for(TicketId(1), &of(1, check())));
+    slots.keep_until(TicketId(1), "job");
+    assert_eq!(ask(&slots, "later", &of(2, check())), QUEUED);
+    assert_eq!(ask(&slots, "job.slot.1", &of(1, run())), Ok(1));
+}
+
+#[test]
+fn a_kept_slot_not_asked_for_in_five_minutes_goes_on_and_the_place_stays() {
+    let (slots, clock) = kept_for_job();
+    clock.advance(Duration::from_secs(299));
+    assert_eq!(ask(&slots, "later", &of(2, check())), QUEUED);
+    clock.advance(Duration::from_secs(1));
+    assert_eq!(ask(&slots, "later", &of(2, check())), Ok(1));
+    assert!(ask(&slots, "other", &of(3, check())).is_err());
+    clock.advance(Duration::from_secs(1));
+    let late = waiting(&slots, "job.slot.1", of(1, run()), 1);
+    slots.free_key("later");
+    assert!(ask(&slots, "newest", &of(4, check())).is_err());
+    assert!(ask(&slots, "other", &of(3, check())).is_err());
+    assert_eq!(late.join().unwrap(), Ok(1));
+}
+
+/// The job ends without a build, or the pass ends without a job.
+#[test]
+fn a_kept_slot_is_free_once_its_job_or_its_pass_ends() {
+    let (slots, _) = kept_for_job();
+    slots.free_key("job");
+    assert_eq!(ask(&slots, "later", &of(2, check())), Ok(1));
+
+    let (slots, _) = freed_for_ticket_1();
+    assert!(slots.keep_for(TicketId(1), &of(1, check())));
+    slots.end_pass(TicketId(1));
+    slots.retain_seekers(|_| false);
+    assert_eq!(ask(&slots, "later", &of(2, check())), Ok(1));
+}
+
+/// Urgent builds may take a lower-ranked kept slot; a merge check may not
+/// take one kept for an urgent ticket, but a red-main fix may.
+#[test]
+fn urgent_and_kept_slots_follow_priority() {
+    let (slots, _) = kept_for_job();
+    let urgent = Need {
+        level: Priority::Urgent,
+        ..of(2, run())
+    };
+    assert_eq!(ask(&slots, "urgent", &urgent), Ok(1));
+    assert_eq!(slots.kept(), None);
+
+    let (slots, _) = timed(1);
+    let urgent = Need {
+        level: Priority::Urgent,
+        ..of(1, check())
+    };
+    assert!(slots.keep_for(TicketId(1), &urgent));
+    slots.keep_until(TicketId(1), "job");
+    let merge = Need {
+        first: true,
+        ..of(2, check())
+    };
+    assert!(ask(&slots, "merge", &merge).is_err());
+    assert!(!slots.keep_for(TicketId(2), &merge));
+    let fix = Need {
+        fix: true,
+        ..of(3, check())
+    };
+    assert!(slots.keep_for(TicketId(3), &fix));
+}
+
+#[test]
+fn a_merge_check_takes_a_kept_slot_no_command_has_claimed() {
+    let (slots, _) = kept_for_job();
+    let merge = Need {
+        first: true,
+        ..of(3, check())
+    };
+    assert_eq!(ask(&slots, "merge", &merge), Ok(1));
+    assert_eq!(slots.kept(), None);
+    assert!(ask(&slots, "job.slot.1", &of(1, run())).is_err());
+}
+
+/// A marked waiting ticket retains its turn over an unmarked merge check,
+/// including when the two would compete for the host's memory.
+#[test]
+fn a_marked_seeker_goes_before_an_unmarked_merge_seeker() {
+    for cap in [1, 2] {
+        let (slots, clock) = timed(cap);
+        slots.set_gauges(Some(reading(13_000, 100)));
+        slots.reserve("occupied-1", None);
+        if cap == 2 {
+            slots.reserve("occupied-2", None);
+        }
+        let marked = Need {
+            marked: true,
+            mem_mb: 8_000,
+            ..of(1, check())
+        };
+        let merge = Need {
+            first: true,
+            mem_mb: 4_000,
+            ..of(2, check())
+        };
+        assert!(!slots.keep_for(TicketId(1), &marked));
+        slots.end_pass(TicketId(1));
+        clock.advance(Duration::from_secs(1));
+        assert!(!slots.keep_for(TicketId(2), &merge));
+        slots.end_pass(TicketId(2));
+        clock.advance(Duration::from_secs(1));
+        slots.free_key("occupied-1");
+        if cap == 2 {
+            slots.free_key("occupied-2");
+        }
+        let later = Need {
+            first: true,
+            mem_mb: 4_000,
+            ..of(3, check())
+        };
+        assert_eq!(ask(&slots, "later", &later), QUEUED);
+        assert!(slots.keep_for(TicketId(1), &marked));
+    }
+}
+
+/// One slot is kept at a time, so the second ticket goes on once the first's
+/// job has claimed its slot, whichever's pass comes first.
+#[test]
+fn two_waiting_tickets_take_two_free_slots_in_turn() {
+    let (slots, clock) = timed(2);
+    slots.reserve("x", None);
+    slots.reserve("y", None);
+    let keep = |id| slots.keep_for(TicketId(id), &of(id, check()));
+    for id in [1, 2] {
+        assert!(!keep(id));
+        slots.end_pass(TicketId(id));
+        clock.advance(Duration::from_secs(1));
+    }
+    slots.free_key("x");
+    slots.free_key("y");
+    assert!(keep(2));
+    assert!(!keep(1));
+    for (id, key) in [(2, "b"), (1, "a")] {
+        assert!(keep(id));
+        slots.keep_until(TicketId(id), key);
+        let key = format!("{key}.slot.1");
+        assert!(ask(&slots, &key, &of(id, run())).is_ok());
+        assert_eq!(slots.claim(&key, None), Ok(true));
+    }
+}
+
+/// The gate's own path, from the pass that asks to the started job: a full
+/// job pool keeps no build slot, and a kept one has 5 minutes from the start.
+#[test]
+fn the_gate_keeps_a_slot_for_a_ticket_whose_job_can_start() {
+    let jobs = Held::default();
+    let slots = BuildSlots::new(1);
+    slots.set_job_caps(Some(1), Some(1));
+    let (store, _) = store();
+    let id = ticket(&store, "t", &[]).id;
+    store.claim(id, HOLDER, LEASE).unwrap();
+    let gate = Gated {
+        need: &|ticket| of(ticket.0, check()),
+        ..gate(&jobs, &slots, &store, FOREVER)
+    };
+    let host = HOLDER.strip_prefix("run@").unwrap_or(HOLDER);
+    let other = JobAsk {
+        ticket: None,
+        repo: "example/other".to_string(),
+        fix: false,
+    };
+    slots.reserve_job("other", None, other);
+    let build = JobSpec {
+        ticket: id,
+        ..spec(JobKind::Build)
+    };
+    assert_eq!(gate.keep_slot(host, &build), Some(false));
+    assert_eq!(slots.kept(), None);
+    slots.free_key("other");
+    assert_eq!(gate.keep_slot(host, &build), Some(true));
+    assert_eq!(slots.kept(), Some((id, None)));
+    gate.start("job", &build).unwrap();
+    assert!(matches!(slots.kept(), Some((on, Some(_))) if on == id));
+    assert_eq!(gate.keep_slot("elsewhere", &build), None);
+}
+
+/// The job pool fills after a waiting ticket asked: the next build has the
+/// freed slot at once, and the ticket keeps its place (t-2493).
+#[test]
+fn a_full_job_pool_holds_no_freed_slot_for_a_waiting_ticket() {
+    let (slots, clock) = timed(1);
+    slots.set_job_caps(Some(1), Some(1));
+    slots.reserve("x", None);
+    let need = Need {
+        takes_job: true,
+        ..of(1, check())
+    };
+    assert!(!slots.keep_for(TicketId(1), &need));
+    slots.end_pass(TicketId(1));
+    clock.advance(Duration::from_secs(1));
+    slots.free_key("x");
+    assert_eq!(ask(&slots, "later", &of(2, check())), QUEUED);
+    let other = JobAsk {
+        ticket: None,
+        repo: "example/other".to_string(),
+        fix: false,
+    };
+    slots.reserve_job("other", None, other);
+    assert_eq!(ask(&slots, "later", &of(2, check())), Ok(1));
+}
+
+/// A waiting red main's fix, and a waiting merge check, take the slot kept
+/// for an ordinary job when their own pass asks through the gate (t-2493).
+#[test]
+fn a_waiting_fix_or_merge_check_takes_a_kept_slot() {
+    for (fix, command) in [(true, None), (false, Some(CheckCommand::new("true")))] {
+        let jobs = Held::default();
+        let slots = BuildSlots::new(1);
+        let (store, _) = store();
+        let ordinary = ticket(&store, "ordinary", &[]).id;
+        let ahead = ticket(&store, "ahead", &[]).id;
+        let need = |id: TicketId| Need {
+            fix: fix && id == ahead,
+            ..of(id.0, check())
+        };
+        let gate = Gated {
+            need: &need,
+            ..gate(&jobs, &slots, &store, FOREVER)
+        };
+        let host = HOLDER.strip_prefix("run@").unwrap_or(HOLDER);
+        let waits = |ticket, kind, command| JobSpec {
+            ticket,
+            command,
+            ..spec(kind)
+        };
+        let build = waits(ordinary, JobKind::Build, None);
+        assert_eq!(gate.keep_slot(host, &build), Some(true));
+        let kind = match command {
+            Some(_) => JobKind::Check,
+            None => JobKind::Fix,
+        };
+        assert_eq!(
+            gate.keep_slot(host, &waits(ahead, kind, command)),
+            Some(true)
+        );
+        assert_eq!(slots.kept(), Some((ahead, None)));
+        assert_eq!(gate.keep_slot(host, &build), Some(false));
     }
 }

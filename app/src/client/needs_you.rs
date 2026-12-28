@@ -7,97 +7,101 @@ use super::picture::{WriteError, write};
 use super::{Fetch, Method, ReadError};
 
 /// `GET <origin>/api/needs-you`.
-pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<NeedsYou, ReadError> {
+pub(crate) fn get(fetch: &dyn Fetch, origin: &str) -> Result<NeedsYou, ReadError> {
     super::read(fetch, &format!("{origin}/api/needs-you"))
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct NeedsYou {
-    pub topics: Vec<Owed>,
+pub(crate) struct NeedsYou {
+    pub(crate) topics: Vec<Owed>,
     /// The answers roles recorded in the owner's name that wait to be confirmed, the longest
     /// waiting first: each is a confirm card (console-api.md, "Confirm what you said").
     #[serde(default)]
-    pub recorded_answers: Vec<super::system::Recorded>,
+    pub(crate) recorded_answers: Vec<super::system::Recorded>,
 }
 
 /// One thread the owner owes.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Owed {
+pub(crate) struct Owed {
     /// The thread; none for a park, which opens no thread.
     #[serde(default)]
-    pub id: u64,
-    pub title: String,
+    pub(crate) id: u64,
+    pub(crate) title: String,
     /// The role whose post the owner owes; none for a park.
     #[serde(default)]
-    pub asked_by: String,
+    pub(crate) asked_by: String,
     #[serde(default)]
-    pub last_at: i64,
+    pub(crate) last_at: i64,
     /// A park the owner takes: its ticket, why it stopped and when it parked
     /// (`kind` is `park`). It opens the ticket's page.
     #[serde(default)]
-    pub ticket: Option<String>,
+    pub(crate) ticket: Option<String>,
     /// The current title of the root's ticket; none without a ticket the console can read.
     #[serde(default)]
-    pub ticket_title: Option<String>,
+    pub(crate) ticket_title: Option<String>,
     #[serde(default)]
-    pub reason: Option<String>,
+    pub(crate) reason: Option<String>,
     #[serde(default)]
-    pub since: Option<i64>,
+    pub(crate) since: Option<i64>,
     /// Its piece of work or stream; none for General.
     #[serde(default)]
-    pub work: Option<String>,
+    pub(crate) work: Option<String>,
     /// Where the thread is, as the thread read's `place`; empty for a park.
     #[serde(default)]
-    pub place: String,
+    pub(crate) place: String,
     /// `question`, `alert` or `park`: an alert or a question may be dismissed, a park may not.
     #[serde(default)]
-    pub kind: String,
+    pub(crate) kind: String,
     /// The newest post's id; in a standing topic, its newest unread post's.
     #[serde(default)]
-    pub last_id: Option<u64>,
+    pub(crate) last_id: Option<u64>,
     /// Unread by its posts or by the owner's mark.
     #[serde(default)]
-    pub unread: bool,
+    pub(crate) unread: bool,
     /// The role, when the thread is that role's standing topic with the owner (t-1169).
     #[serde(default)]
-    pub direct_role: Option<String>,
+    pub(crate) direct_role: Option<String>,
     /// In a standing topic, the thread inside the conversation its newest unread post is in.
     #[serde(default)]
-    pub direct_thread: Option<super::inbox::DirectThread>,
+    pub(crate) direct_thread: Option<super::inbox::DirectThread>,
 }
 
 impl Owed {
     /// The role whose Direct conversation this row is, from the read's `direct_role`.
-    pub fn direct(&self) -> Option<&str> {
+    pub(crate) fn direct(&self) -> Option<&str> {
         self.direct_role.as_deref().filter(|r| !r.is_empty())
     }
 
     /// Whether the thread is in a Direct conversation: a standing topic, or one with no
     /// channel that `yardd` places with a role rather than in General.
-    pub fn in_direct(&self) -> bool {
+    pub(crate) fn in_direct(&self) -> bool {
         self.direct().is_some()
             || (self.work.is_none() && !matches!(self.place.as_str(), "" | "General"))
     }
 
-    pub fn alert(&self) -> bool {
+    pub(crate) fn alert(&self) -> bool {
         self.kind == "alert"
     }
 
     /// A row the owner may dismiss without answering: an alert, or a question, which yardd
     /// resolves with "Dismissed by the owner" and no answer (console-api.md, Dismiss).
-    pub fn dismissable(&self) -> bool {
+    pub(crate) fn dismissable(&self) -> bool {
         self.alert() || self.kind == "question"
     }
 
     /// A park the owner takes, which opens its ticket and no thread.
-    pub fn park(&self) -> bool {
+    pub(crate) fn park(&self) -> bool {
         self.kind == "park"
     }
 }
 
 /// `POST <origin>/api/needs-you/dismiss` with the alerts and questions `topics` names, a session write. The
 /// console's words come back: "Dismissed <n> alerts".
-pub fn dismiss(fetch: &dyn Fetch, origin: &str, topics: &[u64]) -> Result<String, WriteError> {
+pub(crate) fn dismiss(
+    fetch: &dyn Fetch,
+    origin: &str,
+    topics: &[u64],
+) -> Result<String, WriteError> {
     let body = serde_json::json!({ "topics": topics });
     let url = format!("{origin}/api/needs-you/dismiss");
     write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|w| w.text)

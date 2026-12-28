@@ -22,8 +22,7 @@ use yard::ports::job_runner::{JobHandle, JobKind, JobRunner, JobState};
 use yard::store::{NewTicket, Store, TicketKind};
 use yard::types::Tier;
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 const SESSION: &str = "s_36e63d22c39750e1";
 
@@ -532,6 +531,7 @@ fn a_review_and_a_verify_job_on_each_harness_keep_the_picked_harness() {
         provider: format!("model:{model}"),
         quota_key: None,
         harness: Some(harness.to_string()),
+        equal: false,
     };
     let harness = |prefix: &str| Harness {
         program: "true".to_string(),
@@ -589,6 +589,7 @@ fn a_review_and_a_verify_job_on_each_harness_keep_the_picked_harness() {
                 builder: None,
                 tier,
                 repair: None,
+                check_log: None,
                 conflict: None,
                 merge_review: None,
                 activation: None,

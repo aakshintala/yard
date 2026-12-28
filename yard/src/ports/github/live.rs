@@ -9,7 +9,7 @@ mod artifact;
 mod auth;
 pub(crate) use auth::check_key;
 mod fix_runs;
-pub use fix_runs::is_cancel_unconfirmed;
+pub(crate) use fix_runs::is_cancel_unconfirmed;
 mod main_read;
 mod port;
 mod reads;
@@ -35,9 +35,10 @@ use serde_json::{Value, json};
 use ureq::http::{Request, Response};
 
 use super::{
-    BaseCi, Check, CheckState, CommentWrite, FailedLog, FailedRuns, FailedTestPattern, GitHub,
-    Issue, IssueClose, IssueComment, IssueState, IssueWrite, Mergeable, NewIssue, OpenPr,
-    PolledIssue, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus, RunAttempt, Squash,
+    BaseCi, Check, CheckState, CommentWrite, ExternalIssue, ExternalState, FailedLog, FailedRuns,
+    FailedTestPattern, GitHub, Issue, IssueClose, IssueComment, IssueState, IssueWrite, JobFailure,
+    Mergeable, NewIssue, OpenPr, PolledIssue, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus,
+    RunAttempt, Squash,
 };
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
@@ -46,14 +47,14 @@ use crate::types::{CommitSha, IssueNumber, LockWatch, PrNumber, TicketId, Timest
 
 /// The commit status context the review status is posted under. The ruleset
 /// on `main` requires it, pinned to the reviewer App.
-pub const REVIEW_CONTEXT: &str = "yard/review";
+pub(crate) const REVIEW_CONTEXT: &str = "yard/review";
 
 /// The longest a post or merge under the review gate takes, token and
 /// installation lookups, rate-limit sleeps and retries included: what `yard
 /// review trust-on` waits for, at most. A gated call starts no request after
 /// [`GATED_START_BEFORE`] and each of its requests ends within
 /// [`GATED_REQUEST_TIMEOUT`], so the whole call ends within this.
-pub const GITHUB_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const GITHUB_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long one request of a gated call may take.
 const GATED_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -87,32 +88,25 @@ const SCOPED_HELD: Duration = Duration::from_secs(70 * 60);
 /// One GitHub App: its id and where its private key file is. The key is read
 /// from the file each time a token is made, and never logged.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AppConfig {
-    pub app_id: u64,
+pub(crate) struct AppConfig {
+    pub(crate) app_id: u64,
     /// The key file, or why there is none (`key_credential` with no
     /// `$CREDENTIALS_DIRECTORY`): a call that needs it fails with this.
-    pub key_path: Result<PathBuf, String>,
+    pub(crate) key_path: Result<PathBuf, String>,
 }
 
 /// An installation token as GitHub made it: what `yard gh-token` answers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GhToken {
-    pub token: String,
+pub(crate) struct GhToken {
+    pub(crate) token: String,
     /// When it stops working: the ISO 8601 UTC time GitHub gives.
-    pub expires_at: String,
+    pub(crate) expires_at: String,
 }
 
-/// Asks `yardd` for a token on a repo: `yard gh-token` over the socket.
-pub type FetchToken = Box<dyn Fn(&str) -> Result<GhToken, PortError>>;
-
 /// Where the agents App's installation tokens come from.
-pub enum TokenSource {
+pub(crate) enum TokenSource {
     /// The App's key, in `yardd`: a JWT signed with it buys each token.
     Key(AppConfig),
-    /// `yard gh-token`, in a worker, which holds no key. `login` is the
-    /// login the App's own comments carry (`<slug>[bot]`): finding it needs
-    /// the key.
-    GhToken { fetch: FetchToken, login: String },
     /// No `[github]`: neither App has a key, and no request is sent.
     NotConnected,
 }
@@ -121,29 +115,26 @@ impl std::fmt::Debug for TokenSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             TokenSource::Key(app) => f.debug_tuple("Key").field(app).finish(),
-            TokenSource::GhToken { login, .. } => {
-                f.debug_struct("GhToken").field("login", login).finish()
-            }
             TokenSource::NotConnected => f.write_str("NotConnected"),
         }
     }
 }
 
 #[derive(Debug)]
-pub struct LiveConfig {
+pub(crate) struct LiveConfig {
     /// The API root, `https://api.github.com` for github.com.
-    pub api: String,
+    pub(crate) api: String,
     /// The branch PRs are opened against.
     pub base_branch: String,
     /// Opens, reads and merges PRs.
-    pub agents: TokenSource,
+    pub(crate) agents: TokenSource,
     /// Posts the review status and nothing else.
-    pub reviewer: AppConfig,
+    pub(crate) reviewer: AppConfig,
 }
 
 /// Called once for every request sent, retries included. A failure is
 /// reported on stderr once; it never fails the call.
-pub type CallLog = Box<dyn Fn(&GithubCall) -> Result<(), StoreError>>;
+pub(crate) type CallLog = Box<dyn Fn(&GithubCall) -> Result<(), StoreError>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum App {
@@ -178,6 +169,12 @@ struct Caches {
     /// Installation ids by App and repo; they do not change.
     installations: HashMap<(App, String), Installation>,
     tokens: HashMap<(App, String), Token>,
+    /// Immutable Actions job metadata, bounded across all adapters.
+    jobs: HashMap<(String, i64), (RunAttempt, Option<String>)>,
+    /// Latest completed workflow results and hourly history scan, per base.
+    main_runs: HashMap<(String, String), main_read::FinishedCache>,
+    /// A finished main run's failed logs, by repo, run and attempt.
+    run_logs: HashMap<(String, i64, u32), Vec<crate::ports::github::FailedLog>>,
     /// Tokens never used for a request again: those `yard gh-token` handed
     /// out, and those renewed or dropped from `tokens`. Text yard sends may
     /// still hold one, so each is held until it has expired, for
@@ -217,7 +214,7 @@ impl TokenCache {
 
     /// Every cached token, and every scoped, renewed or dropped one still
     /// held at `now`: the values redaction must remove from any text.
-    pub fn held(&self, now: Timestamp) -> Vec<String> {
+    pub(crate) fn held(&self, now: Timestamp) -> Vec<String> {
         let caches = self.0.caches.lock().unwrap_or_else(PoisonError::into_inner);
         let scoped = caches.scoped.iter().filter(|held| now < held.renew_at);
         caches
@@ -231,13 +228,15 @@ impl TokenCache {
 
 #[derive(Default)]
 struct Shared {
+    main_verdict_runs: super::main_run_cache::MainRunCache,
+    main_state: super::main_state_cache::MainStateCache,
     caches: Mutex<Caches>,
     /// Held while a token is made, so passes that find the same token missing
     /// make one between them.
     minting: Mutex<()>,
 }
 
-pub struct LiveGitHub {
+pub(crate) struct LiveGitHub {
     config: LiveConfig,
     http: ureq::Agent,
     /// The agent of a gated call: its requests time out sooner.
@@ -276,6 +275,9 @@ pub struct LiveGitHub {
 struct Attempt {
     status: Option<u16>,
     remaining: Option<i64>,
+    rate_limit: Option<i64>,
+    rate_reset: Option<i64>,
+    rate_resource: Option<String>,
     result: Result<(Answer, Option<Duration>), PortError>,
 }
 
@@ -346,6 +348,14 @@ impl Answer {
 
 fn failed(message: String) -> PortError {
     PortError::Failed {
+        port: "github",
+        message,
+    }
+}
+
+/// A merge was sent and got no clear answer.
+fn unknown(message: String) -> PortError {
+    PortError::Unknown {
         port: "github",
         message,
     }

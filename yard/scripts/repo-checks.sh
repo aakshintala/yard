@@ -9,6 +9,7 @@
 #   sh yard/scripts/repo-checks.sh [<check>...]
 # Each check named runs, default all, in this order:
 #   merge-check  no two migrations at one version (`migration_clashes`, below),
+#                warn when more than 50 migrations follow the baseline,
 #                then scripts/merge-check.sh's clippy on the merged tree when
 #                main has moved (its header has the rule; CARGO names its cargo)
 #   leak-scan    `leak_scan`, below, on harness/tests/streams
@@ -17,8 +18,8 @@
 #   release      the release jobs and their push-to-main conditions remain in CI
 #   briefs       the briefs carry the phrases their jobs depend on
 #   fixtures     each GitHub fixture is replayed by a test in replay.rs
-#   hermetic     scripts/hermetic.sh, the hermetic-test lint (its header owns
-#                the rule): perl, no build
+#   hermetic     scripts/hermetic.sh, the hermetic-test lint, and the
+#                literal-main source scan: no build
 #   features     no dev-dependency changes the features of a package the
 #                normal build uses (t-851): `cargo tree` (CARGO names its
 #                cargo, default `cargo`), no build. `cargo test` resolves
@@ -424,6 +425,10 @@ check_merge_check() {
     echo "yard/src/store/migrations:1: no migrations"
     return 1
   fi
+  migration_count=$(awk '$0 != "0000_baseline.sql" { n++ } END { print n+0 }' "$scratch/migrations")
+  if [ "$migration_count" -gt 50 ]; then
+    echo "yard/src/store/migrations:1: warning: $migration_count migrations follow the baseline; a squash is due (contracts.md, Migrations)"
+  fi
   if ! migration_clashes yard/src/store/migrations yard/src/store/migration_checks.rs "$scratch/migrations"; then
     echo "Rename the newer migration to a version after every migration on the base branch:"
     echo "the UTC time it is written, as YYYYMMDDHHMM (contracts.md, Migrations)."
@@ -577,6 +582,11 @@ check_deploy() {
 [Service];;lacks;;token
 
 = yard/deploy/INSTALL.md
+# The check machine's two scripts and the root-owned Fiber binary they install
+# are named where section 14 says what they do.
+## 14. Check machine;;has;;setup-check-machine.sh
+## 14. Check machine;;has;;prepare-check.sh
+## 14. Check machine;;has;;/opt/yard-check/fiber
 # An upgrade that only replaced the binaries would leave the installed unit
 # without the settings the new one ships.
 ## Upgrade;;has;;deploy/systemd/yardd.service /etc/systemd/system/
@@ -719,9 +729,9 @@ check_briefs() {
 upto:## How to end;;words<;;150
 *;;has;;`yard slot run --
 
-# Both question briefs carry the description check of
-# docs/design/descriptions.md section 3 word for word, and the brief asks for
-# it in the form's `description`.
+# The question brief carries the description check of
+# docs/design/descriptions.md section 3 word for word, and asks for it in the
+# form's `description`. The task supplement is sent with it, not a second copy.
 = yard/docs/design/descriptions.md
 *;;has;;> Does the ticket say
 
@@ -729,21 +739,20 @@ upto:## How to end;;words<;;150
 *;;carries;;yard/docs/design/descriptions.md;;> Does the ticket say
 *;;has;;`description`: `ok`, `problem`, `after` or `problem,after`
 
-= yard/briefs/questions-task.md
-*;;carries;;yard/docs/design/descriptions.md;;> Does the ticket say
-
-# The activation preamble's Replies: post only when you add something;
-# `--ask` is for a role that must act or answer, else `--fyi`; a reply to a
-# role's question reaches it unnamed; ask one question
-# (console-api.md, the board).
+# When to post: the activation preamble says it short and `yard guide
+# channel` in full: post only when you add something; `--ask` is for a role
+# that must act or answer, else `--fyi`; a reply to a role's question reaches
+# it unnamed; ask one question (console-api.md, the board).
 = yard/briefs/activation.md
-para:## Replies;;lines;;2
-para:## Replies;;starts;;1;;Post only when you add something.
-para:## Replies;;contains;;1;;Do not acknowledge
-para:## Replies;;contains;;2;;`--ask` a role only to act or answer
-para:## Replies;;contains;;2;;else `--fyi`
-para:## Replies;;contains;;2;;a reply to a role's question reaches it unnamed
-para:## Replies;;contains;;2;;one question
+*;;has;;Post only to add something.
+*;;has;;`--ask` a role only to act or answer, else `--fyi`
+
+= yard/briefs/guides.md
+from:Post only when you add something.;;contains;;1;;Do not acknowledge
+from:Post only when you add something.;;contains;;1;;`--ask` a role only to act or answer
+from:Post only when you add something.;;contains;;1;;else `--fyi`
+from:Post only when you add something.;;contains;;1;;a reply to a role's question reaches it unnamed
+from:Post only when you add something.;;contains;;1;;one question
 EOF
 }
 
@@ -774,11 +783,13 @@ check_fixtures() {
   ' "$src" "$scratch/fixtures"
 }
 
-# The lint names files from yard/; this names them from the root.
+# The hermetic check also runs the literal-main source scan: live lane checks
+# already select this check, and both scanners must read the current checkout.
 check_hermetic() {
   out=$(bash yard/scripts/hermetic.sh yard 2>&1)
   hermetic_status=$?
   [ -n "$out" ] && printf '%s\n' "$out" | sed 's|^\([^ :]*\.rs:[0-9]*:\)|yard/\1|'
+  python3 -B yard/scripts/literal-main.py || hermetic_status=$?
   return "$hermetic_status"
 }
 

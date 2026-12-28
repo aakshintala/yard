@@ -1457,11 +1457,11 @@ fn a_standup_turn_past_the_cache_ttl_starts_fresh() {
 }
 
 /// The cache TTL is the harness's: a claude session is warm for an hour, so
-/// 40 minutes after the improve run it resumes; a Fiber or Muse one for
+/// 40 minutes after the improve run it resumes; a Fiber one for
 /// half an hour, so it starts fresh.
 #[test]
 fn a_standup_turn_40_minutes_after_resumes_on_claude_and_starts_fresh_elsewhere() {
-    for (harness, resumes) in [("claude", true), ("fiber", false), ("muse", false)] {
+    for (harness, resumes) in [("claude", true), ("fiber", false)] {
         let mut h = two("");
         for (name, entry) in h.config.harness.iter_mut() {
             entry.models.retain(|model| model != "model-a");
@@ -1478,14 +1478,14 @@ fn a_standup_turn_40_minutes_after_resumes_on_claude_and_starts_fresh_elsewhere(
 
 /// A model no harness serves is taken at the shorter TTL.
 #[test]
-fn the_cache_ttl_of_a_model_no_harness_serves_is_half_an_hour() {
+fn the_cache_ttl_of_a_model_no_harness_serves_is_five_minutes() {
     let mut h = two("");
     let hour = Duration::from_secs(60 * 60);
     assert_eq!(cache_ttl(&h.config, "model-a"), hour);
     for entry in h.config.harness.values_mut() {
         entry.models.retain(|model| model != "model-a");
     }
-    assert_eq!(cache_ttl(&h.config, "model-a"), hour / 2);
+    assert_eq!(cache_ttl(&h.config, "model-a"), Duration::from_secs(5 * 60));
     let (_, root) = opened_after(&mut h, Duration::from_secs(40 * 60));
     assert!(!turn(&h, OTHER, root.id).resumed);
 }

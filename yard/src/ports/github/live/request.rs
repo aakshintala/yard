@@ -3,18 +3,24 @@
 
 use super::*;
 
+/// The route of the merge request, the one call whose lost answer matters
+/// after the call: see [`PortError::Unknown`].
+pub(super) const MERGE_ROUTE: &str = "/repos/{owner}/{repo}/pulls/{pull_number}/merge";
+
+/// Only installation core responses describe the installation's allowance.
+pub(super) enum RequestAuth<'a> {
+    Installation(&'a str),
+    App(&'a str),
+}
+
 impl LiveGitHub {
-    /// The key of `app`. The agents App has none in a worker, and neither
-    /// has one with no `[github]`.
+    /// The key of `app`. Neither App has one with no `[github]`.
     pub(super) fn app(&self, app: App) -> Result<&AppConfig, PortError> {
         match (app, &self.config.agents) {
             (_, TokenSource::NotConnected) => {
                 Err(failed(crate::ports::github::NOT_CONNECTED.to_string()))
             }
             (App::Agents, TokenSource::Key(config)) => Ok(config),
-            (App::Agents, TokenSource::GhToken { .. }) => Err(failed(
-                "the agents App's key is in yardd, not here".to_string(),
-            )),
             (App::Reviewer, _) => Ok(&self.config.reviewer),
         }
     }
@@ -32,7 +38,14 @@ impl LiveGitHub {
         body: Option<&Value>,
     ) -> Result<Answer, PortError> {
         let token = self.token(app, repo)?;
-        let answer = self.send(app, &token, method, route, path, body)?;
+        let answer = self.send(
+            app,
+            RequestAuth::Installation(&token),
+            method,
+            route,
+            path,
+            body,
+        )?;
         if answer.status != 401 {
             return Ok(answer);
         }
@@ -43,7 +56,14 @@ impl LiveGitHub {
             }
         }
         let token = self.token(app, repo)?;
-        self.send(app, &token, method, route, path, body)
+        self.send(
+            app,
+            RequestAuth::Installation(&token),
+            method,
+            route,
+            path,
+            body,
+        )
     }
 
     /// A request authenticated with a JWT as `app`. Each JWT is signed just
@@ -62,11 +82,11 @@ impl LiveGitHub {
             .as_ref()
             .map_err(|why| failed(format!("the key for App {}: {why}", config.app_id)))?;
         let sign = || auth::jwt(app.name(), config.app_id, key_path, self.clock.as_ref());
-        let answer = self.send(app, &sign()?, method, route, path, body)?;
+        let answer = self.send(app, RequestAuth::App(&sign()?), method, route, path, body)?;
         if answer.status != 401 {
             return Ok(answer);
         }
-        self.send(app, &sign()?, method, route, path, body)
+        self.send(app, RequestAuth::App(&sign()?), method, route, path, body)
     }
 
     /// The installation token for `app` on `repo`: the cached one until it is
@@ -90,10 +110,7 @@ impl LiveGitHub {
             return Ok(value);
         }
         let now = self.clock.now();
-        let value = match (app, &self.config.agents) {
-            (App::Agents, TokenSource::GhToken { fetch, .. }) => fetch(repo)?.token,
-            _ => self.access_token(app, repo, None)?.token,
-        };
+        let value = self.access_token(app, repo, None)?.token;
         let token = Token {
             value: value.clone(),
             renew_at: now.plus(TOKEN_LIFE),
@@ -111,7 +128,11 @@ impl LiveGitHub {
     /// is kept in the cache, for [`GitHub::held_tokens`] only.
     /// A token whose issuing calls could not be logged is withheld: every
     /// token has an actor-attributed record.
-    pub fn scoped_token(&self, repo: &str, permissions: &Value) -> Result<GhToken, PortError> {
+    pub(crate) fn scoped_token(
+        &self,
+        repo: &str,
+        permissions: &Value,
+    ) -> Result<GhToken, PortError> {
         *self.log_error.borrow_mut() = None;
         let issued = self.access_token(App::Agents, repo, Some(permissions))?;
         if let Some(error) = self.log_error.borrow_mut().take() {
@@ -193,12 +214,16 @@ impl LiveGitHub {
     pub(super) fn send(
         &self,
         app: App,
-        bearer: &str,
+        auth: RequestAuth<'_>,
         method: &'static str,
         route: &'static str,
         path: &str,
         body: Option<&Value>,
     ) -> Result<Answer, PortError> {
+        let (bearer, installation_token) = match auth {
+            RequestAuth::Installation(token) => (token, true),
+            RequestAuth::App(token) => (token, false),
+        };
         let url = format!("{}{path}", self.config.api.trim_end_matches('/'));
         let mut attempt = 0;
         // All the retries of one call sleep no longer than this in total, so a
@@ -230,17 +255,31 @@ impl LiveGitHub {
                 route: route.to_string(),
                 status: sent.status,
                 remaining: sent.remaining,
+                rate_limit: sent.rate_limit,
+                rate_reset: sent.rate_reset,
+                rate_resource: sent.rate_resource,
+                installation_token: Some(installation_token),
                 ticket: self.ticket.get(),
                 actor: self.actor.clone(),
                 outcome: None,
             });
-            let (answer, wait) = sent.result?;
+            let merges = route == MERGE_ROUTE;
+            let (answer, wait) = match sent.result {
+                // The request went and its answer did not come: GitHub may
+                // still merge, so a merge is never sent again from here.
+                Err(error) if merges => return Err(unknown(error.to_string())),
+                sent => sent?,
+            };
             if answer.status >= 500 {
-                return Err(unavailable(format!(
+                let message = format!(
                     "{method} {route}: GitHub answered {}: {}",
                     answer.status,
                     answer.message()
-                )));
+                );
+                return Err(match merges {
+                    true => unknown(message),
+                    false => unavailable(message),
+                });
             }
             match wait {
                 Some(wait)
@@ -360,12 +399,18 @@ pub(super) fn attempt(
             return Attempt {
                 status: None,
                 remaining: None,
+                rate_limit: None,
+                rate_reset: None,
+                rate_resource: None,
                 result: Err(error),
             };
         }
     };
     let status = response.status().as_u16();
     let remaining = header(&response, "x-ratelimit-remaining");
+    let rate_limit = header(&response, "x-ratelimit-limit");
+    let rate_reset = header(&response, "x-ratelimit-reset");
+    let rate_resource = header(&response, "x-ratelimit-resource");
     let wait = rate_limit_wait(clock, &response);
     let header_wait = header_wait(clock, &response);
     let last_page = header::<String>(&response, "link").and_then(|link| last_page(&link));
@@ -408,6 +453,9 @@ pub(super) fn attempt(
     Attempt {
         status: Some(status),
         remaining,
+        rate_limit,
+        rate_reset,
+        rate_resource,
         result,
     }
 }

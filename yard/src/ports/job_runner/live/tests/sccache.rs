@@ -277,9 +277,9 @@ fn a_slow_probe_still_starts_the_job_under_the_products_limit() {
         crate::ports::job_runner::live::sccache::START_WAIT
     );
     assert!(runner.sccache_wait > Duration::from_secs(3));
-    // The limit reaches the probe: a 4 s limit lets a 3.3 s probe finish,
-    // which any cap at the old 3 s would kill.
-    let runner = runner.with_sccache_wait(Duration::from_secs(4));
+    // The limit reaches the probe: a 24 s limit lets a 3.3 s probe finish,
+    // even on a slow runner, while a cap at the old 3 s would kill it.
+    let runner = runner.with_sccache_wait(Duration::from_secs(24));
     let job = runner
         .start("t-3-check-1-1", &setup.spec(JobKind::Check))
         .unwrap();
@@ -526,6 +526,8 @@ fn an_activations_plain_yard_is_the_running_build() {
     let spec = JobSpec {
         brief: "## How an activation works\n\nThe brief.\n".to_string(),
         activation: Some(crate::ports::job_runner::ActivationJob {
+            warm_up: false,
+            command_output_max_chars: None,
             outputs: None,
             id: 9,
             model: "example/role:high".to_string(),

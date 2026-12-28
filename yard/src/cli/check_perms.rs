@@ -19,14 +19,14 @@ use crate::config::Config;
 use crate::worker::WorkerConfig;
 
 /// Where the box keeps the App keys systemd loads (INSTALL.md section 5).
-pub const CREDENTIALS: &str = "/etc/yard/credentials";
+pub(crate) const CREDENTIALS: &str = "/etc/yard/credentials";
 
 /// The users INSTALL.md makes. `yard-role-<name>` is matched by prefix.
 pub const YARD: &str = "yard";
 pub const LANE: &str = "yard-lane";
 pub const WORKER: &str = "yard-worker";
 pub const ROOT: &str = "root";
-pub const ROLE_PREFIX: &str = "yard-role-";
+pub(crate) const ROLE_PREFIX: &str = "yard-role-";
 
 /// Users and groups by name and id: the system's, or a test's.
 pub trait Accounts {
@@ -35,10 +35,16 @@ pub trait Accounts {
     fn group(&self, name: &str) -> Option<u32>;
     fn user_name(&self, uid: u32) -> Option<String>;
     fn group_name(&self, gid: u32) -> Option<String>;
+    fn home(&self, _name: &str) -> Option<PathBuf> {
+        None
+    }
+    fn groups(&self, _name: &str) -> Option<Vec<u32>> {
+        None
+    }
 }
 
 /// The system's users and groups.
-pub struct System;
+pub(crate) struct System;
 
 impl Accounts for System {
     fn user(&self, name: &str) -> Option<(u32, u32)> {
@@ -52,6 +58,12 @@ impl Accounts for System {
     }
     fn group_name(&self, gid: u32) -> Option<String> {
         crate::accounts::group_name(gid)
+    }
+    fn home(&self, name: &str) -> Option<PathBuf> {
+        crate::accounts::home(name)
+    }
+    fn groups(&self, name: &str) -> Option<Vec<u32>> {
+        crate::accounts::groups(name)
     }
 }
 
@@ -71,9 +83,9 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
     pub label: String,
-    pub path: Option<PathBuf>,
+    pub(crate) path: Option<PathBuf>,
     /// `owner mode`, or `owner:group mode` for the socket.
-    pub expected: String,
+    pub(crate) expected: String,
     pub outcome: Outcome,
 }
 
@@ -97,6 +109,7 @@ impl std::fmt::Display for Line {
 /// Who a path must belong to.
 enum Owner {
     User(&'static str),
+    Named(String),
     /// Any `yard-role-<name>`.
     Role,
 }
@@ -105,6 +118,7 @@ impl Owner {
     fn shown(&self) -> String {
         match self {
             Owner::User(name) => name.to_string(),
+            Owner::Named(name) => name.clone(),
             Owner::Role => format!("{ROLE_PREFIX}<name>"),
         }
     }
@@ -316,6 +330,81 @@ pub fn lines(
         ),
         None => skipped(label, None, format!("{ROLE_PREFIX}<name> 0600"), "not set"),
     });
+    for (name, role) in config.roles.iter().flatten() {
+        let Some(account) = &role.account else {
+            continue;
+        };
+        let label = format!("role {name} home");
+        match accounts.home(account) {
+            Some(home) => out.push(check(
+                plain(&label, &home, Owner::Named(account.clone()), 0o700),
+                accounts,
+            )),
+            None => out.push(Line {
+                label,
+                path: None,
+                expected: format!("{account} 0700"),
+                outcome: Outcome::CannotCheck(format!("no home for {account}")),
+            }),
+        }
+        let label = format!("role {name} runner socket");
+        let Some(socket) = role.runner_socket() else {
+            continue;
+        };
+        match accounts.group(account) {
+            Some(gid) => out.push(check(
+                Want {
+                    group: Some((gid, account.clone())),
+                    socket: true,
+                    ..plain(&label, &socket, Owner::Named(account.clone()), 0o660)
+                },
+                accounts,
+            )),
+            None => out.push(Line {
+                label,
+                path: Some(socket),
+                expected: format!("{account}:{account} 0660"),
+                outcome: Outcome::CannotCheck(format!("no group {account}")),
+            }),
+        }
+        let label = format!("role {name} groups");
+        let expected = format!("{account}, yard-clients only");
+        let outcome = match (
+            accounts.groups(account),
+            accounts.group(account),
+            accounts.group("yard-clients"),
+        ) {
+            (Some(groups), Some(own), Some(clients)) => {
+                if groups.contains(&own)
+                    && groups.contains(&clients)
+                    && !accounts
+                        .group("yard")
+                        .is_some_and(|gid| groups.contains(&gid))
+                    && !accounts
+                        .group("yard-worker")
+                        .is_some_and(|gid| groups.contains(&gid))
+                    && groups.iter().all(|g| *g == own || *g == clients)
+                {
+                    Outcome::Ok
+                } else {
+                    Outcome::Mismatch(format!(
+                        "groups {:?}",
+                        groups
+                            .iter()
+                            .map(|g| accounts.group_name(*g).unwrap_or_else(|| g.to_string()))
+                            .collect::<Vec<_>>()
+                    ))
+                }
+            }
+            _ => Outcome::CannotCheck("cannot resolve account or required groups".to_string()),
+        };
+        out.push(Line {
+            label,
+            path: None,
+            expected,
+            outcome,
+        });
+    }
     out
 }
 
@@ -332,6 +421,10 @@ fn check(want: Want, accounts: &dyn Accounts) -> Line {
     };
     let uid = match &want.owner {
         Owner::User(name) => match accounts.user(name) {
+            Some((uid, _)) => Some(uid),
+            None => return line(Outcome::CannotCheck(format!("no {name} user"))),
+        },
+        Owner::Named(name) => match accounts.user(name) {
             Some((uid, _)) => Some(uid),
             None => return line(Outcome::CannotCheck(format!("no {name} user"))),
         },
@@ -381,7 +474,7 @@ fn check(want: Want, accounts: &dyn Accounts) -> Line {
 }
 
 /// 1 on any mismatch, else 2 on any path that could not be checked, else 0.
-pub fn exit_code(lines: &[Line]) -> u8 {
+pub(crate) fn exit_code(lines: &[Line]) -> u8 {
     let any = |pick: fn(&Outcome) -> bool| lines.iter().any(|line| pick(&line.outcome));
     if any(|outcome| matches!(outcome, Outcome::Mismatch(_))) {
         1

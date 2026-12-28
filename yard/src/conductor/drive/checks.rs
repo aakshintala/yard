@@ -28,6 +28,25 @@ pub(super) fn fail_flaky(result: &mut JobResult) {
 }
 
 impl Conductor<'_> {
+    /// A local check qualifies only when every failure is attributed to a
+    /// matching test output and main's newest decided head does not fail it.
+    pub(super) fn local_fix_first(&self, ticket: &Ticket, output: &JobOutput, log: &str) -> bool {
+        let Some(pattern) = self
+            .settings()
+            .local_fix_first_pattern()
+            .and_then(|p| p.compile_for("local_fix_first_pattern").ok())
+        else {
+            return false;
+        };
+        if !check_repeat::local_fix_first(output, log, &pattern) {
+            return false;
+        }
+        let JobOutput::Check { failed, .. } = output else {
+            return false;
+        };
+        self.local_tests_clear_on_main(ticket, failed)
+    }
+
     /// Tests whose merged fix is not in this head's history.
     pub(super) fn lacks_fix(
         &self,
@@ -96,8 +115,9 @@ impl Conductor<'_> {
         let github = self.code_host.for_ticket(ticket.id);
         let mut tests = Vec::new();
         // A measure never holds a park: logs that cannot be read name no test.
-        for FailedLog { job, log, .. } in
-            github.failed_logs(&ticket.repo, commit).unwrap_or_default()
+        for FailedLog { job, log, .. } in github
+            .ended_failed_logs(&ticket.repo, commit)
+            .unwrap_or_default()
         {
             if failed.iter().any(|check| check.name == job) {
                 tests.extend(crate::ports::github::log_failed_tests(
@@ -132,6 +152,12 @@ impl Conductor<'_> {
             Seen::Ci => ("ci".to_string(), "ci", "in CI", None),
             Seen::Local(job) => (self.host.clone(), "local", "in the local check", Some(job)),
         };
+        // A gate's failure and a cancelled run's are no flake of CI's.
+        let tests = match seen {
+            Seen::Ci => self.sightable(ticket, commit, tests)?,
+            Seen::Local(_) => tests.to_vec(),
+        };
+        let tests = tests.as_slice();
         let mut file = Vec::new();
         let mut then = Vec::new();
         for test in tests {
@@ -176,6 +202,64 @@ impl Conductor<'_> {
             &lacks,
         )?;
         Ok(())
+    }
+
+    /// Of `names` that failed in CI on `commit`, those that may sight,
+    /// file or reopen a flake: not a job of the repo's `gate_jobs`, and not
+    /// a name that only gates and cancelled runs failed.
+    pub(super) fn sightable(
+        &self,
+        ticket: &Ticket,
+        commit: &CommitSha,
+        names: &[String],
+    ) -> Result<Vec<String>, ConductorError> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let gates = self.settings().gate_jobs();
+        // A gate by name: `job:<gate>`, or a verdict's `<gate>: <test>`.
+        let gate = |name: &str| {
+            gates.iter().any(|gate| {
+                name.strip_prefix("job:") == Some(gate)
+                    || name
+                        .strip_prefix(gate.as_str())
+                        .is_some_and(|rest| rest.starts_with(": "))
+            })
+        };
+        let jobs = self
+            .code_host
+            .for_ticket(ticket.id)
+            .job_failures(&ticket.repo, commit)?;
+        Ok(names
+            .iter()
+            .filter(|name| {
+                let identity = crate::conductor::test_identity(name);
+                let failed_in = jobs.iter().filter(|job| {
+                    job.names
+                        .iter()
+                        .any(|n| crate::conductor::test_identity(n) == identity)
+                });
+                let mut excluded = failed_in
+                    .map(|job| job.cancelled || gates.contains(&job.job))
+                    .peekable();
+                let only_excluded = excluded.peek().is_some() && excluded.all(|yes| yes);
+                !gate(name) && !only_excluded
+            })
+            .cloned()
+            .collect())
+    }
+
+    /// Whether every failure on `commit` was a cancelled run's.
+    pub(super) fn only_cancelled(
+        &self,
+        ticket: &Ticket,
+        commit: &CommitSha,
+    ) -> Result<bool, ConductorError> {
+        let jobs = self
+            .code_host
+            .for_ticket(ticket.id)
+            .job_failures(&ticket.repo, commit)?;
+        Ok(!jobs.is_empty() && jobs.iter().all(|job| job.cancelled))
     }
 
     /// Each test main's quarantine names, with its ticket, as main holds it
@@ -269,21 +353,42 @@ impl Conductor<'_> {
         } else {
             None
         };
+        let build_failed: Vec<String> = if verdict.is_some() {
+            self.store
+                .events(ticket.id)?
+                .iter()
+                .filter(|event| event.name == crate::store::VERDICT_POSTED)
+                .filter_map(|event| {
+                    serde_json::from_value::<super::ci_verdict::Posted>(event.payload.clone()).ok()
+                })
+                .filter(|posted| posted.head == commit.0)
+                .flat_map(|posted| {
+                    posted
+                        .failures
+                        .build_failed
+                        .into_iter()
+                        .map(|test| test.test)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         Ok(tests
             .iter()
             .filter(|test| {
                 let name = crate::conductor::test_identity(test);
-                !verdict.as_ref().is_some_and(|verdict| {
-                    verdict
-                        .failures
-                        .tests
-                        .iter()
-                        .any(|failed| failed.test == name)
-                        || verdict
-                            .forgiven
+                !build_failed.iter().any(|failed| failed == name)
+                    && !verdict.as_ref().is_some_and(|verdict| {
+                        verdict
+                            .failures
+                            .tests
                             .iter()
-                            .any(|failed| crate::conductor::test_identity(failed) == name)
-                })
+                            .any(|failed| failed.test == name)
+                            || verdict
+                                .forgiven
+                                .iter()
+                                .any(|failed| crate::conductor::test_identity(failed) == name)
+                    })
             })
             .cloned()
             .collect())
@@ -515,6 +620,7 @@ impl Conductor<'_> {
             builder: None,
             tier: self.tier(ticket.id, Step::Command, JobKind::Check)?,
             repair: None,
+            check_log: None,
             conflict: None,
             merge_review: None,
             activation: None,
@@ -816,8 +922,12 @@ impl Conductor<'_> {
         // A format or lint failure, or one that failed again on the merge of
         // main made for it, is the change's own: no merge of main fixes it,
         // so it goes on to the repair with none (t-1226).
-        let failures = check_repeat::check_failures(&result.output, &read_report(&result.log));
-        let no_merge = check_repeat::no_merge_fixes(&failures)
+        let log = read_report(&result.log);
+        let failures = check_repeat::check_failures(&result.output, &log);
+        let branch_text = check_repeat::no_merge_fixes(&failures);
+        let local_fix_first = self.local_fix_first(ticket, &result.output, &log);
+        let no_merge = local_fix_first
+            || branch_text
             || !check_repeat::repeated(facts, &commit, &failures).is_empty()
             || check_repeat::unnamed_too_often(facts, &failures);
         let named = check_repeat::is_named(&failures);
@@ -842,9 +952,19 @@ impl Conductor<'_> {
                 worktree,
                 &commit,
                 (Vec::new(), failures),
-                Some(recorded),
+                Some(recorded.clone()),
+                false,
             )?
         {
+            return Ok(());
+        }
+        if local_fix_first
+            && facts.head_job.is_none()
+            && facts.main_merged_head.as_ref() == Some(&commit)
+        {
+            let grant = Event::CheckMergeRepairGranted { commit };
+            self.store
+                .append_held_all(self.held(ticket.id), &[row(&grant)?, row(&recorded)?])?;
             return Ok(());
         }
         // A merge of main (clean or repaired) that fails the check sends the
@@ -852,7 +972,8 @@ impl Conductor<'_> {
         // base: the merge's own grant (D-241-1). With that spent it is the
         // repair failing: no second repair and no host ticket. Not for a scan
         // main fails too, unless the ticket is to fix main (t-1531).
-        let mains_scan = check_repeat::main_fails_the_scan(&result.output) && !ticket.fixes_main;
+        let mains_scan =
+            check_repeat::main_fails_the_scan(&result.output) && !ticket.fixes_main && !branch_text;
         if facts.merge_grant && facts.head_job.is_some() && !facts.repaired && !mains_scan {
             let (tests, running) = failure_of(&result.output);
             let log = result.log;
@@ -917,29 +1038,33 @@ impl Conductor<'_> {
             } => {
                 let suspects = suspects(&result.output);
                 let main_hangs = *base_timed_out;
-                let ours = suspects.is_empty()
+                let ours = branch_text
+                    || suspects.is_empty()
                     || suspects.iter().any(|test| !failed_on_base.contains(test));
                 // A `--recheck` run that fails goes to the repair, whatever
                 // the base says.
                 let rechecked = facts.recheck && facts.head_job.is_some();
-                ((ours && !main_hangs) || rechecked).then(|| failure_of(&result.output))
+                let fixes_main_scan =
+                    ticket.fixes_main && check_repeat::main_fails_the_scan(&result.output);
+                ((ours && !main_hangs) || rechecked || (fixes_main_scan && !main_hangs))
+                    .then(|| failure_of(&result.output))
             }
             _ => None,
         };
         // Every failed test fails on the base too, and a check of main's
-        // `main_checks` is red: the failure is main's. No fix round or park: the ticket waits for
+        // `main_checks` is red (`local_main_read` says by which run): the failure is main's. No fix round or park: the ticket waits for
         // main, then merges it in and the check runs again (order.md,
         // section 4). The ticket marked to fix main is not held by its red.
         if tests.is_none()
             && !ticket.fixes_main
             && !suspects(&result.output).is_empty()
-            && let Some(red) = self.red_main(ticket)?.filter(|red| !red.failed.is_empty())
+            && let Some(red) = self
+                .local_main_read(ticket)?
+                .0
+                .filter(|red| !red.failed.is_empty())
         {
-            let event = Event::CheckMainRed {
-                job,
-                commit,
-                what: red.what(),
-            };
+            let tests = suspects(&result.output);
+            let event = self.check_main_red(ticket, job, commit, red.what(), tests)?;
             return Ok(self.append(ticket.id, &event)?);
         }
         match tests {
@@ -978,6 +1103,12 @@ impl Conductor<'_> {
                     logs: vec![log],
                 }))
             }
+            Some(_) if branch_text && facts.repaired => Err(Halt::Park(ParkReport {
+                step: Step::Check,
+                reason: ParkReason::JobFailed,
+                seen: self.check_failed_seen(&result.output, true),
+                logs: vec![result.log],
+            })),
             _ => self.host_failure(ticket, job, commit, result, facts.repaired),
         }
     }

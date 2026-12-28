@@ -71,7 +71,7 @@ fn a_resumed_node_is_sent_its_ask_its_input_what_is_new_and_how_to_end() {
     fix.docs = "## Repo docs\n\nDOCS-4c2".to_string();
     fix.lane.news = Some(news.to_string());
     let prompt = runner.prepare(&fix).unwrap().prompt.unwrap();
-    assert!(prompt.starts_with("# Fix review findings on"), "{prompt}");
+    assert!(prompt.contains("# Fix review findings on"), "{prompt}");
     assert!(
         prompt.contains("The widget drops its fourth item."),
         "{prompt}"
@@ -186,6 +186,8 @@ fn a_five_minute_cache_sets_the_variable_on_a_fresh_and_a_resumed_activation() {
         kind: JobKind::Activation,
         brief: "## How an activation works\n\nThe brief.\n".to_string(),
         activation: Some(super::super::super::ActivationJob {
+            warm_up: false,
+            command_output_max_chars: None,
             outputs: None,
             id,
             model: "example/role:high".to_string(),

@@ -9,7 +9,7 @@ use super::*;
 /// The lanes held on `host`, by repo: `[hosts.<host>] reserve`, each repo a
 /// role set with `yard caps --reserve` taking that value instead. A repo
 /// held 0 is left out.
-pub fn reserves(
+pub(crate) fn reserves(
     store: &Store,
     config: &Config,
     host: &str,
@@ -27,15 +27,15 @@ pub fn reserves(
 /// One repo's hold on a host, for `yard status`: the lanes `held` for it
 /// and the lanes its tickets take there now (`used`, which may pass `held`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReserveUse {
-    pub repo: String,
-    pub held: u32,
-    pub used: u32,
+pub(crate) struct ReserveUse {
+    pub(crate) repo: String,
+    pub(crate) held: u32,
+    pub(crate) used: u32,
 }
 
 /// Each hold on `host` with the lanes its repo's tickets in `taking` (the
 /// host's tickets taking a lane) use.
-pub fn reserve_use(
+pub(crate) fn reserve_use(
     store: &Store,
     config: &Config,
     host: &str,
@@ -153,7 +153,7 @@ impl Dispatcher {
             // pipeline's entries.
             let placed = match held_on {
                 Some(host) => Some(host.clone()),
-                None => pinned(&self.store.events(*id)?, &self.config),
+                None => pinned(&self.store.history(*id)?, &self.config),
             };
             let rule = kinds::kind_rule(&self.config, &ticket);
             let hosts: Vec<String> = match placed {

@@ -36,7 +36,7 @@ pub fn stop_headline(ticket: TicketId, by: &str, why: &str) -> String {
 /// why; nothing when no job was stopped or that role is the stopper.
 /// The post's first line is [`stop_headline`]; the rest of its body holds
 /// the whole of `why`.
-pub fn report_stop(
+pub(crate) fn report_stop(
     store: &Store,
     ticket: TicketId,
     by: &str,
@@ -96,7 +96,7 @@ pub(super) fn report_recorded_stop(
 }
 
 /// The reason a stop gives, trimmed; blank is a usage error.
-pub fn stop_why(why: &str) -> Result<&str, CliError> {
+pub(crate) fn stop_why(why: &str) -> Result<&str, CliError> {
     match why.trim() {
         "" => Err(CliError::Usage(
             "give --why: why the job is stopped".to_string(),
@@ -110,7 +110,7 @@ pub fn stop_why(why: &str) -> Result<&str, CliError> {
 /// it to the role that takes the `stopped` park. For a stop that parks the ticket itself (`yard lane stop`
 /// and the console's Stop): the jobs are stopped by the caller afterwards.
 /// Returns the jobs recorded, and a warning when the report could not be posted: the stop stands, so it is no error.
-pub fn record_lane_stop(
+pub(crate) fn record_lane_stop(
     store: &Store,
     ticket: TicketId,
     by: &str,
@@ -144,8 +144,8 @@ pub fn record_lane_stop(
 /// configured hosts, the only ones `host:<name>:free` may name.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UntilArg<'a> {
-    pub trigger: Option<&'a str>,
-    pub hosts: &'a [String],
+    pub(crate) trigger: Option<&'a str>,
+    pub(crate) hosts: &'a [String],
 }
 
 /// Set `new` on `ticket`, and what the stop's output says of it. For the
@@ -406,7 +406,7 @@ fn already_stopped(
 /// `yard set` and `yard settings`, as `by` (`docs/design/settings.md`).
 /// yardd's own config is the file's: the value in force is read from the
 /// store at each use.
-pub fn settings_command(
+pub(crate) fn settings_command(
     command: &Command,
     store: &Store,
     config: &Config,
@@ -466,4 +466,36 @@ pub fn set_by(command: &mut Command, name: &str, overwrite: bool) {
     {
         *by = Some(name.to_string());
     }
+}
+
+/// The log of a check a placement ended.
+const SUPERSEDED: &str = "discarded: the ticket was placed back at a step that writes code";
+
+/// End each check of `ticket` a placement superseded that has not ended.
+/// `withdraw` takes its key out of the build queues and says whether it holds
+/// a slot: one that never started is only ended. `stop` stops any other where
+/// it runs; one it cannot stop is left unfinished and goes to `failed`.
+/// Returns the checks found, whose slots the caller frees. No `job.stopped`
+/// is written, so nothing parks.
+pub(crate) fn end_superseded_checks(
+    store: &Store,
+    ticket: TicketId,
+    withdraw: &dyn Fn(&str) -> bool,
+    stop: &dyn Fn(&str) -> Result<(), ConductorError>,
+    failed: &dyn Fn(&str, &ConductorError),
+) -> Result<Vec<crate::store::Job>, StoreError> {
+    let superseded = store.superseded_checks(ticket)?;
+    let mut checks = store.unfinished_jobs(ticket)?;
+    checks.retain(|job| superseded.contains(&job.id));
+    for job in &checks {
+        let held = withdraw(&job.key);
+        if (held || job.handle.is_some())
+            && let Err(error) = stop(&job.key)
+        {
+            failed(&job.key, &error);
+            continue;
+        }
+        store.end_job_unfenced(&job.key, SUPERSEDED, (None, Default::default()))?;
+    }
+    Ok(checks)
 }

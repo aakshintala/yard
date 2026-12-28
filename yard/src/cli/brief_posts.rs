@@ -186,6 +186,9 @@ fn every_post_command_in_the_briefs_passes_the_parser_and_the_body_rules() {
     let mut checked = 0;
     for entry in std::fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
+        if path.is_dir() {
+            continue;
+        }
         let text = std::fs::read_to_string(&path).unwrap();
         for line in post_lines(&text) {
             if let Err(why) = check(line) {
@@ -194,26 +197,18 @@ fn every_post_command_in_the_briefs_passes_the_parser_and_the_body_rules() {
             checked += 1;
         }
     }
-    // The activation preamble's examples are among them.
+    // The guides' examples are among them.
     assert!(checked >= 3);
-    let activation = std::fs::read_to_string(dir.join("activation.md")).unwrap();
-    let lines = post_lines(&activation);
-    // The one example left is a ratification; none passes `--headline`,
-    // which is gone. The other post examples went with the length rule
-    // (t-1414), whose shape Commands and "What you post" give.
-    assert_eq!(lines.len(), 1, "{lines:#?}");
-    assert!(lines[0].contains("--kind post --reply-to 88 --text \"RATIFIED P-88\""));
+    let guides = std::fs::read_to_string(dir.join("guides.md")).unwrap();
+    let lines = post_lines(&guides);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("--kind post --reply-to 88 --text \"RATIFIED P-88\"")),
+        "{lines:#?}"
+    );
     assert!(lines.iter().all(|line| !line.contains("--headline")));
-    assert!(!activation.contains("yard close"));
-    // Every kind an example uses has a row in "What you post".
-    for line in lines {
-        let kind = words(line)
-            .windows(2)
-            .find(|pair| pair[0] == "--kind")
-            .map(|pair| pair[1].clone())
-            .unwrap();
-        assert!(activation.contains(&format!("| `{kind}` |")), "{kind}");
-    }
+    assert!(!guides.contains("yard close"));
 }
 
 /// Every activation runs as one user, so a post's text is written under its
@@ -222,7 +217,7 @@ fn every_post_command_in_the_briefs_passes_the_parser_and_the_body_rules() {
 fn a_brief_that_posts_from_a_file_writes_it_under_tmpdir_and_joins_the_two() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
     for name in [
-        "activation.md",
+        "guides.md",
         "status.md",
         "standup.md",
         "cards.md",
@@ -279,7 +274,7 @@ fn the_install_documents_rehearsal_posts_pass_the_parser_and_open_a_topic() {
 
 #[test]
 fn the_activation_preamble_says_how_to_ratify_cite_a_commit_and_ask_the_owner() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/activation.md");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/guides.md");
     let activation = std::fs::read_to_string(path).unwrap();
     let reply_row = activation
         .lines()
@@ -289,7 +284,6 @@ fn the_activation_preamble_says_how_to_ratify_cite_a_commit_and_ask_the_owner() 
         reply_row.contains("every subscriber gets it"),
         "{reply_row}"
     );
-    assert!(activation.contains("You keep no state of your own."));
     // How a post opens, with one example of each (t-1489).
     for said in [
         "Open with the point in a normal sentence",
@@ -301,7 +295,7 @@ fn the_activation_preamble_says_how_to_ratify_cite_a_commit_and_ask_the_owner() 
     }
     assert!(!activation.contains("headline"));
     for said in [
-        "the authority file above",
+        "The owner's matters are in the authority file",
         "`RATIFIED <decision id>`",
         "`OBJECTION <decision id>`",
         "a role never ratifies its own decision, and a lane never ratifies",

@@ -6,7 +6,7 @@ use super::*;
 /// triage like any other.
 /// Every this many repaired merges of main on a ticket, a `report` names it
 /// to the role that takes `merge_conflict` parks.
-pub const REPAIRS_REPORTED: usize = 3;
+pub(crate) const REPAIRS_REPORTED: usize = 3;
 
 /// The sender of the posts the conductor writes.
 pub(super) const REPORT_SENDER: &str = "yardd";
@@ -268,6 +268,10 @@ pub(super) fn workflow_edit(
              question {question}; the unpark waits for that answer.",
             edits.permissions.join(", ")
         ));
+    } else {
+        seen.push_str(
+            "\nNo owner answer is needed; after the push, `yard unpark` waits for no answer.",
+        );
     }
     ParkReport {
         step,
@@ -669,6 +673,8 @@ mod workflow_edit_text_tests {
             seen.contains("`yard park bundle <ticket> --out <file>`"),
             "{seen}"
         );
+        assert!(seen.contains("No owner answer is needed"), "{seen}");
+        assert!(seen.contains("waits for no answer"), "{seen}");
         assert!(seen.contains("`yard gh-token --workflows`"), "{seen}");
         assert!(seen.contains("your own clone"), "{seen}");
         for banned in ["git -C", "in the lane", "lane's worktree", "cd "] {

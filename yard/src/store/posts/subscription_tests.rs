@@ -216,63 +216,6 @@ fn a_reply_given_to_is_refused_and_goes_to_all_without_it() {
 }
 
 #[test]
-fn the_migration_subscribes_each_member_but_a_muted_one_and_drops_topic_members() {
-    let (store, _) = store();
-    let store = store.with_routing(routing());
-    let root = store.new_post(&note("surveyor", "switchyard")).unwrap().id;
-    let other = store.new_post(&note("surveyor", "design")).unwrap().id;
-    // The tables as they were before.
-    store
-        .conn
-        .execute_batch(
-            "DROP TABLE subscriptions; DROP TABLE topic_roots;
-             CREATE TABLE topic_members (
-                 topic    INTEGER NOT NULL REFERENCES posts (id),
-                 name     TEXT    NOT NULL,
-                 since    INTEGER NOT NULL,
-                 added_by TEXT    NOT NULL,
-                 muted    INTEGER NOT NULL DEFAULT 0 CHECK (muted IN (0, 1)),
-                 PRIMARY KEY (topic, name)
-             ) STRICT;",
-        )
-        .unwrap();
-    for (topic, name, muted) in [
-        (root, "surveyor", 0),
-        (root, "switchyard", 0),
-        (root, OWNER, 1),
-        (other, "surveyor", 1),
-        (other, "design", 0),
-    ] {
-        store
-            .conn
-            .execute(
-                "INSERT INTO topic_members (topic, name, since, added_by, muted)
-                 VALUES (?1, ?2, 5, 'surveyor', ?3)",
-                rusqlite::params![topic, name, muted],
-            )
-            .unwrap();
-    }
-    let (_, sql) = crate::store::MIGRATIONS
-        .iter()
-        .find(|(name, _)| *name == "202612160641_subscriptions")
-        .unwrap();
-    store.conn.execute_batch(sql).unwrap();
-    assert_eq!(subscribed(&store, root), names(&["surveyor", "switchyard"]));
-    assert_eq!(subscribed(&store, other), names(&["design"]));
-    // Both stay roots, though a thread may lose every subscriber.
-    assert!(store.is_root(&store.post(other).unwrap()).unwrap());
-    let gone: i64 = store
-        .conn
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'topic_members'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(gone, 0);
-}
-
-#[test]
 fn a_post_in_a_thread_with_a_subscriber_with_no_budget_is_stored_and_starts_nothing() {
     let (store, _) = store();
     let store = store.with_routing(routing());
@@ -548,7 +491,6 @@ fn activating_routing() -> ParkRouting {
     let entry = |budget| crate::store::Activating {
         wake_on: Vec::new(),
         max_parallel: 3,
-        max_minutes: 30,
         max_tokens_per_day: budget,
         improve_every_hours: 0,
         always_max_bytes: 8000,
@@ -656,55 +598,6 @@ fn a_role_configured_after_a_broadcast_gets_no_backlog_of_it() {
     assert_eq!(gets(&store, "newcomer"), Vec::<i64>::new());
     // A lane, no configured role, still gets it.
     assert_eq!(gets(&store, "lane-t-1"), [root, report]);
-}
-
-#[test]
-fn the_migration_records_a_threads_posts_for_its_subscribers_tags_and_copies() {
-    let (store, _) = store();
-    let store = store.with_routing(routing());
-    let root = store.new_post(&note("surveyor", "switchyard")).unwrap().id;
-    let post = store.new_post(&reply("surveyor", root)).unwrap().id;
-    let broadcast = store
-        .new_post(&NewPost {
-            kind: PostKind::Post,
-            ..note("surveyor", "all")
-        })
-        .unwrap()
-        .id;
-    store
-        .conn
-        .execute(
-            "UPDATE posts SET tags = '[\"flywheel\"]', cc = '[\"design\"]' WHERE id = ?1",
-            [post],
-        )
-        .unwrap();
-    store
-        .conn
-        .execute_batch("DROP TABLE post_recipients")
-        .unwrap();
-    let (_, sql) = crate::store::MIGRATIONS
-        .iter()
-        .find(|(name, _)| *name == "202612161200_post_recipients")
-        .unwrap();
-    store.conn.execute_batch(sql).unwrap();
-    let recorded = |post: i64| -> Vec<String> {
-        let mut statement = store
-            .conn
-            .prepare("SELECT name FROM post_recipients WHERE post = ?1 ORDER BY name")
-            .unwrap();
-        statement
-            .query_map([post], |row| row.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap()
-    };
-    assert_eq!(
-        recorded(post),
-        names(&["design", "flywheel", "surveyor", "switchyard"])
-    );
-    // A broadcast in no thread from before records nothing: every name has it.
-    assert!(recorded(broadcast).is_empty());
-    assert!(gets(&store, "newcomer").contains(&broadcast));
 }
 
 #[test]

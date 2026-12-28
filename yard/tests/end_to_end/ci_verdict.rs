@@ -17,6 +17,7 @@ fn gate() -> CiVerdictGate {
         test_jobs: vec![TestJob {
             job: JOB.to_string(),
             artifact: ARTIFACT.to_string(),
+            parts: vec![],
         }],
     }
 }
@@ -140,6 +141,262 @@ pub(super) fn statuses(world: &World) -> Vec<(String, String)> {
         .collect()
 }
 
+fn put_build_failure(github: &FakeCodeHost, at: RunAttempt, test: &str, flaky: bool) {
+    let tag = if flaky { "flakyFailure" } else { "failure" };
+    let junit = format!(
+        "<testsuites><testsuite name=\"{BINARY}\"><testcase name=\"{test}\"><{tag}>yard did not build: error: could not compile</{tag}></testcase></testsuite></testsuites>"
+    );
+    let binaries = format!(
+        r#"{{"rust-build-meta": {{}}, "rust-binaries": {{"{BINARY}": {{"binary-id": "{BINARY}", "binary-name": "end_to_end", "kind": "test", "build-platform": "target"}}}}}}"#
+    );
+    github.put_artifact(
+        at,
+        ARTIFACT,
+        &[("junit.xml", &junit), ("binaries.json", &binaries)],
+    );
+}
+
+#[test]
+fn waiting_prs_share_main_run_lists_with_cancelled_commits() {
+    let world = World::new();
+    main_at(&world, "decided", 9, &[]);
+    world.code_host.set_history(vec![
+        (sha("newer"), CommitCi::Ended("cancelled".into())),
+        (sha("older"), CommitCi::Ended("cancelled".into())),
+        (sha("decided"), CommitCi::Green),
+    ]);
+    for (commit, id) in [("newer", 10), ("older", 11)] {
+        world.code_host.put_commit_run(
+            commit,
+            CommitRun {
+                workflow: "yard".into(),
+                run: RunAttempt {
+                    run: id,
+                    attempt: 1,
+                },
+                event: "push".into(),
+                status: "completed".into(),
+                conclusion: Some("cancelled".into()),
+            },
+        );
+    }
+    let first = pr_failing(&world, &["widget::holds_four"]);
+    let second = world.ticket(TicketKind::Task, &[]);
+    world.code_host.open_with(CheckState::Pending);
+    assert!(matches!(
+        world.run(second).outcome,
+        Outcome::Wait {
+            on: Wait::ChecksPending,
+            ..
+        }
+    ));
+    let mut snapshot = FakeCodeHost::snapshot(&sha("c1"), CheckState::Failed);
+    snapshot.checks[0].name = JOB.to_string();
+    world.code_host.set_pr(PrNumber(2), snapshot).unwrap();
+    let conductor = verdict_conductor(&world);
+    conductor.run(first).unwrap();
+    conductor.run(second).unwrap();
+    for commit in ["newer", "older", "decided"] {
+        assert_eq!(world.code_host.commit_run_reads(commit), 1, "{commit}");
+    }
+}
+
+#[test]
+fn build_failed_nextest_retry_is_not_sighted_or_in_failed_runs() {
+    let world = World::new();
+    main_at(&world, "main", 9, &[]);
+    let ticket = pr_failing(&world, &[]);
+    let at = RunAttempt { run: 1, attempt: 1 };
+    put_run_at(
+        &world.code_host,
+        "c1",
+        at,
+        "pull_request",
+        &[],
+        &["widget::build"],
+    );
+    put_build_failure(&world.code_host, at, "widget::build", true);
+    verdict_conductor(&world).run(ticket).unwrap();
+    let events = world.store.events(ticket).unwrap();
+    let verdict = events
+        .iter()
+        .find(|event| event.name == "verdict.posted")
+        .unwrap();
+    assert!(verdict.payload["failed_in"].as_array().unwrap().is_empty());
+    assert_eq!(
+        verdict.payload["failures"]["build_failed"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(!events.iter().any(|event| {
+        event.name == "flake.seen"
+            && event.payload["test"]
+                .as_str()
+                .unwrap_or("")
+                .contains("widget::build")
+    }));
+}
+
+#[test]
+fn a_build_failed_test_is_not_sighted_when_ci_rerun_passes() {
+    let world = World::new();
+    main_at(&world, "main", 9, &[]);
+    let ticket = pr_failing(&world, &["widget::build"]);
+    world
+        .code_host
+        .set_failed_tests(&sha("c1"), &["widget::build", "widget::ordinary"]);
+    put_build_failure(
+        &world.code_host,
+        RunAttempt { run: 1, attempt: 1 },
+        "widget::build",
+        false,
+    );
+    let conductor = verdict_conductor(&world);
+    assert!(matches!(
+        conductor.run(ticket).unwrap().outcome,
+        Outcome::Wait {
+            on: Wait::Rerun,
+            ..
+        }
+    ));
+    let mut again = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Passed, 2);
+    again.checks[0].name = JOB.to_string();
+    world.code_host.set_pr(PrNumber(1), again).unwrap();
+    put_run_at(
+        &world.code_host,
+        "c1",
+        RunAttempt { run: 1, attempt: 2 },
+        "pull_request",
+        &[],
+        &[],
+    );
+    conductor.run(ticket).unwrap();
+    let seen = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "flake.seen")
+        .map(|event| event.payload["test"].as_str().unwrap().to_string())
+        .collect::<Vec<_>>();
+    assert!(
+        !seen.iter().any(|name| name.contains("widget::build")),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter().any(|name| name.contains("widget::ordinary")),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn verdict_build_failure_is_recorded_without_reopening_or_grouping() {
+    let world = World::new();
+    main_at(&world, "main", 9, &[]);
+    let flake = world
+        .store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: REPO.to_string(),
+            title: "Flaky test: widget::build".into(),
+            body: String::new(),
+            kind: TicketKind::Bug,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    world
+        .store
+        .append_event(
+            flake,
+            "merge.done",
+            &serde_json::json!({"pr": 42, "commit": "fix-commit"}),
+        )
+        .unwrap();
+    world.store.close_ticket(flake).unwrap();
+    let ticket = pr_failing(&world, &["widget::build"]);
+    let mut passed_check = FakeCodeHost::snapshot(&sha("c1"), CheckState::Passed);
+    passed_check.checks[0].name = JOB.to_string();
+    world.code_host.set_pr(PrNumber(1), passed_check).unwrap();
+    put_build_failure(
+        &world.code_host,
+        RunAttempt { run: 1, attempt: 1 },
+        "widget::build",
+        false,
+    );
+    let conductor = verdict_conductor(&world);
+    conductor.run(ticket).unwrap();
+    assert!(
+        world
+            .store
+            .events(ticket)
+            .unwrap()
+            .iter()
+            .any(|event| { event.name == "verdict.posted" && event.payload["state"] == "failure" })
+    );
+    assert!(
+        !world
+            .store
+            .events(flake)
+            .unwrap()
+            .iter()
+            .any(|event| event.name == "flake.sighted")
+    );
+    let mut again = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    again.checks[0].name = JOB.to_string();
+    world.code_host.set_pr(PrNumber(1), again).unwrap();
+    let at = RunAttempt { run: 1, attempt: 2 };
+    put_run_at(
+        &world.code_host,
+        "c1",
+        at,
+        "pull_request",
+        &["widget::build"],
+        &[],
+    );
+    put_build_failure(&world.code_host, at, "widget::build", false);
+    conductor.run(ticket).unwrap();
+    let events = world.store.events(ticket).unwrap();
+    let failure = events
+        .iter()
+        .find(|event| event.name == "wait_ci.failed")
+        .unwrap();
+    let excluded = failure.payload["build_failed"].as_array().unwrap();
+    assert!(
+        excluded
+            .iter()
+            .any(|name| name.as_str().unwrap().contains("widget::build"))
+    );
+    assert_eq!(
+        world.store.ticket(flake).unwrap().state,
+        TicketState::Closed
+    );
+    assert!(
+        !world
+            .store
+            .events(flake)
+            .unwrap()
+            .iter()
+            .any(|event| event.name == "flake.sighted")
+    );
+    let other = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .append_event(other, "wait_ci.failed", &failure.payload)
+        .unwrap();
+    assert!(
+        world
+            .store
+            .group_failures(REPO, 24 * 60 * 60 * 1000)
+            .unwrap()
+            .is_empty()
+    );
+}
+
 #[test]
 fn stale_pending_checks_record_the_verdict_test_and_stop_a_repeat() {
     let world = World::new();
@@ -257,10 +514,11 @@ fn a_same_commit_rerun_of_main_turning_green_is_not_forgiven_at_the_merge() {
     let world = World::new();
     main_at(&world, "m-red", 9, &["widget::flaky_clock"]);
     let ticket = pr_failing(&world, &["widget::flaky_clock"]);
-    // After the verdict read main, its run 9 is rerun on the same commit
-    // and passes: the merge-time read (the second) must not reuse the old
-    // list.
-    world.code_host.after_history_read(2, |github| {
+    // After the verdict read main, run 9 is rerun on the same commit.
+    // Once the one-minute cache expires, the merge-time read sees its new attempt.
+    let clock = world.clock.clone();
+    world.code_host.after_history_read(2, move |github| {
+        clock.advance(std::time::Duration::from_secs(60));
         put_run_at(
             github,
             "m-red",
@@ -769,6 +1027,48 @@ fn a_branchs_own_repeated_failure_does_not_reopen_the_closed_fix_ticket() {
         "test": "widget::holds_four", "on": ticket, "commit": "c1", "excepted": true
     });
     assert_eq!(sighted, [expected]);
+}
+
+#[test]
+fn a_reclosed_fix_keeps_its_merged_fix_for_a_branchs_repeated_failure() {
+    let world = World::new();
+    main_at(&world, "m-green", 9, &[]);
+    let fixed = closed_fix(&world);
+    world
+        .store
+        .reopen_sighted(fixed, "widget::holds_four", fixed)
+        .unwrap();
+    world
+        .store
+        .append_event(
+            fixed,
+            "close.requested",
+            &serde_json::json!({"reason": "fixed"}),
+        )
+        .unwrap();
+    world.store.close_ticket(fixed).unwrap();
+    let ticket = pr_failing(&world, &["widget::holds_four"]);
+    world.git.add_commit("c1", "fix-commit");
+    world.git.add_commit("m1", "fix-commit");
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    let conductor = verdict_conductor(&world);
+    conductor.run(ticket).unwrap();
+    let mut merged = FakeCodeHost::snapshot(&sha("m1"), CheckState::Failed);
+    merged.checks[0].name = JOB.to_string();
+    world.code_host.set_pr(PrNumber(1), merged).unwrap();
+    put_run(&world, "m1", 2, "pull_request", &["widget::holds_four"]);
+    conductor.run(ticket).unwrap();
+    assert!(world.record(ticket).contains(&"wait_ci.failed".to_string()));
+    assert_eq!(
+        world.store.ticket(fixed).unwrap().state,
+        TicketState::Closed
+    );
+    assert_eq!(
+        excepted(&world, fixed),
+        [
+            serde_json::json!({"test": "widget::holds_four", "on": ticket, "commit": "m1", "excepted": true})
+        ]
+    );
 }
 
 #[test]

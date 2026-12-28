@@ -22,9 +22,9 @@ use crate::store::{
 use crate::types::{IssueNumber, TicketId, Tier};
 
 /// The most bytes of a ruling a decision keeps (D-70-1, item 8).
-pub const RULING_MAX: usize = 2_000;
+pub(crate) const RULING_MAX: usize = 2_000;
 /// The most bytes of a plan the note keeps.
-pub const PLAN_MAX: usize = 6_000;
+pub(crate) const PLAN_MAX: usize = 6_000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
@@ -43,15 +43,15 @@ fn refused(text: impl Into<String>) -> ImportError {
 /// A park file (D-70-1, item 3): `for:`, `round:` and `branch:` lines up to
 /// the first blank line, then what the ticket waits on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ParkFile {
-    pub taker: Option<String>,
-    pub round: Option<u32>,
-    pub branch: Option<String>,
-    pub seen: String,
+pub(crate) struct ParkFile {
+    pub(crate) taker: Option<String>,
+    pub(crate) round: Option<u32>,
+    pub(crate) branch: Option<String>,
+    pub(crate) seen: String,
 }
 
 /// Every file of `dir`, by name, with its text.
-pub fn read_park_dir(dir: &Path) -> Result<Vec<(String, String)>, ImportError> {
+pub(crate) fn read_park_dir(dir: &Path) -> Result<Vec<(String, String)>, ImportError> {
     let failed = |error: std::io::Error| refused(format!("--parks {}: {error}", dir.display()));
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(failed)? {
@@ -68,7 +68,7 @@ pub fn read_park_dir(dir: &Path) -> Result<Vec<(String, String)>, ImportError> {
 /// The park files by issue. A name that is not `<issue number>.md`, a header
 /// that mixes keys with other lines, a key given twice and a `round:` that
 /// is not a number each fail, naming the file.
-pub fn park_files(
+pub(crate) fn park_files(
     files: &[(String, String)],
 ) -> Result<BTreeMap<IssueNumber, ParkFile>, ImportError> {
     let key =
@@ -139,37 +139,37 @@ pub fn park_files(
 
 /// What the import would do with one issue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Planned {
-    pub issue: IssueNumber,
-    pub title: String,
+pub(crate) struct Planned {
+    pub(crate) issue: IssueNumber,
+    pub(crate) title: String,
     /// The ticket the issue already has: the import writes nothing for it.
-    pub existing: Option<TicketId>,
+    pub(crate) existing: Option<TicketId>,
     /// The priority and mark that ticket has now, as the dry run prints them:
     /// a role or the owner may have changed what the labels set.
-    pub current: Option<String>,
+    pub(crate) current: Option<String>,
     /// The process label the state came from.
-    pub state: String,
+    pub(crate) state: String,
     /// The blocking sentences read.
-    pub sentences: Vec<String>,
+    pub(crate) sentences: Vec<String>,
     #[serde(skip)]
-    pub ticket: Option<ImportedTicket>,
+    pub(crate) ticket: Option<ImportedTicket>,
 }
 
 /// Everything a run would write, in the order it writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Plan {
-    pub repo: String,
-    pub issues: Vec<Planned>,
+pub(crate) struct Plan {
+    pub(crate) repo: String,
+    pub(crate) issues: Vec<Planned>,
     /// Gate titles no ticket has yet, in the order they would be made.
-    pub new_gates: Vec<String>,
-    pub warnings: Vec<String>,
+    pub(crate) new_gates: Vec<String>,
+    pub(crate) warnings: Vec<String>,
     #[serde(skip)]
-    pub triage: String,
+    pub(crate) triage: String,
     /// What the archive keeps, one issue's texts each: the comments of the
     /// open issues taken, then the closed issues of the fence, skip labels
     /// left out, each with its body and comments.
     #[serde(skip)]
-    pub archive: Vec<Vec<ArchiveRow>>,
+    pub(crate) archive: Vec<Vec<ArchiveRow>>,
 }
 
 /// A rule's regex, compiled.
@@ -260,7 +260,7 @@ fn settings<'a>(config: &'a Config, repo: &str) -> Result<Settings<'a>, ImportEr
 
 /// `text` cut to at most `max` bytes on a character boundary, with a last
 /// line naming `url` when cut.
-pub fn cut(text: &str, max: usize, url: &str) -> String {
+pub(crate) fn cut(text: &str, max: usize, url: &str) -> String {
     let text = text.trim_end();
     if text.len() <= max {
         return text.to_string();
@@ -287,7 +287,7 @@ fn list_item(line: &str) -> bool {
 
 /// The sentences and list items of `text`: a list item whole, other text
 /// split after `.`, `!` or `?` and a space. A paragraph's lines are joined.
-pub fn sentences(text: &str) -> Vec<String> {
+pub(crate) fn sentences(text: &str) -> Vec<String> {
     fn flush(units: &mut Vec<String>, current: &mut String, item: bool) {
         let text = std::mem::take(current);
         if text.is_empty() {
@@ -411,7 +411,7 @@ fn author(login: &str) -> String {
 }
 
 /// The archive's rows for `issue`: its body when `body`, then its comments.
-pub fn archive_rows(
+pub(crate) fn archive_rows(
     repo: &str,
     issue: &Issue,
     body: bool,
@@ -478,7 +478,12 @@ fn kind_of(import: &Import, issue: &Issue) -> (TicketKind, Option<String>) {
 /// import's kind, carried labels, milestone and `diagnose_first`, no state
 /// label read, parked `imported` for the triage role.
 /// `triage` is the repo's, from `Config::repo_triage`.
-pub fn polled_ticket(settings: &Repo, repo: &str, triage: &str, issue: &Issue) -> ImportedTicket {
+pub(crate) fn polled_ticket(
+    settings: &Repo,
+    repo: &str,
+    triage: &str,
+    issue: &Issue,
+) -> ImportedTicket {
     let import = &settings.import;
     let (kind, conflict) = kind_of(import, issue);
     let outside = !settings.team_logins.contains(&issue.author);
@@ -522,7 +527,7 @@ pub fn polled_ticket(settings: &Repo, repo: &str, triage: &str, issue: &Issue) -
 }
 
 /// The labels of `labels` the repo carries (`labels` globs), sorted.
-pub fn carried(settings: &Repo, labels: &[String]) -> Vec<String> {
+pub(crate) fn carried(settings: &Repo, labels: &[String]) -> Vec<String> {
     let mut carried: Vec<String> = labels
         .iter()
         .filter(|label| settings.labels.iter().any(|glob| glob.matches(label)))
@@ -569,7 +574,7 @@ impl Parks {
 /// What `labels` set on a new ticket by `import`'s `low_labels` and
 /// `fixes_main_labels` (order.md section 5): of several matching labels,
 /// the first in byte order. The import and the issue poll both use it.
-pub fn from_labels(import: &Import, labels: &[String]) -> FromLabels {
+pub(crate) fn from_labels(import: &Import, labels: &[String]) -> FromLabels {
     let first = |wanted: &[String]| {
         labels
             .iter()
@@ -654,7 +659,7 @@ fn texts(
 }
 
 /// Read the repo's open issues and decide every ticket. Writes nothing.
-pub fn plan(
+pub(crate) fn plan(
     store: &Store,
     config: &Config,
     github: &dyn GitHub,
@@ -1044,7 +1049,7 @@ fn blockers_first(planned: Vec<Planned>, triage: &str) -> Vec<Planned> {
 
 /// Write the plan's tickets in order, at most `limit` of them. Returns the
 /// tickets written, by issue.
-pub fn apply(
+pub(crate) fn apply(
     store: &Store,
     plan: &Plan,
     limit: Option<usize>,
@@ -1072,7 +1077,7 @@ fn hold_text(store: &Store, hold: &Hold) -> String {
 
 /// The dry run's text: every ticket the run would make, and every issue it
 /// leaves alone.
-pub fn render(store: &Store, plan: &Plan) -> String {
+pub(crate) fn render(store: &Store, plan: &Plan) -> String {
     let mut text = String::new();
     for warning in &plan.warnings {
         text += &format!("warning: {warning}\n");
@@ -1185,35 +1190,19 @@ fn list(items: &[String]) -> String {
     }
 }
 
-/// The issue poll's making of tickets (move.md section 5): one ticket for
-/// each open issue of the repo that has none, made as the import makes it,
-/// so `low_labels` and `fixes_main_labels` are applied once, at creation
-/// (D-137-1). An issue that has a ticket is not read again for labels. Returns
-/// the tickets made, by issue.
-pub fn poll(
-    store: &Store,
-    config: &Config,
-    github: &dyn GitHub,
-    repo: &str,
-    by: &str,
-) -> Result<Vec<(IssueNumber, TicketId)>, ImportError> {
-    let plan = plan(store, config, github, repo, &BTreeMap::new(), by)?;
-    apply(store, &plan, None)
-}
-
 /// What a run did, or would do with `dry_run`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Report {
-    pub dry_run: bool,
-    pub plan: Plan,
+pub(crate) struct Report {
+    pub(crate) dry_run: bool,
+    pub(crate) plan: Plan,
     /// The tickets made, by issue; empty on a dry run.
-    pub made: Vec<(IssueNumber, TicketId)>,
-    pub text: String,
+    pub(crate) made: Vec<(IssueNumber, TicketId)>,
+    pub(crate) text: String,
 }
 
 /// `yard import github <repo> [--parks <dir>] [--dry-run]`, with the park
 /// files already read as `(name, text)`.
-pub fn github(
+pub(crate) fn github(
     store: &Store,
     config: &Config,
     github: &dyn GitHub,
@@ -2286,87 +2275,6 @@ then = { park = "owner" }
     }
 
     #[test]
-    fn the_poll_makes_a_low_ticket_from_an_issue_that_arrives_after_the_import() {
-        use crate::types::Priority;
-        let (store, _) = store();
-        run(&store, &priority_github(), &[], false);
-        let github = priority_github();
-        github.add_issue(issue(
-            34,
-            "Arrived",
-            &["ready-for-agent", "future-candidate", "red-main"],
-            "Arrived.",
-        ));
-        let made = poll(&store, &config(), &github, REPO, "surveyor").unwrap();
-        assert_eq!(made.len(), 1);
-        assert_eq!(made[0].0, IssueNumber(34));
-        let new = ticket(&store, 34);
-        assert_eq!(new.priority, Priority::Low);
-        assert_eq!(
-            named(&store, new.id, "ticket.priority"),
-            vec![serde_json::json!({
-                "level": "low", "by": "import", "why": "label future-candidate"
-            })]
-        );
-        assert!(new.fixes_main);
-        assert_eq!(
-            named(&store, new.id, "ticket.fixes_main"),
-            vec![serde_json::json!({"by": "import", "set": true, "why": "label red-main"})]
-        );
-    }
-
-    #[test]
-    fn the_poll_reads_labels_once_a_later_label_or_role_change_stands() {
-        use crate::types::Priority;
-        let (store, _) = store();
-        run(&store, &priority_github(), &[], false);
-        let plain = ticket(&store, 32);
-        let github = FakeCodeHost::new();
-        github.add_issue(issue(
-            30,
-            "Later",
-            &["ready-for-agent", "future-candidate", "after-0.1.0"],
-            "Later.",
-        ));
-        github.add_issue(issue(
-            31,
-            "Fix main",
-            &["ready-for-agent", "red-main", "bug"],
-            "Main is red.",
-        ));
-        // #32 gained both labels, and #30 lost its own, since the import.
-        github.add_issue(issue(
-            32,
-            "Plain",
-            &["ready-for-agent", "bug", "after-0.1.0", "red-main"],
-            "Plain.",
-        ));
-        let before = store.events(plain.id).unwrap().len();
-        assert!(
-            poll(&store, &config(), &github, REPO, "surveyor")
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(store.events(plain.id).unwrap().len(), before);
-        let plain = ticket(&store, 32);
-        assert_eq!(plain.priority, Priority::Normal);
-        assert!(!plain.fixes_main);
-        // A role set #30 to normal; a poll that reads it again does not undo it.
-        let later = ticket(&store, 30);
-        store
-            .set_priority(later.id, Priority::Normal, "surveyor", None)
-            .unwrap();
-        assert!(
-            poll(&store, &config(), &github, REPO, "surveyor")
-                .unwrap()
-                .is_empty()
-        );
-        let later = ticket(&store, 30);
-        assert_eq!(later.priority, Priority::Normal);
-        assert_eq!(later.priority_by.as_deref(), Some("surveyor"));
-    }
-
-    #[test]
     fn a_label_too_long_for_a_why_is_cut_and_the_ticket_is_still_made() {
         use crate::types::Priority;
         let long = "\u{1F600}".repeat(50);
@@ -2539,6 +2447,23 @@ then = { park = "owner" }
         fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
             self.0.past_reruns(repo, commit)
         }
+        fn ended_runs(
+            &self,
+            repo: &str,
+            commit: &CommitSha,
+            runs: &[crate::ports::github::RunAttempt],
+        ) -> Result<Vec<crate::ports::github::RunAttempt>, PortError> {
+            self.0.ended_runs(repo, commit, runs)
+        }
+
+        fn ended_failed_logs(
+            &self,
+            repo: &str,
+            commit: &CommitSha,
+        ) -> Result<Vec<FailedLog>, PortError> {
+            self.0.ended_failed_logs(repo, commit)
+        }
+
         fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
             self.0.failed_logs(repo, commit)
         }

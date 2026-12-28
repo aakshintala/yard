@@ -3,28 +3,52 @@
 
 use super::*;
 
+/// How a ticket's job starts, as to the build slot its last one waited for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SlotTurn {
+    /// No job of the ticket waited for a slot.
+    NotWaiting,
+    /// A slot is free, on a host whose slot order this runner cannot read.
+    Free,
+    /// A slot is kept for the ticket.
+    Kept,
+}
+
 impl Conductor<'_> {
     /// Recheck the recorded host on each pass. The ticket goes on when a
-    /// slot is free or has changed hands since the wait began, for it has no
-    /// place in the slot queue until its job runs. Neither resets the
-    /// consecutive count: a command must claim a slot.
-    pub(super) fn continue_slot_wait(&self, step: Step, spec: &JobSpec) -> Result<(), Halt> {
+    /// slot is free there and the slot order gives it to the ticket; the
+    /// slot is then kept for it (worker.md section 6). A slot that only
+    /// changed hands is no reason. The wait ends once the job has started
+    /// ([`Self::end_slot_wait`]), and neither resets the consecutive count:
+    /// a command must claim a slot.
+    /// A group's `member` is held only by a wait of its own kind of job: one
+    /// waiting for a slot does not hold back the others.
+    #[inline(never)]
+    pub(super) fn continue_slot_wait(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        member: bool,
+    ) -> Result<SlotTurn, Halt> {
         let Some(wait) = self.store.slot_wait(spec.ticket)? else {
-            return Ok(());
+            return Ok(SlotTurn::NotWaiting);
         };
-        let Some(since) = wait.since_ms else {
-            return Ok(());
-        };
+        if wait.since_ms.is_none() {
+            return Ok(SlotTurn::NotWaiting);
+        }
         let Some(row) = self
             .store
             .jobs(spec.ticket)?
             .into_iter()
             .find(|row| row.key == wait.job)
         else {
-            return Ok(());
+            return Ok(SlotTurn::NotWaiting);
         };
+        if member && row.kind != spec.kind {
+            return Ok(SlotTurn::NotWaiting);
+        }
         let Some((_, _, placed)) = self.store.job_placed(row.id)? else {
-            return Ok(());
+            return Ok(SlotTurn::NotWaiting);
         };
         let host = self.slot_wait_host(&row, placed)?;
         // Until registration restores the worker's holds, an apparently empty
@@ -48,16 +72,48 @@ impl Conductor<'_> {
         if cap == Some(0) {
             return Err(Halt::Wait(step, Wait::BuildSlot(host)));
         }
-        let holds = self.store.slot_holds(&host)?;
-        let turned_over = holds
-            .iter()
-            .any(|hold| hold.started_ms.is_some_and(|at| at > since));
-        let free = cap.map_or(holds.is_empty(), |cap| holds.len() < cap as usize);
-        if free || turned_over {
-            self.store.resume_slot_wait(self.held(spec.ticket))?;
-            return Ok(());
+        let kept = match cap {
+            Some(_) => self.jobs.keep_slot(&host, spec),
+            None => None,
+        };
+        let turn = match kept {
+            Some(true) => Some(SlotTurn::Kept),
+            Some(false) => None,
+            None => {
+                let held = self.store.slot_holds(&host)?.len();
+                let free = cap.map_or(held == 0, |cap| held < cap as usize);
+                free.then_some(SlotTurn::Free)
+            }
+        };
+        turn.ok_or(Halt::Wait(step, Wait::BuildSlot(host)))
+    }
+
+    /// The job of a ticket that waited for a build slot runs: the wait is
+    /// over.
+    pub(super) fn end_slot_wait(&self, ticket: TicketId, turn: SlotTurn) -> Result<(), Halt> {
+        if turn != SlotTurn::NotWaiting {
+            self.store.resume_slot_wait(self.held(ticket))?;
         }
-        Err(Halt::Wait(step, Wait::BuildSlot(host)))
+        Ok(())
+    }
+
+    /// What a model job is told when a build slot is kept for it; `None` for
+    /// any other job.
+    #[inline(never)]
+    pub(super) fn slot_kept_note(
+        &self,
+        spec: &JobSpec,
+        turn: SlotTurn,
+    ) -> Result<Option<String>, Halt> {
+        if turn != SlotTurn::Kept || spec.kind == JobKind::Check {
+            return Ok(None);
+        }
+        let text = self.settings().briefs().fill(SLOT_KEPT_BRIEF, &[]);
+        let text = text.map_err(|message| PortError::Failed {
+            port: "briefs",
+            message,
+        })?;
+        Ok(Some(format!("\n\n{}\n", text.trim_end())))
     }
 
     fn slot_wait_host(&self, row: &Job, placed: String) -> Result<String, Halt> {
@@ -77,6 +133,20 @@ impl Conductor<'_> {
         job: JobId,
         _log: &str,
     ) -> Result<Option<Halt>, Halt> {
+        let Some(host) = self.recorded_slot_wait(ticket, job)? else {
+            return Ok(None);
+        };
+        self.store.begin_slot_wait(self.held(ticket))?;
+        Ok(Some(Halt::Wait(step, Wait::BuildSlot(host))))
+    }
+
+    /// The host of the slot wait yardd recorded for `job`, when its cause
+    /// is one a ticket waits out.
+    pub(super) fn recorded_slot_wait(
+        &self,
+        ticket: TicketId,
+        job: JobId,
+    ) -> Result<Option<String>, Halt> {
         let Some(wait) = self.store.slot_wait(ticket)? else {
             return Ok(None);
         };
@@ -87,12 +157,19 @@ impl Conductor<'_> {
         if wait.job != row.key
             || !matches!(
                 wait.cause.as_str(),
-                "full" | "spacing" | "queued" | "repo_full" | "main_fix" | "marked" | "restoring"
+                "full"
+                    | "spacing"
+                    | "queued"
+                    | "repo_full"
+                    | "main_fix"
+                    | "urgent"
+                    | "marked"
+                    | "restoring"
+                    | "prepare"
             )
         {
             return Ok(None);
         }
-        self.store.begin_slot_wait(self.held(ticket))?;
-        Ok(Some(Halt::Wait(step, Wait::BuildSlot(host))))
+        Ok(Some(host))
     }
 }

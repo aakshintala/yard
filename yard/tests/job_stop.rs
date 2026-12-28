@@ -1,10 +1,8 @@
 //! `yard job stop` (#181): a job stopped while its pass waits on it parks the
 //! ticket `stopped` for flywheel, with no retry and no check repair.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
-#[path = "support/team.rs"]
-mod team;
+use crate::hermetic;
+use crate::team;
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -187,6 +185,7 @@ impl World {
                 config
             }),
             retake: None,
+            told_main_red: Default::default(),
         };
         conductor.run(ticket).unwrap().outcome
     }
@@ -377,6 +376,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         family: "example".to_string(),
         provider: "model:example/builder".to_string(),
         quota_key: None,
+        equal: false,
     };
     let mut models = HashMap::new();
     for tier in Tier::ALL {
@@ -1049,6 +1049,7 @@ fn a_job_stopped_after_a_model_turn_ends_the_run_of_instant_failures() {
                     family: "a".to_string(),
                     provider: "p-a".to_string(),
                     quota_key: None,
+                    equal: false,
                 }],
             );
             inner.use_tokens(Some(100));

@@ -121,7 +121,7 @@ impl Store {
 
     /// Every host a host check of any ticket made a checkout on, as
     /// [`Store::check_hosts`] reads them.
-    pub fn all_check_hosts(&self) -> Result<Vec<String>, StoreError> {
+    pub(crate) fn all_check_hosts(&self) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT json_extract(payload, '$.host')
                FROM events INDEXED BY events_check_worktrees
@@ -137,7 +137,10 @@ impl Store {
     /// The closed tickets a host check made a checkout of on `host`, as
     /// [`Store::check_hosts`] reads them and no `after_merge.check_worktree_removed`
     /// for `host` says are gone, oldest first, each with its repo.
-    pub fn closed_checked_on(&self, host: &str) -> Result<Vec<(TicketId, String)>, StoreError> {
+    pub(crate) fn closed_checked_on(
+        &self,
+        host: &str,
+    ) -> Result<Vec<(TicketId, String)>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT tickets.id, tickets.repo FROM tickets
              WHERE tickets.state = 'closed' AND NOT EXISTS (
@@ -164,7 +167,7 @@ impl Store {
     /// each with its repo: a ticket from before `host_check.worktree_made`,
     /// whose host check may have left a checkout on `host` with no receipt
     /// to show it (t-1065).
-    pub fn closed_with_check_jobs_unswept_on(
+    pub(crate) fn closed_with_check_jobs_unswept_on(
         &self,
         host: &str,
     ) -> Result<Vec<(TicketId, String)>, StoreError> {
@@ -187,7 +190,7 @@ impl Store {
     }
 
     /// Delete the receipts `ticket`'s checks wrote, and return how many.
-    pub fn forget_receipts(&self, ticket: TicketId) -> Result<usize, StoreError> {
+    pub(crate) fn forget_receipts(&self, ticket: TicketId) -> Result<usize, StoreError> {
         self.ticket(ticket)?;
         Ok(self.conn.execute(
             "DELETE FROM check_receipts WHERE job IN (
@@ -390,16 +393,22 @@ mod tests {
     #[test]
     fn asking_for_every_check_host_reads_no_other_event() {
         let (mut store, _clock) = store();
-        let work = crate::store::testing::count_work(&mut store);
         let t = ticket(&store, "a", &[]).id;
+        // Only the checkout lookup is under test; unrelated events need no
+        // append-side effects. Keep the checkout itself on the real path.
         store
-            .atomically(|| {
-                for n in 0..5_000 {
-                    store.append_event(t, "other", &json!({ "n": n }))?;
-                }
-                store.append_event(t, "host_check.worktree_made", &json!({"host": "mac"}))
-            })
+            .conn
+            .execute(
+                "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x + 1 FROM n WHERE x < 4999)
+             INSERT INTO events (ticket_id, name, payload, at)
+             SELECT ?1, 'other', json_object('n', x), ?2 FROM n",
+                rusqlite::params![t.0, store.now().0],
+            )
             .unwrap();
+        store
+            .append_event(t, "host_check.worktree_made", &json!({"host": "mac"}))
+            .unwrap();
+        let work = crate::store::testing::count_work(&mut store);
         let before = work.taken().1;
         assert_eq!(store.all_check_hosts().unwrap(), ["mac"]);
         let steps = work.taken().1 - before;

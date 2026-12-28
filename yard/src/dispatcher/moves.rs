@@ -5,7 +5,7 @@ use super::*;
 use crate::store::LaneMove;
 
 /// The wait row's `detail` of a ticket a move would give work up for.
-pub const NO_SAVE: &str = "not moved: no save after the last job";
+pub(crate) const NO_SAVE: &str = "not moved: no save after the last job";
 
 /// What one pass reads once: the tickets taking a lane, and those waiting
 /// to, per host. A move updates it, so each lane is counted once.
@@ -144,7 +144,7 @@ impl Dispatcher {
         {
             return Ok(false);
         }
-        if placed(&self.store.events(id)?) != Some(from) {
+        if placed(&self.store.history(id)?) != Some(from) {
             return Ok(false);
         }
         if self.shared.lock().running.contains(&id) || !self.store.unfinished_jobs(id)?.is_empty() {
@@ -212,7 +212,7 @@ impl Dispatcher {
         {
             return Ok(false);
         }
-        let events = self.store.events(id)?;
+        let events = self.store.history(id)?;
         let started = self.store.jobs(id)?.iter().any(crate::store::Job::started);
         let view = if started {
             &gate.in_flight

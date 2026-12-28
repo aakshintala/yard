@@ -161,7 +161,8 @@ fn decode_fields(form: &Value, fields: &[&str]) -> Vec<String> {
 }
 
 /// The findings of a review's form, or one line per fault.
-pub fn review_findings(form: &Value) -> Result<Vec<(String, Cause)>, Vec<String>> {
+#[cfg(test)]
+pub(crate) fn review_findings(form: &Value) -> Result<Vec<(String, Cause)>, Vec<String>> {
     review_items(form).map(|items| {
         items
             .into_iter()
@@ -173,7 +174,7 @@ pub fn review_findings(form: &Value) -> Result<Vec<(String, Cause)>, Vec<String>
 /// A review's form as the conductor records it: its blocking findings, the
 /// places among them of those marked `blocks_main`, and its notes; or one
 /// line per fault.
-pub fn review_output(form: &Value) -> Result<JobOutput, Vec<String>> {
+pub(crate) fn review_output(form: &Value) -> Result<JobOutput, Vec<String>> {
     let (blocking, notes): (Vec<ReviewItem>, Vec<ReviewItem>) = review_items(form)?
         .into_iter()
         .partition(|item| item.severity == Severity::Blocks);
@@ -230,7 +231,7 @@ fn id_of(key: &str) -> Option<FindingId> {
 /// named, one named that was not sent, a finding held for surveyor that is
 /// not open, a pre-existing one that is not closed or is given a cause too.
 /// `reading` is left for the host that ran the job.
-pub fn verify_verdict(form: &Value, sent: &[FindingId]) -> Result<JobOutput, Vec<String>> {
+pub(crate) fn verify_verdict(form: &Value, sent: &[FindingId]) -> Result<JobOutput, Vec<String>> {
     let faults = decode_fields(
         form,
         &[
@@ -423,7 +424,7 @@ pub fn verify_verdict(form: &Value, sent: &[FindingId]) -> Result<JobOutput, Vec
 /// What is wrong with a reviewer's `form` for `outcome` beyond its fields'
 /// presence: the findings themselves, and an outcome that does not match
 /// them. `sent` is what a verify was sent.
-pub fn faults(node: &str, outcome: &str, form: &Value, sent: &[FindingId]) -> Vec<String> {
+pub(crate) fn faults(node: &str, outcome: &str, form: &Value, sent: &[FindingId]) -> Vec<String> {
     let (any, faults) = match node {
         // Notes leave nothing open: only a blocking finding asks for
         // `findings` (review-rounds.md, section 1j).
@@ -565,7 +566,7 @@ mod tests {
     #[test]
     fn the_review_briefs_define_the_two_severities() {
         let blocks = "- `blocks`: the change breaks something it claims or touches, loses data, \
-            opens a security hole, or has no test for a claim.";
+            opens a security hole, or has a claim for which no test, at any layer, would fail if the claim were false.";
         let note = "- `note`: anything else (naming, structure, style, a better way).";
         for brief in ["review", "review-behaviour", "review-merge"] {
             let path =

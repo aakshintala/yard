@@ -132,7 +132,8 @@ pub enum Wait {
         host: String,
         detail: String,
     },
-    /// Open blocker tickets prevent the merge, but not the preceding work.
+    /// Open blocker tickets prevent the merge, but not the preceding work;
+    /// with no pushed head, they stop the next job or step.
     /// The ticket gives its lane up until the blockers close.
     Blockers(String),
     /// Merging main conflicts in files an open ticket ahead also changes:
@@ -290,7 +291,7 @@ pub enum ParkReason {
 impl ParkReason {
     /// Every reason, in declaration order. The test
     /// `every_park_reason_is_listed` (store/lessons.rs) fails when a new one is left out.
-    pub const ALL: [ParkReason; 33] = [
+    pub(crate) const ALL: [ParkReason; 33] = [
         ParkReason::JobFailed,
         ParkReason::MergeConflict,
         ParkReason::CiFailed,
@@ -329,7 +330,7 @@ impl ParkReason {
     /// Unparking it means a role ruled: `yard unpark` refuses to release it
     /// without `--ruling` (review-rounds.md, section 1g). `yard diagnose
     /// again` releases a `cause_not_found` park with no ruling, once.
-    pub fn needs_ruling(self) -> bool {
+    pub(crate) fn needs_ruling(self) -> bool {
         matches!(
             self,
             ParkReason::SpecGap
@@ -355,7 +356,7 @@ impl ParkReport {
     /// `seen`, one line each, in config order, each hint once. The text
     /// matched is `seen` as given, before any hint: call this once, on a
     /// park just built, whatever its reason.
-    pub fn with_hints(mut self, hints: &[crate::config::EnvironmentHint]) -> ParkReport {
+    pub(crate) fn with_hints(mut self, hints: &[crate::config::EnvironmentHint]) -> ParkReport {
         let mut added: Vec<&str> = Vec::new();
         for hint in crate::config::environment_hints(hints, &self.seen) {
             if !added.contains(&hint) {
@@ -383,7 +384,7 @@ pub enum Outcome {
 
 impl Outcome {
     /// The word recorded as a run's outcome.
-    pub fn name(&self) -> &'static str {
+    pub(crate) fn name(&self) -> &'static str {
         match self {
             Outcome::Done => "done",
             Outcome::Wait { .. } => "wait",

@@ -21,6 +21,8 @@ fn an_activation_gets_no_prompt_tool() {
         kind: JobKind::Activation,
         brief: "The brief.\n".to_string(),
         activation: Some(super::super::super::ActivationJob {
+            warm_up: false,
+            command_output_max_chars: None,
             outputs: None,
             id: 9,
             model: "example/role".to_string(),

@@ -405,6 +405,68 @@ fn an_add_is_refused_when_the_repo_names_no_check() {
 }
 
 #[test]
+fn a_closed_pr_still_fires_its_open_tickets_ci_commitment_once() {
+    use yard::store::CommitmentState;
+
+    let mut routing = crate::team::team();
+    routing.activating.insert(
+        ROLE.to_string(),
+        yard::store::Activating {
+            wake_on: Vec::new(),
+            max_parallel: 4,
+            max_tokens_per_day: None,
+            improve_every_hours: 0,
+            always_max_bytes: 8000,
+        },
+    );
+    let world = World::routed(routing);
+    let ticket = waiting_on_ci(&world);
+    let conductor = requiring_ci(&world);
+    add(&world, &conductor, ticket).unwrap();
+    let mut snapshot = FakeCodeHost::snapshot(&sha("c1"), CheckState::Pending);
+    snapshot.state = PrState::Closed;
+    world
+        .code_host
+        .set_pr(PrNumber(1), snapshot.clone())
+        .unwrap();
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    assert!(
+        matches!(outcome, Outcome::Park(ref report) if report.reason == ParkReason::PrClosed),
+        "{outcome:?}"
+    );
+    assert_eq!(world.store.ticket(ticket).unwrap().state, TicketState::Open);
+    look(&world, &conductor, ticket);
+    assert!(told(&world).is_empty());
+
+    snapshot.checks[0].state = CheckState::Passed;
+    world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
+    look(&world, &conductor, ticket);
+    look(&world, &conductor, ticket);
+
+    assert_told(
+        &world,
+        "required checks",
+        ": pass; yard has not judged this head",
+    );
+    assert_eq!(
+        world
+            .store
+            .commitments(Some(ROLE), &[CommitmentState::Fired])
+            .unwrap()
+            .len(),
+        1
+    );
+    let activations = world.store.activations(Some(ROLE), None).unwrap();
+    assert_eq!(
+        activations
+            .iter()
+            .filter(|activation| activation.subject.starts_with("due:"))
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn a_pr_merged_first_meets_the_commitment_with_no_post() {
     let world = World::new();
     let ticket = waiting_on_ci(&world);

@@ -24,14 +24,14 @@ pub enum CauseReason<'a> {
 /// What [`Store::set_finding_causes`] did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CauseSet {
-    pub ticket: TicketId,
-    pub findings: Vec<FindingId>,
-    pub cause: Cause,
+    pub(crate) ticket: TicketId,
+    pub(crate) findings: Vec<FindingId>,
+    pub(crate) cause: Cause,
     /// The decision that holds the reason, `D-<ticket>-<n>`.
-    pub ruling: String,
+    pub(crate) ruling: String,
     /// The ticket's `environment` park was lifted: no open finding of it
     /// has that cause any more.
-    pub lifted: bool,
+    pub(crate) lifted: bool,
 }
 
 impl Store {
@@ -213,6 +213,7 @@ mod tests {
         open: &[FindingId],
         surveyor: &[FindingId],
         causes: &Causes,
+        unsent: &[FindingId],
     ) -> serde_json::Result<(String, Value)> {
         Event::Verified {
             job: crate::types::JobId(1),
@@ -222,6 +223,7 @@ mod tests {
             causes: causes.clone(),
             failed: Vec::new(),
             refused: Vec::new(),
+            unsent: unsent.to_vec(),
             reading: None,
             unquoted: Vec::new(),
             node: None,

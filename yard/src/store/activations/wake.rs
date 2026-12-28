@@ -9,6 +9,7 @@
 //! Edit it for: what wakes a role, a new `wake_on` form, or what a subject's
 //! record and ticket are.
 
+use crate::store::SweepItem;
 use rusqlite::{OptionalExtension, params};
 
 use crate::store::commitments::{Trigger, YARDD};
@@ -23,7 +24,6 @@ pub struct Activating {
     /// The role's `wake_on` triggers, as written.
     pub wake_on: Vec<String>,
     pub max_parallel: u32,
-    pub max_minutes: u64,
     pub max_tokens_per_day: Option<u64>,
     /// The self-improvement run's period in hours; 0 for none (section 4).
     pub improve_every_hours: u64,
@@ -50,7 +50,7 @@ pub const WAKE_ON_FORMS: &str = "ticket:*:new, ticket:<id|*>:closed, ticket:<id|
      ticket:<id|*>:parked, ticket:<id|*>:parked:<reason>, post:<kind>, post:<kind>:<ticket>";
 
 impl WakeOn {
-    pub fn parse(written: &str) -> Result<WakeOn, String> {
+    pub(crate) fn parse(written: &str) -> Result<WakeOn, String> {
         let bad = || format!("wake_on \"{written}\" is not one of: {WAKE_ON_FORMS}");
         if written == "ticket:*:new" {
             return Ok(WakeOn::NewTicket);
@@ -62,9 +62,13 @@ impl WakeOn {
                 .map_err(|_| bad());
         }
         match Trigger::parse(written) {
-            Ok(Trigger::At(_) | Trigger::TopicClosed(_) | Trigger::MainGreen { .. }) | Err(_) => {
-                Err(bad())
-            }
+            Ok(
+                Trigger::At(_)
+                | Trigger::TopicClosed(_)
+                | Trigger::MainGreen { .. }
+                | Trigger::RunEnded { .. },
+            )
+            | Err(_) => Err(bad()),
             Ok(trigger) => Ok(WakeOn::Trigger(trigger)),
         }
     }
@@ -162,6 +166,13 @@ impl Store {
         kept: bool,
     ) -> Result<Option<i64>, StoreError> {
         let (kind, id) = (text(&subject.kind)?, subject.written_id());
+        // A stop with a run of its own does not wait for the sweep too.
+        if subject.kind == SubjectKind::Park {
+            self.conn.execute(
+                "DELETE FROM stop_waits WHERE stop = ?1 AND role = ?2",
+                params![subject.id, role],
+            )?;
+        }
         let live: Option<(i64, String)> = self
             .conn
             .query_row(
@@ -262,6 +273,17 @@ impl Store {
         {
             return Ok(());
         }
+        // A sustained build blockage is informational: it must not start or
+        // queue a role session, including from its later clearing reply.
+        if post.sender == YARDD {
+            let root = match post.topic {
+                Some(id) => self.post(id)?,
+                None => post.clone(),
+            };
+            if root.body.contains("Wait build-blockage:") {
+                return Ok(());
+            }
+        }
         if let Some(root) = post.topic
             && self.standup_of_topic(root)?.is_some()
         {
@@ -309,17 +331,17 @@ impl Store {
             && (owner_reply
                 || post.topic.is_none()
                     && (owner_note || matches!(post.kind, PostKind::Alert | PostKind::Decision)));
+        // While a live session is attached to the thread, no post-triggered
+        // activation starts for it, including a wake_on match.
+        let attached = match post.topic {
+            Some(root) => self.attached_live(root)?.is_some(),
+            None => false,
+        };
         self.wake_on_post(post, starts_addressee.then_some(post.addressee.as_str()))?;
         // The role an owner's note started as a `post` subject: its topic
         // starts nothing more for it, but still starts each role the note
         // tags, who owe a reply too.
         let mut started: Option<&str> = None;
-        // While a live session is attached to the thread, nothing starts
-        // for it, an owner's answer included (section 8).
-        let attached = match post.topic {
-            Some(root) => self.attached_live(root)?.is_some(),
-            None => false,
-        };
         if post.topic.is_some() && starts_addressee && !attached {
             self.queue_activation(
                 &post.addressee,
@@ -335,6 +357,9 @@ impl Store {
             // `post`s that start no thread.
             let root = post.kind.opens_topic() && self.is_root(post)?;
             if starts_addressee {
+                if self.wait_role_post(post, &post.addressee)? {
+                    return Ok(());
+                }
                 self.queue_activation(
                     &post.addressee,
                     subject(SubjectKind::Post),
@@ -376,6 +401,9 @@ impl Store {
             if *role != post.sender && started != Some(role.as_str()) && startable(role) {
                 if post.fyi.contains(role) || !self.post_concerns(post, topic.root.id, role)? {
                     self.record_fyi_unstarted(post.id, role)?;
+                    continue;
+                }
+                if self.wait_role_post(post, role)? {
                     continue;
                 }
                 self.queue_activation(
@@ -454,6 +482,9 @@ impl Store {
             if post.fyi.contains(taker) || !self.post_concerns(post, root.id, taker)? {
                 return self.record_fyi_unstarted(post.id, taker);
             }
+            if self.wait_role_post(post, taker)? {
+                return Ok(());
+            }
             self.queue_activation(
                 taker,
                 Subject::of(SubjectKind::Park, Some(seq)),
@@ -472,6 +503,11 @@ impl Store {
         post: &Post,
         started: Option<&str>,
     ) -> Result<(), StoreError> {
+        if let Some(root) = post.topic
+            && self.attached_live(root)?.is_some()
+        {
+            return Ok(());
+        }
         for (role, activating) in &self.routing.activating {
             if post.sender == *role || started == Some(role.as_str()) {
                 continue;
@@ -480,6 +516,13 @@ impl Store {
                 WakeOn::parse(written).is_ok_and(|wake| wake.matches(role, None, Some(post)))
             });
             if woken {
+                let root = post.topic.unwrap_or(post.id);
+                if !post.fyi.contains(role)
+                    && self.post_concerns(post, root, role)?
+                    && self.wait_role_post(post, role)?
+                {
+                    continue;
+                }
                 let subject = Subject {
                     kind: SubjectKind::Due,
                     id: Some(post.id),
@@ -492,7 +535,8 @@ impl Store {
     }
 
     /// Queue the activations `event` starts: a `park` subject for the
-    /// park's taker on `parked` or `spend.stopped`, and a `due` subject for a `wake_on`
+    /// park's taker on `parked` or `spend.stopped`, unless it waits for the
+    /// taker's shared sweep ([`Store::take_stop`]), and a `due` subject for a `wake_on`
     /// match. For the caller's transaction.
     pub(in crate::store) fn activate_on_event(&self, event: &EventRow) -> Result<(), StoreError> {
         if self.routing.activating.is_empty() {
@@ -507,13 +551,10 @@ impl Store {
             && stopper != Some(taker)
             && self.activating(taker).is_some()
         {
-            self.queue_activation(
-                taker,
-                Subject::of(SubjectKind::Park, Some(event.seq)),
-                Some(event.ticket),
-                false,
-                YARDD,
-            )?;
+            self.take_stop(taker, event.ticket, event.seq)?;
+        }
+        if event.name == "ticket.priority" && event.payload["level"] == "urgent" {
+            self.start_waiting_stop(event.ticket)?;
         }
         // A park moved to a role: its notice is no thread's post, so the
         // move wakes the new taker, on the stop it now holds.
@@ -528,13 +569,7 @@ impl Store {
                 |row| row.get(0),
             )?;
             if let Some(seq) = stop {
-                self.queue_activation(
-                    taker,
-                    Subject::of(SubjectKind::Park, Some(seq)),
-                    Some(event.ticket),
-                    false,
-                    YARDD,
-                )?;
+                self.take_stop(taker, event.ticket, seq)?;
             }
         }
         for (role, activating) in &self.routing.activating {
@@ -597,7 +632,7 @@ impl Store {
     /// (console-api.md, "A stop's notice"), so only a park of old has one.
     /// The same reason again keeps the topic it opened (parks.md), so the
     /// topic may be older than `event`.
-    pub fn park_topic(&self, event: &EventRow) -> Result<Option<i64>, StoreError> {
+    pub(crate) fn park_topic(&self, event: &EventRow) -> Result<Option<i64>, StoreError> {
         let since = match crate::store::parks::stop_reason(&event.name, &event.payload) {
             Some(reason) => {
                 let events = self.events(event.ticket)?;
@@ -628,7 +663,10 @@ impl Store {
     }
 
     /// The ticket and text of the record a `wake_on` trigger matched.
-    pub fn woken_by(&self, subject: Subject) -> Result<(Option<TicketId>, String), StoreError> {
+    pub(crate) fn woken_by(
+        &self,
+        subject: Subject,
+    ) -> Result<(Option<TicketId>, String), StoreError> {
         let id = subject
             .id
             .ok_or_else(|| StoreError::BadSubject(subject.to_string()))?;
@@ -667,6 +705,23 @@ impl Store {
                 let post = self.post(id)?;
                 Ok((post.ticket, post.body))
             }
+            Some(Wake::Sweep) => {
+                let mut said = Vec::new();
+                for item in self.current_sweep_items(id)? {
+                    said.push(match item {
+                        SweepItem::Reminder(one) => format!("{}\n{}", one.trigger, one.text),
+                        SweepItem::Fire(post, _)
+                        | SweepItem::Alert(post)
+                        | SweepItem::Post(post) => self.post(post)?.body,
+                        SweepItem::Stop { seq, ticket, .. } => {
+                            let ticket = self.ticket(ticket)?;
+                            let stop = self.stop_event(seq)?.ok_or(StoreError::NoParkEvent(seq))?;
+                            format!("{}\n{}\n{}", ticket.title, ticket.body, stop.payload)
+                        }
+                    });
+                }
+                Ok((None, said.join("\n")))
+            }
             // A sweep's batch is about no one ticket.
             Some(Wake::Reminders) => Ok((
                 None,
@@ -681,7 +736,7 @@ impl Store {
     }
 
     /// The ticket of `subject` (section 3's table).
-    pub fn subject_ticket(&self, subject: Subject) -> Result<Option<TicketId>, StoreError> {
+    pub(crate) fn subject_ticket(&self, subject: Subject) -> Result<Option<TicketId>, StoreError> {
         let bad = || StoreError::BadSubject(subject.to_string());
         Ok(match (subject.kind, subject.id) {
             (SubjectKind::Topic, Some(id)) => self.topic(id)?.root.ticket,

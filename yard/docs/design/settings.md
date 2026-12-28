@@ -2,6 +2,8 @@
 
 Status: operating settings, reload and repo settings are built. Later proposals and unchecked claims are marked below.
 
+Which keys are in use, might change or can be fixed: `docs/design/settings-audit.md`.
+
 ## The problem
 
 Running yard means changing things in answer to the day: a provider is out of quota, a host is short of memory, a check has become slower, a model is too weak for a step. Three things stand in the way.
@@ -56,10 +58,10 @@ Operating settings, the whole list:
 | `limits.pass_errors` | 3 | 1 to 20. Errors in a row before `pass_failed`. A role may only lower it |
 | `limits.no_progress` | 3 | 2 to 20. Equal events in a row before `no_progress`. A `fix.done` with the same head and claims as the one before is equal, whatever its job and round, and the verify and review events between two fixes do not break the run (t-803). That many check results in a row on one head with only wip saves and job bookkeeping between them park too (t-762). A role may only lower it |
 | `limits.merge_refusals` | 5 | 1 to 50. A role may only lower it |
-| `limits.spend_factor` | 3 | 1 to 20. The spend brake's multiple. A role may only lower it: a higher value lets spend run longer before the stop |
-| `limits.saved_work_days` | 30 | At least 1. A role may only raise it: a lower value deletes saved work sooner |
-| `limits.git_timeout_secs` | 600 | 30 to 7200 |
-| `limits.github_timeout_secs` | 30 | 5 to 300 |
+| `limits.spend_factor` | 8 | 1 to 20. The spend brake's multiple. A role may only lower it: a higher value lets spend run longer before the stop |
+| `limits.saved_work_days` | 30 | Not read yet: a constant of 30 days is in force. At least 1. A role may only raise it: a lower value deletes saved work sooner |
+| `limits.git_timeout_secs` | 600 | 30 to 7200. Not read yet: a constant of 600 is in force |
+| `limits.github_timeout_secs` | 30 | 5 to 300. Not read yet: a constant of 30 is in force |
 | `console.stuck_minutes` | 60 | At least 5. When a running job is called stuck |
 | `console.silent_minutes` | 120 | 10 to 1440. Minutes a post a role was sent may wait, with no later post or command from it, before System calls the role silent (console-api.md (System)) |
 | `alerts.host`, `alerts.github_repo`, `alerts.ci_queued`, `alerts.activation_failed` | `"<chief of staff>"` | A configured role's name, or a list of them: the first takes the alert and the rest get a copy. Who gets that alert from `yardd` (console-api.md (Alerts a role acts on)). The default is the role with `chief = true`; with no chief, the role `[tickets] unknown_filer` names (D-1708-1) |
@@ -92,7 +94,7 @@ Operating settings, the whole list:
 
 Where a row says a role may only lower or only raise a value, the bound is the file's value: a role moves it freely on the safe side of the file's value and never past it. The other side loosens a guard (a stuck job burns longer, saved work is deleted sooner), and that is admin's: `yard set` as admin, or the file.
 
-The pool. A set value names models by name only, and `yardd` takes each name's whole entry (its `family`, `effort`, `provider` and `quota_key`) from the file: from `[[models.pool]]`, a new kept list of model entries, and otherwise from the file's own `[models]` and `[roles.<name>] model` lists. A name the file does not hold is refused, and so is a name whose entries in the file differ when the pool does not list it. So a role reorders and swaps among the models the file already names, and a model's family, which the review rule depends on, is never the caller's to state. Adding a model to the pool is an edit to the file: a new model can be a new cost, and spend beyond the subscriptions is the owner's.
+The pool. A set value names models by name only, and `yardd` takes each name's whole entry (its `family`, `effort`, `provider` and `quota_key`) from the file: from `[[models.pool]]`, a new kept list of model entries, and otherwise from the file's own `[models]` and `[roles.<name>] model` lists. A name the file does not hold is refused, and so is a name whose entries in the file differ when the pool does not list it. So a role reorders and swaps among the models the file already names, and a model's family, which the review rule depends on, is never the caller's to state. A set list is in strict order: it carries no `equal` mark (models.md section 1), which belongs to a list in the file. Adding a model to the pool is an edit to the file: a new model can be a new cost, and spend beyond the subscriptions is the owner's.
 
 One ticket's model is not a setting: `yard unpark --model` moves a parked ticket to another model (models.md (Picking)).
 
@@ -136,8 +138,8 @@ yard settings [--json]                  # every operating key: in force, the fil
 | Who | Every role and admin; no lane and no worker. identities.md section 1 gains the row `set`, `settings`. `--why` is required, at most 200 bytes, except with `--dry-run`. A `repos.<name>.*` key also needs the role to own the repo (Repo settings, above) |
 | Stored | One row per key in the store: value, by, why, at. `setting.changed` {`key`, `from`, `to`, `by`, `why`, `decision`} is appended; `to` is null on `--clear` |
 | Checked | The value is checked against its bound, then the file with every set value applied is checked as config load checks it. A failure is refused with that message and writes nothing |
-| Read | `yardd` reads the value in force at each use. A running job keeps what it started with; the next job takes the new value |
-| Chief's, admin's and the owner's value | A value set by the configured chief (`chief = true`), admin, or the owner from the console is changed only by admin or the owner. A role, including the chief, cannot change or clear it; the refusal names the setter and time. The lock covers overlapping model keys in either direction. The one-way bounds bind neither admin nor owner |
+| Read | `yardd` reads the value in force at each use. A running job keeps what it started with; the next job takes the new value. Each use reads the stored rows. The merged config (the file with the set values applied) is built once for a given file and set of rows and shared by every store in the process; it is built again when a set, a clear or a reload changes either. A merge that fails is logged, the file's config is used, and the failure is not kept. `tests/restarts/journeys.rs` checks that an upload limit set by command takes effect immediately and after a restart |
+| Chief's, admin's and the owner's value | A value set by the configured chief (`chief = true`) is changed or cleared only by that chief, admin or the owner. A value set by admin or the owner from the console is changed or cleared only by admin or the owner. A refusal names the setter and time. The lock covers overlapping model keys in either direction. The one-way bounds bind neither admin nor owner |
 | A set value the file no longer allows | At start and at a reload, in this order: the file alone is checked, and a failure is the file's (start fails, a reload is refused). Then each stored value is checked alone against the file (its bound, its pool); one that fails is not used. Then the file with the remaining values is checked whole; if that fails, none of the remaining values of the failing table is used. For each value not used the file's is in force, `yard settings` marks the row `ignored` with the reason, and `setting.ignored` is appended once. `yardd` still starts and the reload still applies |
 | Decisions | Existing non-repo operating settings keep their current rules. For repo keys, yardd checks the caller's ratified major post and exact preview line as specified above, atomically with the write; the last change includes clears, preventing replay |
 
@@ -155,6 +157,8 @@ Both names are in the file's pool, so each takes its entry from there. The next 
 
 - The file is loaded and checked, then the set values are applied in the order "A set value the file no longer allows" gives. A file that fails alone changes nothing and prints the load error.
 - A key the file changed that a set value still overrides is named, with who set it: `<key>: the file changed, but the value set by <by> is still in force`.
+- Each set value newly ignored by this reload is printed with its key and reason after the existing output; JSON includes `ignored`, a list of `{key, reason}` (empty when none). The reload still applies and exits 0. Values already ignored are not listed again, even if their reason changes; one used again and later ignored is new again.
+- At a start or reload that newly ignores values, `yardd` posts one alert naming all the keys and reasons to the configured chief, or the owner when there is no chief. The role resolves it; it does not clear itself.
 - The new config replaces the old in one step: every component reads the config in force at each use, not a copy taken at start.
 - Keys that cannot change while running: `database`, `[service] socket`, `worker_listen`, `[console] listen`, `[console] time_zone` (the process's zone is set once, at start), and `github`: adding or removing the whole `[github]` table (setup.md section 8; a change inside an existing table is reloaded). A reload whose file changes one is refused, naming the key and saying a restart is needed.
 - Stored values are the `settings` table's rows (key, TOML value, who, why, when, and the reason the value is ignored). A reload reads them after the file passes: a model list that names a model the new file's `[models]` and roles' lists no longer hold is marked ignored, and `setting.ignored` (an `audit` row of `key` and `reason`) is appended once.

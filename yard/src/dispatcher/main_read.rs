@@ -1,21 +1,153 @@
 //! Reading main's CI for each repo and keeping its colour in the store.
 
 use super::*;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+pub(super) struct ReadState {
+    branch: String,
+    last_start: Option<Duration>,
+    reading: Option<crate::ports::github::MainReading>,
+    pending: Option<Receiver<crate::ports::github::MainReading>>,
+    first: bool,
+}
 
 impl Dispatcher {
+    /// Wait for fake reads in tests that exercise the effects of an answer.
+    #[cfg(test)]
+    pub(super) fn finish_main_reads(&self) {
+        let mut pending = false;
+        for state in self.main_reads.borrow_mut().values_mut() {
+            if state.pending.is_some() {
+                state.first = true;
+                pending = true;
+            }
+        }
+        if pending {
+            self.read_main();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn force_first_main_reads(&self) {
+        for state in self.main_reads.borrow_mut().values_mut() {
+            state.last_start = None;
+            state.pending = None;
+            state.first = true;
+        }
+    }
+
+    /// Wait for one fake read without applying it, so the next tick takes it.
+    #[cfg(test)]
+    pub(super) fn await_main_read(&self, repo: &str) {
+        let mut states = self.main_reads.borrow_mut();
+        let state = states.get_mut(repo).expect("configured repo");
+        if let Some(pending) = state.pending.take() {
+            let result = pending.recv();
+            let (send, recv) = mpsc::channel();
+            if let Ok(reading) = result {
+                let _ = send.send(reading);
+            }
+            state.pending = Some(recv);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn finish_main_read(&self, repo: &str) {
+        let pending = {
+            let mut states = self.main_reads.borrow_mut();
+            let state = states.get_mut(repo).expect("configured repo");
+            if state.pending.is_some() {
+                state.first = true;
+                true
+            } else {
+                false
+            }
+        };
+        if pending {
+            self.read_main();
+        }
+    }
+
     /// Mark each repo whose main is red, and record each change between red
     /// and green in the store. A repo whose CI is pending or cannot be read
     /// keeps what it had.
     pub(super) fn read_main(&self) {
-        for repo in self.config.repos.keys() {
-            self.alert_finished_main(repo);
-            let ci = self.lanes.main_ci(repo);
-            if ci.is_ok() {
+        let mut states = self.main_reads.borrow_mut();
+        states.retain(|repo, _| self.config.repos.contains_key(repo));
+        // Start every due read before waiting for any first read.
+        for (repo, settings) in &self.config.repos {
+            let state = states.entry(repo.clone()).or_insert_with(|| ReadState {
+                branch: settings.base_branch.clone(),
+                last_start: None,
+                reading: None,
+                pending: None,
+                first: true,
+            });
+            if state.branch != settings.base_branch {
+                state.branch = settings.base_branch.clone();
+                state.last_start = None;
+                state.pending = None;
+                state.reading = None;
+                // The repo has already had its startup barrier.
+                state.first = false;
+            }
+            let now = self.clock.monotonic();
+            if state.pending.is_none()
+                && state
+                    .last_start
+                    .is_none_or(|last| now >= last + Duration::from_secs(60))
+            {
+                state.last_start = Some(now);
+                let lanes = self.lanes.clone();
+                let name = repo.clone();
+                let (send, recv) = mpsc::channel();
+                match std::thread::Builder::new()
+                    .name("main-ci".into())
+                    .spawn(move || {
+                        let _ = send.send(lanes.main_reading(&name));
+                    }) {
+                    Ok(_) => state.pending = Some(recv),
+                    Err(error) => {
+                        eprintln!("yardd: starting main read of {repo}: {error}");
+                        state.first = false;
+                    }
+                }
+            }
+        }
+        for (repo, state) in states.iter_mut() {
+            let mut fresh = false;
+            if let Some(pending) = &state.pending {
+                let result = if state.first {
+                    pending.recv().map_err(|_| TryRecvError::Disconnected)
+                } else {
+                    pending.try_recv()
+                };
+                match result {
+                    Ok(reading) => {
+                        state.reading = Some(reading);
+                        state.pending = None;
+                        state.first = false;
+                        fresh = true;
+                    }
+                    Err(TryRecvError::Disconnected) => {
+                        eprintln!("yardd: main read of {repo} ended without an answer");
+                        state.pending = None;
+                        state.first = false;
+                    }
+                    Err(TryRecvError::Empty) => {}
+                }
+            }
+            let Some(reading) = state.reading.clone() else {
+                continue;
+            };
+            self.alert_finished_main(repo, &reading.finished);
+            let ci = reading.ci.clone();
+            if fresh && ci.is_ok() {
                 self.main_answered(repo);
             }
             let finished = matches!(ci, Ok(BaseCi::Red));
             let red = match ci {
-                Ok(BaseCi::Red) => match self.counted_red(repo, false) {
+                Ok(BaseCi::Red) => match self.counted_red(repo, false, &reading.failed) {
                     Some(red) => red,
                     None => continue,
                 },
@@ -23,7 +155,7 @@ impl Dispatcher {
                 // A check still running is not red (#164), but one that has
                 // failed already is read: a counted failure makes main red.
                 // With no failed check read, main keeps what it had.
-                Ok(BaseCi::Pending) => match self.counted_red(repo, true) {
+                Ok(BaseCi::Pending) => match self.counted_red(repo, true, &reading.failed) {
                     Some(red) => red,
                     None => continue,
                 },
@@ -58,14 +190,15 @@ impl Dispatcher {
             if let Err(error) = self.store.record_main(repo, red) {
                 eprintln!("yardd: recording main of {repo}: {error}");
             }
-            if let Err(error) = self.keep_main(repo, red) {
+            if let Err(error) = self.keep_main(repo, red, &reading.failed) {
                 eprintln!("yardd: the main:{repo} condition: {error}");
             }
             // A finished push run that leaves main red files its fix
             // (pipeline.md section 5, "A red main files its fix").
             if red
                 && finished
-                && let Err(error) = self.file_main_fix(repo)
+                && fresh
+                && let Err(error) = self.file_main_fix(repo, &reading)
             {
                 eprintln!("yardd: filing the fix of main of {repo}: {error}");
             }
@@ -96,7 +229,12 @@ impl Dispatcher {
     /// With `pending`, GitHub reads main as still running checks: a repo
     /// that names none keeps what it had, as before, and one that does reads
     /// the checks that have failed. With none failed `None` keeps what main had.
-    fn counted_red(&self, repo: &str, pending: bool) -> Option<bool> {
+    fn counted_red(
+        &self,
+        repo: &str,
+        pending: bool,
+        failed: &Result<Vec<crate::ports::github::Check>, crate::ports::PortError>,
+    ) -> Option<bool> {
         let Some(settings) = self.config.repos.get(repo) else {
             return (!pending).then_some(true);
         };
@@ -104,7 +242,7 @@ impl Dispatcher {
         if named.is_empty() {
             return (!pending).then_some(true);
         }
-        let failed = match self.lanes.main_failed(repo) {
+        let failed = match failed {
             Ok(failed) => failed,
             Err(error) => {
                 eprintln!("yardd: reading main's failed checks of {repo}: {error}");
@@ -121,7 +259,11 @@ impl Dispatcher {
 
     /// Outside failures are read from the latest finished run, not from
     /// the head whose checks decide main's colour.
-    fn alert_finished_main(&self, repo: &str) {
+    fn alert_finished_main(
+        &self,
+        repo: &str,
+        runs: &Result<Vec<crate::ports::github::FinishedMainRun>, crate::ports::PortError>,
+    ) {
         let Some(settings) = self.config.repos.get(repo) else {
             return;
         };
@@ -129,7 +271,7 @@ impl Dispatcher {
         if named.is_empty() {
             return;
         }
-        let runs = match self.lanes.main_finished_run(repo) {
+        let runs = match runs {
             Ok(runs) => runs,
             Err(error) => {
                 eprintln!("yardd: reading finished main run of {repo}: {error}");
@@ -183,7 +325,12 @@ impl Dispatcher {
     /// is open: the condition's alert names them, and so does a brief when
     /// no condition is open. A failed read keeps what was last read, and the
     /// alert waits for a read ([`Store::condition_alert`]).
-    fn keep_main(&self, repo: &str, red: bool) -> Result<(), StoreError> {
+    fn keep_main(
+        &self,
+        repo: &str,
+        red: bool,
+        failed: &Result<Vec<crate::ports::github::Check>, crate::ports::PortError>,
+    ) -> Result<(), StoreError> {
         let name = format!("main:{repo}");
         if !red {
             self.store.set_main_failed(repo, None)?;
@@ -193,7 +340,7 @@ impl Dispatcher {
         let open = self.is_open(&name)?;
         let known = self.store.main_failed(repo)?;
         if known.is_none() || open {
-            match self.lanes.main_failed(repo) {
+            match failed.clone() {
                 Ok(mut failed) => {
                     // Only the checks that make main red.
                     if let Some(settings) = self.config.repos.get(repo) {
@@ -301,7 +448,7 @@ impl Dispatcher {
                 let idle = ticket.state == TicketState::Closed
                     || github_over
                     || unmarked
-                    || stopped(&self.store.events(id)?).is_some()
+                    || stopped(&self.store.history(id)?).is_some()
                     || (main && ticket.fixes_main && !self.store.marked_earlier(&ticket)?)
                     || (main
                         && !closing.contains(&id)

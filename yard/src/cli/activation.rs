@@ -13,9 +13,21 @@ fn call1_line(role: &str, hours: u32, average: Option<f64>, count: i64) -> Strin
     )
 }
 
+/// The requests that kept a role's fixed part cached that day: no
+/// activations, so their cost has a line of its own.
+pub fn warmup_line(day: &crate::store::WarmupDay) -> String {
+    let cost = day
+        .cost_usd
+        .map_or_else(|| "-".to_string(), |cost| format!("${cost:.4}"));
+    format!(
+        "{} {} cache warm-ups {} failed {} cost {cost}",
+        day.role, day.day, day.sent, day.failed
+    )
+}
+
 /// One line of `yard activation cost`: the activations' figures, then the
 /// long session's recorded day. An unknown figure prints as `-`.
-pub fn cost_line(day: &crate::store::CostDay) -> String {
+pub(crate) fn cost_line(day: &crate::store::CostDay) -> String {
     let n = |figure: Option<i64>| figure.map_or("-".to_string(), |figure| figure.to_string());
     let usd = |cost: Option<f64>| cost.map_or("-".to_string(), |cost| format!("${cost:.2}"));
     let session = match &day.session {
@@ -348,6 +360,7 @@ pub(super) fn activation_command(
                 }
                 lines.push(call1_line(&name, *call1_hours, average, count));
             }
+            lines.extend(store.warmup_days(&roles, *days)?.iter().map(warmup_line));
             lines.extend(github_budget_lines(&store.github_budgets()?));
             return Output::new(rows, lines.join("\n"));
         }
@@ -380,16 +393,38 @@ pub(super) fn activation_command(
             if let Some(declared) = &row.declared {
                 text.push_str(&format!("\n{}", declared_line(declared)));
             }
+            if let Some(cost) = store.activation_sweep_cost(&row)? {
+                text.push_str(&format!(
+                    "\nsweep batch: {} members, ${:.2}",
+                    cost.members, cost.cost_usd
+                ));
+            }
             text.push_str(&format!("\nlog: {}", row.log.as_deref().unwrap_or("-")));
             return Output::new(row, text);
         }
-        ActivationCommand::HandUp { why } => {
+        ActivationCommand::HandUp {
+            why,
+            only,
+            corrected,
+        } => {
             let id = store.caller_activation().ok_or_else(|| {
                 CliError::Usage(
                     "yard activation hand-up runs from an activation's token".to_string(),
                 )
             })?;
-            store.hand_up_activation(id, why)?;
+            if !only.is_empty() {
+                store.hand_up_members(id, why, only)?;
+                let text = format!(
+                    "A-{id} hands up {}: {}; go on with the others",
+                    only.join(", "),
+                    why.trim()
+                );
+                return Output::new(store.activation(id)?, text);
+            }
+            match corrected {
+                true => store.hand_up_corrected(id, why)?,
+                false => store.hand_up_activation(id, why)?,
+            }
             let text = format!(
                 "A-{id} hands up: {}; a normal-model run follows a clean exit",
                 why.trim()

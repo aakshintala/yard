@@ -6,7 +6,7 @@ use super::*;
 /// its session with (roles.md section 3, How an activation ends): why the
 /// last run stopped and what settles `subject`, `ticket` being the
 /// activation's.
-pub fn stopped_prompt(subject: Subject, ticket: Option<TicketId>, reason: &str) -> String {
+pub(crate) fn stopped_prompt(subject: Subject, ticket: Option<TicketId>, reason: &str) -> String {
     let id = subject.id.unwrap_or_default();
     let settles = match subject.kind {
         SubjectKind::Park => {
@@ -15,6 +15,9 @@ pub fn stopped_prompt(subject: Subject, ticket: Option<TicketId>, reason: &str) 
         }
         SubjectKind::Post => format!("P-{id} was answered"),
         SubjectKind::Topic => format!("the thread P-{id} was settled"),
+        SubjectKind::Due if subject.wake == Some(Wake::Sweep) => {
+            "each listed stopped ticket, reminder and alert was handled".to_string()
+        }
         SubjectKind::Due if subject.wake.is_some() => {
             format!("what woke you ({subject}) was handled")
         }
@@ -29,35 +32,35 @@ pub fn stopped_prompt(subject: Subject, ticket: Option<TicketId>, reason: &str) 
 
 /// The session a resumed activation goes on from (roles.md section 10,
 /// "Boundaries").
-pub struct Resuming {
+pub(crate) struct Resuming {
     /// The session's last activation.
-    pub id: i64,
-    pub end_reason: String,
-    pub ended_at: Timestamp,
+    pub(crate) id: i64,
+    pub(crate) end_reason: String,
+    pub(crate) ended_at: Timestamp,
     /// The session.
-    pub session: i64,
+    pub(crate) session: i64,
     /// The write sequence number the session's last prompt read the store
     /// at: everything after it is new to the session.
-    pub shown_seq: i64,
+    pub(crate) shown_seq: i64,
     /// The write sequence number this prompt reads the store at, which the
     /// session's `shown_seq` becomes.
-    pub read_at: i64,
+    pub(crate) read_at: i64,
     /// The newest ticket event when the session's last prompt was built:
     /// events after it are new to the session. None for a session whose
     /// last prompt predates the cursor: it gets the whole subject part.
-    pub shown_event: Option<i64>,
+    pub(crate) shown_event: Option<i64>,
     /// The newest ticket action when the session's last prompt was built:
     /// actions after it are new to the session.
-    pub shown_action: i64,
+    pub(crate) shown_action: i64,
     /// The stable part the session last saw, if recorded: a
     /// [`Brief::fixed_record`], or a bare stable hash.
-    pub fixed_hash: Option<String>,
+    pub(crate) fixed_hash: Option<String>,
 }
 
 /// The whole prompt an `unsettled` activation's session is resumed with
 /// once (roles.md section 3): one line naming its subject, `ticket` being
 /// the activation's, and what would settle it.
-pub fn unsettled_prompt(subject: Subject, ticket: Option<TicketId>) -> String {
+pub(crate) fn unsettled_prompt(subject: Subject, ticket: Option<TicketId>) -> String {
     let id = subject.id.unwrap_or_default();
     match subject.kind {
         SubjectKind::Park => {
@@ -109,22 +112,7 @@ pub fn unsettled_prompt(subject: Subject, ticket: Option<TicketId>) -> String {
 /// retired since; then the factory now and the ask. Only this prompt is
 /// budgeted, part by part as the brief is; the session's own context is
 /// not.
-pub fn resume_prompt(
-    store: &Store,
-    name: &str,
-    role: &Role,
-    brief: &Brief,
-    subject: Subject,
-    last: &Resuming,
-) -> Result<String, BriefError> {
-    Ok(resume_prompt_shown(store, name, role, brief, subject, last)?.0)
-}
-
-/// [`resume_prompt`], the newest ticket event its subject lists, if it
-/// lists any (what the session has now been shown of the ticket's events),
-/// and the owner's posts it leaves to messages of their own: every one on
-/// the subject the session was not given before.
-pub fn resume_prompt_shown(
+pub(crate) fn resume_prompt_shown(
     store: &Store,
     name: &str,
     role: &Role,
@@ -569,6 +557,7 @@ fn changed_lessons(
     written: &[(String, i64, String)],
 ) -> Result<String, BriefError> {
     let mut entries = Vec::new();
+    let mut shortened = false;
     for (kind, id, op) in written.iter().rev() {
         if kind != "lesson" {
             continue;
@@ -582,27 +571,33 @@ fn changed_lessons(
             (_, Some(old)) => format!("replaces L-{old}"),
             _ => "added".to_string(),
         };
+        let text = lessons::subject_lesson(&lesson.text);
+        shortened |= text != lesson.text;
         entries.push(format!(
             "- L-{} {what}: {}\n",
             lesson.id,
-            crate::cli::escape(&lesson.text)
+            crate::cli::escape(&text)
         ));
     }
     if entries.is_empty() {
         return Ok(String::new());
     }
-    let left_out = |n| {
-        format!(
-            "{n} lesson changes left out; `yard lesson list --role {name} --subject {subject} --history`\n"
-        )
+    // `--history` lists retired lessons too, and takes no `--subject`.
+    let command = format!("`yard lesson list --role {name} --history`\n");
+    let full = match shortened {
+        true => format!("Full text: {command}"),
+        false => String::new(),
     };
-    Ok(fit(
+    let left_out = |n| format!("{n} lesson changes left out; {command}");
+    let mut text = fit(
         "Lessons changed since you last ran",
         &entries,
-        role.lessons_matched_max_bytes,
+        role.lessons_matched_max_bytes.saturating_sub(full.len()),
         "",
         left_out,
     )
     .0
-    .text)
+    .text;
+    text.insert_str(text.len() - 1, &full);
+    Ok(text)
 }

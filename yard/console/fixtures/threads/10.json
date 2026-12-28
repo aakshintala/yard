@@ -73,7 +73,8 @@
       "picked_up_by_all": true,
       "files": [],
       "reactions": [],
-      "folded": false
+      "folded": false,
+      "model": null
     },
     {
       "id": 11,
@@ -103,7 +104,8 @@
       "picked_up_by_all": false,
       "files": [],
       "reactions": [],
-      "folded": false
+      "folded": false,
+      "model": null
     },
     {
       "id": 12,
@@ -164,7 +166,8 @@
         }
       ],
       "reactions": [],
-      "folded": false
+      "folded": false,
+      "model": null
     },
     {
       "id": 13,
@@ -221,7 +224,8 @@
         }
       ],
       "reactions": [],
-      "folded": false
+      "folded": false,
+      "model": null
     },
     {
       "id": 14,
@@ -255,7 +259,8 @@
       "picked_up_by_all": false,
       "files": [],
       "reactions": [],
-      "folded": false
+      "folded": false,
+      "model": null
     },
     {
       "id": 15,
@@ -285,7 +290,8 @@
       "picked_up_by_all": false,
       "files": [],
       "reactions": [],
-      "folded": false
+      "folded": false,
+      "model": null
     },
     {
       "id": 16,
@@ -315,7 +321,8 @@
       "picked_up_by_all": false,
       "files": [],
       "reactions": [],
-      "folded": false
+      "folded": false,
+      "model": null
     },
     {
       "id": 17,
@@ -345,7 +352,8 @@
       "picked_up_by_all": false,
       "files": [],
       "reactions": [],
-      "folded": false
+      "folded": false,
+      "model": null
     },
     {
       "id": 18,
@@ -404,16 +412,10 @@
       "picked_up_by_all": false,
       "files": [],
       "reactions": [],
-      "folded": false
+      "folded": false,
+      "model": null
     }
   ],
-  "summary": {
-    "text": "You asked to stop the Touch ID prompt on each answer. Design agreed it protects little today and wrote the change. Switchyard then found one case the prompt does stop: an agent driving a browser you are signed in to. Design now asks you which way to close it.",
-    "upto": 17,
-    "at": 1796213040000,
-    "pending": false,
-    "error": null
-  },
   "continues": null,
   "ci_failed": null,
   "park_offer": null,
@@ -517,5 +519,8 @@
   "direct_in": null,
   "direct_role": null,
   "direct_split": false,
-  "standup": null
+  "standup": null,
+  "model_pick": null,
+  "effort_pick": null,
+  "model_now": null
 }

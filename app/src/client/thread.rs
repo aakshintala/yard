@@ -10,13 +10,17 @@ use super::{Fetch, Method, NoAnswer, ReadError, signed};
 use crate::platform::Passkey;
 
 /// `GET <origin>/api/topics/<id>`.
-pub fn get(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<Thread, ReadError> {
+pub(crate) fn get(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<Thread, ReadError> {
     super::read(fetch, &format!("{origin}/api/topics/{id}"))
 }
 
 /// `GET <origin>/api/topics/<post>` for any post, a reply too: the thread holding it, which the
 /// answer names by its root, or `None` when there is no such post (app.md, Links in a post).
-pub fn holding(fetch: &dyn Fetch, origin: &str, post: u64) -> Result<Option<Thread>, ReadError> {
+pub(crate) fn holding(
+    fetch: &dyn Fetch,
+    origin: &str,
+    post: u64,
+) -> Result<Option<Thread>, ReadError> {
     let answer = fetch
         .get(&format!("{origin}/api/topics/{post}"))
         .map_err(|NoAnswer| ReadError::NoAnswer)?;
@@ -31,7 +35,12 @@ pub fn holding(fetch: &dyn Fetch, origin: &str, post: u64) -> Result<Option<Thre
 
 /// `GET <origin>/api/topics/<id>?q=<words>`: the thread, with the posts that hold `words` in
 /// `matches` (console-api.md, Amendment 2026-12-06 (11)).
-pub fn find(fetch: &dyn Fetch, origin: &str, id: u64, words: &str) -> Result<Thread, ReadError> {
+pub(crate) fn find(
+    fetch: &dyn Fetch,
+    origin: &str,
+    id: u64,
+    words: &str,
+) -> Result<Thread, ReadError> {
     let q = super::topics::escape(words.trim());
     super::read(fetch, &format!("{origin}/api/topics/{id}?q={q}"))
 }
@@ -40,7 +49,7 @@ pub fn find(fetch: &dyn Fetch, origin: &str, id: u64, words: &str) -> Result<Thr
 /// nothing, and tagging the roles `tags` names (the pills the owner picked; console-api.md).
 /// Inside a Direct conversation `to` is its role (the thread's `direct_role`, t-1147).
 #[allow(clippy::too_many_arguments)]
-pub fn reply(
+pub(crate) fn reply(
     fetch: &dyn Fetch,
     origin: &str,
     id: u64,
@@ -61,9 +70,9 @@ pub fn reply(
 }
 
 /// A write from the thread's ⋯ (console-api.md, Screens, "The thread's bar"): `POST
-/// <origin>/api/topics/<id>/<what>` with `body`, for `title`, `place`, `summary` and
+/// <origin>/api/topics/<id>/<what>` with `body`, for `title`, `place` and
 /// `unsubscribe`. The console's line for it, when it gives one.
-pub fn act(
+pub(crate) fn act(
     fetch: &dyn Fetch,
     origin: &str,
     id: u64,
@@ -77,7 +86,7 @@ pub fn act(
 /// `POST <origin>/api/topics/<id>/seen` with the newest post the owner has seen: the thread is
 /// then read. `mark` is, on opening, the opening read's `mark`, which clears the owner's unread
 /// mark made before that read; a look that is no opening sends 0, which clears none.
-pub fn seen(
+pub(crate) fn seen(
     fetch: &dyn Fetch,
     origin: &str,
     id: u64,
@@ -90,12 +99,12 @@ pub fn seen(
 }
 
 /// The most a form card's answer may be as sent (console-cards.md, Pressing a button).
-pub const CARD_BODY: usize = 24 * 1024;
+pub(crate) const CARD_BODY: usize = 24 * 1024;
 
 /// `POST <origin>/api/questions/<id>/answer` with the option chosen, the note under it when one
 /// was written, and the files uploaded for it. A question that holds a keep-list item is
 /// answered signed ([`signed::write_if_asked`]).
-pub fn answer(
+pub(crate) fn answer(
     fetch: &dyn Fetch,
     passkey: &dyn Passkey,
     origin: &str,
@@ -117,7 +126,7 @@ pub fn answer(
 
 /// `POST <origin>/api/questions/<id>/answer` with the button pressed on a form card and its
 /// values. A body over [`CARD_BODY`] is not sent.
-pub fn answer_card(
+pub(crate) fn answer_card(
     fetch: &dyn Fetch,
     passkey: &dyn Passkey,
     origin: &str,
@@ -137,7 +146,7 @@ pub fn answer_card(
 
 /// Closes question `id` to the owner with only `note`, choosing nothing (console-api.md, Writes):
 /// a session write, never a signed one.
-pub fn close(
+pub(crate) fn close(
     fetch: &dyn Fetch,
     origin: &str,
     id: u64,
@@ -153,171 +162,146 @@ pub fn close(
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Thread {
-    pub id: u64,
-    pub title: String,
-    pub state: String,
+pub(crate) struct Thread {
+    pub(crate) id: u64,
+    pub(crate) title: String,
+    pub(crate) state: String,
     /// The thread's subscribers (the console's `subscribers`; `members` before subscriptions).
     #[serde(default, alias = "subscribers")]
-    pub members: Vec<String>,
+    pub(crate) members: Vec<String>,
     /// Who owes the next move: `owner` among them while a question waits for the owner.
     #[serde(default)]
-    pub owes: Vec<String>,
-    pub posts: Vec<Post>,
+    pub(crate) owes: Vec<String>,
+    pub(crate) posts: Vec<Post>,
     /// It holds the owner's unread mark.
     #[serde(default)]
-    pub marked: bool,
+    pub(crate) marked: bool,
     /// The number of its newest unread mark, which the seen write of an opening sends.
     #[serde(default)]
-    pub mark: u64,
+    pub(crate) mark: u64,
     /// The thread's kind: `park` for a stop's thread, whose bar offers the owner's park writes.
     #[serde(default)]
-    pub kind: String,
+    pub(crate) kind: String,
     /// Whom the root is addressed to: `owner` for a card to the owner.
     #[serde(default)]
-    pub to: Option<String>,
+    pub(crate) to: Option<String>,
     /// On a park thread, what the owner may do (`plain`, `push`, `unknown`, `close`); else null.
     #[serde(default)]
-    pub park_offer: Option<String>,
+    pub(crate) park_offer: Option<String>,
     /// With `?q=`: the posts that hold the words, oldest first.
     #[serde(default)]
-    pub matches: Vec<u64>,
+    pub(crate) matches: Vec<u64>,
     /// The slug of its channel; none for General and Direct.
     #[serde(default)]
-    pub work: Option<String>,
+    pub(crate) work: Option<String>,
     /// On a thread inside a Direct conversation, the standing topic it is in (D-998-1).
     #[serde(default)]
-    pub direct_in: Option<u64>,
+    pub(crate) direct_in: Option<u64>,
     /// On a standing topic or a thread inside one, its role: the `to` of a reply in it (t-1147).
     #[serde(default)]
-    pub direct_role: Option<String>,
+    pub(crate) direct_role: Option<String>,
     /// A topic split out of a Direct conversation, rather than the conversation itself.
     #[serde(default)]
-    pub direct_split: bool,
+    pub(crate) direct_split: bool,
     /// The clearing line when a withdrawal or dismissal, not an answer, settled the thread
     /// (console-api.md, `resolution`): the card shows it, though the event is outside the loaded
     /// posts.
     #[serde(default)]
-    pub resolution: Option<String>,
+    pub(crate) resolution: Option<String>,
     /// The ticket it is about.
     #[serde(default)]
-    pub ticket: Option<String>,
+    pub(crate) ticket: Option<String>,
     /// The current title of the root's ticket; none without a ticket the console can read.
     #[serde(default)]
-    pub ticket_title: Option<String>,
+    pub(crate) ticket_title: Option<String>,
     /// The repo of the ticket it is about, `<owner>/<name>`: where a bare `PR #<n>` goes.
     #[serde(default)]
-    pub ticket_repo: Option<String>,
+    pub(crate) ticket_repo: Option<String>,
     /// Sent with no role named, so it went to the triage role.
     #[serde(default)]
-    pub triage_note: bool,
+    pub(crate) triage_note: bool,
     /// The names the root tagged.
     #[serde(default)]
-    pub root_tags: Vec<String>,
+    pub(crate) root_tags: Vec<String>,
     /// The thread its root points at.
     #[serde(default)]
-    pub continues: Option<Linked>,
+    pub(crate) continues: Option<Linked>,
     /// The threads that continue it.
     #[serde(default)]
-    pub continued_in: Vec<Linked>,
+    pub(crate) continued_in: Vec<Linked>,
     /// Each ticket the thread names or filed (console-api.md, `refs[]`), for its rail.
     #[serde(default)]
-    pub refs: Vec<Ref>,
-    /// The thread's summary (console-api.md, the thread read's `summary`).
-    #[serde(default)]
-    pub summary: Summary,
+    pub(crate) refs: Vec<Ref>,
     /// The items on its channel's shelf that came from it (console-api.md, `shelf[]`), oldest
     /// first, for its rail.
     #[serde(default)]
-    pub shelf: Vec<super::shelf::Item>,
+    pub(crate) shelf: Vec<super::shelf::Item>,
     /// On a stand-up's thread, what stands at its head (console-api.md, Stand-ups).
     #[serde(default)]
-    pub standup: Option<Standup>,
+    pub(crate) standup: Option<Standup>,
 }
 
 /// The `standup` of a stand-up's thread.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Standup {
+pub(crate) struct Standup {
     /// The chair's summary; none until there is one.
     #[serde(default)]
-    pub summary: Option<StandupSummary>,
+    pub(crate) summary: Option<StandupSummary>,
     /// How many posts go under "What the roles wrote".
     #[serde(default)]
-    pub folded: u64,
+    pub(crate) folded: u64,
     /// Closed with no summary.
     #[serde(default)]
-    pub ended_without_summary: bool,
+    pub(crate) ended_without_summary: bool,
 }
 
 /// The post that is a stand-up's summary.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct StandupSummary {
-    pub id: u64,
+pub(crate) struct StandupSummary {
+    pub(crate) id: u64,
     /// Newer than the thread's read mark.
     #[serde(default)]
-    pub unread: bool,
-}
-
-/// The thread's summary: `text` is null until a job succeeds, and `upto` is the newest post it
-/// covers.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-pub struct Summary {
-    #[serde(default)]
-    pub text: Option<String>,
-    #[serde(default)]
-    pub upto: Option<u64>,
-    /// When it was made, in milliseconds.
-    #[serde(default)]
-    pub at: Option<i64>,
-    #[serde(default)]
-    pub pending: bool,
-    #[serde(default)]
-    pub error: Option<String>,
+    pub(crate) unread: bool,
 }
 
 impl Thread {
     /// The post a list entry's text is from: the one the entry names (`Row::text_post`), as a
     /// stand-up's does; else the thread's first. None for a stand-up's entry that names none.
-    pub fn entry_post(self, named: Option<u64>) -> Option<Post> {
+    pub(crate) fn entry_post(self, named: Option<u64>) -> Option<Post> {
         match named {
             Some(id) => self.posts.into_iter().find(|p| p.id == id),
             None if self.standup.is_none() => self.posts.into_iter().next(),
             None => None,
         }
     }
-
-    /// Whether the summary has text and covers the newest post.
-    pub fn summary_current(&self) -> bool {
-        self.summary.text.is_some() && self.summary.upto == self.posts.last().map(|p| p.id)
-    }
 }
 
 /// Another thread named by this one.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Linked {
-    pub id: u64,
-    pub title: String,
+pub(crate) struct Linked {
+    pub(crate) id: u64,
+    pub(crate) title: String,
 }
 
 /// A ticket named in the thread or filed from it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Ref {
-    pub id: String,
-    pub title: String,
-    pub state: String,
+pub(crate) struct Ref {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) state: String,
     /// Filed from this thread: its `topic` is this thread.
     #[serde(default)]
-    pub made_here: bool,
+    pub(crate) made_here: bool,
     /// Parked on the owner (parks.md).
     #[serde(default)]
-    pub waits_on_owner: bool,
+    pub(crate) waits_on_owner: bool,
     /// The text to show: `t-<n>`, or `#<issue>`.
     #[serde(rename = "ref")]
-    pub shown: String,
+    pub(crate) shown: String,
 }
 
 impl Ref {
-    pub fn done(&self) -> bool {
+    pub(crate) fn done(&self) -> bool {
         self.state == "done"
     }
 }
@@ -329,7 +313,7 @@ impl Thread {
     /// `direct_role` there is no role, never a guess at one. Any other thread: no channel, the
     /// owner and one role, and not a triage note whose root tags a role (console-api.md,
     /// `topics[].triage_note`).
-    pub fn direct_role(&self) -> Option<&str> {
+    pub(crate) fn direct_role(&self) -> Option<&str> {
         if let Some(role) = self.direct_role.as_deref().filter(|r| !r.is_empty()) {
             return Some(role);
         }
@@ -352,150 +336,150 @@ impl Thread {
     /// Whether `post` is the thread's root, which has no Reply: replying to the thread is the box
     /// itself. A Direct conversation has no root in this sense; every message keeps Reply, but a thread under one of its messages has its first post as root
     /// (console-api.md, Screens, "A post's actions", row "The root").
-    pub fn is_root(&self, post: u64) -> bool {
+    pub(crate) fn is_root(&self, post: u64) -> bool {
         (self.direct_in.is_some() || self.direct_split || self.direct_role().is_none())
             && self.posts.first().is_some_and(|p| p.id == post)
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Post {
-    pub id: u64,
+pub(crate) struct Post {
+    pub(crate) id: u64,
     /// Under a stand-up's row "What the roles wrote" (console-api.md, Stand-ups).
     #[serde(default)]
-    pub folded: bool,
+    pub(crate) folded: bool,
     /// Its reactions, each emoji with who used it, in the order first used.
     #[serde(default)]
-    pub reactions: Vec<super::reactions::Reaction>,
+    pub(crate) reactions: Vec<super::reactions::Reaction>,
     /// Milliseconds since 1970 UTC.
-    pub at: i64,
-    pub sender: String,
-    pub kind: String,
-    pub text: String,
+    pub(crate) at: i64,
+    pub(crate) sender: String,
+    pub(crate) kind: String,
+    pub(crate) text: String,
     /// Its first line, as `yardd` keeps it; the text's first line when absent.
     #[serde(default)]
-    pub headline: Option<String>,
+    pub(crate) headline: Option<String>,
     /// A card's fold from `yardd`: a command and log names (Amendment 14, "The detail").
     #[serde(default)]
-    pub detail: Option<String>,
+    pub(crate) detail: Option<String>,
     /// `yardd` wrote this post by the card rule (Amendment 14).
     #[serde(default)]
-    pub card_rule: bool,
+    pub(crate) card_rule: bool,
     /// A role's form card on a question (console-cards.md), drawn when [`FormCard::of`] reads it;
     /// null on any other post.
     #[serde(default)]
-    pub card: Value,
+    pub(crate) card: Value,
     /// A form card's text form, for a client that does not draw its version.
     #[serde(default)]
-    pub card_text: Option<String>,
+    pub(crate) card_text: Option<String>,
     /// On the owner's answer to a form card: the button pressed and the values sent.
     #[serde(default)]
-    pub card_answer: Option<CardAnswer>,
+    pub(crate) card_answer: Option<CardAnswer>,
     #[serde(default)]
-    pub question: Option<Question>,
+    pub(crate) question: Option<Question>,
     /// On a question: the post that answered it.
     #[serde(default)]
-    pub answered: Option<u64>,
+    pub(crate) answered: Option<u64>,
     /// On a question: whom it asks, `owner` or a role.
     #[serde(default)]
-    pub to: Option<String>,
+    pub(crate) to: Option<String>,
     /// On the owner's posts: each role that has picked it up, and when.
     #[serde(default)]
-    pub picked_up: Vec<PickedUp>,
+    pub(crate) picked_up: Vec<PickedUp>,
     #[serde(default)]
-    pub picked_up_by_all: bool,
+    pub(crate) picked_up_by_all: bool,
     /// Its files, in the order they were added, removed ones included.
     #[serde(default)]
-    pub files: Vec<super::files::File>,
+    pub(crate) files: Vec<super::files::File>,
     /// The repo the post names, when it has one: a `PR #<n>` in it goes to that repo's GitHub
     /// when it is written `<owner>/<name>` (app.md, Links in a post).
     #[serde(default)]
-    pub repo: Option<String>,
+    pub(crate) repo: Option<String>,
     /// In a standing topic's read, the top-level message whose thread holds this post; none for
     /// a top-level message and outside a standing topic (console-api.md, Direct; D-998-1).
     #[serde(default)]
-    pub thread: Option<u64>,
+    pub(crate) thread: Option<u64>,
     /// The ticket the post itself names, and that ticket's current title (app.md, The ticket a
     /// thread is about).
     #[serde(default)]
-    pub ticket: Option<String>,
+    pub(crate) ticket: Option<String>,
     #[serde(default)]
-    pub ticket_title: Option<String>,
+    pub(crate) ticket_title: Option<String>,
     /// Which text of the post this is: 1, and one more for each edit.
     #[serde(default)]
-    pub revision: u64,
+    pub(crate) revision: u64,
     /// Its text was edited: `GET /api/posts/{id}/history` holds what it said before.
     #[serde(default)]
-    pub edited: bool,
+    pub(crate) edited: bool,
 }
 
 impl Post {
     /// A card `yardd` wrote, with its detail.
-    pub fn alert(&self) -> bool {
+    pub(crate) fn alert(&self) -> bool {
         self.card_rule
     }
 
     /// A role's form card, whatever its version.
-    pub fn form(&self) -> Option<&Value> {
+    pub(crate) fn form(&self) -> Option<&Value> {
         self.card.as_object().map(|_| &self.card)
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct PickedUp {
-    pub role: String,
-    pub at: i64,
+pub(crate) struct PickedUp {
+    pub(crate) role: String,
+    pub(crate) at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Question {
+pub(crate) struct Question {
     #[serde(default)]
-    pub context: Vec<String>,
+    pub(crate) context: Vec<String>,
     #[serde(default)]
-    pub options: Vec<QuestionOption>,
+    pub(crate) options: Vec<QuestionOption>,
     #[serde(default)]
-    pub recommendation: Option<String>,
+    pub(crate) recommendation: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct QuestionOption {
-    pub key: String,
-    pub label: String,
+pub(crate) struct QuestionOption {
+    pub(crate) key: String,
+    pub(crate) label: String,
     #[serde(default)]
-    pub recommended: bool,
+    pub(crate) recommended: bool,
     /// The option's prose; an older option has `for` and `against` lines instead.
     #[serde(default)]
-    pub body: Vec<String>,
+    pub(crate) body: Vec<String>,
     #[serde(default, rename = "for")]
-    pub pros: Vec<String>,
+    pub(crate) pros: Vec<String>,
     #[serde(default)]
-    pub against: Vec<String>,
+    pub(crate) against: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct CardAnswer {
-    pub source: String,
+pub(crate) struct CardAnswer {
+    pub(crate) source: String,
     #[serde(default)]
-    pub values: Map<String, Value>,
+    pub(crate) values: Map<String, Value>,
 }
 
 /// The form card version the app draws (console-cards.md, The format).
-pub const CARD_VERSION: u64 = 1;
+pub(crate) const CARD_VERSION: u64 = 1;
 
 /// A form card the app draws: version [`CARD_VERSION`], every field of a kind it knows.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct FormCard {
-    pub v: u64,
-    pub fields: Vec<Field>,
-    pub buttons: Vec<CardButton>,
+pub(crate) struct FormCard {
+    pub(crate) v: u64,
+    pub(crate) fields: Vec<Field>,
+    pub(crate) buttons: Vec<CardButton>,
     #[serde(default)]
-    pub values: Map<String, Value>,
+    pub(crate) values: Map<String, Value>,
 }
 
 impl FormCard {
     /// The card in `card`, or `None` when its version is not [`CARD_VERSION`] or a field is of a
     /// kind the app does not know: it then shows its text form.
-    pub fn of(card: &Value) -> Option<FormCard> {
+    pub(crate) fn of(card: &Value) -> Option<FormCard> {
         serde_json::from_value::<FormCard>(card.clone())
             .ok()
             .filter(|c| c.v == CARD_VERSION)
@@ -504,7 +488,7 @@ impl FormCard {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
-pub enum Field {
+pub(crate) enum Field {
     Note {
         text: String,
     },
@@ -550,7 +534,7 @@ pub enum Field {
 
 impl Field {
     /// The key and label of a field that takes a value.
-    pub fn named(&self) -> Option<(&str, &str)> {
+    pub(crate) fn named(&self) -> Option<(&str, &str)> {
         match self {
             Field::Note { .. } => None,
             Field::Text { key, label, .. }
@@ -563,17 +547,17 @@ impl Field {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct PickOption {
-    pub label: String,
-    pub value: Value,
+pub(crate) struct PickOption {
+    pub(crate) label: String,
+    pub(crate) value: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct CardButton {
-    pub id: String,
-    pub label: String,
+pub(crate) struct CardButton {
+    pub(crate) id: String,
+    pub(crate) label: String,
     #[serde(default)]
-    pub primary: bool,
+    pub(crate) primary: bool,
 }
 
 #[cfg(test)]

@@ -74,6 +74,11 @@ check_tests = "cargo test -- --exact"
 # A failed check whose log has one goes to the fix with no merge of main and
 # no CI rerun. Unset, none does.
 # fix_first_pattern = '^MISSED +(.+)$'
+# Local check test-output lines that need a branch repair, one regex or a
+# list, checked like failed_test_pattern. Unlike fix_first_pattern this is
+# local-only, and every failed test must match on its own output and be absent
+# from main's newest decided failure list. Yard's kept drawings:
+# local_fix_first_pattern = ['(differs from .*/app/screens/.*; run with UPDATE_SCREENS=1)', '(the phone layout changed at line [0-9]+)']
 # Yard's own repo: libtest, then console/check.sh's app.test.js and
 # browser.test.js lines.
 #   failed_test_pattern = [
@@ -92,6 +97,13 @@ check_tests = "cargo test -- --exact"
 # runs its repo-wide file checks, merge-check.sh among them:
 #   merge_check = "sh yard/scripts/repo-checks.sh"
 # merge_check = "scripts/merge-check.sh"
+# Optional: hosts on which CI covers every part of the local check. There a
+# clean merge of main while a ticket waits for CI runs no local check; CI
+# still has to pass on the merged head. Default none.
+#   ci_covers_check_on = ["box"]
+# Optional: also when CI's failure was the reason for the merge. Needs
+# ci_covers_check_on. Default false.
+#   skip_check_after_ci_failed = true
 # Optional: checks run before the merge on a named host, each a name, a
 # host, globs matched against the PR's diff with main, and a command run in a
 # scratch checkout of the pushed head under that host's build slot. One runs
@@ -307,7 +319,8 @@ check_env = []
 # (cargo, gh) and the harnesses live in.
 path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
 # Optional: how long a model job's harness may give no output
-# before it is stopped and fails, in seconds. Default 300.
+# before it is stopped and fails, in seconds. Default 300. A Fiber job
+# waits 60 s longer than this (t-2562).
 # idle_secs = 300
 # Optional: the same while a tool the model called runs. Default 1800.
 # tool_idle_secs = 1800
@@ -327,7 +340,7 @@ role_resume_max_tokens = 40000
 # model steps below and the roles' own, is served by exactly one harness:
 # its name, or a prefix of it, is in that harness's models.
 # `yard supervise` starts and holds the harness itself, which yard can do
-# for "claude", "fiber", "muse", "grok" and "antigravity" only: a harness of any other
+# for "claude", "fiber", "grok" and "antigravity" only: a harness of any other
 # name fails the load.
 # A host that must not run a harness lists it in its worker.toml
 # refuse_harness (deploy/INSTALL.md).
@@ -337,8 +350,8 @@ role_resume_max_tokens = 40000
 # prompt cache warm after its last turn: inside it a session is resumed,
 # past it only under [jobs] resume_max_tokens for a lane or
 # [jobs] role_resume_max_tokens for a role (docs/design/pipeline.md,
-# section 4, "The session-age rule"). Unset, claude is 60, codex 30, and any
-# other harness (pi among them) 5 until measured.
+# section 4, "The session-age rule"). Unset, claude is 60 minutes;
+# fiber and grok are 30; antigravity is 5 until measured.
 # The lists below name placeholder models, model-a and model-b, which claude
 # serves here: name your own.
 [harness.claude]
@@ -352,13 +365,6 @@ cache_ttl_minutes = 60
 program = "fiber"
 models = ["fiber/"]
 carries_env = false
-
-# Muse's own CLI (`muse exec`); its jobs bill the Muse subscription. Its
-# models are named muse/<id>, e.g. muse/muse-spark-1.3, never fiber/muse/,
-# which is Fiber's metered route.
-[harness.muse]
-program = "muse"
-models = ["muse/"]
 
 # Antigravity telemetry is an account choice; yard cannot switch it off.
 # Enable this table only when these models do not overlap another harness.
@@ -381,7 +387,9 @@ models = ["muse/"]
 # three tiers are required.
 # Optional on an entry: provider, the subscription it draws on (default
 # model:<model>); quota_key, a limit inside the provider for this model
-# alone.
+# alone; equal = true, on any entry but the first, for one as good as the
+# entry before it: a job takes the one whose subscription has most to spare
+# for the time to its reset.
 # Each review, behaviour and verify list needs an entry of a family outside
 # every build and fix list. A fix prefers the build's family.
 # review_family = "prefer_different" (default "different") makes that a
@@ -391,9 +399,6 @@ models = ["muse/"]
 # review_family = "different"
 diagnose = { model = "model-a", effort = "high", family = "family-a" }
 questions = { model = "model-a", family = "family-a" }
-# Optional: the model a console thread summary runs on, as a small job.
-# Absent, the fix step's small list.
-# summarise = [{ model = "model-a-small", family = "family-a" }]
 
 [models.build]
 small = [{ model = "model-a-small", family = "family-a" }]
@@ -451,12 +456,8 @@ family = "family-b"
 # today or what changes after it, when the ticket's filer is not a configured
 # role: `admin`, `owner`, `unknown` (filed before filers were recorded) or a
 # role since removed. Required; it must name a role.
-# `title_max` is the longest title, in characters, that `yard ticket create`
-# and `yard ticket edit --title` take; an imported issue keeps a longer one.
-# At least 2.
 [tickets]
 unknown_filer = "surveyor"
-title_max = 80
 
 # yardd: the service that owns the database and runs passes.
 [service]
@@ -471,9 +472,6 @@ socket = "yardd.sock"
 host = "lane-host"
 # Optional: how often yardd looks for work, in seconds. Default 30.
 tick_secs = 30
-# Optional: the shortest wait, in seconds, between a tick and the next one
-# brought forward by a wake (a job's end, a command, a reload). Default 2.
-wake_floor_secs = 2
 # Optional: how long after a pass ends in a wait before it runs again, in
 # seconds. Default 60.
 wait_secs = 60
@@ -572,11 +570,6 @@ worker_token_days = 30
 # by yardd. A configured role. Unset, yardd refuses the report and the app
 # keeps it. A role with no max_tokens_per_day is not started by it.
 # app_reports = "surveyor"
-# Tokens one thread summary may use: taken from the day's cap when the owner
-# presses Summarise, and the job's limit.
-# summary_reserve_tokens = 20000
-# Tokens thread summaries may use in a UTC day.
-# max_summary_tokens_per_day = 200000
 # Minutes a post a role owes on may wait before System calls the role
 # silent. 10 to 1440.
 # silent_minutes = 120
@@ -634,6 +627,13 @@ worker_token_days = 30
 [roles]
 standup_chair = "surveyor"
 # standup_wait_minutes = 30
+# Every sweep_minutes, on the clock, a role's waiting reminders and alerts go
+# to one run together; 0 or no key turns this off: reminders and alerts then
+# have a ten-minute sweep each, and an event reminder starts a run at once
+# (docs/design/roles.md, section 3). One run takes at most
+# sweep_max_members, default 10; more runs at the same boundary take the rest.
+sweep_minutes = 15
+# sweep_max_members = 10
 # The authority file, the owner's alone: carried whole before the charter in
 # every brief, and yard role charter apply never writes it. Required once a
 # role has a charter. Its cap counts in each role's sum within
@@ -663,6 +663,15 @@ standup_chair = "surveyor"
 # ticket:*:parked:<reason>; post:<kind>, post:<kind>:<ticket>. at: and
 # topic: forms are refused. Default none.
 # wake_on = ["ticket:*:new"]
+# The Unix account its sessions and plain helper jobs run in, through that
+# account's own runner (docs/design/roles.md, section 7; deploy/INSTALL.md,
+# "A role's own runner"). Default none: they run as yardd's user. A start
+# that cannot reach the runner fails. A reload that changes it while a
+# session or a plain helper of the role runs is refused.
+# account = "yard-role-coordinator"
+# That runner's socket. Default /run/<account>/runner.sock; refused without
+# account.
+# runner = "/run/yard-role-coordinator/runner.sock"
 # How many of its activations run at once. Default 2; 0 is refused.
 # max_parallel = 2
 # How long one activation may run, in minutes. Default 30.
@@ -686,6 +695,9 @@ standup_chair = "surveyor"
 # The models the role runs on, a [models] step: one table, a list, or a
 # table of small, normal and deep (docs/design/models.md, section 1).
 # model = { model = "claude-opus-5-5", effort = "medium", family = "anthropic" }
+# Keep the role's fixed part cached for this long after its last session,
+# for a role with prompt_cache = "5m" (roles.md section 6). Unset is off.
+# keep_cache_warm_minutes = 120
 # Brief budgets in bytes, part by part (docs/design/roles.md, section 6).
 # With the 6,000 of briefs/activation.md and the 1,000 of the ask, they must
 # sum within brief_max_bytes, or config load fails.
@@ -693,7 +705,7 @@ standup_chair = "surveyor"
 # lessons_always_max_bytes = 8000
 # commitments_max_bytes = 8000
 # lessons_matched_max_bytes = 8000
-# subject_max_bytes = 27000
+# subject_max_bytes = 26000
 # decisions_max_bytes = 6000
 # headlines_max_bytes = 3000
 # journal_max_bytes = 4000
@@ -823,6 +835,9 @@ every_hours = 4
 # section 1). Each node is a table under its pipeline, in walk order, with a
 # `type` (job, review, check, command, publish, wait_ci, merge) and one edge
 # per outcome. `yard pipeline check <file>` runs the load rules on a file.
+# A code review node named `second_review` may set `when = "second_review"`
+# to run only for heads requiring the repo's path-gated second review.
+# Yard's own grouped pipeline is in deploy/pipelines/yard.toml.
 # A formatter's check before the local check:
 # [pipeline.formatted.format]
 # type = "command"

@@ -94,6 +94,39 @@ fn lookalike_result_lines_in_test_output_give_the_reports_verdict() {
     assert_eq!(test_report, None);
 }
 
+#[test]
+fn readable_report_overrules_build_marker_in_check_log() {
+    let script = format!(
+        "if [ ! -e .ran ]; then touch .ran\necho 'build failed'\n{}exit 101; fi\n{}exit 0\n",
+        write_report(&junit(&["widgets::ordinary"], &[])),
+        write_report(&junit(&[], &["widgets::ordinary"]))
+    );
+    let (state, output) = report_check("report-log-build-marker", &script, None);
+    let JobOutput::Check { failed, flaky, .. } = output else {
+        panic!("expected a check")
+    };
+    assert_eq!(state, Some(JobState::Succeeded));
+    assert!(failed.is_empty());
+    assert_eq!(flaky, ["widgets::ordinary"]);
+}
+
+#[test]
+fn build_failure_is_not_a_flake_when_rerun_passes() {
+    let first = "<testsuites><testsuite><testcase name=\"builds\"><failure>yard did not build: error: could not compile</failure></testcase><testcase name=\"independent\"><failure>boom</failure></testcase></testsuite></testsuites>\n";
+    let script = format!(
+        "if [ ! -e .ran ]; then touch .ran\n{}exit 101; fi\n{}exit 0\n",
+        write_report(first),
+        write_report(&junit(&[], &["builds", "independent"]))
+    );
+    let (state, output) = report_check("report-build-failure", &script, None);
+    let JobOutput::Check { failed, flaky, .. } = output else {
+        panic!("expected a check");
+    };
+    assert_eq!(state, Some(JobState::Failed));
+    assert_eq!(failed, ["builds"]);
+    assert_eq!(flaky, ["independent"]);
+}
+
 /// A run that writes no report names no test, whatever its log prints and
 /// whatever an earlier run left at the path (removed before the run): no
 /// test is flaky, the check fails by its exit status, and its result says
@@ -418,6 +451,58 @@ fn a_rerun_that_fails_early_leaves_the_tests_it_never_ran_failed() {
     };
     assert_eq!(flaky, ["widgets::a"]);
     assert_eq!(failed, ["widgets::b"]);
+}
+
+#[test]
+fn an_unnamed_failed_build_does_not_make_the_check_flaky() {
+    let setup = Setup::new("check-unnamed-build");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script("check.sh", "if [ ! -e .ran ]; then touch .ran; echo 'error: could not compile widget'; exit 101; fi\nexit 0\n");
+    let runner = LiveJobRunner::new(config);
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start("t-3-check-1-1", &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::Check { failed, flaky, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected a check")
+    };
+    assert!(failed.is_empty());
+    assert!(flaky.is_empty());
+}
+
+#[test]
+fn a_log_only_build_failure_is_not_a_flake() {
+    let setup = Setup::new("check-build-failure");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script("check.sh", "if [ ! -e .ran ]; then touch .ran; echo 'error: could not compile widget'; echo 'test widgets::build ... FAILED'; exit 101; fi\necho 'test widgets::build ... ok'\n");
+    let runner = LiveJobRunner::new(config);
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start("t-3-check-1-1", &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::Check { failed, flaky, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected a check")
+    };
+    assert_eq!(failed, ["widgets::build"]);
+    assert!(flaky.is_empty());
 }
 
 #[test]

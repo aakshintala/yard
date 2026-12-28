@@ -38,7 +38,7 @@ const DECISION: [&str; 2] = ["pull_requests.draft", "pull_requests.draft_checks"
 /// [`RULES`].
 const REFUSED: &str = "
     base_branch role format check_timeout_secs base_timeout_secs check_env
-    failed_test_pattern passed_test_pattern fix_first_pattern
+    failed_test_pattern passed_test_pattern fix_first_pattern local_fix_first_pattern
     migrations migrations.dir migrations.version
     generated generated.paths generated.regenerate
     running_test_pattern test_report main_checks
@@ -57,11 +57,12 @@ const REFUSED: &str = "
     export export.state
     release_hold release_hold.events release_hold.jobs release_hold.workflow
     report report.owner report.title
-    red_main_holds_merges flake ci_verdict
-    ci_test_jobs ci_test_jobs.artifact ci_test_jobs.job
+    red_main_holds_merges flake gate_jobs ci_verdict
+    ci_test_jobs ci_test_jobs.artifact ci_test_jobs.job ci_test_jobs.parts
     rerun_failed_checks pull_requests
     second_review second_review.check_paths second_review.paths
     second_review.role
+    ci_covers_check_on skip_check_after_ci_failed
     lanes host_for_label mac_checks builds build_mem_gb build_free_gb
     test_mem_gb test_free_gb receipt_days pipeline ticket_template pr_template
     briefs job_build_dir cache_max_gb park_clean park_clean_after

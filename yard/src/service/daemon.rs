@@ -91,6 +91,8 @@ pub enum ServiceError {
     #[error("this install cannot run a ticket (see `yard doctor`):\n{0}")]
     Install(String),
     #[error("{0}")]
+    RoleAccount(String),
+    #[error("{0}")]
     QuickCheck(String),
 }
 
@@ -355,6 +357,13 @@ impl gate::HoldLedger for StoreHolds {
         }
     }
 
+    fn stops(&self, ticket: crate::types::TicketId) -> Option<i64> {
+        Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| store.last_stop_change(ticket))
+            .map_err(|error| eprintln!("yardd: reading the parks of {ticket}: {error}"))
+            .ok()
+    }
+
     fn passed(&self, hold: &crate::store::SlotHold, now_ms: i64) -> bool {
         super::slot::deadline_passed(&self.config, hold, now_ms, now_ms)
     }
@@ -536,6 +545,10 @@ fn start_reserver(config: &Config, yard: &Path, shared: &Arc<Shared>) {
 pub fn main() -> Result<(), ServiceError> {
     let args = Args::parse();
     let (config, file) = Config::load_with_file(&args.config)?;
+    // SAFETY: geteuid has no preconditions.
+    config
+        .check_daemon_role_uid(unsafe { libc::geteuid() })
+        .map_err(ServiceError::RoleAccount)?;
     // Before any thread starts: it sets the process's time zone.
     crate::store::cards::set_process_zone(
         config

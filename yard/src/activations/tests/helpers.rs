@@ -473,3 +473,20 @@ fn a_slot_helper_is_placed_with_a_token_of_its_own_and_its_worktree_removed_once
             .live(h.store.now())
     );
 }
+
+/// `yardd` names no folder of its own to a helper that runs in its role's
+/// account: the account's runner gives it one (roles.md section 7).
+#[test]
+fn a_helper_of_a_role_with_an_account_is_given_no_folder() {
+    let (mut h, _) = running();
+    h.config
+        .roles
+        .as_mut()
+        .unwrap()
+        .get_mut(ROLE)
+        .unwrap()
+        .account = Some("surveyor".to_string());
+    run(&h, "model-a").unwrap();
+    let spec = h.jobs.started().pop().unwrap();
+    assert_eq!(spec.worktree, std::path::PathBuf::new());
+}

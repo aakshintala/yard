@@ -9,7 +9,7 @@ use crate::ports::github::live::{LiveGitHub, TokenCache};
 /// The base branch `yard import github` builds its GitHub port with: the
 /// imported repo's. A repo the config does not name is refused, as the
 /// import itself would refuse it.
-pub fn import(config: &Config, command: &ImportCommand) -> Result<String, ImportError> {
+pub(crate) fn import(config: &Config, command: &ImportCommand) -> Result<String, ImportError> {
     let ImportCommand::Github { repo, .. } = command;
     config
         .repos
@@ -20,7 +20,7 @@ pub fn import(config: &Config, command: &ImportCommand) -> Result<String, Import
 
 /// The GitHub port `yard import github` reads through, opened against the
 /// imported repo's base branch ([`import`]).
-pub fn import_port(
+pub(crate) fn import_port(
     config: &Config,
     command: &ImportCommand,
     tokens: &TokenCache,
@@ -34,8 +34,7 @@ pub fn import_port(
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use super::*;
     use crate::config::testing;
@@ -131,133 +130,23 @@ mod tests {
         assert!(error.to_string().contains("not in the config"), "{error}");
     }
 
-    /// Every literal `"main"` in the crate's code outside its tests, with
-    /// why each is not a repo's base branch read in place of the config's.
-    /// A new one fails here: read the repo's `base_branch` instead, or add
-    /// it with its reason.
-    const ALLOWED: &[(&str, &str, &str)] = &[
-        // The adapter's default; every caller with a repo sets `main`.
-        (
-            "ports/git/live/plumbing.rs",
-            "main: \"main\".to_string()",
-            "default",
-        ),
-        // `live_ports` with no ticket, or one in a repo the config does not
-        // name: nothing runs that reads the base branch.
-        (
-            "cli/live.rs",
-            "base_branch: \"main\".to_string()",
-            "default",
-        ),
-        // The worker's config with no repo's settings: each order brings
-        // its own base branch.
-        (
-            "worker/config.rs",
-            "base_branch: \"main\".to_string()",
-            "default",
-        ),
-        // Removing a worktree reads no base branch, and the repo may have
-        // left the config.
-        (
-            "service/workers.rs",
-            "base_branch: \"main\".to_string()",
-            "unread",
-        ),
-        // SQLite's main database, not a branch.
-        ("store/search.rs", "*db != \"main\"", "database"),
-        // The red-main hold's and condition's kind, not a branch.
-        (
-            "store/tickets.rs",
-            "HOLD_MAIN: &str = \"main\"",
-            "hold kind",
-        ),
-        ("store/conditions.rs", "\"main\" |", "condition kind"),
-        ("store/conditions.rs", "\"main\" =>", "condition kind"),
-        // The same kind, in the names of a ticket's repo's wait conditions.
-        (
-            "store/factory.rs",
-            "[\"github\", \"main\", \"release\"",
-            "condition kind",
-        ),
-        // The `[alerts] main` key's name and its lookup: a condition kind
-        // routed by config, not a branch.
-        ("config/routes.rs", "(\"main\", &self.main)", "config key"),
-        (
-            "config/routes.rs",
-            "\"main\" => return Some(of_repo(&self.main,",
-            "config key",
-        ),
-        // The activity feed's lane label for yardd's own changes.
-        (
-            "service/console/activity.rs",
-            "yardd(change.at, \"main\"",
-            "label",
-        ),
-        // The same label for a fix passing a hold.
-        (
-            "service/console/activity.rs",
-            "HOLD_PASSED => \"main\"",
-            "label",
-        ),
-        // The first word of the `main:<owner>/<name>:green:<sha>` trigger;
-        // the branch it waits on is the repo's `base_branch`.
-        (
-            "store/commitments.rs",
-            "(Some(\"main\"), (Some(\"green\")",
-            "trigger word",
-        ),
-    ];
-
-    fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-        for entry in fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            let name = path.file_name().unwrap().to_string_lossy().to_string();
-            if path.is_dir() {
-                if name != "tests" && name != "testing" {
-                    rust_files(&path, out);
-                }
-            } else if name.ends_with(".rs") && !name.ends_with("tests.rs") && name != "testing.rs" {
-                out.push(path);
-            }
-        }
+    /// The source scan runs against the checkout, not the compiled binary's path.
+    #[test]
+    fn no_other_literal_main_is_used_as_a_branch() {
+        let status = crate::testing::command("python3")
+            .arg("yard/scripts/literal-main.py")
+            .current_dir("..")
+            .status()
+            .unwrap();
+        assert!(status.success(), "literal-main source scan failed");
     }
 
     #[test]
-    fn no_other_literal_main_is_used_as_a_branch() {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        rust_files(&src, &mut files);
-        let mut found = Vec::new();
-        for file in files {
-            let relative = file
-                .strip_prefix(&src)
-                .unwrap()
-                .to_string_lossy()
-                .to_string();
-            let text = fs::read_to_string(&file).unwrap();
-            let lines: Vec<&str> = text.lines().collect();
-            for (n, line) in lines.iter().enumerate() {
-                // The rest of the file is a test module.
-                let next = lines.get(n + 1).map_or("", |next| next.trim_start());
-                if line.trim() == "#[cfg(test)]" && next.contains("mod ") {
-                    break;
-                }
-                let code = line.split("//").next().unwrap_or_default();
-                if !code.contains("\"main\"") || relative == "base_branch.rs" {
-                    continue;
-                }
-                let allowed = ALLOWED
-                    .iter()
-                    .any(|(path, text, _)| relative == *path && code.contains(text));
-                if !allowed {
-                    found.push(format!("src/{relative}:{}: {}", n + 1, line.trim()));
-                }
-            }
-        }
-        assert!(
-            found.is_empty(),
-            "literal \"main\" as a branch:\n{}",
-            found.join("\n")
-        );
+    fn literal_main_check_rejects_the_checked_out_source() {
+        let status = crate::testing::command("python3")
+            .args(["-B", "scripts/test_literal_main.py"])
+            .status()
+            .unwrap();
+        assert!(status.success(), "literal-main regression tests failed");
     }
 }

@@ -5,168 +5,190 @@ use super::*;
 /// One role's settings (`docs/design/roles.md`, section 1).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Role {
+pub(crate) struct Role {
     /// The charter file, relative to the config file. Needed to build a
     /// brief; a role table from before briefs has none.
     #[serde(default)]
-    pub charter: Option<PathBuf>,
+    pub(crate) charter: Option<PathBuf>,
     /// Config load fails when the charter is larger.
     #[serde(default = "default_charter_max_bytes")]
-    pub charter_max_bytes: usize,
+    pub(crate) charter_max_bytes: usize,
     /// `[roles] authority_max_bytes`, put on each role by config load.
     #[serde(skip, default = "authority::default_max_bytes")]
-    pub authority_max_bytes: usize,
+    pub(crate) authority_max_bytes: usize,
     /// Whether the table sets `effort`, a key it no longer has: the effort
     /// is the picked entry's, on the `model` step. Set, config load fails.
     #[serde(default, rename = "effort", deserialize_with = "present")]
-    pub effort_set: bool,
+    pub(crate) effort_set: bool,
     /// Open commitments the role may have at most.
     #[serde(default = "default_commitments_cap")]
-    pub commitments_cap: u32,
+    pub(crate) commitments_cap: u32,
     /// Budget for the rendered `always` lessons: adding one past it is
     /// refused.
     #[serde(default = "default_part_max_bytes")]
-    pub lessons_always_max_bytes: usize,
+    pub(crate) lessons_always_max_bytes: usize,
     /// Budget for the rendered matched lessons: the rest are left out.
     #[serde(default = "default_part_max_bytes")]
-    pub lessons_matched_max_bytes: usize,
+    pub(crate) lessons_matched_max_bytes: usize,
     /// Budget for the rendered commitments, brief part 4.
     #[serde(default = "default_part_max_bytes")]
-    pub commitments_max_bytes: usize,
+    pub(crate) commitments_max_bytes: usize,
     /// Budget for the subject, brief part 6.
     #[serde(default = "default_subject_max_bytes")]
-    pub subject_max_bytes: usize,
+    pub(crate) subject_max_bytes: usize,
     /// Budget for the decisions, brief part 7.
     #[serde(default = "default_decisions_max_bytes")]
-    pub decisions_max_bytes: usize,
+    pub(crate) decisions_max_bytes: usize,
     /// Budget for the headlines of what the role's other sessions wrote
     /// (section 10, Headlines).
     #[serde(default = "default_headlines_max_bytes")]
-    pub headlines_max_bytes: usize,
+    pub(crate) headlines_max_bytes: usize,
     /// Budget for the role's newest journal lines in a brief (section 10).
     #[serde(default = "default_journal_max_bytes")]
-    pub journal_max_bytes: usize,
+    pub(crate) journal_max_bytes: usize,
     /// Budget for the journal lines written on the brief's own session that
     /// the newest lines leave out (section 10).
     #[serde(default = "default_journal_session_max_bytes")]
-    pub journal_session_max_bytes: usize,
+    pub(crate) journal_session_max_bytes: usize,
     /// Budget for the factory's state, brief part 8.
     #[serde(default = "default_factory_max_bytes")]
-    pub factory_max_bytes: usize,
+    pub(crate) factory_max_bytes: usize,
     /// Hard cap on a brief: the part budgets must sum within it.
     #[serde(default = "default_brief_max_bytes")]
-    pub brief_max_bytes: usize,
+    pub(crate) brief_max_bytes: usize,
     /// Park reasons this role takes in place of the default taker
     /// (`docs/design/parks.md`, section 2). A reason may be on one role's
     /// list only.
     #[serde(default)]
-    pub parks: Vec<String>,
+    pub(crate) parks: Vec<String>,
     /// Who ratifies a major decision of the role's own area when `--to` is
     /// left out (roles.md section 2b). Unset, the chief
     /// (`Config::ratifiers`).
     #[serde(default)]
-    pub ratifier: Option<String>,
+    pub(crate) ratifier: Option<String>,
     /// Grants the role holds beyond the shared set (identities.md section
     /// 1). No role holds one without this.
     #[serde(default)]
-    pub may: Vec<Grant>,
+    pub(crate) may: Vec<Grant>,
     /// Grants the role does not hold, whatever its `may` says.
     #[serde(default)]
-    pub may_not: Vec<Grant>,
+    pub(crate) may_not: Vec<Grant>,
     /// The models the role's session runs on (`docs/design/models.md`,
     /// section 1): a list, one table, or a table of the three tiers, as a
     /// `[models]` step. Absent, the role has none configured.
     #[serde(default)]
-    pub model: Option<Step>,
+    pub(crate) model: Option<Step>,
     /// Whether `yardd` starts the role's activations (roles.md, section 3).
     /// Off, the role is a long session and starts none.
     #[serde(default = "default_activations")]
-    pub activations: bool,
+    pub(crate) activations: bool,
     /// Whether the role is the chief of staff (roles.md section 1): the one
     /// role that runs `yard job run`, and `--edit`, outside an activation
     /// (harness.md section 1, t-1211). Needs `activations = false`; at most
     /// one role has it.
     #[serde(default)]
-    pub chief: bool,
+    pub(crate) chief: bool,
     /// The tokens the role's activations may spend in a day. A role's tag
     /// of an activating role without one is refused, and a role's post to
     /// one starts nothing, so two roles cannot start each other without a
     /// bound.
     #[serde(default)]
-    pub max_tokens_per_day: Option<u64>,
+    pub(crate) max_tokens_per_day: Option<u64>,
     /// Triggers that start a `due` activation with no commitment
     /// (roles.md, section 3): a commitment trigger form, with `*` for any
     /// ticket, or `ticket:*:new`.
     #[serde(default)]
-    pub wake_on: Vec<String>,
+    pub(crate) wake_on: Vec<String>,
     /// The most of the role's activations that run at once (section 5).
     #[serde(default = "default_max_parallel")]
-    pub max_parallel: u32,
+    pub(crate) max_parallel: u32,
     /// An activation still running after this long is stopped, end reason
     /// `timeout`.
     #[serde(default = "default_activation_max_minutes")]
-    pub activation_max_minutes: u64,
+    pub(crate) activation_max_minutes: u64,
     /// A live session attached to a topic with no heartbeat for this long
     /// is detached (section 8).
     #[serde(default = "default_attach_stale_secs")]
-    pub attach_stale_secs: u64,
+    pub(crate) attach_stale_secs: u64,
     /// The self-improvement run's period, in hours (section 4): a run is
     /// due at each hour since the epoch this divides. `0` turns it off.
     #[serde(default = "default_improve_every_hours")]
-    pub improve_every_hours: u64,
+    pub(crate) improve_every_hours: u64,
     /// Hard cap on a self-improvement run's brief: its input budgets must
     /// sum within it.
     #[serde(default = "default_improve_brief_max_bytes")]
-    pub improve_brief_max_bytes: usize,
+    pub(crate) improve_brief_max_bytes: usize,
     /// The context size at which the harness compacts a session (section
     /// 10), set on each activation job. Claude Code takes no less than
     /// [`MIN_COMPACT_WINDOW_TOKENS`], so config load refuses less.
     #[serde(default = "default_compact_window_tokens")]
-    pub compact_window_tokens: u64,
+    pub(crate) compact_window_tokens: u64,
+    /// The characters of one command's output a role session reads inline
+    /// (roles.md section 1), set on each activation job as
+    /// `BASH_MAX_OUTPUT_LENGTH`. None leaves Claude Code's own limit. Config
+    /// load refuses a value outside [`MIN_COMMAND_OUTPUT_CHARS`] to
+    /// [`MAX_COMMAND_OUTPUT_CHARS`].
+    #[serde(default)]
+    pub(crate) command_output_max_chars: Option<u64>,
     /// Whether the harness runs `yard activation compact-note` and
     /// `restore` at a compaction. Without them a session whose last turn
     /// read more than half the window is not resumed (section 10).
     #[serde(default = "default_activations")]
-    pub compaction_hooks: bool,
+    pub(crate) compaction_hooks: bool,
     /// Budget for the subject's newest posts `yard activation restore`
     /// prints after the subject header.
     #[serde(default = "default_restore_posts_max_bytes")]
-    pub restore_posts_max_bytes: usize,
+    pub(crate) restore_posts_max_bytes: usize,
     /// The Claude Code tools exposed to this role; unset keeps its defaults.
     #[serde(default)]
-    pub tools: Option<Vec<String>>,
+    pub(crate) tools: Option<Vec<String>>,
     /// The prompt cache lifetime of a Claude Code activation, `"5m"` or `"1h"`
     /// (roles.md section 1). Unset is `1h`, which sets nothing. Config load
     /// refuses it when no model of the role runs on Claude Code.
     #[serde(default)]
-    pub prompt_cache: Option<String>,
+    pub(crate) prompt_cache: Option<String>,
     /// The model of a run by what woke it (roles.md, "The model of a
     /// session").
     #[serde(default)]
-    pub wake_models: WakeModels,
+    pub(crate) wake_models: WakeModels,
     /// Settings reserved for owner threads; not used to select runs yet.
     #[serde(default)]
-    pub owner_threads: Option<OwnerThreads>,
+    pub(crate) owner_threads: Option<OwnerThreads>,
+    /// Keep the role's fixed part in the prompt cache: for this many minutes
+    /// after its last five-minute-cache session ends, `yardd` sends one small
+    /// request whenever its model's sessions have been quiet for four and a
+    /// half minutes. Unset: off (roles.md section 1).
+    #[serde(default)]
+    pub(crate) keep_cache_warm_minutes: Option<u64>,
     /// Cache lifetimes by the wake of each run.
     #[serde(default)]
-    pub wake_cache: WakeCache,
+    pub(crate) wake_cache: WakeCache,
+    /// The account this role's sessions and plain helpers run in, through
+    /// that account's own runner (roles.md section 7). Unset: `yardd` starts
+    /// them as its own children.
+    #[serde(default)]
+    pub(crate) account: Option<String>,
+    /// The socket of `account`'s runner, where it is not
+    /// [`Role::runner_socket`]'s default.
+    #[serde(default)]
+    pub(crate) runner: Option<PathBuf>,
 }
 
 /// Cache settings by wake, including topics independently of posts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct WakeCache {
-    pub reminder: Option<String>,
-    pub alert: Option<String>,
-    pub status: Option<String>,
-    pub post: Option<String>,
-    pub topic: Option<String>,
-    pub wake_on: Option<String>,
-    pub park: BTreeMap<String, String>,
+pub(crate) struct WakeCache {
+    pub(crate) reminder: Option<String>,
+    pub(crate) alert: Option<String>,
+    pub(crate) status: Option<String>,
+    pub(crate) post: Option<String>,
+    pub(crate) topic: Option<String>,
+    pub(crate) wake_on: Option<String>,
+    pub(crate) park: BTreeMap<String, String>,
 }
 
 impl WakeCache {
-    pub fn entries(&self) -> Vec<(String, &str)> {
+    pub(crate) fn entries(&self) -> Vec<(String, &str)> {
         [
             ("reminder", &self.reminder),
             ("alert", &self.alert),
@@ -190,25 +212,29 @@ impl WakeCache {
 /// with no entry runs on `model`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct WakeModels {
-    pub reminder: Option<Step>,
-    pub alert: Option<Step>,
-    pub status: Option<Step>,
-    pub post: Option<Step>,
-    pub wake_on: Option<Step>,
+pub(crate) struct WakeModels {
+    pub(crate) reminder: Option<Step>,
+    pub(crate) alert: Option<Step>,
+    pub(crate) status: Option<Step>,
+    pub(crate) status_prep: Option<Step>,
+    pub(crate) post: Option<Step>,
+    pub(crate) topic: Option<Step>,
+    pub(crate) wake_on: Option<Step>,
     /// By park reason.
-    pub park: BTreeMap<String, Step>,
+    pub(crate) park: BTreeMap<String, Step>,
 }
 
 impl WakeModels {
     /// Each entry set, by its key as written: `reminder`,
     /// `park.job_failed`.
-    pub fn entries(&self) -> Vec<(String, &Step)> {
+    pub(crate) fn entries(&self) -> Vec<(String, &Step)> {
         [
             ("reminder", &self.reminder),
             ("alert", &self.alert),
             ("status", &self.status),
+            ("status_prep", &self.status_prep),
             ("post", &self.post),
+            ("topic", &self.topic),
             ("wake_on", &self.wake_on),
         ]
         .into_iter()
@@ -225,14 +251,16 @@ impl WakeModels {
 /// Owner-thread model entries, independent of wake models.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct OwnerThreads {
-    pub start: String,
-    pub haiku: Option<Step>,
-    pub sonnet: Option<Step>,
+pub(crate) struct OwnerThreads {
+    pub(crate) start: String,
+    pub(crate) haiku: Option<Step>,
+    pub(crate) sonnet: Option<Step>,
+    /// Cache lifetime for covered owner threads, independent of wake cache.
+    pub(crate) prompt_cache: Option<String>,
 }
 
 impl OwnerThreads {
-    pub fn entries(&self) -> impl Iterator<Item = (&'static str, &Step)> {
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&'static str, &Step)> {
         [("haiku", &self.haiku), ("sonnet", &self.sonnet)]
             .into_iter()
             .filter_map(|(key, step)| step.as_ref().map(|step| (key, step)))
@@ -240,10 +268,20 @@ impl OwnerThreads {
 }
 
 /// The values `prompt_cache` takes (roles.md section 1).
-pub const PROMPT_CACHE_VALUES: [&str; 2] = ["5m", "1h"];
+pub(crate) const PROMPT_CACHE_VALUES: [&str; 2] = ["5m", "1h"];
+
+/// The smallest `command_output_max_chars`. Claude Code's `bashOutputMaxChars`
+/// setting is documented as clamped to 4000 through 128000; the env var's
+/// floor is not documented, so this one follows the setting (unverified
+/// against a run).
+pub(crate) const MIN_COMMAND_OUTPUT_CHARS: u64 = 4_000;
+
+/// The largest `command_output_max_chars`: `BASH_MAX_OUTPUT_LENGTH`'s
+/// documented maximum (Claude Code's environment variables reference).
+pub(crate) const MAX_COMMAND_OUTPUT_CHARS: u64 = 150_000;
 
 /// The smallest `compact_window_tokens` Claude Code accepts.
-pub const MIN_COMPACT_WINDOW_TOKENS: u64 = 100_000;
+pub(crate) const MIN_COMPACT_WINDOW_TOKENS: u64 = 100_000;
 
 fn default_compact_window_tokens() -> u64 {
     150_000
@@ -315,13 +353,17 @@ impl Default for Role {
             improve_every_hours: default_improve_every_hours(),
             improve_brief_max_bytes: default_improve_brief_max_bytes(),
             compact_window_tokens: default_compact_window_tokens(),
+            command_output_max_chars: None,
             compaction_hooks: default_activations(),
             restore_posts_max_bytes: default_restore_posts_max_bytes(),
             tools: None,
             prompt_cache: None,
             wake_models: WakeModels::default(),
             owner_threads: None,
+            keep_cache_warm_minutes: None,
             wake_cache: WakeCache::default(),
+            account: None,
+            runner: None,
         }
     }
 }
@@ -331,7 +373,7 @@ impl Default for Role {
 /// ticket 17, `workflows` is the one grant, and any other name fails the
 /// config load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Grant {
+pub(crate) enum Grant {
     /// A `gh-token` carrying `workflows` (section 5).
     Workflows,
 }
@@ -378,33 +420,46 @@ impl<'de> Deserialize<'de> for Grant {
 /// question a keep-list action needs first (t-1452), and to 10,300 for the
 /// role names part, 1,000 bytes (`briefs::ROLE_NAMES_MAX_BYTES`, console-api.md,
 /// Display names). The subject's default fell by the last three rises, to
-/// 26,000, so the default budgets stay 4 bytes under `brief_max_bytes`.
-pub const PREAMBLE_MAX_BYTES: usize = 10300;
-pub const ASK_MAX_BYTES: usize = 1000;
+/// 26,000. t-2198 then moved guidance to `yard guide` and cut part 1 to
+/// 3,500, so that it, the authority file and a charter stay under 10,000.
+pub(crate) const PREAMBLE_MAX_BYTES: usize = 3500;
+pub(crate) const ASK_MAX_BYTES: usize = 1000;
 /// The heading and the blank lines a fixed text part wraps its text in
 /// (`## Charter`, a blank line, the text, a blank line). A charter's budget
 /// holds them, so config load counts them against `charter_max_bytes`.
-pub const CHARTER_WRAP_BYTES: usize = "## Charter\n\n".len() + "\n\n".len();
+pub(crate) const CHARTER_WRAP_BYTES: usize = "## Charter\n\n".len() + "\n\n".len();
 /// The least budget a variable part may have: its heading, its empty text
 /// and its "left out" lines fit in it, so rendering can hold any budget
 /// config load accepts.
-pub const MIN_PART_BYTES: usize = 512;
+pub(crate) const MIN_PART_BYTES: usize = 512;
 
 /// The least `subject_max_bytes` of the triage role: its subject holds
 /// `briefs/triage.md` whole, the owner's note and every role's charter line
 /// (console-api.md ticket 16).
-pub const MIN_TRIAGE_SUBJECT_BYTES: usize = 8192;
+pub(crate) const MIN_TRIAGE_SUBJECT_BYTES: usize = 8192;
 /// The longest a role name or a repo's `owner/name` may be. A left-out line
 /// names its role, or its repo, and must fit `MIN_PART_BYTES` with its
 /// heading and the other lines of its part, so a longer name is refused at
 /// load rather than cut out of a brief.
-pub const MAX_NAME_BYTES: usize = 64;
-pub const MAX_REPO_BYTES: usize = 140;
+pub(crate) const MAX_NAME_BYTES: usize = 64;
+pub(crate) const MAX_REPO_BYTES: usize = 140;
 
 impl Role {
+    /// The socket of this role's own runner: `runner`, or where systemd puts
+    /// the account's (`deploy/systemd/yard-role-runner@.service`). `None`
+    /// for a role that sets no `account`.
+    pub(crate) fn runner_socket(&self) -> Option<PathBuf> {
+        let account = self.account.as_ref()?;
+        Some(
+            self.runner
+                .clone()
+                .unwrap_or_else(|| Path::new("/run").join(account).join("runner.sock")),
+        )
+    }
+
     /// The prompt cache lifetime a Claude Code activation of the role runs
     /// with: `5m` when the role sets it, else `1h` (roles.md section 1).
-    pub fn prompt_cache_setting(&self) -> &'static str {
+    pub(crate) fn prompt_cache_setting(&self) -> &'static str {
         match self.prompt_cache.as_deref() {
             Some("5m") => "5m",
             _ => "1h",
@@ -413,7 +468,7 @@ impl Role {
 
     /// Every model list the role's table holds: `model`, then each
     /// `wake_models` entry, by its key.
-    pub fn model_steps(&self) -> Vec<(String, &Step)> {
+    pub(crate) fn model_steps(&self) -> Vec<(String, &Step)> {
         self.model
             .iter()
             .map(|step| ("model".to_string(), step))
@@ -427,7 +482,7 @@ impl Role {
     }
 
     /// Each part budget of a brief, by name, in brief order.
-    pub fn part_budgets(&self) -> [(&'static str, usize); 13] {
+    pub(crate) fn part_budgets(&self) -> [(&'static str, usize); 13] {
         [
             ("briefs/activation.md", PREAMBLE_MAX_BYTES),
             ("authority_max_bytes", self.authority_max_bytes),
@@ -447,7 +502,7 @@ impl Role {
 
     /// Each input budget of a self-improvement run's brief, by name, in
     /// brief order (section 4).
-    pub fn improve_budgets(&self) -> Vec<(&'static str, usize)> {
+    pub(crate) fn improve_budgets(&self) -> Vec<(&'static str, usize)> {
         crate::improve::INPUTS
             .iter()
             .map(|input| (input.name, crate::improve::budget(input, self)))
@@ -514,6 +569,13 @@ impl Role {
                 .map_err(|error| format!("[roles.{name}] {error}"))?;
         }
         if let Some(owner) = &self.owner_threads {
+            if let Some(value) = &owner.prompt_cache
+                && !PROMPT_CACHE_VALUES.contains(&value.as_str())
+            {
+                return Err(format!(
+                    "[roles.{name}] owner_threads.prompt_cache is {value:?}: it is \"5m\" or \"1h\""
+                ));
+            }
             if owner.start != "opus" && !owner.entries().any(|(key, _)| key == owner.start) {
                 return Err(format!(
                     "[roles.{name}] owner_threads.start {:?} has no entry",
@@ -558,6 +620,19 @@ impl Role {
                 ));
             }
         }
+        if let Some(account) = &self.account
+            && (account.is_empty() || account.contains('/') || account.trim() != account)
+        {
+            return Err(format!(
+                "[roles.{name}] account is {account:?}: it is the name of a user of this host"
+            ));
+        }
+        if self.runner.is_some() && self.account.is_none() {
+            return Err(format!(
+                "[roles.{name}] runner is set without account: it is the socket of the \
+                 account's runner"
+            ));
+        }
         if self.max_parallel == 0 {
             return Err(format!(
                 "[roles.{name}] max_parallel is 0: no activation could run"
@@ -570,11 +645,24 @@ impl Role {
                 self.compact_window_tokens
             ));
         }
+        if let Some(chars) = self.command_output_max_chars
+            && !(MIN_COMMAND_OUTPUT_CHARS..=MAX_COMMAND_OUTPUT_CHARS).contains(&chars)
+        {
+            return Err(format!(
+                "[roles.{name}] command_output_max_chars is {chars}: it is \
+                 {MIN_COMMAND_OUTPUT_CHARS} to {MAX_COMMAND_OUTPUT_CHARS}"
+            ));
+        }
         if self.tools.as_ref().is_some_and(|tools| {
             tools.is_empty() || tools.iter().any(|tool| tool.trim().is_empty())
         }) {
             return Err(format!(
                 "[roles.{name}] tools must be a nonempty list of nonblank names"
+            ));
+        }
+        if self.keep_cache_warm_minutes == Some(0) {
+            return Err(format!(
+                "[roles.{name}] keep_cache_warm_minutes is 0: leave it out to keep it off"
             ));
         }
         if let Some(value) = &self.prompt_cache
@@ -644,13 +732,13 @@ fn default_commitments_cap() -> u32 {
 /// default lifetimes of the tokens it issues.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Identity {
+pub(crate) struct Identity {
     #[serde(default)]
-    pub enforce: Enforce,
+    pub(crate) enforce: Enforce,
     #[serde(default = "default_role_token_days")]
-    pub role_token_days: u32,
+    pub(crate) role_token_days: u32,
     #[serde(default = "default_worker_token_days")]
-    pub worker_token_days: u32,
+    pub(crate) worker_token_days: u32,
 }
 
 impl Default for Identity {
@@ -670,7 +758,7 @@ impl Default for Identity {
 /// jobs or checks as its own children, which makes them admin.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Enforce {
+pub(crate) enum Enforce {
     #[default]
     Off,
     Warn,
@@ -682,7 +770,7 @@ fn default_role_token_days() -> u32 {
 }
 
 /// The shortest `[identity] worker_token_days` a config may set.
-pub const MIN_WORKER_TOKEN_DAYS: u32 = 14;
+pub(crate) const MIN_WORKER_TOKEN_DAYS: u32 = 14;
 
 fn default_worker_token_days() -> u32 {
     30

@@ -18,6 +18,13 @@ use super::*;
 
 mod edit;
 
+/// The ticket's Git request context, retained if a write is retried.
+#[derive(Clone, Copy)]
+struct GitWriteContext<'a> {
+    base_branch: &'a str,
+    reopens: u64,
+}
+
 impl Worker {
     /// Forward one of yardd's calls to the runner and send its reply back
     /// on the connection that carried it. A `launch` goes with what is left
@@ -97,10 +104,11 @@ impl Worker {
                 id,
                 ticket,
                 base_branch,
+                reopens,
                 call,
                 token,
             } if call.writes() => {
-                let written = self.write(link, ticket, &base_branch, call, token);
+                let written = self.write(link, ticket, &base_branch, reopens, call, token);
                 match written {
                     Ok(ok) => Message::Reply { id, ok },
                     Err(error) => Message::Error {
@@ -150,6 +158,7 @@ impl Worker {
             | Message::ToolsOf { .. }
             | Message::Result { .. }
             | Message::Tokens { .. }
+            | Message::Session { .. }
             | Message::HubAnswers { .. }
             | Message::StopSession { .. }
             | Message::Fetch { .. }
@@ -591,9 +600,14 @@ impl Worker {
         link: &Link,
         ticket: TicketId,
         base_branch: &str,
+        reopens: u64,
         call: GitCall,
         token: Option<String>,
     ) -> Result<serde_json::Value, PortError> {
+        let context = GitWriteContext {
+            base_branch,
+            reopens,
+        };
         let first = {
             let _holding = self.gate.hold();
             let held = self.token();
@@ -601,7 +615,7 @@ impl Worker {
             let written = self.write_as(
                 rebound.as_deref().unwrap_or(link),
                 ticket,
-                base_branch,
+                context,
                 call.clone(),
                 token.clone(),
                 &held,
@@ -614,7 +628,7 @@ impl Worker {
                 let now = self.token();
                 let rebound = self.rebound(link);
                 let link = rebound.as_deref().unwrap_or(link);
-                self.write_as(link, ticket, base_branch, call, token, &now)
+                self.write_as(link, ticket, context, call, token, &now)
             }
             (written, _) => written,
         }
@@ -636,15 +650,19 @@ impl Worker {
     }
 
     /// [`Worker::write`], pushing with the worker's token `worker_token`.
-    pub(super) fn write_as(
+    fn write_as(
         &self,
         link: &Link,
         ticket: TicketId,
-        base_branch: &str,
+        context: GitWriteContext<'_>,
         call: GitCall,
         token: Option<String>,
         worker_token: &str,
     ) -> Result<serde_json::Value, PortError> {
+        let GitWriteContext {
+            base_branch,
+            reopens,
+        } = context;
         use crate::ports::git::live::bundle::{Bundled, Outgoing, PushTo, repo_of};
         let git_failed = |message: String| PortError::Failed {
             port: "git",
@@ -666,6 +684,7 @@ impl Worker {
                 id: 0,
                 ticket,
                 base_branch: base_branch.to_string(),
+                reopens,
                 call,
                 token: token.clone(),
             };
@@ -765,6 +784,7 @@ impl Worker {
                     id: 0,
                     ticket,
                     base_branch: base_branch.to_string(),
+                    reopens,
                     call: GitCall::DeleteBranch {
                         repo: repo.clone(),
                         imported: imported.clone(),
