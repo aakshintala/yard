@@ -114,6 +114,29 @@ impl Lanes for Moves {
     }
 }
 
+#[test]
+fn a_two_hour_build_slot_wait_goes_on_over_the_lane_cap() {
+    let mut rig = rig("old-slot-wait", |config| {
+        let host = config.hosts.get_mut(&config.service.host).unwrap();
+        host.lanes = 2;
+        host.builds = 1;
+    });
+    rig.store.set_caps(&rig.from, crate::store::Caps { lanes: 1, builds: 1 }).unwrap();
+    rig.shared.slots(&rig.from).set_cap(1);
+    let id = ticket(&rig.store, "slot waiter", &[]).id;
+    rig.store.append_event(id, "placed", &json!({"host": rig.from})).unwrap();
+    let who = holder(&rig.from);
+    let lease = Duration::from_secs(3600);
+    rig.store.claim(id, &who, lease).unwrap();
+    rig.store.record_slot_wait(id, "job", "full").unwrap();
+    rig.store.begin_slot_wait(crate::store::Held { ticket: id, holder: &who, lease }).unwrap();
+    rig.advance(7200);
+    rig.filler(&rig.from);
+    rig.tick();
+    assert_eq!(rig.ran_on(id), [rig.from.clone()]);
+    assert!(rig.lanes.kept.lock().unwrap().contains(&(id, id)));
+}
+
 const WAIT: u64 = 1800;
 
 pub(super) struct Rig {
