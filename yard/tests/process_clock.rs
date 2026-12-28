@@ -1,8 +1,6 @@
 //! The debug clock across real processes.
 #![cfg(debug_assertions)]
-use crate::hermetic;
-#[path = "support/test_clock.rs"]
-mod test_clock;
+use crate::{hermetic, test_clock};
 use std::process::{Child, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -137,7 +135,6 @@ fn real_daemon_fires_a_commitment_after_a_skip() {
     let briefs = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
     let text = include_str!("../yard.example.toml")
         .replace("tick_secs = 30", "tick_secs = 1")
-        .replace("wake_floor_secs = 2", "wake_floor_secs = 1")
         .replace("worker_token = \"keys/lane-host.token\"\n", "")
         .replace("worker_listen = \"100.64.0.1:7879\"\n", "")
         .replace(

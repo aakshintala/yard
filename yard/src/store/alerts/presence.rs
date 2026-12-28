@@ -21,7 +21,7 @@ impl Store {
     /// that names the role as its `by` (an unpark, answer, move, note), or
     /// a decision (a ruling) the role made or acted on. All are read from
     /// the store, so a restart keeps them.
-    pub fn present(&self, role: &str, away: Option<&str>) -> Result<bool, StoreError> {
+    pub(crate) fn present(&self, role: &str, away: Option<&str>) -> Result<bool, StoreError> {
         if self.connected(role, away)? || self.starting()? {
             return Ok(true);
         }
@@ -43,7 +43,7 @@ impl Store {
     /// `yardd` started now: every role is present for `present_minutes`,
     /// and the alerts raised in that time are judged once it has passed
     /// ([`Store::alert_owner_quiet`]).
-    pub fn service_started(&self) -> Result<(), StoreError> {
+    pub(crate) fn service_started(&self) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT INTO service_start (id, at, judged) VALUES (1, ?1, 0)
              ON CONFLICT (id) DO UPDATE SET at = excluded.at, judged = 0",

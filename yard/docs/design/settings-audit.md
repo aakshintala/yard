@@ -1,6 +1,6 @@
 # Settings audit: what is in use, what might change, what can be fixed
 
-Status: an audit of the keys the code accepted on 2026-12-27 (t-2358). It removes and changes no setting; the team chooses what to remove.
+Status: a historical audit of the keys accepted on 2026-12-27 (t-2358). Since the audit, t-2560 removed the three group 3 keys: ticket titles are fixed at 80 characters, the wake floor at 2 seconds capped at `tick_secs`, and the verification brief at `verify`. Those keys are now refused as unknown; the tables retain the audit-time counts and references.
 
 436 keys. Each row of the tables below is one line.
 
@@ -211,9 +211,9 @@ Only 3 keys qualify, so all are listed, not ten. A key stays in group 2 whenever
 | `status.every_hours` | 4 | activations.rs:57 | 2 | A team that wants status less often; a spend control. |
 | `tickets.unknown_filer` | required (load fails when empty) | store/activations/end.rs:744 | 1 | Set in our live files. |
 | `tickets.title_max` | 80 (at least 2) | cli/tickets.rs:133 | 3 | It is the title length yard's own ticket format asks for (descriptions.md, section 7); a longer imported title is kept. About 22 product and 28 test lines go. |
-| `questions.design` | the built-in routing | store/parks.rs:359 | 2 | A new project with other roles to ask. |
-| `questions.process` | the built-in routing | store/parks.rs:359 | 2 | A new project with other roles to ask. |
-| `questions.tools` | the built-in routing | store/parks.rs:359 | 2 | A new project with other roles to ask. |
+| `questions.design` | the built-in routing | store/parks/routing.rs:184 | 2 | A new project with other roles to ask. |
+| `questions.process` | the built-in routing | store/parks/routing.rs:184 | 2 | A new project with other roles to ask. |
+| `questions.tools` | the built-in routing | store/parks/routing.rs:184 | 2 | A new project with other roles to ask. |
 
 ## [alerts]
 

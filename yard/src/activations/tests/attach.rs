@@ -4,6 +4,19 @@
 use super::*;
 
 #[test]
+fn restart_never_starts_a_run_beside_an_attached_session() {
+    let h = harness("attach_stale_secs = 60");
+    h.jobs.hold(true);
+    let root = h.post("surveyor", ROLE, PostKind::Post, None);
+    let [id] = h.tick().try_into().unwrap();
+    h.store.attach_topic(root, ROLE).unwrap();
+    h.store.restart_role_activations(ROLE).unwrap();
+    assert!(h.tick().is_empty());
+    assert_eq!(h.row(id).end_reason, Some(EndReason::Stopped));
+    assert_eq!(h.rows().len(), 1);
+}
+
+#[test]
 fn post_trigger_does_not_start_beside_an_attached_session() {
     let h = harness("attach_stale_secs = 60\nwake_on = [\"post:post\"]");
     let root = h.post(ROLE, "owner", PostKind::Post, None);

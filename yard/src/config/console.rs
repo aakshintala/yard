@@ -5,16 +5,16 @@ use super::*;
 /// What the `yard` command sends with each request.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Client {
+pub(crate) struct Client {
     /// A file holding this caller's token, read when `YARD_TOKEN` is unset.
     #[serde(default)]
-    pub token_file: Option<PathBuf>,
+    pub(crate) token_file: Option<PathBuf>,
     /// Optional: the address of `yardd`'s network API, such as
     /// `https://box.example.ts.net`. Set, the CLI asks it instead of the
     /// socket; `YARD_URL` comes before it. `https`, or `http` to a loopback
     /// address only (see [`check_url`]).
     #[serde(default, deserialize_with = "client_url")]
-    pub url: Option<String>,
+    pub(crate) url: Option<String>,
 }
 
 fn client_url<'de, D: serde::Deserializer<'de>>(
@@ -29,7 +29,7 @@ fn client_url<'de, D: serde::Deserializer<'de>>(
 /// Whether the CLI may send a token to `url`: `https://<host>`, or
 /// `http://` to a loopback address, where nothing on the network can read
 /// the request. Anything else is refused before a token is sent.
-pub fn check_url(url: &str) -> Result<(), String> {
+pub(crate) fn check_url(url: &str) -> Result<(), String> {
     let (secure, rest) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
         (Some(rest), _) => (true, rest),
         (_, Some(rest)) => (false, rest),
@@ -73,102 +73,102 @@ pub struct Console {
     /// then be `https`, or `http` on `localhost`; `yardd` checks both at
     /// start. Absent, the console takes no writes.
     #[serde(default)]
-    pub rp_id: Option<String>,
+    pub(crate) rp_id: Option<String>,
     /// Days a sign-in lasts before the owner signs in again.
     #[serde(default = "session_days")]
-    pub session_days: u32,
+    pub(crate) session_days: u32,
     /// Whether a keep-list answer, `pause`, `resume` and each action button
     /// need a fresh passkey assertion (identities.md section 4). Off, they
     /// run on the session and a one-use challenge.
     #[serde(default)]
-    pub signed_writes: bool,
+    pub(crate) signed_writes: bool,
     /// The role that places the owner's new threads, and that opens
     /// streams and places threads beside the owner. Unset, the role
     /// `[tickets] unknown_filer` names; read it through
     /// [`crate::config::Config::triage`].
     #[serde(default)]
-    pub triage: Option<String>,
+    pub(crate) triage: Option<String>,
     /// The role that reads the owner's reply to a post from `yardd` when
     /// the thread's ticket has no open park taken by a role (console-api.md
     /// Amendment 14). Absent, the role `[tickets] unknown_filer` names.
     #[serde(default)]
-    pub yardd_replies_to: Option<String>,
+    pub(crate) yardd_replies_to: Option<String>,
     /// The role the app's reports of a launch that ended badly go to
     /// (console-api.md, "The app's reports"). Absent, `yardd` refuses them
     /// and the app keeps them.
     #[serde(default)]
-    pub app_reports: Option<String>,
+    pub(crate) app_reports: Option<String>,
     /// Lines of a workflow file's diff a permissions question draws first;
     /// the rest opens in place. At least 20.
     #[serde(default = "workflow_diff_max_lines")]
-    pub workflow_diff_max_lines: usize,
+    pub(crate) workflow_diff_max_lines: usize,
     /// Minutes a post a role owes on may wait before System calls the role
     /// silent (console-api.md Amendment 23, "A silent role"). 10 to 1440;
     /// default 120.
     #[serde(default = "silent_minutes")]
-    pub silent_minutes: u32,
+    pub(crate) silent_minutes: u32,
     /// Minutes a running job may run before System calls it stuck
     /// (`docs/design/settings.md`); at least 5.
     #[serde(default = "stuck_minutes")]
-    pub stuck_minutes: u32,
+    pub(crate) stuck_minutes: u32,
     /// The command that starts `yardd`, which System shows while `yardd` is
     /// not answering (console-api.md Amendment 23). A kept setting; with
     /// none the page names no command.
     #[serde(default)]
-    pub start_command: Option<String>,
+    pub(crate) start_command: Option<String>,
     /// The largest file a post may carry, in bytes (console-api.md,
     /// Amendment 2026-12-06 (12)). Default 10 MB.
     #[serde(default = "file_max_bytes")]
-    pub file_max_bytes: u64,
+    pub(crate) file_max_bytes: u64,
     /// The most `files/` may hold, in bytes. Default 5 GB.
     #[serde(default = "files_max_total_bytes")]
-    pub files_max_total_bytes: u64,
+    pub(crate) files_max_total_bytes: u64,
     /// The kinds of file a post takes, by word: `png`, `jpeg`, `webp`,
     /// `gif`, `pdf`, `html`, `svg`, `markdown`, `csv`, `json`, `text`.
     /// Default all of them.
     #[serde(default = "file_kinds", deserialize_with = "file_kinds_of")]
-    pub file_kinds: Vec<crate::store::FileKind>,
+    pub(crate) file_kinds: Vec<crate::store::FileKind>,
     /// The hosts a file shown in the viewer may load scripts, styles and
     /// fonts from, over https, matched exactly: each a bare host name
     /// ([`check_host_name`]). Default `cdnjs.cloudflare.com`.
     #[serde(default = "file_script_hosts", deserialize_with = "script_hosts")]
-    pub file_script_hosts: Vec<String>,
+    pub(crate) file_script_hosts: Vec<String>,
     /// The time zone, an IANA name such as `Europe/Berlin`, that the times
     /// on a card from `yardd` are written in (console-api.md Amendment 14).
     /// Absent, the time zone of the host `yardd` runs on. `yardd` refuses to
     /// start on a name the system's zone database does not hold.
     #[serde(default)]
-    pub time_zone: Option<String>,
+    pub(crate) time_zone: Option<String>,
     /// The app identifiers `GET /.well-known/apple-app-site-association`
     /// lists under `webcredentials`, so a device lets the Yard app use the
     /// console's passkey (app.md, Sign-in). Empty, that path is 404.
     #[serde(default)]
-    pub app_ids: Vec<String>,
+    pub(crate) app_ids: Vec<String>,
     /// The push services a notification subscription's endpoint may be on,
     /// each a bare host name matched exactly (console-api.md, Amendment
     /// 2026-12-05 (9)). Default Apple's, Google's and Mozilla's.
     #[serde(default = "push_hosts", deserialize_with = "push_hosts_of")]
-    pub push_hosts: Vec<String>,
+    pub(crate) push_hosts: Vec<String>,
     /// The contact the push services are told for the sender: a `mailto:`
     /// address or an `https` URL. No default: setting it is the owner's
     /// step, and notifications cannot be turned on until it is set.
     #[serde(default, deserialize_with = "push_contact_of")]
-    pub push_contact: Option<String>,
+    pub(crate) push_contact: Option<String>,
     /// Apple's push service (app.md, Notifications): the key file, its key
     /// id, the team and the app's topic. No default; while any is unset
     /// nothing is sent to the app. The path is never shown.
     #[serde(default)]
-    pub apns_key_file: Option<PathBuf>,
+    pub(crate) apns_key_file: Option<PathBuf>,
     #[serde(default)]
-    pub apns_key_id: Option<String>,
+    pub(crate) apns_key_id: Option<String>,
     #[serde(default)]
-    pub apns_team_id: Option<String>,
+    pub(crate) apns_team_id: Option<String>,
     #[serde(default)]
-    pub apns_topic: Option<String>,
+    pub(crate) apns_topic: Option<String>,
 }
 
 /// `[console] push_hosts` when none is given.
-pub const DEFAULT_PUSH_HOSTS: &[&str] = &[
+pub(crate) const DEFAULT_PUSH_HOSTS: &[&str] = &[
     "web.push.apple.com",
     "fcm.googleapis.com",
     "updates.push.services.mozilla.com",
@@ -229,7 +229,7 @@ fn file_kinds() -> Vec<crate::store::FileKind> {
 }
 
 /// `[console] file_script_hosts` when none is given.
-pub const DEFAULT_FILE_SCRIPT_HOSTS: &[&str] = &["cdnjs.cloudflare.com"];
+pub(crate) const DEFAULT_FILE_SCRIPT_HOSTS: &[&str] = &["cdnjs.cloudflare.com"];
 
 pub(super) fn file_script_hosts() -> Vec<String> {
     DEFAULT_FILE_SCRIPT_HOSTS
@@ -276,7 +276,7 @@ fn script_hosts<'de, D: serde::Deserializer<'de>>(
 /// or more labels joined by dots; each label 1 to 63 of `a-z`, `0-9` and
 /// `-`, not starting or ending with `-`; at most 253 in all; the last label
 /// not all digits. Else why not.
-pub fn check_host_name(host: &str) -> Result<(), String> {
+pub(crate) fn check_host_name(host: &str) -> Result<(), String> {
     if host.is_empty() {
         return Err("it is empty".into());
     }
@@ -308,17 +308,17 @@ pub fn check_host_name(host: &str) -> Result<(), String> {
 }
 
 /// `[console] workflow_diff_max_lines` when none is given.
-pub const DEFAULT_WORKFLOW_DIFF_MAX_LINES: usize = 200;
+pub(crate) const DEFAULT_WORKFLOW_DIFF_MAX_LINES: usize = 200;
 
 fn workflow_diff_max_lines() -> usize {
     DEFAULT_WORKFLOW_DIFF_MAX_LINES
 }
 
 /// `[console] silent_minutes` when none is given.
-pub const DEFAULT_SILENT_MINUTES: u32 = 120;
+pub(crate) const DEFAULT_SILENT_MINUTES: u32 = 120;
 
 /// The bound on `[console] silent_minutes`.
-pub const SILENT_MINUTES: std::ops::RangeInclusive<u32> = 10..=1440;
+pub(crate) const SILENT_MINUTES: std::ops::RangeInclusive<u32> = 10..=1440;
 
 fn silent_minutes() -> u32 {
     DEFAULT_SILENT_MINUTES
@@ -349,7 +349,7 @@ fn origin<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<St
 /// sends it in `Host`: lower case, without the scheme's default port. `None`
 /// when `text` is not `http` or `https`, a host name or bracketed IPv6
 /// address, and an optional port from 1 to 65535.
-pub fn canonical_origin(text: &str) -> Option<(String, String)> {
+pub(crate) fn canonical_origin(text: &str) -> Option<(String, String)> {
     let text = text.to_ascii_lowercase();
     let (scheme, authority) = text.split_once("://")?;
     let default = match scheme {
@@ -418,30 +418,26 @@ pub struct Service {
     /// Which of `[repos]` is yard's own, the one a deploy of yard reads;
     /// [`super::Config::own_repo`] answers with it (worker.md, section 9a).
     #[serde(default)]
-    pub own_repo: Option<String>,
+    pub(crate) own_repo: Option<String>,
     /// How often the dispatcher looks for work, in seconds.
     #[serde(default = "default_tick_secs")]
-    pub tick_secs: u64,
-    /// The shortest wait between a tick and the next one a wake brings
-    /// forward, in seconds (pipeline.md, "Tick cadence").
-    #[serde(default = "default_wake_floor_secs")]
-    pub wake_floor_secs: u64,
+    pub(crate) tick_secs: u64,
     /// How long after a pass ends in a wait, or an error, before it runs
     /// again, in seconds. A rate limit waits as long as GitHub asked.
     #[serde(default = "default_wait_secs")]
-    pub wait_secs: u64,
+    pub(crate) wait_secs: u64,
     /// Where backups of the database are written.
     pub backup_dir: PathBuf,
     /// How often a backup is made, in seconds.
     #[serde(default = "default_backup_secs")]
-    pub backup_secs: u64,
+    pub(crate) backup_secs: u64,
     /// How long after a failed backup the next is tried, in seconds.
     #[serde(default = "default_backup_retry_secs")]
-    pub backup_retry_secs: u64,
+    pub(crate) backup_retry_secs: u64,
     /// How many hourly backups are kept; the oldest beyond this are
     /// deleted. The newest copies taken before a migration are kept apart.
     #[serde(default = "default_backup_keep")]
-    pub backup_keep: usize,
+    pub(crate) backup_keep: usize,
     /// Where a copy is pushed each night, in order: `<host>:<dir>` (rsync
     /// over SSH; a path with no `:` is a local directory) or
     /// `rclone:<remote>:<dir>`. Empty, nothing is pushed. The load refuses
@@ -451,18 +447,18 @@ pub struct Service {
     pub backup_push: Vec<String>,
     /// How many nightly copies each destination's `daily/` keeps.
     #[serde(default = "default_backup_push_days")]
-    pub backup_push_days: usize,
+    pub(crate) backup_push_days: usize,
     /// How many Sunday copies each destination's `weekly/` keeps.
     #[serde(default = "default_backup_push_weeks")]
-    pub backup_push_weeks: usize,
+    pub(crate) backup_push_weeks: usize,
     /// How long one push may take, in seconds; past that it is stopped and
     /// counts as failed.
     #[serde(default = "default_backup_push_secs")]
-    pub backup_push_secs: u64,
+    pub(crate) backup_push_secs: u64,
     /// Optional: the address `yardd` listens on for workers (`yard worker`).
     /// Absent, no listener runs and every host runs its jobs in `yardd`.
     #[serde(default)]
-    pub worker_listen: Option<std::net::SocketAddr>,
+    pub(crate) worker_listen: Option<std::net::SocketAddr>,
     /// How long a worker's jobs may outlive its last heartbeat ack, in
     /// seconds: the lease `registered` gives it. At least 120, so a live
     /// connection, dropped after 45 s of silence, never outlasts it.
@@ -470,7 +466,7 @@ pub struct Service {
         default = "default_worker_lease_secs",
         deserialize_with = "at_least_two_minutes"
     )]
-    pub worker_lease_secs: u64,
+    pub(crate) worker_lease_secs: u64,
     /// How long a host's worker may be gone before `yard status` shows the
     /// host as down and yardd logs an alert, in seconds.
     #[serde(default = "default_host_alert_secs")]
@@ -483,17 +479,17 @@ pub struct Service {
         default = "default_lane_wait_move_secs",
         deserialize_with = "off_or_lane_wait"
     )]
-    pub lane_wait_move_secs: u64,
+    pub(crate) lane_wait_move_secs: u64,
     /// The longest a `yard deploy start` waits for the running jobs to end,
     /// in minutes; the jobs still running then are stopped by the install
     /// (worker.md section 9a).
     #[serde(default = "default_deploy_drain_minutes")]
-    pub deploy_drain_minutes: u64,
+    pub(crate) deploy_drain_minutes: u64,
     /// Optional: the group the socket is given, mode 0660, so its members
     /// reach it (identities.md section 3). Absent, the socket keeps
     /// `yardd`'s own group.
     #[serde(default)]
-    pub socket_group: Option<String>,
+    pub(crate) socket_group: Option<String>,
 }
 
 fn default_worker_lease_secs() -> u64 {
@@ -513,7 +509,7 @@ fn default_lane_wait_move_secs() -> u64 {
 }
 
 /// The bound on `[service] lane_wait_move_secs`, besides 0.
-pub const LANE_WAIT_MOVE_SECS: std::ops::RangeInclusive<u64> = 300..=86_400;
+pub(crate) const LANE_WAIT_MOVE_SECS: std::ops::RangeInclusive<u64> = 300..=86_400;
 
 fn off_or_lane_wait<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
     use serde::de::Error;
@@ -539,10 +535,6 @@ fn at_least_two_minutes<'de, D: serde::Deserializer<'de>>(
 
 fn default_tick_secs() -> u64 {
     30
-}
-
-fn default_wake_floor_secs() -> u64 {
-    2
 }
 
 fn default_wait_secs() -> u64 {

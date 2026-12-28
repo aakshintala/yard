@@ -36,7 +36,10 @@ impl Store {
     /// itself, its repo's main while red or its merges held, its host while
     /// disconnected, paused or low on disk, and last one line counting the
     /// rest.
-    pub fn factory_lines(&self, ticket: Option<TicketId>) -> Result<Vec<String>, StoreError> {
+    pub(crate) fn factory_lines(
+        &self,
+        ticket: Option<TicketId>,
+    ) -> Result<Vec<String>, StoreError> {
         // One read snapshot, so a park, its taker and its stop event agree
         // while another connection parks, releases or moves a ticket. A
         // caller already in a transaction has its own snapshot.

@@ -7,6 +7,7 @@
 //! 4a). The one post here that is not the owner's is the app's report, which
 //! is `yardd`'s.
 
+use super::picks::Pick;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -20,7 +21,7 @@ use crate::types::TicketId;
 
 /// A write endpoint, with the id or name its path carries, unparsed.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Target {
+pub(crate) enum Target {
     /// `POST /api/app-reports`: the app's report of how it ended.
     AppReport,
     /// `POST /api/topics`: start a thread.
@@ -49,6 +50,8 @@ pub enum Target {
     /// `POST /api/topics/{id}/title`: rename the thread.
     Title(String),
     Reply(String),
+    /// `POST /api/topics/{id}/model`: the thread's model and effort pick.
+    Model(String),
     /// `POST /api/posts/{id}/edit`: revision-checked author text edit.
     Edit(String),
     Answer(String),
@@ -107,7 +110,7 @@ pub enum Target {
 
 impl Target {
     /// The write a path names, or `None` for a path that is not a write.
-    pub fn of(path: &str) -> Option<Target> {
+    pub(crate) fn of(path: &str) -> Option<Target> {
         let rest = path.strip_prefix("/api/")?;
         match rest {
             "topics" => return Some(Target::Open),
@@ -145,6 +148,7 @@ impl Target {
             ("topics", "seen") => Some(Target::Seen(id)),
             ("topics", "unread") => Some(Target::Unread(id)),
             ("topics", "title") => Some(Target::Title(id)),
+            ("topics", "model") => Some(Target::Model(id)),
             ("questions", "answer") => Some(Target::Answer(id)),
             ("questions", "close") => Some(Target::Close(id)),
             ("roles", "notes") => Some(Target::Note(id)),
@@ -166,17 +170,17 @@ impl Target {
 /// `error` and the reason in `detail`: a string, or for `confirm` one
 /// string per reason.
 #[derive(Debug)]
-pub struct Refusal {
-    pub status: u16,
-    pub error: String,
-    pub detail: Option<Value>,
+pub(crate) struct Refusal {
+    pub(crate) status: u16,
+    pub(crate) error: String,
+    pub(crate) detail: Option<Value>,
     /// Fields the body carries beside `error`: `newer` and `seen` of a
     /// stale reply.
-    pub fields: serde_json::Map<String, Value>,
+    pub(crate) fields: serde_json::Map<String, Value>,
 }
 
 impl Refusal {
-    pub fn new(status: u16, error: impl Into<String>) -> Refusal {
+    pub(crate) fn new(status: u16, error: impl Into<String>) -> Refusal {
         Refusal {
             status,
             error: error.into(),
@@ -186,7 +190,7 @@ impl Refusal {
     }
 
     /// A refusal the app acts on by its code.
-    pub fn coded(status: u16, code: &str, detail: &str) -> Refusal {
+    pub(crate) fn coded(status: u16, code: &str, detail: &str) -> Refusal {
         Refusal {
             status,
             error: code.to_string(),
@@ -197,7 +201,7 @@ impl Refusal {
 
     /// 409 `confirm`: the write runs only when sent again with
     /// `"confirm": true`. It still consumes its challenge.
-    pub fn confirm(reasons: Vec<String>) -> Refusal {
+    pub(crate) fn confirm(reasons: Vec<String>) -> Refusal {
         Refusal {
             status: 409,
             error: "confirm".to_string(),
@@ -210,11 +214,11 @@ impl Refusal {
     /// `confirm`, which consumes the challenge so the retry takes a new one,
     /// and a 409 `answered`, whose refusal of a late answer keeps the
     /// request's expiry (an answer already given changed nothing to keep).
-    pub fn commits(&self) -> bool {
+    pub(crate) fn commits(&self) -> bool {
         matches!(self.error.as_str(), "confirm" | "answered")
     }
 
-    pub fn answer(&self) -> super::Answer {
+    pub(crate) fn answer(&self) -> super::Answer {
         let mut value = json!({ "ok": false, "error": self.error });
         if let Some(detail) = &self.detail {
             value["detail"] = detail.clone();
@@ -343,6 +347,11 @@ struct Reply {
     /// (t-1147); in another thread a name here is refused.
     #[serde(default)]
     to: Option<String>,
+    /// The thread's model and effort pick; left out, unchanged.
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
 }
 
 /// The body of `POST /api/questions/{id}/close`.
@@ -388,6 +397,11 @@ struct Open {
     /// Uploads to put on the root.
     #[serde(default)]
     files: Vec<i64>,
+    /// The thread's model and effort pick; left out, unchanged.
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
 }
 
 /// `to` of `POST /api/topics`: one role, or a list of roles.
@@ -561,7 +575,7 @@ struct Choice {
 
 /// A slug made from a name: lower case, each run of other characters a
 /// `-`, none at either end.
-pub fn slug_of(name: &str) -> String {
+pub(crate) fn slug_of(name: &str) -> String {
     let mut slug = String::new();
     for c in name.trim().chars().flat_map(char::to_lowercase) {
         match c.is_ascii_lowercase() || c.is_ascii_digit() {
@@ -723,26 +737,26 @@ pub(super) fn not_parked(error: StoreError) -> Refusal {
     }
 }
 
-fn post_id(id: &str) -> Result<i64, Refusal> {
+pub(super) fn post_id(id: &str) -> Result<i64, Refusal> {
     id.parse()
         .map_err(|_| Refusal::new(404, format!("post {id} does not exist")))
 }
 
 /// How the owner makes a write.
 #[derive(Debug, Clone, Copy)]
-pub struct By<'a> {
+pub(crate) struct By<'a> {
     /// The label of the passkey the session signed in with.
-    pub label: &'a str,
+    pub(crate) label: &'a str,
     /// Whether the write itself is signed.
-    pub signed: bool,
+    pub(crate) signed: bool,
     /// `[console] signed_writes`: with it on, a keep-list approval needs a
     /// signature, so a typed one is only a reply.
-    pub signed_writes: bool,
+    pub(crate) signed_writes: bool,
 }
 
 /// Make the write `target` names with `body`: the reply, and the post it
 /// wrote.
-pub fn run(
+pub(crate) fn run(
     store: &Store,
     roles: &[&str],
     triage: &str,
@@ -887,6 +901,7 @@ pub fn run(
             let text = format!("Marked {marked} threads read");
             Ok((json!({ "ok": true, "text": text, "marked": marked }), None))
         }
+        Target::Model(id) => super::picks::write(store, id, body),
         Target::Reply(id) => reply_write(store, roles, id, body, by),
         Target::Answer(id) => answer_write(store, id, body, by.signed),
         Target::Close(id) => close_write(store, id, body),
@@ -1056,7 +1071,11 @@ fn open_write(
         tags,
         continues,
         files,
+        model,
+        effort,
     } = parse(body)?;
+    let pick = Pick { model, effort };
+    pick.check()?;
     let mut tags = every_role(tags, roles);
     if to.is_some() && work.is_some() {
         return Err(Refusal::new(
@@ -1145,7 +1164,8 @@ fn open_write(
             store.note_continued(from, post.id)?;
         }
         store.attach_files(post.id, &files, OWNER)?;
-        Ok::<_, StoreError>(post)
+        pick.set(store, post.id)?;
+        Ok::<_, Refusal>(post)
     })?;
     let reply = json!({
         "ok": true,
@@ -1276,7 +1296,11 @@ fn reply_write(
         seen,
         files,
         to,
+        model,
+        effort,
     } = parse(body)?;
+    let pick = Pick { model, effort };
+    pick.check()?;
     let tags = every_role(tags, roles);
     let id = post_id(id)?;
     // `reply_to` is named only after the Reply control, so it is the post the
@@ -1341,6 +1365,7 @@ fn reply_write(
         if let Some(quoted) = quote {
             store.quote_post(&post, quoted)?;
         }
+        pick.set(store, post.id)?;
         let Some(typed) = typed else {
             return Ok((post, None));
         };

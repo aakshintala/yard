@@ -21,7 +21,7 @@ const FIRST: usize = 5;
 
 /// A channel or a role whose name holds the words.
 #[derive(Clone, PartialEq)]
-pub struct Named {
+pub(crate) struct Named {
     pub(super) place: channel::Place,
     name: String,
     face: Face,
@@ -123,7 +123,7 @@ fn matches(nav: &Nav, typed: &str) -> Vec<Named> {
                     w.name.clone(),
                 ),
                 name: w.name.clone(),
-                face: Face::Sign(Drawn(home::sign(&w.kind))),
+                face: Face::Sign(Drawn(home::channel_sign())),
                 hidden: w.hidden,
             },
         );
@@ -147,7 +147,7 @@ fn matches(nav: &Nav, typed: &str) -> Vec<Named> {
                 name: name.clone(),
                 face: Face::Mark(
                     nav.mark(role).cloned(),
-                    nav.picture(role).map(str::to_owned),
+                    nav.drawn(role).map(str::to_owned),
                 ),
                 hidden: false,
             },
