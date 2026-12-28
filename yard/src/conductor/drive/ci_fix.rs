@@ -142,7 +142,7 @@ impl Conductor<'_> {
                 }
                 result
             }
-            Err(ConductorError::Port(error)) => {
+            Err(ConductorError::Port(error @ PortError::Failed { port: "git", .. })) => {
                 let run = self.store.latest_pass(ticket.id)?;
                 let count = match facts.ci_history_failures.as_ref() {
                     Some((head, count, previous))

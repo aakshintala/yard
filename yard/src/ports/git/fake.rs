@@ -163,6 +163,8 @@ pub struct FakeGit {
     /// commit.
     commit_dirs: RefCell<HashMap<(String, String), Vec<DirFile>>>,
     /// Calls to `is_ancestor` left before the head moves, and where to.
+    /// An ancestry read returns this error while set.
+    ancestry_error: RefCell<Option<PortError>>,
     /// Fail this many upcoming ancestry reads.
     fail_ancestry: Cell<u32>,
     /// Commits whose tree reads fail.
@@ -375,6 +377,7 @@ impl FakeGit {
             main_unreadable: Cell::new(false),
             branch_dirs: RefCell::new(HashMap::new()),
             commit_dirs: RefCell::new(HashMap::new()),
+            ancestry_error: RefCell::new(None),
             fail_ancestry: Cell::new(0),
             unread_trees: RefCell::new(Vec::new()),
             moves_on_ancestor: RefCell::new(None),
@@ -2145,6 +2148,9 @@ impl Git for FakeGit {
         ancestor: &CommitSha,
         descendant: &CommitSha,
     ) -> Result<bool, PortError> {
+        if let Some(error) = self.ancestry_error.borrow().as_ref() {
+            return Err(error.clone());
+        }
         if self.fail_ancestry.get() > 0 {
             self.fail_ancestry.set(self.fail_ancestry.get() - 1);
             return Err(PortError::Failed {

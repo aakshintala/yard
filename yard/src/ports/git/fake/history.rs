@@ -5,6 +5,11 @@ use super::FakeGit;
 use crate::types::CommitSha;
 
 impl FakeGit {
+    /// Return this error from ancestry reads until cleared.
+    pub fn ancestry_error(&self, error: Option<crate::ports::PortError>) {
+        *self.ancestry_error.borrow_mut() = error;
+    }
+
     /// Fail the next `count` ancestry reads.
     pub fn fail_ancestry_reads(&self, count: u32) {
         self.fail_ancestry.set(count);

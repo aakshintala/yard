@@ -251,6 +251,71 @@ fn unread_history_waits_then_distinguishes_related_and_unrelated_failures() {
 }
 
 #[test]
+fn availability_and_lost_claim_errors_do_not_park_as_unread_history() {
+    let errors = [
+        PortError::HostDown {
+            host: "worker".into(),
+        },
+        PortError::NoTools {
+            host: "worker".into(),
+        },
+        PortError::RateLimited {
+            port: "git",
+            wait: Duration::from_secs(7),
+            message: "held".into(),
+            held_by: yard::ports::HeldBy::Port,
+        },
+        PortError::ClaimLost {
+            port: "git",
+            message: "claim lost".into(),
+        },
+        PortError::LockLost { port: "git" },
+    ];
+    for error in errors {
+        let world = World::new().parking_ci();
+        failed_elsewhere(&world, "z1");
+        let ticket = failed_after_rerun(&world, &long_log(3));
+        world.git.ancestry_error(Some(error.clone()));
+        for _ in 0..3 {
+            let result = world.conductor("lane-a").run(ticket);
+            match &error {
+                PortError::HostDown { .. } => assert!(matches!(
+                    result.unwrap().outcome,
+                    Outcome::Wait {
+                        on: Wait::HostDown(_),
+                        ..
+                    }
+                )),
+                PortError::NoTools { .. } => assert!(matches!(
+                    result.unwrap().outcome,
+                    Outcome::Wait {
+                        on: Wait::NoTools(_),
+                        ..
+                    }
+                )),
+                PortError::RateLimited { .. } => assert!(matches!(
+                    result.unwrap().outcome,
+                    Outcome::Wait {
+                        on: Wait::Held(_, _),
+                        ..
+                    }
+                )),
+                PortError::ClaimLost { .. } | PortError::LockLost { .. } => assert!(
+                    matches!(result, Err(ConductorError::Port(ref actual)) if actual == &error)
+                ),
+                _ => unreachable!(),
+            }
+            assert!(
+                !world
+                    .record(ticket)
+                    .contains(&"ci.history_read".to_string())
+            );
+            assert!(fixes(&world).is_empty());
+        }
+    }
+}
+
+#[test]
 fn persistent_unread_history_parks_on_the_third_pass() {
     let world = World::new().parking_ci();
     failed_elsewhere(&world, "z1");
