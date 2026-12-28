@@ -1073,6 +1073,7 @@ impl Conductor<'_> {
             true => {
                 let event = Event::MainMerged {
                     commit: commit.clone(),
+                    carried: false,
                 };
                 self.append_merge(ticket, worktree, event, &commit)?;
             }
@@ -1105,6 +1106,7 @@ impl Conductor<'_> {
                     commit: commit.clone(),
                     failed: Vec::new(),
                     check_failed: Vec::new(),
+                    carried: false,
                 };
                 self.append_merge(ticket, worktree, event, &commit)?;
             }

@@ -1,4 +1,5 @@
-//! Pictures (console-api.md, Amendment 2026-12-05 (6)): `GET /api/pictures/{name}?v=<hash>`, and
+//! Pictures (console-api.md, Amendment 2026-12-05 (6)): `GET /api/pictures/{name}?v=<hash>`, with
+//! `small=1` for a role's close-up, and
 //! the owner's own set by `POST /api/picture` and cleared by `DELETE /api/picture`.
 
 use serde::Deserialize;
@@ -22,9 +23,17 @@ fn segment(name: &str) -> String {
         .collect()
 }
 
-/// `GET <origin>/api/pictures/<name>?v=<hash>`: the picture's bytes.
-pub fn get(fetch: &dyn Fetch, origin: &str, name: &str, hash: &str) -> Result<Vec<u8>, ReadError> {
-    let url = format!("{origin}/api/pictures/{}?v={hash}", segment(name));
+/// `GET <origin>/api/pictures/<name>?v=<hash>`: the picture's bytes, or with `small` its
+/// close-up's.
+pub fn get(
+    fetch: &dyn Fetch,
+    origin: &str,
+    name: &str,
+    hash: &str,
+    small: bool,
+) -> Result<Vec<u8>, ReadError> {
+    let which = if small { "small=1&" } else { "" };
+    let url = format!("{origin}/api/pictures/{}?{which}v={hash}", segment(name));
     let answer = fetch
         .get_bytes(&url)
         .map_err(|NoAnswer| ReadError::NoAnswer)?;
@@ -152,18 +161,21 @@ mod tests {
     fn a_picture_is_asked_for_by_name_and_hash() {
         let fake = Fake::console();
         fake.picture("surveyor", HASH, b"bytes");
-        assert_eq!(get(&fake, ORIGIN, "surveyor", HASH).unwrap(), b"bytes");
+        assert_eq!(
+            get(&fake, ORIGIN, "surveyor", HASH, false).unwrap(),
+            b"bytes"
+        );
         assert_eq!(
             fake.asked(),
             [format!("{ORIGIN}/api/pictures/surveyor?v={HASH}")]
         );
         assert_eq!(
-            get(&fake, ORIGIN, "flywheel", HASH),
+            get(&fake, ORIGIN, "flywheel", HASH, false),
             Err(ReadError::NotYard),
             "a name with no picture is 404"
         );
         assert_eq!(
-            get(&Fake::silent(), ORIGIN, "surveyor", HASH),
+            get(&Fake::silent(), ORIGIN, "surveyor", HASH, false),
             Err(ReadError::NoAnswer)
         );
     }
