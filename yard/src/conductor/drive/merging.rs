@@ -1,6 +1,7 @@
 //! The merge lock, merges of main and the merge check.
 
 use super::*;
+use crate::ports::github::reader::reading;
 
 impl Conductor<'_> {
     /// Take the repo's merge lock for this pass, or the wait on the ticket
@@ -433,11 +434,14 @@ impl Conductor<'_> {
                 "" => "no exit recorded",
                 exit => exit,
             };
+            let refusal = super::checks::refusal_line(exit, &result.log)
+                .map(|line| format!("\n{line}"))
+                .unwrap_or_default();
             return Err(Halt::Park(ParkReport {
                 step: Step::Merge,
                 reason: ParkReason::JobFailed,
                 seen: format!(
-                    "the merge check on {short} did not run to a result: {exit}; no repair job started"
+                    "the merge check on {short} did not run to a result: {exit}; no repair job started{refusal}"
                 ),
                 logs: vec![result.log],
             }));
@@ -632,6 +636,7 @@ impl Conductor<'_> {
             facts.merged || facts.finished || facts.close_reason.is_some(),
         ) {
             (Some(pr), Some(pushed), Some(_), false) => {
+                let _reading = reading("conductor::read_pr");
                 let mut read =
                     self.code_host
                         .for_ticket(ticket.id)

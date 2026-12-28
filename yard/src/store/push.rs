@@ -169,6 +169,36 @@ impl Store {
         Ok(id)
     }
 
+    /// Associate a registration with the passkey of its latest session.
+    /// The caller holds the same transaction as the subscription write.
+    pub fn bind_push_device(&self, id: i64, credential: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE push_subscriptions SET credential = ?2 WHERE id = ?1",
+            params![id, credential],
+        )?;
+        Ok(())
+    }
+
+    /// End registrations of a revoked passkey and legacy registrations whose
+    /// passkey is unknown, recording the normal removal event for each.
+    pub(super) fn remove_push_devices_for_credential(
+        &self,
+        credential: i64,
+        by: &str,
+    ) -> Result<(), StoreError> {
+        let ids = {
+            let mut statement = self.conn.prepare(
+                "SELECT id FROM push_subscriptions WHERE credential = ?1 OR credential IS NULL ORDER BY id",
+            )?;
+            let rows = statement.query_map([credential], |row| row.get::<_, i64>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for id in ids {
+            self.remove_push_device(id, by, "passkey revoked")?;
+        }
+        Ok(())
+    }
+
     /// Remove device `id`; false when no device has it.
     pub(crate) fn remove_push_device(
         &self,

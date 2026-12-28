@@ -38,7 +38,7 @@ pub(crate) struct At {
     /// The root of a thread that is not Direct, which has no Reply (`Thread::is_root`).
     pub(crate) root: bool,
     /// A message of a role's standing topic, drawn on the role's page (app.md, Direct): Reply
-    /// opens a thread rooted at it (D-998-1), and Quote writes into the page's box.
+    /// opens a thread rooted at it (D-998-1), as does Quote.
     pub(crate) direct: bool,
 }
 
@@ -774,15 +774,22 @@ pub(super) fn quote_selected(st: &mut State, tx: &mut Tx) {
     let Some((at, words)) = st.acts.selected.take() else {
         return;
     };
-    if at.direct {
-        tx.clear_text_selection();
-        return super::channel::add_quote(st, &quote(&words), tx);
-    }
-    if super::thread::edit::blocked(st, at.thread, tx) {
+    let id = if at.entry || at.direct {
+        let Some(s) = said(st, at) else {
+            tx.clear_text_selection();
+            return;
+        };
+        let id = if at.direct { at.post } else { at.thread };
+        super::thread::open(st, s.origin, id, s.title);
+        id
+    } else {
+        at.thread
+    };
+    if super::thread::edit::blocked(st, id, tx) {
         tx.clear_text_selection();
         return super::thread::focus_reply(st, tx);
     }
-    super::thread::add_quote(st, at.thread, at.post, &quote(&words));
+    super::thread::add_quote(st, id, at.post, &quote(&words));
     tx.clear_text_selection();
     super::thread::focus_reply(st, tx);
 }

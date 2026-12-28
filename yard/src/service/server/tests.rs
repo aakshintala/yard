@@ -28,6 +28,7 @@ fn status_includes_github_allowance_until_expiry() {
             ticket: None,
             actor: None,
             outcome: None,
+            caller: None,
         })
         .unwrap();
     let shared = Shared::new(1);
@@ -647,6 +648,49 @@ fn helper_reads_are_held_to_the_table_under_every_enforce_mode() {
             .command;
             assert!(
                 server.admit(&command, "", &caller).is_err(),
+                "{enforce:?} {args:?}"
+            );
+        }
+    }
+}
+
+/// identities.md, section 1: the owner token writes no role's status and
+/// withdraws no card, under every `enforce` value; its plain `status` and
+/// `card check` still pass the server's guard.
+#[test]
+fn owner_token_status_and_card_writes_are_refused_by_the_server_under_every_enforce_mode() {
+    let caller = actor::Caller {
+        actor: actor::Actor::Identity(actor::OWNER_IDENTITY.to_string()),
+        token: Presented::None,
+    };
+    for enforce in [Enforce::Off, Enforce::Warn, Enforce::On] {
+        let mut server = quiet_server();
+        let mut config = server.config.get().as_ref().clone();
+        config.identity.enforce = enforce;
+        server.config = config.into();
+        for args in [
+            &["status", "--role", "surveyor", "--doing", "working"][..],
+            &["card", "withdraw", "1", "--by", "surveyor", "--why", "moot"],
+        ] {
+            let command = crate::cli::Cli::try_parse_from(
+                std::iter::once("yard").chain(args.iter().copied()),
+            )
+            .unwrap()
+            .command;
+            let refused = server.admit(&command, "", &caller);
+            assert!(
+                matches!(&refused, Err(CliError::Service(text)) if text.contains("may not")),
+                "{enforce:?} {args:?}: {refused:?}"
+            );
+        }
+        for args in [&["status"][..], &["card", "check", "card.json"]] {
+            let command = crate::cli::Cli::try_parse_from(
+                std::iter::once("yard").chain(args.iter().copied()),
+            )
+            .unwrap()
+            .command;
+            assert!(
+                server.admit(&command, "", &caller).is_ok(),
                 "{enforce:?} {args:?}"
             );
         }
