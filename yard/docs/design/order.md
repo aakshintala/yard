@@ -99,9 +99,9 @@ Milestone rank alone would leave every other milestone waiting while the top one
 
 ### Open pull requests limit new starts
 
-No unstarted ticket of a repo starts while the repo's open ticket pull requests number at least its lane count. The lane count is the sum of the lane caps of the connected hosts that serve the repo, read at each tick, so a drained, disconnected or cut host lowers it at once. An open ticket pull request is an open pull request of an open ticket of the repo, from yard's own record of the ticket's PR; a pull request no ticket owns (a docs PR, one opened by hand) does not count. A pull request yard has seen closed without merging (the ticket's latest park or unpark is a `pr_closed` park) does not count until an unpark says it was reopened. Yardd also refreshes the GitHub state at startup and once a minute; a PR reported closed does not count, and a reopened one counts again (pipeline.md, "The watch").
+No unstarted ticket of a repo starts while the repo's open ticket pull requests number at least its effective limit. The limit is the lower of its optional `open_pr_limit` and its lane count; unset, it is the lane count. The setting must be at least 1 and a live change takes effect at the next tick. Lowering it below the current count stops nothing running; new starts wait until the count falls below the limit. The lane count is the sum of the lane caps of the connected hosts that serve the repo, read at each tick, so a drained, disconnected or cut host lowers it at once. An open ticket pull request is an open pull request of an open ticket of the repo, from yard's own record of the ticket's PR; a pull request no ticket owns (a docs PR, one opened by hand) does not count. A pull request yard has seen closed without merging (the ticket's latest park or unpark is a `pr_closed` park) does not count until an unpark says it was reopened. Yardd also refreshes the GitHub state at startup and once a minute; a PR reported closed does not count, and a reopened one counts again (pipeline.md, "The watch").
 
-A parked ticket gives up its lane and keeps its pull request open, so the lane caps alone do not bound open pull requests. This limit does. It counts the pull request of a ticket on GitHub's checks without a lane too, and it stays computed from lane caps: `ci_released` does not raise it. So a lane given up on GitHub's checks goes to an unstarted ticket only while the repo's open pull requests number fewer than its lanes; at that number it goes to a started ticket or another repo's.
+A parked ticket gives up its lane and keeps its pull request open, so the lane caps alone do not bound open pull requests. This limit does. It counts the pull request of a ticket on GitHub's checks without a lane too, and it is capped by the lane count: `ci_released` does not raise it. So a lane given up on GitHub's checks goes to an unstarted ticket only while the repo's open pull requests number fewer than its effective limit; at that number it goes to a started ticket or another repo's.
 
 - Started tickets are not held: they already have their pull request, and finishing them is what lowers the count.
 - While its repo's main is red, a ticket marked `fixes_main` (section 4) is not held. A red release run does not make main red: it lifts no limit (section 4 lets it past a lane cap only).
@@ -158,6 +158,26 @@ arbitrary number of repos stays under one allowance. Yard/chief must check
 the live calm hour after deployment; the lane does not read allowance counts.
 
 The t-2396 follow-up found that forecast omitted per-ticket verdict reads of main's run lists. For the local two-PR fixture with two cancelled newer commits, the newest commit's list was requested five times before and once after the change. If that exact workload repeats once per minute with one page per list, this one commit saves 240 list requests per hour; an older cancelled commit, once warm, is listed six rather than 60 times per hour. This is not a production-hour measurement: caller-level counts, the number of waiting PRs, pagination and the distribution of cancelled commits are unknown. The merge and main-colour reads still need current checks, statuses and unfinished-run conclusions; those routes save zero from this change. The verdict still lists each PR head's runs and main's commit history, and those requests are not included in the saving. A calm-hour total and the amount above or below 1,487 remain unmeasured until a role reads `yard status` after deployment.
+
+Reads of one pull request are counted by the part of yard that made them
+(t-2742): the request record keeps a caller for a `GET` of `pulls/{n}`, and
+`yard status` and the low-allowance alert count each caller apart. A caller
+written as `module::function` is the function that wanted the read; a bare
+name such as `fetch_pr` is a read no function has named. A pass that waits on
+checks reads its pull request once: what keeps the `ci:<repo>` conditions
+reuses the pass's own read, where it read the pull request and its checks a
+second time. Every pass still reads before it decides a merge, so a waiting
+ticket is still read once every `wait_secs`.
+
+The pass was found to be the largest caller on 28 December, from one hour of
+the records of every ticket and commitment, those that closed or merged in
+that hour included, since the running yard named no caller yet. `yard status`
+counted 1,811 such reads. The once-a-minute refresh reads again only a pull
+request recorded as closed on an open ticket, and no ticket had one in the
+hour. The waits for CI to end that were open at any time in the hour add up
+to about 200 reads. Opening, merging and merging main happened some tens of
+times. The rest, about 1,500, are the conductor's passes. This is worked out
+from the records, not counted per caller.
 
 ### Conditional REST reads (t-2799)
 

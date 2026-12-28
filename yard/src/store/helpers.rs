@@ -458,8 +458,8 @@ impl Store {
 
     /// The role whose activation or helper the job keyed `key` is, or the
     /// caller of a helper run outside any activation; `None` for a key that
-    /// is neither's, and for an edit job, which runs in `yardd`'s own runner
-    /// whatever its caller's account (harness.md, Edit mode).
+    /// is neither's, and for an edit job, which runs on the service host's
+    /// runner whatever its caller's account (harness.md, Edit mode).
     pub(crate) fn role_of_job(&self, key: &str) -> Result<Option<String>, StoreError> {
         let helper: Option<Option<String>> = self
             .conn
@@ -488,6 +488,15 @@ impl Store {
             Ok(_) | Err(StoreError::NoActivation(_)) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    /// Whether `key` is an edit job's.
+    pub(crate) fn is_edit_job(&self, key: &str) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM jobs WHERE key = ?1 AND edit IS NOT NULL)",
+            params![key],
+            |row| row.get(0),
+        )?)
     }
 
     /// Record that the worktree of the `--slot` helper `id` was removed.

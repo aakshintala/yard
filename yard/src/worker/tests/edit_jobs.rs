@@ -37,6 +37,67 @@ fn plain_helper_runs_in_a_directory_named_like_a_job_worktree() {
         lane.store.helper(helper.id).unwrap().state.is_some()
     });
     assert!(cwd.join("widget.txt").exists());
+    assert!(
+        !lane.state.join(&helper.key).join("order.json").exists(),
+        "a plain helper stays in yardd's runner"
+    );
+}
+
+#[test]
+fn a_running_edit_helper_is_polled_and_killed_through_the_worker_with_no_token() {
+    use crate::service::{Lanes, LiveLanes, tokens::LaneTokens};
+    // Records its environment beside the worktree, then stays running.
+    let harness =
+        "#!/bin/sh\nhead -n 1 >/dev/null\nenv > ../env.new\nmv ../env.new ../env\nexec sleep 30\n";
+    let lane = Lane::open("edit-helper-kill", "true", harness, false);
+    let mut config = lane.config.clone();
+    config.service.host = "lane-host".into();
+    let lanes = LiveLanes {
+        config: config.clone().into(),
+        yard: yard_binary(),
+        workers: lane.shared.workers.clone(),
+        tokens: Default::default(),
+        lane_tokens: LaneTokens::default(),
+    };
+    let helper = crate::activations::run_edit_helper(
+        &lane.store,
+        &config,
+        &*lanes.activation_jobs().unwrap(),
+        &*lanes.edit_git(REPO).unwrap(),
+        "owner",
+        "model-a",
+        "Edit widgets.",
+        &crate::activations::EditAsk {
+            repo: REPO.into(),
+            base: None,
+            gate: None,
+        },
+    )
+    .unwrap();
+    let env = lane.dir.join(format!("worker/worktrees/{REPO}/env"));
+    wait_until("the harness to start", || env.exists());
+    let env = fs::read_to_string(env).unwrap();
+    assert!(env.contains("YARD_DELEGATED=1\n"), "{env}");
+    assert!(!env.contains("YARD_TOKEN="), "{env}");
+    assert!(
+        lane.state.join(&helper.key).join("order.json").exists(),
+        "the job is the worker's, not yardd's"
+    );
+    let recovered = lanes.activation_jobs().unwrap();
+    crate::activations::poll_caller_helpers(&lane.store, &*recovered).unwrap();
+    assert_eq!(lane.store.helper(helper.id).unwrap().state, None);
+    let killed =
+        crate::activations::cancel_helper(&lane.store, &*recovered, helper.id, "owner", false)
+            .unwrap();
+    assert!(killed.cancelled());
+    let handle = recovered.find(&helper.key).unwrap().unwrap();
+    assert!(
+        recovered
+            .wait_for(&handle, std::time::Duration::from_secs(30))
+            .unwrap()
+            .is_some(),
+        "the worker's job did not stop"
+    );
 }
 
 #[test]
@@ -121,6 +182,54 @@ fn edit_job_on_a_worker_backed_service_host_runs_and_finishes_through_remote_git
         .unwrap()
         .remove_job_worktree(REPO, helper.id.0)
         .unwrap();
+}
+
+/// Distinct roots must select the worker even when both test runners happen
+/// to share an OS user. In production the worker's worktree is private to
+/// its account, so launching through yardd fails before the model runs.
+#[test]
+fn edit_helper_executes_on_the_worker_that_owns_its_worktree() {
+    use crate::service::{Lanes, LiveLanes, tokens::LaneTokens};
+    let lane = Lane::new("edit-helper-runner-owner", "true");
+    let mut config = lane.config.clone();
+    config.service.host = "lane-host".into();
+    let lanes = LiveLanes {
+        config: config.clone().into(),
+        yard: yard_binary(),
+        workers: lane.shared.workers.clone(),
+        tokens: Default::default(),
+        lane_tokens: LaneTokens::default(),
+    };
+    let jobs = lanes.activation_jobs().unwrap();
+    let git = lanes.edit_git(REPO).unwrap();
+    let helper = crate::activations::run_edit_helper(
+        &lane.store,
+        &config,
+        &*jobs,
+        &*git,
+        "owner",
+        "model-a",
+        "Edit widgets.",
+        &crate::activations::EditAsk {
+            repo: REPO.into(),
+            base: None,
+            gate: None,
+        },
+    )
+    .unwrap();
+    // Reconstruct the router as a new yardd would, rather than relying on
+    // an adapter retained by the call that started the helper.
+    let recovered = lanes.activation_jobs().unwrap();
+    wait_until("the edit helper to end after router reconstruction", || {
+        crate::activations::poll_caller_helpers(&lane.store, &*recovered).unwrap();
+        lane.store.helper(helper.id).unwrap().state.is_some()
+    });
+    let worker_order = lane.state.join(&helper.key).join("order.json");
+    assert!(
+        worker_order.exists(),
+        "edit helper ran in yardd's account instead of the worker owning its worktree; \
+         worker execution record is missing"
+    );
 }
 
 #[test]
