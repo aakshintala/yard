@@ -2,6 +2,41 @@
 
 use super::*;
 
+/// A single jobs listing should check all live supervisors in one process look.
+#[test]
+fn ten_live_jobs_need_only_one_process_look() {
+    const CHILD: &str = "YARD_BATCH_LOOK_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let dir = temp_dir("batch-look-child");
+        let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+        let lock = std::env::var("YARD_BATCH_LOOK_LOCK").unwrap();
+        for n in 1..=10 {
+            locked_check(&config.state, &format!("t-{n}-check-1-1"), &lock);
+        }
+        let runner = runner::Runner::new(config);
+        let jobs = runner.jobs();
+        assert_eq!(jobs.len(), 10);
+        assert!(jobs.iter().all(|job| job.state == JobDirState::Running));
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("batch-look");
+    let ps = dir.join("ps");
+    let count = dir.join("count");
+    fs::write(&ps, "#!/bin/sh\necho look >> \"$YARD_BATCH_LOOK_COUNT\"\nexec /bin/ps \"$@\"\n").unwrap();
+    fs::set_permissions(&ps, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let pid = std::process::id();
+    let lock = format!("{pid} {}", crate::ports::job_runner::live::process_start(pid).unwrap());
+    let result = crate::testing::command(std::env::current_exe().unwrap())
+        .args(["--exact", "worker::tests::lost_jobs::ten_live_jobs_need_only_one_process_look"])
+        .env(CHILD, "1").env("YARD_BATCH_LOOK_LOCK", lock).env("YARD_BATCH_LOOK_COUNT", &count).env("PATH", path)
+        .output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let looks = fs::read_to_string(count).unwrap_or_default().lines().count();
+    assert!(looks <= 1, "ten live jobs started {looks} ps processes");
+}
+
 /// A check's job dir `key` under `state` with `lock` and no `exit`.
 fn locked_check(state: &Path, key: &str, lock: &str) -> PathBuf {
     let at = state.join(key);
