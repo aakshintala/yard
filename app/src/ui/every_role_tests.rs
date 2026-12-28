@@ -383,8 +383,9 @@ fn the_new_thread_box_offers_all_before_any_nav_is_read() {
         assert!(has(&rt, "choice-all"), "{size:?}");
         write(&mut rt, "all look");
         let body = new_thread_sent(&mut rt, &fake);
-        // General has no roles of its own, so what is named is the address.
-        assert_eq!(body["to"], json!("all"), "{size:?} {body}");
+        // In General the explicitly typed role is a tag, not a Direct address.
+        assert_eq!(body["to"], Value::Null, "{size:?} {body}");
+        assert_eq!(body["tags"], json!(["all"]), "{size:?} {body}");
     }
 }
 

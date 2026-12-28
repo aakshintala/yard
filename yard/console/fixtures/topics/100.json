@@ -9,6 +9,7 @@
   "direct_in": null,
   "direct_role": "flywheel",
   "direct_split": true,
+  "effort_pick": null,
   "from": "owner",
   "headline": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead.",
   "id": 100,
@@ -21,6 +22,8 @@
   "last_id": 211,
   "mark": 0,
   "marked": false,
+  "model_now": null,
+  "model_pick": null,
   "owes": [],
   "park_offer": null,
   "place": "flywheel",
@@ -39,6 +42,7 @@
       "headline": "Can t-55 go before t-56? It is the smaller change.",
       "id": 100,
       "kind": "post",
+      "model": null,
       "picked_up": [
         {
           "at": 1796212000000,
@@ -74,6 +78,7 @@
       "headline": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead.",
       "id": 211,
       "kind": "post",
+      "model": null,
       "picked_up": [],
       "picked_up_by_all": false,
       "question": null,

@@ -12,8 +12,8 @@ recent "" 0 145 300 36 bg=#202020 ink=#e0e0e0 label="Recent"
 - "Recent" 16 153 43 20 bg=#000000 ink=#e0e0e0
 - "Channels" 0 181 300 32 bg=#202020 ink=#e0e0e0
 - "General" 48 221 221 20 bg=#202020 ink=#e0e0e0
-- "Identities" 48 257 221 20 bg=#202020 ink=#e0e0e0
-- "Eval" 48 293 221 20 bg=#202020 ink=#e0e0e0
+- "Eval" 48 257 221 20 bg=#202020 ink=#e0e0e0
+- "Identities" 48 293 221 20 bg=#202020 ink=#e0e0e0
 - "Fiber cutover" 48 329 236 20 bg=#202020 ink=#e0e0e0
 - "Release notes" 48 365 236 20 bg=#202020 ink=#e0e0e0
 - "Flaky tests" 48 401 236 20 bg=#202020 ink=#e0e0e0

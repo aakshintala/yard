@@ -76,7 +76,10 @@
           "since": 1796214240000
         }
       ],
-      "standup": null
+      "standup": null,
+      "model_pick": null,
+      "effort_pick": null,
+      "model_now": null
     }
   ],
   "next_before": null,

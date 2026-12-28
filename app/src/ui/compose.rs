@@ -124,6 +124,8 @@ pub struct Mark {
     row: usize,
     /// Moved while the typed name was "all".
     on_all: bool,
+    /// The owner moved the mark explicitly.
+    moved: bool,
 }
 
 impl Mark {
@@ -141,6 +143,7 @@ impl Mark {
         Mark {
             row: (self.row(query, all, n) + by) % n.max(1),
             on_all: query.trim_end().eq_ignore_ascii_case(ALL),
+            moved: true,
         }
     }
 }
@@ -151,7 +154,7 @@ pub struct Names {
     pub roles: Vec<String>,
     /// The roles' display names.
     pub display: Display,
-    /// Current channels: pieces of work, then streams, each `(slug, name)`.
+    /// Current channels in the nav's order, each `(slug, name)`.
     pub channels: Vec<(String, String)>,
     /// Hidden channels and finished pieces of work, listed only once letters are typed.
     pub hidden: Vec<(String, String)>,
@@ -167,13 +170,11 @@ impl Names {
         }
         let mut channels = Vec::new();
         let mut hidden = Vec::new();
-        for kind in ["work", "stream"] {
-            for w in nav.works.iter().filter(|w| w.kind == kind) {
-                let pair = (w.slug.clone(), w.name.clone());
-                match w.hidden {
-                    true => hidden.push(pair),
-                    false => channels.push(pair),
-                }
+        for w in &nav.works {
+            let pair = (w.slug.clone(), w.name.clone());
+            match w.hidden {
+                true => hidden.push(pair),
+                false => channels.push(pair),
             }
         }
         Names {
@@ -791,9 +792,13 @@ impl Draft {
             Key::Enter | Key::Tab
                 if !(ev.mods.shift || ev.mods.cmd || ev.mods.alt || ev.mods.ctrl) =>
             {
-                match rows.get(panel.marked.row(&query, all, n)) {
-                    Some(c) => self.pick(c.named.clone()),
-                    None => self.panel = None,
+                if query.is_empty() && n == 1 && all == Some(0) && !panel.marked.moved {
+                    self.panel = None;
+                } else {
+                    match rows.get(panel.marked.row(&query, all, n)) {
+                        Some(c) => self.pick(c.named.clone()),
+                        None => self.panel = None,
+                    }
                 }
             }
             _ => return false,
@@ -873,6 +878,14 @@ impl Draft {
             Some(Some(slug)) => NewThread {
                 text,
                 work: Some(slug),
+                to: None,
+                tags,
+                cc,
+                files: Vec::new(),
+            },
+            Some(None) if tags.len() == 1 => NewThread {
+                text,
+                work: None,
                 to: None,
                 tags,
                 cc,
@@ -1219,6 +1232,51 @@ mod tests {
     }
 
     #[test]
+    fn bare_at_without_roles_does_not_select_all() {
+        let names = Names {
+            roles: with_all(Vec::new()),
+            ..Names::default()
+        };
+        for key in [Key::Enter, Key::Tab] {
+            let mut d = Draft::at(Named::Channel(None));
+            d.edit.insert("@");
+            d.changed(&names, true);
+            assert!(d.key(
+                &names,
+                &KeyEvent {
+                    key,
+                    mods: Default::default()
+                }
+            ));
+            d.edit.insert(" look");
+            d.changed(&names, true);
+            let sent = d.sending(&names);
+            assert_eq!(sent.to, None);
+            assert!(sent.tags.is_empty());
+        }
+        let mut d = Draft::new();
+        d.edit.insert("@");
+        d.changed(&names, true);
+        for key in [Key::Down, Key::Enter] {
+            d.key(
+                &names,
+                &KeyEvent {
+                    key,
+                    mods: Default::default(),
+                },
+            );
+        }
+        assert_eq!(d.sending(&names).to, Some(To::One("all".into())));
+
+        let mut d = Draft::new();
+        for c in "@all ".chars() {
+            d.edit.insert(&c.to_string());
+            d.changed(&names, true);
+        }
+        assert_eq!(d.sending(&names).to, Some(To::One("all".into())));
+    }
+
+    #[test]
     fn at_opens_the_panel_and_letters_narrow_it() {
         let mut d = Draft::new();
         typed(&mut d, "hi @", false);
@@ -1450,15 +1508,24 @@ mod tests {
     }
 
     #[test]
-    fn general_or_no_channel_and_one_tagged_role_is_direct() {
-        for start in [Draft::at(Named::Channel(None)), Draft::new()] {
-            let mut d = start;
-            typed(&mut d, "@surveyor hi", true);
-            let n = d.new_thread();
-            assert_eq!(n.work, None);
-            assert_eq!(n.to, Some(To::One("surveyor".into())));
-            assert!(n.tags.is_empty() && n.cc.is_empty());
-        }
+    fn general_with_one_tagged_role_stays_in_general() {
+        let mut d = Draft::at(Named::Channel(None));
+        typed(&mut d, "@surveyor hi", true);
+        let n = d.new_thread();
+        assert_eq!(n.work, None);
+        assert_eq!(n.to, None, "General must not become a Direct message");
+        assert_eq!(n.tags, ["surveyor"]);
+        assert!(n.cc.is_empty());
+    }
+
+    #[test]
+    fn no_channel_and_one_tagged_role_is_direct() {
+        let mut d = Draft::new();
+        typed(&mut d, "@surveyor hi", true);
+        let n = d.new_thread();
+        assert_eq!(n.work, None);
+        assert_eq!(n.to, Some(To::One("surveyor".into())));
+        assert!(n.tags.is_empty() && n.cc.is_empty());
     }
 
     #[test]
