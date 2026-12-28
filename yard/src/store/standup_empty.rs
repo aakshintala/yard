@@ -121,7 +121,7 @@ impl Store {
                     params![subject, id],
                     |r| r.get(0),
                 )?;
-                for _ in 0..fires.max(1).min(3) {
+                for _ in 0..fires.clamp(1, 3) {
                     values.push(empty);
                 }
             }
