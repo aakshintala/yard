@@ -429,7 +429,16 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
-        let current = taker.as_deref() == Some(role)
+        let noted: bool = self.conn.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM ticket_note_sequences n JOIN posts p ON p.id = n.post
+                 WHERE p.ticket = ?1 AND p.sender = ?2 AND n.after_seq >= ?3
+             )",
+            params![ticket.0, role, seq],
+            |row| row.get(0),
+        )?;
+        let current = !noted
+            && taker.as_deref() == Some(role)
             && self.alert_current(Subject::of(SubjectKind::Park, Some(seq)))?;
         Ok(current.then_some(SweepItem::Stop {
             seq,

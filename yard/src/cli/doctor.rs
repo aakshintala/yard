@@ -86,6 +86,7 @@ pub(crate) fn brief_files() -> Vec<String> {
         JobKind::Verify,
     ];
     let mut files: Vec<String> = kinds.iter().map(|kind| format!("{kind}.md")).collect();
+    files.extend(crate::briefs::METHOD_FILES.map(String::from));
     files.extend(
         [
             MERGE_BRIEF,

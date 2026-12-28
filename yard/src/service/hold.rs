@@ -237,6 +237,10 @@ impl GitHub for HoldMerges<'_> {
         self.code_host.post_status(repo, commit, status)
     }
 
+    fn pr_body(&self, repo: &str, pr: PrNumber) -> Result<Option<String>, PortError> {
+        self.code_host.pr_body(repo, pr)
+    }
+
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
         self.code_host.set_pr_body(repo, pr, body)
     }

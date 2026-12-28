@@ -1486,18 +1486,33 @@ impl BuildSlots {
     /// Block until `what` holds of the slots. For tests that need to know a
     /// start reached the queue.
     #[cfg(test)]
+    #[track_caller]
     pub(super) fn until(&self, what: impl Fn(&Taken) -> bool) {
+        self.until_within(Duration::from_secs(60), what);
+    }
+
+    #[cfg(test)]
+    #[track_caller]
+    fn until_within(&self, bound: Duration, what: impl Fn(&Taken) -> bool) {
+        let deadline = Instant::now() + bound;
         let mut taken = self.lock();
         while !what(&taken) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !left.is_zero(),
+                "timed out waiting for gate condition after {bound:?}"
+            );
             taken = self
                 .changed
-                .wait(taken)
-                .unwrap_or_else(PoisonError::into_inner);
+                .wait_timeout(taken, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
         }
     }
 
     /// Block until `count` starts wait for a slot.
     #[cfg(test)]
+    #[track_caller]
     pub(crate) fn until_queued(&self, count: usize) {
         self.until(|taken| taken.queued == count);
     }
@@ -1519,5 +1534,21 @@ impl Drop for Clearing<'_> {
             }
         }
         self.slots.changed.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::*;
+
+    #[test]
+    fn an_unmet_gate_condition_panics_at_its_caller() {
+        let panic = std::panic::catch_unwind(|| {
+            let slots = BuildSlots::new(1);
+            slots.until_within(Duration::from_millis(10), |_| false);
+        })
+        .expect_err("an unmet condition must time out");
+        let message = panic.downcast_ref::<String>().unwrap();
+        assert!(message.contains("timed out waiting for gate condition"));
     }
 }

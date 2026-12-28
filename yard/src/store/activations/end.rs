@@ -335,7 +335,7 @@ impl Store {
                         .collect();
                     return Ok((!open.is_empty()).then(|| {
                         format!(
-                            "still open: {}: unpark, answer or close each stopped ticket, \
+                            "still open: {}: unpark, answer, close or write a yard note on each stopped ticket, \
                              reply to each alert, and mark each reminder done or drop it \
                              with yard commitment",
                             open.join(", ")
@@ -610,7 +610,9 @@ impl Store {
         let mut follow_up = row.again || restart_unanswered;
         // Its ticket or subject is over, or is itself a failure alert: a
         // failed end alerts no one and restarts nothing (D-1075-1).
-        let over = reason.retried() && !handed_failure && self.subject_settled(&row, subject)?;
+        let over = reason.retried()
+            && !handed_failure
+            && self.subject_settled(&row, subject, reason == EndReason::Timeout)?;
         if over {
             follow_up = false;
         } else if reason.retried() {
@@ -867,6 +869,7 @@ impl Store {
         &self,
         row: &Activation,
         subject: Subject,
+        timeout: bool,
     ) -> Result<bool, StoreError> {
         if subject.kind == SubjectKind::Due
             && matches!(subject.wake, None | Some(Wake::Fire))
@@ -914,7 +917,13 @@ impl Store {
                     id
                 };
                 (!ordinary_standup && self.refuse_settled(root).is_err())
-                    || (!yardd_alert
+                    || (timeout
+                        && row
+                            .declared
+                            .as_ref()
+                            .is_some_and(|declared| declared.end == EndReason::Settled))
+                    || (!timeout
+                        && !yardd_alert
                         && self.conn.query_row(
                             "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?3
                                         AND (reply_to = ?2 OR topic = ?2))",

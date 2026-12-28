@@ -484,6 +484,97 @@ fn cost_of(store: &Store, activation: i64) -> String {
 }
 
 #[test]
+fn running_ticket_uses_its_configured_pipeline() {
+    use crate::conductor::pipeline::{Command, NodeType, Pipeline};
+    use crate::conductor::pipeline_load::{Loaded, PipelineSetting};
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    let (mut store, _) = activating();
+    let mut pipeline = Pipeline::default_pipeline().clone();
+    let check = pipeline
+        .nodes
+        .iter()
+        .find(|node| node.name == "check")
+        .unwrap()
+        .clone();
+    let mut format = check;
+    format.name = "format".to_string();
+    format.kind = NodeType::Command;
+    format.edges = vec![
+        ("pass".into(), "check".into()),
+        ("fail".into(), "repair".into()),
+    ];
+    format.command = Some(Command {
+        run: "cargo fmt --check".into(),
+        timeout_secs: None,
+        receipt: false,
+    });
+    pipeline
+        .nodes
+        .iter_mut()
+        .find(|node| node.name == "build")
+        .unwrap()
+        .edges
+        .iter_mut()
+        .find(|(outcome, _)| outcome == "done")
+        .unwrap()
+        .1 = "format".into();
+    pipeline.nodes.push(format);
+    let loaded = Loaded {
+        pipelines: BTreeMap::from([("custom".into(), Pipeline::keep(pipeline))]),
+        forms: BTreeMap::new(),
+    };
+    store.pipelines = Some((
+        loaded,
+        BTreeMap::from([(REPO.into(), Some(PipelineSetting::One("custom".into())))]),
+    ));
+    let id = ticket(&store, "Custom pipeline", &[]).id;
+    store.claim(id, "lane", Duration::from_secs(60)).unwrap();
+    for (name, payload) in [
+        (
+            "claim.done",
+            json!({"holder": "lane", "worktree": {"path": "worktrees/t-1", "branch": "yard/t-1"}}),
+        ),
+        ("questions.done", json!({"job": 1, "questions": []})),
+        ("build.done", json!({"job": 2, "commit": "abc"})),
+        (
+            "command.done",
+            json!({"job": 3, "commit": "abc", "node": "format"}),
+        ),
+        ("check.started", json!({"job": 4, "slot": 1})),
+    ] {
+        store.append_event(id, name, &payload).unwrap();
+    }
+    let activation = note_now(&store);
+    let subject = store.activation(activation).unwrap().subject;
+    let note = store
+        .status_note(subject.strip_prefix("status:").unwrap().parse().unwrap())
+        .unwrap();
+    let pack = store.status_facts(&note).unwrap();
+    assert!(pack.contains("checking locally"), "{pack}");
+    assert!(!pack.contains("pipeline changed"), "{pack}");
+}
+
+#[test]
+fn repo_helper_spend_is_included_in_status_cost() {
+    let (store, clock) = activating();
+    let now = store.now().0;
+    ordinary_week(&store, &clock, now, 1);
+    work(&store, &clock, now - 2 * HOUR_MS, "build", 10.0, true);
+    execute(
+        &store,
+        "INSERT INTO jobs (run_id, caller, kind, key, model, started_at, ended_at, cost_usd, slot_repo)
+         VALUES (NULL, 'test', 'helper', 'helper-cost', 'opus', ?1, ?1, 30.0, ?2)",
+        rusqlite::params![now - HOUR_MS, REPO],
+    );
+    clock.step(Timestamp(now));
+    let cost = cost_now(&store);
+    assert!(cost.starts_with("News:"), "{cost}");
+    assert!(cost.contains("Last 24 hours: $40.00 spent"), "{cost}");
+}
+
+#[test]
 fn a_wasteful_day_gives_both_periods_and_what_added_most() {
     let (store, clock) = activating();
     let now = store.now().0;

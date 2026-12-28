@@ -43,6 +43,7 @@ use crate::ports::job_runner::{
 };
 use crate::store::LaneSession;
 use crate::store::MergeStop;
+use crate::store::PrWritten;
 use crate::store::reviewer_forms;
 use crate::store::{
     Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, Marks, NewFindings, NewPost,

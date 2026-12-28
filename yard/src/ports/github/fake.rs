@@ -1254,6 +1254,10 @@ impl GitHub for FakeCodeHost {
         Ok(snapshot)
     }
 
+    fn pr_body(&self, _repo: &str, pr: PrNumber) -> Result<Option<String>, PortError> {
+        Ok(self.body(pr))
+    }
+
     fn set_pr_body(&self, _repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
         self.index(pr)?;
         if self.fail_body.replace(false) {

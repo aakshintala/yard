@@ -24,6 +24,10 @@ pub(crate) struct Parts<'a> {
     /// The `CHANGED:` and `CHECK:` blocks, each from the latest job that gave one.
     pub(crate) changed: Option<Vec<String>>,
     pub(crate) check: Option<Vec<String>>,
+    /// Each block as it was edited on the pull request, shown as it is in
+    /// place of the handoff's.
+    pub(crate) changed_edit: Option<String>,
+    pub(crate) check_edit: Option<String>,
     /// The newest author handoff's `left_out` and `weakened`: `None` when
     /// it left nothing out or weakened no test (`none`).
     pub(crate) left_out: Option<Vec<String>>,
@@ -47,6 +51,34 @@ pub(crate) struct Parts<'a> {
     pub(crate) note: Option<&'a str>,
 }
 
+impl Parts<'_> {
+    /// The `CHANGED:` block as shown: the edit, else the handoff's.
+    fn changed_block(&self) -> String {
+        edited(&self.changed_edit).unwrap_or_else(|| block(&self.changed))
+    }
+
+    fn check_block(&self) -> String {
+        edited(&self.check_edit).unwrap_or_else(|| block(&self.check))
+    }
+}
+
+/// An edit as the body shows it: an emptied section holds [`EMPTIED`], so
+/// its heading stays for the next write to read.
+fn edited(edit: &Option<String>) -> Option<String> {
+    edit.as_ref().map(|text| match text.is_empty() {
+        true => EMPTIED.to_string(),
+        false => text.clone(),
+    })
+}
+
+/// What stands, unseen, in a section emptied on the pull request.
+const EMPTIED: &str = "<!-- emptied on the pull request -->";
+
+/// A handoff's block as the body shows it; "" with none.
+pub(crate) fn block(lines: &Option<Vec<String>>) -> String {
+    lines.as_deref().map(list).unwrap_or_default()
+}
+
 /// The body, `template` filled with the parts (descriptions.md, sections 4
 /// and 7). Everything but the link line has its closing keywords made
 /// plain text, so only the link line closes an issue.
@@ -59,7 +91,6 @@ pub(crate) fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
             .to_string(),
         headless: false,
     };
-    let block = |lines: &Option<Vec<String>>| lines.as_deref().map(list).unwrap_or_default();
     let evidence = || {
         if parts.evidence.is_empty() && parts.free_evidence.is_none() {
             return String::new();
@@ -112,8 +143,8 @@ pub(crate) fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
             "after" if !headed => Part::default(),
             "problem" => headed_part("Problem"),
             "after" => headed_part("After this"),
-            "changed" => text(block(&parts.changed)),
-            "check" => text(block(&parts.check)),
+            "changed" => text(parts.changed_block()),
+            "check" => text(parts.check_block()),
             "left_out" => text(left_out()),
             "why_no_test" => text(parts.why_no_test.clone().unwrap_or_default()),
             "weakened" => text(block(&parts.weakened)),
@@ -142,16 +173,19 @@ pub(crate) fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
 /// as in the body, so only the link line closes an issue, and no branch
 /// commit's message reaches main's log.
 pub(crate) fn squash_message(template: &PrTemplate, parts: &Parts<'_>) -> String {
-    let block = |lines: &Option<Vec<String>>| lines.as_deref().map(list).unwrap_or_default();
+    // An emptied section has nothing for main's log.
     let text = |text: String| Part {
-        text,
+        text: match text == EMPTIED {
+            true => String::new(),
+            false => text,
+        },
         headless: false,
     };
     template.keeping(&["link", "changed", "check"]).fill(
         |name| match name {
             "link" => text(parts.link.clone().unwrap_or_default()),
-            "changed" => text(block(&parts.changed)),
-            "check" => text(block(&parts.check)),
+            "changed" => text(parts.changed_block()),
+            "check" => text(parts.check_block()),
             _ => Part::default(),
         },
         unlink_closing,
@@ -348,6 +382,8 @@ mod tests {
             ticket_body: TICKET,
             changed: Some(vec!["The widget holds three.".to_string()]),
             check: Some(vec!["`cargo test widget`: 3 pass".to_string()]),
+            changed_edit: None,
+            check_edit: None,
             left_out: Some(vec!["The four-item case.".to_string()]),
             weakened: Some(vec!["`widget_full` asserts less.".to_string()]),
             why_no_test: Some("No test can reach the clock.".to_string()),
@@ -421,6 +457,8 @@ mod tests {
                 "It fixes #9.".to_string(),
             ]),
             check: Some(vec!["`cargo test widget`: 3 pass".to_string()]),
+            changed_edit: None,
+            check_edit: None,
             left_out: Some(vec!["The four-item case.".to_string()]),
             weakened: Some(vec!["`widget_full` asserts less.".to_string()]),
             why_no_test: None,

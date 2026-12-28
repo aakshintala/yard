@@ -530,7 +530,7 @@ impl Store {
                 subject.kind == SubjectKind::Due
                     && subject.wake.is_none()
                     && self.hand_over(row.id)?.handed_from.is_none()
-                    && self.subject_settled(&row, subject)?
+                    && self.subject_settled(&row, subject, false)?
             } else {
                 false
             };
