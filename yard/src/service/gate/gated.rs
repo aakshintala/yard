@@ -555,6 +555,22 @@ impl Gated<'_> {
         queue: Duration,
         go: impl FnOnce(&JobSpec, Option<bool>) -> Result<JobHandle, PortError>,
     ) -> Result<JobHandle, PortError> {
+        if self
+            .store
+            .pause()
+            .map_err(|error| failed(format!("reading the global pause: {error}")))?
+            .is_some()
+        {
+            return Err(PortError::RateLimited {
+                port: "yardd",
+                wait: self.retry,
+                message: format!(
+                    "launching is paused, so the {} job waits for `yard resume`",
+                    spec.kind
+                ),
+                held_by: HeldBy::Paused,
+            });
+        }
         if let Some(repo) = (self.paused)() {
             return Err(PortError::RateLimited {
                 port: "yardd",
