@@ -9,7 +9,6 @@ mod artifact;
 mod auth;
 pub(crate) use auth::check_key;
 mod fix_runs;
-pub(crate) use fix_runs::is_cancel_unconfirmed;
 mod main_read;
 mod port;
 mod reads;
