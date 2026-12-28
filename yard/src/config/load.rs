@@ -149,6 +149,53 @@ fn put(table: &mut toml::Table, path: &[String], value: toml::Value) -> Result<(
 pub const BARE_TOKEN_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
 
 impl Config {
+    /// Render the common and member portions of a shared charter, if configured.
+    pub(crate) fn shared_charter_parts(
+        &self,
+        name: &str,
+        charter: &str,
+    ) -> Result<Option<(String, String)>, String> {
+        let Some(group) = self
+            .shared_charters
+            .values()
+            .find(|group| group.members.iter().any(|member| member == name))
+        else {
+            return Ok(None);
+        };
+        let shared = std::fs::read_to_string(&group.charter)
+            .map_err(|error| format!("{}: {error}", group.charter.display()))?;
+        let repo = self
+            .repos
+            .iter()
+            .filter(|(_, repo)| repo.role.as_deref() == Some(name))
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let common = crate::brief::whole("Shared charter", &shared, usize::MAX).text;
+        let member = format!("Role: {name}; repo: {repo}\n\n{}\n\n", charter.trim_end());
+        Ok(Some((common, member)))
+    }
+
+    /// Combine shared and member rules in the single-frame session layouts.
+    pub(crate) fn single_frame_charter(&self, name: &str, charter: &str) -> Result<String, String> {
+        match self.shared_charter_parts(name, charter)? {
+            Some((common, member)) => {
+                if common.len() + member.len() > self.role(name).charter_max_bytes {
+                    return Err("shared charter and role part exceed charter_max_bytes".to_string());
+                }
+                Ok(format!(
+                    "{}\n\n{}",
+                    common
+                        .strip_prefix("## Shared charter\n\n")
+                        .unwrap_or(&common)
+                        .trim_end(),
+                    member.trim_end()
+                ))
+            }
+            None => Ok(charter.to_string()),
+        }
+    }
+
     /// The hosts in the order the config file lists them.
     pub fn host_order(&self) -> Vec<&String> {
         let mut hosts: Vec<&String> = self.hosts.keys().collect();
@@ -426,7 +473,7 @@ impl Config {
                 )
             })
             .collect();
-        warnings.extend(self.authority.fixed_part_warnings(&self.roles));
+        warnings.extend(self.authority.fixed_part_warnings(self));
         warnings
     }
 
@@ -1081,6 +1128,29 @@ impl Config {
                     )));
                 }
                 cache = Some(value);
+            }
+        }
+        for (name, role) in config.roles.iter().flatten() {
+            if !config
+                .shared_charters
+                .values()
+                .any(|group| group.members.contains(name))
+            {
+                continue;
+            }
+            let charter = match role.charter.as_deref() {
+                Some(path) => std::fs::read_to_string(path).map_err(serde::de::Error::custom)?,
+                None => String::new(),
+            };
+            if let Some((common, member)) = config
+                .shared_charter_parts(name, &charter)
+                .map_err(serde::de::Error::custom)?
+                && common.len() + member.len() > role.charter_max_bytes
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "[roles.{name}] shared charter and role part exceed charter_max_bytes {}",
+                    role.charter_max_bytes
+                )));
             }
         }
         (config.authority.check_roles(&config.roles)).map_err(serde::de::Error::custom)?;

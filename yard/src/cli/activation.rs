@@ -509,6 +509,9 @@ pub(super) fn activation_command(
     let authority = config.authority.read().map_err(CliError::Usage)?;
     let subject = crate::store::Subject::parse(subject)?;
     if subject.kind.own_brief() {
+        let charter = config
+            .single_frame_charter(role, &charter)
+            .map_err(CliError::Usage)?;
         let owned = crate::brief::role_names(store, config)?;
         let names: Vec<(&str, &str)> = owned
             .iter()
@@ -552,8 +555,29 @@ pub(super) fn activation_command(
     let preamble =
         crate::briefs::activation_preamble(&config.jobs.briefs, &names).map_err(CliError::Usage)?;
     let triage = crate::brief::triage_for(store, config, role, subject).map_err(CliError::Usage)?;
+    let is_standup = subject.kind == crate::store::SubjectKind::Topic
+        && subject
+            .id
+            .map(|id| store.standup_of_topic(id))
+            .transpose()?
+            .flatten()
+            .is_some();
+    let single_charter = if is_standup {
+        config
+            .single_frame_charter(role, &charter)
+            .map_err(CliError::Usage)?
+    } else {
+        charter.clone()
+    };
     let mut brief = crate::brief::build(
-        store, role, &settings, subject, &preamble, &authority, &charter, &triage,
+        store,
+        role,
+        &settings,
+        subject,
+        &preamble,
+        &authority,
+        &single_charter,
+        &triage,
     )
     .map_err(|error| match error {
         crate::brief::BriefError::Store(error) => CliError::from(error),

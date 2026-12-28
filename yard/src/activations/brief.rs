@@ -31,6 +31,11 @@ pub(crate) fn brief_of(
         std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
     };
     let charter = read(charter_path)?;
+    let single_charter = if turn || subject.kind.own_brief() {
+        config.single_frame_charter(name, &charter)?
+    } else {
+        charter.clone()
+    };
     // Read each brief, so an owner's edit is in the next one.
     let authority = config.authority.read()?;
     // Every run reads the names, its own brief or not (roles.md section 6).
@@ -47,7 +52,7 @@ pub(crate) fn brief_of(
                 &names,
                 &crate::briefs::improve_preamble(&config.jobs.briefs)?,
             )?;
-            crate::improve::build(store, name, &role, &preamble, &authority, &charter)
+            crate::improve::build(store, name, &role, &preamble, &authority, &single_charter)
         }
         // The status note has its own brief, ending on the facts pack.
         SubjectKind::Status => crate::status_note::build(
@@ -57,14 +62,24 @@ pub(crate) fn brief_of(
             subject.id.unwrap_or_default(),
             &names,
             &authority,
-            &charter,
+            &single_charter,
         ),
         _ => {
             let preamble = crate::briefs::activation_preamble(&config.jobs.briefs, &names)?;
             let triage = crate::brief::triage_for(store, config, name, subject)?;
             let mut brief = crate::brief::build_carrying(
-                store, name, &role, subject, &preamble, &authority, &charter, &triage, carried,
-                owners, read_at, turn,
+                store,
+                name,
+                &role,
+                subject,
+                &preamble,
+                &authority,
+                &single_charter,
+                &triage,
+                carried,
+                owners,
+                read_at,
+                turn,
             )
             .map_err(|error| error.to_string())?;
             if !turn {
@@ -82,27 +97,18 @@ pub(crate) fn shared_layout(
     charter: &str,
     brief: &mut crate::brief::Brief,
 ) -> Result<(), String> {
-    let Some(group) = config
-        .shared_charters
-        .values()
-        .find(|group| group.members.iter().any(|member| member == name))
-    else {
+    let Some((common, member)) = config.shared_charter_parts(name, charter)? else {
         return Ok(());
     };
-    let shared = std::fs::read_to_string(&group.charter)
-        .map_err(|error| format!("{}: {error}", group.charter.display()))?;
     let budget = config.role(name).charter_max_bytes;
-    let shared_part = crate::brief::whole("Shared charter", &shared, budget);
-    let repo = config
-        .repos
-        .iter()
-        .filter(|(_, repo)| repo.role.as_deref() == Some(name))
-        .map(|(name, _)| name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let shared_part = crate::brief::Part {
+        name: "Shared charter",
+        text: common,
+        budget,
+    };
     let role_part = crate::brief::Part {
         name: "Role",
-        text: format!("Role: {name}; repo: {repo}\n\n{}\n\n", charter.trim_end()),
+        text: member,
         budget,
     };
     if shared_part.text.len() + role_part.text.len() > budget {

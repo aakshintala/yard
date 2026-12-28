@@ -18,6 +18,14 @@ fn shared_charters_require_existing_roles_a_nonempty_file_and_matching_cache() {
         "{base}\n[roles]\nstandup_chair = \"surveyor\"\n[roles.surveyor]\nactivations = false\ncharter = \"part.md\"\n[roles.other]\nactivations = false\ncharter = \"part.md\"\n[shared_charters.team]\nmembers = [\"surveyor\", \"other\"]\ncharter = \"shared.md\"\n"
     );
     assert!(Config::parse(&with_parts, dir.path()).is_ok());
+    std::fs::write(dir.join("shared.md"), "x".repeat(11_980)).unwrap();
+    assert!(
+        Config::parse(&with_parts, dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("shared charter and role part exceed charter_max_bytes")
+    );
+    std::fs::write(dir.join("shared.md"), "common rules").unwrap();
     assert!(
         parse("\"surveyor\", \"missing\"", "shared.md", "")
             .unwrap_err()

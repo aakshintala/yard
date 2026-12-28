@@ -205,19 +205,24 @@ impl Authority {
     /// What a load warns about beside the roles: each activating role whose
     /// fixed part is over `FIXED_PART_MAX_CHARS`. Such a hand edit does not
     /// stop yardd (t-2451); `charter apply` still refuses a diff that makes it.
-    pub(super) fn fixed_part_warnings(
-        &self,
-        roles: &Option<BTreeMap<String, Role>>,
-    ) -> Vec<String> {
+    pub(super) fn fixed_part_warnings(&self, config: &super::Config) -> Vec<String> {
         let Ok(authority) = self.read() else {
             return Vec::new();
         };
-        roles
+        config
+            .roles
             .iter()
             .flatten()
             .filter(|(_, role)| role.activations)
             .filter_map(|(name, role)| {
                 let charter = std::fs::read_to_string(role.charter.as_deref()?).ok()?;
+                let charter = match config.shared_charter_parts(name, &charter).ok()? {
+                    Some((common, member)) => {
+                        let rendered = format!("{common}{member}");
+                        rendered[CHARTER_WRAP_BYTES..].to_string()
+                    }
+                    None => charter,
+                };
                 let chars = fixed_part_chars(&authority, &charter);
                 (chars > FIXED_PART_MAX_CHARS).then(|| {
                     format!(
