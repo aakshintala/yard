@@ -543,6 +543,14 @@ pub trait Git {
     /// no workflow.
     fn save_wip(&self, worktree: &Worktree) -> Result<CommitSha, PortError>;
 
+    /// Fetch main and test the pushed commit against it without changing the
+    /// worktree or branch. Failure to fetch or merge is an error, not clean.
+    fn conflicts_with_main(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<bool, PortError>;
+
     /// Merge main into the branch.
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError>;
 

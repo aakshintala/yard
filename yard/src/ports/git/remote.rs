@@ -347,6 +347,18 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::SaveWip { worktree })
     }
 
+    fn conflicts_with_main(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<bool, PortError> {
+        let commit = commit.clone();
+        self.in_worktree(worktree, |worktree| GitCall::ConflictsWithMain {
+            worktree,
+            commit,
+        })
+    }
+
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::MergeMain { worktree })
     }
