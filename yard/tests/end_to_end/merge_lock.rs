@@ -260,6 +260,23 @@ fn a_move_after_a_refused_workflow_save_starts_from_the_kept_commit() {
     assert_eq!(starts.first(), Some(&Start::Kept(kept)));
 }
 
+/// Only a refusal for a workflow edit is kept: another failed save records
+/// `wip.failed`, even where the host could keep it.
+#[test]
+fn a_save_that_fails_for_another_reason_is_not_kept() {
+    let world = World::new();
+    world.git.fail_next_wip_saves(u32::MAX);
+    world
+        .git
+        .fail_wip_saves_with("could not read from remote repository");
+    world.git.keep_refused_saves();
+    let ticket = parked_at_check(&world);
+    let events = world.store.events(ticket).unwrap();
+    assert!(events.iter().any(|event| event.name == "wip.failed"));
+    assert!(!events.iter().any(|event| event.name == "wip.saved"));
+    assert_eq!(world.git.kept_saves(), []);
+}
+
 /// D-396-1: a move that gave later jobs' work up names its start, and the
 /// new host starts from that commit, not the mutable wip ref, and resets a
 /// local ticket branch it kept to it.
