@@ -90,9 +90,9 @@ unread-50 "" 300 661 891 100 bg=#e0e0e0 ink=#202020 label="Socket test fails on 
 - "2 Dec 13:43" 1113 684 62 12 bg=#e0e0e0 ink=#808080
 - "Found it: the runner keeps /run between jobs." 362 705 813 20 bg=#e0e0e0 ink=#202020
 - "Replying to: Socket test fails on the box only" 362 731 813 12 bg=#e0e0e0 ink=#606060
-- "Switchyard" 362 780 69 20 bg=#e0e0e0 ink=#e0e0e0
-- "in General" 435 785 674 12 bg=#e0e0e0 ink=#e0e0e0
-- "2 Dec 13:26" 1114 785 62 12 bg=#e0e0e0 ink=#e0e0e0
+- "Switchyard" 362 780 69 20 under the bar
+- "in General" 435 785 674 12 under the bar
+- "2 Dec 13:26" 1114 785 62 12 under the bar
 - "The queue runs on the box from tonight." 362 806 813 20 empty
 - "Replying to: Moving the merge queue to the box" 362 832 813 12 empty
 mark-owner "" 316 881 36 36 empty
