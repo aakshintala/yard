@@ -32,8 +32,13 @@ fn watched_within(
     let mut shared = Shared::new(1);
     shared.drops = drops;
     let shared = Arc::new(shared);
+    let mut settings = config(&dir, &addr, TOKEN);
+    settings.hosts.insert(
+        "second-host".to_string(),
+        settings.hosts["lane-host"].clone(),
+    );
     let listener = Listener {
-        config: config(&dir, &addr, TOKEN).into(),
+        config: settings.into(),
         yard: PathBuf::from("yard"),
         shared: shared.clone(),
         silence: SILENCE,
@@ -161,6 +166,85 @@ fn a_refused_register_names_its_host() {
     assert!(lines.iter().all(|l| l.starts_with(named)), "{lines:?}");
     let already = format!("{named}a worker for lane-host is already connected");
     assert_eq!(lines[1], already);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unconfigured_names_share_one_refusal_window() {
+    let at = Arc::new(AtomicI64::new(START));
+    let read = at.clone();
+    let drops = Drops::with_clock(move || Timestamp(read.load(Ordering::SeqCst)));
+    let (dir, addr, shared, _) = watched("unknown-names", drops);
+    for i in 0..2048 {
+        assert!(register(&addr, &format!("unconfigured-{i}"), TOKEN).contains("refused"));
+    }
+    let lines = shared.drops.lines();
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].contains("unconfigured-0"));
+    at.fetch_add(WINDOW.as_millis() as i64, Ordering::SeqCst);
+    connect_and_close(&addr);
+    let lines = shared.drops.lines();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("unconfigured-0") && line.contains("2047 more since"))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn configured_hosts_and_unconfigured_names_have_separate_windows() {
+    let (dir, addr, shared, _) = watched("configured-windows", Drops::default());
+    for host in ["lane-host", "second-host", "unconfigured"] {
+        for _ in 0..2 {
+            assert!(
+                register(&addr, host, "incorrect-token-for-the-worker-000").contains("refused")
+            );
+        }
+    }
+    let lines = shared.drops.lines();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    for host in ["lane-host", "second-host", "unconfigured"] {
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.contains(&format!("({host})")))
+                .count(),
+            1,
+            "{lines:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn review_refusal_reasons_have_their_own_windows() {
+    let (dir, addr, shared, _) = watched("review-windows", Drops::default());
+    assert!(register(&addr, "unconfigured", TOKEN).contains("refused"));
+    assert!(register_review(&addr, TOKEN).contains("refused"));
+    let token = review_token(&dir, &addr);
+    assert!(register_review(&addr, &token).contains("trust-on"));
+    let lines = shared.drops.lines();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("(unconfigured)") && line.contains("not in yard.toml")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("(worker:review)")
+                && line.contains("no live review worker token")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("(worker:review)") && line.contains("review trust is off")),
+        "{lines:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

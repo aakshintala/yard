@@ -13,6 +13,18 @@ fn call1_line(role: &str, hours: u32, average: Option<f64>, count: i64) -> Strin
     )
 }
 
+/// The requests that kept a role's fixed part cached that day: no
+/// activations, so their cost has a line of its own.
+pub fn warmup_line(day: &crate::store::WarmupDay) -> String {
+    let cost = day
+        .cost_usd
+        .map_or_else(|| "-".to_string(), |cost| format!("${cost:.4}"));
+    format!(
+        "{} {} cache warm-ups {} failed {} cost {cost}",
+        day.role, day.day, day.sent, day.failed
+    )
+}
+
 /// One line of `yard activation cost`: the activations' figures, then the
 /// long session's recorded day. An unknown figure prints as `-`.
 pub fn cost_line(day: &crate::store::CostDay) -> String {
@@ -348,6 +360,7 @@ pub(super) fn activation_command(
                 }
                 lines.push(call1_line(&name, *call1_hours, average, count));
             }
+            lines.extend(store.warmup_days(&roles, *days)?.iter().map(warmup_line));
             lines.extend(github_budget_lines(&store.github_budgets()?));
             return Output::new(rows, lines.join("\n"));
         }

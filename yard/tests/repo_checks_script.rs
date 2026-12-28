@@ -78,30 +78,44 @@ fn release_workflow_guard_tests_pass() {
 }
 
 /// The update helper's installer, units and plists, on both platforms, with
-/// fake system commands and a temporary folder for `/` (t-1358).
-#[test]
-fn update_helper_setup_tests_pass() {
-    let output = hermetic::command("python3")
-        .args([
-            "-B",
-            "-m",
-            "unittest",
-            "discover",
-            "-s",
-            "deploy",
-            "-p",
-            "test_yard_update_setup.py",
-        ])
-        .current_dir(CRATE)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+/// fake system commands and a temporary folder for `/` (t-1358). The Python
+/// discovery guard checks that these parts cover every discovered case.
+macro_rules! update_helper_tests {
+    ($(($name:ident, $part:literal)),+ $(,)?) => {
+        const UPDATE_HELPER_PARTS: &[&str] = &[$($part),+];
+        $(
+        #[test]
+        fn $name() {
+            let output = hermetic::command("python3")
+                .args([
+                    "-B", "-m", "unittest", "discover", "-s", "deploy",
+                    "-p", "test_yard_update_setup.py",
+                ])
+                .env("YARD_UPDATE_TEST_PART", $part)
+                .env("YARD_UPDATE_TEST_PARTS", UPDATE_HELPER_PARTS.join(","))
+                .current_dir(CRATE)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        )+
+    };
 }
+update_helper_tests!(
+    (update_helper_setup_part_00, "0"),
+    (update_helper_setup_part_01, "1"),
+    (update_helper_setup_part_02, "2"),
+    (update_helper_setup_part_03, "3"),
+    (update_helper_setup_part_04, "4"),
+    (update_helper_setup_part_05, "5"),
+    (update_helper_setup_part_06, "6"),
+    (update_helper_setup_part_07, "7"),
+);
 
 /// `yard-setup`, with fake system commands and a temporary folder for `/`
 /// (t-2047).
@@ -172,7 +186,8 @@ fn release_macos_uses_macos_latest() {
 #[test]
 fn check_macos_job_has_50_minutes() {
     let workflow =
-        std::fs::read_to_string(Path::new(CRATE).join("../.github/workflows/yard.yml")).unwrap();
+        std::fs::read_to_string(Path::new(CRATE).join("../.github/workflows/yard-macos.yml"))
+            .unwrap();
     let job = workflow.split("\n  check-macos:\n").nth(1).unwrap();
     let limit = job
         .lines()

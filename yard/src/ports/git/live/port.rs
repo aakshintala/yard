@@ -450,6 +450,10 @@ impl Git for LiveGit {
         self.update_branch(worktree, from, to)
     }
 
+    fn push_empty(&self, worktree: &Worktree, on: &CommitSha) -> Result<EmptyPush, PortError> {
+        self.push_empty_commit(worktree, on)
+    }
+
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError> {
         let path = &worktree.path;
         {

@@ -33,11 +33,14 @@ fn reconnect_preserves_a_running_check_on_its_execution_host() {
     store.set_job_host(check.id, "check-host").unwrap();
     store.set_job_handle(check.id, &check.key).unwrap();
     let listener = serving(config.into(), Arc::new(Shared::new(1)));
-    let listed = [JobEntry {
-        key: check.key.clone(),
+    // Its test job, rerun and base run have no row, and go as the check does.
+    let keys = ["", "-rerun", "-base", "-test", "-test-rerun", "-test-base"]
+        .map(|suffix| format!("{}{suffix}", check.key));
+    let listed = keys.clone().map(|key| JobEntry {
+        key,
         state: JobDirState::Running,
         tools: None,
-    }];
+    });
     assert!(
         listener
             .stop_list("check-host", &listed)
@@ -51,10 +54,7 @@ fn reconnect_preserves_a_running_check_on_its_execution_host() {
             &serde_json::json!({"host": "new-host"}),
         )
         .unwrap();
-    assert_eq!(
-        listener.stop_list("check-host", &listed).unwrap(),
-        [check.key]
-    );
+    assert_eq!(listener.stop_list("check-host", &listed).unwrap(), keys);
 }
 
 #[test]

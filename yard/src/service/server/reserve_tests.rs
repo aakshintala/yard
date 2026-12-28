@@ -1,5 +1,6 @@
 //! Lanes held for a repo in `yard status` and `yard caps --reserve`
-//! (repos.md section 5, "Lanes held for a repo").
+//! (repos.md section 5, "Lanes held for a repo"), and the build slot kept
+//! for a ticket (worker.md section 6).
 
 use super::*;
 use crate::cli::CapsArgs;
@@ -186,4 +187,37 @@ fn caps_asks_at_once_keep_the_holds_within_the_lanes() {
             .sum();
         assert!(held <= lanes, "{held} lanes held of {lanes}");
     }
+}
+
+#[test]
+fn status_shows_the_kept_build_slot_and_for_whom() {
+    let (config, _dir) = config("kept", None);
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_800_000_000_000)));
+    let _store = Store::open_configured(&config, clock.clone()).unwrap();
+    let shared = Shared::new(1);
+    let slots = shared.slots(HOST);
+    slots.set_clock(clock.clone());
+    let shown = || {
+        let (value, text) = status(&config, &clock, &shared).unwrap();
+        let hosts = value["hosts"].as_array().unwrap();
+        let row = hosts.iter().find(|host| host["name"] == HOST).unwrap();
+        (row["kept"].clone(), text)
+    };
+    assert_eq!(shown().0, serde_json::Value::Null);
+
+    slots.set_cap(1);
+    let id = TicketId(7);
+    assert!(slots.keep_for(id, &Default::default()));
+    let (kept, text) = shown();
+    assert_eq!(kept, json!({"ticket": id, "left_secs": null}));
+    let line = "kept: a build slot for t-7, whose job is starting";
+    assert!(text.contains(line), "{text}");
+
+    slots.keep_until(id, "job");
+    let (kept, text) = shown();
+    assert_eq!(kept, json!({"ticket": id, "left_secs": 300}));
+    assert!(
+        text.contains("kept: a build slot for t-7, 300s left"),
+        "{text}"
+    );
 }

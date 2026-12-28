@@ -9,13 +9,15 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use super::phases::{Tail, phases};
-use crate::conductor::{Event, Facts, ParkReason, ParkReport, Position, Shape, Step, place};
+use crate::conductor::{
+    Event, Facts, ParkReason, ParkReport, Position, Shape, Step, members_at, place,
+};
 use crate::config::Models;
 use crate::dispatcher::{SPEND_STOPPED, STOPS};
 use crate::ports::job_runner::JobKind;
 use crate::store::{
-    Cause, DecisionKind, Effective, EventRow, FindingState, Hold, OWNER, PostFilter, PostKind,
-    Spent, Store, StoreError, Ticket, TicketKind, TicketState, UNKNOWN_FILER,
+    Cause, DecisionKind, Effective, EventRow, ExternalHold, FindingState, Hold, OWNER, PostFilter,
+    PostKind, Spent, Store, StoreError, Ticket, TicketKind, TicketState, UNKNOWN_FILER,
 };
 use crate::types::{FindingId, TicketId, Timestamp};
 
@@ -51,6 +53,8 @@ impl Group {
 /// One ticket read from the store: what both endpoints need.
 struct Read {
     ticket: Ticket,
+    /// Its shape on its repo's pipeline.
+    shape: Shape,
     rows: Vec<EventRow>,
     events: Vec<Event>,
     facts: Facts,
@@ -65,6 +69,9 @@ struct Read {
     /// For a ticket in flight: the host whose `host:<name>:harness` wait it
     /// holds (D-164-1).
     harness_wait: Option<String>,
+    /// For an open ticket on a pipeline with a `group` node: its started
+    /// jobs, which name the members that run.
+    running: Vec<(JobKind, Option<String>)>,
 }
 
 fn read(store: &Store, ticket: Ticket, ready: &[TicketId]) -> Result<Read, StoreError> {
@@ -114,7 +121,14 @@ fn read(store: &Store, ticket: Ticket, ready: &[TicketId]) -> Result<Read, Store
             .find_map(|name| crate::store::harness_host(name).map(String::from)),
         _ => None,
     };
+    let shape = store.shape(&ticket);
+    let running = match shape.pipeline.has_group() && ticket.state != TicketState::Closed {
+        true => store.started_jobs(ticket.id)?,
+        false => Vec::new(),
+    };
     Ok(Read {
+        shape,
+        running,
         ticket,
         rows,
         events,
@@ -224,6 +238,7 @@ pub fn list(store: &Store, filter: Filter) -> Result<Option<Value>, StoreError> 
         } else {
             Vec::new()
         };
+        let held = !holds.is_empty() || !external(store, ticket)?.is_empty();
         let hold_until = holds.iter().find_map(|hold| match hold {
             Hold::Date { until } => Some(until.0),
             _ => None,
@@ -241,7 +256,7 @@ pub fn list(store: &Store, filter: Filter) -> Result<Option<Value>, StoreError> 
             .get(&ticket.id)
             .filter(|_| read.group == Some(Group::Parked));
         let fields = json!({
-            "state": state(&read, !holds.is_empty()),
+            "state": state(&read, held),
             "created_at": ticket.created_at.0,
             "host": host,
             "park": park.map(|park| json!({
@@ -254,6 +269,7 @@ pub fn list(store: &Store, filter: Filter) -> Result<Option<Value>, StoreError> 
             "kind": if ticket.kind == TicketKind::Bug { "bug" } else { "task" },
             "pr": read.facts.pr.filter(|_| open).map(|pr| pr.0),
             "hold_until": hold_until,
+            "external": external(store, ticket)?,
             "blocked_by": read.blockers.iter().map(ToString::to_string).collect::<Vec<_>>(),
             "updated_at": read.rows.last().map_or(ticket.created_at.0, |row| row.at.0),
             "milestone_rank": rank,
@@ -285,6 +301,14 @@ fn state(read: &Read, held: bool) -> &'static str {
     }
 }
 
+/// The external holds a ticket waits on: a closed one waits on nothing.
+fn external(store: &Store, ticket: &Ticket) -> Result<Vec<ExternalHold>, StoreError> {
+    match ticket.state {
+        TicketState::Closed => Ok(Vec::new()),
+        _ => store.external_holds(ticket.id),
+    }
+}
+
 /// A request-local, lazily read ready list shared by ticket cards.
 #[derive(Default)]
 pub(super) struct ReadyList(Option<Vec<TicketId>>);
@@ -311,7 +335,8 @@ pub(super) fn state_with_ready(
     ready: &mut ReadyList,
 ) -> Result<&'static str, StoreError> {
     let ready = ready.get(store)?;
-    let held = ticket.state != TicketState::Closed && !store.holds(ticket.id)?.is_empty();
+    let held = ticket.state != TicketState::Closed
+        && (!store.holds(ticket.id)?.is_empty() || !external(store, &ticket)?.is_empty());
     Ok(state(&read(store, ticket, ready)?, held))
 }
 
@@ -336,7 +361,7 @@ pub fn merging(store: &Store) -> Result<Value, StoreError> {
             Some(Step::WaitCi) => {
                 let mut facts = read.facts.clone();
                 facts.ci_passed = facts.head.clone();
-                let passed = place(Shape::from(&read.ticket), &facts, None).position;
+                let passed = place(read.shape, &facts, None).position;
                 if running_step(passed) == Some(Step::Merge) {
                     waiting += 1;
                 }
@@ -653,6 +678,7 @@ fn detail(
             .iter()
             .filter(|job| job.kind == JobKind::Check)
             .count(),
+        "external": external(store, ticket)?,
         // Its merge hold (move.md, section 3), or null.
         "merge_hold": store.merge_hold(ticket.id)?,
         // Why it waits now (worker.md section 6b), or null.
@@ -1091,7 +1117,7 @@ fn merged_pr(events: &[Event]) -> Option<i64> {
 
 /// Where a ticket in flight is, from `position()` with no PR read.
 fn derived(read: &Read) -> Position {
-    place(Shape::from(&read.ticket), &read.facts, None).position
+    place(read.shape, &read.facts, None).position
 }
 
 /// The step a ticket in flight is at.
@@ -1113,12 +1139,25 @@ pub(crate) fn step_of(shape: Shape, facts: &Facts) -> Step {
 }
 
 /// The words for where a record puts its ticket in flight.
-pub(crate) fn doing_of(shape: Shape, facts: &Facts) -> String {
+pub(crate) fn doing_of(
+    shape: Shape,
+    facts: &Facts,
+    running: &[(JobKind, Option<String>)],
+) -> String {
     let position = place(shape, facts, None).position;
     if let Position::Park(report) = &position {
         return format!("parking: {}", park_reason(report.reason));
     }
-    match step_in(&position) {
+    let step = step_in(&position);
+    if let Position::Run(_) = position
+        && let Some(members) = members_at(shape, facts, step, running)
+    {
+        if members.is_empty() {
+            return "waiting to start".to_string();
+        }
+        return members;
+    }
+    match step {
         Step::Claim => "claiming".to_string(),
         Step::Questions => "question pass".to_string(),
         Step::Diagnose => "diagnosing".to_string(),
@@ -1145,7 +1184,7 @@ pub(crate) fn doing_of(shape: Shape, facts: &Facts) -> String {
 }
 
 fn doing(read: &Read) -> String {
-    doing_of(Shape::from(&read.ticket), &read.facts)
+    doing_of(read.shape, &read.facts, &read.running)
 }
 
 fn plural(n: usize, noun: &str) -> String {
@@ -1344,6 +1383,12 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
             format!("Findings' cause set to {cause} by {by}")
         }
         Event::Merged { .. } => "Merged".to_string(),
+        Event::MergeSent { .. } => "Merge sent".to_string(),
+        Event::MergeAnswered { .. } => "The merge sent did not merge".to_string(),
+        Event::MergeHeadMoving { .. } => {
+            "Moving the branch past a merge with no answer".to_string()
+        }
+        Event::MergeHeadMoved { .. } => "Branch moved past a merge with no answer".to_string(),
         Event::MergeRefused { count, .. } => format!("GitHub refused the merge ({count})"),
         Event::MergeCheckFailed { .. } => "Merge check failed".to_string(),
         Event::MigrationRenumbered { from, to, .. } => {
@@ -1452,6 +1497,8 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }
         | Event::CheckStarted { .. }
+        | Event::MemberParked { .. }
+        | Event::CheckSuperseded { .. }
         | Event::CiFailedSeen { .. }
         | Event::Unknown => return None,
     })
@@ -1479,6 +1526,21 @@ fn tail(store: &Store, read: &Read) -> Result<Tail, StoreError> {
             ("now", Some(waits))
         }
         _ => ("now", Some(capitalised(&position))),
+    };
+    let names: Vec<String> = external(store, &read.ticket)?
+        .into_iter()
+        .map(|hold| hold.name)
+        .collect();
+    let outcome = match (names.is_empty(), outcome) {
+        (true, outcome) => outcome,
+        (false, outcome) => {
+            let waits = format!("waiting on {}", names.join(", "));
+            // "Held" alone says no more than what it waits on.
+            Some(match outcome.filter(|said| said != "Held") {
+                Some(said) => format!("{said}; {waits}"),
+                None => capitalised(&waits),
+            })
+        }
     };
     let running =
         (read.group == Some(Group::Flight)).then(|| (current(read), capitalised(&doing(read))));
@@ -1549,6 +1611,7 @@ fn park(store: &Store, read: &Read) -> Result<Value, StoreError> {
     };
     // Null but on a park a `yard job stop --until` holds.
     if park.is_object() {
+        park["sweep_wait"] = json!(store.stop_sweep_wait(read.ticket.id)?);
         let until = store.pending_until(read.ticket.id)?;
         park["unparks"] = json!(until.map(|trigger| format!("unparks when {trigger}")));
     }
