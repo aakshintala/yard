@@ -17,7 +17,13 @@ impl Conductor<'_> {
     /// section 3). Out of line to keep `run_job`'s frame under
     /// the stack lint.
     #[inline(never)]
-    pub(super) fn fill_pick(&self, spec: &mut JobSpec, step: Step, run: RunId) -> Result<(), Halt> {
+    pub(super) fn fill_pick(
+        &self,
+        spec: &mut JobSpec,
+        step: Step,
+        run: RunId,
+        node: Option<&str>,
+    ) -> Result<(), Halt> {
         let kind = spec.kind;
         // A fix prefers the family of the ticket's build.
         if kind == JobKind::Fix {
@@ -36,7 +42,7 @@ impl Conductor<'_> {
             } else {
                 view
             };
-            (spec.quota.tried, spec.quota.same) = self.retry_chain(spec.ticket, run, kind)?;
+            (spec.quota.tried, spec.quota.same) = self.retry_chain(spec.ticket, run, kind, node)?;
         }
         // Under `prefer_different` the authors' families rank an entry and
         // bar none; a second review arrives with its own ranks set.
