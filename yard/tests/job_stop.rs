@@ -211,6 +211,103 @@ fn the_park(world: &World, ticket: TicketId) -> yard::conductor::ParkReport {
 }
 
 #[test]
+fn a_stop_that_ends_a_dirty_build_before_its_record_keeps_the_reason_and_until() {
+    use std::sync::mpsc;
+    use yard::cli::UntilArg;
+    use yard::ports::git::WorktreeState;
+    use yard::types::CommitSha;
+
+    let path = hermetic::temp_path("stop-dirty-race-db");
+    let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&path, clock.clone())
+        .unwrap()
+        .with_routing(team::team());
+    let world = World {
+        clock: clock.clone(),
+        passes: hermetic::temp_path("stop-dirty-race-main"),
+        store,
+        code_host: FakeCodeHost::new(),
+        git: FakeGit::new(),
+    };
+    let ticket = world.ticket();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (stop_tx, stop_rx) = mpsc::channel();
+    let (ended_tx, ended_rx) = mpsc::channel();
+    let (resume_tx, resume_rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let worker = World {
+            clock: clock.clone(),
+            passes: hermetic::temp_path("stop-dirty-race-worker"),
+            store: Store::open(&path, clock)
+                .unwrap()
+                .with_routing(team::team()),
+            code_host: FakeCodeHost::new(),
+            git: FakeGit::new(),
+        };
+        let stop_rx = RefCell::new(stop_rx);
+        let during = |inner: &FakeJobRunner| {
+            worker.git.set_uncommitted(&["src/new.rs"]);
+            worker.git.track_changes();
+            worker.git.touch();
+            ready_tx.send(()).unwrap();
+            let key: String = stop_rx.borrow().recv().unwrap();
+            inner.stop(&key).unwrap();
+        };
+        let jobs = Stopped {
+            inner: FakeJobRunner::new(),
+            kind: JobKind::Build,
+            job: RefCell::new(None),
+            waited: Cell::new(false),
+            during: &during,
+        };
+        jobs.inner
+            .script(JobKind::Build, JobState::Failed, JobOutput::None);
+        let outcome = worker.run(ticket, &jobs);
+        ended_tx.send(()).unwrap();
+        resume_rx.recv().unwrap();
+        if matches!(outcome, Outcome::Wait { .. }) {
+            worker.run(ticket, &jobs);
+        }
+    });
+    ready_rx.recv().unwrap();
+    let until = UntilArg {
+        trigger: Some("deploy:done"),
+        hosts: &[],
+    };
+    stop_jobs(
+        &world.store,
+        ticket,
+        &Some("flywheel".to_string()),
+        "weekend hold",
+        until,
+        Some(WorktreeState {
+            head: CommitSha("abc123".to_string()),
+            uncommitted: vec!["src/new.rs".to_string()],
+        }),
+        &|key| {
+            stop_tx.send(key.to_string()).unwrap();
+            ended_rx.recv().unwrap();
+            Ok(JobStop::Stopped)
+        },
+    )
+    .unwrap();
+    resume_tx.send(()).unwrap();
+    thread.join().unwrap();
+    let rows = world.store.events(ticket).unwrap();
+    let parks: Vec<_> = rows.iter().filter(|row| row.name == "parked").collect();
+    assert_eq!(parks.len(), 1, "{parks:?}");
+    assert_eq!(parks[0].payload["reason"], "stopped", "{parks:?}");
+    assert!(
+        parks[0].payload.to_string().contains("weekend hold"),
+        "{parks:?}"
+    );
+    assert_eq!(
+        world.store.pending_until(ticket).unwrap().as_deref(),
+        Some("deploy:done")
+    );
+}
+
+#[test]
 fn a_stopped_build_parks_with_job_failed_naming_who_stopped_it() {
     let world = World::new("build");
     let ticket = world.ticket();
