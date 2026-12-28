@@ -1413,6 +1413,19 @@ impl Config {
             .map(|(name, harness)| (name.as_str(), harness))
     }
 
+    /// Whether a ticket model list has an entry served by this harness.
+    pub fn carries_harness(&self, name: &str) -> bool {
+        self.models.steps().iter().any(|(_, step)| {
+            Tier::ALL
+                .iter()
+                .flat_map(|tier| step.get(*tier))
+                .any(|entry| {
+                    self.harness_for(&entry.model)
+                        .is_some_and(|(serving, _)| serving == name)
+                })
+        })
+    }
+
     /// The names of every model the file holds, in `[models]` and in the
     /// roles' lists: the pool a stored model list may name from
     /// (`docs/design/settings.md`, "`yard set`").

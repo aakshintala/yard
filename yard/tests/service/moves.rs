@@ -451,7 +451,11 @@ fn ticket_mark_accepts_the_harness_serving_unnamed_model_entries() {
     let world = World::with("not-harness-resolved", |text| text);
     let ticket = world.ticket("a", TicketKind::Task);
     let marked = world.ask(&["ticket", "mark", "t-1", "not-harness:claude"]);
-    assert!(marked.text.contains("t-1 marked not-harness:claude"), "{}", marked.text);
+    assert!(
+        marked.text.contains("t-1 marked not-harness:claude"),
+        "{}",
+        marked.text
+    );
     assert_eq!(world.store.ticket(ticket).unwrap().not_harness, ["claude"]);
 }
 
@@ -463,8 +467,13 @@ fn ticket_mark_accepts_the_harness_serving_unnamed_model_entries() {
 fn ticket_mark_not_harness_sets_clears_and_clears_a_whole_repo() {
     let world = World::with("not-harness-mark", |text| {
         text.replacen(
-            "normal = [{ model = \"model-a\", family = \"family-a\" }]",
-            "normal = [{ model = \"model-a\", family = \"family-a\", harness = \"fiber\" }]",
+            "models = [\"claude-\", \"model-a\", \"model-b\"]",
+            "models = [\"claude-\", \"model-b\"]",
+            1,
+        )
+        .replacen(
+            "models = [\"fiber/\"]",
+            "models = [\"fiber/\", \"model-a\"]",
             1,
         )
     });

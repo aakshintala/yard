@@ -233,7 +233,16 @@ impl LiveJobRunner {
         // A pipeline node's `models` names the step whose list the job walks.
         let key = spec.models.unwrap_or(spec.kind);
         let lists = |tier| self.config.models.get(&(key, tier)).map(Vec::as_slice);
-        let (list, spec) = super::super::pin::walked(spec, lists)?;
+        let (mut list, spec) = super::super::pin::walked(spec, lists)?;
+        // Marks follow the same mapping as the order that launches the job,
+        // even when an entry carries an obsolete explicit harness label.
+        for entry in list.to_mut() {
+            entry.harness = self
+                .config
+                .harness
+                .serving(&entry.model)
+                .map(|harness| harness.name);
+        }
         // The fallback is the configured list's last entry, whatever a pin
         // reduced the walked list to.
         let fallback = lists(spec.tier)

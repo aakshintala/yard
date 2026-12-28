@@ -370,7 +370,7 @@ Tickets that cannot run as designed:
 | A loaded repeat run for a flake | `yard slot run`, and `yard job cancel` to stop it (repos.md, parks.md) |
 | A check that runs only on the base branch | `main_checks` (repos.md section 4) |
 
-`yard ticket mark <ticket> not-harness:<name>`: every job of the ticket, its reviews and verifies included, skips each list entry whose `harness` is that name (models.md section 1), by the rules of models.md section 3; a name no entry carries is refused. With no entry left, the ticket waits and the wait names the mark. It is a mark like `host:`, set by a role. `yard ticket mark --clear not-harness:<name> --all <repo>` removes it from every ticket of a repo, for the day the cause is fixed.
+`yard ticket mark <ticket> not-harness:<name>`: every job of the ticket, its reviews and verifies included, skips each list entry served by that `[harness.<name>]`, resolved from the model's name or prefix whether or not the entry has a `harness` label (models.md section 1), by the rules of models.md section 3; a name no model entry resolves to is refused. With no entry left, the ticket waits for placement with a `fit:<step>` condition, or, if already placed, parks `host_fit`; the condition or park names why (models.md section 4). It is a mark like `host:`, set by a role. `yard ticket mark --clear not-harness:<name> --all <repo>` removes it from every ticket of a repo, for the day the cause is fixed.
 
 Nobody knows in advance which tickets need it: the need shows when a test refuses to start. So a repo's config can name the fix where a park's text, whatever its reason, matches:
 
