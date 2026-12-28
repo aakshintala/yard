@@ -698,6 +698,7 @@ pub(crate) fn status(
         "memory": crate::memory::own().map(|own| json!({
             "now_bytes": own.now_bytes,
             "peak_bytes": own.peak_bytes,
+            "allocator": crate::memory::allocator(),
         })),
         // The newest sample's, percent of one core; null for a run's first.
         "cpu_percent": store.latest_yardd_cpu_percent()?,
