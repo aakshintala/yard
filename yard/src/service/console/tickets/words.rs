@@ -509,3 +509,38 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         | Event::Unknown => return None,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::git::Worktree;
+    use crate::store::TicketKind;
+    use crate::types::CommitSha;
+
+    #[test]
+    fn ci_repair_words_name_failed_ci() {
+        let head = CommitSha("c1".to_string());
+        let facts = Facts::fold(&[
+            Event::Claimed {
+                holder: "lane".to_string(),
+                worktree: Worktree { path: "worktrees/t-1".into(), branch: "yard/t-1".to_string() },
+            },
+            Event::TicketPlaced {
+                after_job: None,
+                node: "fix_ci".to_string(),
+                by: "coordinator".to_string(),
+                decision: "D-1-1".to_string(),
+            },
+            Event::Built { job: crate::types::JobId(1), commit: head.clone(), node: None },
+            Event::CiFailed {
+                commit: head,
+                checks: vec!["check-1".to_string()],
+                rerun_failed: false,
+                new: vec![], jobs: vec![], build_failed: vec![], tests: vec![],
+            },
+        ]);
+        let shape = Shape::from(TicketKind::Task);
+        assert_eq!(place(shape, &facts, None).position, Position::Run(Step::Fix));
+        assert_eq!(doing_of(shape, &facts, &[]), "fixing failed CI");
+    }
+}
