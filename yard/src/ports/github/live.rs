@@ -7,6 +7,7 @@
 
 mod artifact;
 mod auth;
+mod conditional;
 pub(crate) use auth::check_key;
 mod fix_runs;
 pub use fix_runs::is_cancel_unconfirmed;
@@ -176,6 +177,7 @@ struct Token {
 
 #[derive(Default)]
 struct Caches {
+    responses: conditional::Responses,
     /// Installation ids by App and repo; they do not change.
     installations: HashMap<(App, String), Installation>,
     tokens: HashMap<(App, String), Token>,
@@ -196,6 +198,7 @@ impl Caches {
     /// Hold `old`, taken out of `tokens`, until [`SCOPED_HELD`] after it was
     /// made, and let go of every held token past its time.
     fn retire(&mut self, old: Token, now: Timestamp) {
+        self.responses.drop_token(&old.value);
         self.scoped.push(Token {
             value: old.value,
             // `renew_at` is `TOKEN_LIFE` after it was made.
@@ -292,6 +295,7 @@ struct Attempt {
 }
 
 /// An answer read in full.
+#[derive(Clone)]
 struct Answer {
     status: u16,
     body: String,
