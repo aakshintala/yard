@@ -366,6 +366,40 @@ fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
 }
 
 #[test]
+fn a_sighting_reopened_ticket_can_reclaim_its_worktree_on_the_same_worker() {
+    use crate::ports::git::Git;
+    use crate::store::TicketState;
+
+    let lane = Lane::new("reopened-worktree", "test -f widget.txt");
+    lane.pass();
+    assert_eq!(
+        lane.store.ticket(lane.ticket).unwrap().state,
+        TicketState::Closed
+    );
+    assert!(lane.state.join("closed/t-1").exists());
+    let worktree = PathBuf::from(
+        lane.payload("claim.done")["worktree"]["path"]
+            .as_str()
+            .unwrap(),
+    );
+    assert!(!worktree.exists());
+    assert!(
+        lane.store
+            .reopen_sighted(lane.ticket, "widgets::flaky", lane.ticket)
+            .unwrap()
+    );
+    assert_eq!(
+        lane.store.ticket(lane.ticket).unwrap().state,
+        TicketState::Open
+    );
+    // This is the Git port call the next claim makes on the retained host.
+    // The store has reopened the ticket; the worker must not retain its close.
+    let recreated = lane.git.worktree("example/widgets", lane.ticket).unwrap();
+    assert_eq!(recreated.path, worktree);
+    assert!(recreated.path.exists());
+}
+
+#[test]
 fn a_verify_after_a_fix_reads_the_fix_report_from_yardds_copy() {
     let lane = Lane::new("verify", "test -f widget.txt");
     lane.pass();

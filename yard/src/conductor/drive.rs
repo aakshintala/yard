@@ -23,6 +23,7 @@ use super::position::{
     REPAIRED_MERGE_FAILED, Repaired, Shape, environment_seen, failed_checks, next_step, place,
     spec_gap_seen, stuck_seen,
 };
+use super::position::{GroupPark, group_parks, one_park};
 use super::review_gate::{self, Act, ReviewGate};
 use super::settings::Settings;
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
@@ -117,6 +118,7 @@ mod gave_up;
 use gave_up::GAVE_UP;
 mod generated;
 mod group_check;
+mod group_run;
 mod host_checks;
 mod lost_hub;
 mod mac_only;
@@ -141,6 +143,7 @@ use filing::*;
 pub use fix_ci::FIX_CI_BRIEF;
 use forms::*;
 pub use forms::{ends_by_form, ends_only_through_tool, is_reviewer, leaves_no_work};
+use group_run::{Member, Running};
 pub use host_checks::OtherHosts;
 use plan_steps::with_plan;
 
@@ -380,7 +383,13 @@ enum Halt {
     /// A placement ended the step's check: the pass reads the record again.
     Superseded,
     Error(ConductorError),
+    /// The job of a group's member runs: its step is called again once the
+    /// job has ended (`group_run.rs`). No other step ends so.
+    Running,
 }
+
+/// A step not run for a group's member ended as one does.
+const NO_MEMBER: ConductorError = ConductorError::Missing("a group whose member runs");
 
 impl<E: Into<ConductorError>> From<E> for Halt {
     fn from(error: E) -> Halt {
@@ -636,6 +645,8 @@ struct StepRun<'a> {
     facts: &'a Facts,
     pr: Option<&'a PrRead>,
     authors: &'a [String],
+    /// The group's member the step is run for, beside the others.
+    member: Option<&'a Member>,
 }
 
 impl Drop for PassLock {
@@ -781,6 +792,7 @@ impl Conductor<'_> {
                             });
                         }
                         Err(Halt::Error(error)) => return Err(error),
+                        Err(Halt::Running) => return Err(NO_MEMBER),
                     }
                     Some(self.judge_stale(&facts, worktree, read)?)
                 }
@@ -906,9 +918,17 @@ impl Conductor<'_> {
                         Err(Halt::Wait(step, on)) => Outcome::Wait { step, on },
                         Err(Halt::Superseded) => continue,
                         Err(Halt::Error(error)) => return Err(error),
+                        Err(Halt::Running) => return Err(NO_MEMBER),
                     }
                 }
                 Position::Wait { step, on } => Outcome::Wait { step, on },
+                // Members of a group parked, on jobs or on findings.
+                Position::Park(report)
+                    if let parks = group_parks(self.shape(ticket), &facts)
+                        && one_park(&parks).as_ref() == Some(&report) =>
+                {
+                    Outcome::Park(self.group_park(ticket, &facts, parks)?)
+                }
                 Position::Park(report) if report.reason == ParkReason::FindingStuck => {
                     Outcome::Park(ParkReport {
                         seen: self.stuck_seen(ticket, &facts)?,
@@ -933,11 +953,15 @@ impl Conductor<'_> {
                 }
                 Position::Park(report) => Outcome::Park(report),
                 Position::Run(step) => match self
+                    // A blocked ticket's pass reads the job under way and
+                    // takes no step after it. A close goes past blockers.
+                    .blocked_start(ticket.id, None)?
+                    .filter(|_| facts.close_reason.is_none())
+                    .map_or(Ok(()), |on| Err(Halt::Wait(step, on)))
                     // Before a relocation, a tier raise or a PR body write
                     // changes the record the stop must leave as it is.
-                    .needs_yardd(step, ticket)
-                    .and_then(|()| self.takes_lane_back())
-                    .map_err(Halt::Error)
+                    .and_then(|()| Ok(self.needs_yardd(step, ticket)?))
+                    .and_then(|()| Ok(self.takes_lane_back()?))
                     .and_then(|()| self.relocate(&mut located, step, ticket, &facts))
                     .and_then(|moved| match moved {
                         true => Ok(()),
@@ -945,7 +969,7 @@ impl Conductor<'_> {
                         false if move_head::due(step, &facts) => {
                             self.move_head(step, ticket, &facts)
                         }
-                        false => self.step(step, ticket, run, &facts, pr.as_ref()),
+                        false => self.step_or_group(step, ticket, run, &facts, pr.as_ref()),
                     }) {
                     Ok(()) | Err(Halt::Superseded) => continue,
                     Err(Halt::Park(report)) => Outcome::Park(report),
@@ -994,6 +1018,7 @@ impl Conductor<'_> {
                         logs: Vec::new(),
                     }),
                     Err(Halt::Error(error)) => return Err(error),
+                    Err(Halt::Running) => return Err(NO_MEMBER),
                 },
             };
             let mut outcome = outcome;

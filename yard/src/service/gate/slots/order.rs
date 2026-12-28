@@ -55,12 +55,21 @@ fn job_of(key: &str) -> Option<&str> {
 /// Whether the rules of [`Taken::held`] and [`Taken::fits`] give a slot to
 /// `a` before `b`, whichever waited longer.
 pub(super) fn goes_before(a: &Need, b: &Need) -> bool {
-    if b.fix {
+    if a.fix != b.fix {
+        return a.fix;
+    }
+    if a.fix {
         return false;
     }
-    a.fix
-        || (a.first && !b.first && (a.marked || !b.marked))
-        || (a.marked && !b.marked && b.level != Priority::Urgent && a.level <= b.level)
+    let (a_urgent, b_urgent) = (a.level == Priority::Urgent, b.level == Priority::Urgent);
+    if a_urgent != b_urgent {
+        return a_urgent;
+    }
+    if a_urgent {
+        return false;
+    }
+    (a.first && !b.first && (a.marked || !b.marked))
+        || (a.marked && !b.marked && !b_urgent && a.level <= b.level)
 }
 
 impl BuildSlots {
@@ -341,7 +350,18 @@ impl Taken {
             })
             .chain(self.seeking(cap, need, began, now))
             .collect();
-        ahead.sort_by_key(|(waits, began)| (!waits.fix, !waits.first, *began));
+        ahead.sort_by_key(|(waits, began)| {
+            let tier = if waits.fix {
+                0
+            } else if waits.level == Priority::Urgent {
+                1
+            } else if waits.first {
+                2
+            } else {
+                3
+            };
+            (tier, *began)
+        });
         // Each build ahead that fits beside those before it has a slot kept.
         let mut kept: Vec<&Need> = Vec::new();
         for (waits, _) in ahead {
@@ -352,8 +372,16 @@ impl Taken {
         let first = kept.first()?;
         // A host that spaces its starts has one next start, not one a slot.
         let spaced = self.gauges.as_ref().is_some_and(Gauges::spaces_starts);
-        (spaced || self.fits_beside(cap, need, &kept).is_some()).then_some(HeldBack::Queued {
-            ticket: first.ticket,
-        })
+        (spaced || self.fits_beside(cap, need, &kept).is_some()).then_some(
+            if first.level == Priority::Urgent && need.level != Priority::Urgent && !need.fix {
+                HeldBack::Urgent {
+                    ticket: first.ticket,
+                }
+            } else {
+                HeldBack::Queued {
+                    ticket: first.ticket,
+                }
+            },
+        )
     }
 }
