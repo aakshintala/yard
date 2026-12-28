@@ -38,6 +38,7 @@ pub struct FakeGit {
     /// How many of the next `save_wip` calls fail, as a push the remote
     /// refuses.
     fail_wip: Cell<u32>,
+    keeps_refused: Cell<bool>,
     /// A real checkout `worktree_diff` and `save_wip` read and save instead
     /// of answering from the fake.
     real: RefCell<Option<(super::live::LiveGit, Worktree)>>,
@@ -306,6 +307,7 @@ impl FakeGit {
             saved: RefCell::new(Vec::new()),
             commit_messages: RefCell::new(Vec::new()),
             fail_wip: Cell::new(0),
+            keeps_refused: Cell::new(false),
             real: RefCell::new(None),
             patches: RefCell::new(Vec::new()),
             patch_refused: RefCell::new(None),
@@ -486,6 +488,11 @@ impl FakeGit {
     /// Make the next `count` calls of `save_wip` fail.
     pub fn fail_next_wip_saves(&self, count: u32) {
         self.fail_wip.set(count);
+    }
+
+    /// Keep each save `save_wip` refuses from now on, as yardd's host does.
+    pub fn keep_refused_saves(&self) {
+        self.keeps_refused.set(true);
     }
 
     /// Make the next `push` fail as GitHub refuses a push that updates the
@@ -1738,6 +1745,21 @@ impl Git for FakeGit {
         let head = self.branch_head();
         self.saved.borrow_mut().push(head.clone());
         Ok(head)
+    }
+
+    fn keep_refused_save(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        _worktree: &Worktree,
+    ) -> Result<CommitSha, PortError> {
+        match self.keeps_refused.get() {
+            true => Ok(self.branch_head()),
+            false => Err(PortError::Failed {
+                port: "git",
+                message: format!("this git adapter cannot keep {ticket}'s save"),
+            }),
+        }
     }
 
     fn push(

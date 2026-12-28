@@ -30,26 +30,6 @@ fn a_clean_save_pushes_the_head_to_the_wip_ref_and_not_the_branch() {
     assert_eq!(branches, "");
 }
 
-/// A refused workflow save must still make an unpushed head recoverable on another host.
-#[test]
-fn a_refused_workflow_save_preserves_an_unpushed_head_for_another_host() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let sandbox = Sandbox::new();
-    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
-    sandbox.write(&worktree.path, ".github/workflows/ci.yml", "name: CI\n");
-    let head = sandbox.git.commit(&worktree, "workflow edit").unwrap();
-    let hook = sandbox.root.join("remote.git/hooks/pre-receive");
-    fs::write(&hook, "#!/bin/sh\necho 'refusing to allow an App to create or update workflow without workflows permission' >&2\nexit 1\n").unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    let error = sandbox.git.save_wip(&worktree).unwrap_err().to_string();
-    assert!(error.contains("without workflows permission"), "{error}");
-
-    let other = other_host(&sandbox);
-    let moved = other.worktree(REPO, TICKET).unwrap();
-    assert_eq!(other.head(&moved.path).unwrap(), head, "the refused save must survive a move");
-}
-
 /// The saved head goes to the named branch; a branch that holds it as
 /// its head is left alone, and one that has moved past it is not moved
 /// back and not reported as holding it.

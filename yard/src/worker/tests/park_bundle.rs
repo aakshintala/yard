@@ -477,8 +477,12 @@ fn a_workflow_edit_park_on_a_remote_worker_leaves_its_head_in_yardds_clone() {
     let held = lane.payload("push.held");
     let head = held["commit"].as_str().unwrap().to_string();
     let branch = held["branch"].as_str().unwrap().to_string();
-    // The job-end save to the wip ref was refused, as parks.md section 3 says.
-    assert!(names.contains(&"wip.failed".to_string()), "{names:?}");
+    // The job-end save to the wip ref was refused, so yardd's host keeps it
+    // (parks.md section 3).
+    assert!(!names.contains(&"wip.failed".to_string()), "{names:?}");
+    let saves = lane.events();
+    let newest = saves.iter().rev().find(|event| event.name == "wip.saved");
+    assert_eq!(newest.unwrap().payload["kept"], true);
     // The wip ref still holds an earlier head, never the parked one.
     let wip = git_out(
         &lane.dir.join("remote.git"),
@@ -671,4 +675,119 @@ fn a_transfer_waits_for_another_of_the_same_ticket() {
     let other =
         crate::ports::git::remote::transfer_lock("lane-host", crate::types::TicketId(ticket.0 + 1));
     assert!(other.try_lock().is_ok());
+}
+
+/// A second worker, `other-host`, with its own clone and bare repository of
+/// the same remote, and yardd's git for it: the same yardd as `lane`'s.
+fn other_host(lane: &Lane) -> crate::ports::git::remote::RemoteGit {
+    let dir = lane.dir.join("other");
+    fs::create_dir_all(&dir).unwrap();
+    let remote = lane.dir.join("remote.git");
+    let remote = remote.to_str().unwrap();
+    let clone = dir.join("worker/clones/example/widgets");
+    fs::create_dir_all(clone.parent().unwrap()).unwrap();
+    git(&dir, &["clone", "--quiet", remote, clone.to_str().unwrap()]);
+    for (key, value) in [
+        ("user.name", "yard test"),
+        ("user.email", "yard-test@example.invalid"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(&clone, &["config", key, value]);
+    }
+    seed_bare(&dir);
+    let bare = dir.join("worker/bare/example/widgets");
+    git(&bare, &["remote", "set-url", "origin", remote]);
+
+    let shared = Arc::new(Shared::new(1));
+    let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = tcp.local_addr().unwrap().to_string();
+    let text = yard_text(&lane.dir, &addr).replace("lane-host", "other-host");
+    let listener = Listener {
+        config: crate::config::Live::from(Config::parse(&text, &lane.dir).unwrap()),
+        yard: yard_binary(),
+        shared: shared.clone(),
+        silence: crate::service::workers::SILENCE,
+        register_timeout: crate::service::workers::REGISTER_TIMEOUT,
+    };
+    std::thread::spawn(move || listener.serve(tcp));
+    let mut config = worker_config(&dir, &addr, RIGHT);
+    config.host = "other-host".to_string();
+    drop(serve_in_thread(Arc::new(Worker::new(config).unwrap())));
+    let workers = shared.workers.clone();
+    wait_until("the second worker to register", || {
+        workers.get("other-host").is_some()
+    });
+    let live = crate::cli::live_ports(
+        &lane.config,
+        &yard_binary(),
+        Some(REPO),
+        &Default::default(),
+    )
+    .unwrap();
+    crate::ports::git::remote::RemoteGit {
+        lane_token: no_lane_token(),
+        reopens: Arc::new(|_| Ok(0)),
+        workers,
+        host: "other-host".to_string(),
+        main: "main".to_string(),
+        home: live.git,
+    }
+}
+
+/// A refused workflow save must still make an unpushed head recoverable on
+/// another host: a committed head never pushed, and saved uncommitted work.
+#[test]
+fn a_refused_workflow_save_preserves_an_unpushed_head_for_another_host() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for committed in [true, false] {
+        let lane = Lane::new("refused-save", "true");
+        let ticket = lane.ticket;
+        let worktree = lane.git.worktree(REPO, ticket).unwrap();
+        let hook = lane.dir.join("remote.git/hooks/pre-receive");
+        fs::write(&hook, "#!/bin/sh\necho 'refusing to allow an App to create or update workflow without workflows permission' >&2\nexit 1\n").unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let workflow = ".github/workflows/ci.yml";
+        fs::create_dir_all(worktree.path.join(".github/workflows")).unwrap();
+        fs::write(worktree.path.join(workflow), "on: push\n").unwrap();
+        if committed {
+            lane.git.commit(&worktree, "workflow edit").unwrap();
+        }
+
+        let error = lane.git.save_wip(&worktree).unwrap_err().to_string();
+        assert!(error.contains("without workflows permission"), "{error}");
+        let kept = lane.git.keep_refused_save(REPO, ticket, &worktree).unwrap();
+        if committed {
+            assert_eq!(kept, lane.git.current_head(&worktree).unwrap());
+        }
+
+        let other = other_host(&lane);
+        let start = crate::ports::git::Start::Kept(kept.clone());
+        let located = other.locate(REPO, ticket, &worktree, None, &start).unwrap();
+        let crate::ports::git::Located::Rerooted {
+            worktree: moved,
+            commit,
+        } = located
+        else {
+            panic!("no worktree made on the other host: {located:?}");
+        };
+        assert!(moved.path.starts_with(lane.dir.join("other")));
+        if committed {
+            assert_eq!(commit, kept);
+        } else {
+            assert_eq!(other.restore_saved(&moved).unwrap(), Some(kept.clone()));
+        }
+        assert_eq!(
+            fs::read_to_string(moved.path.join(workflow)).unwrap(),
+            "on: push\n"
+        );
+        // The remote never had the commit: the other host got it from yardd.
+        let has = crate::testing::command("git")
+            .arg("-C")
+            .arg(lane.dir.join("remote.git"))
+            .args(["cat-file", "-e", &kept.0])
+            .status()
+            .unwrap();
+        assert!(!has.success(), "the remote was sent {}", kept.0);
+    }
 }

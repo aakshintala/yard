@@ -229,6 +229,37 @@ fn a_move_after_every_save_failed_starts_a_fresh_worktree() {
     assert_eq!(world.git.located_starts().last(), Some(&Start::Base));
 }
 
+/// A save GitHub refuses for a workflow edit is recorded as kept on yardd's
+/// host, and the moved ticket starts from that commit, not the wip ref.
+#[test]
+fn a_move_after_a_refused_workflow_save_starts_from_the_kept_commit() {
+    let world = World::new();
+    world.git.fail_next_wip_saves(u32::MAX);
+    world.git.keep_refused_saves();
+    let ticket = parked_at_check(&world);
+    let events = world.store.events(ticket).unwrap();
+    assert!(!events.iter().any(|event| event.name == "wip.failed"));
+    let saved = events
+        .iter()
+        .rfind(|event| event.name == "wip.saved")
+        .unwrap();
+    assert_eq!(saved.payload["kept"], true);
+    let kept = CommitSha(saved.payload["commit"].as_str().unwrap().into());
+    let placed = events.iter().find(|event| event.name == "placed").unwrap();
+    let host = placed.payload["host"].as_str().unwrap();
+    world
+        .store
+        .move_placement(ticket, host, host, "flywheel", false)
+        .unwrap();
+    // As in the test above: the mark is not what is under test.
+    world.store.set_host_mark(ticket, None, "flywheel").unwrap();
+    let before = world.git.located_starts().len();
+
+    assert_eq!(world.run(ticket), done());
+    let starts = world.git.located_starts().split_off(before);
+    assert_eq!(starts.first(), Some(&Start::Kept(kept)));
+}
+
 /// D-396-1: a move that gave later jobs' work up names its start, and the
 /// new host starts from that commit, not the mutable wip ref, and resets a
 /// local ticket branch it kept to it.
