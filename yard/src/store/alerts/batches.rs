@@ -33,7 +33,7 @@ impl Store {
 
     /// Run the latest fixed clock boundary. Post timestamps exclude arrivals
     /// after that boundary; the unique role/boundary key makes ticks idempotent.
-    pub fn sweep_alerts(&self) -> Result<(), StoreError> {
+    pub(crate) fn sweep_alerts(&self) -> Result<(), StoreError> {
         let boundary = self.now().0.div_euclid(600_000) * 600_000;
         self.joined(|| {
             self.clear_closed_alerts()?;
@@ -127,7 +127,7 @@ impl Store {
     }
 
     /// Recheck only frozen members, without replacing or enlarging the batch.
-    pub fn current_alert_batch_members(&self, batch: i64) -> Result<Vec<i64>, StoreError> {
+    pub(crate) fn current_alert_batch_members(&self, batch: i64) -> Result<Vec<i64>, StoreError> {
         let mut current = Vec::new();
         for post in self.alert_batch_members(batch)? {
             if self.batch_alert_current(post)? {
@@ -140,7 +140,7 @@ impl Store {
     /// predates registration. Returns false for a post that is not such an alert.
     /// Immediate alerts ([`Self::immediate_alert`]) remain registered but are
     /// marked non-batched.
-    pub fn track_alert_delivery(&self, post: i64, role: &str) -> Result<bool, StoreError> {
+    pub(crate) fn track_alert_delivery(&self, post: i64, role: &str) -> Result<bool, StoreError> {
         self.conn.execute(
             "INSERT OR IGNORE INTO alert_delivery (post, role, answered_by)
              SELECT p.id, p.addressee,
@@ -161,7 +161,7 @@ impl Store {
     /// Repeating a sweep returns its original batch, never appending members.
     /// The caller omits cleared/answered alerts and queues nothing for an empty list.
     /// A member of an unfinished batch cannot also enter a later batch.
-    pub fn create_alert_batch(
+    pub(crate) fn create_alert_batch(
         &self,
         role: &str,
         sweep_at: i64,
@@ -195,7 +195,7 @@ impl Store {
     }
 
     /// Original membership, including members omitted by the launch recheck.
-    pub fn alert_batch_members(&self, batch: i64) -> Result<Vec<i64>, StoreError> {
+    pub(crate) fn alert_batch_members(&self, batch: i64) -> Result<Vec<i64>, StoreError> {
         let mut stmt = self
             .conn
             .prepare("SELECT post FROM alert_batch_members WHERE batch = ?1 ORDER BY post")?;
@@ -205,7 +205,7 @@ impl Store {
     }
 
     /// Reply-only delivery state; resolution is independent and is not changed.
-    pub fn alert_delivery_answered(&self, post: i64) -> Result<bool, StoreError> {
+    pub(crate) fn alert_delivery_answered(&self, post: i64) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM alert_delivery WHERE post = ?1
              AND answered_by IS NOT NULL)",
@@ -216,7 +216,7 @@ impl Store {
 
     /// End for any outcome, including restart recovery. Unanswered members can
     /// enter a later sweep; historical membership is never removed or rebuilt.
-    pub fn end_alert_batch(&self, batch: i64) -> Result<(), StoreError> {
+    pub(crate) fn end_alert_batch(&self, batch: i64) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE alert_batches SET ended_at = COALESCE(ended_at, ?2) WHERE id = ?1",
             params![batch, self.now().0],

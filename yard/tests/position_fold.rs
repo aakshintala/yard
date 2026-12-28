@@ -408,7 +408,7 @@ impl Model {
                 | Event::Fixed { commit, .. } => model.head = Some(commit.clone()),
                 // A merge of main changes no reviewed code unless its
                 // `merge.resolved` (below) says it does.
-                Event::MainMerged { commit }
+                Event::MainMerged { commit, .. }
                 | Event::MainMergedBeforeRerun { commit, .. }
                 | Event::MergeRepaired { commit, .. } => {
                     if model.head.is_some() && model.head == model.latest_read {
@@ -1036,6 +1036,7 @@ impl World {
                     commit,
                     failed: Vec::new(),
                     check_failed: Vec::new(),
+                    carried: false,
                 }
             }
             Step::RerunCi => {
@@ -1097,7 +1098,10 @@ impl World {
             Step::MergeMain => {
                 let commit = self.commit("m");
                 self.git_head = Some(commit.clone());
-                Event::MainMerged { commit }
+                Event::MainMerged {
+                    commit,
+                    carried: false,
+                }
             }
             Step::Review => {
                 let kind = match (
@@ -1331,7 +1335,10 @@ fn any_event(rng: &mut Rng) -> Event {
                 attempt: 2,
             }],
         },
-        13 => Event::MainMerged { commit },
+        13 => Event::MainMerged {
+            commit,
+            carried: false,
+        },
         14 => Event::FlakeSeen {
             test: "a".to_string(),
             commit,
@@ -1468,6 +1475,7 @@ fn any_event(rng: &mut Rng) -> Event {
             commit,
             failed: Vec::new(),
             check_failed: vec!["format:src/lib.rs".to_string()],
+            carried: false,
         },
         39 => Event::CheckLost {
             job,
@@ -2034,7 +2042,10 @@ fn the_unread_head_check_fails_on_a_merge_of_a_commit_by_hand() {
     ));
     // A merge of main on the read head counts as read.
     let mut events = reviewed(&[]);
-    events.push(Event::MainMerged { commit: sha("m1") });
+    events.push(Event::MainMerged {
+        commit: sha("m1"),
+        carried: false,
+    });
     events.extend(shipped("m1"));
     assert!(holds(
         &AN_UNREAD_HEAD_NEVER_MERGES,

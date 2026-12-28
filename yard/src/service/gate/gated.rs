@@ -1,6 +1,7 @@
 //! The job runner that starts jobs through the build and job caps.
 
 use super::*;
+use crate::ports::job_runner::Fill;
 
 /// A job runner whose builds and checks never start over the cap, and that
 /// starts no job for a ticket past the spend brake.
@@ -50,6 +51,11 @@ pub struct Gated<'a> {
     /// a job already running finishes, but no job starts after the pause
     /// (settings.md, "A pause for one repo").
     pub paused: &'a dyn Fn() -> Option<String>,
+}
+
+/// The [`Fill`] of a start whose spec is already whole.
+fn filled(_: &mut JobSpec) -> Result<(), PortError> {
+    Ok(())
 }
 
 impl Gated<'_> {
@@ -272,6 +278,11 @@ fn failed(message: String) -> PortError {
 }
 
 impl JobRunner for Gated<'_> {
+    fn await_stop(&self, ticket: TicketId) {
+        drop(self.starts.start(ticket));
+        self.jobs.await_stop(ticket);
+    }
+
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         self.jobs.pick(spec)
     }
@@ -320,7 +331,29 @@ impl JobRunner for Gated<'_> {
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        self.launch(key, spec, |spec, route| {
+        self.start_within(key, spec, self.queue)
+    }
+
+    fn start_within(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        bound: Duration,
+    ) -> Result<JobHandle, PortError> {
+        self.launch(key, spec, bound.min(self.queue), &filled, |spec, route| {
+            self.jobs.start_routed(key, spec, route)
+        })
+    }
+
+    fn start_filled(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        bound: Option<Duration>,
+        fill: &Fill,
+    ) -> Result<JobHandle, PortError> {
+        let bound = bound.map_or(self.queue, |bound| bound.min(self.queue));
+        self.launch(key, spec, bound, fill, |spec, route| {
             self.jobs.start_routed(key, spec, route)
         })
     }
@@ -382,8 +415,21 @@ impl JobRunner for Gated<'_> {
         spec: &JobSpec,
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
-        self.launch(key, spec, |spec, route| {
+        self.launch(key, spec, self.queue, &filled, |spec, route| {
             self.jobs.resume_routed(key, from, spec, prompt, route)
+        })
+    }
+
+    fn resume_filled(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        fill: &Fill,
+    ) -> Result<JobHandle, PortError> {
+        self.launch(key, spec, self.queue, fill, |spec, route| {
+            let news = spec.lane.news.as_deref().unwrap_or_default();
+            self.jobs.resume_routed(key, from, spec, news, route)
         })
     }
 
@@ -543,8 +589,26 @@ impl Gated<'_> {
         &self,
         key: &str,
         spec: &JobSpec,
+        queue: Duration,
+        fill: &Fill,
         go: impl FnOnce(&JobSpec, Option<bool>) -> Result<JobHandle, PortError>,
     ) -> Result<JobHandle, PortError> {
+        if self
+            .store
+            .pause()
+            .map_err(|error| failed(format!("reading the global pause: {error}")))?
+            .is_some()
+        {
+            return Err(PortError::RateLimited {
+                port: "yardd",
+                wait: self.retry,
+                message: format!(
+                    "launching is paused, so the {} job waits for `yard resume`",
+                    spec.kind
+                ),
+                held_by: HeldBy::Paused,
+            });
+        }
         if let Some(repo) = (self.paused)() {
             return Err(PortError::RateLimited {
                 port: "yardd",
@@ -638,7 +702,7 @@ impl Gated<'_> {
             };
             match self.slots.take_refreshing_marked(
                 key,
-                self.queue,
+                queue,
                 &need,
                 &noted,
                 &mut || false,
@@ -752,7 +816,12 @@ impl Gated<'_> {
                 }
             }
         }
-        let started = {
+        // The job is let through: what only a starting job reads is read now,
+        // outside the fence, so a slow read holds back no Stop.
+        let mut spec_filled = spec.clone();
+        let filling = fill(&mut spec_filled);
+        let spec = &spec_filled;
+        let started = filling.and_then(|()| {
             let _fence = self.starts.start(spec.ticket);
             // A slot may have been waited on: the claim may have gone since.
             let ready = match slot {
@@ -782,7 +851,7 @@ impl Gated<'_> {
                         route,
                     )
                 })
-        };
+        });
         match started {
             Ok(handle) => {
                 // A build slot kept for the ticket is its job's to claim.

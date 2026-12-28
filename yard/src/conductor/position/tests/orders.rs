@@ -226,6 +226,7 @@ fn step_moves(shape: Shape, events: &[Event], facts: &Facts, run: Step) -> Vec<M
                     commit: new.clone(),
                     failed: Vec::new(),
                     check_failed: vec!["a_test".to_string()],
+                    carried: false,
                 };
                 let conflict = Event::MergeRepairStarted {
                     main: sha("main"),
@@ -415,6 +416,7 @@ fn step_moves(shape: Shape, events: &[Event], facts: &Facts, run: Step) -> Vec<M
                 commit: new,
                 failed: Vec::new(),
                 check_failed: Vec::new(),
+                carried: false,
             };
             vec![
                 failure("CI failed", vec![failed]),
@@ -461,7 +463,13 @@ fn step_moves(shape: Shape, events: &[Event], facts: &Facts, run: Step) -> Vec<M
                 check_failed: Vec::new(),
             };
             vec![
-                step("main merged", vec![Event::MainMerged { commit: new }]),
+                step(
+                    "main merged",
+                    vec![Event::MainMerged {
+                        commit: new,
+                        carried: false,
+                    }],
+                ),
                 step("main conflicts", vec![started]),
             ]
         }
@@ -615,7 +623,7 @@ impl Proof {
             }
             // Exception, a clean merge of main keeps its reviews
             // (conductor-holes.md:21).
-            Event::MainMerged { commit }
+            Event::MainMerged { commit, .. }
             | Event::MainMergedBeforeRerun { commit, .. }
             | Event::MergeRepaired { commit, .. } => self.head = Some(commit.clone()),
             // Exception, a resolution needs only its own review

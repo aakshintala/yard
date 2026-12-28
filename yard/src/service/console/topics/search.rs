@@ -129,7 +129,7 @@ fn words_of(q: &str) -> Result<Vec<String>, ()> {
 
 /// The words of a read's `q` parameter; none without one or past the
 /// bounds.
-pub fn words_in(query: &str) -> Vec<String> {
+pub(crate) fn words_in(query: &str) -> Vec<String> {
     query
         .split('&')
         .filter_map(|pair| pair.strip_prefix("q="))
@@ -217,7 +217,7 @@ fn name_of(name: &str) -> &'static str {
 }
 
 /// `GET /api/search`; `Err` names a parameter whose value it does not know.
-pub fn answer(
+pub(crate) fn answer(
     store: &Store,
     roles: &[&str],
     query: &str,
@@ -325,7 +325,7 @@ fn ticket_json(hit: &TicketHit) -> Value {
 /// `GET /api/topics/{id}?q=`: `value`, the thread's read, with
 /// `"matches"`: its posts holding a word of the query, oldest first; none
 /// for a query under 2 bytes.
-pub fn with_matches(
+pub(crate) fn with_matches(
     store: &Store,
     mut value: Value,
     words: &[String],

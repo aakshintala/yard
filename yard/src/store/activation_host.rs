@@ -10,21 +10,21 @@ const KEY: &str = "activation-host-held";
 
 impl Store {
     /// Name the local activation runner, independently of the lane worker.
-    pub fn set_activation_host(&self, host: &str) -> Result<(), StoreError> {
+    pub(crate) fn set_activation_host(&self, host: &str) -> Result<(), StoreError> {
         self.conn
             .execute("UPDATE activation_host SET host = ?1", [host])?;
         Ok(())
     }
 
     /// No activation, including a manual start, may launch while held.
-    pub fn activations_held(&self) -> Result<bool, StoreError> {
+    pub(crate) fn activations_held(&self) -> Result<bool, StoreError> {
         Ok(self
             .conn
             .query_row("SELECT held FROM activation_host", [], |row| row.get(0))?)
     }
 
     /// Explicit resume, config reload and yardd restart all reset the streak.
-    pub fn resume_activations(&self) -> Result<(), StoreError> {
+    pub(crate) fn resume_activations(&self) -> Result<(), StoreError> {
         self.joined(|| {
             self.conn
                 .execute("UPDATE activation_host SET failures = 0, held = 0", [])?;

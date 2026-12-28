@@ -186,13 +186,17 @@ fn a_merge_before_a_rerun_keeps_the_lane_s_job_with_a_repair_of_its_own() {
         commit: sha("m1"),
         failed: Vec::new(),
         check_failed: Vec::new(),
+        carried: false,
     });
     let facts = Facts::fold(&events);
     assert_eq!(facts.head, Some(sha("m1")));
     assert_eq!(facts.head_job, Some(JobKind::Build));
     assert!(!facts.repaired);
     // A merge for a conflicting read keeps the present rule: no job.
-    events.push(Event::MainMerged { commit: sha("m2") });
+    events.push(Event::MainMerged {
+        commit: sha("m2"),
+        carried: false,
+    });
     assert_eq!(Facts::fold(&events).head_job, None);
 }
 
@@ -326,6 +330,7 @@ fn a_conflict_at_the_ci_wait_merges_main_every_time() {
         match n % 2 {
             0 => events.push(Event::MainMerged {
                 commit: sha(commit),
+                carried: false,
             }),
             _ => events.extend(repaired_merge(commit)),
         }
@@ -431,10 +436,16 @@ fn a_merge_repair_runs_whatever_the_pr_shows_and_its_resolution_is_reviewed() {
 #[test]
 fn a_second_merge_of_main_does_not_hide_the_first_ones_unread_resolution() {
     let mut events = up_to_review(&[]);
-    events.push(Event::MainMerged { commit: sha("h1") });
+    events.push(Event::MainMerged {
+        commit: sha("h1"),
+        carried: false,
+    });
     events.push(resolved("h1", &[], &["src/a.rs"]));
     // CI is still pending on h1 when main moves again.
-    events.push(Event::MainMerged { commit: sha("h2") });
+    events.push(Event::MainMerged {
+        commit: sha("h2"),
+        carried: false,
+    });
     events.push(resolved("h2", &["src/b.rs"], &["src/b.rs"]));
     let facts = Facts::fold(&events);
     let commits: Vec<_> = facts.resolution.iter().map(|r| r.commit.clone()).collect();
@@ -451,7 +462,10 @@ fn a_second_merge_of_main_does_not_hide_the_first_ones_unread_resolution() {
 #[test]
 fn a_clean_merge_of_main_starts_no_review_and_its_commit_is_the_head() {
     let mut events = up_to_review(&[]);
-    events.push(Event::MainMerged { commit: sha("m1") });
+    events.push(Event::MainMerged {
+        commit: sha("m1"),
+        carried: false,
+    });
     assert_eq!(Facts::fold(&events).head, Some(sha("m1")));
     assert_eq!(at(&events, None), Position::Run(Step::Check));
     events.extend(shipped("m1"));
@@ -462,11 +476,15 @@ fn a_clean_merge_of_main_starts_no_review_and_its_commit_is_the_head() {
 #[test]
 fn a_merge_of_main_edited_by_hand_gets_a_resolution_review_whose_findings_are_fixed() {
     for event in [
-        Event::MainMerged { commit: sha("h1") },
+        Event::MainMerged {
+            commit: sha("h1"),
+            carried: false,
+        },
         Event::MainMergedBeforeRerun {
             commit: sha("h1"),
             failed: Vec::new(),
             check_failed: Vec::new(),
+            carried: false,
         },
     ] {
         let mut events = up_to_review(&[]);
@@ -765,6 +783,7 @@ fn a_check_repair_after_the_verify_is_reviewed_before_merge() {
         commit: sha("m1"),
         failed: Vec::new(),
         check_failed: Vec::new(),
+        carried: false,
     });
     events.push(Event::CheckFailed {
         job: JobId(7),
@@ -801,7 +820,10 @@ fn a_conflict_at_the_merge_step_merges_main_and_comes_back_with_no_new_review() 
         Position::Run(Step::MergeMain)
     );
 
-    events.push(Event::MainMerged { commit: sha("m1") });
+    events.push(Event::MainMerged {
+        commit: sha("m1"),
+        carried: false,
+    });
     assert_eq!(at(&events, None), Position::Run(Step::Check));
     events.extend(shipped("m1"));
     let green = pr_read("m1", PrState::Open, &[CheckState::Passed]);
@@ -809,7 +831,10 @@ fn a_conflict_at_the_merge_step_merges_main_and_comes_back_with_no_new_review() 
 
     // No cap: after more clean merges and a repair, the next conflict
     // still merges main.
-    events.push(Event::MainMerged { commit: sha("m2") });
+    events.push(Event::MainMerged {
+        commit: sha("m2"),
+        carried: false,
+    });
     events.extend(shipped("m2"));
     events.extend(repaired_merge("r1"));
     events.extend(shipped("r1"));
@@ -969,6 +994,7 @@ fn merged_after_a_failure(tests: &[&str]) -> Vec<Event> {
         commit: sha("m1"),
         failed: tests.iter().map(|test| test.to_string()).collect(),
         check_failed: Vec::new(),
+        carried: false,
     });
     events
 }

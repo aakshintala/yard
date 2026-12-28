@@ -11,7 +11,7 @@ use crate::config::{Generated, Glob};
 use crate::ports::git::{FileLines, MovedLines};
 
 /// Files never counted, in every repo: lockfiles and snapshot files.
-pub const UNCOUNTED: [&str; 5] = [
+pub(crate) const UNCOUNTED: [&str; 5] = [
     "Cargo.lock",
     "package-lock.json",
     "yarn.lock",
@@ -23,16 +23,16 @@ pub const UNCOUNTED: [&str; 5] = [
 /// once; how many moved lines that counted once; and each counted path's
 /// added plus deleted lines, moves counted on both sides, biggest first.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Size {
-    pub lines: u32,
-    pub moved: u32,
-    pub paths: Vec<(String, u32)>,
+pub(crate) struct Size {
+    pub(crate) lines: u32,
+    pub(crate) moved: u32,
+    pub(crate) paths: Vec<(String, u32)>,
 }
 
 impl Size {
     /// The paths as the park's `seen` names them: `a.rs (900), b.rs (300)`,
     /// at most `most`, then how many more.
-    pub fn named_paths(&self, most: usize) -> String {
+    pub(crate) fn named_paths(&self, most: usize) -> String {
         let mut named: Vec<String> = self
             .paths
             .iter()
@@ -47,7 +47,7 @@ impl Size {
 }
 
 /// Whether `path` is left out of the size: a `generated` path or a built-in one.
-pub fn uncounted(path: &str, generated: &[Generated]) -> bool {
+pub(crate) fn uncounted(path: &str, generated: &[Generated]) -> bool {
     Generated::matching(generated, path).is_some()
         || UNCOUNTED
             .iter()
@@ -60,7 +60,7 @@ pub fn uncounted(path: &str, generated: &[Generated]) -> bool {
 /// and once added, counts once: `moved` (`Git::moved_lines`) gives each
 /// file's moved lines, and the lesser of the counted files' moved removals
 /// and moved additions is taken off the total (t-1151).
-pub fn size(files: &[FileLines], moved: &[MovedLines], generated: &[Generated]) -> Size {
+pub(crate) fn size(files: &[FileLines], moved: &[MovedLines], generated: &[Generated]) -> Size {
     let mut paths: Vec<(String, u32)> = files
         .iter()
         .filter(|file| !uncounted(&file.path, generated))

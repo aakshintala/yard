@@ -36,7 +36,7 @@ pub fn stop_headline(ticket: TicketId, by: &str, why: &str) -> String {
 /// why; nothing when no job was stopped or that role is the stopper.
 /// The post's first line is [`stop_headline`]; the rest of its body holds
 /// the whole of `why`.
-pub fn report_stop(
+pub(crate) fn report_stop(
     store: &Store,
     ticket: TicketId,
     by: &str,
@@ -96,7 +96,7 @@ pub(super) fn report_recorded_stop(
 }
 
 /// The reason a stop gives, trimmed; blank is a usage error.
-pub fn stop_why(why: &str) -> Result<&str, CliError> {
+pub(crate) fn stop_why(why: &str) -> Result<&str, CliError> {
     match why.trim() {
         "" => Err(CliError::Usage(
             "give --why: why the job is stopped".to_string(),
@@ -110,7 +110,7 @@ pub fn stop_why(why: &str) -> Result<&str, CliError> {
 /// it to the role that takes the `stopped` park. For a stop that parks the ticket itself (`yard lane stop`
 /// and the console's Stop): the jobs are stopped by the caller afterwards.
 /// Returns the jobs recorded, and a warning when the report could not be posted: the stop stands, so it is no error.
-pub fn record_lane_stop(
+pub(crate) fn record_lane_stop(
     store: &Store,
     ticket: TicketId,
     by: &str,
@@ -406,7 +406,7 @@ fn already_stopped(
 /// `yard set` and `yard settings`, as `by` (`docs/design/settings.md`).
 /// yardd's own config is the file's: the value in force is read from the
 /// store at each use.
-pub fn settings_command(
+pub(crate) fn settings_command(
     command: &Command,
     store: &Store,
     config: &Config,

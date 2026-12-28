@@ -307,7 +307,11 @@ fn status_names_a_conflict_waiting_on_an_overlapping_ticket() {
 /// new` records the filer, which takes a `questions` park.
 #[test]
 fn status_lists_parks_with_taker_and_a_park_move_changes_the_taker() {
-    let world = World::new("parks-status");
+    let (charter, role) = super::enforce::coordinator_role("parks-status");
+    let role = role
+        .replace("[roles.coordinator]", "[roles.flywheel]")
+        .replace("[roles]\n", "[roles]\nsweep_minutes = 15\n");
+    let world = World::with("parks-status", |text| text + &role);
     let filed = world.ask(&[
         "ticket",
         "new",
@@ -340,8 +344,8 @@ fn status_lists_parks_with_taker_and_a_park_move_changes_the_taker() {
     assert_eq!(
         status.value["parks"],
         json!([
-            {"ticket": asks.to_string(), "reason": "questions", "taker": "flywheel", "since": since(asks), "unparks": null},
-            {"ticket": red.to_string(), "reason": "ci_failed", "taker": "flywheel", "since": since(red), "unparks": null},
+            {"ticket": asks.to_string(), "reason": "questions", "taker": "flywheel", "since": since(asks), "unparks": null, "sweep_wait": {"since": 1_000_000, "at": 1_800_000}},
+            {"ticket": red.to_string(), "reason": "ci_failed", "taker": "flywheel", "since": since(red), "unparks": null, "sweep_wait": {"since": 1_300_000, "at": 1_800_000}},
         ])
     );
     assert!(
@@ -359,6 +363,11 @@ fn status_lists_parks_with_taker_and_a_park_move_changes_the_taker() {
         status.text
     );
 
+    assert!(
+        status.text.contains("\twaiting for sweep at ") && status.text.contains(" (waiting 1h 5m)"),
+        "{}",
+        status.text
+    );
     let red_id = red.to_string();
     world.ask(&[
         "park",
@@ -374,6 +383,8 @@ fn status_lists_parks_with_taker_and_a_park_move_changes_the_taker() {
     assert_eq!(world.last_event(red), "park.moved");
     let status = world.ask(&["status"]);
     assert_eq!(status.value["parks"][1]["taker"], "switchyard");
+    assert!(status.value["parks"][1]["sweep_wait"].is_null());
+    std::fs::remove_file(charter).unwrap();
 
     world.ask(&["unpark", &red_id, "--by", "switchyard", "--why", "go on"]);
     let status = world.ask(&["status"]);

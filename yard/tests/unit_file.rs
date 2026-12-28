@@ -110,7 +110,7 @@ fn the_mac_runs_its_own_users_under_launchd_with_a_config_that_parses() {
         .expect("the Mac section has no worker.toml");
     let config = yard::worker::WorkerConfig::parse(toml, Path::new("/etc/yard")).unwrap();
     assert!(!config.only_marked);
-    assert_eq!(config.refuse_harness, ["muse"]);
+    assert!(config.refuse_harness.is_empty());
     let path: Vec<_> = config.path.split(':').collect();
     assert!(path.contains(&"/var/lib/yard-lane/.local/bin"));
     assert!(

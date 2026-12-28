@@ -13,29 +13,29 @@ use crate::types::{Priority, TicketId};
 /// red at `commit` in run `run` failing `tests` (`docs/design/pipeline.md`,
 /// section 5, "A red main files its fix"). `{commit, run, tests}`. Not a
 /// conductor event; it annotates the record.
-pub const MAIN_FIX_FILED: &str = "main_fix.filed";
+pub(crate) const MAIN_FIX_FILED: &str = "main_fix.filed";
 /// On the fix ticket's record: a later red run of main at `commit` that failed
 /// some of the same names was noted on the open fix with a `yard note`.
 /// `{commit, run, tests}`, `tests` the names new to its list. Not a conductor
 /// event; it annotates the record.
-pub const MAIN_FIX_NOTED: &str = "main_fix.noted";
+pub(crate) const MAIN_FIX_NOTED: &str = "main_fix.noted";
 
 /// A ticket yardd filed for a red main.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MainFix {
-    pub ticket: TicketId,
+pub(crate) struct MainFix {
+    pub(crate) ticket: TicketId,
     /// Every failing name its filing and its notes gave, each once, in the
     /// order they came.
-    pub tests: Vec<String>,
+    pub(crate) tests: Vec<String>,
     /// Open and still marked `fixes_main`: the only kind a red run adds to.
-    pub open: bool,
+    pub(crate) open: bool,
 }
 
 impl Store {
     /// Whether the red run of `repo`'s main named `run` (its head and the
     /// Actions runs and attempts that failed) was filed or noted on some
     /// ticket already.
-    pub fn main_run_filed(&self, repo: &str, run: &str) -> Result<bool, StoreError> {
+    pub(crate) fn main_run_filed(&self, repo: &str, run: &str) -> Result<bool, StoreError> {
         let found: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM events e JOIN tickets t ON t.id = e.ticket_id
              WHERE e.name IN (?1, ?2) AND t.repo = ?3
@@ -48,7 +48,7 @@ impl Store {
 
     /// Every ticket of `repo` yardd filed for a red main, oldest first, with
     /// its list of failing names.
-    pub fn main_fixes(&self, repo: &str) -> Result<Vec<MainFix>, StoreError> {
+    pub(crate) fn main_fixes(&self, repo: &str) -> Result<Vec<MainFix>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT t.id, t.state, t.fixes_main_at IS NOT NULL, e.payload
              FROM events e JOIN tickets t ON t.id = e.ticket_id
@@ -95,7 +95,7 @@ impl Store {
     /// ticket filed by yardd, urgent and marked `fixes_main` with `why`, and
     /// [`MAIN_FIX_FILED`] naming the run and its failing `tests`. `None`,
     /// writing nothing, when the run was filed or noted already.
-    pub fn file_main_fix(
+    pub(crate) fn file_main_fix(
         &self,
         new: &NewTicket,
         commit: &str,
@@ -120,7 +120,7 @@ impl Store {
     /// `text` as a `yard note` from yardd, and [`MAIN_FIX_NOTED`] naming the
     /// run and the names `added` to the ticket's list. False, writing
     /// nothing, when the run was filed or noted already.
-    pub fn note_main_fix(
+    pub(crate) fn note_main_fix(
         &self,
         ticket: TicketId,
         commit: &str,
