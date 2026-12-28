@@ -82,15 +82,29 @@ impl Nav {
         }
     }
 
-    /// Each name with a picture, and its hash: the roles, the retired ones, then the owner.
-    pub fn pictures(&self) -> Vec<(&str, &str)> {
+    /// The content hash of what is drawn small for `name`: its close-up when it has one, else
+    /// its picture.
+    pub fn drawn(&self, name: &str) -> Option<&str> {
+        let small = self.role(name).and_then(|r| r.small.as_deref());
+        small
+            .filter(|_| name != "owner")
+            .or_else(|| self.picture(name))
+    }
+
+    /// Each name with a picture, the hash drawn small and whether that is a close-up: the roles,
+    /// the retired ones, then the owner.
+    pub fn pictures(&self) -> Vec<(&str, &str, bool)> {
         let roles = self
             .roles
             .iter()
             .chain(&self.retired)
-            .filter_map(|(name, r)| Some((name.as_str(), r.picture.as_deref()?)));
+            .filter_map(|(name, r)| {
+                let small = r.small.as_deref();
+                let hash = small.or(r.picture.as_deref())?;
+                Some((name.as_str(), hash, small.is_some()))
+            });
         roles
-            .chain(self.owner.picture.as_deref().map(|h| ("owner", h)))
+            .chain(self.owner.picture.as_deref().map(|h| ("owner", h, false)))
             .collect()
     }
 }
@@ -180,6 +194,9 @@ pub struct Role {
     /// The content hash of the role's picture (Amendment 2026-12-05 (6)).
     #[serde(default)]
     pub picture: Option<String>,
+    /// The content hash of the close-up drawn in its place at small sizes (t-2741).
+    #[serde(default)]
+    pub small: Option<String>,
 }
 
 /// The owner's own entry.
@@ -260,7 +277,10 @@ mod tests {
         assert_eq!(nav.picture("design"), Some("d1"));
         assert_eq!(nav.picture("owner"), Some("0a"));
         assert_eq!(nav.picture("surveyor"), None);
-        assert_eq!(nav.pictures(), [("design", "d1"), ("owner", "0a")]);
+        assert_eq!(
+            nav.pictures(),
+            [("design", "d1", false), ("owner", "0a", false)]
+        );
     }
 
     #[test]
@@ -271,7 +291,7 @@ mod tests {
         }});
         let nav: Nav = serde_json::from_value(body).unwrap();
         assert_eq!(nav.picture("surveyor2"), Some("e1"));
-        assert_eq!(nav.pictures(), [("surveyor2", "e1")]);
+        assert_eq!(nav.pictures(), [("surveyor2", "e1", false)]);
         assert_eq!(nav.mark("surveyor2").unwrap().glyph, "key");
         assert_eq!(nav.display_names()["surveyor2"], "Lantern");
         assert!(!nav.role_ids().contains("surveyor2"));
