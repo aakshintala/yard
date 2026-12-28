@@ -325,8 +325,11 @@ pub(super) fn entry_with(
             super::direct::markdown_text(&excerpt, None, tick.as_ref(), below, at, nav, k)
         }
     });
-    // A tick with no word to follow is the entry's lowest part, under its files.
+    // A tick with no word to follow is the entry's lowest part, under its files; after a cut
+    // text's "…" it stands right under that text, above "Show more" and the files.
     let own = tick.as_ref().filter(|_| !ticked);
+    let cut = r.root_more && opened.is_none();
+    let (after_cut, own) = if cut { (own, None) } else { (None, own) };
     let lone = alone && own.is_none();
     let root_is_foot = lone && !r.root_more && !r.root_edited && files.is_none();
     let mut body = col()
@@ -341,7 +344,8 @@ pub(super) fn entry_with(
                     about::link(format!("about-{}", r.id), ticket, words, false, k, phone)
                 }),
         )
-        .child(if root_is_foot { foot(root) } else { root });
+        .child(if root_is_foot { foot(root) } else { root })
+        .children(after_cut.map(|tick| tick.own_line(k)));
     if r.root_edited {
         let mark = crate::ui::thread::history::mark(r.id, r.id, k, phone);
         // Under the text, so it is the foot of an entry that draws nothing lower.
@@ -591,6 +595,12 @@ mod tests {
                     row["root_text"] = "Run this:\n\n```\ncargo test\n```".into()
                 }),
                 (802, &|row| row["root_files"] = image.clone()),
+                // Cut inside a code block.
+                (803, &|row| {
+                    row["root_text"] = "Run this:\n\n```\ncargo test".into();
+                    row["root_more"] = true.into();
+                    row["root_files"] = image.clone();
+                }),
             ],
         );
         let rt = opened(&fake, MAC, "channel-eval");
@@ -599,6 +609,11 @@ mod tests {
         let file = format!("file-{}", image[0]["id"]);
         let file = element(&rt, &file).unwrap().rect;
         assert!(element(&rt, "tick-802").unwrap().rect[1] >= file[1] + file[3]);
+        // The cut text's tick stands under its block, above "Show more" and the image.
+        assert!(!inside(&rt, "tick-803", "body-803"));
+        let tick = element(&rt, "tick-803").unwrap().rect;
+        let more = element(&rt, "more-803").unwrap().rect;
+        assert!(tick[1] + tick[3] <= more[1] + 0.5, "{tick:?} {more:?}");
     }
 
     #[test]
