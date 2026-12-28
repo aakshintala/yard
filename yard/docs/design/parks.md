@@ -23,6 +23,8 @@ Yard is sized for a project that merges about 30 tickets a day. At that volume a
 3. There is no lane agent. The taker is a role, and a role sends a lane back to work with `yard unpark --note` (section 3).
 4. A park nobody acts on reaches the owner once, after a set time (section 4).
 
+A start hold on a parked ticket with no unfinished job releases the park even when the ticket keeps its claim (move.md section 3); the hold keeps it from starting again until it ends.
+
 ## 1. Waits and parks
 
 The rule for the conductor and for every new failure it learns to see:
@@ -449,7 +451,7 @@ Where roles share `yardd`'s account. A role's session that runs under `yardd`'s 
 
 | Rule | Detail |
 |---|---|
-| Stale | A park whose taker has not acted on it for `[parks] stale_hours` (default 4, at least 1). An action is a record on the ticket the taker wrote (an unpark, answer, move or ruling) since the notice was written, or a post in a park thread of old; the clock starts with the notice. While a stop's `--until` is pending (section 2) the park is not stale; when the trigger ends without unparking because it can no longer fire, the clock starts then. Measured by action, not by posts alone, since a park has no thread. A stale park's alert goes to the taker's backup first (Who is alerted, below), and a park that stands 24 hours reaches the owner whatever a role says (A day parked) |
+| Stale | A park whose taker has not acted on it for `[parks] stale_hours` (default 4, at least 1). A held ticket raises no stale alert, and any open stale alert is resolved while the hold stands, including for a park that coexists with an older hold. An action is a record on the ticket the taker wrote (an unpark, answer, move or ruling) since the notice was written, or a post in a park thread of old; the clock starts with the notice. While a stop's `--until` is pending (section 2) the park is not stale; when the trigger ends without unparking because it can no longer fire, the clock starts then. Measured by action, not by posts alone, since a park has no thread. A stale park's alert goes to the taker's backup first (Who is alerted, below), and a park that stands 24 hours reaches the owner whatever a role says (A day parked) |
 | The owner's park | A park whose taker is `owner` is skipped: it is already in the owner's Needs you, and the absent test means nothing for the owner (D-149-1) |
 | The owner holds the move | While a question or post a role sent the owner on the park's ticket, or in the topic the ticket was filed from, is open, the park is not stale and gets no alert: the owner already sees the question in Needs you, and the taker waits on the answer. A question is open until it is answered, a post until the owner writes after it in its topic, and either until its topic is settled (answered, or withdrawn by `yardd`'s resolution). When it ends, the clock restarts from that moment and runs its full limit, so the taker gets the 4 hours or 30 minutes to act on the answer, and one alert is allowed for the restarted clock though the park was alerted before (t-1229, D-1229-1) |
 | A taker that keeps failing | While a failed-twice alert about the taker's role is open, its parks raise no stale alert: a park that would have gone stale is counted on that alert instead (console-api.md, A role that keeps failing). When the alert ends, the clock of each of the role's parks restarts from that moment and runs its full limit, and one alert is allowed for the restarted clock though the park was alerted before (t-1369) |
