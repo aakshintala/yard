@@ -14,6 +14,10 @@ pub fn route(state: &mut State, request: &Request, rest: &[&str]) -> Answer {
     match (method, rest) {
         ("GET", ["issues"]) => (200, page(request, state.issues.clone())),
         ("POST", ["issues"]) => file(state, &request.body),
+        ("GET", ["issues", "comments"]) => {
+            let comments = state.comments.values().flatten().cloned().collect();
+            (200, page(request, comments))
+        }
         ("GET", ["issues", "comments", id]) => match comment_at(state, id) {
             Some((number, at)) => (200, state.comments[&number][at].clone()),
             None => not_found(&request.path),
