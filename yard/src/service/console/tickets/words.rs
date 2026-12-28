@@ -496,6 +496,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         | Event::CheckWorktreeRemoved { .. }
         | Event::HostCheckLost { .. }
         | Event::HostCheckCompleted { .. }
+        | Event::HostCheckFailed { .. }
         | Event::BranchDeleted { .. }
         | Event::CheckCompared { .. }
         | Event::CheckMergeRepairGranted { .. }
