@@ -16,7 +16,7 @@ use crate::worker::{failed, key_ticket};
 /// What a launch's error starts its reason with when the tools version the
 /// job must run with is not on the host: the worker installs it again and
 /// retries, or fails naming it.
-pub const TOOLS_GONE: &str = "tools version gone: ";
+pub(crate) const TOOLS_GONE: &str = "tools version gone: ";
 
 impl Runner {
     /// The tools a job under `key` runs with, whose version must be on the

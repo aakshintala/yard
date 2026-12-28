@@ -8,7 +8,7 @@ impl LiveGit {
     /// Ask for the runner's result under the bare repository lock. `source`
     /// checks connection liveness after that wait, just as `push_bundled`
     /// does. No job-controlled configuration runs with the worker token.
-    pub fn push_bundled_job(
+    pub(crate) fn push_bundled_job(
         &self,
         repo: &str,
         job: i64,

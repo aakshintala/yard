@@ -1,12 +1,12 @@
 //! `GET /api/roles` and `GET /api/roles/{name}`.
 
-pub const ROLES: &[(&str, &str)] = &[
+pub(crate) const ROLES: &[(&str, &str)] = &[
     ("flywheel", fixture!("roles/flywheel.json")),
     ("surveyor", fixture!("roles/surveyor.json")),
     ("switchyard", fixture!("roles/switchyard.json")),
 ];
 
-pub fn serve(path: &str) -> Option<&'static str> {
+pub(crate) fn serve(path: &str) -> Option<&'static str> {
     if path == "/api/roles" {
         return Some(fixture!("roles.json"));
     }

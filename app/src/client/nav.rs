@@ -5,38 +5,38 @@ use serde::Deserialize;
 use super::{Fetch, ReadError};
 
 /// `GET <origin>/api/nav`.
-pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<Nav, ReadError> {
+pub(crate) fn get(fetch: &dyn Fetch, origin: &str) -> Result<Nav, ReadError> {
     super::read(fetch, &format!("{origin}/api/nav"))
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Nav {
-    pub needs_you: u32,
+pub(crate) struct Nav {
+    pub(crate) needs_you: u32,
     /// Answers roles recorded in the owner's name that wait to be confirmed.
     #[serde(default)]
-    pub pending_answers: u32,
-    pub merged_today: u32,
+    pub(crate) pending_answers: u32,
+    pub(crate) merged_today: u32,
     /// The tickets not closed, for Home's count; `None` from a `yardd` that does not send it.
     #[serde(default)]
-    pub open_tickets: Option<u32>,
-    pub works: Vec<Work>,
-    pub general: Counts,
-    pub direct: Vec<Direct>,
-    pub system: System,
+    pub(crate) open_tickets: Option<u32>,
+    pub(crate) works: Vec<Work>,
+    pub(crate) general: Counts,
+    pub(crate) direct: Vec<Direct>,
+    pub(crate) system: System,
     /// Each role's mark, for a role with no `direct` row.
     #[serde(default)]
-    pub roles: std::collections::BTreeMap<String, Role>,
+    pub(crate) roles: std::collections::BTreeMap<String, Role>,
     #[serde(default)]
-    pub owner: Owner,
+    pub(crate) owner: Owner,
     /// Roles no longer configured, for what they wrote; none from a `yardd` that does not send
     /// them. No mention, picker or list offers one.
     #[serde(default)]
-    pub retired: std::collections::BTreeMap<String, Role>,
+    pub(crate) retired: std::collections::BTreeMap<String, Role>,
 }
 
 impl Nav {
     /// The mark of `role`, when the nav gives one.
-    pub fn mark(&self, role: &str) -> Option<&Mark> {
+    pub(crate) fn mark(&self, role: &str) -> Option<&Mark> {
         self.role(role).map(|r| &r.mark).or_else(|| {
             self.direct
                 .iter()
@@ -52,12 +52,12 @@ impl Nav {
 
     /// Whether it names a role at all, configured or retired. One that names none tells nothing of
     /// the roles, so an open page keeps those it has.
-    pub fn names_a_role(&self) -> bool {
+    pub(crate) fn names_a_role(&self) -> bool {
         !self.roles.is_empty() || !self.retired.is_empty()
     }
 
     /// Every configured role, by id: those with a Direct row and those with only a mark.
-    pub fn role_ids(&self) -> std::collections::BTreeSet<&str> {
+    pub(crate) fn role_ids(&self) -> std::collections::BTreeSet<&str> {
         self.direct
             .iter()
             .map(|d| d.role.as_str())
@@ -66,7 +66,7 @@ impl Nav {
     }
 
     /// Each role with a display name, configured or retired: its id and the name.
-    pub fn display_names(&self) -> std::collections::BTreeMap<String, String> {
+    pub(crate) fn display_names(&self) -> std::collections::BTreeMap<String, String> {
         self.roles
             .iter()
             .chain(&self.retired)
@@ -75,7 +75,7 @@ impl Nav {
     }
 
     /// The content hash of the picture of `name`, a role or `owner`, when it has one.
-    pub fn picture(&self, name: &str) -> Option<&str> {
+    pub(crate) fn picture(&self, name: &str) -> Option<&str> {
         match name {
             "owner" => self.owner.picture.as_deref(),
             _ => self.role(name)?.picture.as_deref(),
@@ -84,7 +84,7 @@ impl Nav {
 
     /// The content hash of what is drawn small for `name`: its close-up when it has one, else
     /// its picture.
-    pub fn drawn(&self, name: &str) -> Option<&str> {
+    pub(crate) fn drawn(&self, name: &str) -> Option<&str> {
         let small = self.role(name).and_then(|r| r.small.as_deref());
         small
             .filter(|_| name != "owner")
@@ -93,7 +93,7 @@ impl Nav {
 
     /// Each name with a picture, the hash drawn small and whether that is a close-up: the roles,
     /// the retired ones, then the owner.
-    pub fn pictures(&self) -> Vec<(&str, &str, bool)> {
+    pub(crate) fn pictures(&self) -> Vec<(&str, &str, bool)> {
         let roles = self
             .roles
             .iter()
@@ -112,64 +112,64 @@ impl Nav {
 /// A channel. The app reads neither `keeper` nor `kind`, which an older `yardd` may still send:
 /// serde skips what the struct does not name, and the nav lists every channel in the order sent.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Work {
-    pub slug: String,
-    pub name: String,
+pub(crate) struct Work {
+    pub(crate) slug: String,
+    pub(crate) name: String,
     /// What belongs in it, in one line.
     #[serde(default)]
-    pub scope: String,
-    pub open: u32,
-    pub needs_you: u32,
+    pub(crate) scope: String,
+    pub(crate) open: u32,
+    pub(crate) needs_you: u32,
     #[serde(default)]
-    pub unread: u32,
+    pub(crate) unread: u32,
     #[serde(default)]
-    pub last_at: Option<i64>,
+    pub(crate) last_at: Option<i64>,
     /// A hidden channel is not listed (Amendment 2026-12-06 (10)).
     #[serde(default)]
-    pub hidden: bool,
+    pub(crate) hidden: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Counts {
-    pub open: u32,
-    pub needs_you: u32,
+pub(crate) struct Counts {
+    pub(crate) open: u32,
+    pub(crate) needs_you: u32,
     #[serde(default)]
-    pub unread: u32,
+    pub(crate) unread: u32,
     #[serde(default)]
-    pub last_at: Option<i64>,
+    pub(crate) last_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Direct {
-    pub role: String,
-    pub needs_you: u32,
+pub(crate) struct Direct {
+    pub(crate) role: String,
+    pub(crate) needs_you: u32,
     /// A session of the role is running on one of its Direct threads: a dot on its mark.
     #[serde(default)]
-    pub reading: bool,
+    pub(crate) reading: bool,
     #[serde(default)]
-    pub unread: u32,
+    pub(crate) unread: u32,
     /// The newest post in a Direct thread with the role; none when the owner has no thread
     /// with it.
     #[serde(default)]
-    pub last_at: Option<i64>,
+    pub(crate) last_at: Option<i64>,
     #[serde(default)]
-    pub mark: Option<Mark>,
+    pub(crate) mark: Option<Mark>,
     /// What the role's jobs say of it; none for a role not run as jobs.
     #[serde(default)]
-    pub state: Option<RoleState>,
+    pub(crate) state: Option<RoleState>,
 }
 
 /// A role's state under Direct (console-api.md, `direct[].state`).
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum RoleState {
+pub(crate) enum RoleState {
     Working,
     Idle,
     Stuck,
 }
 
 impl RoleState {
-    pub fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             RoleState::Working => "working",
             RoleState::Idle => "idle",
@@ -180,36 +180,36 @@ impl RoleState {
 
 /// A role's mark: a glyph and a colour, by name, from the console's `marks.json`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Mark {
-    pub glyph: String,
-    pub colour: String,
+pub(crate) struct Mark {
+    pub(crate) glyph: String,
+    pub(crate) colour: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Role {
+pub(crate) struct Role {
     /// The display name, when the role has set one (console-api.md, Display names).
     #[serde(default)]
-    pub name: Option<String>,
-    pub mark: Mark,
+    pub(crate) name: Option<String>,
+    pub(crate) mark: Mark,
     /// The content hash of the role's picture (Amendment 2026-12-05 (6)).
     #[serde(default)]
-    pub picture: Option<String>,
+    pub(crate) picture: Option<String>,
     /// The content hash of the close-up drawn in its place at small sizes (t-2741).
     #[serde(default)]
-    pub small: Option<String>,
+    pub(crate) small: Option<String>,
 }
 
 /// The owner's own entry.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-pub struct Owner {
+pub(crate) struct Owner {
     /// The content hash of the owner's picture.
     #[serde(default)]
-    pub picture: Option<String>,
+    pub(crate) picture: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct System {
-    pub state: String,
+pub(crate) struct System {
+    pub(crate) state: String,
 }
 
 #[cfg(test)]

@@ -21,22 +21,22 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// One calendar day: from `start` to just before `next`, which is 23 or 25
 /// hours later on a day the zone changes its offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Day {
+pub(crate) struct Day {
     /// The date, as days since 1970-01-01.
-    pub number: i64,
-    pub start: Timestamp,
+    pub(crate) number: i64,
+    pub(crate) start: Timestamp,
     /// The next day's start.
-    pub next: Timestamp,
+    pub(crate) next: Timestamp,
 }
 
 impl Day {
     /// The day `at` is in.
-    pub fn of<C: Clock + ?Sized>(clock: &C, at: Timestamp) -> Day {
+    pub(crate) fn of<C: Clock + ?Sized>(clock: &C, at: Timestamp) -> Day {
         Day::numbered(clock, (at.0 + clock.utc_offset_ms(at)).div_euclid(DAY_MS))
     }
 
     /// The day `number` days after 1970-01-01.
-    pub fn numbered<C: Clock + ?Sized>(clock: &C, number: i64) -> Day {
+    pub(crate) fn numbered<C: Clock + ?Sized>(clock: &C, number: i64) -> Day {
         Day {
             number,
             start: midnight(clock, number),
@@ -45,12 +45,12 @@ impl Day {
     }
 
     /// The day `YYYY-MM-DD` names; `None` when that is not a real date.
-    pub fn named<C: Clock + ?Sized>(clock: &C, date: &str) -> Option<Day> {
+    pub(crate) fn named<C: Clock + ?Sized>(clock: &C, date: &str) -> Option<Day> {
         parse_day(date).map(|utc| Day::numbered(clock, utc.0.div_euclid(DAY_MS)))
     }
 
     /// The day as `YYYY-MM-DD`.
-    pub fn date(&self) -> String {
+    pub(crate) fn date(&self) -> String {
         date_of_number(self.number)
     }
 }
@@ -76,7 +76,7 @@ fn midnight<C: Clock + ?Sized>(clock: &C, number: i64) -> Timestamp {
 /// for an end at midnight in the zone; otherwise the date and time there,
 /// `2026-12-25 4:00 pm PST`. Seconds and milliseconds are written when the
 /// end has them, `4:00:59 pm`, so the time shown is never before the end.
-pub fn hold_end<C: Clock + ?Sized>(clock: &C, until: Timestamp) -> String {
+pub(crate) fn hold_end<C: Clock + ?Sized>(clock: &C, until: Timestamp) -> String {
     let day = Day::of(clock, until);
     if day.start == until {
         return day.date();
@@ -113,32 +113,32 @@ pub(super) fn add_zone_date(conn: &Connection, clock: Arc<dyn Clock>) -> rusqlit
 
 impl Store {
     /// The day `at` is in, in the owner's time zone.
-    pub fn day_of(&self, at: Timestamp) -> Day {
+    pub(crate) fn day_of(&self, at: Timestamp) -> Day {
         Day::of(&*self.clock, at)
     }
 
     /// The day it is now.
-    pub fn today(&self) -> Day {
+    pub(crate) fn today(&self) -> Day {
         self.day_of(self.now())
     }
 
     /// The day `number` days after 1970-01-01.
-    pub fn day_numbered(&self, number: i64) -> Day {
+    pub(crate) fn day_numbered(&self, number: i64) -> Day {
         Day::numbered(&*self.clock, number)
     }
 
     /// The day `YYYY-MM-DD` names; `None` when that is not a real date.
-    pub fn day_named(&self, date: &str) -> Option<Day> {
+    pub(crate) fn day_named(&self, date: &str) -> Option<Day> {
         Day::named(&*self.clock, date)
     }
 
     /// The date of `at` in the owner's time zone, `YYYY-MM-DD`.
-    pub fn date_of(&self, at: Timestamp) -> String {
+    pub(crate) fn date_of(&self, at: Timestamp) -> String {
         self.day_of(at).date()
     }
 
     /// [`hold_end`] on the store's clock.
-    pub fn hold_end(&self, until: Timestamp) -> String {
+    pub(crate) fn hold_end(&self, until: Timestamp) -> String {
         hold_end(&*self.clock, until)
     }
 }
