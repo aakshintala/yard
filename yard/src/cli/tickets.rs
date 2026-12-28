@@ -702,6 +702,7 @@ pub(super) fn run_pass(
         kinds: crate::dispatcher::host_kinds(env.config, None),
     };
     let conductor = Conductor {
+        told_main_red: Default::default(),
         fresh: None,
         hosts: Some(&hosts),
         others: None,

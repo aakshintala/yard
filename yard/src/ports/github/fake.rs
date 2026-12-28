@@ -31,6 +31,7 @@ type RunActs = Vec<(&'static str, RunAttempt)>;
 /// unmergeable PR are different errors.
 pub struct FakeCodeHost {
     main_verdict_runs: super::main_run_cache::MainRunCache,
+    main_state: super::main_state_cache::MainStateCache,
     opened: RefCell<Vec<OpenPr>>,
     bodies: RefCell<Vec<(PrNumber, String)>>,
     titles: RefCell<Vec<(PrNumber, String)>>,
@@ -187,6 +188,7 @@ impl FakeCodeHost {
     pub fn new() -> FakeCodeHost {
         FakeCodeHost {
             main_verdict_runs: Default::default(),
+            main_state: Default::default(),
             opened: RefCell::new(Vec::new()),
             bodies: RefCell::new(Vec::new()),
             titles: RefCell::new(Vec::new()),
@@ -955,6 +957,8 @@ impl FakeCodeHost {
 
     /// Set what [`GitHub::base_ci`] answers. Green at first.
     pub fn set_base(&self, ci: BaseCi) {
+        // A test changing main stands for a reading that has since aged.
+        self.main_state.forget_all();
         self.base.set(ci);
     }
 
@@ -974,6 +978,8 @@ impl FakeCodeHost {
 
     /// [`FakeCodeHost::set_main_red`] on attempt `attempt` of run 9.
     pub fn set_main_red_attempt(&self, head: &str, failed: &[&str], attempt: u32) {
+        // A test changing main stands for a reading that has since aged.
+        self.main_state.forget_all();
         self.base.set(BaseCi::Red);
         let failed = failed.iter().map(|name| Check {
             name: name.to_string(),
@@ -1089,6 +1095,9 @@ impl Default for FakeCodeHost {
 }
 
 impl GitHub for FakeCodeHost {
+    fn main_state_cache(&self) -> Option<(&super::main_state_cache::MainStateCache, &str)> {
+        Some((&self.main_state, "main"))
+    }
     fn main_run_cache(&self) -> Option<&super::main_run_cache::MainRunCache> {
         Some(&self.main_verdict_runs)
     }
@@ -1271,11 +1280,12 @@ impl GitHub for FakeCodeHost {
 
     fn merge(
         &self,
-        _repo: &str,
+        repo: &str,
         pr: PrNumber,
         head: &CommitSha,
         squash: &Squash,
     ) -> Result<CommitSha, PortError> {
+        let _moved = self.main_state.forget_after(repo);
         if let Some(act) = self.before_merge.take() {
             act();
         }
@@ -1418,7 +1428,8 @@ impl GitHub for FakeCodeHost {
     /// Reruns once per commit, as the live port does: the failed checks on
     /// PRs at `commit` still on their run's first attempt go back to pending
     /// on its next. Every call reports the runs rerun on `commit`.
-    fn rerun_failed(&self, _repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
+    fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
+        let _moved = self.main_state.forget_after(repo);
         if let Some(answer) = self.next_rerun.take() {
             return Ok(answer);
         }
@@ -1502,10 +1513,11 @@ impl GitHub for FakeCodeHost {
     /// `commit` is listed in [`FakeCodeHost::reruns`] once per call.
     fn rerun_failed_jobs(
         &self,
-        _repo: &str,
+        repo: &str,
         commit: &CommitSha,
         runs: &[RunAttempt],
     ) -> Result<Rerun, PortError> {
+        let _moved = self.main_state.forget_after(repo);
         // A run past the attempt asked of took a rerun already: it is
         // reported at its attempt, as the live port does, and not rerun.
         let asked = |run: &RunAttempt| {
@@ -1708,7 +1720,8 @@ impl GitHub for FakeCodeHost {
         Ok(current)
     }
 
-    fn rerun_run(&self, _repo: &str, run: RunAttempt) -> Result<(), PortError> {
+    fn rerun_run(&self, repo: &str, run: RunAttempt) -> Result<(), PortError> {
+        let _moved = self.main_state.forget_after(repo);
         self.fix_runs.borrow_mut().1.push(("rerun", run));
         Ok(())
     }

@@ -4,25 +4,98 @@ use super::*;
 fn adopting_running_build_does_not_read_main_for_a_discarded_brief() {
     let world = World::new();
     let (ticket, _) = running_build(&world);
-    world.append(ticket, &Event::QuestionsAsked {
-        job: JobId(999),
-        questions: Vec::new(),
-        description: Default::default(),
-        warning: None,
-        node: None,
-    });
+    world.append(
+        ticket,
+        &Event::QuestionsAsked {
+            job: JobId(999),
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+            node: None,
+        },
+    );
     world.code_host.set_main_red("red", &["tests"]);
     world.code_host.queue_base_heads(&["sentinel"]);
     let waited = Cell::new(false);
     let wait = || {
         waited.set(true);
-        assert_eq!(world.code_host.base_head(REPO).unwrap(), Some(sha("sentinel")),
-            "adopting a running build must not read main to write a discarded brief");
+        assert_eq!(
+            world.code_host.base_head(REPO).unwrap(),
+            Some(sha("sentinel")),
+            "adopting a running build must not read main to write a discarded brief"
+        );
         Err(died())
     };
-    let jobs = Hooked { inner: &world.jobs, started: &|_| Ok(()), wait: &wait };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &|_| Ok(()),
+        wait: &wait,
+    };
     let _ = world.conductor_over("lane-a", &jobs).run(ticket);
     assert!(waited.get(), "the existing build should be adopted");
+}
+
+/// The same for a fix job and for the repair of a failed local check: only a job about to start has its brief's texts read.
+#[test]
+fn adopting_a_running_fix_or_check_repair_does_not_read_main_for_a_brief() {
+    for repair in [false, true] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        if repair {
+            let output = check_failures::local_failure(&["widgets::a"], &[]);
+            world.jobs.script(JobKind::Check, JobState::Failed, output);
+        } else {
+            let review = JobOutput::Review {
+                blocks_main: Vec::new(),
+                findings: vec![("a defect".to_string(), Cause::Implementation)],
+                notes: Vec::new(),
+            };
+            world
+                .jobs
+                .script(JobKind::Review, JobState::Succeeded, review);
+        }
+        let fixing = Cell::new(false);
+        let started = |kind| {
+            let repairs = world.jobs.started().pop().unwrap().repair.is_some();
+            fixing.set(if repair {
+                repairs
+            } else {
+                kind == JobKind::Fix
+            });
+            Ok(())
+        };
+        let wait = || match fixing.get() {
+            true => Err(died()),
+            false => Ok(()),
+        };
+        let jobs = Hooked {
+            inner: &world.jobs,
+            started: &started,
+            wait: &wait,
+        };
+        let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+        assert!(fixing.get(), "{:?}", world.record(ticket));
+
+        world.code_host.set_main_red("red", &["tests"]);
+        world.code_host.queue_base_heads(&["sentinel"]);
+        let waited = Cell::new(false);
+        let wait = || {
+            waited.set(true);
+            assert_eq!(
+                world.code_host.base_head(REPO).unwrap(),
+                Some(sha("sentinel")),
+                "repair: {repair}"
+            );
+            Err(died())
+        };
+        let jobs = Hooked {
+            inner: &world.jobs,
+            started: &|_| Ok(()),
+            wait: &wait,
+        };
+        let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+        assert!(waited.get(), "the existing fix should be adopted");
+    }
 }
 
 #[test]

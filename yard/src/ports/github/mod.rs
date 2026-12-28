@@ -4,6 +4,7 @@
 pub mod fake;
 pub mod live;
 pub mod main_run_cache;
+pub mod main_state_cache;
 pub mod redact;
 
 use std::sync::Arc;
@@ -1196,6 +1197,24 @@ pub trait GitHub {
         })
     }
 
+    /// The shared readings of main ([`main_state_cache`]) and the base
+    /// branch they are of, when this adapter supplies them. The adapter
+    /// drops a repo's on its own merge and rerun.
+    fn main_state_cache(&self) -> Option<(&main_state_cache::MainStateCache, &str)> {
+        None
+    }
+
+    /// Main of `repo` for [`main_state_cache`]: its CI, and unless that is
+    /// green its failed checks and head.
+    fn base_reading(&self, repo: &str) -> Result<main_state_cache::BaseReading, PortError> {
+        let ci = self.base_ci(repo)?;
+        let (failed, head) = match ci {
+            BaseCi::Green => (Vec::new(), None),
+            _ => (self.base_failed(repo)?, self.base_head(repo)?),
+        };
+        Ok(main_state_cache::BaseReading { ci, failed, head })
+    }
+
     /// Shared cache for main's run lists, when this adapter supplies one.
     fn main_run_cache(&self) -> Option<&main_run_cache::MainRunCache> {
         None
@@ -1612,6 +1631,14 @@ impl GitHub for ForTicket<'_> {
 
     fn run_jobs(&self, repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
         self.scoped(|github| github.run_jobs(repo, run))
+    }
+
+    fn main_state_cache(&self) -> Option<(&main_state_cache::MainStateCache, &str)> {
+        self.code_host.main_state_cache()
+    }
+
+    fn base_reading(&self, repo: &str) -> Result<main_state_cache::BaseReading, PortError> {
+        self.scoped(|github| github.base_reading(repo))
     }
 
     fn main_run_cache(&self) -> Option<&main_run_cache::MainRunCache> {
