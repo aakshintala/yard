@@ -343,6 +343,8 @@ impl Console {
                 | Target::Close(_)
                 | Target::Edit(_)
                 | Target::Note(_)
+                // A comment is talk on a ticket and approves nothing.
+                | Target::Comment(_)
                 | Target::Retract(_)
                 | Target::End(_)
                 | Target::Open
