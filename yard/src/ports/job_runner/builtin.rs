@@ -1683,6 +1683,17 @@ mod tests {
         // A session that has the pairs: plain commands, and the pairs name
         // the job's files through the conversation path.
         let conversation = Path::new("/state/.sessions/first");
+        // A resumed session created before the job-file pair keeps its keyed command.
+        let old = ending(&dir, &env, yard, Some(template), Some(conversation))
+            .unwrap()
+            .unwrap();
+        assert!(
+            old.job
+                .contains("BUILD '/bin/yard' slot run --job 't-1-build-1' -- <command>"),
+            "{}",
+            old.job
+        );
+        assert!(old.env.iter().all(|(name, _)| name != "YARD_SLOT_JOB_FILE"));
         // A new session records that its environment has the slot job file.
         fiber_env::lead_to(&dir, None).unwrap();
         let brief = include_str!("../../../briefs/ending.md");
