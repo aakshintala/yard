@@ -16,6 +16,7 @@
 //! Holds: the three reads and the pass that opens and closes them. Edit it
 //! for: a threshold, or what one of the three counts.
 
+use super::merge_stall::Histories;
 use super::*;
 use crate::store::{EventRow, OpenWait, Ticket, mark_bar};
 
@@ -385,8 +386,9 @@ impl Dispatcher {
     /// Called immediately before the activation engine, independently of
     /// the watch's once-a-minute throttle.
     pub(super) fn recheck_watch(&mut self) -> Result<(), StoreError> {
-        self.recheck_merge_stalls()?;
-        let holds = self.watch_holds(self.clock.now())?;
+        let tickets = self.open_histories()?;
+        self.recheck_merge_stalls(&tickets)?;
+        let holds = self.watch_holds(self.clock.now(), &tickets)?;
         self.idle_pending.retain(|name| holds.contains_key(name));
         self.idle_ready.retain(|name| holds.contains_key(name));
         for open in self.store.open_conditions()? {
@@ -414,10 +416,11 @@ impl Dispatcher {
     fn watch_selected(&mut self, only_idle: bool, allow_idle: bool) -> Result<(), StoreError> {
         let now = self.clock.now();
         self.second_review_late(now)?;
+        let tickets = self.open_histories()?;
         if !only_idle {
-            self.watch_merge_stall(now)?;
+            self.watch_merge_stall(now, &tickets)?;
         }
-        let holds = self.watch_holds(now)?;
+        let holds = self.watch_holds(now, &tickets)?;
         let open = self.store.open_conditions()?;
         for (name, detail) in &holds {
             let idle = name.starts_with("idle:");
@@ -567,8 +570,9 @@ impl Dispatcher {
     pub(super) fn note_idle_tick(&mut self, now: Timestamp) -> Result<(), StoreError> {
         // This reading follows the tick's claim attempt. Only a condition
         // present at two consecutive such readings has survived a full tick.
+        let tickets = self.open_histories()?;
         let idle_now: BTreeSet<String> = self
-            .watch_holds(now)?
+            .watch_holds(now, &tickets)?
             .into_keys()
             .filter(|name| name.starts_with("idle:"))
             .collect();
@@ -578,7 +582,11 @@ impl Dispatcher {
     }
 
     /// Each watch condition that holds now, with its detail.
-    fn watch_holds(&mut self, now: Timestamp) -> Result<BTreeMap<String, String>, StoreError> {
+    fn watch_holds(
+        &mut self,
+        now: Timestamp,
+        tickets: &Histories,
+    ) -> Result<BTreeMap<String, String>, StoreError> {
         let mut holds = BTreeMap::new();
         self.build_blockages.retain(|host, _| {
             self.config.hosts.contains_key(host) || host == crate::store::REVIEW_WORKER
@@ -650,18 +658,16 @@ impl Dispatcher {
         // claim leaves one.
         let running = running_jobs(&self.config, &self.shared);
         let waits = self.store.open_waits()?;
-        let open = self.store.open_tickets()?;
-        for ticket in &open {
+        for (ticket, events) in tickets {
             let id = ticket.id;
-            let events = self.store.history(id)?;
-            if let Some(detail) = churn(&events)
-                && !self.store.churn_acknowledged(id, &events)?
+            if let Some(detail) = churn(events)
+                && !self.store.churn_acknowledged(id, events)?
             {
                 holds.insert(format!("churn:{id}"), detail);
             }
-            if stopped(&events).is_some()
+            if stopped(events).is_some()
                 || waiting.contains(&id)
-                || !(running.contains(&id) || pr_open(&events))
+                || !(running.contains(&id) || pr_open(events))
                 || self.store.is_held(id)?
             {
                 continue;
@@ -682,7 +688,7 @@ impl Dispatcher {
             // ahead) runs no job and waits on that hold: no stall (t-1227).
             // The hold's clear is a ticket event, so the clock restarts there.
             if !running.contains(&id)
-                && (merge_held(wait) || self.lane_capped_merge_wait(ticket, &events, wait)?)
+                && (merge_held(wait) || self.lane_capped_merge_wait(ticket, events, wait)?)
             {
                 continue;
             }
@@ -692,7 +698,7 @@ impl Dispatcher {
                 true => job_activity(&self.store, &self.config.jobs.state, id)?,
                 false => None,
             };
-            if !running.contains(&id) && self.checks_hold_stall(id, &events, now)? {
+            if !running.contains(&id) && self.checks_hold_stall(id, events, now)? {
                 continue;
             }
             // A ticket queued for a lane on a connected host runs no job
@@ -711,7 +717,7 @@ impl Dispatcher {
                 // A lane not yet noted free this pass starts its clock now.
                 floor = Some(self.lanes_free_since.get(host).copied().unwrap_or(now));
             }
-            if let Some(detail) = stall(&events, job, now, wait, floor) {
+            if let Some(detail) = stall(events, job, now, wait, floor) {
                 holds.insert(format!("stall:{id}"), detail);
             }
         }
@@ -729,7 +735,8 @@ impl Dispatcher {
                 .iter()
                 .filter(|wait| matches!(wait.reason.as_str(), "lane_cap" | "outranked"))
             {
-                let Some(ticket) = open.iter().find(|ticket| ticket.id == wait.ticket) else {
+                let Some((ticket, _)) = tickets.iter().find(|(ticket, _)| ticket.id == wait.ticket)
+                else {
                     continue;
                 };
                 // Only a ticket admission could run here: its marks, its repo

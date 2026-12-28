@@ -1,13 +1,14 @@
 //! The merge stall (pipeline.md, "The watch"; t-2825): a repo with a ticket
 //! ready to merge that has merged nothing for [`STALL_MINUTES`] raises
 //! `merge-stall:<repo>` to its role once, naming the ticket with the merge
-//! turn and why. A merge, or nothing ready, resolves it.
+//! turn and why. A merge, or nothing ready, resolves it. When the 30 minutes
+//! began is kept in the store (`merge_ready`), one row a repo.
 
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::conductor::Step;
-use crate::store::OpenWait;
+use crate::conductor::{Facts, Step, overlap_open};
+use crate::store::{EventRow, OpenWait, Ticket};
 
 /// How long a repo with a ready ticket merges nothing before its role is told.
 const STALL_MINUTES: i64 = 30;
@@ -15,28 +16,38 @@ const STALL_MINUTES: i64 = 30;
 /// Each repo's ready tickets, with their open waits.
 type Ready = BTreeMap<String, Vec<(TicketId, Option<OpenWait>)>>;
 
+/// The open tickets with their histories: one reading for a whole watch pass.
+pub(super) type Histories = Vec<(Ticket, Arc<Vec<EventRow>>)>;
+
 impl Dispatcher {
-    pub(super) fn watch_merge_stall(&mut self, now: Timestamp) -> Result<(), StoreError> {
-        let ready = self.merge_ready()?;
+    pub(super) fn open_histories(&self) -> Result<Histories, StoreError> {
+        self.store
+            .open_tickets()?
+            .into_iter()
+            .map(|ticket| {
+                let events = self.store.history(ticket.id)?;
+                Ok((ticket, events))
+            })
+            .collect()
+    }
+
+    pub(super) fn watch_merge_stall(
+        &self,
+        now: Timestamp,
+        tickets: &Histories,
+    ) -> Result<(), StoreError> {
+        let ready = self.merge_ready(tickets)?;
         self.close_merge_stalls(&ready)?;
         let open = self.store.open_conditions()?;
         let paused = self.store.pause()?.is_some();
         let paused_repos = self.store.repo_pauses()?;
-        self.merge_ready_since
-            .retain(|repo, _| ready.contains_key(repo));
-        for (repo, tickets) in &ready {
-            if paused || paused_repos.contains_key(repo) {
-                self.merge_ready_since.remove(repo);
-                continue;
-            }
-            // The first wait is kept in memory; a restart reads it from the
-            // ready tickets' open waits.
-            let first = tickets
-                .iter()
-                .filter_map(|(_, wait)| Some(wait.as_ref()?.since))
-                .min_by_key(|since| since.0)
-                .unwrap_or(now);
-            let first = *self.merge_ready_since.entry(repo.clone()).or_insert(first);
+        let eligible =
+            |repo: &str| !paused && !paused_repos.contains_key(repo) && ready.contains_key(repo);
+        // A hold, a pause or nothing ready ends the stretch: the next one
+        // starts its own 30 minutes.
+        self.store.forget_merge_ready(eligible)?;
+        for (repo, tickets) in ready.iter().filter(|(repo, _)| eligible(repo)) {
+            let first = self.store.merge_ready_since(repo, now)?;
             let merged = self.store.last_merge_at(repo)?;
             let from = merged.map_or(first.0, |at| at.0.max(first.0));
             let name = format!("merge-stall:{repo}");
@@ -54,8 +65,8 @@ impl Dispatcher {
 
     /// Close each open merge stall whose repo has merged since it opened or
     /// has nothing ready, raising none: also run before an activation.
-    pub(super) fn recheck_merge_stalls(&self) -> Result<(), StoreError> {
-        self.close_merge_stalls(&self.merge_ready()?)
+    pub(super) fn recheck_merge_stalls(&self, tickets: &Histories) -> Result<(), StoreError> {
+        self.close_merge_stalls(&self.merge_ready(tickets)?)
     }
 
     fn close_merge_stalls(&self, ready: &Ready) -> Result<(), StoreError> {
@@ -74,7 +85,7 @@ impl Dispatcher {
     /// Each repo's tickets that are ready to merge, with their open waits: at
     /// the merge step, not stopped or held, and waiting on none of a merge
     /// hold, a second review, a blocker, a red main or release, or checks.
-    fn merge_ready(&self) -> Result<Ready, StoreError> {
+    fn merge_ready(&self, tickets: &Histories) -> Result<Ready, StoreError> {
         let mut waits: BTreeMap<TicketId, OpenWait> = self
             .store
             .open_waits()?
@@ -83,13 +94,12 @@ impl Dispatcher {
             .collect();
         let release_held = self.store.release_held()?;
         let mut ready = Ready::new();
-        for ticket in self.store.open_tickets()? {
+        for (ticket, events) in tickets {
             if release_held.contains(&ticket.repo) {
                 continue;
             }
-            let events = self.store.history(ticket.id)?;
-            if stopped(&events).is_some()
-                || self.next_step(&ticket, &events) != Some(Step::Merge)
+            if stopped(events).is_some()
+                || self.next_step(ticket, events) != Some(Step::Merge)
                 || self.store.is_held(ticket.id)?
                 || self.store.merge_hold(ticket.id)?.is_some()
             {
@@ -111,7 +121,7 @@ impl Dispatcher {
                             )
                         ))
             });
-            if !excepted {
+            if !excepted && !self.gate_pending(ticket, events)? {
                 ready
                     .entry(ticket.repo.clone())
                     .or_default()
@@ -119,6 +129,48 @@ impl Dispatcher {
             }
         }
         Ok(ready)
+    }
+
+    /// Whether the record shows a merge gate of `ticket` still shut, though
+    /// no wait is open for it: a restart ends the wait rows, and a full host
+    /// replaces them.
+    fn gate_pending(&self, ticket: &Ticket, events: &[EventRow]) -> Result<bool, StoreError> {
+        let main = format!("main:{}", ticket.repo);
+        if overlap_open(events)
+            || !self.store.open_blockers(ticket.id)?.is_empty()
+            || self.store.conditions_held(ticket.id)?.contains(&main)
+        {
+            return Ok(true);
+        }
+        // What the last pass to read the checks or the second review found:
+        // the newest wait since CI last passed, lane and slot waits aside.
+        let passed = events
+            .iter()
+            .rev()
+            .find(|event| event.name == "wait_ci.done")
+            .map_or(0, |event| event.at.0);
+        let last = self.store.wait_rows(ticket.id)?.into_iter().rfind(|row| {
+            row.started_at.0 >= passed && !matches!(row.reason.as_str(), "lane_cap" | "build_slot")
+        });
+        let last = last
+            .as_ref()
+            .map(|row| (row.reason.as_str(), row.cause.as_deref()));
+        if matches!(
+            last,
+            Some(("ci" | "ci_queued", _) | ("merge", Some("host_check")))
+        ) {
+            return Ok(true);
+        }
+        // An approval can land with no pass to see it, so the record's
+        // approvals decide the second review, not the wait alone.
+        let facts = Facts::fold(&crate::conductor::event_read::lenient(events));
+        Ok(facts.second_review.as_ref().is_some_and(|due| {
+            Some(&due.head) == facts.pushed.as_ref()
+                && !facts.approvals.iter().any(|(role, head)| {
+                    (*role == due.role || role == crate::store::ADMIN) && *head == due.head
+                })
+                && (!due.check.is_empty() || last == Some(("merge", Some("second_review"))))
+        }))
     }
 
     /// The alert's detail: the merge lock's holder, else the ready ticket
