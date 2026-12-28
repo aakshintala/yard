@@ -28,6 +28,7 @@ fn status_includes_github_allowance_until_expiry() {
             ticket: None,
             actor: None,
             outcome: None,
+            caller: None,
         })
         .unwrap();
     let shared = Shared::new(1);

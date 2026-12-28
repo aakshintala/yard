@@ -9,6 +9,7 @@
 //! once, a `wait` or `run` in progress among them; one over the cap gets an
 //! error answer and is closed.
 
+use crate::ports::github::reader::reading;
 use std::io::{BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
@@ -720,6 +721,7 @@ impl Server {
             let config = self.config.get();
             let store = Store::open_configured(&config, self.clock.clone())?;
             crate::conductor::check_ci_ended_add(&store, &config, when, |repo, pr| {
+                let _reading = reading("service::check_ci_ended");
                 Ok::<_, CliError>(self.lanes.ticket_pr_snapshot(repo, pr)?)
             })?;
             crate::conductor::check_main_green_add(&config, when, |repo, shas, counted| {

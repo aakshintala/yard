@@ -208,7 +208,7 @@ impl Conductor<'_> {
         read: Option<u32>,
         member: Option<&str>,
     ) -> Result<Option<Box<Running>>, Halt> {
-        let now = member.is_some();
+        let now = member.is_some() || (step == Step::Merge && spec.kind == JobKind::Check);
         let turn = self.continue_slot_wait(step, spec, now)?;
         let kind = spec.kind;
         let node = member.filter(|_| matches!(kind, JobKind::Review | JobKind::Behaviour));
