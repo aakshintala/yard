@@ -52,9 +52,21 @@ pub fn live_ports(
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    static RUNNER_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn runner_builds() -> u64 {
+    RUNNER_BUILDS.with(std::cell::Cell::get)
+}
+
 /// The job runner of [`live_ports`] alone, which opens no store: what a pick
 /// needs.
 pub fn live_job_runner(config: &Config, yard: &Path, repo: Option<&str>) -> LiveJobRunner {
+    #[cfg(test)]
+    RUNNER_BUILDS.with(|n| n.set(n.get() + 1));
     // The base branch and check are the ticket's repo's; with no ticket, or
     // one in a repo the config does not name, nothing runs that reads them.
     let repo = repo.and_then(|repo| config.repos.get(repo).cloned());
@@ -189,7 +201,6 @@ pub(crate) fn models(
         // verify list, unless its node names another (models.md, section 1).
         (JobKind::Plan, &models.build),
         (JobKind::PlanVerify, &models.verify),
-        (JobKind::Summarise, models.summarise()),
     ];
     let mut map = HashMap::new();
     for tier in Tier::ALL {

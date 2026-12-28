@@ -105,6 +105,127 @@ fn a_running_test_half_names_its_test_slot() {
     assert_eq!(runner.test_slot_of(&job), None, "the tests ended");
 }
 
+/// The runner restarts while a split check's tests run: the new one still
+/// names their test slot, so it stays held, and collects their own result
+/// once they end, building and testing nothing again.
+#[test]
+fn a_test_half_outlives_its_runner_and_keeps_its_slot() {
+    let setup = Setup::new("phase-restart");
+    let (go, runs) = (setup.root.join("go"), setup.root.join("runs"));
+    let (before, spec) = build_alone(
+        &setup,
+        &format!(
+            "echo build >> '{}'; echo built > {{archive}}",
+            runs.display()
+        ),
+        &format!(
+            "echo test >> '{}'; while [ ! -e '{}' ]; do sleep 0.05; done; cat {{archive}}",
+            runs.display(),
+            go.display()
+        ),
+    );
+    let job = before.start(KEY, &spec).unwrap();
+    assert_eq!(
+        before.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    before.start_test(&job, 2, None).unwrap();
+    let config = (*before.config).clone();
+    drop(before);
+    let restarted = LiveJobRunner::new(config);
+    assert_eq!(restarted.find(KEY).unwrap(), Some(job.clone()));
+    assert_eq!(restarted.test_slot_of(&job), Some(2));
+    assert_eq!(
+        restarted
+            .wait_for(&job, Duration::from_millis(300))
+            .unwrap(),
+        None
+    );
+    fs::write(&go, "").unwrap();
+    assert_eq!(
+        restarted.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let log = fs::read_to_string(restarted.result(&job).unwrap().log).unwrap();
+    assert!(log.contains("built"), "{log}");
+    assert_eq!(restarted.test_slot_of(&job), None, "the tests ended");
+    assert_eq!(fs::read_to_string(&runs).unwrap(), "build\ntest\n");
+}
+
+/// A failed test half whose runner restarted keeps its test slot named while
+/// it waits for a new lane token for its rerun, and frees it at its end.
+#[test]
+fn a_test_half_waiting_for_a_new_token_keeps_its_slot() {
+    let setup = Setup::new("phase-restart-token");
+    let (runner, mut spec) = build_alone(&setup, "echo built > {archive}", "exit 101");
+    spec.token = Some(LaneToken("yard_lane_gone".to_string()));
+    let config = (*runner.config).clone();
+    let job = runner.start(KEY, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    runner.start_test(&job, 1, None).unwrap();
+    drop(runner);
+    let restarted = LiveJobRunner::new(config);
+    assert_eq!(
+        restarted.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert!(restarted.needs_token(&job));
+    assert_eq!(restarted.test_slot_of(&job), Some(1), "the check goes on");
+    restarted
+        .give_token(&job, LaneToken("yard_lane_new".to_string()))
+        .unwrap();
+    assert_eq!(
+        restarted.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert!(!restarted.needs_token(&job));
+    assert_eq!(restarted.test_slot_of(&job), None, "the check is over");
+    assert!(
+        setup
+            .root
+            .join(format!("state/{KEY}-test-rerun/exit"))
+            .exists()
+    );
+}
+
+/// A build that passed before its runner restarted starts its tests only with
+/// a new token, and nothing of them is written before.
+#[test]
+fn a_built_check_starts_its_tests_with_the_new_token() {
+    let setup = Setup::new("phase-restart-built");
+    let (runner, mut spec) = build_alone(
+        &setup,
+        "echo built > {archive}",
+        "echo \"token=${YARD_TOKEN-unset}\"",
+    );
+    spec.token = Some(LaneToken("yard_lane_gone".to_string()));
+    let config = (*runner.config).clone();
+    let job = runner.start(KEY, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    drop(runner);
+    let restarted = LiveJobRunner::new(config);
+    assert!(restarted.awaits_test(&job));
+    assert!(restarted.needs_token(&job));
+    assert!(restarted.start_test(&job, 1, None).is_err());
+    assert!(!setup.root.join(format!("state/{KEY}-test")).exists());
+    restarted
+        .give_token(&job, LaneToken("yard_lane_new".to_string()))
+        .unwrap();
+    restarted.start_test(&job, 1, None).unwrap();
+    assert_eq!(
+        restarted.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let log = fs::read_to_string(restarted.result(&job).unwrap().log).unwrap();
+    assert!(log.contains("token=yard_lane_new"), "{log}");
+}
+
 /// A restarted yardd asks for the test slot while the test job's rerun runs,
 /// though the first run's `exit` is written: its checkout is still in use,
 /// and no other check may be given it.
@@ -198,7 +319,7 @@ fn a_split_check_s_base_run_builds_and_tests_from_its_own_archive() {
         ),
         "cat {archive}; echo 'test widgets::a ... FAILED'; exit 101",
     );
-    let mut config = runner.config.clone();
+    let mut config = (*runner.config).clone();
     config.check_tests = Some("echo no archive here; exit 7".to_string());
     let runner = LiveJobRunner::new(config);
     let job = runner.start(KEY, &spec).unwrap();

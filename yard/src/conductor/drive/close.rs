@@ -162,6 +162,11 @@ impl Conductor<'_> {
             (None, None) => format!("yard/{}", ticket.id),
         };
         self.git.delete_parked(&ticket.repo, &branch, None)?;
+        // A kept save is under the ticket's own branch, an imported ticket's too.
+        if ticket.branch.is_some() {
+            let own = format!("yard/{}", ticket.id);
+            self.git.delete_parked(&ticket.repo, &own, None)?;
+        }
         self.git
             .delete_parked(&ticket.repo, &closed_parked(ticket.id), None)?;
         // Closing, the event and the release are one transaction: a closed
@@ -451,7 +456,7 @@ impl Conductor<'_> {
         spec: &JobSpec,
         on: Option<&CommitSha>,
     ) -> Result<(JobId, JobResult), Halt> {
-        match self.job_read(step, run, spec, on, None)? {
+        match self.job_read(step, run, spec, on, None, None)? {
             Some(done) => Ok(done),
             None => Err(Halt::Error(ConductorError::Missing("a job to run"))),
         }
@@ -467,10 +472,11 @@ impl Conductor<'_> {
         spec: &JobSpec,
         on: Option<&CommitSha>,
         read: Option<u32>,
+        member: Option<&Member>,
     ) -> Result<Option<(JobId, JobResult)>, Halt> {
         loop {
             let Some((job, state, result, retried)) =
-                self.run_job_read(step, run, spec, on, true, read)?
+                self.run_job_read(step, run, spec, on, true, read, member)?
             else {
                 return Ok(None);
             };

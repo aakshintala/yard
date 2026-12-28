@@ -173,6 +173,42 @@ fn a_job_stop_ends_the_wait_of_a_check_queued_for_a_build_slot() {
     );
 }
 
+#[test]
+fn an_already_ended_stopped_check_leaves_the_slot_queue() {
+    let world = deploy_tests::world("ended-queued-stop");
+    let store = &world.store;
+    let host = world.server.config.get().service.host.clone();
+    let slots = world.server.shared.slots(&host);
+    slots.reserve("other", None);
+    let id = crate::store::testing::ticket(store, "one", &[]).id;
+    let run = store.start_run(id, &host).unwrap();
+    let job = store.new_job(run, id, JobKind::Check).unwrap();
+    let key = job.key.clone();
+    let taking = {
+        let slots = slots.clone();
+        std::thread::spawn(move || slots.take(&key, Duration::from_secs(10), &Default::default()))
+    };
+    slots.until_queued(1);
+    store
+        .append_event(id, "job.stopped", &serde_json::json!({"job": job.id.0}))
+        .unwrap();
+    store
+        .end_job_unfenced(&job.key, "stopped", (None, Default::default()))
+        .unwrap();
+    crate::service::pass::dequeue_stopped(store, &world.server.shared, id).unwrap();
+    let (send, recv) = std::sync::mpsc::channel();
+    let joined = std::thread::spawn(move || {
+        send.send(taking.join().unwrap()).unwrap();
+    });
+    let result = recv.recv_timeout(Duration::from_secs(2));
+    slots.free_key("other");
+    joined.join().unwrap();
+    assert!(
+        matches!(result, Ok(Err(crate::service::gate::HeldBack::Stopped))),
+        "{result:?}"
+    );
+}
+
 /// A check a pass queued for a build slot, stopped by `yard job stop`, ends
 /// and its ticket parks `stopped` while every build slot is still full, and
 /// its key is never given a slot after that (t-1533).

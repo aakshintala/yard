@@ -11,7 +11,7 @@ use crate::types::CommitSha;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallError {
     /// `failed`, `head_moved`, `rate_limited`, `not_mergeable`, `claim_lost`, `branch_missing`,
-    /// `merge_blocked`, `workflow_refused` or `no_tools`.
+    /// `merge_blocked`, `workflow_refused`, `unknown` or `no_tools`.
     pub kind: String,
     /// The error's message without its port, which the receiving side adds.
     pub message: String,
@@ -35,6 +35,7 @@ impl CallError {
             PortError::WorkflowRefused { message, .. } => {
                 ("workflow_refused", message.clone(), None)
             }
+            PortError::Unknown { message, .. } => ("unknown", message.clone(), None),
             // The host's name alone, so the receiver says it as its own.
             PortError::NoTools { host } => ("no_tools", host.clone(), None),
             PortError::NotImplemented { .. }
@@ -57,6 +58,7 @@ impl CallError {
             "branch_missing" => PortError::BranchMissing { port, message },
             "merge_blocked" => PortError::MergeBlocked { port, message },
             "workflow_refused" => PortError::WorkflowRefused { port, message },
+            "unknown" => PortError::Unknown { port, message },
             "no_tools" => PortError::NoTools { host: message },
             "rate_limited" => PortError::RateLimited {
                 port,
@@ -71,7 +73,8 @@ impl CallError {
 
 /// One call on the test half of a split check (ci-throughput.md section 5,
 /// D-874-1), answered by the runner: the hand-off runs on the check's own
-/// host, inside the gate, so these are the three job-runner calls of it.
+/// host, inside the gate. The two on its token serve a whole check too, one
+/// whose runner restarted (t-2330).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", content = "args", rename_all = "snake_case")]
 pub enum TestCall {
@@ -85,6 +88,15 @@ pub enum TestCall {
     /// `NEXTEST_TEST_THREADS`. Started once. After it, the worker waits on
     /// the check's key again and sends `ended` when the test job ends.
     Start { slot: u32, threads: Option<u32> },
+    /// Whether the check waits for a new lane token to go on; the reply is a
+    /// bool. A worker that predates it answers with an error.
+    NeedsToken,
+    /// Hold `token` for the check, in memory only. After it, the worker
+    /// waits on the check's key again, unless its test job is still to be
+    /// started.
+    GiveToken {
+        token: crate::ports::job_runner::LaneToken,
+    },
 }
 
 /// One call on a lane host's repo caches (repos.md section 3), answered by
@@ -169,6 +181,15 @@ pub enum GitCall {
         #[serde(default)]
         start: Option<crate::ports::git::Start>,
     },
+    /// Before a `locate` from a kept save (parks.md section 3): take
+    /// `commit` into the lane's clone, from the remote's heads or from
+    /// `bundle`, a base64 bundle yardd made. Answers whether it is there.
+    Receive {
+        repo: String,
+        commit: CommitSha,
+        #[serde(default)]
+        bundle: Option<String>,
+    },
     WorktreeOn {
         repo: String,
         branch: String,
@@ -245,6 +266,12 @@ pub enum GitCall {
         worktree: Worktree,
         from: CommitSha,
         to: CommitSha,
+    },
+    /// [`crate::ports::git::Git::push_empty`]: an empty commit pushed onto
+    /// `on`; the reply is a [`crate::ports::git::EmptyPush`].
+    PushEmpty {
+        worktree: Worktree,
+        on: CommitSha,
     },
     Parents {
         worktree: Worktree,
@@ -466,6 +493,7 @@ impl GitCall {
             | GitCall::StrayPaths { worktree }
             | GitCall::DiscardStrays { worktree, .. }
             | GitCall::MoveBranch { worktree, .. }
+            | GitCall::PushEmpty { worktree, .. }
             | GitCall::Parents { worktree, .. }
             | GitCall::Tree { worktree, .. }
             | GitCall::MergeBase { worktree, .. }
@@ -499,6 +527,7 @@ impl GitCall {
             GitCall::Worktree { .. }
             | GitCall::FreshWorktree { .. }
             | GitCall::Locate { .. }
+            | GitCall::Receive { .. }
             | GitCall::WorktreeOn { .. }
             | GitCall::RemoveWorktree { .. }
             | GitCall::ScratchCheckout { .. }
@@ -528,7 +557,7 @@ impl GitCall {
         )
     }
 
-    /// Whether the call makes the ticket's worktree: one the ticket takes
+    /// Whether the call makes the ticket's worktree, or readies one: one the ticket takes
     /// once it is placed on a host again after its worktree there was
     /// removed.
     pub fn makes_worktree(&self) -> bool {
@@ -537,6 +566,7 @@ impl GitCall {
             GitCall::Worktree { .. }
                 | GitCall::FreshWorktree { .. }
                 | GitCall::Locate { .. }
+                | GitCall::Receive { .. }
                 | GitCall::WorktreeOn { .. }
         )
     }

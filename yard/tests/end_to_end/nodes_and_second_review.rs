@@ -1415,7 +1415,7 @@ fn an_unrecorded_unknown_merge_outcome_does_not_release_the_lock() {
 }
 
 /// t-565: a merge call that errors with the PR still open releases the lock
-/// and fails the pass as before; the next pass merges. One closed meanwhile
+/// and ends the pass as a wait; the next pass merges. One closed meanwhile
 /// parks `pr_closed`, the lock released (D-565-1).
 #[test]
 fn a_merge_read_back_that_finds_the_pr_open_or_closed_lets_the_lock_go() {
@@ -1423,7 +1423,17 @@ fn a_merge_read_back_that_finds_the_pr_open_or_closed_lets_the_lock_go() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let repo = repo_of(&world, ticket);
     world.code_host.time_out_next_merge(PrState::Open, 0);
-    assert!(merge_checked(&world).run(ticket).is_err());
+    let outcome = merge_checked(&world).run(ticket).unwrap().outcome;
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Wait {
+                step: Step::Merge,
+                on: Wait::RateLimited(_)
+            }
+        ),
+        "{outcome:?}"
+    );
     assert_eq!(world.store.merge_lock_holder(&repo).unwrap(), None);
     assert!(!world.record(ticket).contains(&"merge.done".to_string()));
     assert_eq!(

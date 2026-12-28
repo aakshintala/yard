@@ -14,6 +14,10 @@ use crate::store::{Activation, Commitment, CommitmentState, EventRow, Store, Sto
 use crate::store::{SubjectKind, Wake};
 use crate::types::{Priority, TicketId, Timestamp};
 
+mod posts;
+mod timing;
+pub use timing::SweepWait;
+
 const YARDD: &str = "yardd";
 
 /// One item of a part, as the launch recheck finds it.
@@ -25,6 +29,8 @@ pub enum SweepItem {
     Fire(i64, Commitment),
     /// An alert's post.
     Alert(i64),
+    /// An answer-seeking post from another role, for this recipient.
+    Post(i64),
     /// A stopped ticket, by its `parked` or `spend.stopped` event.
     Stop {
         seq: i64,
@@ -39,6 +45,7 @@ impl SweepItem {
         match self {
             SweepItem::Reminder(one) => ("reminder", one.id),
             SweepItem::Fire(post, _) => ("fire", *post),
+            SweepItem::Post(post) => ("post", *post),
             SweepItem::Alert(post) => ("alert", *post),
             SweepItem::Stop { seq, .. } => ("stop", *seq),
         }
@@ -49,7 +56,7 @@ impl SweepItem {
     pub fn name(&self) -> String {
         match self {
             SweepItem::Reminder(one) | SweepItem::Fire(_, one) => one.name(),
-            SweepItem::Alert(post) => format!("P-{post}"),
+            SweepItem::Post(post) | SweepItem::Alert(post) => format!("P-{post}"),
             SweepItem::Stop { ticket, .. } => ticket.to_string(),
         }
     }
@@ -60,13 +67,14 @@ impl SweepItem {
         match self {
             SweepItem::Reminder(one) => !one.repeat,
             SweepItem::Fire(..) => false,
-            SweepItem::Alert(_) | SweepItem::Stop { .. } => true,
+            SweepItem::Post(_) | SweepItem::Alert(_) | SweepItem::Stop { .. } => true,
         }
     }
 
     /// The `[roles.<name>.wake_models]` key its run would read.
     pub fn wake_key(&self) -> Cow<'static, str> {
         match self {
+            SweepItem::Post(_) => "post".into(),
             SweepItem::Alert(_) => "alert".into(),
             SweepItem::Stop { reason, .. } => format!("park.{reason}").into(),
             SweepItem::Reminder(_) | SweepItem::Fire(..) => "reminder".into(),
@@ -85,7 +93,7 @@ impl SweepItem {
     pub fn normal_model(&self) -> bool {
         match self {
             SweepItem::Reminder(one) | SweepItem::Fire(_, one) => one.normal_model,
-            SweepItem::Alert(_) | SweepItem::Stop { .. } => false,
+            SweepItem::Post(_) | SweepItem::Alert(_) | SweepItem::Stop { .. } => false,
         }
     }
 }
@@ -114,6 +122,7 @@ impl Store {
     pub fn sweep_roles(&self) -> Result<(), StoreError> {
         let minutes = self.routing.sweep.minutes;
         if minutes == 0 {
+            self.start_waiting_posts()?;
             self.start_waiting_fires()?;
             self.start_waiting_stops()?;
             self.sweep_alerts()?;
@@ -144,6 +153,13 @@ impl Store {
                 self.stop_waiting(&kind, item)?;
                 continue;
             }
+            if kind == "post" && !self.post_sweep_current(item, &role)? {
+                self.conn.execute(
+                    "DELETE FROM post_waits WHERE role = ?1 AND post = ?2",
+                    params![role, item],
+                )?;
+                continue;
+            }
             roles.entry(role).or_default().push((kind, item, since));
         }
         for (role, items) in roles {
@@ -164,6 +180,12 @@ impl Store {
                         params![batch, kind, item, since],
                     )?;
                     self.stop_waiting(kind, *item)?;
+                    if kind == "post" {
+                        self.conn.execute(
+                            "DELETE FROM post_waits WHERE role = ?1 AND post = ?2",
+                            params![role, item],
+                        )?;
+                    }
                 }
                 self.queue_activation(&role, part_subject(batch), None, false, YARDD)?;
             }
@@ -211,6 +233,12 @@ impl Store {
                  JOIN role_batches b ON b.id = m.batch
                  WHERE m.kind = 'stop' AND m.item = w.stop AND b.role = w.role
                    AND b.ended_at IS NULL)
+             UNION ALL
+             SELECT w.role, 'post', w.post, w.waiting_since FROM post_waits w
+             WHERE w.waiting_since <= ?1 AND NOT EXISTS (
+               SELECT 1 FROM role_batch_members m JOIN role_batches b ON b.id = m.batch
+               WHERE m.kind = 'post' AND m.item = w.post AND b.role = w.role
+                 AND b.ended_at IS NULL)
              ORDER BY 1, 4, 2, 3",
         )?;
         Ok(statement
@@ -402,7 +430,16 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
-        let current = taker.as_deref() == Some(role)
+        let noted: bool = self.conn.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM ticket_note_sequences n JOIN posts p ON p.id = n.post
+                 WHERE p.ticket = ?1 AND p.sender = ?2 AND n.after_seq >= ?3
+             )",
+            params![ticket.0, role, seq],
+            |row| row.get(0),
+        )?;
+        let current = !noted
+            && taker.as_deref() == Some(role)
             && self.alert_current(Subject::of(SubjectKind::Park, Some(seq)))?;
         Ok(current.then_some(SweepItem::Stop {
             seq,
@@ -471,6 +508,11 @@ impl Store {
                 "alert" => {
                     if self.batch_alert_current(item)? {
                         current.push(SweepItem::Alert(item));
+                    }
+                }
+                "post" => {
+                    if self.post_sweep_current(item, &role)? {
+                        current.push(SweepItem::Post(item));
                     }
                 }
                 "stop" => current.extend(self.current_stop(item, &role)?),
@@ -673,6 +715,7 @@ impl Store {
                 SweepItem::Reminder(one) => self.return_reminder(one.id, clean)?,
                 SweepItem::Fire(post, _) if !clean => self.wait_fire(post, self.now())?,
                 SweepItem::Stop { seq, ticket, .. } => self.return_stop(seq, ticket, &role)?,
+                SweepItem::Post(post) => self.return_post(post, &role)?,
                 SweepItem::Fire(..) | SweepItem::Alert(_) => {}
             }
         }

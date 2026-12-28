@@ -8,7 +8,7 @@ How much each line is tested depends on what happens if it breaks:
 
 - **Thorough**: real harm. Work is lost, a secret leaks, a refused action happens, money is wasted, work quietly stops, or someone is told something untrue. Every odd case we can think of is tested, nearly all of them by small tests.
 - **One**: someone can't do what they need to. One start-to-finish test.
-- Anything that is only annoying or looks slightly off is not on the list and gets no test.
+- Anything that is only annoying or looks slightly off is not on the list and gets no test. Reviewers do not report a missing test for a claim whose failure would only have that effect; showing something untrue is never in that group.
 
 Whatever a line's grade, a wrong number, a wrong state, old information shown as current, or "sent" when it wasn't is real harm and is tested thoroughly.
 
@@ -18,6 +18,10 @@ Whatever a line's grade, a wrong number, a wrong state, old information shown as
 - **Use a start-to-finish test only to show that the whole path works**: one for each line, and a few more on a Thorough line where the parts could each be right and still fail together. It starts the real `yardd`, store and command line or app, with stand-ins only for GitHub and the models. An odd case that a small test can check does not get a start-to-finish test.
 - **Every test, of either kind, must be worth its running time and its upkeep.** Upkeep is the work it causes each time the code changes, even when nothing is broken.
 - **A small test stays only if we can name the harm it prevents**, in the words of this list. No kind of test is kept just for being that kind: a test about locks or speed stays when it prevents lost work or stopped work, and goes when it only fixes how the code is written.
+
+The real-daemon memory test keeps its concurrent-read and backup memory limits and checks the diagnostic routes once in CI. Its serial timing sweep at the original and doubled history sizes is an ignored, manually run diagnostic; timings are not assertions.
+
+A dispatcher restart test waits for its background backup to finish before restarting and before removing its temporary directory, so the red-main record test checks the record rather than racing two backup writers.
 
 ## The owner, in the app
 

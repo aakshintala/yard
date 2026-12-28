@@ -3,10 +3,11 @@
 //!
 //! At an hourly backup the dispatcher asks [`due`] which destinations of
 //! `[service] backup_push` take the new copy, and runs [`push`] for them on
-//! its own thread. Each destination gets the copy in `daily/` (and on a
-//! Sunday, UTC, in `weekly/`) and the post files `files/` lacks, then its
-//! `daily/` and `weekly/` are pruned. Each records one `backup_pushed`
-//! event, which [`nightly`] and [`trouble`] read for `GET /api/system`.
+//! its own thread. Each destination gets the post files `files/` lacks
+//! first, then the copy in `daily/` (and on a Sunday, UTC, in `weekly/`), so
+//! the newest copy never names a file not there. Then its `daily/` and
+//! `weekly/` are pruned. Each records one `backup_pushed` event, which
+//! [`nightly`] and [`trouble`] read for `GET /api/system`.
 //!
 //! Holds: The off-host push of a copy to each `backup_push` destination with
 //! `rsync` or `rclone`, which destinations are due, and the nightly row and
@@ -192,12 +193,13 @@ impl Remote {
         for sub in ["daily", "weekly", "files"] {
             self.mkdir(sub)?;
         }
+        // The files first, so a database never names a file not yet there.
+        if files.is_dir() {
+            self.add_files(files)?;
+        }
         self.put(copy, "daily", file)?;
         if sunday(at) {
             self.put(copy, "weekly", file)?;
-        }
-        if files.is_dir() {
-            self.add_files(files)?;
         }
         self.prune("daily", file, limits.days)?;
         self.prune("weekly", file, limits.weeks)
@@ -266,6 +268,77 @@ impl Remote {
         Ok(())
     }
 
+    /// Check source paths at an rsync destination before and after copying.
+    /// A directory must not replace an existing file, and every source file
+    /// must be present as a regular file before the database is published.
+    fn check_files(&self, files: &Path, after: bool) -> Result<(), String> {
+        let mut pending = vec![PathBuf::new()];
+        let mut checks = Vec::new();
+        while let Some(relative) = pending.pop() {
+            if Instant::now() >= self.deadline {
+                return Err(format!("checking files: stopped past {} s", self.seconds));
+            }
+            let entries = std::fs::read_dir(files.join(&relative))
+                .map_err(|e| format!("checking files: {e}"))?;
+            for entry in entries {
+                let entry = entry.map_err(|e| format!("checking files: {e}"))?;
+                let path = relative.join(entry.file_name());
+                let kind = entry
+                    .file_type()
+                    .map_err(|e| format!("checking files: {e}"))?;
+                if kind.is_dir() {
+                    pending.push(path.clone());
+                } else if !kind.is_file() {
+                    return Err(format!("unsupported attachment: {}", path.display()));
+                }
+                checks.push((path, kind.is_dir()));
+            }
+        }
+        for chunk in checks.chunks(64) {
+            match &self.destination {
+                Destination::Local(dir) => {
+                    for (path, is_dir) in chunk {
+                        let target = dir.join("files").join(path);
+                        match std::fs::symlink_metadata(&target) {
+                            Ok(meta)
+                                if !meta.file_type().is_symlink()
+                                    && (if *is_dir {
+                                        meta.is_dir()
+                                    } else {
+                                        meta.is_file()
+                                    }) => {}
+                            Err(e) if !after && e.kind() == std::io::ErrorKind::NotFound => {}
+                            _ => {
+                                return Err(format!(
+                                    "attachment missing or conflicting: {}",
+                                    target.display()
+                                ));
+                            }
+                        }
+                    }
+                }
+                Destination::Ssh { host, dir } => {
+                    let mut line = String::new();
+                    for (path, is_dir) in chunk {
+                        let path = path.to_str().ok_or("attachment path is not UTF-8")?;
+                        let target = Self::remote_path(dir, &format!("files/{path}"));
+                        let valid = if *is_dir { "-d" } else { "-f" };
+                        if after {
+                            line.push_str(&format!(
+                                "test ! -L {target} && test {valid} {target} || exit 1; "
+                            ));
+                        } else {
+                            line.push_str(&format!("test ! -L {target} && {{ test ! -e {target} || test {valid} {target}; }} || exit 1; "));
+                        }
+                    }
+                    self.run(ssh(host).arg(line))?;
+                }
+                Destination::Rclone(_) => unreachable!(),
+            }
+        }
+        Ok(())
+    }
+
     /// Copy the post files `files/` lacks; none is replaced or deleted.
     /// The tools write each under a temporary name and rename it whole.
     fn add_files(&self, files: &Path) -> Result<(), String> {
@@ -278,12 +351,25 @@ impl Remote {
                     .arg(&from)
                     .arg(&to),
             ),
-            Destination::Ssh { .. } | Destination::Local(_) => self.run(
-                Command::new("rsync")
-                    .args(["-rt", "--ignore-existing"])
-                    .arg(&from)
-                    .arg(&to),
-            ),
+            Destination::Ssh { .. } | Destination::Local(_) => {
+                self.check_files(files, false)?;
+                #[cfg(test)]
+                let program = if tests::OMIT_FILE_COPY.with(|omit| omit.get()) {
+                    "true"
+                } else {
+                    "rsync"
+                };
+                #[cfg(not(test))]
+                let program = "rsync";
+                self.run(
+                    Command::new(program)
+                        .args(["-rt", "--ignore-existing"])
+                        .arg(&from)
+                        .arg(&to),
+                )?;
+                self.check_files(files, true)?;
+                Ok(String::new())
+            }
         }
         .map(drop)
     }

@@ -88,14 +88,6 @@ pub struct Console {
     /// [`crate::config::Config::triage`].
     #[serde(default)]
     pub triage: Option<String>,
-    /// The tokens a Summarise press takes from the day's cap, and the most
-    /// its job may use before `yardd` stops it (console-api.md, Summarise).
-    #[serde(default = "summary_reserve_tokens")]
-    pub summary_reserve_tokens: u64,
-    /// The tokens summary jobs started in one day of the owner's time
-    /// zone may be charged.
-    #[serde(default = "max_summary_tokens_per_day")]
-    pub max_summary_tokens_per_day: u64,
     /// The role that reads the owner's reply to a post from `yardd` when
     /// the thread's ticket has no open park taken by a role (console-api.md
     /// Amendment 14). Absent, the role `[tickets] unknown_filer` names.
@@ -173,14 +165,6 @@ pub struct Console {
     pub apns_team_id: Option<String>,
     #[serde(default)]
     pub apns_topic: Option<String>,
-}
-
-pub(super) fn summary_reserve_tokens() -> u64 {
-    20_000
-}
-
-pub(super) fn max_summary_tokens_per_day() -> u64 {
-    200_000
 }
 
 /// `[console] push_hosts` when none is given.
@@ -438,10 +422,6 @@ pub struct Service {
     /// How often the dispatcher looks for work, in seconds.
     #[serde(default = "default_tick_secs")]
     pub tick_secs: u64,
-    /// The shortest wait between a tick and the next one a wake brings
-    /// forward, in seconds (pipeline.md, "Tick cadence").
-    #[serde(default = "default_wake_floor_secs")]
-    pub wake_floor_secs: u64,
     /// How long after a pass ends in a wait, or an error, before it runs
     /// again, in seconds. A rate limit waits as long as GitHub asked.
     #[serde(default = "default_wait_secs")]
@@ -555,10 +535,6 @@ fn at_least_two_minutes<'de, D: serde::Deserializer<'de>>(
 
 fn default_tick_secs() -> u64 {
     30
-}
-
-fn default_wake_floor_secs() -> u64 {
-    2
 }
 
 fn default_wait_secs() -> u64 {

@@ -3,8 +3,11 @@
 
 pub mod fake;
 pub mod live;
+pub mod main_run_cache;
+pub mod main_state_cache;
 pub mod redact;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -90,6 +93,12 @@ pub enum BaseCi {
     Red,
     Pending,
 }
+
+/// Yard's Mac tests, a job of `.github/workflows/yard-macos.yml`: they run
+/// on a timer, not with each main run.
+pub const MAC_CHECK: &str = "check-macos";
+/// The job of that workflow that decides whether [`MAC_CHECK`] runs.
+pub const MAC_CHECK_DUE: &str = "check-macos-due";
 
 /// CI on one commit of the base branch, as `yard deploy pick` reads it
 /// (worker.md, section 9a): from the same push runs and checks the read of
@@ -449,6 +458,17 @@ pub struct Reruns {
     pub tests: Vec<String>,
 }
 
+/// One failed job of one attempt of a CI run, for the flake policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobFailure {
+    /// `<workflow>/<job>`, the name after `job:`.
+    pub job: String,
+    /// The failed tests its log names, or `job:<workflow>/<job>`.
+    pub names: Vec<String>,
+    /// That attempt of the run was cancelled.
+    pub cancelled: bool,
+}
+
 /// A failed CI job and its log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedLog {
@@ -491,6 +511,42 @@ pub struct Issue {
     pub author: String,
 }
 
+/// What an external hold knows of an issue or pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExternalState {
+    Open,
+    Closed,
+    /// A merged pull request.
+    Merged,
+}
+
+impl ExternalState {
+    pub fn word(self) -> &'static str {
+        match self {
+            ExternalState::Open => "open",
+            ExternalState::Closed => "closed",
+            ExternalState::Merged => "merged",
+        }
+    }
+
+    /// The state [`ExternalState::word`] names; the store holds no other.
+    pub fn from_word(word: &str) -> Self {
+        match word {
+            "open" => ExternalState::Open,
+            "merged" => ExternalState::Merged,
+            _ => ExternalState::Closed,
+        }
+    }
+}
+
+/// [`GitHub::external_issue`]'s answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalIssue {
+    pub state: ExternalState,
+    pub newest_comment: Option<IssueComment>,
+}
+
 /// A comment on an issue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueComment {
@@ -520,8 +576,8 @@ pub struct PolledIssue {
     pub state: IssueState,
     /// The login that closed it, when GitHub names one.
     pub closed_by: Option<String>,
-    /// GitHub's `updated_at`. Yard keeps the newest one read as the repo's
-    /// cursor and compares it with nothing else.
+    /// GitHub's `updated_at`. Yard uses it to advance the repo's cursor,
+    /// capped at the start of the listing, after processing the issue.
     pub updated_at: String,
 }
 
@@ -652,7 +708,10 @@ pub trait GitHub {
 
     /// Merge the PR with the method, title and message `squash` names, if its
     /// head is still `head`.
-    /// Returns the merge commit.
+    /// Returns the merge commit. [`PortError::Unknown`] when the request was
+    /// sent and no clear answer came: it is never sent again by the adapter,
+    /// and may still merge. Every other error is a clear answer, or means
+    /// that nothing was sent.
     fn merge(
         &self,
         repo: &str,
@@ -660,6 +719,13 @@ pub trait GitHub {
         head: &CommitSha,
         squash: &Squash,
     ) -> Result<CommitSha, PortError>;
+
+    /// The refusal [`GitHub::merge`] would give because yard itself holds
+    /// merges into `repo`, asked before a merge is recorded as sent. The
+    /// default holds none. A merge may still be refused after an `Ok`.
+    fn merge_held(&self, _repo: &str, _pr: PrNumber) -> Result<(), PortError> {
+        Ok(())
+    }
 
     /// [`GitHub::merge`] for a caller that holds a lock a keeper renews:
     /// `watch` is that keeper's. A request is not sent, nor is a retry after
@@ -730,6 +796,13 @@ pub trait GitHub {
             port: "github",
             operation: "failed_runs",
         })
+    }
+
+    /// Every failed job of every attempt of each Actions run on `commit`,
+    /// with what it names and whether that attempt was cancelled. Only a
+    /// read. A host that cannot say answers none.
+    fn job_failures(&self, _repo: &str, _commit: &CommitSha) -> Result<Vec<JobFailure>, PortError> {
+        Ok(Vec::new())
     }
 
     /// Rerun the failed jobs of each of `runs` on `commit` at whatever
@@ -814,6 +887,17 @@ pub trait GitHub {
         Err(reads_no_issues())
     }
 
+    /// `repo`'s issue or pull request `number`, for a hold by a ticket of
+    /// `as_repo`, whose token reads it: its state and newest comment.
+    fn external_issue(
+        &self,
+        _as_repo: &str,
+        _repo: &str,
+        _number: IssueNumber,
+    ) -> Result<ExternalIssue, PortError> {
+        Err(reads_no_issues())
+    }
+
     /// Every comment on the repo's issues and pull requests, each once with
     /// the number it is on, one issue's oldest first. `None` when GitHub says
     /// the list is more than `instead_of` pages, so that asking for that many
@@ -890,6 +974,18 @@ pub trait GitHub {
         Err(reads_no_issues())
     }
 
+    /// Close or open each of the repo's milestones named in `closed` (title
+    /// to whether it is to be closed) that is not so already. A title the
+    /// repo has no milestone of is passed over: none is made. Answers the
+    /// titles the repo does have, each now as `closed` says.
+    fn set_milestones_closed(
+        &self,
+        _repo: &str,
+        _closed: &BTreeMap<String, bool>,
+    ) -> Result<BTreeSet<String>, PortError> {
+        Err(reads_no_issues())
+    }
+
     /// Make the agents App's comment on the issue whose first line is
     /// `marker` read `marker`, a blank line, then `body`: posted when there
     /// is none, edited in place when its text differs, left alone when it
@@ -926,6 +1022,24 @@ pub trait GitHub {
     /// branch and its failed checks, plus head failures without a known run
     /// once no head push run is unfinished. This does not decide main's colour.
     fn base_finished_run(&self, _repo: &str) -> Result<Vec<FinishedMainRun>, PortError> {
+        Ok(Vec::new())
+    }
+
+    /// What [`Self::main_reading`] last read as `finished`, with no request
+    /// made: `None` when none has been read, or the adapter keeps none.
+    fn last_finished_run(&self, _repo: &str) -> Result<Option<Vec<FinishedMainRun>>, PortError> {
+        Ok(None)
+    }
+
+    /// The failed jobs' logs of one finished attempt of `run`, on `commit`.
+    /// They do not change, so an adapter reads them once and keeps them.
+    fn finished_run_logs(
+        &self,
+        _repo: &str,
+        _commit: &CommitSha,
+        _run: i64,
+        _attempt: u32,
+    ) -> Result<Vec<FailedLog>, PortError> {
         Ok(Vec::new())
     }
 
@@ -987,6 +1101,16 @@ pub trait GitHub {
         Err(PortError::NotImplemented {
             port: "github",
             operation: "workflow_runs",
+        })
+    }
+
+    /// The run with id `run`, of any workflow and branch, at its newest
+    /// attempt; `None` when GitHub has no such run, as after it was deleted.
+    /// An adapter that cannot read it fails.
+    fn workflow_run(&self, _repo: &str, _run: i64) -> Result<Option<WorkflowRun>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "workflow_run",
         })
     }
 
@@ -1063,6 +1187,21 @@ pub trait GitHub {
         })
     }
 
+    /// Whether a check run named `name` on `commit` ended `success`;
+    /// `skipped`, `neutral` and a commit status do not count. An adapter
+    /// that cannot read it fails.
+    fn commit_check_passed(
+        &self,
+        _repo: &str,
+        _commit: &str,
+        _name: &str,
+    ) -> Result<bool, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "commit_check_passed",
+        })
+    }
+
     /// Whether main passed at `commit`: [`GitHub::commit_main_state`] is
     /// green and every check of `counted` is there. A missing one may belong
     /// to a push run not created yet. An adapter that cannot read it fails.
@@ -1087,6 +1226,29 @@ pub trait GitHub {
             port: "github",
             operation: "commit_failed",
         })
+    }
+
+    /// The shared readings of main ([`main_state_cache`]) and the base
+    /// branch they are of, when this adapter supplies them. The adapter
+    /// drops a repo's on its own merge and rerun.
+    fn main_state_cache(&self) -> Option<(&main_state_cache::MainStateCache, &str)> {
+        None
+    }
+
+    /// Main of `repo` for [`main_state_cache`]: its CI, and unless that is
+    /// green its failed checks and head.
+    fn base_reading(&self, repo: &str) -> Result<main_state_cache::BaseReading, PortError> {
+        let ci = self.base_ci(repo)?;
+        let (failed, head) = match ci {
+            BaseCi::Green => (Vec::new(), None),
+            _ => (self.base_failed(repo)?, self.base_head(repo)?),
+        };
+        Ok(main_state_cache::BaseReading { ci, failed, head })
+    }
+
+    /// Shared cache for main's run lists, when this adapter supplies one.
+    fn main_run_cache(&self) -> Option<&main_run_cache::MainRunCache> {
+        None
     }
 
     /// Every Actions run `commit` started, by any event, each at its newest
@@ -1248,6 +1410,10 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.merge(repo, pr, head, squash))
     }
 
+    fn merge_held(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        self.scoped(|github| github.merge_held(repo, pr))
+    }
+
     fn merge_unless_lost(
         &self,
         repo: &str,
@@ -1294,6 +1460,10 @@ impl GitHub for ForTicket<'_> {
 
     fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
         self.scoped(|github| github.past_reruns(repo, commit))
+    }
+
+    fn job_failures(&self, repo: &str, commit: &CommitSha) -> Result<Vec<JobFailure>, PortError> {
+        self.scoped(|github| github.job_failures(repo, commit))
     }
 
     fn failed_runs(&self, repo: &str, commit: &CommitSha) -> Result<FailedRuns, PortError> {
@@ -1354,6 +1524,15 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.issue_comments(repo, issue))
     }
 
+    fn external_issue(
+        &self,
+        as_repo: &str,
+        repo: &str,
+        number: IssueNumber,
+    ) -> Result<ExternalIssue, PortError> {
+        self.scoped(|github| github.external_issue(as_repo, repo, number))
+    }
+
     fn repo_comments(
         &self,
         repo: &str,
@@ -1399,6 +1578,14 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.write_issue(repo, issue, write))
     }
 
+    fn set_milestones_closed(
+        &self,
+        repo: &str,
+        closed: &BTreeMap<String, bool>,
+    ) -> Result<BTreeSet<String>, PortError> {
+        self.scoped(|github| github.set_milestones_closed(repo, closed))
+    }
+
     fn upsert_comment(
         &self,
         repo: &str,
@@ -1419,6 +1606,20 @@ impl GitHub for ForTicket<'_> {
 
     fn base_finished_run(&self, repo: &str) -> Result<Vec<FinishedMainRun>, PortError> {
         self.scoped(|github| github.base_finished_run(repo))
+    }
+
+    fn last_finished_run(&self, repo: &str) -> Result<Option<Vec<FinishedMainRun>>, PortError> {
+        self.scoped(|github| github.last_finished_run(repo))
+    }
+
+    fn finished_run_logs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        run: i64,
+        attempt: u32,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        self.scoped(|github| github.finished_run_logs(repo, commit, run, attempt))
     }
 
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
@@ -1467,8 +1668,24 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.workflow_runs(repo, workflow, branch))
     }
 
+    fn workflow_run(&self, repo: &str, run: i64) -> Result<Option<WorkflowRun>, PortError> {
+        self.scoped(|github| github.workflow_run(repo, run))
+    }
+
     fn run_jobs(&self, repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
         self.scoped(|github| github.run_jobs(repo, run))
+    }
+
+    fn main_state_cache(&self) -> Option<(&main_state_cache::MainStateCache, &str)> {
+        self.code_host.main_state_cache()
+    }
+
+    fn base_reading(&self, repo: &str) -> Result<main_state_cache::BaseReading, PortError> {
+        self.scoped(|github| github.base_reading(repo))
+    }
+
+    fn main_run_cache(&self) -> Option<&main_run_cache::MainRunCache> {
+        self.code_host.main_run_cache()
     }
 
     fn commit_runs(&self, repo: &str, commit: &str) -> Result<Vec<CommitRun>, PortError> {
@@ -1521,6 +1738,10 @@ impl GitHub for ForTicket<'_> {
         counted: &[String],
     ) -> Result<BaseCi, PortError> {
         self.scoped(|github| github.commit_main_state(repo, commit, counted))
+    }
+
+    fn commit_check_passed(&self, repo: &str, commit: &str, name: &str) -> Result<bool, PortError> {
+        self.scoped(|github| github.commit_check_passed(repo, commit, name))
     }
 
     fn commit_passed(

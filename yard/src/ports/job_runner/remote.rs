@@ -29,6 +29,10 @@ use crate::worker::protocol::{
     Ended, FILES, Fetched, JobFile, JobTools, Message, TestCall, ToolsAt,
 };
 
+mod finished;
+
+use finished::Finished;
+
 const PORT: &str = "job_runner";
 
 /// The most of a job file `yardd` keeps: the last 64 MiB.
@@ -51,8 +55,8 @@ pub struct Connection {
     alive: AtomicBool,
     /// Calls waiting on their reply, by id.
     pending: Mutex<HashMap<u64, Sender<Message>>>,
-    /// Jobs the worker said ended, by key.
-    finished: Mutex<HashMap<String, Ended>>,
+    /// Recent completion notifications, by key; full results stay on the worker.
+    finished: Mutex<Finished>,
     changed: Condvar,
     /// The host's own ceiling from its latest `capacity`; `None` until one
     /// arrives.
@@ -124,7 +128,7 @@ impl Connection {
             next: AtomicU64::new(1),
             alive: AtomicBool::new(true),
             pending: Mutex::new(HashMap::new()),
-            finished: Mutex::new(HashMap::new()),
+            finished: Mutex::new(Finished::default()),
             changed: Condvar::new(),
             capacity: Mutex::new(None),
             tools: Mutex::new(HostTools::default()),
@@ -287,7 +291,7 @@ impl Connection {
         self.lock_finished().contains_key(key)
     }
 
-    fn lock_finished(&self) -> MutexGuard<'_, HashMap<String, Ended>> {
+    fn lock_finished(&self) -> MutexGuard<'_, Finished> {
         self.finished.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -368,7 +372,7 @@ impl Connection {
                 *id
             }
             Message::Finished { key, ended } => {
-                self.lock_finished().insert(key.clone(), ended.clone());
+                self.lock_finished().insert(key, ended);
                 self.changed.notify_all();
                 return;
             }
@@ -439,16 +443,38 @@ impl Connection {
     }
 
     /// Wait up to `timeout` for a `finished` about `key`.
-    fn wait_finished(&self, key: &str, timeout: Duration) -> Option<Ended> {
+    fn wait_finished(
+        &self,
+        key: &str,
+        timeout: Duration,
+        mut generation: u64,
+    ) -> Result<Option<JobState>, PortError> {
         let until = Instant::now() + timeout;
         let mut finished = self.lock_finished();
         loop {
             if let Some(ended) = finished.get(key) {
-                return Some(ended.clone());
+                return Ok(Some(ended.state));
+            }
+            if !self.alive() {
+                return Ok(None);
+            }
+            // An evicted notification is not evidence that a job still runs.
+            // Ask without holding the mutex: receive delivers the reply.
+            if finished.generation != generation {
+                generation = finished.generation;
+                drop(finished);
+                match self.asked_ended(key) {
+                    Ok(Some(ended)) => return Ok(Some(ended.state)),
+                    Ok(None) => {}
+                    Err(_) if !self.alive() => return Ok(None),
+                    Err(error) => return Err(error),
+                }
+                finished = self.lock_finished();
+                continue;
             }
             let now = Instant::now();
             if now >= until || !self.alive() {
-                return None;
+                return Ok(None);
             }
             finished = self
                 .changed
@@ -458,16 +484,15 @@ impl Connection {
         }
     }
 
-    /// How the job ended, or `None` while it runs. The worker answers a job
-    /// that has not ended with null; any other failure is an error. The
-    /// review worker is always asked: its `result` answer carries the nonce
-    /// and head a job's receipt is written from, and a job that ended while
-    /// `yardd` was down gets its receipt there.
+    /// How the job ended, preserving a recent notification's advertised files.
+    /// Review receipts must instead come from a fresh worker answer.
+    /// Its `result` answer also carries the nonce and head a review job's
+    /// receipt is written from, including a job that ended while yardd was down.
     fn ended(&self, key: &str) -> Result<Option<Ended>, PortError> {
         if self.host != REVIEW_WORKER
-            && let Some(ended) = self.lock_finished().get(key)
+            && let Some(ended) = self.lock_finished().get(key).cloned()
         {
-            return Ok(Some(ended.clone()));
+            return Ok(Some(ended));
         }
         self.asked_ended(key)
     }
@@ -475,12 +500,20 @@ impl Connection {
     /// How the job ended, asked of its worker now: the files it has now,
     /// not those its `finished` listed.
     fn asked_ended(&self, key: &str) -> Result<Option<Ended>, PortError> {
+        let check = key_kind(key) == Some(JobKind::Check);
         let key = key.to_string();
         match self.call(|id| Message::Result { id, key })? {
             Message::Reply { ok, .. } if ok.is_null() => Ok(None),
-            Message::Reply { ok, .. } => serde_json::from_value(ok)
-                .map(Some)
-                .map_err(|e| failed(format!("a result: {e}"))),
+            Message::Reply { ok, .. } => match serde_json::from_value(ok) {
+                Ok(ended) => Ok(Some(ended)),
+                // Another build's worker may answer what this one cannot
+                // read: a check then counts as lost and runs again (t-2330).
+                Err(error) if check => {
+                    eprintln!("yardd: a check's result from {}: {error}", self.host);
+                    Ok(Some(Ended::lost_check()))
+                }
+                Err(error) => Err(failed(format!("a result: {error}"))),
+            },
             other => Err(failed(format!("unexpected reply to result: {other:?}"))),
         }
     }
@@ -524,6 +557,9 @@ pub struct Workers {
     /// Connections in their registration, not yet in `by_host`: a revoke
     /// reaches them too.
     registering_conns: Mutex<Vec<Arc<Connection>>>,
+    /// Run once by the next registration after its token's use is recorded.
+    #[cfg(test)]
+    pub(crate) after_token_use: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// A worker's version, from its `register`, and its `test_threads`, from
@@ -553,6 +589,8 @@ impl Default for Workers {
             up: Mutex::default(),
             sent: Mutex::default(),
             split: Mutex::default(),
+            #[cfg(test)]
+            after_token_use: Mutex::default(),
             stamp: Mutex::new(None),
             pinning: AtomicBool::new(false),
             job_tools: Mutex::default(),
@@ -587,6 +625,14 @@ impl Workers {
     /// Take connect and disconnect times from `clock` (ms since the epoch).
     pub fn set_clock(&self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) {
         *self.stamp.lock().unwrap_or_else(PoisonError::into_inner) = Some(clock);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_after_token_use(&self) {
+        let pause = self.after_token_use.lock().unwrap().take();
+        if let Some(pause) = pause {
+            pause();
+        }
     }
 
     fn stamp_now(&self) -> i64 {
@@ -1070,6 +1116,14 @@ impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
         self.by_key(&job.0).start_test(job, slot, threads)
     }
 
+    fn needs_token(&self, job: &JobHandle) -> bool {
+        self.by_key(&job.0).needs_token(job)
+    }
+
+    fn give_token(&self, job: &JobHandle, token: super::LaneToken) -> Result<(), PortError> {
+        self.by_key(&job.0).give_token(job, token)
+    }
+
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         self.by_kind(Some(spec.kind)).pick(spec)
     }
@@ -1362,6 +1416,14 @@ impl RemoteJobRunner {
             other => Err(failed(format!("unexpected reply to test: {other:?}"))),
         }
     }
+
+    /// Forget the `finished` this side took in for `job`, which goes on.
+    fn goes_on(&self, job: &JobHandle) -> Result<(), PortError> {
+        let connection = self.connection()?;
+        connection.lock_finished().remove(&job.0);
+        connection.changed.notify_all();
+        Ok(())
+    }
 }
 
 impl JobRunner for RemoteJobRunner {
@@ -1519,6 +1581,15 @@ impl JobRunner for RemoteJobRunner {
             self.workers.wait_connected(&self.host, timeout);
             return Ok(None);
         };
+        let generation = {
+            let finished = connection.lock_finished();
+            if connection.host != REVIEW_WORKER
+                && let Some(ended) = finished.get(&job.0)
+            {
+                return Ok(Some(ended.state));
+            }
+            finished.generation
+        };
         match connection.ended(&job.0) {
             Ok(Some(ended)) => return Ok(Some(ended.state)),
             Ok(None) => {}
@@ -1529,9 +1600,7 @@ impl JobRunner for RemoteJobRunner {
             }
             Err(error) => return Err(error),
         }
-        Ok(connection
-            .wait_finished(&job.0, timeout)
-            .map(|ended| ended.state))
+        connection.wait_finished(&job.0, timeout, generation)
     }
 
     /// Whether the check's build can run alone on this host: the repo's
@@ -1563,10 +1632,22 @@ impl JobRunner for RemoteJobRunner {
         threads: Option<u32>,
     ) -> Result<(), PortError> {
         self.test_call(job, TestCall::Start { slot, threads })?;
-        let connection = self.connection()?;
-        connection.lock_finished().remove(&job.0);
-        connection.changed.notify_all();
-        Ok(())
+        self.goes_on(job)
+    }
+
+    /// A worker that predates the call says no: its check ends failed with
+    /// `token_lost`, and runs again as a new job.
+    fn needs_token(&self, job: &JobHandle) -> bool {
+        self.test_call(job, TestCall::NeedsToken)
+            .ok()
+            .and_then(|ok| ok.as_bool())
+            .unwrap_or(false)
+    }
+
+    /// The worker waits on the check again, as after [`Self::start_test`].
+    fn give_token(&self, job: &JobHandle, token: super::LaneToken) -> Result<(), PortError> {
+        self.test_call(job, TestCall::GiveToken { token })?;
+        self.goes_on(job)
     }
 
     /// The worker writes the message to the job's supervisor and answers

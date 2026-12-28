@@ -276,6 +276,7 @@ fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
     let expected = [
         "placed",
         "claim.done",
+        "questions.start_head",
         "job.model_picked",
         "wip.saved",
         "questions.done",
@@ -362,6 +363,57 @@ fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
     let copy = lane.config.jobs.state.join(check);
     assert!(copy.join("stdout").exists());
     assert!(!copy.join("lock").exists());
+}
+
+#[test]
+fn a_sighting_reopened_ticket_can_reclaim_its_worktree_on_the_same_worker() {
+    use crate::store::TicketState;
+
+    let lane = Lane::new("reopened-worktree", "test -f widget.txt");
+    lane.pass();
+    assert_eq!(
+        lane.store.ticket(lane.ticket).unwrap().state,
+        TicketState::Closed
+    );
+    assert!(lane.state.join("closed/t-1").exists());
+    let worktree = PathBuf::from(
+        lane.payload("claim.done")["worktree"]["path"]
+            .as_str()
+            .unwrap(),
+    );
+    assert!(!worktree.exists());
+    assert!(
+        lane.store
+            .reopen_sighted(lane.ticket, "widgets::flaky", lane.ticket)
+            .unwrap()
+    );
+    assert_eq!(
+        lane.store.ticket(lane.ticket).unwrap().state,
+        TicketState::Open
+    );
+    lane.store
+        .place_ticket(lane.ticket, "fix", "role", "D-1-1", |_| Ok(()))
+        .unwrap();
+    // Run the conductor's claim, rather than calling the git port directly:
+    // the next fix must get a new worktree after the merged close.
+    lane.pass();
+    let events = lane.events();
+    let reopened = events
+        .iter()
+        .rposition(|event| event.name == "ticket.reopened")
+        .unwrap();
+    let after = &events[reopened + 1..];
+    let claim = after.iter().find(|event| event.name == "claim.done");
+    let claim = claim.unwrap_or_else(|| panic!("no new claim: {:?}", lane.names()));
+    assert_eq!(
+        claim.payload["worktree"]["path"].as_str(),
+        worktree.to_str()
+    );
+    assert!(
+        after.iter().any(|event| event.name == "fix.done"),
+        "the reopened ticket did not reach its fix: {:?}",
+        lane.names()
+    );
 }
 
 #[test]
