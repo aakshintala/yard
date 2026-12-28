@@ -1,4 +1,4 @@
-//! Tables in a thread's post at the iPhone's size (app.md, Tables). The sentence
+//! Tables in a thread's post at phone and wide window sizes (app.md, Tables). The sentence
 //! in a two-column table is post_actions' test, and Direct messages' are channel's.
 
 use std::sync::Arc;
@@ -171,17 +171,60 @@ fn wide_table_wraps_long_sentence_to_fit_post() {
         &format!("| Step | What happens |\n|---|---|\n| Wait | {sentence} |"),
         WIDE,
     );
-    assert!(fits(&rt), "table {:?}, body {:?}", table(&rt).rect, rect(&rt, "body-602"));
+    assert!(
+        fits(&rt),
+        "table {:?}, body {:?}",
+        table(&rt).rect,
+        rect(&rt, "body-602")
+    );
     assert!(words(&rt, sentence)[3] > words(&rt, "Wait")[3] * 1.5);
+    assert_eq!(words(&rt, "Wait")[3], words(&rt, "Step")[3]);
 }
 
 #[test]
-fn from_900_points_a_cell_stays_on_one_line() {
-    let sentence = "The deploy waits for the owner to approve the change before it starts on \
-                    the box, and then it waits for the checks to pass on the exact commit.";
-    let rt = thread(
+fn wide_short_table_keeps_natural_width_and_single_lines() {
+    let rt = thread("| Key | Value |\n|---|---|\n| A | Yes |", WIDE);
+    assert!(table(&rt).rect[2] < rect(&rt, "body-602")[2] - 50.0);
+    assert_eq!(words(&rt, "Key")[3], words(&rt, "Yes")[3]);
+    assert_eq!(words(&rt, "Value")[3], words(&rt, "A")[3]);
+}
+
+#[test]
+fn wide_table_with_too_many_columns_scrolls_to_last() {
+    let mut rt = thread(SIX, WIDE);
+    let [bx, _, bw, _] = rect(&rt, "body-602");
+    assert!(!fits(&rt), "{:?}", table(&rt).rect);
+    assert!(columns(&rt).iter().all(|w| *w >= 100.0));
+    let [x, y, _, _] = words(&rt, "f administration");
+    assert!(x > bx + bw);
+    for _ in 0..4 {
+        rt.wheel_xy(bx + bw - 20.0, y + 8.0, -200.0, 0.0);
+        for _ in 0..20 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+    let [x, _, w, _] = words(&rt, "f administration");
+    assert!(x >= bx && x + w <= bx + bw + 0.5, "{w} at {x}; body {bw}");
+}
+
+#[test]
+fn wide_table_refits_when_window_narrows() {
+    let sentence = "The deploy waits for the owner to approve the change before it starts on the box, and then it waits for the checks to pass on the exact commit.";
+    let mut rt = thread(
         &format!("| Step | What happens |\n|---|---|\n| Wait | {sentence} |"),
-        WIDE,
+        (1000.0, 800.0),
     );
-    assert_eq!(words(&rt, sentence)[3], words(&rt, "Wait")[3]);
+    assert!(fits(&rt));
+    let before = table(&rt).rect[2];
+    rt.set_viewport((920.0, 800.0), 1.0);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(fits(&rt), "{:?}", table(&rt).rect);
+    assert!(
+        table(&rt).rect[2] < before - 10.0,
+        "before {before}, after {:?}",
+        table(&rt).rect
+    );
+    assert!(words(&rt, sentence)[3] > words(&rt, "Wait")[3] * 1.5);
 }

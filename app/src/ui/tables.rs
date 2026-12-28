@@ -1,9 +1,7 @@
-//! A table drawn from Markdown in a window under 900 points (app.md, Tables):
+//! A table drawn from Markdown at any window width (app.md, Tables):
 //! its columns wrap to fit the text's width, first down to the library's floor and then down to
 //! [`TABLE_MIN_COLUMN_NARROW`], and past that it scrolls sideways. Every place that builds
 //! Markdown builds it through [`build`] or [`build_styled`].
-
-use std::cell::Cell;
 
 use rune::{El, el, row};
 use rune_kit::{Kit, Markdown, MarkdownStyle};
@@ -20,18 +18,9 @@ const FADE: f32 = 24.0;
 /// Flex factors are shares: scaled up so that a row's never add to less than one.
 const SHARES: f32 = 1000.0;
 
-thread_local! {
-    static NARROW: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Keeps whether the window is under 900 points, as this frame's layout reads it.
-pub(super) fn window(width: f32) {
-    NARROW.set(width < crate::ui::WIDE);
-}
-
 /// Whether `source` is drawn with its tables fitted, which needs its rows built every frame.
 pub(super) fn fitted(source: &str) -> bool {
-    NARROW.get() && source.contains('|')
+    source.contains('|')
 }
 
 /// `md`, the Markdown of `source`, built in the kit's style.
