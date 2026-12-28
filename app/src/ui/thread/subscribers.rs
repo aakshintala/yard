@@ -32,7 +32,7 @@ fn ordered(thread: &client::Thread) -> Vec<&str> {
 fn picture(nav: Option<&Nav>, who: &str, size: f32, k: &Kit) -> El {
     mark::view(
         nav.and_then(|n| n.mark(who)),
-        nav.and_then(|n| n.picture(who)),
+        nav.and_then(|n| n.drawn(who)),
         who,
         size,
         false,

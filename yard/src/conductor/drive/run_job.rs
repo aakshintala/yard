@@ -572,6 +572,22 @@ impl Conductor<'_> {
             && state == JobState::Succeeded
             && handoff_park.is_none()
             && self.store.handoff(job)?.is_none();
+        if self.ends_through_tool(spec)
+            && handoff_park.is_none()
+            && self.store.handoff(job)?.is_none()
+            && let JobOutput::DeniedEnding {
+                command, reason, ..
+            } = &result.output
+        {
+            result.output = JobOutput::Blocked(Blocked {
+                kind: BlockedKind::Denied,
+                text: "the harness reviewer refused the job's ending command".into(),
+                command: Some(command.clone()),
+                cwd: None,
+                refused: Some(reason.clone()),
+                reading: None,
+            });
+        }
         let state = match no_result {
             true => JobState::Failed,
             false => state,
@@ -952,6 +968,7 @@ impl Conductor<'_> {
             };
             let reading = match &result.output {
                 JobOutput::Reading { reading } => Some(reading.clone()),
+                JobOutput::DeniedEnding { reading, .. } => reading.clone(),
                 _ => None,
             };
             // What the job was started with: a pass that takes it up after a

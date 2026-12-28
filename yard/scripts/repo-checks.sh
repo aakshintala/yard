@@ -18,8 +18,8 @@
 #   release      the release jobs and their push-to-main conditions remain in CI
 #   briefs       the briefs carry the phrases their jobs depend on
 #   fixtures     each GitHub fixture is replayed by a test in replay.rs
-#   hermetic     scripts/hermetic.sh, the hermetic-test lint (its header owns
-#                the rule): perl, no build
+#   hermetic     scripts/hermetic.sh, the hermetic-test lint, and the
+#                literal-main source scan: no build
 #   features     no dev-dependency changes the features of a package the
 #                normal build uses (t-851): `cargo tree` (CARGO names its
 #                cargo, default `cargo`), no build. `cargo test` resolves
@@ -783,11 +783,13 @@ check_fixtures() {
   ' "$src" "$scratch/fixtures"
 }
 
-# The lint names files from yard/; this names them from the root.
+# The hermetic check also runs the literal-main source scan: live lane checks
+# already select this check, and both scanners must read the current checkout.
 check_hermetic() {
   out=$(bash yard/scripts/hermetic.sh yard 2>&1)
   hermetic_status=$?
   [ -n "$out" ] && printf '%s\n' "$out" | sed 's|^\([^ :]*\.rs:[0-9]*:\)|yard/\1|'
+  python3 -B yard/scripts/literal-main.py || hermetic_status=$?
   return "$hermetic_status"
 }
 

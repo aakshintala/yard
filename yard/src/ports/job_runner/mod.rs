@@ -777,6 +777,14 @@ pub struct Slice {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum JobOutput {
     None,
+    /// Fiber's reviewer denied the last attempt to end this job.
+    DeniedEnding {
+        command: String,
+        reason: String,
+        /// A verify's host reading remains available if its form was recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reading: Option<String>,
+    },
     /// A review: one entry per blocking finding, its text and cause. No
     /// blocking findings means it approves.
     Review {
