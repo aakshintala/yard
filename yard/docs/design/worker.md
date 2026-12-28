@@ -142,6 +142,8 @@ Four fences replace what the pass lock gives an in-process runner, since a call 
 
 A ticket's host is recorded before anything touches its disk: the Claim step appends the new event `placed {host}` under the claim, then calls `git.worktree` on that host. `LiveGit::worktree` returns a worktree that already exists, so a pass that died between the two finds it again.
 
+When checking whether a supervisor has gone, the runner checks for its `exit` again after seeing it dead: it may have written the result and ended between the first check and the liveness check. Such a job is collected, not reported lost and run again (t-2787).
+
 | Event | What happens |
 |---|---|
 | Worker restarts mid-job | Supervisors, a check's included, run in their own sessions and outlive it (`KillMode=process` on Linux, `AbandonProcessGroup` on macOS). The worker reconnects and sends `register` with every job dir. A restarted worker has no threads, so it has no `pending` calls. A job whose supervisor died with no `exit` is stopped and reported `lost`, as `LiveJobRunner` does today. On its first registration after yardd starts, a job reported `lost` is ended in the store immediately, even if no pass is waiting on it (t-1318). Waiting passes wake on the `finished` it sends for each job that ended while it was down. |
