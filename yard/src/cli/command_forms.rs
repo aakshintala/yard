@@ -143,6 +143,15 @@ mod tests {
     }
 
     #[test]
+    fn forms_explain_note_and_timed_reminder_requirements() {
+        let lines = lines().unwrap();
+        let note = lines.iter().find(|line| line.starts_with("- `note ")).unwrap();
+        assert!(note.contains("Read at <12 hex>.") && note.contains("Read at: none."), "{note}");
+        let commitment = lines.iter().find(|line| line.starts_with("- `commitment add ")).unwrap();
+        assert!(commitment.contains("at:") && commitment.contains("in:") && commitment.contains("--no-event") && commitment.contains("required"), "{commitment}");
+    }
+
+    #[test]
     fn every_form_is_short_has_the_required_flags_and_parses() {
         let lines = lines().unwrap();
         assert_eq!(lines.len(), FORMS.len());
