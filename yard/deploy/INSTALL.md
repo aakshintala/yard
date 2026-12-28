@@ -170,6 +170,8 @@ On each App's page, note its App ID and generate a private key, which downloads 
 
 Then, on each repo, under Settings, Rules, Rulesets, add a branch ruleset (the owner's step of spec 4.6): enforcement Active, target the default branch, and "Require status checks to pass" with each of the repo's CI checks and `yard/review`. Set the source of `yard/review` to the reviewer App, so nothing else can satisfy it. If GitHub does not offer that source before the App has posted its first status, add the check now and set its source after the first review. Keep the agents App out of the bypass list. Require no approving review: yard's review is the status. Leave the repo's "Allow auto-merge" off.
 
+For a repo that sets `ci_verdict`, require `yard/ci` in place of the repo's CI checks and set its source to the reviewer App too. Both `yard/review` and `yard/ci` are tied to that App. If the reviewer App is replaced, the old App can no longer satisfy its required checks and merges stop: under Settings, Rules, Rulesets, set the source of each required check to the new reviewer App, or restore the saved rules. `yard/ci` applies only to a repo that sets `ci_verdict`.
+
 Store each private key where only root can read it. The unit's `LoadCredential=` lines copy them, at each start, to a directory only the running `yardd` can read (`docs/design/identities.md`, section 5): a shell as `yard` cannot read the source files, and lanes and checks get GitHub tokens from `yard gh-token`, never a key.
 
 ```sh
