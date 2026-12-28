@@ -167,6 +167,7 @@ fn serve(conn: UnixStream, home: &Path, turn: u32, env: &std::sync::Mutex<Vec<(S
                     if !home.join("closed").exists() {
                         fs::write(home.join("late-write"), "late").unwrap();
                     }
+                    fs::write(home.join("generation-finished"), "").unwrap();
                     continue;
                 }
                 send(
@@ -337,7 +338,7 @@ fn a_dead_supervisors_generating_session_is_closed_before_lost() {
         "session must close before lost"
     );
     fs::remove_file(home.join("hold")).unwrap();
-    thread::sleep(Duration::from_millis(100));
+    wait_for_file(&home.join("generation-finished"));
     assert!(!home.join("late-write").exists());
 }
 
