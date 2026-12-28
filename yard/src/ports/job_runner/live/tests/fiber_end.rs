@@ -224,7 +224,7 @@ fn ends_the_detached_command(
     fs::write(home.join("spawn-detached"), "").unwrap();
     fs::write(home.join("hold"), "").unwrap();
     let mut runner = runner(&setup, &home);
-    runner.config.job_timeout = timeout;
+    Arc::make_mut(&mut runner.config).job_timeout = timeout;
     let other = Detached::marked(&setup.job_dir(&key(8)));
     let job = runner.start(&key(9), &setup.spec(JobKind::Build)).unwrap();
     let tool = Detached::of_turn(&home, 1);

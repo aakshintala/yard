@@ -258,6 +258,7 @@ impl Dispatcher {
                         let judged = pinned.is_none() && !closing.contains(&id);
                         // A row that does not parse fails the ticket as a pass
                         // error does, before placement reads it as Unread.
+                        progress.step(progress::FITTING);
                         if judged
                             && let Err(error @ StoreError::BadEvent { .. }) =
                                 self.stop_target(&ticket)
@@ -279,7 +280,6 @@ impl Dispatcher {
                             true => self.fit_of(&mut fits, &ticket, tiers, host),
                             false => Fit::Fits,
                         };
-                        progress.step("fitting tickets to hosts");
                         let placed = placement(
                             &self.store,
                             &self.config,
@@ -355,6 +355,7 @@ impl Dispatcher {
                 // is not launched: no pass, no lane (`docs/design/models.md`,
                 // section 4).
                 if is_ready && !closing.contains(&id) {
+                    progress.step(progress::QUOTA);
                     let events = self.store.history(id)?;
                     let on = host.as_deref().unwrap_or(&self.config.service.host);
                     let started = self.store.jobs(id)?.iter().any(crate::store::Job::started);
@@ -387,6 +388,7 @@ impl Dispatcher {
                         continue;
                     }
                 }
+                progress.step(progress::ADMISSION);
                 let admitted = match admission(
                     &self.store,
                     &self.config,
@@ -475,6 +477,7 @@ impl Dispatcher {
             Ok(())
         })();
         // Written before the passes start, so a pass's own row comes after.
+        progress.step(progress::WAIT_ROWS);
         for (id, row) in rows {
             if busy.contains(&id) {
                 continue;
@@ -531,20 +534,33 @@ impl Dispatcher {
                     can.insert(id);
                     continue;
                 }
-                if !waits
-                    || ticket.state == TicketState::Closed
-                    || stands_down(&self.store, id, closing.contains(&id))?
-                {
-                    continue;
-                }
                 // The review worker has no lanes: the ticket takes one where
                 // it is placed.
                 let on = placed(&self.store.history(id)?).map(str::to_string);
                 let on = on.unwrap_or_else(|| self.config.service.host.clone());
                 let lanes = caps(&self.store, &self.config, &self.shared, &on)?.lanes;
+                // An urgent ticket that may go over the cap for its slot
+                // counts as having a lane (order.md section 4).
+                let urgent = urgent::may_go(
+                    &self.store,
+                    &self.config,
+                    &self.shared,
+                    &ticket,
+                    &on,
+                    &in_flight,
+                    lanes,
+                )?
+                .is_some()
+                    && !self.shared.lock().launch_paused(&ticket.repo);
+                if !(waits || urgent)
+                    || ticket.state == TicketState::Closed
+                    || stands_down(&self.store, id, closing.contains(&id))?
+                {
+                    continue;
+                }
                 let others = in_flight.iter();
                 let used = others.filter(|(at, held)| *at == on && held.id != id);
-                if used.count() < lanes as usize {
+                if urgent || used.count() < lanes as usize {
                     can.insert(id);
                 }
             }
@@ -584,7 +600,7 @@ impl Dispatcher {
                 waiting.reason = Reason::Outranked;
                 waiting
             }
-            (Reason::LaneCap, key, _) => {
+            (Reason::LaneCap | Reason::JobCap, key, _) => {
                 waiting.cause(placed_word(key.is_some_and(|key| !key.unplaced)))
             }
             _ => waiting,
@@ -626,6 +642,10 @@ impl Dispatcher {
                 eprintln!("yardd: starting a pass over {id}: {error}");
                 let wait = Duration::from_secs(self.config.service.wait_secs);
                 let again = self.clock.monotonic() + wait;
+                let hosts = self.config.hosts.keys().map(String::as_str);
+                for host in hosts.chain([crate::store::REVIEW_WORKER]) {
+                    self.shared.slots(host).drop_unstarted(id);
+                }
                 let mut state = self.shared.lock();
                 state.running.remove(&id);
                 state.not_before.insert(id, again);

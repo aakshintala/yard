@@ -1,8 +1,6 @@
 //! The debug clock across real processes.
 #![cfg(debug_assertions)]
-use crate::hermetic;
-#[path = "support/test_clock.rs"]
-mod test_clock;
+use crate::{hermetic, test_clock};
 use std::process::{Child, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
