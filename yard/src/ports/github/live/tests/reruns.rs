@@ -234,23 +234,48 @@ fn ci_reads_failed_jobs_with_the_repos_failed_test_pattern() {
 
 /// An aggregate job that failed only because a part it needs did not
 /// succeed is not named beside that part. One that failed for a reason of
-/// its own, here a missing report of a part that succeeded, is.
+/// its own is: a missing report of a part that succeeded, another step that
+/// failed, or a missing test list with no failed merge behind it.
 #[test]
 fn an_aggregate_job_is_named_only_for_a_failure_of_its_own() {
-    for (part, own) in [(3, false), (2, true)] {
-        let log = format!(
-            "2026-12-01T10:00:00.1Z ##[group]Run python3 scripts/merge-parts.py parts out 4 1\n\
+    let step = |script: &str, output: &str| {
+        format!(
+            "2026-12-01T10:00:00.1Z ##[group]Run {script}\n\
              2026-12-01T10:00:01.1Z ##[endgroup]\n\
-             2026-12-01T10:00:02.1Z merge-parts: error: tests ({part}) uploaded no junit.xml\n\
-             2026-12-01T10:00:03.1Z ##[error]Process completed with exit code 1.\n\
-             2026-12-01T10:00:04.1Z ##[group]Run bash scripts/quarantine-skips.sh yard --check-listed list\n\
-             2026-12-01T10:00:05.1Z quarantine-skips: error: no test list in list: the tests did not build\n\
-             2026-12-01T10:00:06.1Z ##[error]Process completed with exit code 1.\n\
-             2026-12-01T10:00:07.1Z ##[group]Run jq -r results\n\
-             2026-12-01T10:00:08.1Z tests: cancelled\n\
-             2026-12-01T10:00:09.1Z lint: success\n\
-             2026-12-01T10:00:10.1Z ##[error]Process completed with exit code 1.\n"
-        );
+             2026-12-01T10:00:02.1Z {output}\n\
+             2026-12-01T10:00:03.1Z ##[error]Process completed with exit code 1.\n"
+        )
+    };
+    let merge = |part: u32| {
+        step(
+            "python3 scripts/merge-parts.py parts out 4 1",
+            &format!("merge-parts: error: tests ({part}) uploaded no junit.xml"),
+        )
+    };
+    let no_list = step(
+        "bash scripts/quarantine-skips.sh yard --check-listed list",
+        "quarantine-skips: error: no test list in list: the tests did not build",
+    );
+    let needs = step("jq -r results", "tests: cancelled");
+    let lint = step("cargo clippy", "error: unused variable");
+    for (case, log, own) in [
+        (
+            "dependency",
+            [merge(3), no_list.clone(), needs.clone()].concat(),
+            false,
+        ),
+        (
+            "another part",
+            [merge(2), no_list.clone(), needs.clone()].concat(),
+            true,
+        ),
+        (
+            "own step",
+            [lint, merge(3), no_list.clone(), needs.clone()].concat(),
+            true,
+        ),
+        ("list alone", [no_list, needs].concat(), true),
+    ] {
         let stub = Stub::start(vec![
             installation(),
             token(1),
@@ -278,7 +303,7 @@ fn an_aggregate_job_is_named_only_for_a_failure_of_its_own() {
         if own {
             expected.insert(0, "job:CI/check");
         }
-        assert_eq!(tests, expected, "tests ({part})");
+        assert_eq!(tests, expected, "{case}");
     }
 }
 

@@ -29,7 +29,7 @@ pub(super) fn only_needed_jobs_failed(log: &str, named: &[&str]) -> bool {
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with(" ("))
         })
     };
-    let mut explained = false;
+    let (mut explained, mut merge_failed) = (false, false);
     for step in steps {
         if !step.iter().any(|line| line.starts_with("##[error]")) {
             continue;
@@ -62,11 +62,14 @@ pub(super) fn only_needed_jobs_failed(log: &str, named: &[&str]) -> bool {
             if !follows {
                 return false;
             }
-            explained = true;
+            (explained, merge_failed) = (true, true);
         } else if !quarantine.is_empty() {
-            if !quarantine
-                .iter()
-                .all(|error| error.starts_with("no test list in "))
+            // The list is missing as a consequence only after a merge that
+            // wrote none.
+            if !merge_failed
+                || !quarantine
+                    .iter()
+                    .all(|error| error.starts_with("no test list in "))
             {
                 return false;
             }
