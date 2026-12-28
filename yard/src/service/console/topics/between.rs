@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 
-use super::{Query, Thread, thread_summary};
+use super::{Query, Thread, thread_summary_with};
 use crate::store::{BetweenFilter, Store, StoreError};
 
 /// The page below `before`, a post id, as `{topics, next_before}`.
@@ -50,10 +50,11 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
         }
         Ok(kept)
     })?;
+    let jobs = store.running_activations()?;
     let topics = threads
         .iter()
         .take(page.threads.len())
-        .map(|thread| thread_summary(store, roles, thread))
+        .map(|thread| thread_summary_with(store, roles, thread, Some(&jobs)))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(json!({ "topics": topics, "next_before": page.next_before }))
 }

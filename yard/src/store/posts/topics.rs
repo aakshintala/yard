@@ -5,6 +5,35 @@ use crate::store::YARDD;
 use crate::store::standup::TELLS_OWNER;
 use rusqlite::OptionalExtension;
 
+// Shared by the read and upkeep, so pruning never removes a listable root.
+fn live_listable() -> String {
+    let settled = |column: &str| {
+        format!(
+            "(SELECT c.{column} FROM posts c WHERE c.topic = r.id AND {CLOSES} ORDER BY c.id DESC LIMIT 1)"
+        )
+    };
+    let mark = |column: &str| {
+        format!("COALESCE((SELECT d.{column} FROM reads d WHERE d.topic = r.id), 0)")
+    };
+    let (settled_id, settled_at) = (settled("id"), settled("at"));
+    let (read_post, read_at) = (mark("post"), mark("at"));
+    format!(
+        "(NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
+         OR EXISTS (SELECT 1 FROM reads d CROSS JOIN posts p ON p.id = d.topic
+              WHERE d.marked IS NOT NULL AND COALESCE(p.topic, p.id) = r.id)
+         OR (EXISTS (SELECT 1 FROM subscriptions m WHERE m.topic = r.id AND m.name = ?1)
+           AND (EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id
+                  AND p.sender <> ?1 AND p.kind NOT IN ('event', 'closed')
+                  AND p.id > {read_post} AND {TELLS_OWNER}
+                  AND (EXISTS (SELECT 1 FROM standups s WHERE s.topic = r.id)
+                    OR p.id > {settled_id}))
+             OR EXISTS (SELECT 1 FROM posts p JOIN reactions x ON x.post_id = p.id
+                  WHERE (p.id = r.id OR p.topic = r.id)
+                  AND p.sender = ?1 AND x.\"by\" <> ?1
+                  AND x.at > {read_at} AND x.at > {settled_at}))))"
+    )
+}
+
 impl Store {
     /// Every topic for tests and diagnostics that explicitly need the whole
     /// board. Request paths use live sets and keyed metadata pages.
@@ -617,35 +646,8 @@ impl Store {
             )?),
             false => None,
         };
-        // The newest post that settled `r`, by id, as `Topic::settled_by`.
-        let settled = |column: &str| {
-            format!(
-                "(SELECT c.{column} FROM posts c WHERE c.topic = r.id AND {CLOSES}
-                  ORDER BY c.id DESC LIMIT 1)"
-            )
-        };
-        let mark = |column: &str| {
-            format!("COALESCE((SELECT d.{column} FROM reads d WHERE d.topic = r.id), 0)")
-        };
-        let (settled_id, settled_at) = (settled("id"), settled("at"));
-        let (read_post, read_at) = (mark("post"), mark("at"));
-        // The candidates are `live_roots`, kept by triggers (migration
-        // 202612210501), so no closed root is looked at.
-        let listable = format!(
-            "(NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
-                     OR EXISTS (SELECT 1 FROM reads d CROSS JOIN posts p ON p.id = d.topic
-                          WHERE d.marked IS NOT NULL AND COALESCE(p.topic, p.id) = r.id)
-                     OR (EXISTS (SELECT 1 FROM subscriptions m WHERE m.topic = r.id AND m.name = ?1)
-                       AND (EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id
-                              AND p.sender <> ?1 AND p.kind NOT IN ('event', 'closed')
-                              AND p.id > {read_post} AND {TELLS_OWNER}
-                              AND (EXISTS (SELECT 1 FROM standups s WHERE s.topic = r.id)
-                                OR p.id > {settled_id}))
-                         OR EXISTS (SELECT 1 FROM posts p JOIN reactions x ON x.post_id = p.id
-                              WHERE (p.id = r.id OR p.topic = r.id)
-                              AND p.sender = ?1 AND x.\"by\" <> ?1
-                              AND x.at > {read_at} AND x.at > {settled_at}))))"
-        );
+        // A read still applies the exact test to the superset.
+        let listable = live_listable();
         let roots: Vec<Post> = self
             .conn
             .prepare(&format!(
@@ -655,17 +657,6 @@ impl Store {
             ))?
             .query_map([OWNER], row_post)?
             .collect::<Result<_, _>>()?;
-        // A candidate no longer listable leaves the set; a later post,
-        // reaction, subscription or expiry puts it back. Best effort: a
-        // busy store keeps it for the next read.
-        let _ = self.conn.execute(
-            &format!(
-                "DELETE FROM live_roots WHERE root IN
-                   (SELECT r.id FROM live_roots l CROSS JOIN posts r ON r.id = l.root
-                    WHERE NOT (r.topic IS NULL AND {listable}))"
-            ),
-            [OWNER],
-        );
         let topics = roots
             .into_iter()
             .map(|root| self.read_topic(root))
@@ -674,6 +665,19 @@ impl Store {
             snapshot.commit()?;
         }
         Ok(topics)
+    }
+
+    /// Remove stale candidates during dispatcher upkeep, never while serving a read.
+    pub fn prune_live_roots(&self) -> Result<usize, StoreError> {
+        let listable = live_listable();
+        Ok(self.conn.execute(
+            &format!(
+                "DELETE FROM live_roots WHERE root IN
+                (SELECT r.id FROM live_roots l CROSS JOIN posts r ON r.id = l.root
+                 WHERE NOT (r.topic IS NULL AND {listable}))"
+            ),
+            [OWNER],
+        )?)
     }
 
     /// When the newest post of channel `work` was written, closed topics

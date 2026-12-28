@@ -1316,7 +1316,48 @@ fn live_topics_is_read_only() {
 }
 
 #[test]
-fn a_read_closed_thread_is_pruned_after_its_unread_reply_is_seen() {
+fn thread_list_reads_running_activations_once() {
+    use rusqlite::hooks::{AuthAction, Authorization};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let (mut store, _) = store();
+    for _ in 0..3 {
+        store
+            .new_post(&post(OWNER, "flywheel", PostKind::Post, "Root"))
+            .unwrap();
+    }
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counted = reads.clone();
+    store
+        .conn
+        .authorizer(Some(move |context: rusqlite::hooks::AuthContext<'_>| {
+            if let AuthAction::Read {
+                table_name: "activations",
+                column_name: "state",
+            } = context.action
+            {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }
+            Authorization::Allow
+        }))
+        .unwrap();
+    store.running_activations().unwrap();
+    let one_read = reads.swap(0, Ordering::SeqCst);
+    assert!(one_read > 0);
+    let page = crate::service::console::topics::list(
+        &store,
+        &["flywheel"],
+        &crate::service::console::topics::Query::parse("").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(page["topics"].as_array().unwrap().len(), 3);
+    assert_eq!(reads.load(Ordering::SeqCst), one_read);
+}
+
+#[test]
+fn stale_live_roots_are_hidden_before_upkeep_and_pruned_afterwards() {
     let (store, _) = store();
     let root = store
         .new_post(&post(OWNER, "flywheel", PostKind::Post, "Root"))
@@ -1337,12 +1378,32 @@ fn a_read_closed_thread_is_pruned_after_its_unread_reply_is_seen() {
             .any(|t| t.root.id == root)
     );
     store.mark_read(root, reply).unwrap();
+    // Simulate a stale candidate left by deferred pruning.
+    store
+        .conn
+        .execute(
+            "INSERT OR IGNORE INTO live_roots (root) VALUES (?1)",
+            [root],
+        )
+        .unwrap();
+    let open = store
+        .new_post(&post(OWNER, "flywheel", PostKind::Post, "Still open"))
+        .unwrap()
+        .id;
     assert!(
         !store
             .live_topics()
             .unwrap()
             .iter()
             .any(|t| t.root.id == root)
+    );
+    assert_eq!(store.prune_live_roots().unwrap(), 1);
+    assert!(
+        store
+            .live_topics()
+            .unwrap()
+            .iter()
+            .any(|t| t.root.id == open)
     );
     let count: i64 = store
         .conn

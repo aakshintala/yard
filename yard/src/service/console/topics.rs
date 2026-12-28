@@ -129,10 +129,6 @@ fn replies_shown(topic: &Topic) -> usize {
 }
 
 /// The topic summary: the shape needs-you and the lists share.
-fn summary(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
-    summary_with(store, topic, None)
-}
-
 fn summary_with(
     store: &Store,
     topic: &Topic,

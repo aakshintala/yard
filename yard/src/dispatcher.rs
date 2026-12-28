@@ -697,6 +697,10 @@ impl Dispatcher {
         {
             eprintln!("yardd: sending the owner the parks nobody acts on: {error}");
         }
+        progress.step("pruning stale live roots");
+        if let Err(error) = self.store.prune_live_roots() {
+            eprintln!("yardd: pruning stale live roots: {error}");
+        }
         progress.step("deleting old records");
         self.delete_old_saves(now);
         self.delete_old_outputs(now);
