@@ -705,6 +705,37 @@ fn a_merge_held_ticket_is_not_a_stall() {
     assert!(watched.open().contains(&format!("stall:{id}")));
 }
 
+/// A connected host with no job capacity must not stall its queued ticket.
+#[test]
+fn a_full_connected_host_does_not_stall_its_lane_wait() {
+    use crate::store::{Reason, Waiting};
+    let (mut watched, _dir) = Watched::new("watch-full-host-lane-wait");
+    let id = green(&mut watched);
+    let host = watched.dispatcher.config.hosts.keys().next().unwrap().clone();
+    assert!(crate::dispatcher::hosts::connected(
+        &watched.dispatcher.config,
+        &watched.dispatcher.shared,
+        &host,
+    ));
+    watched.store.set_job_cap(&host, 1).unwrap();
+    let ask = crate::service::gate::JobAsk {
+        ticket: None,
+        repo: "other".to_string(),
+        fix: false,
+    };
+    watched.dispatcher.shared.slots(&host).reserve_job("held", None, ask);
+    assert_eq!(watched.dispatcher.shared.slots(&host).jobs_in_use(), 1);
+    assert!(!crate::dispatcher::hosts::running_jobs(
+        &watched.dispatcher.config,
+        &watched.dispatcher.shared,
+    ).contains(&id));
+    watched.store.wait_set(id, &Waiting::new(Reason::LaneCap).on(host.clone())).unwrap();
+    let waits = watched.store.open_waits().unwrap();
+    assert!(waits.iter().any(|wait| wait.ticket == id && wait.reason == "lane_cap" && wait.host.as_deref() == Some(&host)));
+    watch_after(&mut watched, 46);
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+}
+
 /// t-1383: an overlap wait stays open while the ticket's stored wait is
 /// `lane_cap`, its host full: still no stall.
 #[test]
