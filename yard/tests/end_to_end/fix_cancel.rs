@@ -347,6 +347,19 @@ fn the_cancel_is_recorded_before_github_is_asked() {
 }
 
 #[test]
+fn a_rerun_already_accepted_before_restart_is_not_requested_again() {
+    let (world, victim, fix) = waiting_fix();
+    world.store.append_event(victim, "ci.cancelled_for_fix", &serde_json::json!({"run": 7, "attempt": 1, "for": fix.to_string()})).unwrap();
+    world.store.set_fixes_main(fix, false, "surveyor", None).unwrap();
+    let mut advanced = commit_run(7, "completed", Some("success"));
+    advanced.run.attempt = 2;
+    world.code_host.put_commit_run("c1", advanced);
+    world.run(victim);
+    assert!(world.record(victim).contains(&"ci.requeued".to_string()));
+    assert!(world.code_host.run_acts().is_empty(), "an already accepted rerun must not be requested again: {:?}", world.code_host.run_acts());
+}
+
+#[test]
 fn an_event_written_without_an_attempt_is_still_requeued() {
     let (world, victim, fix) = waiting_fix();
     // The record from before `attempt` was written; the fix no longer
