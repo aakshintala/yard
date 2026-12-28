@@ -2,6 +2,8 @@
 
 Status: proposal, 2026-12-05. Changes spec 4.4 ("started through the `delegate` binary"), roles.md sections 3, 7 and 10, and worker.md section 9, as listed in "Where this shows elsewhere". Items marked UNVERIFIED are claims nobody has checked.
 
+Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. Further unbuilt plans for Codex, Pi and Muse are not planned.
+
 ## The problem
 
 Yard starts every model job by running another program, `delegate`, and reads back a job record. Three things follow from that, and each has cost work or will.
@@ -62,7 +64,6 @@ A `[harness.<name>]` names one of these; any other name fails config load (`harn
 |---|---|---|---|
 | `claude` | Claude Code, print mode | Standard input kept open | `harness/tests/contract.rs`, the shared suite, and `send.rs` |
 | `fiber` | Fiber's hub, over its socket | The hub's steer | `harness/tests/fiber.rs` |
-| `muse` | Muse Code, `muse exec` | None: held | `harness/tests/muse.rs` |
 | `grok` | Grok Build's `grok -p` | None: held | `harness/tests/contract.rs`, the shared suite, `grok.rs` and `send.rs` |
 | `antigravity` | Antigravity's `agy -p` | None: held | `harness/tests/contract.rs` and `antigravity.rs` |
 
@@ -118,7 +119,7 @@ A prompt is yard's text, then the owner's messages in order, each whole and unch
 | Harness | What it is given |
 |---|---|
 | Claude Code | Each part as a user message of its own, one stream-json line each. All but the last carry `"shouldQuery": false`: Claude Code adds them to the session without asking the model, which first answers with all of them before it |
-| Fiber, Muse, Grok Build | One message: the same parts with a blank line between them, the owner's last |
+| Fiber, Grok Build | One message: the same parts with a blank line between them, the owner's last |
 
 - Without `shouldQuery` the lines after the first are read too late. Tested 2026-12-22 on Claude Code 2.1.347: three plain lines written at once gave a whole turn answering yard's text alone, then one user message holding both of the owner's.
 - With it, on the same version, the session's own record holds three user messages before the model's first tool call; on a resumed session it holds them before the model's answer. The ignored test `live_claude_holds_each_owner_message_as_its_own_user_message` in `send.rs` checks a new session. In the request to the model, Claude Code still joins neighbouring user messages into one, a text block each.
@@ -147,7 +148,9 @@ A prompt is yard's text, then the owner's messages in order, each whole and unch
 
 Every harness yard drives runs through the layer. A `[harness.<name>]` that names a harness yard has no driver for, or sets `via`, fails config load. Yard has no `[jobs] delegate`, no `worker.toml` `delegate`, no `doctor` check for it, and a tools version is a commit alone (worker.md section 9). A job directory that holds a `delegate` job id and no `session` is not resumable: `can_resume` is false and the caller starts a fresh session.
 
-Every model session yardd starts, whatever its job kind, activations and helpers among them, and on every harness whatever `carries_env` says, has its prompt start with the brief `every-job.md` (repos.md (A repo's own briefs)), before the job's own brief and `ending.md`'s lines where it gets them, and in a resumed session's prompt too: run each command in the foreground in one call with a timeout long enough for it, read its result in the same turn, and never end a turn waiting on a background task or monitor, since a non-interactive session stops such a task 10 minutes after its last turn (t-730). The brief `host-cpu.md`, which follows it in the same prompt, lists what takes a build slot, what runs directly and what a job does not run, and forbids loading the host's CPU on purpose, since other lanes build and test on it: no busy loop, stress tool or `nproc`-wide spawn; a flake that needs load is reproduced inside `yard slot run` with a higher `RUST_TEST_THREADS` or repeated runs, so its build slot counts it (t-979). `yard slot run` does not refuse such commands: it runs arbitrary commands and cannot see a build it did not start, so the brief is the guard. A repo's own briefs may replace `every-job.md` but not `host-cpu.md`, which is read from `[jobs] briefs` alone, so the rule reaches every lane. Unlike `ending.md`, which only a harness that does not carry the environment gets, this section reaches every harness. The section leads the prompt because it is the same for every job, so prompts share it as a cached prefix; `ending.md`'s rules, the text before its heading `## Ending this job`, follow the section and come before the brief, since they are the same for every job; its facts and commands name the job's key and come last (t-1079).
+Every model session yardd starts, whatever its job kind, activations and helpers among them, and on every harness whatever `carries_env` says, has its prompt start with the brief `every-job.md` (repos.md (A repo's own briefs)), before the job's own brief and `ending.md`'s lines where it gets them, and in a resumed session's prompt too: run each command in the foreground in one call with a timeout long enough for it, read its result in the same turn, and never end a turn waiting on a background task or monitor, since a non-interactive session stops such a task 10 minutes after its last turn (t-730). The brief `host-cpu.md`, which follows it in the same prompt, lists what takes a build slot, what runs directly and what a job does not run, and forbids loading the host's CPU on purpose, since other lanes build and test on it: no busy loop, stress tool or `nproc`-wide spawn; a flake that needs load is reproduced inside `yard slot run` with a higher `RUST_TEST_THREADS` or repeated runs, so its build slot counts it (t-979). The host CPU brief permits a listed command when the ticket, job brief or repo's own docs ask for it, or when repairing its failure; Yard's code-writing jobs use that exception for their pre-end lint (`repos.md`, t-2765).
+
+`yard slot run` does not refuse such commands: it runs arbitrary commands and cannot see a build it did not start, so the brief is the guard. A repo's own briefs may replace `every-job.md` but not `host-cpu.md`, which is read from `[jobs] briefs` alone, so the rule reaches every lane. Unlike `ending.md`, which only a harness that does not carry the environment gets, this section reaches every harness. The section leads the prompt because it is the same for every job, so prompts share it as a cached prefix; `ending.md`'s rules, the text before its heading `## Ending this job`, follow the section and come before the brief, since they are the same for every job; its facts and commands name the job's key and come last (t-1079).
 
 A model job's `RUST_TEST_THREADS`, on a harness that does not carry the environment too, is worker.md section 6c's: Fiber gets it in `start`'s `env`. An activation's `TMPDIR` (roles.md section 7) reaches Fiber the same way, at a session's start only: a resumed session keeps the path it was started with, which the resuming activation makes a symlink to its own directory.
 
@@ -229,7 +232,7 @@ The rule that bounds this: a job never takes an instruction from text another jo
 |---|---|
 | A print-mode run that reads a stream of user messages on standard input | The supervisor keeps standard input open and writes the message as a line. When the harness reports the turn's end and nothing is waiting, the supervisor closes it and the run ends. Tested: Claude Code 2.1.337 on `claude-opus-5-5`, the build list's first model, repeating the Evidence run through the channel: a message sent during a tool call was given after its result and acted on, answered `sent` (`harness/tests/send.rs`, the ignored live test) |
 | A harness with a long-lived mode that takes a steer request | That request, with the code copied from `delegate`. Where the harness answers that a steer was not consumed or cannot be confirmed, the supervisor waits for the turn's end and reads the harness's own record for it before it answers: `sent` only when the record shows the model was given it, else `held`, and the message is given at the turn's end marked as possibly a repeat. So `message.delivered` never records a message the model did not get. Tested: Fiber 0.0.0's hub on `codex/gpt-6-luna`, the review lists' first model: a steer sent during a tool call was queued, applied after the call's result and acted on in the same turn, answered `sent` (`harness/tests/fiber.rs`, the ignored live test). A steer the hub has not applied when the turn ends is `held` |
-| A harness with neither | None: `held`. Muse 1.4.28's `muse exec` run is one: `muse session-message send` to a live exec session answered `target_surface_excluded` and the model did not get the message, so the muse driver opens no channel and a send is `held`, given in the one more turn. Tested: Muse Code 1.4.28 on `muse/muse-spark-1.3`: a message sent during a tool call was answered `held` and acted on in the one more turn (`harness/tests/muse.rs`, the ignored live test). Muse's long-lived `muse serve` mode has a turn steer and is not driven. Grok Build's `grok -p` is another: it reads its prompt on standard input to its end, so the grok driver opens no channel and a send is `held`, given in the one more turn with `--resume`. Tested with a stand-in `grok` (`harness/tests/send.rs`), and on grok 2.0.25 on grok-4.7: a message sent two seconds into a run was answered `held` and acted on in the one more turn |
+| A harness with neither | None: `held`. Grok Build's `grok -p` is one: it reads its prompt on standard input to its end, so the grok driver opens no channel and a send is `held`, given in the one more turn with `--resume`. Tested with a stand-in `grok` (`harness/tests/send.rs`), and on grok 2.0.25 on grok-4.7: a message sent two seconds into a run was answered `held` and acted on in the one more turn |
 
 By the reading of `delegate`'s code so far, three harnesses have a steer request and two have neither; one of the three expands a message that starts with `/` as a command, which the frame's first character rules out. Which mode each configured harness has is UNVERIFIED except where a row names its test. Each harness's channel is tested when that harness is added, and the result written in this table, and a harness is `held` until its test passes.
 
@@ -337,11 +340,11 @@ API, for the console: `GET /api/tickets/{id}/sessions`, `GET /api/sessions/{run}
 
 ## 4. Permission prompts
 
-A call the harness would ask a person about is decided by its permission mode (`--permission-mode auto`); nothing is put to a person mid-job. When a guard refuses a command the job needs, the job may end `blocked` of kind `denied`, which parks to the repo's role (parks.md section 2). The role rules on it, and asks the owner only if the answer is the owner's.
+A call the harness would ask a person about is decided by its permission mode (`--permission-mode auto`); nothing is put to a person mid-job. Fiber carries the last `yard job end` call's reviewer denial to the job runner, with the command's first line and the reason, never the form. With no recorded form, the conductor parks `denied` without a retry (parks.md section 1). When a guard refuses a command the job needs, the job may end `blocked` of kind `denied`, which parks to the repo's role (parks.md section 2). The role rules on it, and asks the owner only if the answer is the owner's.
 
 ## An activation's launch
 
-For call-1 measurement (roles.md section 6), Claude Code's assistant stream attaches usage to model responses, and Fiber reports usage by generation. Their parsers emit the first response's attached fields, including nulls for missing fields. Grok Build's `end` usage and Muse's `run.usage` are run totals, so these drivers leave call-1 unknown rather than infer it. The first response marker is kept even when all fields are unknown, preventing a retry or later response from replacing it.
+For call-1 measurement (roles.md section 6), Claude Code's assistant stream attaches usage to model responses, and Fiber reports usage by generation. Their parsers emit the first response's attached fields, including nulls for missing fields. Grok Build's `end` usage is a run total, so this driver leaves call-1 unknown rather than infer it. The first response marker is kept even when all fields are unknown, preventing a retry or later response from replacing it.
 
 Every activation of ours runs on Claude Code today, with a stripped launch (t-1164, D-1164-1). Which tools a role may run on, and what each must offer, is "What a role needs from its tool" below. The startup material is the same for every role, so every role gets it; the coordinator is only the sample it is measured on. `harness::Startup` holds it, `claude::startup_args` and `claude::STARTUP_ENV` add it, and `builtin.rs` sets it for a job of kind `activation` on Claude. No other job and no other harness gets it.
 
@@ -398,7 +401,7 @@ The repo's role writes one note per pack, so every pack is a fresh session (role
 
 ## What a role needs from its tool
 
-A role may run on any of seven tools: Claude Code, Fiber, Muse, Grok Build, Codex, Pi and Antigravity. The person picks the tool, and yard never assumes a Claude login (t-1780). This section says what an activation needs from its tool, which needs have a fallback, how each tool meets them and what config refuses.
+A role may run on any of six tools: Claude Code, Fiber, Grok Build, Codex, Pi and Antigravity. The person picks the tool, and yard never assumes a Claude login (t-1780). This section says what an activation needs from its tool, which needs have a fallback, how each tool meets them and what config refuses.
 
 The driver declarations and activation start checks are built (t-1817); the rest of this section is decided but not built. Today every activation in our own install runs on Claude Code, and this section moves no role: changing the tool of one of our roles is a separate decision. The chief of staff's long session is not an activation (`roles.md`, sections 1 and 8). It stays outside yard and needs only its tool's login and start.
 
@@ -415,7 +418,7 @@ The driver declarations and activation start checks are built (t-1817); the rest
 | Cache lifetime | One hour, or five minutes under `prompt_cache`; decides when resuming is cheaper than starting fresh. | `cache_ttl_secs` in `harness/src/lib.rs`, overridden by `cache_ttl_minutes` in config |
 | Clean start | The launch flags above: none of the person's own instructions, skills or connectors. | `claude::startup_args`, `claude::STARTUP_ENV` |
 
-The job's environment is a ninth need, met without anyone listing it: `YARD_TOKEN` and `YARD_ACTIVATION` must reach the commands and hooks the tool starts, or the role can't run `yard` as itself. It is required. Two drivers need work for it: Fiber's `session_env` passes only the variables it names, so an activation there would have no `YARD_TOKEN`; Muse clears a hook's environment to an allowlist.
+The job's environment is a ninth need, met without anyone listing it: `YARD_TOKEN` and `YARD_ACTIVATION` must reach the commands and hooks the tool starts, or the role can't run `yard` as itself. It is required. Fiber's `session_env` passes only the variables it names, so an activation there would have no `YARD_TOKEN`.
 
 ### Required or optional
 
@@ -464,7 +467,6 @@ For these the authority file is only text in the prompt. Setup tells the person 
 |---|---|---|
 | Claude Code | Yes, in use. | As today. `auto_mode_rules` stays required (`roles.md`, section 1). |
 | Fiber | It has one, on by default. Counts as none until checked in an activation. | Reviewer on, never `--yolo`; `sandbox.enabled` on (off by default), with `allow_write` and `deny_read` set. UNVERIFIED |
-| Muse | An approval judge, on by default. Counts as none until checked: with no judge available it asks a person. | `--approval-judge on` and the sandbox with its network restricted, plus deny rules, which beat allow rules. Its connectors and hooks run outside the sandbox. yard's driver turns the judge and the sandbox off for lane jobs, so a role needs another launch. UNVERIFIED |
 | Grok Build | None known. | Unknown. yard's driver passes `--always-approve`, which sets no limit; its `strict` sandbox was tried by hand on a Linux server, not in a role: denying its own sign-in file stops Grok, so that file stays readable and the shell's network has to be cut. UNVERIFIED |
 | Codex | Automatic review, for calls that ask to leave the sandbox only. Counts as none until checked. | `workspace-write` with network access off, `approval_policy = "on-request"`, `approvals_reviewer = "auto_review"`, and `.rules` files. With `never`, nothing is reviewed. UNVERIFIED |
 | Pi | None, by design. | `--exclude-tools`, and an extension of ours that blocks calls on `tool_call`; an error in it blocks the call too. UNVERIFIED |
@@ -473,23 +475,23 @@ For these the authority file is only text in the prompt. Setup tells the person 
 Two limits of these reviewers:
 
 - **They may not see everything.** Codex's and Antigravity's see only what asks to leave the sandbox. With its network off, `yard` and `gh` calls have to ask, so they reach the reviewer. UNVERIFIED. While the tool counts as having no reviewer, `yard` must be let through by rule instead.
-- **They may not take our rules.** Codex's `[auto_review].policy` does, but replaces its whole default policy, so yard's copy must start from that default. Muse and Antigravity document no way to give the judge written rules, and we found none for Fiber. A reviewer like that still counts, but the authority file is then only prompt text, and setup says so.
+- **They may not take our rules.** Codex's `[auto_review].policy` does, but replaces its whole default policy, so yard's copy must start from that default. Antigravity documents no way to give the judge written rules, and we found none for Fiber. A reviewer like that still counts, but the authority file is then only prompt text, and setup says so.
 
-### The seven tools
+### The six tools
 
 Read on 2026-12-25. **Tested** means yard's own runs or tests showed it. **Help** means read in the installed program's `--help` or config. **UNVERIFIED** means read in the tool's docs or in another driver's code and not tried by us. The permission row is the short form of the table above.
 
-| Need | Claude Code | Fiber | Muse | Grok Build | Codex | Pi | Antigravity |
-|---|---|---|---|---|---|---|---|
-| Version read | 2.1.347 | 1.1.0 | docs at 1.5.5; driver tested on 1.4.28 | 2.0.25; driver tested on it | docs, rust-v0.177.4 | docs, 1.11.0 | 1.6.4; lane driver tested on it |
-| System prompt | Tested: `--append-system-prompt-file` | Help: no option seen; goes first in the prompt | UNVERIFIED: `run.system_prompt_append`, up to 64 KiB ([config][muse-config]) | UNVERIFIED: none tried; goes first in the prompt | UNVERIFIED: `developer_instructions` ([config][codex-config], [delegate]) | UNVERIFIED: `--append-system-prompt` ([cli][pi-cli], [delegate]) | UNVERIFIED: no flag documented; a `SessionStart` hook can add a message ([hooks][agy-hooks]) |
-| Permission rules, reviewer | Tested: auto mode with written rules | Help: reviewer on by default; for a role UNVERIFIED | UNVERIFIED: approval judge ([permissions][muse-perm]) | UNVERIFIED: none known | UNVERIFIED: automatic review of calls leaving the sandbox ([review][codex-review]) | None ([security][pi-sec]) | Tested for a lane: allow and deny rules; role reviewer UNVERIFIED ([permissions][agy-perm]) |
-| Resume | Tested: `--resume` | Tested: through its hub | Tested: `muse exec --session-id` | Tested: `--resume` | UNVERIFIED: `codex exec resume <id>` ([exec][codex-exec], [delegate]) | UNVERIFIED: `--session-id` ([cli][pi-cli], [delegate]) | Tested: `--conversation <id>` ([headless][agy-headless]) |
-| Message while running | Tested: standard input | Tested: hub | Held; UNVERIFIED: `muse serve` or `muse attach --stdio` could take one ([messaging][muse-msg], [changelog][muse-log]) | Held, tested (`harness/src/grok.rs`) | Held in `codex exec`; UNVERIFIED: `turn/steer` in `codex app-server` ([app-server][codex-app]) | Held in `--mode json`; UNVERIFIED: steer in `--mode rpc` ([rpc][pi-rpc]) | Tested: held; the next turn runs after the preceding result ([headless][agy-headless]) |
-| Compaction | Tested: hooks | Reported (`harness/src/fiber/mod.rs`); help shows no hooks | Reported after the run (`harness/src/muse.rs`); UNVERIFIED: `PreCompact`, `SessionStart` hooks ([extending][muse-ext]) | Unseen (`harness/src/grok.rs`) | UNVERIFIED: hooks; `SessionStart` matcher `compact` adds context, `PreCompact` can't add to the summary but `compact_prompt` can ([hooks][codex-hooks], [config][codex-config]) | UNVERIFIED: `session_before_compact` and `session_compact` in an extension ([extensions][pi-ext]) | UNVERIFIED: unseen; no compaction hook documented ([hooks][agy-hooks]) |
-| Usage and cost | Tested: both | Tested: tokens; cost when the hub knows it | Tested: run total; no cost | Tested: run total; no cost | UNVERIFIED: tokens per turn; no cost ([exec][codex-exec]) | UNVERIFIED: both, per message ([json][pi-json]) | Tested: tokens per step and cumulative total; no reported cost ([headless][agy-headless]) |
-| Cache lifetime | Tested: 1 hour or 5 minutes | UNVERIFIED: not measured | UNVERIFIED: not documented | UNVERIFIED: not known | UNVERIFIED: 30 minutes is yard's default, not measured | UNVERIFIED: `PI_CACHE_RETENTION=long` ([environment][pi-env]); it can also keep caches warm between runs, up to 30 minutes ([settings][pi-set]) | UNVERIFIED: not documented |
-| Clean start | Tested: flags | UNVERIFIED: a private `FIBER_HOME` | UNVERIFIED: a private `XDG_CONFIG_HOME`; machine-wide rules always load, and it finds other tools' skills folders ([config][muse-config], [extending][muse-ext]) | UNVERIFIED: not known | UNVERIFIED: a private `CODEX_HOME`, `--ignore-user-config` ([commands][codex-cmd]) | UNVERIFIED: `--no-context-files`, `--no-extensions`, `--no-skills`, `--no-mcp`, `--agent-dir` ([cli][pi-cli]) | UNVERIFIED: no flag documented; a home of its own |
+| Need | Claude Code | Fiber | Grok Build | Codex | Pi | Antigravity |
+|---|---|---|---|---|---|---|
+| Version read | 2.1.347 | 1.1.0 | 2.0.25; driver tested on it | docs, rust-v0.177.4 | docs, 1.11.0 | 1.6.4; lane driver tested on it |
+| System prompt | Tested: `--append-system-prompt-file` | Help: no option seen; goes first in the prompt | UNVERIFIED: none tried; goes first in the prompt | UNVERIFIED: `developer_instructions` ([config][codex-config], [delegate]) | UNVERIFIED: `--append-system-prompt` ([cli][pi-cli], [delegate]) | UNVERIFIED: no flag documented; a `SessionStart` hook can add a message ([hooks][agy-hooks]) |
+| Permission rules, reviewer | Tested: auto mode with written rules | Help: reviewer on by default; for a role UNVERIFIED | UNVERIFIED: none known | UNVERIFIED: automatic review of calls leaving the sandbox ([review][codex-review]) | None ([security][pi-sec]) | Tested for a lane: allow and deny rules; role reviewer UNVERIFIED ([permissions][agy-perm]) |
+| Resume | Tested: `--resume` | Tested: through its hub | Tested: `--resume` | UNVERIFIED: `codex exec resume <id>` ([exec][codex-exec], [delegate]) | UNVERIFIED: `--session-id` ([cli][pi-cli], [delegate]) | Tested: `--conversation <id>` ([headless][agy-headless]) |
+| Message while running | Tested: standard input | Tested: hub | Held, tested (`harness/src/grok.rs`) | Held in `codex exec`; UNVERIFIED: `turn/steer` in `codex app-server` ([app-server][codex-app]) | Held in `--mode json`; UNVERIFIED: steer in `--mode rpc` ([rpc][pi-rpc]) | Tested: held; the next turn runs after the preceding result ([headless][agy-headless]) |
+| Compaction | Tested: hooks | Reported (`harness/src/fiber/mod.rs`); help shows no hooks | Unseen (`harness/src/grok.rs`) | UNVERIFIED: hooks; `SessionStart` matcher `compact` adds context, `PreCompact` can't add to the summary but `compact_prompt` can ([hooks][codex-hooks], [config][codex-config]) | UNVERIFIED: `session_before_compact` and `session_compact` in an extension ([extensions][pi-ext]) | UNVERIFIED: unseen; no compaction hook documented ([hooks][agy-hooks]) |
+| Usage and cost | Tested: both | Tested: tokens; cost when the hub knows it | Tested: run total; no cost | UNVERIFIED: tokens per turn; no cost ([exec][codex-exec]) | UNVERIFIED: both, per message ([json][pi-json]) | Tested: tokens per step and cumulative total; no reported cost ([headless][agy-headless]) |
+| Cache lifetime | Tested: 1 hour or 5 minutes | UNVERIFIED: not measured | UNVERIFIED: not known | UNVERIFIED: 30 minutes is yard's default, not measured | UNVERIFIED: `PI_CACHE_RETENTION=long` ([environment][pi-env]); it can also keep caches warm between runs, up to 30 minutes ([settings][pi-set]) | UNVERIFIED: not documented |
+| Clean start | Tested: flags | UNVERIFIED: a private `FIBER_HOME` | UNVERIFIED: not known | UNVERIFIED: a private `CODEX_HOME`, `--ignore-user-config` ([commands][codex-cmd]) | UNVERIFIED: `--no-context-files`, `--no-extensions`, `--no-skills`, `--no-mcp`, `--agent-dir` ([cli][pi-cli]) | UNVERIFIED: no flag documented; a home of its own |
 
 - **Claude Code**: its tests on this and other versions are recorded under "An activation's launch" and in `roles.md`, section 10.
 - **Grok Build**: its flags are in [headless scripting][grok-headless] and in `--help`. Running a role on it is t-1825.
@@ -498,11 +500,6 @@ Read on 2026-12-25. **Tested** means yard's own runs or tests showed it. **Help*
 - **Codex and Pi** have working drivers in [delegate], read at commit `06aa6f2`. They are a start for yard's, not proof for a role: delegate runs no activations.
 - **Antigravity**: `agy -p` 1.6.4 works with piped output and no terminal. A real run through the lane driver on `gemini-4-neon-high` and its resume returned success: the first used 11,573 input and 28 output tokens; the resume used 2,430 input, 28 output and 9,379 cache-read tokens. The tool reported no cost; `gemini-4-neon` has a published price in `harness/src/pricing.rs`, so the job's cost is estimated from its tokens. Gemini entries use provider `antigravity` and the same family label as other Gemini entries (for example `google`); Claude entries use provider `antigravity-claude-gpt` and the same family label as other Claude entries (for example `anthropic`), including for different-family reviews. Prices are estimates from published model rates where known, otherwise cost is unknown. A lane run uses the login of its Unix account, checks it before launch, and holds messages until a resumed turn. `denied_actions` or an empty response fails the run even on `SUCCESS`. The deny rule is not containment: `git -C . push` and `sh -c 'git push ...'` bypass it. Its own hooks let a call through when they fail, so a hook there is no boundary.
 
-[muse-config]: https://dev.meta.ai/docs/muse-code/configuration.md
-[muse-perm]: https://dev.meta.ai/docs/muse-code/permissions.md
-[muse-ext]: https://dev.meta.ai/docs/muse-code/extending.md
-[muse-msg]: https://dev.meta.ai/docs/muse-code/session-messaging.md
-[muse-log]: https://dev.meta.ai/docs/muse-code/changelog.md
 [codex-config]: https://learn.chatgpt.com/docs/config-file/config-reference.md
 [codex-review]: https://learn.chatgpt.com/docs/sandboxing/auto-review.md
 [codex-exec]: https://learn.chatgpt.com/docs/non-interactive-mode.md
@@ -543,7 +540,7 @@ Config load checks every role that can activate, against **every** model its `mo
 
 | Case | What it says |
 |---|---|
-| yard has no driver for the tool | As today: `[harness.codex]: yard has no driver for harness "codex" (it drives claude, fiber, muse, grok, antigravity)` |
+| yard has no driver for the tool | As today: `[harness.codex]: yard has no driver for harness "codex" (it drives claude, fiber, grok, antigravity)` |
 | The driver can't yet run a role: no resume, run total, clean start or environment | `[roles.coordinator]: model "composer-2.5" runs on grok, which can't run a role yet: yard can't start it without your own connectors. Pick a model served by another tool.` |
 | No reviewer, and the account or the access rules are missing | `[roles.coordinator]: model "gpt-6.1-terra" runs on codex, which has no permission reviewer yard can use. Such a role needs its own account and [identity] enforce = "on". Missing: its own account; enforce is "warn". Set these, or pick a model served by a tool with a reviewer (claude).` |
 | The role runs on Claude Code and `auto_mode_rules` is unset | As today, but only for a role that can reach Claude Code. |
@@ -563,7 +560,7 @@ These tools change almost daily and yard pins none of them (`worker.md`, section
 2. **On a new version.** Before each activation, yard reads the installed version of its tool. A version passes when no required step of the activation check below fails on it. When the installed one differs from the last that passed, yard runs the check, and no activation on that tool starts until that version passes. A check that can't run yet holds the activation; it never runs first and gets checked after.
 3. **Once a day.** The canary plays each driver (`eval.md`, section 12). It plays a plain job today and starts no activation, and its timer is not installed: that is the owner's to approve.
 
-Before each release, all seven tools also get this check and a lane's job (release.md section 3; not built).
+Before each release, all six tools also get this check and a lane's job (release.md section 3; not built).
 
 The **activation check** is one short run per tool on a cheap model:
 
@@ -585,7 +582,7 @@ A held role shows its reason like any other hold. The recorded streams in `harne
 
 ### The tickets
 
-**Built (t-1819):** Unseen-compaction drivers start each activation fresh except for held messages and retries. Cache lifetime defaults come from the driver: Claude 60 minutes, Fiber, Muse and Grok 30, and Antigravity 5; `[harness.<name>] cache_ttl_minutes` overrides them. The unmeasured tools retain the existing driver estimates; a wrong estimate costs only money.
+**Built (t-1819):** Unseen-compaction drivers start each activation fresh except for held messages and retries. Cache lifetime defaults come from the driver: Claude 60 minutes, Fiber and Grok 30, and Antigravity 5; `[harness.<name>] cache_ttl_minutes` overrides them. The unmeasured tools retain the existing driver estimates; a wrong estimate costs only money.
 
 **Built (t-1817):** Each existing driver declares its tested role capabilities. Activation startup checks system text, rules, hooks and environment before launch; the existing Claude Code launch is unchanged and other role launches remain closed. Config and doctor checks and other tools' role launches remain to be built.
 
@@ -602,7 +599,6 @@ Then one per tool. Each fills its UNVERIFIED cells here from real runs, adds its
 |---|---|---|
 | Claude Code | Declares what it already does; behaviour stays the same. | `harness/src/claude.rs` |
 | Fiber | Passes the job's environment; tries the reviewer, the sandbox and a private home in an activation. | `harness/src/fiber/` |
-| Muse | A role launch with the judge and sandbox on; the system prompt setting; whether its hooks can reach `yard`. | `harness/src/muse.rs` |
 | Grok Build | Tries the rows a role needs live (the lane driver is t-1824's, the role t-1825's). | `harness/src/grok.rs` |
 | Codex | A new driver, ported from delegate. | new `harness/src/codex.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
 | Pi | A new driver, ported from delegate, with the extension that blocks calls and restores state. | new `harness/src/pi.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
@@ -637,7 +633,7 @@ The harness crate's drivers are checked once a day with one real session each by
 | identities.md section 3, "A Unix user per role" | A role on a tool with no reviewer needs its own account and `enforce = "on"` (What limits a role with no reviewer) |
 | identities.md section 3, "yardd's host (a Mac)" | Which tools can log in for a role there without a Keychain |
 | eval.md section 12 | The activation check, and the drivers that join the canary (When a tool updates) |
-| spec.md, the list of tools; contracts.md Harnesses | The seven tools, and the check of a role's tool (How config names a tool, and what it refuses) |
+| spec.md, the list of tools; contracts.md Harnesses | The six tools, and the check of a role's tool (How config names a tool, and what it refuses) |
 | roles.md section 7 | Which harness runs a role's job is set by `[harness.<name>]` |
 | roles.md section 10, Boundaries | The posts of an activation's subject reach it while it runs (section 2). Everything else still arrives at a boundary |
 | roles.md section 10, The owner's words | Which owner posts are messages of their own (section 1, The owner's messages), their frame (section 2, How it arrives) and what they bind |

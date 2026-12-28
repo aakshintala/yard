@@ -872,10 +872,48 @@ fn milestones_are_ranked_and_listed() {
     assert_eq!(listed.value[0]["name"], "v1");
     assert_eq!(
         listed.text,
-        "example/widgets\n  1. v1  2 open, 0 done\n  2. v2  1 open, 0 done"
+        "example/widgets\n  1. v1  2 open, 0 done\n  2. v2  1 open, 0 done\n\
+         0 finished milestones not shown; --all lists them"
     );
     let other = world.yard(&["milestone", "list", "--repo", "example/gadgets"]);
-    assert_eq!(other.unwrap().text, "no milestones");
+    assert_eq!(
+        other.unwrap().text,
+        "no milestones\n0 finished milestones not shown; --all lists them"
+    );
+}
+
+#[test]
+fn a_finished_milestone_leaves_the_list_and_comes_back_at_its_rank() {
+    let world = World::new("move");
+    let file = |title: &str, milestone: &str| {
+        let ticket = world.new_ticket(title, &[]);
+        let id = ticket["id"].as_str().unwrap().to_string();
+        world.value(&["ticket", "milestone", &id, milestone]);
+        id
+    };
+    let first = file("A", "v1");
+    file("B", "v2");
+    world.value(&[
+        "ticket", "close", &first, "--note", "done", "--by", "surveyor",
+    ]);
+    let listed = world.yard(&["milestone", "list"]).unwrap();
+    assert_eq!(
+        listed.text,
+        "example/widgets\n  2. v2  1 open, 0 done\n\
+         1 finished milestone not shown; --all lists them"
+    );
+    assert_eq!(listed.value.as_array().unwrap().len(), 1);
+    let all = world.yard(&["milestone", "list", "--all"]).unwrap();
+    assert_eq!(
+        all.text,
+        "example/widgets\n  1. v1  0 open, 1 done\n  2. v2  1 open, 0 done"
+    );
+    file("C", "v1");
+    assert_eq!(
+        world.yard(&["milestone", "list"]).unwrap().text,
+        "example/widgets\n  1. v1  1 open, 1 done\n  2. v2  1 open, 0 done\n\
+         0 finished milestones not shown; --all lists them"
+    );
 }
 
 #[test]
@@ -1184,7 +1222,7 @@ fn a_failed_issue_filing_leaves_the_ticket_made_and_says_so() {
     );
 }
 
-/// `[tickets] title_max` (80 by default) bounds a title `ticket new`
+/// The fixed limit of 80 bounds a title `ticket new`
 /// and `ticket edit --title` take, counted in characters, not bytes.
 #[test]
 fn a_title_over_title_max_is_refused_naming_the_limit_and_the_length() {
@@ -1205,6 +1243,7 @@ fn a_title_over_title_max_is_refused_naming_the_limit_and_the_length() {
     let error = world.yard(&new).unwrap_err().to_string();
     assert!(error.contains("81 characters"), "{error}");
     assert!(error.contains("limit of 80"), "{error}");
+    assert!(!error.contains("title_max"), "{error}");
     let edit = [
         "ticket", "edit", "t-1", "--at", "1", "--title", &long, "--by", "surveyor",
     ];

@@ -185,6 +185,20 @@ impl HoldMerges<'_> {
 }
 
 impl GitHub for HoldMerges<'_> {
+    fn main_state_cache(
+        &self,
+    ) -> Option<(
+        &crate::ports::github::main_state_cache::MainStateCache,
+        &str,
+    )> {
+        self.code_host.main_state_cache()
+    }
+    fn base_reading(
+        &self,
+        repo: &str,
+    ) -> Result<crate::ports::github::main_state_cache::BaseReading, PortError> {
+        self.code_host.base_reading(repo)
+    }
     fn main_run_cache(&self) -> Option<&crate::ports::github::main_run_cache::MainRunCache> {
         self.code_host.main_run_cache()
     }
@@ -221,6 +235,10 @@ impl GitHub for HoldMerges<'_> {
         status: ReviewStatus,
     ) -> Result<(), PortError> {
         self.code_host.post_status(repo, commit, status)
+    }
+
+    fn pr_body(&self, repo: &str, pr: PrNumber) -> Result<Option<String>, PortError> {
+        self.code_host.pr_body(repo, pr)
     }
 
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
@@ -304,6 +322,14 @@ impl GitHub for HoldMerges<'_> {
 
     fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
         self.code_host.past_reruns(repo, commit)
+    }
+
+    fn job_failures(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+    ) -> Result<Vec<crate::ports::github::JobFailure>, PortError> {
+        self.code_host.job_failures(repo, commit)
     }
 
     fn failed_runs(
@@ -401,6 +427,14 @@ impl GitHub for HoldMerges<'_> {
         self.code_host.base_runs_since(repo, since)
     }
 
+    fn set_milestones_closed(
+        &self,
+        repo: &str,
+        closed: &std::collections::BTreeMap<String, bool>,
+    ) -> Result<std::collections::BTreeSet<String>, PortError> {
+        self.code_host.set_milestones_closed(repo, closed)
+    }
+
     fn upsert_comment(
         &self,
         repo: &str,
@@ -491,6 +525,14 @@ impl GitHub for HoldMerges<'_> {
         branch: &str,
     ) -> Result<Vec<crate::ports::github::WorkflowRun>, PortError> {
         self.code_host.workflow_runs(repo, workflow, branch)
+    }
+
+    fn workflow_run(
+        &self,
+        repo: &str,
+        run: i64,
+    ) -> Result<Option<crate::ports::github::WorkflowRun>, PortError> {
+        self.code_host.workflow_run(repo, run)
     }
 
     fn run_jobs(

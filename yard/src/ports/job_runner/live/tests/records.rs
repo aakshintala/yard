@@ -66,6 +66,19 @@ fn the_record_fields_read_are_these_and_the_supervisors_record_has_them() {
     );
     // `delegate`'s own fields are no longer read.
     assert_eq!((usage.cost_per_session, usage.duration_ms), (None, None));
+
+    let mut fiber = record;
+    fiber["yard"]["deniedEnding"] =
+        serde_json::json!(["yard job end question --form - <<'EOF'", "reviewer refused"]);
+    fs::write(setup.job_dir(key).join("record.json"), fiber.to_string()).unwrap();
+    assert_eq!(
+        runner.result(&job).unwrap().output,
+        JobOutput::DeniedEnding {
+            command: "yard job end question --form - <<'EOF'".into(),
+            reason: "reviewer refused".into(),
+            reading: None,
+        }
+    );
 }
 
 #[test]

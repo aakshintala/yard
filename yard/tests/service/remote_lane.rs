@@ -50,9 +50,11 @@ fn failed() -> Ended {
         state: JobState::Failed,
         exit: "exit 1".to_string(),
         log: "text".to_string(),
-        tokens: None,
+        tokens: Some(37),
         usage: Usage::default(),
-        output: JobOutput::None,
+        output: JobOutput::Plan {
+            plan: "the worker kept this result".to_string(),
+        },
         cut: false,
         files: Vec::new(),
     }
@@ -78,6 +80,14 @@ fn answer(message: Message, launched: &Mutex<Vec<String>>) -> Vec<Message> {
             };
             vec![started, finished]
         }
+        Message::Send { id, .. } => vec![Message::Reply {
+            id,
+            ok: serde_json::json!("ended"),
+        }],
+        Message::Tokens { id, .. } => vec![Message::Reply {
+            id,
+            ok: serde_json::json!(37),
+        }],
         Message::Result { id, .. } => vec![Message::Reply {
             id,
             ok: serde_json::to_value(failed()).unwrap(),
@@ -100,6 +110,13 @@ impl World {
     /// it: a [`RemoteJobRunner`] over that connection, with yardd's own
     /// policy picking the model and filling the brief.
     pub(super) fn connect_remote_lane(&self) -> RemoteLane {
+        self.connect_remote_lane_with(answer)
+    }
+
+    fn connect_remote_lane_with(
+        &self,
+        answer: impl Fn(Message, &Mutex<Vec<String>>) -> Vec<Message> + Send + 'static,
+    ) -> RemoteLane {
         let host = "lane-host";
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let yardd = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -154,6 +171,163 @@ impl World {
         });
         RemoteLane { launched }
     }
+}
+
+/// Finished results must not consume the daemon's memory without bound.
+#[cfg(target_os = "linux")]
+#[test]
+fn finished_results_do_not_accumulate_without_bound() {
+    fn anonymous_kb() -> u64 {
+        std::fs::read_to_string("/proc/self/status")
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("RssAnon:"))
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _worker = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let connection = Connection::new("lane-host", listener.accept().unwrap().0);
+    let before = anonymous_kb();
+    for index in 0..8192 {
+        let mut ended = failed();
+        ended.output = JobOutput::Review {
+            findings: vec![("finding ".repeat(2048), Cause::Implementation)],
+            blocks_main: Vec::new(),
+            notes: Vec::new(),
+        };
+        connection.receive(Message::Finished {
+            key: format!("job-{index}"),
+            ended,
+        });
+    }
+    let growth = anonymous_kb().saturating_sub(before);
+    eprintln!(
+        "finished result retention: growth={growth} KiB, now={} KiB",
+        anonymous_kb()
+    );
+    if let Some(own) = yard::memory::own() {
+        eprintln!(
+            "finished result retention: peak={} KiB",
+            own.peak_bytes / 1024
+        );
+    }
+    // 64 MiB is less than half the daemon's 150 MiB own-memory limit,
+    // leaving room for the store and live requests. It is a regression
+    // ceiling, not a measurement of the live service's allocation budget.
+    assert!(growth < 64 * 1024, "finished results added {growth} KiB");
+}
+
+/// Eviction must not turn a completed job into running or lose its result.
+#[test]
+fn evicted_finished_results_are_read_from_the_worker() {
+    let world = remote_lane_world("evicted-results");
+    let _lane = world.connect_remote_lane();
+    let connection = world.shared.workers.get("lane-host").unwrap();
+    for index in 0..8192 {
+        connection.receive(Message::Finished {
+            key: format!("job-{index}"),
+            ended: failed(),
+        });
+    }
+    let runners = world.lanes.remote.lock().unwrap();
+    let runner = runners.as_ref().unwrap();
+    let job = yard::ports::job_runner::JobHandle("job-0".to_string());
+    assert_eq!(
+        runner.wait_for(&job, Duration::ZERO).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert_eq!(runner.send(&job, "hello").unwrap(), harness::Sent::Ended);
+    assert_eq!(runner.reported_tokens(&job).unwrap(), Some(37));
+    let result = runner.result(&job).unwrap();
+    assert_eq!(result.tokens, Some(37));
+    assert_eq!(
+        result.output,
+        JobOutput::Plan {
+            plan: "the worker kept this result".to_string(),
+        }
+    );
+    connection.close();
+}
+
+/// Even a notification too large to keep must wake a waiter and let the
+/// worker supply the completed state, rather than waiting out the timeout.
+#[test]
+fn waiting_for_an_uncached_completion_asks_the_worker() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let world = remote_lane_world("uncached-wait");
+    let queries = AtomicUsize::new(0);
+    let _lane = world.connect_remote_lane_with(move |message, launched| {
+        if let Message::Result { id, key } = message {
+            let query = queries.fetch_add(1, Ordering::Relaxed);
+            let mut replies = vec![Message::Reply {
+                id,
+                ok: if query == 0 {
+                    serde_json::Value::Null
+                } else {
+                    serde_json::to_value(failed()).unwrap()
+                },
+            }];
+            if query == 0 {
+                replies.push(Message::Finished {
+                    key,
+                    ended: failed(),
+                });
+            }
+            replies
+        } else {
+            answer(message, launched)
+        }
+    });
+    let job = yard::ports::job_runner::JobHandle("uncached-".to_string() + &"x".repeat(8192));
+    let runners = world.lanes.remote.lock().unwrap();
+    let runner = runners.as_ref().unwrap();
+    assert_eq!(
+        runner.wait_for(&job, Duration::from_secs(5)).unwrap(),
+        Some(JobState::Failed)
+    );
+    world.shared.workers.get("lane-host").unwrap().close();
+}
+
+/// A disconnect during the eviction fallback must leave a job waiting for
+/// reconnection, not fail it as though its work had failed.
+#[test]
+fn disconnect_during_completion_lookup_keeps_waiting() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let world = remote_lane_world("completion-disconnect");
+    let link: Arc<Mutex<Option<Arc<Connection>>>> = Arc::new(Mutex::new(None));
+    let closing = link.clone();
+    let queries = AtomicUsize::new(0);
+    let _lane = world.connect_remote_lane_with(move |message, launched| {
+        if let Message::Result { id, .. } = message {
+            if queries.fetch_add(1, Ordering::Relaxed) == 0 {
+                vec![
+                    Message::Reply {
+                        id,
+                        ok: serde_json::Value::Null,
+                    },
+                    Message::Finished {
+                        key: "another-job".into(),
+                        ended: failed(),
+                    },
+                ]
+            } else {
+                closing.lock().unwrap().as_ref().unwrap().close();
+                Vec::new()
+            }
+        } else {
+            answer(message, launched)
+        }
+    });
+    *link.lock().unwrap() = world.shared.workers.get("lane-host");
+    let runners = world.lanes.remote.lock().unwrap();
+    let runner = runners.as_ref().unwrap();
+    let job = yard::ports::job_runner::JobHandle("still-running".into());
+    assert_eq!(runner.wait_for(&job, Duration::from_secs(5)).unwrap(), None);
 }
 
 /// The harness itself: a claimed ticket's first model job goes to the

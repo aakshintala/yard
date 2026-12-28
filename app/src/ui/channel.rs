@@ -156,6 +156,11 @@ pub struct Channel {
     fresh: Option<u64>,
     /// Where the list's viewport and each entry are, in window points, as last laid out.
     view: Option<[f32; 4]>,
+    /// The top of the rows as last laid out, in window points.
+    start: f32,
+    /// The blank over a short list's rows, held once a post is opened so it grows downwards
+    /// (console-api.md, "Text cut short"). `None` keeps the rows at the foot.
+    blank: Option<f32>,
     rects: HashMap<u64, [f32; 4]>,
     /// Where the foot of each entry with no reply is: its last line, or "Show more" when its
     /// root is cut.
@@ -235,6 +240,8 @@ impl Channel {
             round: 0,
             fresh: None,
             view: None,
+            start: 0.0,
+            blank: None,
             rects: HashMap::new(),
             feet: HashMap::new(),
             whole: HashMap::new(),
@@ -499,7 +506,9 @@ pub(super) fn uncover(st: &mut State) -> bool {
         c.clear_seek();
         return false;
     }
-    if !c.covered || c.fresh.is_some() { return false; }
+    if !c.covered || c.fresh.is_some() {
+        return false;
+    }
     c.covered = false;
     load(st, None);
     true
@@ -557,6 +566,15 @@ fn load(st: &mut State, before: Option<i64>) {
             (Ok(page), Some(u)) => prove(&*fetch, &origin, page, u),
             _ => Proof::default(),
         };
+        if let Some(u) = &probe
+            && let Some(slug) = &u.destination
+            && !matches!(&asked, Place::Channel(channel, _) if *channel == if slug.is_empty() { topics::Channel::General } else { topics::Channel::Work(slug.clone()) })
+        {
+            let target = if slug.is_empty() { topics::Channel::General } else { topics::Channel::Work(slug.clone()) };
+            let result = topics::get(&*fetch, &origin, &target, None);
+            let destination_proof = result.as_ref().map(|page| prove(&*fetch, &origin, page, u)).unwrap_or_default();
+            proof.destination = Some((result, destination_proof.full, destination_proof.failed));
+        }
         if let (Ok(page), None) = (&answer, before) {
             proof.standing = direct::read(&*fetch, &origin, page);
         }
@@ -612,17 +630,18 @@ fn landed(
         c.pull_busy = false;
         if let Some(u) = c.unsure.as_mut().filter(|u| u.read == Some(round)) {
             u.read = None;
-            match &answer {
+            let (checked, full, failed, standing) = match &proof.destination {
+                Some((result, full, failed)) => (result, full, *failed, None),
+                None => (&answer, &proof.full, proof.failed, proof.standing.as_ref()),
+            };
+            match checked {
                 Err(_) => u.check = Check::Failed,
-                Ok(page) if page.topics.iter().any(|r| u.sent(r, &proof.full)) => sent = true,
+                Ok(page) if page.topics.iter().any(|r| u.sent(r, full)) => sent = true,
                 // On a role's page the send is a reply in the standing topic.
-                Ok(_) if proof.standing.as_ref().is_some_and(|s| u.said(&s.posts)) => sent = true,
+                Ok(_) if standing.is_some_and(|s| u.said(&s.posts)) => sent = true,
                 // A thread that may be it, or the standing topic, could not be read: the answer
                 // is not known, so the send is not offered again.
-                Ok(_)
-                    if proof.failed
-                        || proof.standing.as_ref().is_some_and(|s| s.posts.is_err()) =>
-                {
+                Ok(_) if failed || standing.is_some_and(|s| s.posts.is_err()) => {
                     u.check = Check::Failed
                 }
                 Ok(_) => u.check = Check::Missing,
@@ -631,7 +650,12 @@ fn landed(
     }
     if sent && let Some(u) = c.unsure.take() {
         // The thread is there: the draft that sent it is done with, unless it was edited since.
-        if c.draft.sending(&c.names).text == u.text {
+        let current = c.draft.sending(&c.names);
+        if current.text == u.text
+            && u.destination.as_ref().is_none_or(|dest| {
+                if dest.is_empty() { c.draft.named().contains(&Named::Channel(None)) } else { current.work.as_ref() == Some(dest) }
+            })
+        {
             c.draft = c.blank();
         }
         keep(st);
@@ -736,7 +760,13 @@ fn landed(
             c.older = false;
             if c.seek.is_some() {
                 c.seek_fails = c.seek_fails.saturating_add(1);
-                c.seek_due = Some(now + match c.seek_fails { 1 => 1.0, 2 => 2.0, _ => 10.0 });
+                c.seek_due = Some(
+                    now + match c.seek_fails {
+                        1 => 1.0,
+                        2 => 2.0,
+                        _ => 10.0,
+                    },
+                );
                 c.seek_reach = reach;
             }
         }
@@ -843,12 +873,14 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
         .w_full()
         .max_w(CHAT)
         .grow(1.0)
-        .justify_end()
         .pb(8.0)
         .child(
             // The top of the list: once it is on screen, the page of older threads is read.
             el().key("channel-top").w_full().h(1.0).on_layout(
                 |st: &mut State, [_, y, _, _]: [f32; 4]| {
+                    if let Some(c) = find(st) {
+                        c.start = y;
+                    }
                     let shown = find(st)
                         .filter(|c| c.laid >= 2)
                         .and_then(|c| c.view)
@@ -858,15 +890,21 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
                     if let Some(c) = find(st) {
                         c.laid = c.laid.saturating_add(1);
                     }
-                    if shown && find(st).is_some_and(|c| {
-                        c.seek_scrolled();
-                        c.seek_due.is_none()
-                    }) {
+                    if shown
+                        && find(st).is_some_and(|c| {
+                            c.seek_scrolled();
+                            c.seek_due.is_none()
+                        })
+                    {
                         top_shown(st);
                     }
                 },
             ),
         );
+    rows = match c.blank {
+        Some(blank) => rows.pt(blank),
+        None => rows.justify_end(),
+    };
     if c.pull_busy {
         rows = rows.child(
             row().w_full().justify_center().py(8.0).child(

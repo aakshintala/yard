@@ -1,6 +1,6 @@
 # Design: a paired eval of yard against the tools it replaces
 
-Status: proposal, 2026-12-03. Runs before the switch of move.md section 7 and replaces one bar of its section 6. Items marked UNVERIFIED are claims nobody has checked.
+Status: the paired eval was dropped before any run because the first product repo had already moved. Sections 3 to 8 remain as the reference bench.md cites; section 12, the daily canary, is unaffected. Items marked UNVERIFIED are claims nobody has checked.
 
 ## 1. Why
 
@@ -230,11 +230,7 @@ Ten tickets show a large difference and hide a small one. The report says so, an
 
 ## 10. Changes to other documents
 
-| Document | Change |
-|---|---|
-| move.md section 6 | The bar "hands per merged ticket at or below the old tools' figure" is replaced by "the eval of eval.md has run and its report names the result Met". No other result satisfies it. The other bars stay. The old tools' figure is still counted, as the eval's baseline |
-| move.md section 7 preconditions | A row: the eval's report |
-| move.md section 8 | The labels that stay on the product repo's issues after the switch are those that describe the issue or that CI and the repo's docs read: the type labels (the test-only label among them), the area labels, the split and mutants labels, and the triage outcomes (duplicate, invalid, wontfix, question, the release-deferral labels, the contributor labels). The workflow-state labels come off. The exact names are in the repo's own label document, which its triage role amends by a docs PR through that repo's own workflow, opened at the switch |
+This changes nothing in other documents, since no report will exist.
 
 ## 11. What must exist first
 
@@ -298,7 +294,7 @@ No one model runs in all four drivers on the subscriptions. So each driver keeps
 
 ### An activation check (designed, not built)
 
-The canary plays a plain job, so it can't show that a role would still run. harness.md, "When a tool updates", designs a second check per tool for that, run when the tool's version changes. The short check before a release runs both, on all seven tools (release.md section 3).
+The canary plays a plain job, so it can't show that a role would still run. harness.md, "When a tool updates", designs a second check per tool for that, run when the tool's version changes. The short check before a release runs both, on all six tools (release.md section 3).
 
 ### Scheduling (proposed, not installed)
 

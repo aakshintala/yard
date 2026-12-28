@@ -9,7 +9,7 @@ use super::*;
 use crate::client::Method;
 use crate::fixtures::Fake;
 use crate::ui_tests::{
-    KEPT, MAC, PHONE, WIDE, compare, has, home_settled, kept, placeholder, press, read, rect, runtime,
+    KEPT, MAC, PHONE, WIDE, compare, element, has, home_settled, kept, placeholder, press, read, rect, runtime,
     texts, until,
 };
 
@@ -290,4 +290,171 @@ fn with_owner_post(words: &str, at: i64) -> String {
         "id": 99, "at": at, "sender": "owner", "kind": "reply", "text": words,
     }));
     body.to_string()
+}
+
+#[test]
+fn opening_a_long_post_or_a_detail_keeps_the_top_of_its_post_at_the_foot() {
+    let long = "A line of the post.\n".repeat(120);
+    // How many posts the thread holds: a short thread's rows sit at its foot under a blank.
+    for (size, count) in [(PHONE, 2), (MAC, 2), (PHONE, 30), (MAC, 30)] {
+        for button in ["more", "show-detail"] {
+            let case = format!("{size:?}, {count} posts, {button}");
+            let fake = Arc::new(Fake::console());
+            let mut thread: serde_json::Value = serde_json::from_str(
+                crate::fixtures::thread::serve("/api/topics/10").unwrap(),
+            )
+            .unwrap();
+            let post = thread["posts"][0].clone();
+            let posts: Vec<_> = (0..count)
+                .map(|n| {
+                    let mut post = post.clone();
+                    post["id"] = (900 + n).into();
+                    post["kind"] = "note".into();
+                    post["text"] = "Short.".into();
+                    if n + 1 == count && button == "more" {
+                        post["text"] = long.clone().into();
+                    } else if n + 1 == count {
+                        post["kind"] = "alert".into();
+                        post["detail"] = long.clone().into();
+                        post["card_rule"] = true.into();
+                    }
+                    post
+                })
+                .collect();
+            thread["posts"] = posts.into();
+            fake.serve("/api/topics/10", thread.to_string());
+            let mut rt = opened(&fake, size, 10);
+            rt.frame(1.0 / 60.0);
+            let id = 900 + count - 1;
+            let post = format!("post-{id}");
+            let top = rect(&rt, &post)[1];
+            rt.click(&format!("{button}-{id}"));
+            rt.frame(1.0 / 60.0);
+            let after = rect(&rt, &post)[1];
+            assert!((top - after).abs() <= 1.0, "{case}: moved from {top} to {after}");
+            let shown = element(&rt, &format!("detail-{id}")).is_some();
+            assert_eq!(shown, button == "show-detail", "{case}");
+        }
+    }
+}
+
+/// The thread 10 fixture as `count` short notes, ids 900 up, each changed by `edit`.
+fn notes(count: u64, edit: impl Fn(u64, &mut serde_json::Value)) -> String {
+    let mut thread: serde_json::Value =
+        serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
+    let post = thread["posts"][0].clone();
+    let posts: Vec<_> = (0..count)
+        .map(|n| {
+            let mut post = post.clone();
+            post["id"] = (900 + n).into();
+            post["kind"] = "note".into();
+            post["text"] = "Short.".into();
+            edit(n, &mut post);
+            post
+        })
+        .collect();
+    thread["posts"] = posts.into();
+    thread.to_string()
+}
+
+#[test]
+fn closing_a_small_expansion_left_at_the_foot_follows_the_next_post() {
+    for (size, button) in [(PHONE, "show-detail"), (MAC, "show-detail"), (PHONE, "more"), (MAC, "more")] {
+        let card = |n: u64, post: &mut serde_json::Value| {
+            if n == 29 && button == "more" {
+                // Just past the cut, so "Show less" stays on the screen.
+                let line = "A line of the post.\n";
+                post["text"] = line.repeat(super::LONG / line.len() + 3).into();
+            } else if n == 29 {
+                post["kind"] = "alert".into();
+                post["detail"] = "One.\nTwo.\nThree.".into();
+                post["card_rule"] = true.into();
+            }
+        };
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/10", notes(30, card));
+        let mut rt = opened(&fake, size, 10);
+        rt.frame(1.0 / 60.0);
+        let closed = rt.scroll_max_f64("thread-posts").unwrap().1;
+        let key = format!("{button}-929");
+        rt.click(&key);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.scroll_at_bottom("thread-posts"), Some(false), "{button}");
+        press_still(&mut rt, &key);
+        let max = rt.scroll_max_f64("thread-posts").unwrap().1;
+        assert!((max - closed).abs() <= 1.0, "{button} {size:?}: did not close");
+        fake.serve("/api/topics/10", notes(31, card));
+        for _ in 0..100 {
+            rt.frame(10.1);
+            if element(&rt, "post-930").is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        rt.frame(1.0 / 60.0);
+        let at = rt.scroll_offset_f64("thread-posts").unwrap().1;
+        let max = rt.scroll_max_f64("thread-posts").unwrap().1;
+        assert!((max - at).abs() <= 1.0, "{button} {size:?}: left {at} of {max}");
+    }
+}
+
+#[test]
+fn show_less_on_a_long_post_brings_its_show_more_into_view_with_focus() {
+    for size in [PHONE, MAC] {
+        let long = |n: u64, post: &mut serde_json::Value| {
+            if n == 10 {
+                // Paragraphs, so that closing takes thousands of points out above "Show more".
+                post["text"] = "A line of the post.\n\n".repeat(250).into();
+            }
+        };
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/10", notes(30, long));
+        let mut rt = opened(&fake, size, 10);
+        rt.frame(1.0 / 60.0);
+        let wheel = |rt: &mut Runtime<State>, by: f32| {
+            rt.wheel(size.0 - 100.0, 400.0, by);
+            for _ in 0..60 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        // Up to the long post's "Show more", then down to its "Show less".
+        let seen = |rt: &Runtime<State>| {
+            let y = rect(rt, "more-910")[1];
+            y > 150.0 && y < size.1 - 250.0
+        };
+        for (by, open) in [(100.0, true), (-100.0, false)] {
+            for _ in 0..100 {
+                if seen(&rt) {
+                    break;
+                }
+                wheel(&mut rt, by);
+            }
+            assert!(seen(&rt), "{size:?}");
+            if open {
+                rt.click("more-910");
+                rt.frame(1.0 / 60.0);
+            } else {
+                press_still(&mut rt, "more-910");
+            }
+        }
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let more = element(&rt, "more-910").unwrap();
+        assert!(more.focused, "{size:?}");
+        let [_, top, _, height] = rect(&rt, "thread-posts");
+        let y = more.rect[1];
+        let below = top + height - y - more.rect[3];
+        assert!(y >= top - 1.0 && below >= -1.0, "{size:?}: at {y}");
+    }
+}
+
+/// A press on `key` with the pointer's own events: `rt.click` settles the screen first, which
+/// lands a list near its foot back on it.
+fn press_still(rt: &mut Runtime<State>, key: &str) {
+    let [x, y, w, h] = element(rt, key).unwrap().visible;
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    rt.frame(1.0 / 60.0);
 }

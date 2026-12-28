@@ -4,8 +4,10 @@
 pub mod fake;
 pub mod live;
 pub mod main_run_cache;
+pub mod main_state_cache;
 pub mod redact;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -456,6 +458,17 @@ pub struct Reruns {
     pub tests: Vec<String>,
 }
 
+/// One failed job of one attempt of a CI run, for the flake policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobFailure {
+    /// `<workflow>/<job>`, the name after `job:`.
+    pub job: String,
+    /// The failed tests its log names, or `job:<workflow>/<job>`.
+    pub names: Vec<String>,
+    /// That attempt of the run was cancelled.
+    pub cancelled: bool,
+}
+
 /// A failed CI job and its log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedLog {
@@ -679,6 +692,12 @@ pub trait GitHub {
         status: ReviewStatus,
     ) -> Result<(), PortError>;
 
+    /// The PR's body as GitHub shows it now. `None` when the adapter cannot
+    /// read one.
+    fn pr_body(&self, _repo: &str, _pr: PrNumber) -> Result<Option<String>, PortError> {
+        Ok(None)
+    }
+
     /// Set the PR's body to `body`. Idempotent: the same body twice leaves the
     /// PR as once.
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError>;
@@ -783,6 +802,13 @@ pub trait GitHub {
             port: "github",
             operation: "failed_runs",
         })
+    }
+
+    /// Every failed job of every attempt of each Actions run on `commit`,
+    /// with what it names and whether that attempt was cancelled. Only a
+    /// read. A host that cannot say answers none.
+    fn job_failures(&self, _repo: &str, _commit: &CommitSha) -> Result<Vec<JobFailure>, PortError> {
+        Ok(Vec::new())
     }
 
     /// Rerun the failed jobs of each of `runs` on `commit` at whatever
@@ -954,6 +980,18 @@ pub trait GitHub {
         Err(reads_no_issues())
     }
 
+    /// Close or open each of the repo's milestones named in `closed` (title
+    /// to whether it is to be closed) that is not so already. A title the
+    /// repo has no milestone of is passed over: none is made. Answers the
+    /// titles the repo does have, each now as `closed` says.
+    fn set_milestones_closed(
+        &self,
+        _repo: &str,
+        _closed: &BTreeMap<String, bool>,
+    ) -> Result<BTreeSet<String>, PortError> {
+        Err(reads_no_issues())
+    }
+
     /// Make the agents App's comment on the issue whose first line is
     /// `marker` read `marker`, a blank line, then `body`: posted when there
     /// is none, edited in place when its text differs, left alone when it
@@ -1072,6 +1110,16 @@ pub trait GitHub {
         })
     }
 
+    /// The run with id `run`, of any workflow and branch, at its newest
+    /// attempt; `None` when GitHub has no such run, as after it was deleted.
+    /// An adapter that cannot read it fails.
+    fn workflow_run(&self, _repo: &str, _run: i64) -> Result<Option<WorkflowRun>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "workflow_run",
+        })
+    }
+
     /// The runs of pull requests in progress on runners, with their
     /// workflows' median times. An adapter that cannot say lists none.
     fn active_runs(&self, _repo: &str) -> Result<Vec<ActiveRun>, PortError> {
@@ -1184,6 +1232,24 @@ pub trait GitHub {
             port: "github",
             operation: "commit_failed",
         })
+    }
+
+    /// The shared readings of main ([`main_state_cache`]) and the base
+    /// branch they are of, when this adapter supplies them. The adapter
+    /// drops a repo's on its own merge and rerun.
+    fn main_state_cache(&self) -> Option<(&main_state_cache::MainStateCache, &str)> {
+        None
+    }
+
+    /// Main of `repo` for [`main_state_cache`]: its CI, and unless that is
+    /// green its failed checks and head.
+    fn base_reading(&self, repo: &str) -> Result<main_state_cache::BaseReading, PortError> {
+        let ci = self.base_ci(repo)?;
+        let (failed, head) = match ci {
+            BaseCi::Green => (Vec::new(), None),
+            _ => (self.base_failed(repo)?, self.base_head(repo)?),
+        };
+        Ok(main_state_cache::BaseReading { ci, failed, head })
     }
 
     /// Shared cache for main's run lists, when this adapter supplies one.
@@ -1328,6 +1394,10 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.post_status(repo, commit, status))
     }
 
+    fn pr_body(&self, repo: &str, pr: PrNumber) -> Result<Option<String>, PortError> {
+        self.scoped(|github| github.pr_body(repo, pr))
+    }
+
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
         self.scoped(|github| github.set_pr_body(repo, pr, body))
     }
@@ -1400,6 +1470,10 @@ impl GitHub for ForTicket<'_> {
 
     fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
         self.scoped(|github| github.past_reruns(repo, commit))
+    }
+
+    fn job_failures(&self, repo: &str, commit: &CommitSha) -> Result<Vec<JobFailure>, PortError> {
+        self.scoped(|github| github.job_failures(repo, commit))
     }
 
     fn failed_runs(&self, repo: &str, commit: &CommitSha) -> Result<FailedRuns, PortError> {
@@ -1514,6 +1588,14 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.write_issue(repo, issue, write))
     }
 
+    fn set_milestones_closed(
+        &self,
+        repo: &str,
+        closed: &BTreeMap<String, bool>,
+    ) -> Result<BTreeSet<String>, PortError> {
+        self.scoped(|github| github.set_milestones_closed(repo, closed))
+    }
+
     fn upsert_comment(
         &self,
         repo: &str,
@@ -1596,8 +1678,20 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.workflow_runs(repo, workflow, branch))
     }
 
+    fn workflow_run(&self, repo: &str, run: i64) -> Result<Option<WorkflowRun>, PortError> {
+        self.scoped(|github| github.workflow_run(repo, run))
+    }
+
     fn run_jobs(&self, repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
         self.scoped(|github| github.run_jobs(repo, run))
+    }
+
+    fn main_state_cache(&self) -> Option<(&main_state_cache::MainStateCache, &str)> {
+        self.code_host.main_state_cache()
+    }
+
+    fn base_reading(&self, repo: &str) -> Result<main_state_cache::BaseReading, PortError> {
+        self.scoped(|github| github.base_reading(repo))
     }
 
     fn main_run_cache(&self) -> Option<&main_run_cache::MainRunCache> {

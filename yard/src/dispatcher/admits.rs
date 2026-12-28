@@ -167,6 +167,10 @@ pub fn admission(
             Standing::Waiting => true,
             Standing::Parked | Standing::Taking => shared.lock().harness_resumed.contains(&id),
         };
+    // The lane an urgent ticket takes for its build slot, asked for once
+    // nothing else refuses it: the refusal when the slot is not its, the job
+    // that waited, and whether the lane is over the cap.
+    let mut urgently = None;
     if starting {
         let lanes = caps(store, config, shared, &host)?.lanes;
         let used = in_flight.iter().filter(|(on, _)| *on == host).count();
@@ -194,17 +198,26 @@ pub fn admission(
         let over_cap = may_pass_cap(
             config, shared, &ticket, released, &sharing, &host, used, lanes,
         );
-        if unsettled >= lanes as usize && !closing && !over_cap {
-            return Ok(Err(Refusal::LaneCap { host, lanes }));
-        }
+        let mut full = (unsettled >= lanes as usize && !closing && !over_cap).then(|| {
+            let host = host.clone();
+            Refusal::LaneCap { host, lanes }
+        });
         // The free lanes other repos hold with a ticket waiting are not this
         // repo's (repos.md section 5, "Lanes held for a repo"); what passes
         // the cap passes them too.
-        if !closing && !over_cap {
+        if full.is_none() && !closing && !over_cap {
             let held = held_from(store, config, shared, &host, &ticket.repo, &in_flight)?;
             if held > 0 && unsettled + held as usize >= lanes as usize {
-                return Ok(Err(Refusal::Reserved { host, lanes, held }));
+                let host = host.clone();
+                full = Some(Refusal::Reserved { host, lanes, held });
             }
+        }
+        if let Some(why) = full {
+            let job = urgent::may_go(store, config, shared, &ticket, &host, &in_flight, lanes)?;
+            let Some(job) = job else {
+                return Ok(Err(why));
+            };
+            urgently = Some((why, job, used >= lanes as usize));
         }
         // The repo's own ceiling on any one host (repos.md section 5), which
         // keeps a lane for the other repos sharing the host.
@@ -272,13 +285,34 @@ pub fn admission(
         stop_jobs(lanes, shared, id, None);
         return Ok(Err(Refusal::Spend { id, host }));
     }
+    let mut over = false;
+    if let Some((why, job, above)) = urgently {
+        match urgent::keep_slot(store, config, shared, &ticket, &host, &job)? {
+            urgent::Slot::Kept => over = above,
+            urgent::Slot::Refused => return Ok(Err(why)),
+            urgent::Slot::JobCap => return Ok(Err(Refusal::JobCap { host })),
+        }
+    }
     let mut state = shared.lock();
     // Paused or a worker gone while the store was read.
     if let Some(refused) = refused(&state, config, shared, judged, Some(&ticket.repo), id) {
+        drop(state);
+        shared.slots(&host).drop_unstarted(id);
         return Ok(Err(refused));
     }
     state.running.insert(id);
     state.on_host.insert(id, host.clone());
+    drop(state);
+    // Kept in the record, so a restart still knows which lane is over.
+    let was_over = events
+        .iter()
+        .rev()
+        .find(|event| event.name == LANE_OVER_CAP)
+        .is_some_and(|event| !event.payload["host"].is_null());
+    if starting && (over || was_over) {
+        let on = over.then_some(&host);
+        store.append_event(id, LANE_OVER_CAP, &json!({ "host": on }))?;
+    }
     Ok(Ok(host))
 }
 
@@ -297,13 +331,14 @@ pub(super) fn may_pass_cap(
     in_flight: &[(String, Ticket)],
     host: &str,
     used: usize,
-    lanes: u32,
+    _lanes: u32,
 ) -> bool {
     let fix = fixes_red_main(shared, ticket)
         && !in_flight.iter().any(|(_, other)| {
             other.id != ticket.id && other.repo == ticket.repo && other.fixes_main
         });
-    (fix || released) && used < capacity(config, shared, host).unwrap_or(lanes) as usize
+    (fix || released)
+        && capacity(config, shared, host).is_none_or(|ceiling| used < ceiling as usize)
 }
 
 /// Whether `ticket` is marked `fixes_main` and its repo's main is red. A red
@@ -350,15 +385,19 @@ pub(super) fn released_workflow_edit(
 
 /// The most lanes `host` can run, whatever cap a role set: its worker's
 /// `capacity` when it is remote, its `[hosts.<name>]` lanes when it runs in
-/// `yardd`; `None` when not known.
-fn capacity(config: &Config, shared: &Shared, host: &str) -> Option<u32> {
+/// `yardd`; `None` means a connected worker reported no lane ceiling.
+/// A missing worker or its missing first report has zero capacity.
+pub(super) fn capacity(config: &Config, shared: &Shared, host: &str) -> Option<u32> {
     match config.remote(host) {
-        true => shared
+        true => match shared
             .workers
             .get(host)
             .and_then(|connection| connection.capacity())
-            .and_then(|capacity| capacity.lanes),
-        false => config.hosts.get(host).map(|host| host.lanes),
+        {
+            Some(capacity) => capacity.lanes,
+            None => Some(0),
+        },
+        false => Some(config.hosts.get(host).map_or(0, |host| host.lanes)),
     }
 }
 

@@ -108,6 +108,15 @@ pub struct Repo {
     /// 2). Empty: none.
     #[serde(default)]
     pub host_checks: Vec<crate::config::HostCheck>,
+    /// Hosts where CI covers every part of the local check: a ticket placed
+    /// on one runs no local check after a clean merge of main while it waits
+    /// for CI (repos.md section 2). Empty: the check runs.
+    #[serde(default)]
+    pub ci_covers_check_on: Vec<String>,
+    /// Also run none when CI's failure is why main was merged. Needs
+    /// `ci_covers_check_on`.
+    #[serde(default)]
+    pub skip_check_after_ci_failed: bool,
     /// How GitHub merges this repo's PRs: `squash` (default) or `merge`
     /// (repos.md section 2). `rebase` and `queue` fail config load.
     #[serde(default)]
@@ -267,6 +276,11 @@ pub struct Repo {
     /// Default `true`.
     #[serde(default = "default_file_flake_tickets")]
     pub file_flake_tickets: bool,
+    /// CI jobs that fail on purpose, each as `<workflow>/<job>`, the name
+    /// after `job:` in a flake's: a failed one is never sighted and never
+    /// files or reopens a flake ticket. It fails CI all the same.
+    #[serde(default)]
+    pub gate_jobs: Vec<String>,
     /// The window, in hours, in which one test failing on two or more of
     /// the repo's tickets raises one alert to the repo's role, and within
     /// which that group alerts no more (pipeline.md, "One failure on many

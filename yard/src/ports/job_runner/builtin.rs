@@ -985,6 +985,7 @@ fn record(
         "yard": {
             "sessionId": finished.last.session_id,
             "harness": harness,
+            "deniedEnding": finished.last.denied_ending,
             "harnessVersion": finished.last.version,
             "modelReported": finished.last.model,
             "retries": finished.retries,

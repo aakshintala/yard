@@ -201,7 +201,7 @@ The local check runs, on the slot's checkout of the head:
 - the tests of the modules the change touches, chosen from the diff by a script in the repo;
 - every build-script test when `build.rs` or `build_version.rs` changes;
 - the app's live tests when the change touches yard's service or wire types (`yard/src/service`, `yard/src/types`);
-- the console check when `console/`, `console-api.md` or `app.md` change, and the eval unit test when `eval/` changes.
+- the console check when `console/`, `console-api.md` or `app.md` change, the eval unit tests when `eval/` changes, and the Python tests in `deploy/` and `deploy/setup/` when any `deploy/` file changes; either deploy test part failing fails the check.
 
 A changed path the script cannot map selects the whole crate's tests. The choice is a script in the repo, not yard config, so yard stays ignorant of cargo, as repos.md section 3 holds.
 
@@ -221,6 +221,15 @@ tests for app changes. It runs **no server tests**. The repository contains
 Their existence is not evidence that module-selected server tests run today.
 This live-state correction uses the t-2632 measurement report; the deployed
 configuration is not a tracked file in this repository.
+
+The `hermetic` repo-check also runs the literal-main scan directly on the
+current checkout's `yard/src`, before any compiled test can read a path from a
+previous build. It keeps the old test's exclusions and exceptions; the Rust
+test calls the same scanner. A rejected source file fails the lane check as
+`scan:hermetic`, and CI and merge checks run that same scan. This adds no
+server-test selection. The old source-test selection in the historical script
+below was not evidence that the live check ran that test; the two t-2755 check
+logs were not available to establish what happened in those individual runs.
 
 [crates.md](crates.md) proposes crate boundaries and conservative reverse-
 dependency selection, with full main tests, unchanged report/quarantine
@@ -243,6 +252,7 @@ With `check = "bash yard/scripts/local-check.sh"`, the script runs, in order: `r
 - `yard/src/service` or `types` selects the app's `live_tests`, and the console contract test;
 - `console/` and the two docs select `console/check.sh`;
 - `eval/` selects the eval unit tests;
+- `deploy/` selects Python unittest discovery separately in `deploy/` and `deploy/setup/`;
 - `app/` selects the app's own fmt, clippy and tests.
 
 Yard's test files are built as one program, `suite` (`yard/tests/suite.rs`, which names each as a module), so that a rebuild links once, not once per file (t-2318). `autotests` is off, and a test fails when a file in `tests/` is in no program. `lane_uid` stays its own program, since a root step in CI starts it by name. A changed test file is therefore chosen by filter, `cargo test --test suite -- <file>::`, with `lane_uid` run by `--test lane_uid`, and a change to `suite.rs` runs the whole program. Under `cargo test` the modules share one process (nextest gives each test its own), so a test that changes process-wide state, such as `TZ`, runs itself in a child process (`tests/support/own_process.rs`). `harness/tests/` is built the same way.

@@ -275,7 +275,8 @@ impl Console {
                 let jobs = config.job_roles();
                 let paused = self.shared.lock().paused;
                 self.read("/api/nav", |store| {
-                    topics::nav(store, &roles, &jobs, paused).map(Some)
+                    let nav = topics::nav(store, &roles, &jobs, paused)?;
+                    Ok(Some(super::picks::nav(&config, nav)))
                 })
             }
             Route::SessionList
@@ -347,7 +348,9 @@ impl Console {
                     });
                     match before.transpose() {
                         Ok(before) => self.read("/api/direct/{role}", |store| {
-                            topics::direct(store, &roles, role, before)
+                            topics::direct(store, &roles, role, before)?
+                                .map(|page| super::picks::direct(store, &config, page))
+                                .transpose()
                         }),
                         Err(_) => Answer::error(400, true),
                     }
@@ -365,7 +368,10 @@ impl Console {
                     match id.parse::<i64>() {
                         Ok(id) => self.read("/api/topics/{id}", |store| {
                             let query = query_of(target);
-                            match topics::one(store, &roles, id)? {
+                            let thread = topics::one(store, &roles, id)?
+                                .map(|value| super::picks::thread(store, &config, value))
+                                .transpose()?;
+                            match thread {
                                 // With `q`, the posts that match it (console-api.md, Search).
                                 Some(value)
                                     if query.split('&').any(|pair| pair.starts_with("q=")) =>
