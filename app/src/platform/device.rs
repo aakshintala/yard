@@ -17,7 +17,7 @@ unsafe extern "C" {
 }
 
 /// A string sysctl, such as `hw.machine`.
-pub fn sysctl(name: &str) -> Option<String> {
+pub(crate) fn sysctl(name: &str) -> Option<String> {
     let name = CString::new(name).ok()?;
     let mut len = 0usize;
     // SAFETY: a null buffer asks only for the length, written to `len`.
@@ -68,7 +68,7 @@ struct VmInfo {
 
 const TASK_VM_INFO: u32 = 22;
 
-pub fn footprint() -> Option<u64> {
+pub(crate) fn footprint() -> Option<u64> {
     let mut info = VmInfo::default();
     let mut count = (std::mem::size_of::<VmInfo>() / std::mem::size_of::<u32>()) as u32;
     // SAFETY: `info` is `count` 32-bit words long, and `task_info` writes at most `count`.

@@ -50,30 +50,30 @@ pub struct Ticket {
     pub state: TicketState,
     pub kind: TicketKind,
     /// An internal ticket is never published to GitHub.
-    pub internal: bool,
+    pub(crate) internal: bool,
     /// The tier a role set. The effective tier also takes any raise the
     /// conductor recorded; see [`crate::conductor::Facts`].
     pub tier: Tier,
-    pub created_at: Timestamp,
+    pub(crate) created_at: Timestamp,
     /// Labels carried for the repo (move.md section 2), sorted. Yard gives
     /// none a meaning.
     pub labels: Vec<String>,
     pub milestone: Option<String>,
     /// The remote branch the ticket's work is on, when it is not yard's own
     /// `yard/t-<n>`. Written by an import only.
-    pub branch: Option<String>,
+    pub(crate) branch: Option<String>,
     /// Fix rounds the ticket used before it came to yard.
-    pub rounds_before: u32,
+    pub(crate) rounds_before: u32,
     /// The ticket gets the diagnose step before its build, whatever its kind.
-    pub diagnose_first: bool,
+    pub(crate) diagnose_first: bool,
     /// The process label the issue carried at import, for an export. Written
     /// by an import only.
-    pub imported_label: Option<String>,
+    pub(crate) imported_label: Option<String>,
     /// The issue's author, or the author of a comment the import carried, is
     /// not on the repo's `team_logins` (identities.md section 3): text from
     /// outside the team, which a host that takes only marked tickets is
     /// never offered. Written by an import only.
-    pub outside: bool,
+    pub(crate) outside: bool,
     /// The one host the ticket runs on, from `yard ticket mark <id>
     /// host:<name>` (identities.md section 3); `None` when unmarked.
     pub host_mark: Option<String>,
@@ -94,18 +94,18 @@ pub struct Ticket {
     /// inherits; see [`Effective`].
     pub priority: Priority,
     /// Who set `priority`, and why; `None` for a level nobody set.
-    pub priority_by: Option<String>,
-    pub priority_why: Option<String>,
+    pub(crate) priority_by: Option<String>,
+    pub(crate) priority_why: Option<String>,
     /// When the ticket's current unbroken `urgent` stretch began; `None`
     /// when it is not `urgent`.
-    pub priority_at: Option<Timestamp>,
+    pub(crate) priority_at: Option<Timestamp>,
     /// The ticket is marked as the fix for its repo's red main
     /// (`docs/design/order.md`, section 4). Cleared when it closes.
     pub fixes_main: bool,
     /// Who set the mark, why and when; `None` when it is not marked.
-    pub fixes_main_by: Option<String>,
-    pub fixes_main_why: Option<String>,
-    pub fixes_main_at: Option<Timestamp>,
+    pub(crate) fixes_main_by: Option<String>,
+    pub(crate) fixes_main_why: Option<String>,
+    pub(crate) fixes_main_at: Option<Timestamp>,
     /// 1 when filed, raised by each `yard ticket edit`. An edit names the
     /// revision it read, so two edits from one revision cannot both win.
     pub revision: i64,
@@ -119,10 +119,10 @@ pub struct Ticket {
     /// `yard ticket new` requires it; `None` for a ticket filed before the
     /// column, one yardd filed or one the move import brought over, until
     /// the one-off pass fills it. Never stands in for the title.
-    pub summary: Option<String>,
+    pub(crate) summary: Option<String>,
     /// The owner will notice the change: app behaviour, cost, alerts they
     /// get, what they must do. `false` unless the filer said so.
-    pub visible: bool,
+    pub(crate) visible: bool,
 }
 
 /// What a ticket moved onto yard carries beside a [`NewTicket`]'s fields.
@@ -198,7 +198,7 @@ pub const TICKET_SUMMARY: &str = "ticket.summary";
 pub const RETURNED: &str = "returned";
 
 /// The event a ticket's close appends, marking where it falls in the record.
-pub const TICKET_CLOSED: &str = "ticket.closed";
+pub(crate) const TICKET_CLOSED: &str = "ticket.closed";
 
 /// The event `yard ticket return` appends: `by`, `why` and `label`, the process
 /// label it put back on the issue. It gave the ticket back to its issue and
@@ -417,7 +417,7 @@ impl Store {
     }
 
     /// [`Store::new_ticket_by`] with what a moved ticket carries.
-    pub fn new_ticket_moved_by(
+    pub(crate) fn new_ticket_moved_by(
         &self,
         filed_by: Option<&str>,
         new: &NewTicket,
@@ -592,11 +592,8 @@ impl Store {
 
     pub fn ticket(&self, id: TicketId) -> Result<Ticket, StoreError> {
         self.conn
-            .query_row(
-                &format!("SELECT {COLUMNS} FROM tickets WHERE id = ?1"),
-                [id.0],
-                ticket_from,
-            )
+            .prepare_cached(&format!("SELECT {COLUMNS} FROM tickets WHERE id = ?1"))?
+            .query_row([id.0], ticket_from)
             .optional()?
             .ok_or(StoreError::NoTicket(id))
     }
@@ -626,7 +623,7 @@ impl Store {
 
     /// The tickets that carry every one of `labels` and, when given, the
     /// milestone `milestone`, oldest first. Exact matches.
-    pub fn list_tickets_where(
+    pub(crate) fn list_tickets_where(
         &self,
         labels: &[String],
         milestone: Option<&str>,
@@ -704,7 +701,7 @@ impl Store {
     /// they are part of the filing, as its title is, so the ticket's record
     /// still starts where any filing's does. A summary [`bad_summary`] names
     /// is refused. Later changes go through [`Store::set_summary`].
-    pub fn file_summary(
+    pub(crate) fn file_summary(
         &self,
         id: TicketId,
         summary: &str,
@@ -724,7 +721,7 @@ impl Store {
     /// [`TICKET_SUMMARY`] with the values replaced, in one transaction (or
     /// the caller's). `None` keeps that value. A summary
     /// [`bad_summary`] names is refused; so is a closed ticket.
-    pub fn set_summary(
+    pub(crate) fn set_summary(
         &self,
         id: TicketId,
         summary: Option<&str>,
@@ -761,7 +758,7 @@ impl Store {
     /// The title and body `id` had at `revision`: the ticket's own at its
     /// present revision, else the text the edit that ended `revision` kept.
     /// `None` for a revision the ticket never had.
-    pub fn ticket_text_at(
+    pub(crate) fn ticket_text_at(
         &self,
         id: TicketId,
         revision: i64,
@@ -965,7 +962,7 @@ impl Store {
     /// Remove the mark `not-harness:<harness>` from every ticket of `repo`
     /// that carries it, open or closed, for the day its cause is fixed
     /// (move.md section 9). Returns the tickets it was removed from.
-    pub fn clear_not_harness_all(
+    pub(crate) fn clear_not_harness_all(
         &self,
         repo: &str,
         harness: &str,
@@ -990,7 +987,7 @@ impl Store {
     /// every claim on the ticket in the same transaction, so its lane is
     /// free and its open wait row ends; a park stays open, and the worktree
     /// and branch stay as they are.
-    pub fn set_run_mark(
+    pub(crate) fn set_run_mark(
         &self,
         id: TicketId,
         clear: bool,
@@ -1055,7 +1052,7 @@ impl Store {
     }
 
     /// The repos whose main the store last recorded red.
-    pub fn red_mains(&self) -> Result<BTreeSet<String>, StoreError> {
+    pub(crate) fn red_mains(&self) -> Result<BTreeSet<String>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT repo FROM main_states m
              WHERE state = 'red' AND seq = (SELECT max(seq) FROM main_states WHERE repo = m.repo)",
@@ -1069,7 +1066,7 @@ impl Store {
     /// Whether another open ticket of `ticket`'s repo was marked as the fix
     /// for its red main before it was: that one merges first (order.md,
     /// section 4).
-    pub fn marked_earlier(&self, ticket: &Ticket) -> Result<bool, StoreError> {
+    pub(crate) fn marked_earlier(&self, ticket: &Ticket) -> Result<bool, StoreError> {
         let Some(marked_at) = ticket.fixes_main_at.filter(|_| ticket.fixes_main) else {
             return Ok(false);
         };
@@ -1117,7 +1114,7 @@ impl Store {
 
     /// Every open ticket, by id: what a read bounded by the open work takes
     /// instead of [`Store::list_tickets`] (t-1189).
-    pub fn open_tickets(&self) -> Result<Vec<Ticket>, StoreError> {
+    pub(crate) fn open_tickets(&self) -> Result<Vec<Ticket>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM tickets WHERE state <> 'closed' ORDER BY id"
         ))?;
@@ -1133,7 +1130,7 @@ impl Store {
     /// ticket in the same order; `None` when it names no closed ticket.
     /// `repo` (`owner/name`) leaves only that repository's tickets; the
     /// cursor may name a closed ticket of any.
-    pub fn closed_page(
+    pub(crate) fn closed_page(
         &self,
         before: Option<TicketId>,
         repo: Option<&str>,
@@ -1209,7 +1206,7 @@ impl Store {
     /// The open tickets that are started: their build has finished, so they
     /// have a `build.done` event (`docs/design/order.md`, amendment
     /// 2026-12-10 (2)).
-    pub fn started(&self) -> Result<BTreeSet<TicketId>, StoreError> {
+    pub(crate) fn started(&self) -> Result<BTreeSet<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT id FROM tickets
              WHERE state = ?1
@@ -1226,7 +1223,7 @@ impl Store {
 
     /// How many tickets are open, in every repo: the count Home draws beside
     /// Tickets (`GET /api/nav`, `open_tickets`).
-    pub fn open_ticket_count(&self) -> Result<usize, StoreError> {
+    pub(crate) fn open_ticket_count(&self) -> Result<usize, StoreError> {
         let count: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM tickets WHERE state = ?1",
             params![text(&TicketState::Open)?],
@@ -1239,7 +1236,7 @@ impl Store {
     /// open/merge/close events and the latest GitHub observation. A closed
     /// observation or a `pr_closed` park excludes it until it is reopened.
     /// A pull request no ticket owns is not counted (order.md section 3).
-    pub fn open_ticket_prs(&self, repo: &str) -> Result<usize, StoreError> {
+    pub(crate) fn open_ticket_prs(&self, repo: &str) -> Result<usize, StoreError> {
         let count: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM tickets
              WHERE state = ?1 AND repo = ?2

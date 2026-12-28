@@ -32,7 +32,7 @@ fn place(write: &crate::store::Write) -> String {
 
 /// One write as `yard read --by` lists it: its headline with the whole
 /// text.
-pub fn write_line(write: &crate::store::Write, now: Timestamp) -> String {
+pub(crate) fn write_line(write: &crate::store::Write, now: Timestamp) -> String {
     let age = crate::store::age_words(now.0 - write.at.0);
     let at = when(write.at);
     if write.kind == WriteKind::Action {
@@ -51,8 +51,8 @@ pub fn write_line(write: &crate::store::Write, now: Timestamp) -> String {
 /// cursors into the store's writes and into ticket actions, which keep a
 /// sequence of their own.
 pub(super) struct Since {
-    pub seq: i64,
-    pub action: i64,
+    pub(crate) seq: i64,
+    pub(crate) action: i64,
 }
 
 /// The headlines part (section 10, Headlines): one line per write of the
@@ -207,7 +207,10 @@ pub(super) fn first_and_newest(entries: &[String], room: usize, left_out: &str) 
 
 /// Validate rendered heads against their posts while retaining the revision
 /// rendered before a possible racing edit. Exact quoted heads may count.
-pub fn delivered_post_revisions(store: &Store, text: &str) -> Result<Vec<(i64, i64)>, StoreError> {
+pub(crate) fn delivered_post_revisions(
+    store: &Store,
+    text: &str,
+) -> Result<Vec<(i64, i64)>, StoreError> {
     let mut delivered = std::collections::BTreeMap::new();
     for line in text.lines() {
         let Some((is_full, head)) = line
@@ -262,7 +265,7 @@ pub fn delivered_post_revisions(store: &Store, text: &str) -> Result<Vec<(i64, i
 /// `### P-<id> `, the head [`post_entry`] writes and a cut entry keeps.
 /// Free text is passed through [`plain`] first, so only a head [`post_entry`]
 /// wrote opens a line this way.
-pub fn shown_posts(text: &str) -> Vec<i64> {
+pub(crate) fn shown_posts(text: &str) -> Vec<i64> {
     text.lines()
         .filter_map(|line| line.strip_prefix("### P-")?.split(' ').next()?.parse().ok())
         .collect()

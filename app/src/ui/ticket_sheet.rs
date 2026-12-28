@@ -15,7 +15,7 @@ use crate::client::picture::WriteError;
 use crate::client::ticket::{self as client, Unparked};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Which {
+pub(crate) enum Which {
     Unpark,
     /// Unpark with a required ruling: a park whose push changes a workflow, sent back to make
     /// the change without editing the workflow.
@@ -23,23 +23,23 @@ pub enum Which {
     Move,
 }
 
-pub struct TicketSheet {
-    pub which: Which,
+pub(crate) struct TicketSheet {
+    pub(crate) which: Which,
     /// The ticket page's id on the stack, read again once a write is taken.
     page: u64,
-    pub ticket: String,
+    pub(crate) ticket: String,
     /// The note for Unpark, or the why for Move.
-    pub words: TextEdit,
+    pub(crate) words: TextEdit,
     /// The roles Move offers, as `(role, name)`.
     roles: Vec<(String, String)>,
-    pub pick: Option<String>,
+    pub(crate) pick: Option<String>,
     /// The blockers the console said are still open: Confirm then sends past them.
-    pub blockers: Option<Vec<String>>,
-    pub busy: bool,
-    pub line: Option<String>,
+    pub(crate) blockers: Option<Vec<String>>,
+    pub(crate) busy: bool,
+    pub(crate) line: Option<String>,
 }
 
-pub fn open(st: &mut State, page: u64, ticket: String, which: Which) {
+pub(crate) fn open(st: &mut State, page: u64, ticket: String, which: Which) {
     let roles = match which {
         Which::Move => home::role_names(st)
             .into_iter()
@@ -182,7 +182,7 @@ fn landed(st: &mut State, id: u64, answer: Result<Sent, WriteError>) {
     super::ticket::refresh(st, page);
 }
 
-pub fn view(s: &TicketSheet, k: &Kit, back: bool, _device: &Device) -> El {
+pub(crate) fn view(s: &TicketSheet, k: &Kit, back: bool, _device: &Device) -> El {
     let (title, about) = match s.which {
         Which::Unpark => (
             format!("Unpark {}", s.ticket),

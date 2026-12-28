@@ -1,7 +1,7 @@
 //! `GET /api/inbox`, in the shape console-api.md gives it (Read endpoints, Inbox). The console's
 //! own fixture comes with its read (t-485); until then the app's tests keep this one.
 
-pub const INBOX: &str = r##"{
+pub(crate) const INBOX: &str = r##"{
   "needs": [],
   "unread": [
     {
@@ -50,6 +50,6 @@ pub const INBOX: &str = r##"{
   ]
 }"##;
 
-pub fn serve(path: &str) -> Option<&'static str> {
+pub(crate) fn serve(path: &str) -> Option<&'static str> {
     (path == "/api/inbox").then_some(INBOX)
 }

@@ -13,19 +13,19 @@ use crate::client::picture::{self, Written, WriteError};
 use crate::pictures;
 use crate::platform::{self, Picked};
 
-pub const ABOUT: &str = "A PNG, JPEG or WebP, at most 512 KB and 64 to 1024 pixels a side. Large photos are made smaller to fit. It is shown in a circle wherever your mark is.";
+pub(crate) const ABOUT: &str = "A PNG, JPEG or WebP, at most 512 KB and 64 to 1024 pixels a side. Large photos are made smaller to fit. It is shown in a circle wherever your mark is.";
 
-pub struct Picture {
+pub(crate) struct Picture {
     /// The content hash of the owner's picture, as last known; `None` without one.
-    pub hash: Option<String>,
+    pub(crate) hash: Option<String>,
     /// A picture is being fitted or a write is out: nothing else is sent until it lands.
-    pub busy: bool,
+    pub(crate) busy: bool,
     /// What the last choice came to: the console's words, or why nothing was sent.
-    pub line: Option<String>,
+    pub(crate) line: Option<String>,
 }
 
 impl Picture {
-    pub fn new(hash: Option<String>) -> Picture {
+    pub(crate) fn new(hash: Option<String>) -> Picture {
         Picture {
             hash,
             busy: false,
@@ -164,7 +164,7 @@ fn remove(st: &mut State) {
     );
 }
 
-pub fn view(p: &Picture, k: &Kit, back: bool, _device: &Device) -> El {
+pub(crate) fn view(p: &Picture, k: &Kit, back: bool, _device: &Device) -> El {
     let now = if p.hash.is_some() {
         "Your picture now."
     } else {

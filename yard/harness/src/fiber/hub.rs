@@ -14,7 +14,7 @@
 //! verdict. Socket reads are polled in `poll_slice` slices against the
 //! `Bounds` totals for the run; all writes go through one locked writer
 //! with a per-sequence write deadline. A second thread can stop the run
-//! with `kill` or `cancel`: one `close now` goes out (re-subscribing at
+//! with `kill`: one `close now` goes out (re-subscribing at
 //! `summary` when the connection holds no subscription, retried once after
 //! `stream_closed`), and the run ends when the stop wait passes or the
 //! verdict arrives first.
@@ -29,8 +29,8 @@ use std::time::{Duration, Instant};
 
 mod commands;
 use commands::*;
-pub use commands::{cancel_command, prompt_command, steer_command};
 pub(super) use commands::{close_now_command, subscribe_command, subscribe_summary_command};
+pub(crate) use commands::{prompt_command, steer_command};
 
 /// A socket path is limited to 103 bytes on macOS.
 const MAX_SOCKET_PATH: usize = 103;
@@ -61,13 +61,13 @@ const RECONNECT_BACKOFF: [Duration; 3] = [
 /// line that arrives resets nothing. `turn_wait` is `None` by default, which
 /// means unbounded, as with `wall_ms` elsewhere.
 #[derive(Clone, Debug)]
-pub struct Bounds {
-    pub ack_wait: Duration,
-    pub turn_start_wait: Duration,
-    pub turn_wait: Option<Duration>,
-    pub stop_wait: Duration,
-    pub poll_slice: Duration,
-    pub write_deadline: Duration,
+pub(crate) struct Bounds {
+    pub(crate) ack_wait: Duration,
+    pub(crate) turn_start_wait: Duration,
+    pub(crate) turn_wait: Option<Duration>,
+    pub(crate) stop_wait: Duration,
+    pub(crate) poll_slice: Duration,
+    pub(crate) write_deadline: Duration,
 }
 
 impl Default for Bounds {
@@ -134,12 +134,10 @@ struct Out {
     steer_ids: Vec<String>,
 }
 
-/// What the control thread asked for: `Kill` upgrades a pending `Cancel`,
-/// and the two differ only in the crash text.
+/// What the control thread asked for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Intent {
     None,
-    Cancel,
     Kill,
 }
 
@@ -366,20 +364,17 @@ impl Out {
         self.pending.retain(|command| command.id != id);
     }
 
-    fn resend_pending(&mut self, prompt_seen: Option<&str>, session_mode: bool) -> bool {
+    fn resend_pending(&mut self, prompt_seen: Option<&str>) -> bool {
         let mut lines = Vec::with_capacity(self.pending.len());
         for command in &mut self.pending {
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&command.line) else {
                 continue;
             };
             let name = value.get("command").and_then(|name| name.as_str());
-            if session_mode && name == Some("add_directory") {
-                continue;
-            }
-            // Turn mode resends an unanswered `add_directory` with its own id,
-            // like `prompt` and `close`: a session rejects a repeat of an id
-            // it accepted with `duplicate_command` (docs/invocation.md, "The
-            // command line"). Session mode skips it above.
+            // An unanswered `add_directory` is resent with its own id, like
+            // `prompt` and `close`: a session rejects a repeat of an id it
+            // accepted with `duplicate_command` (docs/invocation.md, "The
+            // command line").
             if !matches!(
                 name,
                 Some("prompt") | Some("steer") | Some("close") | Some("add_directory")
@@ -564,7 +559,7 @@ fn intent_reason(shared: &Shared) -> StopReason {
         Intent::Kill => StopReason::Kill,
         // Only the intent can fail the intent-checked writes below; a missing
         // intent there is unreachable, and cancel is the milder text.
-        Intent::Cancel | Intent::None => StopReason::Cancel,
+        Intent::None => StopReason::Cancel,
     }
 }
 
@@ -855,13 +850,13 @@ fn hello_fiber_version(hello: &serde_json::Value) -> Option<&str> {
 /// unset. An empty, relative or non-UTF-8 value is an error naming
 /// `FIBER_HOME`, with no `~/.fiber` fallback. Read with `var_os`, so a
 /// non-UTF-8 value is the error and never reads as unset.
-pub fn fiber_home() -> Result<PathBuf, String> {
+pub(crate) fn fiber_home() -> Result<PathBuf, String> {
     fiber_home_from(std::env::var_os("FIBER_HOME"))
 }
 
 /// `fiber_home` for a given `FIBER_HOME` value: the job's own when its
 /// environment sets one.
-pub fn fiber_home_from(value: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
+pub(crate) fn fiber_home_from(value: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
     match value {
         None => Ok(super::homedir().join(".fiber")),
         Some(v) if v.is_empty() => {
@@ -888,7 +883,7 @@ pub fn fiber_home_from(value: Option<std::ffi::OsString>) -> Result<PathBuf, Str
 
 /// `<fiber_home>/run/hub`, failing when the socket path passes the
 /// 103-byte limit macOS sets.
-pub fn hub_socket_path(fiber_home: &Path) -> Result<PathBuf, String> {
+pub(crate) fn hub_socket_path(fiber_home: &Path) -> Result<PathBuf, String> {
     let path = fiber_home.join("run/hub");
     let len = path.to_string_lossy().len();
     if len > MAX_SOCKET_PATH {
@@ -1236,8 +1231,7 @@ impl HubConn {
                 WaitOutcome::Ack(Ack::Accepted { result }) => {
                     rest.ack = old_ack;
                     let replay_end = last_seq_of(&result);
-                    let inspect_replay =
-                        !rest.prompt_id.is_empty() || rest.turn_started || rest.forwarded;
+                    let inspect_replay = !rest.prompt_id.is_empty() || rest.turn_started;
                     let prompt = pending_prompt(&shared);
                     let mut replay = Vec::new();
                     let mut terminal = None;
@@ -1273,7 +1267,7 @@ impl HubConn {
                                             break;
                                         }
                                     };
-                                    if !inspect_replay || rest.mode == RestMode::Session {
+                                    if !inspect_replay {
                                         replay.push(raw.clone());
                                     }
                                     if inspect_replay && terminal.is_none() {
@@ -1285,35 +1279,7 @@ impl HubConn {
                                             prompt_was_seen = true;
                                             rest.turn_started = true;
                                         }
-                                        let forward_session_line = rest.mode == RestMode::Session
-                                            && (value
-                                                .get("seq")
-                                                .and_then(serde_json::Value::as_u64)
-                                                .is_some_and(|seq| {
-                                                    rest.highest_seq
-                                                        .is_none_or(|highest| seq > highest)
-                                                })
-                                                || kind == "command_rejected"
-                                                    && value
-                                                        .get("payload")
-                                                        .and_then(|payload| {
-                                                            payload.get("command_id")
-                                                        })
-                                                        .and_then(serde_json::Value::as_str)
-                                                        .is_some_and(|id| {
-                                                            known_ids(rest, &shared)
-                                                                .pending_ids
-                                                                .iter()
-                                                                .any(|pending| pending == id)
-                                                        }));
                                         let step = rest.handle_live(&raw, &shared);
-                                        if forward_session_line
-                                            && let Some(tx) = &rest.session_lines
-                                        {
-                                            let _ = tx.send(HubSessionLine::Line(
-                                                String::from_utf8_lossy(&raw).into_owned(),
-                                            ));
-                                        }
                                         match step {
                                             Step::Continue => {}
                                             Step::CloseOnce => close_after_replay = true,
@@ -1372,44 +1338,13 @@ impl HubConn {
                         lock(&shared.out).forget_pending(id);
                     }
 
-                    if rest.mode == RestMode::Session {
-                        let mut applied = Vec::new();
-                        for raw in &replay {
-                            let Ok((kind, value)) = parse_line(raw) else {
-                                continue;
-                            };
-                            let payload = value.get("payload");
-                            if kind == "steering_applied"
-                                && let Some(id) = payload
-                                    .and_then(|payload| payload.get("command_id"))
-                                    .and_then(serde_json::Value::as_str)
-                            {
-                                applied.push(id.to_string());
-                            }
-                            if kind == "turn_started"
-                                && let Some(items) = payload
-                                    .and_then(|payload| payload.get("input"))
-                                    .and_then(serde_json::Value::as_array)
-                            {
-                                applied.extend(items.iter().filter_map(|item| {
-                                    item.get("command_id")
-                                        .and_then(serde_json::Value::as_str)
-                                        .map(str::to_string)
-                                }));
-                            }
-                        }
-                        let mut out = lock(&shared.out);
-                        for id in applied {
-                            out.forget_pending(&id);
-                        }
-                    }
                     let resent = {
                         let mut out = lock(&shared.out);
                         out.subscribed = true;
                         if terminal.is_some() {
                             true
                         } else {
-                            out.resend_pending(suppressed_prompt, rest.mode == RestMode::Session)
+                            out.resend_pending(suppressed_prompt)
                         }
                     };
                     if !resent {
@@ -1596,277 +1531,49 @@ fn resume_fold_end(kind: &str, value: &serde_json::Value, last_seq: u64) -> bool
     kind == "session_started" || value.get("seq").and_then(|seq| seq.as_u64()) == Some(last_seq)
 }
 
-/// A supervised session stream over the hub: start, subscribe at `full`,
-/// forward commands and events until the bridge closes the session. The child
-/// process speaks MSP to the delegate supervisor; this API owns the hub link.
-pub enum HubSessionLine {
-    Ready(String),
-    Line(String),
-    Lost(String),
-}
-
-pub struct HubSession {
-    commands: std::sync::mpsc::Sender<String>,
-    lines: std::sync::mpsc::Receiver<HubSessionLine>,
-}
-
-impl HubSession {
-    pub fn send(&self, command: serde_json::Value) -> Result<String, String> {
-        let id = command
-            .get("id")
-            .and_then(|id| id.as_str())
-            .ok_or_else(|| "hub command needs an id".to_string())?
-            .to_string();
-        self.commands
-            .send(command.to_string())
-            .map_err(|_| "Fiber hub session stopped".to_string())?;
-        Ok(id)
-    }
-
-    pub fn try_recv(&self) -> Option<HubSessionLine> {
-        self.lines.try_recv().ok()
-    }
-
-    pub fn recv(&self, timeout: Duration) -> Result<HubSessionLine, String> {
-        self.lines
-            .recv_timeout(timeout)
-            .map_err(|error| error.to_string())
-    }
-}
-
-pub fn spawn_session(model: String, cwd: String, socket: PathBuf) -> HubSession {
-    let (command_tx, command_rx) = std::sync::mpsc::channel::<String>();
-    let (line_tx, line_rx) = std::sync::mpsc::channel::<HubSessionLine>();
-    std::thread::spawn(move || session_loop(model, cwd, socket, command_rx, line_tx));
-    HubSession {
-        commands: command_tx,
-        lines: line_rx,
-    }
-}
-
-fn session_loop(
-    model: String,
-    cwd: String,
-    socket: PathBuf,
-    commands: std::sync::mpsc::Receiver<String>,
-    lines: std::sync::mpsc::Sender<HubSessionLine>,
-) {
-    let bounds = Bounds::default();
-    let shared = Arc::new(Shared::new(bounds.write_deadline));
-    let mut conn = match connect(&socket, &bounds, Arc::clone(&shared)) {
-        Ok(conn) => conn,
-        Err(error) => {
-            let _ = lines.send(HubSessionLine::Lost(error));
-            return;
-        }
-    };
-    let on = |_: Event| {};
-    let mut rest = Rest::new(&on, &bounds);
-    rest.mode = RestMode::Session;
-    rest.session_lines = Some(lines.clone());
-    let mut known = known_ids(&rest, &shared);
-    let start_id = new_command_id();
-    if !lock(&shared.out).send_checked(&start_command_with_overrides(
-        &start_id,
-        &cwd,
-        super::model_reference(&model),
-        &[],
-        &[],
-    )) {
-        let _ = lines.send(HubSessionLine::Lost("could not send hub start".into()));
-        return;
-    }
-    rest.start_id = start_id.clone();
-    let session_id = match conn.await_ack(
-        &start_id,
-        &mut known,
-        &mut rest,
-        &shared,
-        ack_deadline(&shared, &bounds, "start"),
-        false,
-        |_| None,
-    ) {
-        WaitOutcome::Ack(Ack::Accepted { result }) => match start_session(&result) {
-            Ok(id) => id,
-            Err(error) => {
-                let _ = lines.send(HubSessionLine::Lost(error));
-                return;
-            }
-        },
-        WaitOutcome::Ack(Ack::Rejected { code, message }) => {
-            let _ = lines.send(HubSessionLine::Lost(format!(
-                "hub rejected start: {code}: {message}"
-            )));
-            return;
-        }
-        _ => {
-            let _ = lines.send(HubSessionLine::Lost("hub start failed".into()));
-            return;
-        }
-    };
-    rest.session_id = Some(session_id.clone());
-    lock(&shared.out).session_id = Some(session_id.clone());
-    let sub_id = new_command_id();
-    if !lock(&shared.out).send_checked(&subscribe_command(&sub_id, &session_id)) {
-        let _ = lines.send(HubSessionLine::Lost(
-            "could not subscribe to Fiber session".into(),
-        ));
-        return;
-    }
-    rest.sub_id = sub_id.clone();
-    match conn.await_ack_reconnecting(
-        &sub_id,
-        &mut known,
-        &mut rest,
-        &shared,
-        ack_deadline(&shared, &bounds, "subscribe"),
-        false,
-        &socket,
-        &bounds,
-        |_| None,
-    ) {
-        WaitOutcome::Ack(Ack::Accepted { result }) => {
-            rest.last_seq = last_seq_of(&result);
-            lock(&shared.out).subscribed = true;
-        }
-        _ => {
-            let _ = lines.send(HubSessionLine::Lost(
-                "Fiber session subscribe failed".into(),
-            ));
-            return;
-        }
-    }
-    let _ = lines.send(HubSessionLine::Ready(session_id));
-    loop {
-        loop {
-            match commands.try_recv() {
-                Ok(command) => {
-                    let Ok(value) = serde_json::from_str::<serde_json::Value>(&command) else {
-                        continue;
-                    };
-                    let Some(id) = value.get("id").and_then(|v| v.as_str()) else {
-                        continue;
-                    };
-                    let name = value.get("command").and_then(serde_json::Value::as_str);
-                    if name == Some("close") {
-                        rest.closed = true;
-                    }
-                    match lock(&shared.out).send_session_checked(id, &command) {
-                        SendResult::Sent => {}
-                        _ => {
-                            let _ = lines
-                                .send(HubSessionLine::Lost("could not send Fiber command".into()));
-                            return;
-                        }
-                    }
-                    // Only a `prompt` is the turn's prompt; `command_name` and
-                    // `is_own_turn_started` read `prompt_id` as that.
-                    if name == Some("prompt") {
-                        rest.prompt_id = id.to_string();
-                    }
-                    rest.forwarded = true;
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
-            }
-        }
-        match conn.next_line(bounds.poll_slice) {
-            Next::Tick => {}
-            Next::Lost => match conn.reconnect(&socket, &bounds, &mut rest, &mut known) {
-                Ok(_) => continue,
-                Err(error) => {
-                    let _ = lines.send(HubSessionLine::Lost(error));
-                    return;
-                }
-            },
-            Next::Line(raw) => {
-                let step = rest.handle_live(&raw, &shared);
-                let parsed = serde_json::from_slice::<serde_json::Value>(&raw).ok();
-                if let Some(value) = parsed.as_ref()
-                    && value.get("kind").and_then(serde_json::Value::as_str) == Some("fiber_exited")
-                {
-                    let payload = value.get("payload").unwrap_or(&serde_json::Value::Null);
-                    let bad_exit = payload.get("error").is_some()
-                        || payload
-                            .get("exit_code")
-                            .and_then(serde_json::Value::as_i64)
-                            .is_some_and(|code| code != 0);
-                    if bad_exit && !rest.closed {
-                        let reason = payload
-                            .get("error")
-                            .map(ToString::to_string)
-                            .unwrap_or_else(|| "Fiber exited with a nonzero status".into());
-                        let _ = lines.send(HubSessionLine::Lost(reason));
-                        return;
-                    }
-                }
-                let text = String::from_utf8_lossy(&raw).into_owned();
-                let _ = lines.send(HubSessionLine::Line(text));
-                if let Step::Fail(error) = step {
-                    let _ = lines.send(HubSessionLine::Lost(error));
-                    return;
-                }
-                if rest.closed
-                    && parsed.as_ref().is_some_and(|value| {
-                        value.get("kind").and_then(serde_json::Value::as_str)
-                            == Some("fiber_exited")
-                    })
-                {
-                    return;
-                }
-            }
-        }
-    }
-}
-
 /// One supervised turn through the hub: connect, start or resume, subscribe
 /// at `full`, send one `prompt`, read to `turn_completed`, `close`, then read
 /// `fiber_exited` as the verdict. There is no `bin` field: nothing here spawns
 /// anything.
 #[derive(Clone)]
-pub struct HubRequest {
-    pub cwd: String,
-    pub model: String,
-    pub prompt: String,
-    pub bounds: Bounds,
+pub(crate) struct HubRequest {
+    pub(crate) cwd: String,
+    pub(crate) model: String,
+    pub(crate) prompt: String,
+    pub(crate) bounds: Bounds,
     /// Values passed to Fiber's `start` command as CLI configuration overrides.
-    pub overrides: Vec<String>,
+    pub(crate) overrides: Vec<String>,
     /// `NAME=value` pairs Fiber's `start` sets in a new session's tool
     /// environment; a resumed session keeps the ones it started with.
-    pub env: Vec<String>,
+    pub(crate) env: Vec<String>,
     /// The thinking level a resumed session is switched to before its
     /// prompt (a new session takes it in `overrides`). `None` for a resumed
     /// session already at the job's model and level: Fiber refuses a `model`
     /// command naming the session's reviewer model.
-    pub thinking: Option<String>,
+    pub(crate) thinking: Option<String>,
     /// Directories added to a fresh session before its first prompt.
-    pub add_dirs: Vec<String>,
+    pub(crate) add_dirs: Vec<String>,
     /// Existing session id; when set, the client skips `start`.
-    pub resume: Option<String>,
+    pub(crate) resume: Option<String>,
 }
 
-/// The run's handle from another thread: `kill` and `cancel` set the intent
+/// The run's handle from another thread: `kill` sets the intent
 /// under the lock, release the guard, and make sure a subscribed session
 /// gets its `close now`. They never read the socket and never call `on`.
-/// A later `kill` upgrades a pending `cancel` (R7).
 #[derive(Clone, Debug)]
-pub struct HubControl {
+pub(crate) struct HubControl {
     shared: Arc<Shared>,
 }
 
 impl HubControl {
-    pub fn kill(&self) {
+    pub(crate) fn kill(&self) {
         self.stop(Intent::Kill);
-    }
-
-    pub fn cancel(&self) {
-        self.stop(Intent::Cancel);
     }
 
     /// Send `text` to the running turn as a steer. Its id, or None when no
     /// turn of this client's is running or the write failed. The driver
     /// reports [`super::HubEvent::Steered`] with the id once the hub applies it.
-    pub fn steer(&self, text: &str) -> Option<String> {
+    pub(crate) fn steer(&self, text: &str) -> Option<String> {
         let mut out = lock(&self.shared.out);
         let session = out.session_id.clone().filter(|_| out.steerable)?;
         let id = new_command_id();
@@ -1878,7 +1585,6 @@ impl HubControl {
     }
 
     fn stop(&self, intent: Intent) {
-        // A set kill stays; anything else takes the new intent.
         let subscribed = {
             let mut out = lock(&self.shared.out);
             if intent == Intent::Kill || out.intent == Intent::None {
@@ -1896,14 +1602,14 @@ impl HubControl {
 
 /// A turn that can be stopped from another thread: the control exists before
 /// the connect, so a `kill` before the socket exists is not a panic (N2).
-pub struct HubRun {
-    pub control: HubControl,
-    pub drive: Box<dyn FnOnce(EventFn<'_>) -> BackendResult + Send>,
+pub(crate) struct HubRun {
+    pub(crate) control: HubControl,
+    pub(crate) drive: Box<dyn FnOnce(EventFn<'_>) -> BackendResult + Send>,
 }
 
 /// Start one supervised turn: build the shared writer first, so the control
 /// is live before the connect.
-pub fn spawn_turn(req: HubRequest, socket: PathBuf) -> HubRun {
+pub(crate) fn spawn_turn(req: HubRequest, socket: PathBuf) -> HubRun {
     let shared = Arc::new(Shared::new(req.bounds.write_deadline));
     let control = HubControl {
         shared: Arc::clone(&shared),
@@ -1921,11 +1627,6 @@ pub fn spawn_turn(req: HubRequest, socket: PathBuf) -> HubRun {
 /// Drive one supervised turn to a verdict. The client sends `prompt` itself
 /// so it knows the command id C, never answers an approval, and ends the
 /// session with `close`, reading `fiber_exited` as the verdict.
-pub fn run_turn(req: &HubRequest, socket: &Path, on: EventFn<'_>) -> BackendResult {
-    let run = spawn_turn(req.clone(), socket.to_path_buf());
-    (run.drive)(on)
-}
-
 fn drive_turn(
     req: &HubRequest,
     socket: &Path,
@@ -2425,12 +2126,6 @@ fn ack_deadline(shared: &Shared, bounds: &Bounds, what: &'static str) -> AckWait
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RestMode {
-    Turn,
-    Session,
-}
-
 /// The run's fold and gate state. The connection stays outside, so the ack
 /// handlers can borrow both without aliasing.
 struct Rest<'a> {
@@ -2455,11 +2150,6 @@ struct Rest<'a> {
     turn_start_deadline: Option<Instant>,
     turn_wait_deadline: Option<Instant>,
     stream_closed_deadline: Option<Instant>,
-    mode: RestMode,
-    session_lines: Option<std::sync::mpsc::Sender<HubSessionLine>>,
-    /// Session mode has forwarded a command, so a reconnect inspects the
-    /// replay for it.
-    forwarded: bool,
 }
 
 impl<'a> Rest<'a> {
@@ -2486,9 +2176,6 @@ impl<'a> Rest<'a> {
             turn_start_deadline: None,
             turn_wait_deadline: None,
             stream_closed_deadline: None,
-            mode: RestMode::Turn,
-            session_lines: None,
-            forwarded: false,
         }
     }
 
@@ -2651,12 +2338,6 @@ impl<'a> Rest<'a> {
                 ))),
                 Some(cid) => {
                     let known = known_ids(self, shared);
-                    if self.mode == RestMode::Session
-                        && known.pending_ids.iter().any(|pending| pending == cid)
-                    {
-                        lock(&shared.out).forget_pending(cid);
-                        return Step::Continue;
-                    }
                     match note_answer("command_accepted", cid, &value, &known, shared) {
                         Answer::Ignore | Answer::Retried => Step::Continue,
                         Answer::Fail(text) => Step::Fail(text),
@@ -2678,12 +2359,6 @@ impl<'a> Rest<'a> {
                     ))),
                     Some(cid) => {
                         let known = known_ids(self, shared);
-                        if self.mode == RestMode::Session
-                            && known.pending_ids.iter().any(|pending| pending == cid)
-                        {
-                            lock(&shared.out).forget_pending(cid);
-                            return Step::Continue;
-                        }
                         match note_answer("command_rejected", cid, &value, &known, shared) {
                             Answer::Ignore | Answer::Retried => Step::Continue,
                             Answer::Fail(text) => Step::Fail(text),
@@ -2728,12 +2403,6 @@ impl<'a> Rest<'a> {
                 }
             }
             "turn_completed" => {
-                if self.mode == RestMode::Session {
-                    self.record_turn_outcome(&value);
-                    self.fold(raw);
-                    self.turn_started = false;
-                    return Step::Continue;
-                }
                 if !self.turn_started {
                     // Before our turn: fold only when the gate admits, never
                     // flags and never a close.
@@ -2747,13 +2416,7 @@ impl<'a> Rest<'a> {
                 self.fold(raw);
                 Step::CloseOnce
             }
-            "fiber_exited" => {
-                if self.mode == RestMode::Session {
-                    self.fold(raw);
-                    return Step::Continue;
-                }
-                self.on_exited(raw, &value)
-            }
+            "fiber_exited" => self.on_exited(raw, &value),
             // The hub speaks first and once: a later `hub_hello` is a
             // reply kind with no table row, so it fails closed instead
             // of folding as an event (rule 12).
@@ -2764,7 +2427,7 @@ impl<'a> Rest<'a> {
             _ => {
                 if kind == "turn_started" && self.is_own_turn_started(&value) {
                     self.turn_started = true;
-                    lock(&shared.out).steerable = self.mode == RestMode::Turn;
+                    lock(&shared.out).steerable = true;
                 }
                 if kind == "steering_applied"
                     && let Some(id) = value
@@ -3092,6 +2755,7 @@ fn crash_result(
         is_error: Some(true),
         clean_exit: false,
         permission_denials: state.denial_list(),
+        denied_ending: state.denied_ending().map(Box::new),
         usage: state.observed_usage(),
         version: state.version.clone(),
         model: state.model.clone(),

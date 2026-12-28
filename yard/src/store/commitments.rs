@@ -50,12 +50,12 @@ pub const TRIGGER_FORMS: &str = "ticket:<id>:closed, ticket:<id>:merged, \
 
 /// The trigger forms a repeating commitment may name (section 2a), as the
 /// refusal of any other lists them.
-pub const REPEAT_FORMS: &str = "ticket:*:new, ticket:*:closed, ticket:*:merged, \
+pub(crate) const REPEAT_FORMS: &str = "ticket:*:new, ticket:*:closed, ticket:*:merged, \
      ticket:*:parked, ticket:*:parked:<reason>, post:<kind> (not post:due), every:<n>h, \
      every:<n>d";
 
 /// The most repeating commitments a role may hold (section 2a).
-pub const REPEAT_MAX: usize = 10;
+pub(crate) const REPEAT_MAX: usize = 10;
 
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
@@ -114,7 +114,7 @@ pub enum Trigger {
 impl Trigger {
     /// Parse a trigger in its stored form: any form but `in:`. A ticket is
     /// `t-<n>` or `<n>`. Any other form is refused with the list of forms.
-    pub fn parse(written: &str) -> Result<Trigger, StoreError> {
+    pub(crate) fn parse(written: &str) -> Result<Trigger, StoreError> {
         let bad = || StoreError::BadTrigger(written.to_string());
         if let Some(at) = written.strip_prefix("at:") {
             return parse_at(at).map(Trigger::At).ok_or_else(bad);
@@ -178,7 +178,7 @@ impl Trigger {
     }
 
     /// The ticket the trigger names, if any.
-    pub fn ticket(&self) -> Option<TicketId> {
+    pub(crate) fn ticket(&self) -> Option<TicketId> {
         match self {
             Trigger::Closed(ticket)
             | Trigger::Merged(ticket)
@@ -509,41 +509,41 @@ pub(super) fn civil_from_days(days: i64) -> (i64, i64, i64) {
 pub struct Commitment {
     /// Shown as `C-<id>`.
     pub id: i64,
-    pub role: String,
+    pub(crate) role: String,
     /// The trigger as written.
     pub trigger: String,
-    pub ticket: Option<TicketId>,
-    pub fire_at: Option<Timestamp>,
-    pub text: String,
+    pub(crate) ticket: Option<TicketId>,
+    pub(crate) fire_at: Option<Timestamp>,
+    pub(crate) text: String,
     pub state: CommitmentState,
-    pub created_at: Timestamp,
-    pub created_by: String,
-    pub activation: Option<i64>,
-    pub fired_at: Option<Timestamp>,
-    pub fired_post: Option<i64>,
-    pub closed_at: Option<Timestamp>,
-    pub closed_by: Option<String>,
-    pub closed_text: Option<String>,
+    pub(crate) created_at: Timestamp,
+    pub(crate) created_by: String,
+    pub(crate) activation: Option<i64>,
+    pub(crate) fired_at: Option<Timestamp>,
+    pub(crate) fired_post: Option<i64>,
+    pub(crate) closed_at: Option<Timestamp>,
+    pub(crate) closed_by: Option<String>,
+    pub(crate) closed_text: Option<String>,
     /// Added with `--repeat`: it fires on every match and stays open.
-    pub repeat: bool,
+    pub(crate) repeat: bool,
     /// How many times it has fired.
     pub fires: i64,
     /// On a kept helper job (`yard job run --keep`): the subject its end
     /// starts the role on, written `<kind>:<id>`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub subject: Option<String>,
+    pub(crate) subject: Option<String>,
     /// Added with `--even-if-closed`: its ticket's close fires it.
-    pub even_if_closed: bool,
+    pub(crate) even_if_closed: bool,
     /// The ticket a timed reminder is about, whose facts its run is given.
     /// Its close settles nothing.
-    pub about_ticket: Option<TicketId>,
+    pub(crate) about_ticket: Option<TicketId>,
     /// Marked by its role: the run it wakes is on the role's `model`.
-    pub normal_model: bool,
+    pub(crate) normal_model: bool,
 }
 
 impl Commitment {
     /// `C-<id>`.
-    pub fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         format!("C-{}", self.id)
     }
 }
@@ -633,7 +633,7 @@ impl Store {
 
     /// [`Store::add_commitment`] for `--even-if-closed`: the close of its
     /// ticket fires it, whatever it waits for (section 2a).
-    pub fn add_commitment_even_if_closed(
+    pub(crate) fn add_commitment_even_if_closed(
         &self,
         role: &str,
         trigger: &str,
@@ -646,7 +646,7 @@ impl Store {
     /// [`Store::add_commitment`] for `--on-time`: its fire starts a run at
     /// once instead of waiting for the sweep. Refused for any trigger but
     /// `at:` and `in:` (D-1476-1).
-    pub fn add_commitment_on_time(
+    pub(crate) fn add_commitment_on_time(
         &self,
         role: &str,
         trigger: &str,
@@ -659,13 +659,13 @@ impl Store {
 
     /// Refuse `--on-time` with `--repeat`, or with any trigger but `at:` and
     /// `in:` (D-1476-1).
-    pub fn check_on_time(&self, trigger: &str) -> Result<(), StoreError> {
+    pub(crate) fn check_on_time(&self, trigger: &str) -> Result<(), StoreError> {
         reminders::check_on_time(trigger, self.now())
     }
 
     /// Refuse a one-shot `at:` or `in:` add without `--no-event`, naming the
     /// events to wait on, and `--no-event` on any other trigger.
-    pub fn check_no_event(
+    pub(crate) fn check_no_event(
         &self,
         trigger: &str,
         repeat: bool,
@@ -866,7 +866,7 @@ impl Store {
     /// by a sweep's batch, whose tokens its members share equally (a shared
     /// sweep's part: the members its run was launched with):
     /// the sum of their `tokens_in`, `cache_read`, `cache_write` and `tokens_out`.
-    pub fn commitment_tokens(&self, commitment: &Commitment) -> Result<i64, StoreError> {
+    pub(crate) fn commitment_tokens(&self, commitment: &Commitment) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
             "SELECT COALESCE(SUM((COALESCE(tokens_in, 0) + COALESCE(cache_read, 0)
                                  + COALESCE(cache_write, 0) + COALESCE(tokens_out, 0))
@@ -920,7 +920,7 @@ impl Store {
     /// ticket of the topic root for a `topic:<id>:closed` trigger (even when
     /// the closing answer names another), else the ticket of the post that
     /// fired it.
-    pub fn commitment_ticket(
+    pub(crate) fn commitment_ticket(
         &self,
         commitment: &Commitment,
     ) -> Result<Option<TicketId>, StoreError> {
@@ -962,7 +962,11 @@ impl Store {
 
     /// Mark an open or fired commitment as needing the role's normal model,
     /// or clear the mark. Refused, writing nothing, on a closed one.
-    pub fn mark_commitment(&self, id: i64, normal_model: bool) -> Result<Commitment, StoreError> {
+    pub(crate) fn mark_commitment(
+        &self,
+        id: i64,
+        normal_model: bool,
+    ) -> Result<Commitment, StoreError> {
         self.joined(|| {
             let commitment = self.commitment(id)?;
             if !matches!(
@@ -986,7 +990,7 @@ impl Store {
     /// role, with `text`. Refused, writing nothing, on any other state, a
     /// blank text for a drop, a text over [`TEXT_MAX_BYTES`], and `done` on
     /// a time trigger that has not fired.
-    pub fn close_commitment(
+    pub(crate) fn close_commitment(
         &self,
         id: i64,
         state: CommitmentState,
@@ -1198,7 +1202,7 @@ impl Store {
 
     /// Fire every open commitment whose time has come, each once, and
     /// return the `due` posts. The dispatcher calls it on each tick.
-    pub fn fire_due(&self) -> Result<Vec<Post>, StoreError> {
+    pub(crate) fn fire_due(&self) -> Result<Vec<Post>, StoreError> {
         let tx = self.transaction()?;
         let now = self.now();
         let mut statement = self.conn.prepare(&format!(

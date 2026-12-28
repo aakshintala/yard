@@ -15,17 +15,17 @@ use super::Device;
 use super::Fit as _;
 
 /// The header row's height in a card.
-pub const HEAD: f32 = 52.0;
+pub(crate) const HEAD: f32 = 52.0;
 /// The title's size in a card.
 const TITLE: f32 = 17.0;
 
 /// A pane drawn as a card: the line under its header, whose opacity follows the scroll of the
 /// pane's content. It lives in the state, so it holds across the views drawn between two frames.
 #[derive(Clone)]
-pub struct Card {
+pub(crate) struct Card {
     /// The line's key: the two cards beside each other need two.
-    pub key: &'static str,
-    pub line: Live<f32>,
+    pub(crate) key: &'static str,
+    pub(crate) line: Live<f32>,
     /// Whether the pane's scrolling content ([`follow`]) is scrolled: the line shows while it is.
     scrolled: Arc<AtomicBool>,
     /// Whether the view being built draws that content; [`Card::settle`] reads and clears it.
@@ -33,7 +33,7 @@ pub struct Card {
 }
 
 impl Card {
-    pub fn new(key: &'static str) -> Card {
+    pub(crate) fn new(key: &'static str) -> Card {
         Card {
             key,
             line: Live::new(0.0),
@@ -45,7 +45,7 @@ impl Card {
     /// Called once the pane's view is built: content it did not draw (a pane replaced by
     /// another) is no longer scrolled, so the line follows what is drawn. Content that is drawn
     /// reports its own offset in the frame that draws it.
-    pub fn settle(&self) {
+    pub(crate) fn settle(&self) {
         let seen = self.seen.swap(false, Ordering::Relaxed);
         let now = self.scrolled.fetch_and(seen, Ordering::Relaxed) & seen;
         self.line.set(if now { 1.0 } else { 0.0 });
@@ -53,12 +53,12 @@ impl Card {
 }
 
 /// Whether this pane is drawn as a card.
-pub fn on(device: &Device) -> bool {
+pub(crate) fn on(device: &Device) -> bool {
     device.card.is_some()
 }
 
 /// The header row, before its parts.
-pub fn bar(device: &Device) -> El {
+pub(crate) fn bar(device: &Device) -> El {
     rune::row()
         .w_full()
         .min_h(if on(device) { HEAD } else { 48.0 })
@@ -68,7 +68,7 @@ pub fn bar(device: &Device) -> El {
 }
 
 /// The title's text: 17 in a card, the body's medium weight as it always was elsewhere.
-pub fn title(words: impl Into<String>, device: &Device, k: &Kit) -> El {
+pub(crate) fn title(words: impl Into<String>, device: &Device, k: &Kit) -> El {
     let font = if on(device) {
         TextStyle {
             size: k.text_size(TITLE),
@@ -82,7 +82,7 @@ pub fn title(words: impl Into<String>, device: &Device, k: &Kit) -> El {
 
 /// The line under the header: always drawn with no card; in one, drawn while the content is
 /// scrolled ([`follow`]).
-pub fn rule(device: &Device, k: &Kit) -> El {
+pub(crate) fn rule(device: &Device, k: &Kit) -> El {
     let line = el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden();
     match &device.card {
         Some(card) => line.key(card.key).live_opacity(&card.line),
@@ -91,7 +91,7 @@ pub fn rule(device: &Device, k: &Kit) -> El {
 }
 
 /// The pane's quiet line after its title: in a card only; with none the screen has no such line.
-pub fn quiet(words: impl Into<String>, device: &Device, k: &Kit) -> Option<El> {
+pub(crate) fn quiet(words: impl Into<String>, device: &Device, k: &Kit) -> Option<El> {
     on(device).then(|| {
         text(words.into())
             .font(k.ty.small)
@@ -102,7 +102,7 @@ pub fn quiet(words: impl Into<String>, device: &Device, k: &Kit) -> Option<El> {
 
 /// The quiet line while the pane's read is not in: "Loading" or, once it failed, the error. A
 /// header holds a line at every moment (console-api.md, "A card"); `None` outside a card.
-pub fn waiting(failed: bool, device: &Device, k: &Kit) -> Option<El> {
+pub(crate) fn waiting(failed: bool, device: &Device, k: &Kit) -> Option<El> {
     quiet(
         if failed {
             "Could not read it"
@@ -116,7 +116,7 @@ pub fn waiting(failed: bool, device: &Device, k: &Kit) -> Option<El> {
 }
 
 /// The title and, after it on the same line, the quiet line, taking the room the controls leave.
-pub fn words(title: El, quiet: Option<El>) -> El {
+pub(crate) fn words(title: El, quiet: Option<El>) -> El {
     // No line (not a card, or nothing to say yet): the title alone takes the room, as before.
     let Some(quiet) = quiet else {
         return title.grow(1.0).min_w(0.0);
@@ -132,7 +132,7 @@ pub fn words(title: El, quiet: Option<El>) -> El {
 
 /// `scroll`, a pane's scrolling content, shows the line under the header while it is scrolled.
 /// It adds to the observers the pane already has.
-pub fn follow(scroll: El, device: &Device) -> El {
+pub(crate) fn follow(scroll: El, device: &Device) -> El {
     match &device.card {
         Some(card) => {
             let line = card.line.clone();

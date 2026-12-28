@@ -151,7 +151,7 @@ pub(super) fn trim(dir: &Path) {
 /// deletes each as `yardd` takes it. The first one not taken stops the run: it and the newer
 /// ones wait for the next. `yardd` makes one post of an id however often it is sent, so a send
 /// that got no answer is simply sent again. Runs off the UI thread. True when one was sent.
-pub fn send(fetch: &dyn Fetch, origin: &str, dir: &Path) -> bool {
+pub(crate) fn send(fetch: &dyn Fetch, origin: &str, dir: &Path) -> bool {
     adopt(dir);
     trim(dir);
     let url = format!("{origin}/api/app-reports");

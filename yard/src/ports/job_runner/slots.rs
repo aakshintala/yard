@@ -9,37 +9,37 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// The placeholders a `check_env` value may hold.
-pub const PLACEHOLDERS: [&str; 3] = ["{slot}", "{cache}", "{slot_dir}"];
+pub(crate) const PLACEHOLDERS: [&str; 3] = ["{slot}", "{cache}", "{slot_dir}"];
 
 /// Where a build in slot `slot` of a repo runs and keeps its output.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SlotPaths {
-    pub slot: u32,
+pub(crate) struct SlotPaths {
+    pub(crate) slot: u32,
     /// `<worktrees>/.slots/<owner>/<name>/<slot>`: the conductor's check
     /// runs here.
-    pub checkout: PathBuf,
+    pub(crate) checkout: PathBuf,
     /// `<worktrees>/.cache/<owner>/<name>`: `{cache}`, shared by the
     /// repo's slots on the host.
-    pub cache: PathBuf,
+    pub(crate) cache: PathBuf,
     /// `{cache}/slot-<slot>`: `{slot_dir}`, the slot's own directory.
-    pub slot_dir: PathBuf,
+    pub(crate) slot_dir: PathBuf,
 }
 
 /// The repo a lane worktree at `<worktrees>/<owner>/<name>/<ticket>` belongs
 /// to, as `<owner>/<name>`.
-pub fn repo_of(worktrees: &Path, lane: &Path) -> Option<PathBuf> {
+pub(crate) fn repo_of(worktrees: &Path, lane: &Path) -> Option<PathBuf> {
     let relative = lane.strip_prefix(worktrees).ok()?.parent()?;
     (relative.components().count() == 2).then(|| relative.to_path_buf())
 }
 
 /// The repo `repo`'s cache on a host whose worktrees are under `worktrees`.
-pub fn cache_of(worktrees: &Path, repo: &Path) -> PathBuf {
+pub(crate) fn cache_of(worktrees: &Path, repo: &Path) -> PathBuf {
     worktrees.join(".cache").join(repo)
 }
 
 impl SlotPaths {
     /// The paths of slot `slot` for the repo `repo` (`<owner>/<name>`).
-    pub fn new(worktrees: &Path, repo: &Path, slot: u32) -> SlotPaths {
+    pub(crate) fn new(worktrees: &Path, repo: &Path, slot: u32) -> SlotPaths {
         let cache = cache_of(worktrees, repo);
         SlotPaths {
             slot,
@@ -54,7 +54,7 @@ impl SlotPaths {
     /// for each check's tests like a build slot's, and `{slot_dir}`
     /// `{cache}/test-<slot>` (ci-throughput.md section 5). A test slot
     /// builds nothing, so no size cap or copy-back guards it.
-    pub fn test(worktrees: &Path, repo: &Path, slot: u32) -> SlotPaths {
+    pub(crate) fn test(worktrees: &Path, repo: &Path, slot: u32) -> SlotPaths {
         let cache = cache_of(worktrees, repo);
         let name = format!("test-{slot}");
         SlotPaths {
@@ -71,7 +71,7 @@ impl SlotPaths {
     /// A command the slot's last holder left running, past its deadline, has
     /// its directory set aside first, and `slot_dir` then names a new path
     /// (D-848-1). Waits for a guard that is copying its build back.
-    pub fn make(&mut self, cap_gb: Option<u64>) -> io::Result<bool> {
+    pub(crate) fn make(&mut self, cap_gb: Option<u64>) -> io::Result<bool> {
         self.make_waiting(cap_gb, MAKE_LOCK_WAIT)
     }
 
@@ -107,7 +107,7 @@ const MAKE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// How long yardd waits for a guard that is copying back, when it expires
 /// the guard's hold: past that the hold is kept until the next tick.
-pub const EXPIRE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+pub(crate) const EXPIRE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// `<worktrees>/.slot-state/<owner>/<name>/slot-<n>.gen`: how many times slot
 /// `slot`'s directory has been set aside, so the build after a set-aside runs
@@ -162,7 +162,7 @@ impl SlotLock {
     /// that runs past its hold's deadline is stopped by it (D-848-5). A holder
     /// that could not name itself must not copy back: expiry cannot stop it,
     /// and at the deadline sets the directory aside under it.
-    pub fn note_holder(&mut self, cache: &Path, slot: u32) -> io::Result<()> {
+    pub(crate) fn note_holder(&mut self, cache: &Path, slot: u32) -> io::Result<()> {
         let path = lock_path(cache, slot);
         write_holder(&path, std::process::id())?;
         self.noted = Some(path);
@@ -296,7 +296,7 @@ fn alive(pid: libc::pid_t) -> bool {
 /// Record that `group`, the process group of `job`'s command, builds in
 /// `slot_dir`, and when the command started: a group id read back later
 /// names this command only while its leader is no younger than that.
-pub fn mark_group(slot_dir: &Path, group: u32, job: &str) -> io::Result<()> {
+pub(crate) fn mark_group(slot_dir: &Path, group: u32, job: &str) -> io::Result<()> {
     let leader = process_identity(group.try_into().unwrap_or(0))
         .map_or(String::new(), |identity| format!(" {identity}"));
     fs::write(
@@ -324,14 +324,14 @@ fn read_marker(slot_dir: &Path) -> Option<(u32, String, Option<i64>)> {
 
 /// Whether `slot_dir`'s group file names `group` as the group of `job`'s
 /// command.
-pub fn marked_by(slot_dir: &Path, group: u32, job: &str) -> bool {
+pub(crate) fn marked_by(slot_dir: &Path, group: u32, job: &str) -> bool {
     read_marker(slot_dir)
         .is_some_and(|(marked, marked_job, _)| marked == group && marked_job == job)
 }
 
 /// Remove `slot_dir`'s group file, when it still names `group`: a later
 /// build's is left alone.
-pub fn unmark_group(slot_dir: &Path, group: u32) {
+pub(crate) fn unmark_group(slot_dir: &Path, group: u32) {
     if read_marker(slot_dir).is_some_and(|(marked, ..)| marked == group) {
         let _ = fs::remove_file(group_file(slot_dir));
     }
@@ -339,32 +339,32 @@ pub fn unmark_group(slot_dir: &Path, group: u32) {
 
 /// What expiring a slot's command left.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Expired {
+pub(crate) struct Expired {
     /// The pids of its process group still alive after a kill.
-    pub survivors: Vec<i64>,
+    pub(crate) survivors: Vec<i64>,
     /// Where its build directory was set aside, when a survivor may still
     /// write to it.
-    pub set_aside: Option<PathBuf>,
+    pub(crate) set_aside: Option<PathBuf>,
     /// The slot's guard was copying its build back and kept the slot's
     /// lock: nothing was touched, and the hold is expired at a later tick.
     #[serde(default)]
-    pub busy: bool,
+    pub(crate) busy: bool,
 }
 
 /// The command a persisted hold names: its process group (none when the hold
 /// never recorded one), its job, and when it started.
 #[derive(Debug, Clone, Copy)]
-pub struct Held<'a> {
-    pub group: Option<u32>,
-    pub job: &'a str,
-    pub started_ms: Option<i64>,
+pub(crate) struct Held<'a> {
+    pub(crate) group: Option<u32>,
+    pub(crate) job: &'a str,
+    pub(crate) started_ms: Option<i64>,
 }
 
 /// A token naming when process `pid` started, which no later process of the
 /// same pid shares: the start time in clock ticks since boot from
 /// `/proc/<pid>/stat` (field 22) on Linux, else `ps`'s `lstart`, with its
 /// blanks as `_`. `None` when there is no such process (a zombie is one).
-pub fn process_identity(pid: libc::pid_t) -> Option<String> {
+pub(crate) fn process_identity(pid: libc::pid_t) -> Option<String> {
     if pid <= 0 {
         return None;
     }
@@ -436,7 +436,7 @@ fn is_the_command(group: libc::pid_t, identity: Option<&str>) -> bool {
 /// the holder cannot be told or stopped, so the directory is set aside under
 /// it, as for a cut copy-back, and the slot freed (D-848-5 (1)); without
 /// `kill`, `busy` is set and nothing is touched.
-pub fn expire_slot(
+pub(crate) fn expire_slot(
     cache: &Path,
     slot: u32,
     held: Option<Held<'_>>,
@@ -656,7 +656,7 @@ fn group_pids(group: libc::pid_t) -> Vec<i64> {
 
 /// Remove each set-aside slot directory under the caches in `worktrees`
 /// whose process group is gone; the directories removed.
-pub fn sweep_set_aside(worktrees: &Path) -> Vec<PathBuf> {
+pub(crate) fn sweep_set_aside(worktrees: &Path) -> Vec<PathBuf> {
     let read = |path: &Path| -> Vec<PathBuf> {
         fs::read_dir(path)
             .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
@@ -685,16 +685,16 @@ pub fn sweep_set_aside(worktrees: &Path) -> Vec<PathBuf> {
 
 /// One slot directory under a repo's cache and its size.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SlotDirSize {
+pub(crate) struct SlotDirSize {
     /// `<owner>/<name>`.
-    pub repo: String,
+    pub(crate) repo: String,
     /// The directory's name: `slot-<n>`.
-    pub dir: String,
-    pub gb: f64,
+    pub(crate) dir: String,
+    pub(crate) gb: f64,
 }
 
 /// Each slot directory under the caches in `worktrees`.
-pub fn slot_dirs(worktrees: &Path) -> Vec<SlotDirSize> {
+pub(crate) fn slot_dirs(worktrees: &Path) -> Vec<SlotDirSize> {
     let read = |path: &Path| -> Vec<PathBuf> {
         let mut entries: Vec<PathBuf> = fs::read_dir(path)
             .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
@@ -725,7 +725,7 @@ pub fn slot_dirs(worktrees: &Path) -> Vec<SlotDirSize> {
 /// Remove `repo`'s whole `{cache}` under `worktrees`; whether there was one.
 /// `repo` is `<owner>/<name>` and nothing else: it names a directory below
 /// the cache root.
-pub fn clear_cache(worktrees: &Path, repo: &Path) -> io::Result<bool> {
+pub(crate) fn clear_cache(worktrees: &Path, repo: &Path) -> io::Result<bool> {
     let plain = repo
         .components()
         .all(|part| matches!(part, Component::Normal(_)));
@@ -753,13 +753,13 @@ fn guards_dir(worktrees: &Path) -> PathBuf {
 /// command's process group too once it runs, with its leader's identity
 /// ([`process_identity`]) so a pid that is later someone else's is not taken
 /// for the command.
-pub fn mark_guard(worktrees: &Path, key: &str, pids: &[u32]) -> io::Result<()> {
+pub(crate) fn mark_guard(worktrees: &Path, key: &str, pids: &[u32]) -> io::Result<()> {
     write_guard(worktrees, key, pids, false)
 }
 
 /// [`mark_guard`] for a guard that has begun to copy its build back: it
 /// keeps the hold while it lives, though its command's group is empty.
-pub fn mark_guard_copying(worktrees: &Path, key: &str, pids: &[u32]) -> io::Result<()> {
+pub(crate) fn mark_guard_copying(worktrees: &Path, key: &str, pids: &[u32]) -> io::Result<()> {
     write_guard(worktrees, key, pids, true)
 }
 
@@ -782,7 +782,7 @@ fn write_guard(worktrees: &Path, key: &str, pids: &[u32], copying: bool) -> io::
 }
 
 /// Remove the guard file of `key`, as its guard frees the slot.
-pub fn unmark_guard(worktrees: &Path, key: &str) {
+pub(crate) fn unmark_guard(worktrees: &Path, key: &str) {
     let _ = fs::remove_file(guards_dir(worktrees).join(key));
 }
 
@@ -825,7 +825,7 @@ fn is_started_as(pid: libc::pid_t, recorded: Option<&str>) -> bool {
 
 /// Whether the guard file of `key` says its build runs; `None` when there is
 /// none. A file that cannot be read is taken to run.
-pub fn guard_state(worktrees: &Path, key: &str) -> Option<bool> {
+pub(crate) fn guard_state(worktrees: &Path, key: &str) -> Option<bool> {
     match fs::read_to_string(guards_dir(worktrees).join(key)) {
         Ok(text) => Some(guard_file_runs(&text)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -842,7 +842,7 @@ pub fn guard_state(worktrees: &Path, key: &str) -> Option<bool> {
 /// running: nothing says its pids are gone. An error is a guard directory
 /// that cannot be listed: not the same as holding no guard, and the caller
 /// reports the guards as unknown.
-pub fn running_guards(worktrees: &Path) -> io::Result<Vec<String>> {
+pub(crate) fn running_guards(worktrees: &Path) -> io::Result<Vec<String>> {
     let entries = match fs::read_dir(guards_dir(worktrees)) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -877,7 +877,7 @@ pub fn running_guards(worktrees: &Path) -> io::Result<Vec<String>> {
 
 /// The bytes of the files under `path`, symlinks not followed; 0 when it
 /// cannot be read.
-pub fn dir_size(path: &Path) -> u64 {
+pub(crate) fn dir_size(path: &Path) -> u64 {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return 0;
     };
@@ -890,14 +890,14 @@ pub fn dir_size(path: &Path) -> u64 {
 }
 
 /// The size of `path` in GB, to one decimal place.
-pub fn size_gb(path: &Path) -> f64 {
+pub(crate) fn size_gb(path: &Path) -> f64 {
     (dir_size(path) as f64 / GB as f64 * 10.0).round() / 10.0
 }
 
 /// `check_env` with the placeholders filled for `slot`. With `None`, every
 /// entry that uses one is left out: a build that keeps its output in the
 /// lane's worktree (`job_build_dir = "worktree"`) only takes the slot.
-pub fn fill_check_env(entries: &[String], slot: Option<&SlotPaths>) -> Vec<String> {
+pub(crate) fn fill_check_env(entries: &[String], slot: Option<&SlotPaths>) -> Vec<String> {
     entries
         .iter()
         .filter_map(|entry| match slot {
