@@ -10,5 +10,8 @@ pub const DIRECT: &[(&str, &str)] = &[
 
 pub fn serve(path: &str) -> Option<&'static str> {
     let role = path.strip_prefix("/api/direct/")?;
-    DIRECT.iter().find(|(r, _)| *r == role).map(|(_, body)| *body)
+    DIRECT
+        .iter()
+        .find(|(r, _)| *r == role)
+        .map(|(_, body)| *body)
 }

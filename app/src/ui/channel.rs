@@ -506,7 +506,9 @@ pub(super) fn uncover(st: &mut State) -> bool {
         c.clear_seek();
         return false;
     }
-    if !c.covered || c.fresh.is_some() { return false; }
+    if !c.covered || c.fresh.is_some() {
+        return false;
+    }
     c.covered = false;
     load(st, None);
     true
@@ -758,7 +760,13 @@ fn landed(
             c.older = false;
             if c.seek.is_some() {
                 c.seek_fails = c.seek_fails.saturating_add(1);
-                c.seek_due = Some(now + match c.seek_fails { 1 => 1.0, 2 => 2.0, _ => 10.0 });
+                c.seek_due = Some(
+                    now + match c.seek_fails {
+                        1 => 1.0,
+                        2 => 2.0,
+                        _ => 10.0,
+                    },
+                );
                 c.seek_reach = reach;
             }
         }
@@ -882,10 +890,12 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
                     if let Some(c) = find(st) {
                         c.laid = c.laid.saturating_add(1);
                     }
-                    if shown && find(st).is_some_and(|c| {
-                        c.seek_scrolled();
-                        c.seek_due.is_none()
-                    }) {
+                    if shown
+                        && find(st).is_some_and(|c| {
+                            c.seek_scrolled();
+                            c.seek_due.is_none()
+                        })
+                    {
                         top_shown(st);
                     }
                 },

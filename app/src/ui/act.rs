@@ -36,9 +36,15 @@ impl Stopping {
     /// The page's own words for the sheet.
     fn about(self) -> &'static str {
         match self {
-            Stopping::Role => "Stops the role's running sessions and starts their unfinished work again. Nothing on the board is lost. Lanes keep running.",
-            Stopping::Lane => "The lane's current job is cancelled and the ticket is parked with the reason \"stopped by you\". Its worktree and PR stay.",
-            Stopping::Workers => "The worker process on each connected lane host restarts itself. Running jobs keep running: they outlive the worker, which picks them up again when it reconnects. A host that is not connected is named in the answer. The store is not touched.",
+            Stopping::Role => {
+                "Stops the role's running sessions and starts their unfinished work again. Nothing on the board is lost. Lanes keep running."
+            }
+            Stopping::Lane => {
+                "The lane's current job is cancelled and the ticket is parked with the reason \"stopped by you\". Its worktree and PR stay."
+            }
+            Stopping::Workers => {
+                "The worker process on each connected lane host restarts itself. Running jobs keep running: they outlive the worker, which picks them up again when it reconnects. A host that is not connected is named in the answer. The store is not touched."
+            }
         }
     }
 }
@@ -154,7 +160,10 @@ fn ready(a: &Act) -> Option<Stop> {
         Stopping::Lane => {
             let why = a.why.text.trim();
             (!why.is_empty()).then_some(())?;
-            Some(Stop::StopLane { ticket: a.pick.clone()?, why: why.to_owned() })
+            Some(Stop::StopLane {
+                ticket: a.pick.clone()?,
+                why: why.to_owned(),
+            })
         }
         Stopping::Workers => Some(Stop::RestartWorkers),
     }
@@ -220,10 +229,14 @@ fn send_from_page(st: &mut State, form: u64, page: u64, job: Job, again: bool) {
 /// second line, is the page's. A refused Stop keeps the form and its reason, and the page reads
 /// again when the form closes, or now if the owner has already left the form.
 fn landed_from_page(st: &mut State, form: u64, page: u64, answer: Result<String, WriteError>) {
-    let open = st.screens.iter_mut().find(|(i, _)| *i == form).and_then(|(_, s)| match s {
-        Screen::Act(a) => Some(a),
-        _ => None,
-    });
+    let open = st
+        .screens
+        .iter_mut()
+        .find(|(i, _)| *i == form)
+        .and_then(|(_, s)| match s {
+            Screen::Act(a) => Some(a),
+            _ => None,
+        });
     let text = match answer {
         Ok(text) => {
             if let Some(a) = open {
@@ -245,7 +258,10 @@ fn landed_from_page(st: &mut State, form: u64, page: u64, answer: Result<String,
             return;
         }
     };
-    let warning = text.split_once('\n').map(|(_, w)| w.trim().to_owned()).filter(|w| !w.is_empty());
+    let warning = text
+        .split_once('\n')
+        .map(|(_, w)| w.trim().to_owned())
+        .filter(|w| !w.is_empty());
     if *st.nav.top() == form {
         super::back(st);
     }
@@ -260,7 +276,11 @@ fn landed(screen: &mut Screen, answer: Result<String, WriteError>) {
 }
 
 pub fn view(a: &Act, k: &Kit, back: bool, _device: &Device) -> El {
-    let mut body = col().w_full().pt(8.0).pb(16.0).child(note(a.which.about(), k));
+    let mut body = col()
+        .w_full()
+        .pt(8.0)
+        .pb(16.0)
+        .child(note(a.which.about(), k));
     if a.which != Stopping::Workers {
         if a.reading {
             body = body.child(note("Reading", k));
@@ -285,9 +305,15 @@ pub fn view(a: &Act, k: &Kit, back: bool, _device: &Device) -> El {
                 .w_full()
                 .px(16.0)
                 .gap(4.0)
-                .child(text("Why are you stopping it?").font(k.ty.ui).color(k.c.text_base).wrap())
                 .child(
-                    TextInput::new(&a.why).selection_color(crate::ui::theme::selection(k))
+                    text("Why are you stopping it?")
+                        .font(k.ty.ui)
+                        .color(k.c.text_base)
+                        .wrap(),
+                )
+                .child(
+                    TextInput::new(&a.why)
+                        .selection_color(crate::ui::theme::selection(k))
                         .label("Why are you stopping it?")
                         .width(None)
                         .read_only(a.busy)
@@ -329,5 +355,12 @@ pub fn view(a: &Act, k: &Kit, back: bool, _device: &Device) -> El {
         .w_full()
         .h_full()
         .child(settings::head(a.which.title(), back, k))
-        .child(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body))
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(body),
+        )
 }
