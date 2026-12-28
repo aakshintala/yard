@@ -61,7 +61,8 @@
       "picked_up_by_all": false,
       "files": [],
       "reactions": [],
-      "folded": false
+      "folded": false,
+      "model": null
     },
     {
       "id": 76,
@@ -91,7 +92,8 @@
       "picked_up_by_all": false,
       "files": [],
       "reactions": [],
-      "folded": false
+      "folded": false,
+      "model": null
     },
     {
       "id": 77,
@@ -125,7 +127,8 @@
       "picked_up_by_all": false,
       "files": [],
       "reactions": [],
-      "folded": false
+      "folded": false,
+      "model": null
     }
   ],
   "continues": null,
@@ -148,5 +151,8 @@
   "direct_in": null,
   "direct_role": null,
   "direct_split": false,
-  "standup": null
+  "standup": null,
+  "model_pick": null,
+  "effort_pick": null,
+  "model_now": null
 }

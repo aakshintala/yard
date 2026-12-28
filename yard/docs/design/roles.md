@@ -1403,6 +1403,8 @@ A run already going keeps its model. A cheaper one hands its subject to `model`,
 
 With `owner_threads` set, a role starts the owner's new threads on a cheaper model (t-1897). An owner thread is a topic whose root the owner posted, in a channel, General or Direct, with its replies. A ticket's and a stand-up's threads are not covered, and neither is a thread a role started that the owner replies in. Since each Direct message is its own thread, Direct needs no rule of its own.
 
+The owner can store a model and effort pick for an owner thread through the console, which reports it beside the model that wrote each reply (console-api.md, "Model picks"). A pick does not yet change how a run is chosen: the rules below hold whatever is stored.
+
 - A thread new to the role takes the entry `start` names, and its session holds the key `owner.<entry>`. `start = "opus"` is `model`.
 - A thread that already had a session of the role before the setting was turned on keeps that session and `model`. A Direct message from before threads had sessions of their own has none, so it is new when the owner next replies.
 - The owner's posts do not move a thread up by themselves, whether they wake it or arrive mid-run: rules 2 and 3 above do not apply. A mid-run one is sent as any other post, without the hand-over line, and starts no further run.
