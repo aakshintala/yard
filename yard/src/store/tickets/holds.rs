@@ -42,9 +42,9 @@ impl Store {
         )?)
     }
 
-    /// Put a hold on an open ticket. A parked ticket may retain its claim,
-    /// but must have no unfinished job. The check, hold and park release
-    /// share a transaction so a claim cannot land between them.
+    /// Put a hold on an open ticket. A parked or already held ticket may
+    /// retain its claim, but must have no unfinished job. The check, hold and
+    /// park release share a transaction so a claim cannot land between them.
     pub fn hold(&self, id: TicketId, hold: &Hold) -> Result<(), StoreError> {
         let tx = self.transaction()?;
         self.put_hold(id, hold)?;
@@ -65,9 +65,10 @@ impl Store {
             )
             .optional()?;
         let parked = self.parked(id)?;
+        let held = self.is_held(id)?;
         let running = !self.unfinished_jobs(id)?.is_empty();
         if let Some((holder, expires_at)) = live
-            && (!parked || running)
+            && (!(parked || held) || running)
         {
             return Err(StoreError::AlreadyClaimed {
                 ticket: id,
