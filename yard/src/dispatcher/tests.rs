@@ -39,6 +39,7 @@ mod share;
 mod stops;
 mod test_slots;
 mod tick_timing;
+mod urgent_slots;
 mod wait_rows;
 mod wakes;
 mod watch;
