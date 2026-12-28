@@ -266,6 +266,7 @@ fn add_a_device_opens_the_sheet_and_reads_the_passkeys_again_once_added() {
     let passkey = Arc::new(Passkeys::signing());
     let mut rt = app(&fake, &passkey);
     settings_open(&mut rt);
+    crate::ui::settings::tests::reach(&mut rt, "settings-add-device");
     crate::ui_tests::tap(&mut rt, "settings-add-device");
     rt.frame(1.0 / 60.0);
     assert!(read(&mut rt, |st| st.enrol.open

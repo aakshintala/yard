@@ -21,7 +21,6 @@ fn store() -> (Store, Arc<FakeClock>) {
         let activating = Activating {
             wake_on: Vec::new(),
             max_parallel: 30,
-            max_minutes: 30,
             max_tokens_per_day: Some(1_000_000),
             improve_every_hours: 0,
             always_max_bytes: 8000,

@@ -28,17 +28,17 @@ use super::*;
 mod pick_policy;
 
 /// The real adapters, built per pass for the ticket's repo.
-pub struct LiveLanes {
-    pub config: crate::config::Live,
+pub(crate) struct LiveLanes {
+    pub(crate) config: crate::config::Live,
     /// The `yard` binary the job runner starts supervisors with.
-    pub yard: PathBuf,
+    pub(crate) yard: PathBuf,
     /// The workers' connections. A host with a `worker_token` runs its jobs
     /// through its worker; any other host in this process.
-    pub workers: Arc<Workers>,
+    pub(crate) workers: Arc<Workers>,
     /// The GitHub tokens, kept across passes and main reads.
-    pub tokens: TokenCache,
+    pub(crate) tokens: TokenCache,
     /// The lane tokens issued to remote workers' jobs and git calls.
-    pub lane_tokens: LaneTokens,
+    pub(crate) lane_tokens: LaneTokens,
 }
 
 impl Lanes for LiveLanes {
@@ -462,20 +462,31 @@ impl Lanes for LiveLanes {
             role_of: Box::new(move |key| roles.role_of_job(key).map_err(failed)),
         });
         // A `--slot` helper runs on the host it was placed on, so every call
-        // about it goes there (harness.md, section 1).
+        // about it goes there (harness.md, section 1). An edit job runs on
+        // the service host, whose worker's account owns its worktree
+        // (harness.md, Edit mode).
         let store =
             Store::open_configured(&self.config.get(), Arc::new(SystemClock)).map_err(failed)?;
         let helpers = store.running_slot_helpers().map_err(failed)?;
-        if helpers.is_empty() {
+        let service_host = &config.service.host;
+        if helpers.is_empty() && !config.remote(service_host) {
             return Ok(home);
         }
         let mut placed = Vec::new();
         for helper in helpers {
             placed.push((helper.key, runner(&helper.host)?));
         }
+        let edits = match config.remote(service_host) {
+            true => Some(crate::ports::job_runner::placed::EditRoute {
+                is_edit: Box::new(move |key| store.is_edit_job(key).map_err(failed)),
+                runner: runner(service_host)?,
+            }),
+            false => None,
+        };
         Ok(Box::new(crate::ports::job_runner::placed::PlacedRouter {
             home,
             placed,
+            edits,
         }))
     }
 
@@ -656,7 +667,7 @@ impl Lanes for LiveLanes {
 
 /// How a store yardd opens reads a remote branch's head, through `lanes`
 /// (`Lanes::branch_head`), to release a `workflow_edit` park.
-pub fn branch_heads(lanes: Arc<dyn Lanes>) -> crate::store::BranchHeads {
+pub(crate) fn branch_heads(lanes: Arc<dyn Lanes>) -> crate::store::BranchHeads {
     Arc::new(move |repo: &str, branch: &str| {
         lanes
             .branch_head(repo, branch)
@@ -666,7 +677,11 @@ pub fn branch_heads(lanes: Arc<dyn Lanes>) -> crate::store::BranchHeads {
 
 /// The host a ticket's jobs run on: the one its `placed` names, else
 /// `[service] host`.
-pub fn ticket_host(store: &Store, config: &Config, ticket: TicketId) -> Result<String, StoreError> {
+pub(crate) fn ticket_host(
+    store: &Store,
+    config: &Config,
+    ticket: TicketId,
+) -> Result<String, StoreError> {
     let events = store.events(ticket)?;
     Ok(dispatcher::placed(&events)
         .unwrap_or(&config.service.host)
@@ -687,7 +702,7 @@ pub(super) fn known(config: &Config, host: &str) -> Result<(), PortError> {
 /// A ticket's lane token, issued under its live claim; `None` while it has
 /// none. A store that cannot be opened, or a token that cannot be issued, is
 /// an error, so the launch it was for does not start without one.
-pub fn lane_token_from(config: &Config, tokens: &LaneTokens) -> LaneToken {
+pub(crate) fn lane_token_from(config: &Config, tokens: &LaneTokens) -> LaneToken {
     let (config, tokens) = (config.clone(), tokens.clone());
     Arc::new(move |ticket| {
         let store = Store::open_configured(&config, Arc::new(SystemClock)).map_err(|error| {

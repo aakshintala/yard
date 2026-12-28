@@ -146,7 +146,7 @@ impl LiveGit {
 
     /// Commit and bundle an edit job without credentials or a remote write.
     /// The bundle advertises only the job's branch, never HEAD or a ticket ref.
-    pub fn bundle_job(
+    pub(crate) fn bundle_job(
         &self,
         repo: &str,
         job: i64,

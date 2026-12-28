@@ -31,17 +31,20 @@ pub(super) struct Jobs {
 
 impl FakeGit {
     /// Make edit jobs' worktrees as directories under `root`.
-    pub fn set_job_root(&self, root: PathBuf) {
+    #[cfg(test)]
+    pub(crate) fn set_job_root(&self, root: PathBuf) {
         *self.jobs.root.borrow_mut() = Some(root);
     }
 
     /// Refuse every edit job's push while `fails`.
-    pub fn fail_job_pushes(&self, fails: bool) {
+    #[cfg(test)]
+    pub(crate) fn fail_job_pushes(&self, fails: bool) {
         self.jobs.push_fails.set(fails);
     }
 
     /// Refuse every edit job's worktree removal while `fails`.
-    pub fn fail_job_removals(&self, fails: bool) {
+    #[cfg(test)]
+    pub(crate) fn fail_job_removals(&self, fails: bool) {
         self.jobs.remove_fails.set(fails);
     }
 
@@ -51,12 +54,14 @@ impl FakeGit {
     }
 
     /// Each edit job's branch pushed, in order.
-    pub fn job_branches_pushed(&self) -> Vec<String> {
+    #[cfg(test)]
+    pub(crate) fn job_branches_pushed(&self) -> Vec<String> {
         self.jobs.pushed.borrow().clone()
     }
 
     /// Each edit job whose worktree was removed, in order.
-    pub fn job_worktrees_removed(&self) -> Vec<i64> {
+    #[cfg(test)]
+    pub(crate) fn job_worktrees_removed(&self) -> Vec<i64> {
         self.jobs.removed.borrow().clone()
     }
 

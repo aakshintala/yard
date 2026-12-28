@@ -18,7 +18,7 @@ use crate::types::Timestamp;
 const ALERT_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// `GET /api/needs-you`.
-pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
+pub(crate) fn needs_you(store: &Store) -> Result<Value, StoreError> {
     let live = store
         .owner_needs_roots(true)?
         .into_iter()
@@ -168,7 +168,7 @@ fn round_alerts(store: &Store) -> Result<Vec<Value>, StoreError> {
 }
 
 /// The Needs you count, as `nav.needs_you` gives it: the app's badge.
-pub fn needs_you_count(store: &Store) -> Result<usize, StoreError> {
+pub(crate) fn needs_you_count(store: &Store) -> Result<usize, StoreError> {
     let owed = store.owner_needs_roots(false)?.len();
     Ok(owed + owner_parks(store)?.len() + store.pending_answers()?.len())
 }

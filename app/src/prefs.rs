@@ -8,13 +8,13 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 /// The value saved at `key` as `T`; `None` when nothing is saved there or it no longer reads as `T`.
-pub fn get<T: DeserializeOwned>(prefs: &Prefs, key: &str) -> Option<T> {
+pub(crate) fn get<T: DeserializeOwned>(prefs: &Prefs, key: &str) -> Option<T> {
     let stored: rune_json::Value = prefs.get(key)?;
     serde_json::from_str(&rune_json::to_string(&stored).ok()?).ok()
 }
 
 /// Saves `value` at `key`. As Rune's own `set`, the value is kept in memory even when the save fails.
-pub fn set<T: Serialize + ?Sized>(
+pub(crate) fn set<T: Serialize + ?Sized>(
     prefs: &mut Prefs,
     key: &str,
     value: &T,

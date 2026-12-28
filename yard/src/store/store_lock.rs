@@ -141,7 +141,7 @@ impl Store {
     /// [`StoreError::Owned`] while another process holds it: a second
     /// `yardd` on the same store. Taking it again in the same process is a
     /// no-op.
-    pub fn own(db: &Path) -> Result<(), StoreError> {
+    pub(crate) fn own(db: &Path) -> Result<(), StoreError> {
         // The directory first, so a store not yet created resolves too.
         std::fs::create_dir_all(parent_of(db)).map_err(|source| StoreError::OwnerLock {
             path: with_lock(db),

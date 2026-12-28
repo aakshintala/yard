@@ -12,7 +12,7 @@ use crate::store::{Store, StoreError};
 /// (its names for a reader), `left`, `reset` (in
 /// words), `resets_at`, `rate_per_day` (points a day, to one decimal),
 /// `at_reset` and `runs_out_at`.
-pub fn quota(store: &Store) -> Result<Value, StoreError> {
+pub(crate) fn quota(store: &Store) -> Result<Value, StoreError> {
     let now = store.now();
     let rows: Vec<Value> = store
         .fuel()?

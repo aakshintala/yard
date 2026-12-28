@@ -2,6 +2,7 @@
 """Checks web build profiles and the app workflow's change selection without compiling."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import tomllib
 import tempfile
@@ -136,6 +137,24 @@ class WebBuild(unittest.TestCase):
                 command = web.replace('${{ steps.scope.outputs.release }}', value)
                 subprocess.run(['bash', '-e', '-c', command], cwd=tmp, env=env, check=True)
                 self.assertEqual(log.read_text().splitlines(), [expected, 'node:web-test.mjs out/web chrome:google-chrome'])
+
+    def test_web_artifact(self):
+        workflow = (ROOT / '.github/workflows/app.yml').read_text()
+        app_job = workflow.split('  app:\n', 1)[1].split('  platform-scope:', 1)[0]
+        steps = re.split(r'\n(?=      - )', app_job)
+        web = next(i for i, step in enumerate(steps) if 'node web-test.mjs' in step)
+        # The upload is the step right after the web test, so it runs only when that test passed.
+        upload = steps[web + 1].splitlines()
+        self.assertEqual(upload[:7], [
+            "      - if: ${{ github.event_name == 'push' && steps.scope.outputs.skip != 'true' }}",
+            '        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2',
+            '        with:',
+            '          name: yard-web',
+            '          path: ${{ runner.temp }}/web',
+            '          retention-days: 30',
+            '          if-no-files-found: error',
+        ])
+        self.assertEqual(workflow.count('name: yard-web'), 1)
 
 
 if __name__ == '__main__':

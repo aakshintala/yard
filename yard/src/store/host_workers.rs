@@ -8,8 +8,8 @@ use super::{Store, StoreError};
 /// What a host's worker last sent of itself, and when it went away.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostWorker {
-    pub version: String,
-    pub threads: Option<u32>,
+    pub(crate) version: String,
+    pub(crate) threads: Option<u32>,
     /// When its connection last dropped, in ms since the epoch; `None` while
     /// it is connected.
     pub down_at: Option<i64>,
@@ -18,7 +18,7 @@ pub struct HostWorker {
 impl Store {
     /// The store with the hosts that run inside `yardd`, which never
     /// register a worker.
-    pub fn with_local_hosts(mut self, hosts: std::collections::BTreeSet<String>) -> Store {
+    pub(crate) fn with_local_hosts(mut self, hosts: std::collections::BTreeSet<String>) -> Store {
         self.local_hosts = hosts;
         self
     }
@@ -35,7 +35,11 @@ impl Store {
     }
 
     /// `host`'s worker sent a `capacity` with `threads`.
-    pub fn worker_threads(&self, host: &str, threads: Option<u32>) -> Result<(), StoreError> {
+    pub(crate) fn worker_threads(
+        &self,
+        host: &str,
+        threads: Option<u32>,
+    ) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE host_workers SET threads = ?2 WHERE host = ?1",
             params![host, threads],
@@ -72,7 +76,7 @@ impl Store {
 
     /// Whether `host` can take work now: it runs inside `yardd`, or its
     /// worker has registered and has not gone away since.
-    pub fn host_connected(&self, host: &str) -> Result<bool, StoreError> {
+    pub(crate) fn host_connected(&self, host: &str) -> Result<bool, StoreError> {
         Ok(self.local_hosts.contains(host)
             || self
                 .host_worker(host)?

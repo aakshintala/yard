@@ -38,7 +38,7 @@ macro_rules! screens {
 
         // The stack holds few screens; their size does not matter.
         #[allow(clippy::large_enum_variant)]
-        pub enum Screen {
+        pub(crate) enum Screen {
             $($variant($module::$variant),)*
         }
 
@@ -83,7 +83,6 @@ screens! {
     Thread: thread,
     Ticket: ticket,
     TextFile: text_file,
-    TextSize: text_size,
     Recent: recent,
     TicketSheet: ticket_sheet,
     Tickets: tickets,
@@ -92,26 +91,26 @@ screens! {
 mod about;
 #[cfg(test)]
 mod about_tests;
-pub mod answers;
-pub mod attach;
-pub mod bar;
-pub mod card;
-pub mod cards;
-pub mod compose;
+pub(crate) mod answers;
+pub(crate) mod attach;
+pub(crate) mod bar;
+pub(crate) mod card;
+pub(crate) mod cards;
+pub(crate) mod compose;
 mod destination_picker;
 mod dialog_surface;
 mod display_names;
 mod emoji;
-pub mod enrol;
+pub(crate) mod enrol;
 mod hide;
-pub mod icons;
+pub(crate) mod icons;
 mod last;
 mod layout;
 mod lines;
-pub mod links;
-pub mod mac;
+pub(crate) mod links;
+pub(crate) mod mac;
 mod mac_box;
-pub mod mark;
+pub(crate) mod mark;
 mod measure;
 mod moved;
 mod nav;
@@ -126,10 +125,11 @@ mod places;
 mod post_actions;
 mod pull;
 mod reports;
-pub mod rich;
+pub(crate) mod rich;
 mod rounds;
-pub mod signin;
-pub mod split;
+mod row_text;
+pub(crate) mod signin;
+pub(crate) mod split;
 mod system_fuel;
 mod system_glance;
 mod system_machines;
@@ -141,11 +141,12 @@ mod system_tabs;
 mod system_work;
 mod tabbed;
 mod tables;
-pub mod theme;
+pub(crate) mod text_size;
+pub(crate) mod theme;
 
 use layout::{CARD_GAP, narrow_target};
-pub use layout::{open_about, view};
-pub use nav::{back, focus_opened, open_place, open_thread, push, reset};
+pub(crate) use layout::{open_about, view};
+pub(crate) use nav::{back, focus_opened, open_place, open_thread, push, reset};
 use nav::{rail, rail_covers, sheet_over_thread, solo, thread, ticket_card, uncover_main};
 
 #[cfg(test)]
@@ -183,53 +184,53 @@ pub(crate) fn keep_origin(prefs: &mut Prefs, origin: &str) {
 
 /// From this width the window is the left column, the main column and the rail (Amendment
 /// 2026-12-06 (10)); under it, one screen at a time with the bottom bar.
-pub const WIDE: f32 = 900.0;
+pub(crate) const WIDE: f32 = 900.0;
 
 /// What the app knows of the device it runs on.
 #[derive(Clone)]
 pub struct Device {
     /// The iPhone, where the number keyboard is used; About opens from the version at the foot
     /// of Settings on both, and on the Mac from the app's menu too.
-    pub phone: bool,
+    pub(crate) phone: bool,
     /// The profile the app was installed with.
-    pub profile: Profile,
+    pub(crate) profile: Profile,
     /// The version and commit the app's bundle records.
     pub info: Info,
     /// The clock, in milliseconds since 1970 UTC.
-    pub now: fn() -> i64,
+    pub(crate) now: fn() -> i64,
     /// The time zone its days are read in.
-    pub zone: profile::Zone,
+    pub(crate) zone: profile::Zone,
     /// The size of the window inside its safe area, in points, as it was last drawn.
-    pub pane: [f32; 2],
+    pub(crate) pane: [f32; 2],
     /// Points the window's own controls take at the leading edge of its top, as last drawn: the
     /// Mac's close, minimise and zoom buttons. 0 on the iPhone.
-    pub controls: f32,
+    pub(crate) controls: f32,
     /// Points at the top of the window that its controls take, as last drawn: the band the
     /// full-size image keeps its own controls below. 0 on the iPhone.
-    pub band: f32,
+    pub(crate) band: f32,
     /// The last write to the app's settings failed: what they keep lasts only until the app
     /// quits (D-605-1). Set from the state when drawn.
-    pub unsaved: bool,
+    pub(crate) unsaved: bool,
     /// iPhone's box: which is focused and whose + menu is open (`phone_box`). Set when drawn.
-    pub boxed: phone_box::Focus,
+    pub(crate) boxed: phone_box::Focus,
     /// The app's own text size, in percent of the device's (`text_size`): the device's first step
     /// in `State::device`, which Actual size goes back to, and the step drawn once drawn.
-    pub text_size: u32,
+    pub(crate) text_size: u32,
     /// The kept theme, "System", "Light" or "Dark" (`theme`), for Settings' row. Set from the
     /// state when drawn.
-    pub theme: ColorScheme,
+    pub(crate) theme: ColorScheme,
     /// The Mac box's formatting row is shown (`mac_box`). Set from the state when drawn.
-    pub formatting: bool,
+    pub(crate) formatting: bool,
     /// Home's New thread menu is open (`new_thread`). Set from the state when drawn.
-    pub new_thread: bool,
+    pub(crate) new_thread: bool,
     /// The System panel is open (`system_panel`). Set from the state when drawn.
-    pub system_panel: bool,
+    pub(crate) system_panel: bool,
     /// The pane is drawn as a card, with the line under its header (`card`). `None` under 900
     /// points and on the iPhone, and on a screen drawn outside the Mac's shell. Set by `wide`.
-    pub card: Option<card::Card>,
+    pub(crate) card: Option<card::Card>,
     /// The system asks for reduced motion: the full-size image fades as a drag closes it rather
     /// than following the finger (t-1168). Set when drawn.
-    pub reduced_motion: bool,
+    pub(crate) reduced_motion: bool,
 }
 
 impl Device {
@@ -264,7 +265,7 @@ pub struct State {
     handle: Option<AppHandle<State>>,
     pub(crate) device: Device,
     /// The About sheet is open.
-    pub about: bool,
+    pub(crate) about: bool,
     /// A channel's More menu is open (`hide.rs`).
     channel_more: bool,
     /// Home's New thread menu of places is open (`new_thread.rs`).
@@ -290,10 +291,10 @@ pub struct State {
     settings_read: u64,
     /// The newest read of Settings that has landed; lets a test wait for one.
     #[cfg(test)]
-    pub settings_landed: u64,
+    pub(crate) settings_landed: u64,
     /// Reads whose answer has arrived, stale or not; lets a test wait for one.
     #[cfg(test)]
-    pub landed: u32,
+    pub(crate) landed: u32,
     /// Answers of `run` applied on the UI thread; lets a test wait for the answer it asked for.
     #[cfg(test)]
     pub(crate) ran: u32,
@@ -317,7 +318,7 @@ pub struct State {
     asked: HashSet<String>,
     /// Pictures whose load has ended, drawn or not; lets a test wait for one.
     #[cfg(test)]
-    pub tried: u32,
+    pub(crate) tried: u32,
     /// Bumped by each thread opened: tells one screen of a thread from the next of the same one.
     opened: u64,
     /// When the thread on top reads again by itself: every [`thread::EVERY`] seconds.
@@ -433,7 +434,7 @@ fn stack(root: u64) -> NavigationStackState<u64> {
 
 impl State {
     /// The field when no origin is kept, else Home with the kept origin, unchecked.
-    pub fn new(
+    pub(crate) fn new(
         fetch: Arc<dyn Fetch>,
         prefs: Prefs,
         device: Device,
@@ -542,14 +543,8 @@ impl State {
 
     /// When Home reads again by itself.
     #[cfg(test)]
-    pub fn due(&self) -> Option<f64> {
+    pub(crate) fn due(&self) -> Option<f64> {
         self.due
-    }
-
-    /// The phone's box raised as the card, if any.
-    #[cfg(test)]
-    pub fn boxed(&self) -> Option<attach::Target> {
-        self.boxed
     }
 
     /// Whether the first screen is Home, not the address field.
@@ -559,7 +554,7 @@ impl State {
     }
 
     /// The origin kept from the last address that passed.
-    pub fn kept(&self) -> Option<String> {
+    pub(crate) fn kept(&self) -> Option<String> {
         crate::prefs::get(&self.prefs, ORIGIN)
     }
 
@@ -574,11 +569,11 @@ impl State {
     }
 
     /// The screen drawn.
-    pub fn top(&self) -> &Screen {
+    pub(crate) fn top(&self) -> &Screen {
         self.screen(*self.nav.top())
     }
 
-    pub fn top_mut(&mut self) -> &mut Screen {
+    pub(crate) fn top_mut(&mut self) -> &mut Screen {
         let id = *self.nav.top();
         &mut self
             .screens
@@ -590,7 +585,7 @@ impl State {
     }
 
     /// How many screens are open.
-    pub fn depth(&self) -> usize {
+    pub(crate) fn depth(&self) -> usize {
         self.nav.depth()
     }
 
@@ -980,7 +975,8 @@ fn keys(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// The app on `device`, reading through `fetch` and keeping its origin in `prefs`.
-pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
     app_with(fetch, prefs, device, Flags::default())
 }
 
@@ -992,7 +988,12 @@ pub fn start(fetch: Arc<dyn Fetch>, device: Device, flags: Flags) -> App<State> 
 }
 
 /// The app with its own flags and the `prefs` given: a `--data-dir` copy writes no credential.
-pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flags) -> App<State> {
+pub(crate) fn app_with(
+    fetch: Arc<dyn Fetch>,
+    prefs: Prefs,
+    device: Device,
+    flags: Flags,
+) -> App<State> {
     let spec = AppSpec::<State> {
         min_size: Some((320.0, 480.0)),
         poll: Some(poll),

@@ -17,14 +17,14 @@ use rune_kit::Kit;
 use super::State;
 
 /// The left column: its width at first, and its least and greatest.
-pub const LEFT: f32 = 300.0;
+pub(crate) const LEFT: f32 = 300.0;
 const LEFT_MIN: f32 = 180.0;
 const LEFT_MAX: f32 = 340.0;
 /// The least the channel narrows to beside a thread, and the Tickets list beside a ticket.
 const CHANNEL_MIN: f32 = 320.0;
 /// The second card's width at first, and its least, a thread's or a ticket's (console-api.md,
 /// "Two cards").
-pub const THREAD: f32 = 560.0;
+pub(crate) const THREAD: f32 = 560.0;
 const THREAD_MIN: f32 = 460.0;
 /// The handle is the boundary itself, this wide, centred on it; the panes draw its line.
 const HANDLE: f32 = 8.0;
@@ -43,10 +43,10 @@ const TICKET_KEY: &str = "width:ticket";
 
 /// The widths kept on the device, as stored: what a drag last left.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Widths {
-    pub left: f32,
-    pub thread: f32,
-    pub ticket: f32,
+pub(crate) struct Widths {
+    pub(crate) left: f32,
+    pub(crate) thread: f32,
+    pub(crate) ticket: f32,
     /// The boundary being dragged, and the width kept when its press began, so a press that
     /// moves nothing, or a drag that is cancelled, leaves the kept width as it was.
     held: Option<(Edge, f32)>,
@@ -54,7 +54,7 @@ pub struct Widths {
 
 impl Widths {
     /// The widths kept in `prefs`, or the widths at first.
-    pub fn kept(prefs: &Prefs) -> Widths {
+    pub(crate) fn kept(prefs: &Prefs) -> Widths {
         Widths {
             held: None,
             left: crate::prefs::get::<f32>(prefs, LEFT_KEY)
@@ -70,14 +70,14 @@ impl Widths {
     }
 
     /// The left column's width as drawn.
-    pub fn left(&self) -> f32 {
+    pub(crate) fn left(&self) -> f32 {
         self.left.clamp(LEFT_MIN, LEFT_MAX)
     }
 
     /// Whether a thread sits beside the channel in a window `width` points wide; when not, it
     /// covers the channel and the left column stays. A ticket never covers its list, but its
     /// boundary drags only while this holds.
-    pub fn beside(&self, width: f32) -> bool {
+    pub(crate) fn beside(&self, width: f32) -> bool {
         self.left() + CHANNEL_MIN + THREAD_MIN + GAPS <= width
     }
 
@@ -89,20 +89,20 @@ impl Widths {
 
     /// The thread card's width as drawn beside the channel in a window `width` points wide: the
     /// width kept, 560 at first, within the thread's least, 460, and the window's room.
-    pub fn thread(&self, width: f32) -> f32 {
+    pub(crate) fn thread(&self, width: f32) -> f32 {
         self.thread.clamp(THREAD_MIN, self.second_max(width))
     }
 
     /// The ticket card's width as drawn beside the Tickets list, by the thread's rule. Where
     /// the list cannot keep 320 it holds at 460 and the list takes what is left.
-    pub fn ticket(&self, width: f32) -> f32 {
+    pub(crate) fn ticket(&self, width: f32) -> f32 {
         self.ticket.clamp(THREAD_MIN, self.second_max(width))
     }
 
     /// A role's sheet's card width as drawn beside its Direct page: the thread's, narrowed
     /// below the thread's least where the window has less room, so the conversation stays beside
     /// it from 900 points (console-api.md, "A role's sheet").
-    pub fn sheet(&self, width: f32) -> f32 {
+    pub(crate) fn sheet(&self, width: f32) -> f32 {
         self.thread(width)
             .min(width - self.left() - CHANNEL_MIN - GAPS)
     }
@@ -111,13 +111,13 @@ impl Widths {
 thread_local! { static SOLO: Cell<bool> = const { Cell::new(false) }; }
 
 /// Sets, as the wide window is drawn, whether the thread on top was expanded over its channel.
-pub fn set_solo(solo: bool) {
+pub(crate) fn set_solo(solo: bool) {
     SOLO.with(|s| s.set(solo));
 }
 
 /// Whether the thread on top was drawn expanded over its channel; it then reads "Collapse
 /// thread".
-pub fn solo() -> bool {
+pub(crate) fn solo() -> bool {
     SOLO.with(Cell::get)
 }
 
@@ -131,17 +131,17 @@ enum Edge {
 
 /// The handle on the left column's edge, `x` points from the row's leading edge, in a window
 /// `width` points wide.
-pub fn left_handle(k: &Kit, w: &Widths, width: f32, x: f32) -> El {
+pub(crate) fn left_handle(k: &Kit, w: &Widths, width: f32, x: f32) -> El {
     handle(k, Edge::Left, w, width, x, "Resize the left column")
 }
 
 /// The handle between the channel and the thread, `x` points from the row's leading edge.
-pub fn thread_handle(k: &Kit, w: &Widths, width: f32, x: f32) -> El {
+pub(crate) fn thread_handle(k: &Kit, w: &Widths, width: f32, x: f32) -> El {
     handle(k, Edge::Thread, w, width, x, "Resize the thread")
 }
 
 /// The handle between the Tickets list and the ticket beside it.
-pub fn ticket_handle(k: &Kit, w: &Widths, width: f32, x: f32) -> El {
+pub(crate) fn ticket_handle(k: &Kit, w: &Widths, width: f32, x: f32) -> El {
     handle(k, Edge::Ticket, w, width, x, "Resize the ticket")
 }
 
