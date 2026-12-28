@@ -340,6 +340,85 @@ fn a_clear_below_gb_under_the_lanes_floor_is_a_note_not_a_refusal() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// yardd's status with `lane-host` connected and holding `reading` from its
+/// worker, or no reading.
+fn status_with(reading: Option<crate::gauges::Gauges>) -> Result<serde_json::Value, String> {
+    Ok(serde_json::json!({"hosts": [{
+        "name": "lane-host",
+        "connected": true,
+        "guards": {"gauges": reading},
+    }]}))
+}
+
+/// A worker's reading: its lanes disk reports `floor_gb` as its floor, and
+/// its own `clear_below_gb`.
+fn worker_reading(floor_gb: u64, clear_below_gb: u64) -> crate::gauges::Gauges {
+    crate::gauges::Gauges {
+        disks: vec![crate::gauges::DiskGauge {
+            path: "worktrees".to_string(),
+            free_gb: 60,
+            min_free_gb: floor_gb,
+            lanes: true,
+            unreadable: false,
+        }],
+        clear_below_gb,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_worker_host_is_checked_against_the_floor_its_worker_reports() {
+    let dir = temp_dir("worker-floor");
+    let path = install(&dir);
+    let mut config = Config::load(&path).unwrap();
+    let host = config.hosts.get_mut("lane-host").unwrap();
+    host.worker_token = Some(PathBuf::from("keys/lane-host.token"));
+    // yardd's own config says 50 GB; the worker's reading is what counts.
+    host.disks = vec![crate::gauges::DiskFloor {
+        path: config.worktrees.clone(),
+        min_free_gb: 50,
+    }];
+    let check = |config: &mut Config, set: Option<u64>, reading: Option<crate::gauges::Gauges>| {
+        config.hosts.get_mut("lane-host").unwrap().clear_below_gb = set;
+        clear_below_checks(config, &status_with(reading))
+            .into_iter()
+            .find(|check| check.name == "[hosts.lane-host] clear_below_gb")
+            .unwrap()
+    };
+    // Set to 65 under the worker's 80 GB floor: warned, though yardd's 50
+    // would not warn.
+    let c = check(&mut config, Some(65), Some(worker_reading(80, 30)));
+    assert_eq!(c.problem, None);
+    let note = c.note.as_deref().unwrap();
+    assert!(note.contains("of 65 GB"), "{note}");
+    assert!(note.contains("80 GB floor"), "{note}");
+    // Set to 65 under a worker floor of 20: nothing to say.
+    let c = check(&mut config, Some(65), Some(worker_reading(20, 30)));
+    assert_eq!(c.note, None);
+    // Unset: the worker's own 30 GB is the value, under its 50 GB floor.
+    let c = check(&mut config, None, Some(worker_reading(50, 30)));
+    let note = c.note.as_deref().unwrap();
+    assert!(note.contains("of 30 GB"), "{note}");
+    assert!(note.contains("50 GB floor"), "{note}");
+    // Unset under a floor of 20: 30 GB is at or above it.
+    let c = check(&mut config, None, Some(worker_reading(20, 30)));
+    assert_eq!(c.note, None);
+    // No reading yet: not checked, and no floor is substituted.
+    let c = check(&mut config, Some(65), None);
+    assert_eq!(c.problem, None);
+    let note = c.note.as_deref().unwrap();
+    assert!(note.starts_with("not checked"), "{note}");
+    assert!(!note.contains("no effect"), "{note}");
+    // yardd's status unavailable: the same, saying why.
+    let checks = clear_below_checks(&config, &Err("yardd is not running".to_string()));
+    let c = checks
+        .iter()
+        .find(|check| check.name == "[hosts.lane-host] clear_below_gb")
+        .unwrap();
+    assert!(c.note.as_deref().unwrap().contains("yardd is not running"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_worker_toml_clear_below_gb_under_its_floor_is_a_note() {
     let dir = temp_dir("worker-clear-below");
