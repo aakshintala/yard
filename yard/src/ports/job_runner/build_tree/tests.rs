@@ -7,6 +7,8 @@ use std::time::{Duration, SystemTime};
 
 use super::*;
 
+mod reuse_evidence;
+
 /// A fresh scratch directory, removed when the test ends.
 pub(crate) fn scratch(name: &str) -> crate::testing::TempDir {
     crate::testing::TempDir::new("build-tree", name)
