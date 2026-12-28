@@ -340,7 +340,7 @@ impl Conductor<'_> {
         // on the tree alone (it runs clippy only when main is not in the
         // head, and passes a clippy failure main has too): a merge is keyed
         // by both parents as well.
-        let mut merged_of = match &base {
+        let merged_of = match &base {
             Some(main) => vec![format!("head {}", pushed.0), format!("main {}", main.0)],
             None => Vec::new(),
         };
@@ -353,27 +353,26 @@ impl Conductor<'_> {
             assumed_tree: main.map(|main| self.git.tree(worktree, main)).transpose()?,
             commit: commit.clone(),
             tree: self.git.tree(worktree, &commit)?,
-            predecessors: self.store.merge_predecessors(&ticket.repo, ticket.id)?,
+            predecessors: Vec::new(),
         };
-        if let Event::MergeCheckAssumed {
-            assumed_tree,
-            predecessors,
-            ..
-        } = &assumption
-        {
-            merged_of.push(format!(
-                "assumed_tree={}",
-                assumed_tree.as_deref().unwrap_or_default()
-            ));
-            merged_of.push(format!(
-                "predecessors={}",
-                serde_json::to_string(predecessors).map_err(StoreError::Json)?
-            ));
-        }
         self.append(ticket.id, &assumption)?;
         let receipt = match self.git.changed(worktree)? {
             true => None,
             false => self.receipt_key(ticket, worktree, &commit, Some((command, &merged_of)))?,
+        };
+        let receipt = match (&assumption, receipt) {
+            (
+                Event::MergeCheckAssumed {
+                    assumed_tree,
+                    predecessors,
+                    ..
+                },
+                Some(key),
+            ) => Some(
+                key.with_merge_assumption(assumed_tree.as_deref(), predecessors)
+                    .map_err(StoreError::Json)?,
+            ),
+            (_, receipt) => receipt,
         };
         // A receipt can precede the transaction that commits the job's end.
         // Always collect an unfinished job instead of leaving it unread.

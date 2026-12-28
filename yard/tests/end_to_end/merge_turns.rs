@@ -22,6 +22,26 @@ fn a_temporary_merge_check_is_collected_without_remerging_unless_the_base_moved(
             .unwrap();
         let pushed = pushed_head(&world, ticket);
         let worktree = world.worktree(ticket);
+        // The serial turn can expire during git work, before there is an
+        // unread check to recover. Queued tickets are not inputs to its tree.
+        assert_eq!(
+            world
+                .store
+                .take_merge_lock(&repo, ticket, "lane-a", MERGE_LOCK)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            world
+                .store
+                .take_merge_lock(&repo, blocker, "blocker", MERGE_LOCK)
+                .unwrap(),
+            Some(ticket)
+        );
+        let clock = world.clock.clone();
+        world
+            .git
+            .on_merge_main(move || clock.advance(MERGE_LOCK + Duration::from_secs(1)));
         world
             .git
             .set_merge_main(MergeMain::Merged(sha("temporary-merge")));
@@ -41,6 +61,7 @@ fn a_temporary_merge_check_is_collected_without_remerging_unless_the_base_moved(
         let interrupted =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conductor.run(ticket)));
         assert!(interrupted.is_err());
+        world.git.on_merge_main(|| {});
         let unread = world
             .store
             .unfinished_job(ticket, JobKind::Check)
@@ -130,6 +151,45 @@ fn a_temporary_merge_check_is_collected_without_remerging_unless_the_base_moved(
         assert_eq!(world.git.current_head(&worktree).unwrap(), sha(&pushed));
         assert!(world.record(ticket).contains(&"merge.done".to_string()));
     }
+}
+
+/// A pass on one assumed base must not answer another, even when the
+/// checked commit, checked tree, pushed head and main commit are unchanged.
+#[test]
+fn a_merge_receipt_is_not_reused_on_a_different_assumed_tree() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+    world.git.set_parents("m1", &["head", "main1"]);
+    world.git.set_tree("main1", "assumed-before");
+    world.code_host.queue_base_heads(&["b1", "b2"]);
+    world.git.track_changes();
+    world.jobs.use_check_command(Some(&CHECK));
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &|kind| {
+            if matches!(kind, JobKind::Build | JobKind::Fix) {
+                world.git.touch();
+            }
+            Ok(())
+        },
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..merge_checked(&world)
+    };
+    assert!(matches!(
+        drive_with(&world, &conductor, ticket),
+        Outcome::Wait { .. }
+    ));
+    assert_eq!(merge_checks(&world).len(), 1);
+    // Fake a different assumed tree under the same names to isolate this
+    // receipt input: main's commit alone cannot distinguish these attempts.
+    world.git.set_tree("main1", "assumed-after");
+    world.code_host.queue_base_heads(&["b2", "b2"]);
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert_eq!(merge_checks(&world).len(), 2);
 }
 
 /// A full build slot on one host must not hold another host's merge turn.

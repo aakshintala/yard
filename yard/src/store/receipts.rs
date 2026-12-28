@@ -22,6 +22,24 @@ pub struct ReceiptKey {
     pub host: String,
 }
 
+impl ReceiptKey {
+    /// Bind a merge-check receipt to the base tree and ordered merge visits
+    /// it actually assumed. Neither a pass on another base nor one assuming
+    /// other predecessors can answer this check, even at the same head.
+    pub fn with_merge_assumption(
+        mut self,
+        assumed_tree: Option<&str>,
+        predecessors: &[(TicketId, i64)],
+    ) -> Result<Self, serde_json::Error> {
+        self.command_hash = command_hash(&[
+            self.command_hash,
+            format!("assumed_tree={}", assumed_tree.unwrap_or_default()),
+            format!("predecessors={}", serde_json::to_string(predecessors)?),
+        ]);
+        Ok(self)
+    }
+}
+
 /// The hex SHA-256 of `parts`, each ended by a NUL so no two lists hash
 /// alike: the check's command line, then each `check_env` entry as
 /// configured, yard's before the host's.
@@ -248,6 +266,61 @@ mod tests {
             ..key("a")
         };
         assert_eq!(store.receipt(&other_tools, DAYS_3).unwrap(), None);
+    }
+
+    /// Reusing a pass on another assumed base could land unchecked work.
+    #[test]
+    fn a_merge_receipt_answers_only_its_assumed_tree_and_ordered_predecessor_visits() {
+        let (store, _) = store();
+        let ticket = ticket(&store, "T", &[]).id;
+        let job = check_job(&store, ticket);
+        let base = ReceiptKey {
+            command_hash: command_hash(&[
+                "merge_check".into(),
+                "cargo test".into(),
+                "head h1".into(),
+                "main m1".into(),
+            ]),
+            ..key("a")
+        };
+        let checked = base
+            .clone()
+            .with_merge_assumption(Some("base-tree"), &[(TicketId(10), 41), (TicketId(20), 52)])
+            .unwrap();
+        store.write_receipt(&checked, job).unwrap();
+        assert_eq!(store.receipt(&checked, DAYS_3).unwrap(), Some(job));
+        // All other receipt inputs, including the head and main commit,
+        // remain fixed. Change one assumed input at a time.
+        for (tree, predecessors) in [
+            (
+                Some("other-base-tree"),
+                vec![(TicketId(10), 41), (TicketId(20), 52)],
+            ),
+            (None, vec![(TicketId(10), 41), (TicketId(20), 52)]),
+            (Some("base-tree"), vec![]),
+            (
+                Some("base-tree"),
+                vec![(TicketId(30), 41), (TicketId(20), 52)],
+            ),
+            (
+                Some("base-tree"),
+                vec![(TicketId(10), 42), (TicketId(20), 52)],
+            ),
+            (
+                Some("base-tree"),
+                vec![(TicketId(20), 52), (TicketId(10), 41)],
+            ),
+        ] {
+            let other = base
+                .clone()
+                .with_merge_assumption(tree, &predecessors)
+                .unwrap();
+            assert_eq!(
+                store.receipt(&other, DAYS_3).unwrap(),
+                None,
+                "{tree:?} {predecessors:?}"
+            );
+        }
     }
 
     #[test]

@@ -60,6 +60,8 @@ pub struct FakeGit {
     /// The next `push` fails as a network error would, pushing nothing.
     fail_push: Cell<bool>,
     merge_main: RefCell<MergeMain>,
+    /// Run before each merge of main, to stage time passing during git work.
+    on_merge_main: RefCell<Option<Box<dyn Fn() + Send>>>,
     /// How many `merge_main` calls still find main in the branch before
     /// `merge_main` holds; see [`FakeGit::set_merge_main_after`].
     merge_main_after: Cell<u32>,
@@ -326,6 +328,7 @@ impl FakeGit {
             fail_commit: Cell::new(false),
             fail_take_main: Cell::new(false),
             merge_main: RefCell::new(MergeMain::UpToDate),
+            on_merge_main: RefCell::new(None),
             merge_main_after: Cell::new(0),
             main_merges: RefCell::new(HashMap::new()),
             renumber: RefCell::new(Vec::new()),
@@ -607,6 +610,11 @@ impl FakeGit {
     /// Whether `ticket`'s scratch checkout stands: made and not removed since.
     pub fn scratch_stands(&self, ticket: TicketId) -> bool {
         self.scratch_standing.borrow().contains(&ticket)
+    }
+
+    /// Run `hook` before each merge of main, for an interrupted or slow merge.
+    pub fn on_merge_main(&self, hook: impl Fn() + Send + 'static) {
+        *self.on_merge_main.borrow_mut() = Some(Box::new(hook));
     }
 
     /// Run `hook` at each `scratch_checkout`, so a test can see what came before it.
@@ -1882,6 +1890,9 @@ impl Git for FakeGit {
 
     /// A `Merged` commit already at the head is `UpToDate`: main is in it.
     fn merge_main(&self, _worktree: &Worktree) -> Result<MergeMain, PortError> {
+        if let Some(hook) = self.on_merge_main.borrow().as_ref() {
+            hook();
+        }
         if self.fail_merge.replace(false) {
             return Err(PortError::Failed {
                 port: "git",
