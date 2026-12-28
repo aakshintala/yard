@@ -1336,6 +1336,86 @@ fn on_the_mac_a_direct_message_has_the_hover_bar_and_the_right_click_menu() {
     }
 }
 
+/// Entry quotes open the right thread on both layouts, preserving a kept draft or edit.
+#[test]
+fn entry_quote_restores_the_thread_before_changing_its_box() {
+    use crate::ui::post_actions::{self, At};
+    for size in [PHONE, WIDE] {
+        for (replies, editing) in [(0, false), (2, false), (2, true)] {
+            let fake = Arc::new(Fake::console());
+            let mut rt = super::super::tests::opened(&fake, size, "channel-identities");
+            rt.update(move |st, tx| {
+                let c = super::super::find(st).unwrap();
+                c.rows.iter_mut().find(|r| r.id == 80).unwrap().replies = replies;
+                st.put(&format!("draft:thread:{KEPT}:80"), "kept draft");
+                if editing {
+                    st.put(&format!("edit:thread:{KEPT}:80"), &json!({
+                        "post":80,"at":1,"original":"original","text":"unfinished edit",
+                        "files":false,"sent":null,"problem":null
+                    }));
+                }
+                st.acts.selected = Some((At { thread: 80, post: 80, entry: true, root: true, direct: false }, "selected".into()));
+                post_actions::quote_selected(st, tx);
+            });
+            rt.frame(1.0 / 60.0);
+            let (draft, quoting, active) = read(&mut rt, |st| {
+                let t = st.screens.iter().find_map(|(_, s)| match s {
+                    Screen::Thread(t) if t.id == 80 => Some(t), _ => None,
+                }).expect("entry's thread did not open");
+                (t.draft.text.clone(), t.quoting, t.editing())
+            });
+            if editing {
+                assert!(active);
+                assert_eq!(draft, "unfinished edit");
+                assert!(texts(&rt).iter().any(|s| s.contains("Finish or cancel your edit first")));
+            } else {
+                assert_eq!(draft, "kept draft\n\n> selected\n\n");
+                assert_eq!(quoting, Some(80));
+            }
+        }
+    }
+}
+
+/// Selecting an entry's visible text and pressing its floating Quote reaches its reply box.
+#[test]
+fn channel_entry_floating_quote_opens_its_thread() {
+    for size in [PHONE, WIDE] {
+        let fake = Arc::new(Fake::console());
+        let mut rt = super::super::tests::opened(&fake, size, "channel-identities");
+        rt.update(|_, tx| tx.select_all_text("body-80"));
+        frames(&mut rt, 2);
+        assert!(has(&rt, "quote-80"), "no Quote on {size:?}");
+        tap(&mut rt, "quote-80");
+        frames(&mut rt, 2);
+        assert!(thread_draft(&mut rt, 80).starts_with("> "));
+    }
+}
+
+/// A quote into a thread already beside the channel keeps its live draft; a vanished entry does nothing.
+#[test]
+fn entry_quote_reuses_the_open_thread_and_ignores_a_missing_post() {
+    use crate::ui::post_actions::{self, At};
+    let fake = Arc::new(Fake::console());
+    let mut rt = super::super::tests::opened(&fake, WIDE, "channel-identities");
+    tap(&mut rt, "replies-80");
+    rt.frame(1.0 / 60.0);
+    rt.update(|st, tx| {
+        let t = crate::ui::thread::find(st, 80).unwrap();
+        t.draft.text = "live draft".into();
+        let at = At { thread: 80, post: 80, entry: true, root: true, direct: false };
+        st.acts.selected = Some((at, "words".into()));
+        post_actions::quote_selected(st, tx);
+    });
+    assert_eq!(thread_draft(&mut rt, 80), "live draft\n\n> words\n\n");
+    rt.update(|st, tx| {
+        let at = At { thread: 999999, post: 999999, entry: true, root: true, direct: false };
+        st.acts.selected = Some((at, "missing".into()));
+        post_actions::quote_selected(st, tx);
+    });
+    assert_eq!(thread_draft(&mut rt, 80), "live draft\n\n> words\n\n");
+    assert!(!read(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Thread(t) if t.id == 999999))));
+}
+
 /// Quoting a Direct message opens its thread instead of writing into the role's box.
 #[test]
 fn quoting_a_direct_message_opens_its_thread() {
@@ -1353,22 +1433,36 @@ fn quoting_a_direct_message_opens_its_thread() {
     );
 }
 
-/// t-1007: text selected in a message is offered Quote, which goes into the role's box.
+fn thread_draft(rt: &mut Runtime<State>, id: u64) -> String {
+    read(rt, move |st| {
+        st.screens.iter().find_map(|(_, s)| match s {
+            Screen::Thread(t) if t.id == id => Some(t.draft.text.clone()),
+            _ => None,
+        }).expect("thread not open")
+    })
+}
+
+/// t-1007: quoting a Direct message writes in its thread, not the role's box.
 #[test]
-fn on_the_mac_quote_on_text_in_a_direct_message_goes_into_the_box() {
+fn on_the_mac_quote_on_text_in_a_direct_message_goes_into_the_thread() {
     let fake = Arc::new(Fake::console());
     serve(&fake, THREE);
+    fake.serve("/api/topics/91", dm_thread(&[]));
     let mut rt = opened(&fake, WIDE);
+    tap(&mut rt, "compose-text");
+    typed(&mut rt, "role draft");
     rt.update(|_, tx| tx.select_all_text("body-91"));
     frames(&mut rt, 2);
     assert!(has(&rt, "quote-91"), "no Quote beside the selection");
     right_click(&mut rt, "acts-91");
-    crate::ui_tests::tap(&mut rt, "menu-quote");
+    tap(&mut rt, "menu-quote");
     frames(&mut rt, 2);
-    assert_eq!(
-        box_text(&mut rt),
-        "> About two hours. The ticket is ready and ninth in line.\n\n"
-    );
+    thread_on_top(&mut rt, 91);
+    assert_eq!(box_text(&mut rt), "role draft");
+    assert_eq!(thread_draft(&mut rt, 91), "> About two hours. The ticket is ready and ninth in line.\n\n");
+    send_reply(&mut rt, false);
+    let sent = wrote(&mut rt, &fake, "/api/topics/91/reply");
+    assert_eq!(sent["reply_to"], 91);
 }
 
 /// Long press on message 91 until the sheet is open.
@@ -1427,11 +1521,12 @@ fn on_the_iphone_a_direct_messages_table_wraps_in_the_row_and_in_select_text() {
 }
 
 /// t-1007 (D-1007-1): the sheet's Select text shows the text selectable with Quote below the
-/// selection; Quote goes into the box and returns to the conversation.
+/// selection; Quote closes the dialog and opens the message's thread.
 #[test]
-fn on_the_iphone_select_text_in_the_sheet_offers_quote_and_returns_to_the_conversation() {
+fn on_the_iphone_select_text_in_the_sheet_offers_quote_and_opens_the_thread() {
     let fake = Arc::new(Fake::console());
     serve(&fake, THREE);
+    fake.serve("/api/topics/91", dm_thread(&[]));
     let mut rt = opened(&fake, PHONE);
     long_press(&mut rt, "body-91");
     assert!(
@@ -1447,10 +1542,12 @@ fn on_the_iphone_select_text_in_the_sheet_offers_quote_and_returns_to_the_conver
     assert!(has(&rt, "quote-91"), "no Quote below the selection");
     crate::ui_tests::tap(&mut rt, "quote-91");
     frames(&mut rt, 3);
+    thread_on_top(&mut rt, 91);
     assert_eq!(
-        box_text(&mut rt),
+        thread_draft(&mut rt, 91),
         "> About two hours. The ticket is ready and ninth in line.\n\n"
     );
+    assert_eq!(box_text(&mut rt), "");
     assert!(
         !has(&rt, "select-body-91"),
         "still in Select text after Quote"
@@ -1515,7 +1612,7 @@ fn on_the_iphone_select_text_of_a_long_message_scrolls_inside_the_safe_area() {
     }
     crate::ui_tests::finger_tap(&mut rt, "quote-91");
     frames(&mut rt, 3);
-    let quoted = box_text(&mut rt);
+    let quoted = thread_draft(&mut rt, 91);
     // A long quote is cut short, so only its start is checked.
     assert!(
         quoted.starts_with("> One more line of the answer.\n"),
