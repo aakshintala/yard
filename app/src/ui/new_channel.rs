@@ -269,7 +269,7 @@ fn landed(st: &mut State, id: u64, sent: Sent, outcome: Outcome) {
 /// the top screen: a screen opened over the sheet leaves its focused field in the tree until the
 /// next frame.
 fn field_edit(st: &mut State, pick: fn(&mut NewChannel) -> &mut TextEdit) -> Option<&mut TextEdit> {
-    st.screens.iter_mut().find_map(|(_, s)| match s {
+    st.screens.iter_mut().rev().find_map(|(_, s)| match s {
         Screen::NewChannel(s) => Some(pick(s)),
         _ => None,
     })

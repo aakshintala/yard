@@ -3,10 +3,11 @@
 //!
 //! At an hourly backup the dispatcher asks [`due`] which destinations of
 //! `[service] backup_push` take the new copy, and runs [`push`] for them on
-//! its own thread. Each destination gets the copy in `daily/` (and on a
-//! Sunday, UTC, in `weekly/`) and the post files `files/` lacks, then its
-//! `daily/` and `weekly/` are pruned. Each records one `backup_pushed`
-//! event, which [`nightly`] and [`trouble`] read for `GET /api/system`.
+//! its own thread. Each destination gets the post files `files/` lacks
+//! first, then the copy in `daily/` (and on a Sunday, UTC, in `weekly/`), so
+//! the newest copy never names a file not there. Then its `daily/` and
+//! `weekly/` are pruned. Each records one `backup_pushed` event, which
+//! [`nightly`] and [`trouble`] read for `GET /api/system`.
 //!
 //! Holds: The off-host push of a copy to each `backup_push` destination with
 //! `rsync` or `rclone`, which destinations are due, and the nightly row and
@@ -192,12 +193,13 @@ impl Remote {
         for sub in ["daily", "weekly", "files"] {
             self.mkdir(sub)?;
         }
+        // The files first, so a database never names a file not yet there.
+        if files.is_dir() {
+            self.add_files(files)?;
+        }
         self.put(copy, "daily", file)?;
         if sunday(at) {
             self.put(copy, "weekly", file)?;
-        }
-        if files.is_dir() {
-            self.add_files(files)?;
         }
         self.prune("daily", file, limits.days)?;
         self.prune("weekly", file, limits.weeks)

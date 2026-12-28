@@ -81,6 +81,11 @@ pub fn holder(host: &str) -> String {
 
 /// What the dispatcher, the server and the passes share in memory.
 pub struct Shared {
+    /// Each repo's milestones as GitHub was last told of them
+    /// ([`Shared::retiring`]). Empty at a start, so the first sync tells it.
+    milestones_told: std::sync::Mutex<
+        std::collections::BTreeMap<String, Arc<std::sync::Mutex<crate::sync::Told>>>,
+    >,
     state: Mutex<State>,
     /// Held across one admission's store reads, so admissions do not race
     /// each other while `state` stays free for everyone else.
@@ -477,6 +482,7 @@ impl Shared {
 
     pub fn new(build_cap: u32) -> Shared {
         Shared {
+            milestones_told: Default::default(),
             state: Mutex::new(State::default()),
             admission: Mutex::new(()),
             accounts: RwLock::new(()),
@@ -525,6 +531,23 @@ impl Shared {
     pub fn issue_turn_held(&self, repo: &str) -> bool {
         let turns = self.issue_turns.lock().unwrap();
         turns.get(repo).is_some_and(|turn| turn.try_lock().is_err())
+    }
+
+    /// Run `tell`, which tells GitHub of `repo`'s finished milestones, with
+    /// what it was last told. One runs at a time for a repo, so a pass that
+    /// read the tickets earlier cannot write over a later one.
+    pub fn retiring<T>(&self, repo: &str, tell: impl FnOnce(&mut crate::sync::Told) -> T) -> T {
+        let told = {
+            let mut repos = self
+                .milestones_told
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            repos.entry(repo.to_string()).or_default().clone()
+        };
+        let mut told = told
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        tell(&mut told)
     }
 
     fn in_issue_turn<T>(&self, repo: &str, run: impl FnOnce() -> T) -> T {
@@ -722,6 +745,19 @@ pub trait Lanes: Send + Sync {
         Err(ConductorError::Port(PortError::NotImplemented {
             port: "github",
             operation: "main_since",
+        }))
+    }
+
+    /// One workflow run by id, for a `run:` wait; `None` when GitHub has no
+    /// such run.
+    fn workflow_run(
+        &self,
+        _repo: &str,
+        _run: i64,
+    ) -> Result<Option<crate::ports::github::WorkflowRun>, ConductorError> {
+        Err(ConductorError::Port(PortError::NotImplemented {
+            port: "github",
+            operation: "workflow_run",
         }))
     }
 

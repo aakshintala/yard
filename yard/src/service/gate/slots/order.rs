@@ -42,6 +42,9 @@ pub(super) struct Place {
 /// kept for it only by the rules of `slots/kept.rs`.
 pub(super) struct TicketPlace {
     pub(super) began: Duration,
+    /// Whether an actual slot ask established this place, rather than a
+    /// waiting ticket's attempt to keep a slot after a restart.
+    asked: bool,
     /// [`HoldLedger::stops`] when it was made: the place is over once that
     /// changes.
     stops: i64,
@@ -55,15 +58,40 @@ fn job_of(key: &str) -> Option<&str> {
 /// Whether the rules of [`Taken::held`] and [`Taken::fits`] give a slot to
 /// `a` before `b`, whichever waited longer.
 pub(super) fn goes_before(a: &Need, b: &Need) -> bool {
-    if b.fix {
+    if a.fix != b.fix {
+        return a.fix;
+    }
+    if a.fix {
         return false;
     }
-    a.fix
-        || (a.first && !b.first && (a.marked || !b.marked))
-        || (a.marked && !b.marked && b.level != Priority::Urgent && a.level <= b.level)
+    let (a_urgent, b_urgent) = (a.level == Priority::Urgent, b.level == Priority::Urgent);
+    if a_urgent != b_urgent {
+        return a_urgent;
+    }
+    if a_urgent {
+        return false;
+    }
+    (a.first && !b.first && (a.marked || !b.marked))
+        || (a.marked && !b.marked && !b_urgent && a.level <= b.level)
 }
 
 impl BuildSlots {
+    /// Elapsed time of a ticket's still-valid first unserved slot ask.
+    /// A missing place is distinct from a new wait: callers can fall back to
+    /// the persisted active wait after yardd restarts.
+    pub fn ticket_wait_age(&self, ticket: TicketId) -> Option<Duration> {
+        let stops = self
+            .ledger
+            .get()
+            .and_then(|(_, ledger)| ledger.stops(ticket));
+        let mut taken = self.lock();
+        taken.end_stopped_place(ticket, stops);
+        let place = taken.tickets.get(&ticket)?;
+        place
+            .asked
+            .then(|| taken.monotonic().saturating_sub(place.began))
+    }
+
     /// Take the stopped job's `key` out of the queue for good: a wait for it
     /// ends now with no slot, the place it kept is given up, so the builds
     /// behind it move up in their order, and a later ask for it is refused.
@@ -116,10 +144,12 @@ impl Taken {
                 Some(place) if !place.stale => place.began,
                 _ => now,
             };
-            self.tickets.entry(ticket).or_insert(TicketPlace {
+            let ticket_place = self.tickets.entry(ticket).or_insert(TicketPlace {
                 began,
+                asked: true,
                 stops: stops.unwrap_or(0),
             });
+            ticket_place.asked = true;
         }
     }
 
@@ -134,13 +164,14 @@ impl Taken {
         self.end_stopped_place(ticket, stops);
         let place = self.tickets.entry(ticket).or_insert(TicketPlace {
             began: now,
+            asked: false,
             stops: stops.unwrap_or(0),
         });
         place.began
     }
 
     /// End `ticket`'s place when it was stopped or released since it was made.
-    fn end_stopped_place(&mut self, ticket: TicketId, stops: Option<i64>) {
+    pub(super) fn end_stopped_place(&mut self, ticket: TicketId, stops: Option<i64>) {
         let place = self.tickets.get(&ticket);
         if stops.is_some_and(|stops| place.is_some_and(|place| place.stops != stops)) {
             self.end_ticket_place(ticket);
@@ -341,7 +372,18 @@ impl Taken {
             })
             .chain(self.seeking(cap, need, began, now))
             .collect();
-        ahead.sort_by_key(|(waits, began)| (!waits.fix, !waits.first, *began));
+        ahead.sort_by_key(|(waits, began)| {
+            let tier = if waits.fix {
+                0
+            } else if waits.level == Priority::Urgent {
+                1
+            } else if waits.first {
+                2
+            } else {
+                3
+            };
+            (tier, *began)
+        });
         // Each build ahead that fits beside those before it has a slot kept.
         let mut kept: Vec<&Need> = Vec::new();
         for (waits, _) in ahead {
@@ -352,8 +394,16 @@ impl Taken {
         let first = kept.first()?;
         // A host that spaces its starts has one next start, not one a slot.
         let spaced = self.gauges.as_ref().is_some_and(Gauges::spaces_starts);
-        (spaced || self.fits_beside(cap, need, &kept).is_some()).then_some(HeldBack::Queued {
-            ticket: first.ticket,
-        })
+        (spaced || self.fits_beside(cap, need, &kept).is_some()).then_some(
+            if first.level == Priority::Urgent && need.level != Priority::Urgent && !need.fix {
+                HeldBack::Urgent {
+                    ticket: first.ticket,
+                }
+            } else {
+                HeldBack::Queued {
+                    ticket: first.ticket,
+                }
+            },
+        )
     }
 }

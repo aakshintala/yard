@@ -280,7 +280,7 @@ fn kept_place(rt: &mut Runtime<State>) -> Option<String> {
 }
 
 #[test]
-fn the_phone_lists_six_channels_unread_first_then_more_channels_and_fewer_channels() {
+fn the_phone_lists_six_channels_in_nav_order_then_more_channels_and_fewer_channels() {
     let mut rt = opened(kept(KEPT), PHONE);
     rt.update(|st, _| {
         let Some(Home {
@@ -290,16 +290,16 @@ fn the_phone_lists_six_channels_unread_first_then_more_channels_and_fewer_channe
         else {
             panic!("read")
         };
-        for (i, unread) in [0, 0, 3].into_iter().enumerate() {
+        l.nav.works.clear();
+        // w2 is unread and w7 is the newest: neither moves a channel out of the nav's order.
+        for i in 0..8 {
             l.nav.works.push(crate::client::nav::Work {
                 slug: format!("w{i}"),
                 name: format!("W{i}"),
                 scope: String::new(),
-                keeper: None,
-                kind: "work".into(),
                 open: 0,
                 needs_you: 0,
-                unread,
+                unread: if i == 2 { 3 } else { 0 },
                 last_at: Some(i as i64),
                 hidden: false,
             });
@@ -315,10 +315,16 @@ fn the_phone_lists_six_channels_unread_first_then_more_channels_and_fewer_channe
             .collect::<Vec<_>>()
     };
     let first = rows(&rt);
-    assert_eq!(first.len(), 6, "{first:?}");
-    assert!(
-        has(&rt, "channel-w2") && !has(&rt, "channel-w0"),
-        "the unread one is in the six: {first:?}"
+    assert_eq!(
+        first,
+        [
+            "channel-general",
+            "channel-w0",
+            "channel-w1",
+            "channel-w2",
+            "channel-w3",
+            "channel-w4"
+        ]
     );
     assert!(crate::ui_tests::texts(&rt).contains(&"More channels".to_string()));
     rt.click("channels-more");
@@ -331,7 +337,7 @@ fn the_phone_lists_six_channels_unread_first_then_more_channels_and_fewer_channe
 }
 
 #[test]
-fn the_phone_orders_channels_needs_you_or_unread_first_then_by_latest_post() {
+fn the_phone_lists_channels_in_nav_order_whatever_their_needs_unread_and_latest_post() {
     let mut rt = opened(kept(KEPT), PHONE);
     rt.update(|st, _| {
         let Some(Home {
@@ -359,8 +365,6 @@ fn the_phone_orders_channels_needs_you_or_unread_first_then_by_latest_post() {
                 slug: slug.into(),
                 name: slug.to_uppercase(),
                 scope: String::new(),
-                keeper: None,
-                kind: "work".into(),
                 open: 0,
                 needs_you,
                 unread,
@@ -377,16 +381,16 @@ fn the_phone_orders_channels_needs_you_or_unread_first_then_by_latest_post() {
         .filter_map(|e| e.key)
         .filter(|k| k.starts_with("channel-"))
         .collect();
-    // b is promoted by needs-you alone, c by unread; then the rest by latest post.
+    // b needs the owner and c is unread, yet both keep the nav's order. f and g wait behind More.
     assert_eq!(
         rows,
         [
+            "channel-general",
+            "channel-a",
             "channel-b",
             "channel-c",
             "channel-d",
             "channel-e",
-            "channel-f",
-            "channel-g"
         ]
     );
 }

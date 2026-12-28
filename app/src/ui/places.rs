@@ -338,6 +338,7 @@ pub(super) fn arrive(st: &mut State, to: Option<Spot>) {
         return;
     };
     if let Screen::Thread(t) = &mut screen {
+        thread::reconcile_kept_send(st, t);
         thread::keep::to_newest(t);
         st.places.scroll = Some((t.uid(), thread::keep::rewind(t)));
     }

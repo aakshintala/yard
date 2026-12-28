@@ -312,7 +312,8 @@ check_env = []
 # (cargo, gh) and the harnesses live in.
 path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
 # Optional: how long a model job's harness may give no output
-# before it is stopped and fails, in seconds. Default 300.
+# before it is stopped and fails, in seconds. Default 300. A Fiber job
+# waits 60 s longer than this (t-2562).
 # idle_secs = 300
 # Optional: the same while a tool the model called runs. Default 1800.
 # tool_idle_secs = 1800
@@ -448,12 +449,8 @@ family = "family-b"
 # today or what changes after it, when the ticket's filer is not a configured
 # role: `admin`, `owner`, `unknown` (filed before filers were recorded) or a
 # role since removed. Required; it must name a role.
-# `title_max` is the longest title, in characters, that `yard ticket create`
-# and `yard ticket edit --title` take; an imported issue keeps a longer one.
-# At least 2.
 [tickets]
 unknown_filer = "surveyor"
-title_max = 80
 
 # yardd: the service that owns the database and runs passes.
 [service]
@@ -468,9 +465,6 @@ socket = "yardd.sock"
 host = "lane-host"
 # Optional: how often yardd looks for work, in seconds. Default 30.
 tick_secs = 30
-# Optional: the shortest wait, in seconds, between a tick and the next one
-# brought forward by a wake (a job's end, a command, a reload). Default 2.
-wake_floor_secs = 2
 # Optional: how long after a pass ends in a wait before it runs again, in
 # seconds. Default 60.
 wait_secs = 60
@@ -834,6 +828,9 @@ every_hours = 4
 # section 1). Each node is a table under its pipeline, in walk order, with a
 # `type` (job, review, check, command, publish, wait_ci, merge) and one edge
 # per outcome. `yard pipeline check <file>` runs the load rules on a file.
+# A code review node named `second_review` may set `when = "second_review"`
+# to run only for heads requiring the repo's path-gated second review.
+# Yard's own grouped pipeline is in deploy/pipelines/yard.toml.
 # A formatter's check before the local check:
 # [pipeline.formatted.format]
 # type = "command"

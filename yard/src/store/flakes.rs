@@ -373,8 +373,7 @@ impl Store {
                 return Ok(false);
             }
             let events = self.events(ticket)?;
-            // Only the latest run counts: an earlier run's close and merge
-            // were undone by its own reopening.
+            // A hand close of a reopened ticket retains its earlier fix.
             let current = events
                 .iter()
                 .rposition(|event| event.name == TICKET_REOPENED)
@@ -388,6 +387,16 @@ impl Store {
                 .iter()
                 .rev()
                 .find(|event| event.name == "merge.done")
+                .or_else(|| {
+                    (reason != QUIET)
+                        .then(|| {
+                            events[..current]
+                                .iter()
+                                .rev()
+                                .find(|event| event.name == "merge.done")
+                        })
+                        .flatten()
+                })
                 .and_then(|event| event.payload.get("pr").and_then(Value::as_u64));
             let reopened = json!({
                 "by": by,

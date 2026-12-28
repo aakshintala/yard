@@ -55,6 +55,8 @@ pub struct Model {
     pub asks: bool,
     /// The first review gives one finding, so a fix and a verify run.
     pub finds: bool,
+    /// The first build ends with a question, so the ticket parks.
+    pub build_asks: bool,
 }
 
 /// A yardd and worker that run passes, the fake GitHub they reach and the
@@ -104,6 +106,15 @@ fn fake_claude(marks: &Path, held: Held, model: Model, gate: &str) -> String {
             .to_string(),
         false => "end approved '{\"findings\":[]}'".to_string(),
     };
+    let build_asks = match model.build_asks {
+        true => {
+            "if [ ! -f \"$marks/build-asked\" ]; then\n    touch \"$marks/build-asked\"\n    \
+             end question '{\"question\":\"Refuse a fourth item or drop the oldest?\",\
+             \"kind\":\"design\",\"checked\":\"The ticket does not say.\",\
+             \"summary\":\"A fourth item\"}'\n  else\n  "
+        }
+        false => "if true; then\n  ",
+    };
     format!(
         r#"#!/bin/sh
 yard={yard:?}
@@ -141,8 +152,9 @@ elif has '^# Questions on'; then
 elif has '^# Diagnose'; then
   end done '{{"verdict":"confirmed","symptoms":"the widget is missing"}}'
 else
-  {build}echo built > widget.txt
+  {build_asks}{build}echo built > widget.txt
   end done '{built}'
+  fi
 fi
 printf '%s\n' "{{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\"result\":\"Done.\"}}"
 "#,
