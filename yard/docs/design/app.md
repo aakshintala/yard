@@ -97,6 +97,7 @@ What a post's text links to. `console-api.md` gives `#<post id>` and `t-<n>` (Th
 | In the text | Opens |
 |---|---|
 | `#<n>`, digits only, not after a letter, digit, `/`, `#`, `@`, `.` or `-` | The thread holding post `<n>`, scrolled to it, with the post marked for 2 seconds. `GET /api/topics/{id}` takes any post of a thread and names the root. A 404 opens a page reading "No post #<n>" with Back |
+| `P-<n>`, capital `P`, digits only, not after a letter, digit, `_` or `/`, not followed by a letter, digit, `_` or `-`; a number too large for a post id stays text | The same as `#<n>`: the thread holding post `<n>`, scrolled to it, with the 404 page "No post #<n>". The words stay as written |
 | `PR #<n>`, `pull request #<n>`, `issue #<n>`, `<owner>/<repo>#<n>` | GitHub in the system browser, not a post: `https://github.com/<repo>/pull/<n>`, or `/issues/<n>` for an issue. `<repo>` is the one written, else the thread's ticket's repo, else the post's `repo`. With none of those the text stays text |
 | `t-<n>` | That ticket's page, as `console-api.md` gives, with its "No ticket t-<n>" page for a 404 |
 | `D-<t>-<n>` | Ticket `t-<t>`'s page at its Decisions tab, scrolled to that decision. A decision the page does not list opens the tab at its top |

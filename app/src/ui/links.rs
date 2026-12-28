@@ -1,6 +1,6 @@
 //! Links in a post (app.md, Links in a post): each reference in a post's body becomes a link
 //! that opens where the thing lives, outside code spans, code blocks and a link's own text and
-//! target. `#<n>` opens the thread holding post `<n>`; `PR #<n>`, `issue #<n>` and
+//! target. `#<n>` and `P-<n>` open the thread holding post `<n>`; `PR #<n>`, `issue #<n>` and
 //! `<owner>/<repo>#<n>` open GitHub; `t-<n>` and `D-<t>-<n>` open the ticket's page; `#<slug>`
 //! and `@<role>` open a channel or Direct the app knows of, and are text otherwise. [`drawn`]
 //! is the Markdown a post's text draws in, which the ticket page's text shares.
@@ -586,6 +586,18 @@ fn reference(p: &str, i: usize, known: &Known) -> Option<(usize, Option<String>)
                 .contains(role)
                 .then(|| (n + 1, Some(format!("{ROLE}{role}"))))
         }
+        b'P' if word_start(p, i) && !p[..i].ends_with('/') && p[i..].starts_with("P-") => {
+            // `P-<n>` is the form yard's own output writes a post's number in: digits only, not
+            // `P-12-3`, and a number too large for a post id stays text, as `#<n>` does.
+            let n = number(p, i + 2)?;
+            if p.as_bytes().get(i + 2 + n) == Some(&b'-') {
+                return None;
+            }
+            let post = &p[i + 2..i + 2 + n];
+            post.parse::<u64>()
+                .ok()
+                .and_then(|_| linked(n + 2, format!("{POST}{post}")))
+        }
         b't' if word_start(p, i) && !p[..i].ends_with('/') => {
             let n = ticket_at(p, i)?;
             linked(n, format!("{TICKET}{}", &p[i..i + n]))
@@ -1052,7 +1064,12 @@ mod tests {
             "xD-38-1",
             "D-38-1a",
             "D-x-1",
-            "P-4485",
+            "p-12",
+            "P-",
+            "P-12a",
+            "xP-12",
+            "P-12-3",
+            "P-99999999999999999999",
         ] {
             assert_eq!(l(s), s, "{s}");
         }
@@ -1092,7 +1109,9 @@ mod tests {
         let k = known(Some("acme/yard"));
         for s in [
             "run `yard show #4469` now",
-            "`PR #3` `D-38-1` `#eval` `@design` `acme/yard#3`",
+            "`PR #3` `D-38-1` `#eval` `@design` `acme/yard#3` `P-4469`",
+            "```\nP-4469\n```",
+            "[P-4469](https://example.com)",
             "```\n#4469 @design\n```",
             "    #4469 indented",
             "[#4469 and @design](https://example.com)",
