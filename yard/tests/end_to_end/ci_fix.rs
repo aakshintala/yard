@@ -185,25 +185,165 @@ fn the_rounds_head_failing_ci_again_parks_ci_failed_with_no_second_round() {
 #[test]
 fn a_failure_in_another_repo_does_not_stop_the_fix() {
     let world = World::new().parking_ci();
-    let other = world.store.new_ticket(&NewTicket {
-        github_issue: None,
-        repo: "other-repo".to_string(),
-        title: "Other repo failure".to_string(),
-        body: String::new(),
-        kind: TicketKind::Task,
-        internal: false,
-        blocked_by: Vec::new(),
-        tier: Tier::Normal,
-    }).unwrap().id;
-    world.append(other, &Event::RerunRequested {
-        checks: Vec::new(),
-        commit: sha("z1"),
-        tests: vec![TEST.to_string()],
-        runs: Vec::new(),
-    });
+    let other = world
+        .store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "other-repo".to_string(),
+            title: "Other repo failure".to_string(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    world.append(
+        other,
+        &Event::RerunRequested {
+            checks: Vec::new(),
+            commit: sha("z1"),
+            tests: vec![TEST.to_string()],
+            runs: Vec::new(),
+        },
+    );
     let ticket = failed_after_rerun(&world, &long_log(3));
     let report = world.run(ticket);
     assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    assert_eq!(fixes(&world).len(), 1);
+}
+
+#[test]
+fn unread_history_waits_then_distinguishes_related_and_unrelated_failures() {
+    for related in [false, true] {
+        let world = World::new().parking_ci();
+        let other = failed_elsewhere(&world, "z1");
+        let ticket = failed_after_rerun(&world, &long_log(3));
+        if related {
+            world.git.add_commit("z1", "c1");
+        }
+        world.git.fail_ancestry_reads(1);
+        let first = world.run(ticket);
+        assert!(
+            matches!(
+                first.outcome,
+                Outcome::Wait {
+                    on: Wait::CiHistoryRead,
+                    ..
+                }
+            ),
+            "{first:?}"
+        );
+        assert!(fixes(&world).is_empty());
+        let next = world.run(ticket);
+        if related {
+            assert!(!matches!(next.outcome, Outcome::Park(_)), "{next:?}");
+            assert_eq!(fixes(&world).len(), 1);
+        } else {
+            assert_eq!(
+                ci_park(next).seen,
+                format!("shared failure: {TEST} also on {other}")
+            );
+            assert!(fixes(&world).is_empty());
+        }
+    }
+}
+
+#[test]
+fn persistent_unread_history_parks_on_the_third_pass() {
+    let world = World::new().parking_ci();
+    failed_elsewhere(&world, "z1");
+    let ticket = failed_after_rerun(&world, &long_log(3));
+    world.git.fail_ancestry_reads(3);
+    for _ in 0..2 {
+        let report = world.run(ticket);
+        assert!(
+            matches!(
+                report.outcome,
+                Outcome::Wait {
+                    on: Wait::CiHistoryRead,
+                    ..
+                }
+            ),
+            "{report:?}"
+        );
+        assert!(fixes(&world).is_empty());
+    }
+    let report = ci_park(world.run(ticket));
+    assert!(report.seen.contains("history read failed"), "{report:?}");
+    assert!(fixes(&world).is_empty());
+}
+
+#[test]
+fn a_pass_without_a_history_failure_breaks_the_streak() {
+    let world = World::new().parking_ci();
+    failed_elsewhere(&world, "z1");
+    let ticket = failed_after_rerun(&world, &long_log(3));
+    world.git.fail_ancestry_reads(3);
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            on: Wait::CiHistoryRead,
+            ..
+        }
+    ));
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Pending, 2),
+        )
+        .unwrap();
+    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 2),
+        )
+        .unwrap();
+    for _ in 0..2 {
+        let report = world.run(ticket);
+        assert!(
+            matches!(
+                report.outcome,
+                Outcome::Wait {
+                    on: Wait::CiHistoryRead,
+                    ..
+                }
+            ),
+            "{report:?}"
+        );
+    }
+    assert!(fixes(&world).is_empty());
+}
+
+#[test]
+fn branch_walk_over_500_commits_still_uses_the_ancestry_fallback() {
+    let world = World::new().parking_ci();
+    failed_elsewhere(&world, "z1");
+    let ticket = failed_after_rerun(&world, &long_log(3));
+    world.git.add_commit("z1", "c1");
+    let mut parent = "c1".to_string();
+    for n in 0..500 {
+        let next = format!("long{n}");
+        world.git.add_commit(&parent, &next);
+        parent = next;
+    }
+    world.git.add_commit(&parent, "base");
+    let report = world.run(ticket);
+    assert!(
+        !matches!(
+            report.outcome,
+            Outcome::Park(_)
+                | Outcome::Wait {
+                    on: Wait::CiHistoryRead,
+                    ..
+                }
+        ),
+        "{report:?}"
+    );
     assert_eq!(fixes(&world).len(), 1);
 }
 

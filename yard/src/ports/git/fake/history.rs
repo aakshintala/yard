@@ -5,6 +5,15 @@ use super::FakeGit;
 use crate::types::CommitSha;
 
 impl FakeGit {
+    /// Fail the next `count` ancestry reads.
+    pub fn fail_ancestry_reads(&self, count: u32) {
+        self.fail_ancestry.set(count);
+    }
+
+    /// Make tree reads of these commits fail.
+    pub fn unread_trees(&self, commits: &[&str]) {
+        *self.unread_trees.borrow_mut() = commits.iter().map(|c| CommitSha((*c).into())).collect();
+    }
     /// Give `commit` the tree `tree`, as a commit that changes no file has
     /// its parent's.
     pub fn set_tree(&self, commit: &str, tree: &str) {

@@ -4,6 +4,10 @@ This design changes how a ticket's steps are defined and how the jobs of one lan
 
 The `fix_ci` job reads finished failed jobs' logs even while their Actions run continues. If such a log is empty, the fix waits and retries; once the run ends it starts even if the log is still missing, naming it as missing. Logs of running jobs are not read. Finished-run-only readers keep their existing scope.
 
+## CI failure history reads
+
+The shared-failure brake compares failures only within the same repo and six-hour window. A failed git history read waits for another pass without sending a fix or parking as shared; three consecutive failed reads on the same head park with the read error. Success or unpark resets the count. A branch walk over 500 commits still uses the ancestry fallback. Push recovery carries checks and reviews only when both tree reads succeed and the trees match (repos.md, CI failure history comparisons).
+
 ## The problem
 
 Four things are fixed in code or left to text today.

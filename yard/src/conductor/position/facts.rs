@@ -46,6 +46,8 @@ impl CancelledRun {
 /// What the event record says, folded into one value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts {
+    /// Failed history comparisons for this head, in consecutive attempts.
+    pub ci_history_failures: Option<(CommitSha, u32, crate::types::RunId)>,
     /// The parks members of a `group` node recorded (`member.parked`) since
     /// the last unpark or placement, one per member.
     pub member_parks: Vec<MemberPark>,

@@ -349,6 +349,10 @@ A configured count then changes only when a host's hardware does, not when the w
 
 `slot_busy_pct` above 80 with `slot_wait_minutes` rising is the sign the host is the limit, and section 1's table says what one more slot or a shorter check buys.
 
+### CI failure history comparisons (t-2735)
+
+The shared-failure brake compares only tickets in the same repo, within six hours. If a required git history read fails, the relationship is unknown: no fix is sent and no shared-failure park is made. Yard retries on the next pass and parks with the read error after three consecutive failures on that head; a successful comparison or unpark clears the count. The 500-commit branch-walk limit still uses the existing ancestry fallback, but a read error is not that limit. During recovery of a rewritten pushed head, unread trees do not prove equality, so they cannot carry checks or reviews.
+
 ## Not in this document
 
 Choosing a model by quota. Lanes on the large repo are paced by quota across several providers: a reading per provider when a job is placed, a floor per provider, the next model on the ladder when one has no headroom, and "no reading" treated as unknown, not as empty. Spec 4.4 says the conductor does this; it is not built. It gets its own design.

@@ -163,6 +163,10 @@ pub struct FakeGit {
     /// commit.
     commit_dirs: RefCell<HashMap<(String, String), Vec<DirFile>>>,
     /// Calls to `is_ancestor` left before the head moves, and where to.
+    /// Fail this many upcoming ancestry reads.
+    fail_ancestry: Cell<u32>,
+    /// Commits whose tree reads fail.
+    unread_trees: RefCell<Vec<CommitSha>>,
     moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
     /// Calls to `changed` left before the head moves, and where to.
     moves_on_changed: RefCell<Option<(u32, CommitSha)>>,
@@ -371,6 +375,8 @@ impl FakeGit {
             main_unreadable: Cell::new(false),
             branch_dirs: RefCell::new(HashMap::new()),
             commit_dirs: RefCell::new(HashMap::new()),
+            fail_ancestry: Cell::new(0),
+            unread_trees: RefCell::new(Vec::new()),
             moves_on_ancestor: RefCell::new(None),
             moves_on_changed: RefCell::new(None),
             merging: RefCell::new(None),
@@ -2051,6 +2057,12 @@ impl Git for FakeGit {
     }
 
     fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {
+        if self.unread_trees.borrow().contains(commit) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "tree read failed".into(),
+            });
+        }
         self.read_on(worktree)?;
         let trees = self.trees.borrow();
         Ok(trees
@@ -2133,6 +2145,13 @@ impl Git for FakeGit {
         ancestor: &CommitSha,
         descendant: &CommitSha,
     ) -> Result<bool, PortError> {
+        if self.fail_ancestry.get() > 0 {
+            self.fail_ancestry.set(self.fail_ancestry.get() - 1);
+            return Err(PortError::Failed {
+                port: "git",
+                message: "ancestry read failed".into(),
+            });
+        }
         // A `locate_next` that is not `Here` says the recorded worktree is
         // not on this host: git cannot run in it.
         if matches!(

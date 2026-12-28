@@ -611,6 +611,16 @@ pub enum Event {
         commit: CommitSha,
         tests: Vec<String>,
     },
+    /// A shared-failure history comparison failed on `commit`, or succeeded
+    /// after failures (`count` zero). `run` identifies the pass that recorded
+    /// it, so an intervening pass breaks the streak. Survives restarts until
+    /// unpark or success.
+    #[serde(rename = "ci.history_read")]
+    CiHistoryRead {
+        commit: CommitSha,
+        count: u32,
+        run: crate::types::RunId,
+    },
     /// The PR conflicted with main at the CI wait or the merge step, and
     /// merging main into the branch made `commit`, the new head.
     #[serde(rename = "wait_ci.merged_main")]
