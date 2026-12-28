@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, StoreError> {
+pub(crate) fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, StoreError> {
     if query.between {
         return between::list(store, roles, query);
     }
@@ -113,7 +113,7 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
     Ok(value)
 }
 
-pub fn direct(
+pub(crate) fn direct(
     store: &Store,
     roles: &[&str],
     role: &str,

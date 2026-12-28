@@ -45,13 +45,13 @@ fn words(picked_up: &[PickedUp], by_all: bool) -> String {
 
 /// The screen a tick is drawn on, which holds whether its words are open.
 #[derive(Debug, Clone, Copy)]
-pub enum On {
+pub(crate) enum On {
     Thread(u64),
     Channel,
 }
 
 /// One post's tick: in an open thread, on a channel's entry, or on a Direct message.
-pub struct Tick {
+pub(crate) struct Tick {
     on: On,
     post: u64,
     by_all: bool,
@@ -59,30 +59,30 @@ pub struct Tick {
 }
 
 impl Tick {
-    pub fn new(on: On, post: u64, picked_up: &[PickedUp], by_all: bool) -> Tick {
+    pub(crate) fn new(on: On, post: u64, picked_up: &[PickedUp], by_all: bool) -> Tick {
         let said = words(picked_up, by_all);
         Tick { on, post, by_all, said }
     }
 
     /// The tick of `p`, when it carries one.
-    pub fn of(on: On, p: &Post) -> Option<Tick> {
+    pub(crate) fn of(on: On, p: &Post) -> Option<Tick> {
         carries(p).then(|| Tick::new(on, p.id, &p.picked_up, p.picked_up_by_all))
     }
 
     /// The tick as a bare mark, to stand in a row of its own making (a folded question's answer).
-    pub fn glyph(&self, k: &Kit) -> El {
+    pub(crate) fn glyph(&self, k: &Kit) -> El {
         let glyph = icon(k.glyph.check, k.ty.body.size * X_HEIGHT).color(ink(self.by_all, k));
         mark(self.on, self.post, &self.said, glyph)
     }
 
     /// The tick on a line of its own, at its start, after a post that ends in a block that is not
     /// text, or in an image file.
-    pub fn own_line(&self, k: &Kit) -> El {
+    pub(crate) fn own_line(&self, k: &Kit) -> El {
         row().w_full().child(self.glyph(k))
     }
 
     /// The tick's words under the post, while a long press holds them open.
-    pub fn said(&self, open: &HashSet<u64>, k: &Kit) -> Option<El> {
+    pub(crate) fn said(&self, open: &HashSet<u64>, k: &Kit) -> Option<El> {
         open.contains(&self.post).then(|| {
             text(self.said.clone())
                 .font(k.ty.small)
@@ -95,7 +95,7 @@ impl Tick {
 
 /// The Markdown `md` makes of `shown`, with `tick` after its last word unless an image follows
 /// the text (`image`); and whether it went there. When it did not, it goes on [`Tick::own_line`].
-pub fn drawn(
+pub(crate) fn drawn(
     shown: String,
     tick: Option<&Tick>,
     image: bool,
@@ -117,14 +117,14 @@ pub fn drawn(
 }
 
 /// Whether the post carries a tick: the owner's own posts do.
-pub fn carries(p: &Post) -> bool {
+pub(crate) fn carries(p: &Post) -> bool {
     p.sender == "owner" && p.kind != "event"
 }
 
 /// `src` with the tick's stand-in after its last word, held to that word by a no-break space,
 /// and the stand-in; or `None` when the text ends in a block that is not text (a code block, an
 /// image, a table or a rule): then the tick goes on its own line after it ([`own_line`]).
-pub fn after_last_word(src: &str) -> Option<(String, char)> {
+pub(crate) fn after_last_word(src: &str) -> Option<(String, char)> {
     let src = src.trim_end();
     let mark = stand_in(src)?;
     // A Setext heading's underline is not text: the stand-in goes at the end of the line above.
@@ -189,7 +189,7 @@ fn hook(md: Markdown, t: &Tick, k: &Kit, mark: char, keep: bool) -> Markdown {
 
 /// The words of the ticks a post draws under it: its own, and the one on an owner's answer
 /// folded into its question card, which has no post to draw them under.
-pub fn saids(t: &Thread, p: &Post, k: &Kit) -> Vec<El> {
+pub(crate) fn saids(t: &Thread, p: &Post, k: &Kit) -> Vec<El> {
     let folded = match (&t.read, &p.question) {
         (Read::Ready(thread), Some(q)) => cards::answer_of(p, q, &thread.posts)
             .filter(|a| a.opt.is_some() && a.post.sender == "owner")

@@ -9,7 +9,11 @@ pub(super) fn lead(batch: i64) -> String {
 /// The members of `batch` that its subject has no room to list whole, in
 /// order: a run lists the others. The first is always listed, cut when it is
 /// larger than the budget alone.
-pub fn reminders_over(store: &Store, role: &Role, batch: i64) -> Result<Vec<i64>, BriefError> {
+pub(crate) fn reminders_over(
+    store: &Store,
+    role: &Role,
+    batch: i64,
+) -> Result<Vec<i64>, BriefError> {
     let mut used = heading("Subject").len() + lead(batch).len();
     let mut kept = 0;
     let entries = entries(store, batch)?;

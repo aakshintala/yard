@@ -85,8 +85,8 @@ impl Store {
         let day_start = as_of.0 - DAY_MS;
         let first: Option<i64> = self.conn.query_row(
             "SELECT MIN(j.started_at)
-             FROM jobs j JOIN runs r ON r.id = j.run_id JOIN tickets t ON t.id = r.ticket_id
-             WHERE t.repo = ?1",
+             FROM jobs j LEFT JOIN runs r ON r.id = j.run_id LEFT JOIN tickets t ON t.id = r.ticket_id
+             WHERE t.repo = ?1 OR (j.run_id IS NULL AND j.kind = 'helper' AND j.slot_repo = ?1)",
             [repo],
             |row| row.get(0),
         )?;
@@ -112,8 +112,9 @@ impl Store {
         let mut jobs = self.conn.prepare(
             "SELECT j.kind, COALESCE(j.model, '(model not recorded)'),
                     CASE WHEN j.ended_at < ?4 THEN COALESCE(j.cost_usd, 0.0) ELSE 0.0 END
-             FROM jobs j JOIN runs r ON r.id = j.run_id JOIN tickets t ON t.id = r.ticket_id
-             WHERE t.repo = ?1 AND j.started_at >= ?2 AND j.started_at < ?3",
+             FROM jobs j LEFT JOIN runs r ON r.id = j.run_id LEFT JOIN tickets t ON t.id = r.ticket_id
+             WHERE (t.repo = ?1 OR (j.run_id IS NULL AND j.kind = 'helper' AND j.slot_repo = ?1))
+               AND j.started_at >= ?2 AND j.started_at < ?3",
         )?;
         let mut rows = jobs.query(params![repo, from, to, as_of.0])?;
         while let Some(row) = rows.next()? {

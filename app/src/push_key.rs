@@ -5,7 +5,8 @@
 //! device (`platform/keychain.rs`).
 //!
 //! The extension (`src/bin/notify.rs`) includes this file by path rather than linking the app's
-//! library, so it links none of Rune.
+//! library, so it links none of Rune. What only the extension calls is never called in the
+//! library on any host, hence the `allow(dead_code)` on each.
 
 use std::sync::{Mutex, PoisonError};
 
@@ -14,19 +15,22 @@ use base64::engine::general_purpose::STANDARD;
 use hpke::{Deserializable as _, Kem as _, Serializable as _};
 
 /// The info string `yardd` seals under.
-pub const INFO: &[u8] = b"yard notification v1";
+#[allow(dead_code)]
+pub(crate) const INFO: &[u8] = b"yard notification v1";
 
 type Kem = hpke::kem::DhP256HkdfSha256;
+#[allow(dead_code)]
 type Kdf = hpke::kdf::HkdfSha256;
+#[allow(dead_code)]
 type Aead = hpke::aead::AesGcm128;
 type PrivateKey = <Kem as hpke::Kem>::PrivateKey;
 
 /// The store could not be read or written.
 #[derive(Debug)]
-pub struct Unavailable;
+pub(crate) struct Unavailable;
 
 /// Where the private half is kept: the Keychain group the app and its extension share.
-pub trait Store {
+pub(crate) trait Store {
     /// The private half, `None` when none is kept; `Err` when the store could not be read, which
     /// is not the same as empty (a locked device, a missing entitlement).
     fn get(&self) -> Result<Option<Vec<u8>>, Unavailable>;
@@ -42,7 +46,7 @@ pub trait Store {
 /// permission answer and the push address each send it, on a worker apiece), and two that both found the
 /// store empty would each make a pair, the later replacing the first's private half after the
 /// first's public half was sent.
-pub fn public(store: &dyn Store) -> Option<String> {
+pub(crate) fn public(store: &dyn Store) -> Option<String> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let kept = store.get().ok()?;
@@ -58,26 +62,28 @@ pub fn public(store: &dyn Store) -> Option<String> {
 /// the console that sent it (D-1124-2), which the buttons write to and no other, and the start of
 /// the message with the subtitle to show over it (D-1505-1).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-pub struct Sealed {
-    pub title: String,
-    pub card_id: Option<String>,
+#[allow(dead_code)]
+pub(crate) struct Sealed {
+    pub(crate) title: String,
+    pub(crate) card_id: Option<String>,
     #[serde(default)]
-    pub origin: Option<String>,
+    pub(crate) origin: Option<String>,
     /// The thread's title, when it is not said by the role or the text already. Sent only with
     /// `text`.
     #[serde(default)]
-    pub subtitle: Option<String>,
+    pub(crate) subtitle: Option<String>,
     /// The start of the message: empty when there is nothing to say, none from a `yardd` from
     /// before it and on the test.
     #[serde(default)]
-    pub text: Option<String>,
+    pub(crate) text: Option<String>,
 }
 
 /// What the extension shows for a notification whose user info holds `ct` and `enc`: what was
 /// sealed, or `None`, which leaves the role-only line as it came. `None` with no `ct` or `enc` (an
 /// old subscription, a device that sent no key), no key kept or one that cannot be read, or a
 /// sealed text that does not open or parse.
-pub fn open(ct: Option<&str>, enc: Option<&str>, store: &dyn Store) -> Option<Sealed> {
+#[allow(dead_code)]
+pub(crate) fn open(ct: Option<&str>, enc: Option<&str>, store: &dyn Store) -> Option<Sealed> {
     let (ct, enc) = (STANDARD.decode(ct?).ok()?, STANDARD.decode(enc?).ok()?);
     let sk = PrivateKey::from_bytes(&store.get().ok()??).ok()?;
     let enc = <Kem as hpke::Kem>::EncappedKey::from_bytes(&enc).ok()?;
@@ -89,7 +95,8 @@ pub fn open(ct: Option<&str>, enc: Option<&str>, store: &dyn Store) -> Option<Se
 
 /// The notification as the extension edits it: the user info `yardd` sent, and the body and card
 /// id shown. The extension gives the system's content (`src/bin/notify.rs`); a test gives its own.
-pub trait Content {
+#[allow(dead_code)]
+pub(crate) trait Content {
     /// The string in the user info under `key`; `None` when there is none or it is not a string.
     fn info(&self, key: &str) -> Option<String>;
     /// Sets the line under the title.
@@ -106,7 +113,8 @@ pub trait Content {
 /// the role's name. With no `text` the body becomes the thread's title, and with an empty one the
 /// line stays as it came, under the subtitle. When nothing opens the notification is left as it came, the role-only
 /// line (D-1152-1).
-pub fn present(content: &mut dyn Content, store: &dyn Store) -> bool {
+#[allow(dead_code)]
+pub(crate) fn present(content: &mut dyn Content, store: &dyn Store) -> bool {
     let (ct, enc) = (content.info("ct"), content.info("enc"));
     let Some(sealed) = open(ct.as_deref(), enc.as_deref(), store) else {
         return false;
@@ -133,18 +141,18 @@ pub fn present(content: &mut dyn Content, store: &dyn Store) -> bool {
 
 /// A store in memory, for the tests of this file and of the subscription that uses the key.
 #[cfg(test)]
-pub mod memory {
+pub(crate) mod memory {
     use super::{Store, Unavailable};
     use std::sync::Mutex;
 
     #[derive(Default)]
-    pub struct Memory {
-        pub key: Mutex<Option<Vec<u8>>>,
-        pub unreadable: bool,
-        pub full: bool,
+    pub(crate) struct Memory {
+        pub(crate) key: Mutex<Option<Vec<u8>>>,
+        pub(crate) unreadable: bool,
+        pub(crate) full: bool,
         /// Sleeps in `get` while empty, so that callers overlap.
-        pub slow: bool,
-        pub puts: Mutex<u32>,
+        pub(crate) slow: bool,
+        pub(crate) puts: Mutex<u32>,
     }
 
     impl Store for Memory {

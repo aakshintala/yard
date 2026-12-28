@@ -3,7 +3,7 @@
 use super::*;
 
 /// `GET /api/direct/{role}`: 30 rows in started order and whole-page facts.
-pub fn direct(
+pub(crate) fn direct(
     store: &Store,
     roles: &[&str],
     role: &str,

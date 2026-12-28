@@ -55,6 +55,7 @@ mod find;
 mod form_path;
 mod guide;
 mod job_end;
+pub(crate) mod job_log;
 mod journal;
 mod ledger;
 mod lessons;
@@ -63,17 +64,17 @@ mod send;
 mod shelf;
 mod short_help;
 pub mod slot_run;
-pub use archive::ArchiveCommand;
+pub(crate) use archive::ArchiveCommand;
 pub use command::Command;
-pub use entry::{EntryCommand, repo_role as entry_repo_role};
-pub use journal::JournalCommand;
-pub use ledger::LedgerCommand;
-pub use lessons::{LessonCommand, SessionCommand};
-pub use report::ReportCommand;
+pub(crate) use entry::{EntryCommand, repo_role as entry_repo_role};
+pub(crate) use journal::JournalCommand;
+pub(crate) use ledger::LedgerCommand;
+pub(crate) use lessons::{LessonCommand, SessionCommand};
+pub(crate) use report::ReportCommand;
 #[cfg(test)]
 use send::api_url;
 use send::{send, send_to, send_to_within, send_within};
-pub use shelf::ShelfCommand;
+pub(crate) use shelf::ShelfCommand;
 
 mod activation;
 mod args;
@@ -82,7 +83,7 @@ pub(crate) mod command_forms;
 mod post_edits;
 mod post_refs;
 mod report;
-pub use post_edits::PostEditArgs;
+pub(crate) use post_edits::PostEditArgs;
 mod credentials;
 mod finding;
 mod live;
@@ -94,20 +95,20 @@ mod thread_export;
 mod ticket_args;
 mod tickets;
 mod topic_list;
-pub mod variant_args;
+pub(crate) mod variant_args;
 mod works;
 pub use activation::*;
 pub use args::*;
-pub use board::*;
-pub use credentials::*;
-pub use finding::FindingCommand;
+pub(crate) use board::*;
+pub(crate) use credentials::*;
+pub(crate) use finding::FindingCommand;
 pub use live::*;
-pub use park::*;
-pub use roles::*;
-pub use stats::StatsCommand;
+pub(crate) use park::*;
+pub(crate) use roles::*;
+pub(crate) use stats::StatsCommand;
 pub use stop::*;
-pub use thread_export::export_topic;
-pub use ticket_args::*;
+pub(crate) use thread_export::export_topic;
+pub(crate) use ticket_args::*;
 pub(crate) use tickets::*;
 pub use variant_args::*;
 
@@ -120,13 +121,13 @@ const OWNER_USAGE: &str =
 
 pub const EXIT_DONE: u8 = 0;
 pub const EXIT_WAIT: u8 = 10;
-pub const EXIT_PARK: u8 = 20;
+pub(crate) const EXIT_PARK: u8 = 20;
 /// `yard wait` whose `--timeout` ran out while `yardd` could not be reached.
-pub const EXIT_UNREACHABLE: u8 = 3;
+pub(crate) const EXIT_UNREACHABLE: u8 = 3;
 /// A command `yardd` refused because a deploy is not confirmed: nothing was
 /// done, and it can be sent again once the deploy ends
 /// (docs/design/worker.md, section 9a).
-pub const EXIT_DEPLOYING: u8 = 30;
+pub(crate) const EXIT_DEPLOYING: u8 = 30;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -139,21 +140,21 @@ pub struct Cli {
     /// `YARD_URL`, with the token in `YARD_TOKEN` or the file
     /// `YARD_TOKEN_FILE` names.
     #[arg(long, env = "YARD_CONFIG")]
-    pub config: Option<PathBuf>,
+    pub(crate) config: Option<PathBuf>,
     /// Print one JSON value instead of text.
     #[arg(long, global = true)]
     pub json: bool,
     /// Open the database directly instead of asking yardd. For tests and
     /// recovery only: yardd is the one writer while it runs.
     #[arg(long, global = true)]
-    pub direct: bool,
+    pub(crate) direct: bool,
     /// Run a read (`read`, `ticket show`, `ticket list`, `journal list`,
     /// `journal show`, `entry show`, `entry list`, `entry history`) against a backup copy of the store, opened read-only,
     /// with yardd up or down: a `.db`, `.db.gz` or `.db.zst` copy, or a backup
     /// directory, whose newest copy is read. Any other command is refused
     /// (`docs/contracts.md`, Migrations, "Reading a copy").
     #[arg(long, global = true, value_name = "PATH")]
-    pub backup: Option<PathBuf>,
+    pub(crate) backup: Option<PathBuf>,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -251,7 +252,7 @@ impl Cli {
     }
 
     /// The root `clap::Command`, built on the parser's own stack.
-    pub fn command() -> clap::Command {
+    pub(crate) fn command() -> clap::Command {
         on_parser_stack(<Self as clap::CommandFactory>::command)
     }
 }
@@ -261,14 +262,14 @@ impl Cli {
 /// Where a `--since` starts: a span back from now, in ms, or a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Since {
+pub(crate) enum Since {
     Span(i64),
     At(Timestamp),
 }
 
 impl Since {
     /// The instant it names, `now` being now.
-    pub fn from(self, now: Timestamp) -> Timestamp {
+    pub(crate) fn from(self, now: Timestamp) -> Timestamp {
         match self {
             Since::Span(span) => Timestamp(now.0.saturating_sub(span)),
             Since::At(at) => at,
@@ -412,7 +413,12 @@ impl Output {
 }
 
 /// `yard host resume`: end the dispatch stops of `step` on `host`, as `by`.
-pub fn host_resume(store: &Store, host: &str, step: &str, by: &str) -> Result<Output, CliError> {
+pub(crate) fn host_resume(
+    store: &Store,
+    host: &str,
+    step: &str,
+    by: &str,
+) -> Result<Output, CliError> {
     let ended = store.resume_dispatch(host, step, by)?;
     let text = ended
         .iter()
@@ -423,12 +429,12 @@ pub fn host_resume(store: &Store, host: &str, step: &str, by: &str) -> Result<Ou
 }
 
 /// What a command runs against: the store, the config and the ports.
-pub struct Env<'a> {
-    pub store: &'a Store,
-    pub config: &'a Config,
-    pub code_host: &'a dyn GitHub,
-    pub jobs: &'a dyn JobRunner,
-    pub git: &'a dyn Git,
+pub(crate) struct Env<'a> {
+    pub(crate) store: &'a Store,
+    pub(crate) config: &'a Config,
+    pub(crate) code_host: &'a dyn GitHub,
+    pub(crate) jobs: &'a dyn JobRunner,
+    pub(crate) git: &'a dyn Git,
 }
 
 /// A helper job runs with `YARD_DELEGATED` set (roles.md section 3, R11):
@@ -464,6 +470,7 @@ pub(crate) fn reads_only(command: &Command) -> bool {
         | Command::Wait(_)
         | Command::Waits(_)
         | Command::Query(_)
+        | Command::Page { .. }
         | Command::Search { .. }
         | Command::Pipeline { .. }
         | Command::Stats { .. }
@@ -497,7 +504,10 @@ pub(crate) fn reads_only(command: &Command) -> bool {
         Command::Job { command } => {
             matches!(
                 command,
-                JobCommand::Show { .. } | JobCommand::Wait { .. } | JobCommand::Output { .. }
+                JobCommand::Show { .. }
+                    | JobCommand::Log { .. }
+                    | JobCommand::Wait { .. }
+                    | JobCommand::Output { .. }
             )
         }
         Command::Milestone { command } => matches!(command, MilestoneCommand::List { .. }),
@@ -684,6 +694,11 @@ fn run_in_inner(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Outpu
     {
         return find::ask(cli, args, env);
     }
+    if cli.direct && matches!(cli.command, Command::Page { .. }) {
+        return Err(CliError::Usage(
+            "page check requires yardd authorization".into(),
+        ));
+    }
     if cli.direct {
         let yard = std::env::current_exe().map_err(CliError::Exe)?;
         let output = run_live(cli, &yard)?;
@@ -710,6 +725,14 @@ fn run_in_inner(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Outpu
         Command::File {
             command: FileCommand::Get { id, out, by },
         } => return file::get(*id, out, by.clone(), &mut ask),
+        Command::Job {
+            command:
+                JobCommand::Log {
+                    job,
+                    out: Some(out),
+                    ..
+                },
+        } => return job_log::write_out(*job, out, &mut ask),
         Command::Post(PostArgs {
             files,
             file_ids,
@@ -784,7 +807,7 @@ fn written(command: &Command, output: Output) -> Result<Output, CliError> {
 
 /// `yard park bundle`: write the bundle yardd answered with to `out`, and
 /// print the commit and the ref to push it to in place of its bytes.
-pub fn write_bundle(mut output: Output, out: &Path) -> Result<Output, CliError> {
+pub(crate) fn write_bundle(mut output: Output, out: &Path) -> Result<Output, CliError> {
     use base64::Engine as _;
     let data = output.value["bundle"].as_str().ok_or_else(|| {
         CliError::Service("yardd's answer to park bundle holds no bundle".to_string())
@@ -1015,6 +1038,23 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
 fn request_with_input(command: &Command, input: &mut dyn Read) -> Result<Request, CliError> {
     let mut command = command.clone();
     let mut stdin = String::new();
+    if let Command::Page {
+        command: PageCommand::Check { file },
+    } = &mut command
+    {
+        let mut bytes = Vec::new();
+        std::fs::File::open(&*file)
+            .map_err(CliError::Body)?
+            .take(512 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(CliError::Body)?;
+        if bytes.len() > 512 * 1024 {
+            return Err(CliError::Usage("$: file exceeds 512 KiB".into()));
+        }
+        stdin = String::from_utf8(bytes)
+            .map_err(|e| CliError::Usage(format!("$: invalid UTF-8: {e}")))?;
+        *file = PathBuf::from("-");
+    }
     // A park directory's files go as JSON `[[name, text], ...]`.
     if let Command::Import {
         command: ImportCommand::Github { parks, .. },
@@ -1241,7 +1281,11 @@ pub(crate) fn awaited_trigger(command: &Command) -> Option<&str> {
 
 /// Run a command and return what it prints. `stdin` is read only for a body
 /// given as `-`.
-pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result<Output, CliError> {
+pub(crate) fn execute(
+    command: &Command,
+    env: &Env<'_>,
+    stdin: &mut dyn Read,
+) -> Result<Output, CliError> {
     if let Some(when) = awaited_trigger(command) {
         let config = Arc::new(env.config.clone());
         conductor::check_ci_ended_add(env.store, &config, when, |repo, pr| {
@@ -1363,7 +1407,7 @@ fn file_issues(env: &Env<'_>, repo: &str) -> Result<(), String> {
 /// `file` files the issues the repo wants. When it fails the ticket still
 /// wants its issue, which yardd's next tick files, and the command says so
 /// on stderr: the ticket exists, and a retry would make a second one.
-pub fn with_issue(
+pub(crate) fn with_issue(
     store: &Store,
     new: &NewArgs,
     made: Output,
@@ -1398,7 +1442,7 @@ pub fn with_issue(
 
 /// `yard export github` and `yard ticket return` (move.md sections 6 and
 /// 8), through `git` on the repo's clone and `github`.
-pub fn move_out(
+pub(crate) fn move_out(
     command: &Command,
     store: &Store,
     config: &Config,
@@ -1422,7 +1466,7 @@ pub fn move_out(
 /// `yard import github`. Park files come from the directory named, or, for
 /// `--parks -`, from `stdin` as JSON `[[name, text], ...]`: what the client
 /// sends yardd.
-pub fn import_command(
+pub(crate) fn import_command(
     command: &ImportCommand,
     store: &Store,
     config: &Config,
@@ -1462,13 +1506,13 @@ pub fn execute_store(
 
 /// A check a write repeats inside its own transaction: yardd's table check,
 /// for the rows that read the store.
-pub type Guard<'a> = &'a dyn Fn() -> Result<(), String>;
+pub(crate) type Guard<'a> = &'a dyn Fn() -> Result<(), String>;
 
 /// [`execute_store`] for yardd. `unpark` and `ticket close`, whose rows in
 /// the identities table depend on the ticket's record and claim, run `guard`
 /// in the transaction that writes, so a record that changed after yardd
 /// admitted the request refuses it.
-pub fn execute_store_guarded(
+pub(crate) fn execute_store_guarded(
     command: &Command,
     store: &Store,
     config: &Config,
@@ -1486,11 +1530,27 @@ pub fn execute_store_guarded(
 /// Whether a path is a file on a repo's base branch, after a fetch
 /// ([`crate::ports::git::Git::exists_on_base`]): what `yard unpark
 /// --not-a-gap` asks of the document it names.
-pub type OnBase<'a> = &'a dyn Fn(&str, &str) -> Result<bool, CliError>;
+pub(crate) type OnBase<'a> = &'a dyn Fn(&str, &str) -> Result<bool, CliError>;
+
+fn page_check(stdin: &mut dyn Read) -> Result<Output, CliError> {
+    let mut text = String::new();
+    stdin.read_to_string(&mut text).map_err(CliError::Body)?;
+    let page = crate::pages::parse(text.as_bytes()).map_err(|errors| {
+        CliError::Usage(
+            errors
+                .iter()
+                .map(|e| format!("{}: {}", e.path, e.reason))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    })?;
+    let text = crate::pages::plain_text(&page)?;
+    Output::new(json!({"text": text}), text)
+}
 
 /// [`execute_store_guarded`] with `on_base`, the git read `yard unpark
 /// --not-a-gap` needs.
-pub fn execute_store_on(
+pub(crate) fn execute_store_on(
     command: &Command,
     store: &Store,
     config: &Config,
@@ -1500,6 +1560,7 @@ pub fn execute_store_on(
 ) -> Result<Output, CliError> {
     match command {
         Command::Guide { topic } => guide::show(topic.as_deref()),
+        Command::Page { .. } => page_check(stdin),
         Command::Ticket { command } => ticket_command(command, store, config, stdin, guard),
         Command::Commitment { command } => commitment_command(command, store, config),
         Command::Lesson { command } => lessons::lesson_command(command, store, config),
@@ -1752,8 +1813,21 @@ pub fn execute_store_on(
             by.as_deref(),
         ),
         Command::Role {
-            command: RoleCommand::Picture { file, clear, by },
-        } => role_picture(store, config, file.as_deref(), *clear, by.as_deref(), stdin),
+            command:
+                RoleCommand::Picture {
+                    file,
+                    clear,
+                    small,
+                    by,
+                },
+        } => role_picture(
+            store,
+            config,
+            file.as_deref(),
+            (*clear, *small),
+            by.as_deref(),
+            stdin,
+        ),
         Command::Role {
             command: RoleCommand::Name { text, clear, by },
         } => roles::role_name(store, config, text.as_deref(), *clear, by.as_deref()),
@@ -2045,8 +2119,8 @@ pub fn execute_store_on(
             Output::new(ranked, text)
         }
         Command::Milestone {
-            command: MilestoneCommand::List { repo },
-        } => milestones_direct(store, config, repo.as_deref()),
+            command: MilestoneCommand::List { repo, all },
+        } => milestones_direct(store, config, repo.as_deref(), *all),
         Command::Decision {
             command: DecisionCommand::End { id, why, by },
         } => {
@@ -2067,17 +2141,18 @@ fn milestones_direct(
     store: &Store,
     config: &Config,
     repo: Option<&str>,
+    all: bool,
 ) -> Result<Output, CliError> {
     let none = BTreeSet::new();
     let config = crate::settings::in_force(config, store)?;
     let shares = Shares::count(store, &config, &none, &none)?;
-    milestones_shared(store, repo, &shares)
+    milestones_shared(store, repo, &shares, all)
 }
 
 /// `ticket ready` and `milestone list`, which read a repo's lane share, over
 /// lanes already counted in `shares`: yardd counts them with the sets it
 /// holds in memory.
-pub fn share_read(
+pub(crate) fn share_read(
     command: &Command,
     store: &Store,
     config: &Config,
@@ -2088,8 +2163,8 @@ pub fn share_read(
             command: TicketCommand::Ready,
         } => tickets::ready_shared(store, config, shares),
         Command::Milestone {
-            command: MilestoneCommand::List { repo },
-        } => milestones_shared(store, repo.as_deref(), &shares),
+            command: MilestoneCommand::List { repo, all },
+        } => milestones_shared(store, repo.as_deref(), &shares, *all),
         _ => Err(not_this_command(command)),
     }
 }
@@ -2182,6 +2257,9 @@ fn approve(
     let text = rows.iter().map(event_line).collect::<Vec<_>>().join("\n");
     Output::new(rows, text)
 }
+
+#[cfg(test)]
+mod page_tests;
 
 #[cfg(test)]
 mod tests;

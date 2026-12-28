@@ -10,15 +10,20 @@ use crate::types::Timestamp;
 
 /// One written report.
 #[derive(Debug, Clone, PartialEq)]
-pub struct StandingReport {
-    pub by: String,
-    pub at: Timestamp,
-    pub body: Value,
+pub(crate) struct StandingReport {
+    pub(crate) by: String,
+    pub(crate) at: Timestamp,
+    pub(crate) body: Value,
 }
 
 impl Store {
     /// Keeps `body` as `repo`'s report, written by `by` now.
-    pub fn write_report(&self, repo: &str, by: &str, body: &Value) -> Result<(), StoreError> {
+    pub(crate) fn write_report(
+        &self,
+        repo: &str,
+        by: &str,
+        body: &Value,
+    ) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT INTO reports (repo, \"by\", at, body) VALUES (?1, ?2, ?3, ?4)",
             rusqlite::params![repo, by, self.now().0, body.to_string()],
@@ -27,7 +32,7 @@ impl Store {
     }
 
     /// `repo`'s newest report, when it has one.
-    pub fn latest_report(&self, repo: &str) -> Result<Option<StandingReport>, StoreError> {
+    pub(crate) fn latest_report(&self, repo: &str) -> Result<Option<StandingReport>, StoreError> {
         let row = self
             .conn
             .query_row(

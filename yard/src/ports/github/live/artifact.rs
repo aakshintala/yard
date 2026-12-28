@@ -9,7 +9,7 @@ use super::*;
 use crate::ports::github::{ArtifactFiles, CommitRun, OpenPull, RunAttempt};
 
 /// The commit status context the verdict is posted under.
-pub const CI_CONTEXT: &str = "yard/ci";
+pub(crate) const CI_CONTEXT: &str = "yard/ci";
 
 /// The files of an artifact the verdict reads; any other is skipped.
 const READ_FILES: [&str; 2] = ["junit.xml", "binaries.json"];

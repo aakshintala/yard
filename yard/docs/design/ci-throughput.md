@@ -222,6 +222,15 @@ Their existence is not evidence that module-selected server tests run today.
 This live-state correction uses the t-2632 measurement report; the deployed
 configuration is not a tracked file in this repository.
 
+The `hermetic` repo-check also runs the literal-main scan directly on the
+current checkout's `yard/src`, before any compiled test can read a path from a
+previous build. It keeps the old test's exclusions and exceptions; the Rust
+test calls the same scanner. A rejected source file fails the lane check as
+`scan:hermetic`, and CI and merge checks run that same scan. This adds no
+server-test selection. The old source-test selection in the historical script
+below was not evidence that the live check ran that test; the two t-2755 check
+logs were not available to establish what happened in those individual runs.
+
 [crates.md](crates.md) proposes crate boundaries and conservative reverse-
 dependency selection, with full main tests, unchanged report/quarantine
 safety and a second-role agreement before enabling fewer PR tests. Once the
@@ -353,7 +362,7 @@ A cancelled run gives no verdict, so it is no failure: no fix round, no rerun co
 
 ## 7. Measures
 
-From the store, weekly, against the four weeks before. `python3 eval/verdict_measures.py --db yard.db [--repo NAME] [--days 7] [--before-weeks 4]`, on a copy of the store, prints measures 1, 2 and 4 for the last week and for the four weeks before it, each with the same fields (`Store::verdict_measures` gives the same figures in the service):
+From the store, weekly, against the four weeks before. `python3 eval/verdict_measures.py --db yard.db [--repo NAME] [--days 7] [--before-weeks 4]`, on a copy of the store, prints measures 1, 2 and 4 for the last week and for the four weeks before it, each with the same fields:
 
 1. Of PR runs that failed while main was red, how many failed only on tests main failed (forgiven by the verdict) and how many on a build, clippy, fmt or other job (not forgiven).
 2. CI runs per merged ticket, and runner-hours per merged ticket. `eval/verdict_measures.py` (below) reports it.

@@ -30,7 +30,7 @@ pub enum Actor {
 
 impl Actor {
     /// The name records carry: a role's is its bare name.
-    pub fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         match self {
             Actor::Owner => crate::store::OWNER.to_string(),
             Actor::Admin => "admin".to_string(),
@@ -42,7 +42,7 @@ impl Actor {
 
 /// The token a request presented.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Presented {
+pub(crate) enum Presented {
     None,
     /// Live, and bound to the peer's uid when bound at all.
     Valid(Box<Token>),
@@ -59,20 +59,20 @@ pub enum Presented {
 
 impl Presented {
     /// A token that is not valid: the answer is `unauthorized`.
-    pub fn is_rejected(&self) -> bool {
+    pub(crate) fn is_rejected(&self) -> bool {
         matches!(self, Presented::Bad | Presented::Retired)
     }
 }
 
 /// The actor and the token behind it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Caller {
-    pub actor: Actor,
-    pub token: Presented,
+pub(crate) struct Caller {
+    pub(crate) actor: Actor,
+    pub(crate) token: Presented,
 }
 
 /// The role an identity `role:<name>` names.
-pub fn role_of(identity: &str) -> Option<&str> {
+pub(crate) fn role_of(identity: &str) -> Option<&str> {
     identity.strip_prefix("role:")
 }
 
@@ -80,7 +80,7 @@ pub fn role_of(identity: &str) -> Option<&str> {
 /// identity; otherwise `uid:<peer>`. A valid token is marked used. A row
 /// carrying a bare name of the old team is read as `role:<name>`; a role
 /// token whose role left `config` is not valid.
-pub fn resolve(
+pub(crate) fn resolve(
     store: &Store,
     config: &Config,
     token: Option<&str>,
@@ -138,7 +138,7 @@ pub fn resolve(
 /// activation or owner token is accepted; a role token, a token bound to a
 /// uid, and anything not live are `None`, under every `enforce` value
 /// (identities.md, section 1). The use is recorded as `net:<from>`.
-pub fn resolve_bearer(
+pub(crate) fn resolve_bearer(
     store: &Store,
     token: &str,
     from: &str,
@@ -197,7 +197,7 @@ fn claim_holds(store: &Store, row: &Token) -> Result<bool, StoreError> {
 }
 
 /// [`resolve`] for a request with no token: needs no store.
-pub fn resolve_without_token(peer: u32, own: u32) -> Caller {
+pub(crate) fn resolve_without_token(peer: u32, own: u32) -> Caller {
     let actor = match peer == own {
         true => Actor::Admin,
         false => Actor::Uid(peer),
@@ -262,10 +262,10 @@ pub enum Kind {
 /// The identity of the owner-held token, which admin issues with
 /// `yard token issue --identity owner` (identities.md, section 1). Not the
 /// console's passkey owner, though both are named `owner` in figures.
-pub const OWNER_IDENTITY: &str = "owner";
+pub(crate) const OWNER_IDENTITY: &str = "owner";
 
 impl Kind {
-    pub fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Kind::Role => "role",
             Kind::Worker => "worker",
@@ -277,7 +277,7 @@ impl Kind {
     }
 
     /// The kind of an identity's tokens, or None for a name no token has.
-    pub fn of(identity: &str) -> Option<Kind> {
+    pub(crate) fn of(identity: &str) -> Option<Kind> {
         match identity {
             _ if role_of(identity).is_some_and(role_name) => Some(Kind::Role),
             _ if identity.strip_prefix("worker:").is_some_and(host_name) => Some(Kind::Worker),
@@ -315,7 +315,7 @@ pub fn own_uid() -> u32 {
 
 /// The effective uid of the process at the other end of `stream`.
 #[cfg(target_os = "linux")]
-pub fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
+pub(crate) fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
     let mut cred = libc::ucred {
         pid: 0,
         uid: 0,
@@ -340,7 +340,7 @@ pub fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
 
 /// The effective uid of the process at the other end of `stream`.
 #[cfg(not(target_os = "linux"))]
-pub fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
+pub(crate) fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
     let (mut uid, mut gid) = (0, 0);
     // SAFETY: `uid` and `gid` are valid for writes.
     let result = unsafe { libc::getpeereid(stream.as_raw_fd(), &raw mut uid, &raw mut gid) };

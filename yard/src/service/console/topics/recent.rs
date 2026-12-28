@@ -8,7 +8,11 @@ use crate::store::{Store, StoreError};
 const PAGE: usize = 30;
 
 /// A snapshot of the page and its continuation cursor.
-pub fn recent(store: &Store, roles: &[&str], before: Option<i64>) -> Result<Value, StoreError> {
+pub(crate) fn recent(
+    store: &Store,
+    roles: &[&str],
+    before: Option<i64>,
+) -> Result<Value, StoreError> {
     store.reading(|| {
         let keys = store.recent_threads(before, PAGE + 1)?;
         let next_before = (keys.len() > PAGE).then(|| keys[PAGE - 1].1);

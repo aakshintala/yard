@@ -47,7 +47,8 @@ use http::{
     Answer, Incoming, Names, Request, Timed, bearer, peer_closed, query_of, read_request,
     refused_head, write,
 };
-pub use http::{MAX_BODY, MAX_HEAD};
+#[cfg(test)]
+pub(crate) use http::{MAX_BODY, MAX_HEAD};
 use places::{MAX_COMMANDS, MAX_CONNECTIONS, MAX_REQUESTS, MAX_WAITS};
 
 /// The enrol page's own meta tag allows inline styles and data images, and
@@ -63,7 +64,7 @@ const HOME: &str = include_str!("../../console/home.html");
 
 /// The network API: one `Request` per `POST`, with a bearer token
 /// (identities.md, section 2).
-pub const COMMAND: &str = "/v1/command";
+pub(crate) const COMMAND: &str = "/v1/command";
 
 /// The file a device reads to let the Yard app use the console's passkey.
 const APP_SITE_ASSOCIATION: &str = "/.well-known/apple-app-site-association";
@@ -796,11 +797,20 @@ impl Console {
     }
 
     /// `GET /api/pictures/{name}?v=<hash>`: the picture's bytes as stored,
-    /// to any reader [`Console::reader`] lets past. Cached a year when `v`
-    /// is its hash, so a new picture is a new address.
+    /// to any reader [`Console::reader`] lets past; with `small=1`, its
+    /// close-up's. Cached a year when `v` is the hash of what is served, so
+    /// a new picture is a new address.
     fn picture(&self, request: &Request<'_>, name: &str) -> Answer {
-        let found = Store::open_configured(&self.config.get(), self.clock.clone())
-            .and_then(|store| store.picture(name));
+        let small = query_of(request.target)
+            .split('&')
+            .any(|pair| pair == "small=1");
+        let found =
+            Store::open_configured(&self.config.get(), self.clock.clone()).and_then(|store| {
+                match small {
+                    true => store.small_picture(name),
+                    false => store.picture(name),
+                }
+            });
         match found {
             Ok(Some(picture)) => {
                 let current = query_of(request.target)
@@ -942,7 +952,7 @@ use system::recorded_row;
 pub(crate) mod shelf;
 #[cfg(test)]
 use passkey::CHALLENGE_LIFE;
-pub use passkey::relying_party;
+pub(crate) use passkey::relying_party;
 mod tickets;
 mod timing;
 /// A ticket event's activity line, for the CLI's tests of what a command

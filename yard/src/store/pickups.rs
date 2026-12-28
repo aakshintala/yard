@@ -14,14 +14,14 @@ use crate::types::Timestamp;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pickup {
     pub role: String,
-    pub at: Timestamp,
+    pub(crate) at: Timestamp,
 }
 
 impl Store {
     /// Record that `role` picked up each of `posts`, unless it already had;
     /// a post `role` wrote itself is skipped. Only a configured role picks
     /// up: the owner, `all`, `yardd` and a lane record nothing.
-    pub fn pick_up(&self, role: &str, posts: &[i64]) -> Result<(), StoreError> {
+    pub(crate) fn pick_up(&self, role: &str, posts: &[i64]) -> Result<(), StoreError> {
         if posts.is_empty() || !self.routing.roles.iter().any(|name| name == role) {
             return Ok(());
         }
@@ -49,7 +49,7 @@ impl Store {
     /// As [`Store::pick_up`], for the caller of the request: a role whose
     /// token made it, activation or not. Nothing when the caller is not
     /// known or is not a role.
-    pub fn pick_up_as_caller(&self, posts: &[i64]) -> Result<(), StoreError> {
+    pub(crate) fn pick_up_as_caller(&self, posts: &[i64]) -> Result<(), StoreError> {
         match &self.caller {
             Some(name) => self.pick_up(name, posts),
             None => Ok(()),
@@ -60,7 +60,7 @@ impl Store {
     /// returned: they reach `role` only when `role` is the caller. A call
     /// whose caller is known to be anyone else (the owner, an admin, a
     /// lane, another role) records nothing.
-    pub fn pick_up_for(&self, role: &str, posts: &[i64]) -> Result<(), StoreError> {
+    pub(crate) fn pick_up_for(&self, role: &str, posts: &[i64]) -> Result<(), StoreError> {
         match &self.caller {
             Some(name) if name != role => Ok(()),
             _ => self.pick_up(role, posts),
@@ -73,7 +73,7 @@ impl Store {
     /// (console-api.md, "Whether the role has it"), and `wait` is how a
     /// session receives its posts. A wait by another role or a lane records
     /// nothing.
-    pub fn pick_up_for_wait(&self, role: &str, posts: &[i64]) -> Result<(), StoreError> {
+    pub(crate) fn pick_up_for_wait(&self, role: &str, posts: &[i64]) -> Result<(), StoreError> {
         match self.caller.as_deref() {
             Some(name) if name != role && name != "admin" => Ok(()),
             _ => self.pick_up(role, posts),
@@ -136,7 +136,8 @@ impl Store {
     }
 
     /// `role`'s pick-ups, oldest first: `(post, at)`.
-    pub fn pickups_by(&self, role: &str) -> Result<Vec<(i64, Timestamp)>, StoreError> {
+    #[cfg(test)]
+    pub(crate) fn pickups_by(&self, role: &str) -> Result<Vec<(i64, Timestamp)>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT post, at FROM post_pickups WHERE role = ?1 ORDER BY at, post")?;

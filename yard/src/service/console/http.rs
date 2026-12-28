@@ -12,9 +12,9 @@ use super::{passkey, push, timing, writes};
 use crate::types::JobId;
 
 /// The request line and headers together.
-pub const MAX_HEAD: usize = 8 * 1024;
+pub(crate) const MAX_HEAD: usize = 8 * 1024;
 /// A request body.
-pub const MAX_BODY: usize = 64 * 1024;
+pub(crate) const MAX_BODY: usize = 64 * 1024;
 
 pub(super) struct Answer {
     pub(super) status: u16,

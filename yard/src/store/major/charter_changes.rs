@@ -12,7 +12,7 @@ use serde_json::json;
 use crate::store::{Store, StoreError};
 
 /// The `audit` action of `yard role charter apply`.
-pub const CHARTER_CHANGED: &str = "charter.changed";
+pub(crate) const CHARTER_CHANGED: &str = "charter.changed";
 
 /// The `audit` action written before the charter file is replaced.
 const CHARTER_APPLYING: &str = "charter.applying";
@@ -20,7 +20,7 @@ const CHARTER_APPLYING: &str = "charter.applying";
 impl Store {
     /// The role that ratified decision `decision`: the sender of the first
     /// reply in its topic whose verdict is `ratified`; `None` while none is.
-    pub fn ratifier_of(&self, decision: i64) -> Result<Option<String>, StoreError> {
+    pub(crate) fn ratifier_of(&self, decision: i64) -> Result<Option<String>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT sender FROM posts WHERE topic = ?1 AND verdict = 'ratified'
              ORDER BY id LIMIT 1",
@@ -32,7 +32,7 @@ impl Store {
     /// Append `charter.applying`: the change of `role`'s charter from `old`
     /// to `new` under `decision`, committed before the file is replaced, so
     /// that an apply cut short after the replacement can be finished.
-    pub fn record_charter_applying(
+    pub(crate) fn record_charter_applying(
         &self,
         role: &str,
         by: &str,
@@ -52,7 +52,10 @@ impl Store {
 
     /// The `old` and `new` text of the newest `charter.applying` for
     /// `decision`: what a cut short apply was replacing, and with what.
-    pub fn charter_applying(&self, decision: i64) -> Result<Option<(String, String)>, StoreError> {
+    pub(crate) fn charter_applying(
+        &self,
+        decision: i64,
+    ) -> Result<Option<(String, String)>, StoreError> {
         let text = |change: &serde_json::Value, key: &str| change[key].as_str().map(str::to_string);
         Ok(self
             .audit_payloads(CHARTER_APPLYING)?
@@ -65,7 +68,7 @@ impl Store {
     /// Append `charter.changed` for `role`'s charter, changed by `by` under
     /// `decision` to `bytes` bytes from `old`, once the file holds the new
     /// text.
-    pub fn record_charter_changed(
+    pub(crate) fn record_charter_changed(
         &self,
         role: &str,
         by: &str,
@@ -85,7 +88,7 @@ impl Store {
 
     /// Whether a `charter.changed` names decision `decision`: a decision
     /// changes a charter once.
-    pub fn charter_applied(&self, decision: i64) -> Result<bool, StoreError> {
+    pub(crate) fn charter_applied(&self, decision: i64) -> Result<bool, StoreError> {
         Ok(self
             .charter_changes()?
             .iter()
@@ -93,7 +96,7 @@ impl Store {
     }
 
     /// Every `charter.changed`, oldest first, as its payload.
-    pub fn charter_changes(&self) -> Result<Vec<serde_json::Value>, StoreError> {
+    pub(crate) fn charter_changes(&self) -> Result<Vec<serde_json::Value>, StoreError> {
         self.audit_payloads(CHARTER_CHANGED)
     }
 }

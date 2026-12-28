@@ -13,7 +13,7 @@ use crate::config::{HostKind, own_os};
 
 /// What `[repos.<name>] host_for_label` says of one ticket.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum KindRule {
+pub(crate) enum KindRule {
     /// No rule: its repo names no label, or a host mark overrides it.
     Any,
     /// A label it carries names `kind`: it is placed only on a host of that
@@ -28,7 +28,7 @@ pub enum KindRule {
 
 impl KindRule {
     /// Whether a host of `kind` may take the ticket at all.
-    pub fn admits(&self, kind: Option<HostKind>) -> bool {
+    pub(crate) fn admits(&self, kind: Option<HostKind>) -> bool {
         match self {
             KindRule::Any | KindRule::Prefers { .. } => true,
             KindRule::Needs { kind: wanted, .. } => kind == Some(*wanted),
@@ -41,7 +41,7 @@ impl KindRule {
     /// (a worker not heard yet, or too old to report its OS) cannot be shown
     /// to be the wanted kind, so it bars a `Needs` ticket too: the rule has
     /// no fallback. The worktree is not moved from under it.
-    pub fn bars_placed(&self, host: &str, kind: Option<HostKind>) -> Option<String> {
+    pub(crate) fn bars_placed(&self, host: &str, kind: Option<HostKind>) -> Option<String> {
         match (self, kind) {
             (
                 KindRule::Needs {
@@ -70,7 +70,7 @@ impl KindRule {
 
     /// Whether a host of `kind` is one the ticket takes only when no other
     /// has a lane free.
-    pub fn spares(&self, kind: Option<HostKind>) -> bool {
+    pub(crate) fn spares(&self, kind: Option<HostKind>) -> bool {
         match self {
             KindRule::Prefers { named } => kind.is_some_and(|kind| named.contains(&kind)),
             _ => false,
@@ -79,7 +79,7 @@ impl KindRule {
 
     /// The words the ticket's lane wait adds: "waits for a lane on a mac
     /// host (area:app)". `None` when the rule moved nothing.
-    pub fn lane_note(&self) -> Option<String> {
+    pub(crate) fn lane_note(&self) -> Option<String> {
         match self {
             KindRule::Needs { kind, label } => {
                 Some(format!("waits for a lane on a {kind} host ({label})"))
@@ -91,7 +91,7 @@ impl KindRule {
 
 /// The rule `ticket`'s repo's `host_for_label` gives it. A host mark
 /// overrides it.
-pub fn kind_rule(config: &Config, ticket: &Ticket) -> KindRule {
+pub(crate) fn kind_rule(config: &Config, ticket: &Ticket) -> KindRule {
     let Some(rules) = config
         .repos
         .get(&ticket.repo)
@@ -129,7 +129,7 @@ pub fn kind_rule(config: &Config, ticket: &Ticket) -> KindRule {
 /// The kind of `host`: its worker's reported OS, or for a host in this
 /// process yardd's own. `None` for a worker not heard yet, one too old to
 /// say, or an OS that is neither kind.
-pub fn host_kind(config: &Config, shared: &Shared, host: &str) -> Option<HostKind> {
+pub(crate) fn host_kind(config: &Config, shared: &Shared, host: &str) -> Option<HostKind> {
     match config.remote(host) {
         false => HostKind::of(own_os()),
         true => shared

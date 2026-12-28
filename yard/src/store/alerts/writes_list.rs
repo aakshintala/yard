@@ -27,7 +27,7 @@ const KEY_SLACK: usize = 256;
 /// (`docs/design/roles.md`, section 10): what it wrote between the
 /// compaction and the stop is among them. A list too long for the line has
 /// its first writes there and all of them in [`writes_detail`].
-pub fn writes_evidence(id: i64, writes: &[String]) -> String {
+pub(crate) fn writes_evidence(id: i64, writes: &[String]) -> String {
     let joined = writes.join(", ");
     match (writes.is_empty(), joined.len() <= WRITES_LINE_MAX) {
         (true, _) => format!("A-{id} wrote nothing to the store"),
@@ -54,10 +54,10 @@ pub fn writes_evidence(id: i64, writes: &[String]) -> String {
 /// The writes of a list [`writes_evidence`] cut: the card's detail, and
 /// the text of each reply that continues it in the alert's topic.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WritesList {
-    pub detail: String,
+pub(crate) struct WritesList {
+    pub(crate) detail: String,
     /// Each starts "Part <k> of <n>."; empty when the detail holds all.
-    pub more: Vec<String>,
+    pub(crate) more: Vec<String>,
 }
 
 /// Every write of a list [`writes_evidence`] cut, for the card's detail;
@@ -66,7 +66,7 @@ pub struct WritesList {
 /// with runs of consecutive numbers as `P-5..P-9`, and a grouped list
 /// still longer goes on in [`WritesList::more`], whole lines only, the
 /// detail ending with how many follow. No write is cut.
-pub fn writes_detail(id: i64, writes: &[String], room: usize) -> Option<WritesList> {
+pub(crate) fn writes_detail(id: i64, writes: &[String], room: usize) -> Option<WritesList> {
     if writes.join(", ").len() <= WRITES_LINE_MAX {
         return None;
     }
@@ -139,7 +139,7 @@ fn continued(lines: &[&str], room: usize) -> WritesList {
 /// the owner's copy of an alert, whose text its hand-off reason grew. Every
 /// line stays, whole, and the count the detail ends with is the new one.
 /// None for a detail that holds no list.
-pub fn reflow(detail: &str, more: &[String], room: usize) -> Option<WritesList> {
+pub(crate) fn reflow(detail: &str, more: &[String], room: usize) -> Option<WritesList> {
     let mut lines: Vec<&str> = detail.lines().collect();
     let listed = lines.iter().any(|line| {
         line.starts_with("A-") && (line.ends_with(" wrote:") || line.ends_with(" wrote, grouped:"))
@@ -236,7 +236,7 @@ fn runs(idents: &[&str]) -> Vec<String> {
 /// its state put back, and was started again fresh. `doing` is what it was
 /// doing in words; `writes` its writes. Returns the card and the texts of
 /// the replies that continue its list ([`Store::continue_card`]).
-pub fn compacted_card(
+pub(crate) fn compacted_card(
     role: &str,
     id: i64,
     doing: Vec<Part>,
@@ -502,7 +502,6 @@ mod tests {
             Activating {
                 wake_on: Vec::new(),
                 max_parallel: 3,
-                max_minutes: 30,
                 max_tokens_per_day: None,
                 improve_every_hours: 0,
                 always_max_bytes: 8000,
