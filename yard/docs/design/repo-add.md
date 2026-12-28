@@ -2,6 +2,8 @@
 
 Status: design, 2026-12-25 (t-1994, D-1994-1). Nothing here is built; until it is, `deploy/INSTALL.md` has the steps by hand. The repo-add journey in `tests/restarts/journeys.rs` uses the existing config and restart path, not the proposed commands. Written against `410d7c3da`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
+Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The unbuilt repo addition design is not planned.
+
 The owner tells the chief "work on this repo too". The chief reads the repo, works out how its tests run, shows the settings, and turns it on at the owner's yes. The same commands add the first repo, in steps 8 and 9 of the setup interview (setup.md), and any later one.
 
 The rules a repo gets, and how they change afterwards, are in [repo-policy.md](repo-policy.md). The build tickets for both pages are its section 5.

@@ -331,13 +331,14 @@ pub(super) fn may_pass_cap(
     in_flight: &[(String, Ticket)],
     host: &str,
     used: usize,
-    lanes: u32,
+    _lanes: u32,
 ) -> bool {
     let fix = fixes_red_main(shared, ticket)
         && !in_flight.iter().any(|(_, other)| {
             other.id != ticket.id && other.repo == ticket.repo && other.fixes_main
         });
-    (fix || released) && used < capacity(config, shared, host).unwrap_or(lanes) as usize
+    (fix || released)
+        && capacity(config, shared, host).is_none_or(|ceiling| used < ceiling as usize)
 }
 
 /// Whether `ticket` is marked `fixes_main` and its repo's main is red. A red
@@ -384,15 +385,19 @@ pub(super) fn released_workflow_edit(
 
 /// The most lanes `host` can run, whatever cap a role set: its worker's
 /// `capacity` when it is remote, its `[hosts.<name>]` lanes when it runs in
-/// `yardd`; `None` when not known.
+/// `yardd`; `None` means a connected worker reported no lane ceiling.
+/// A missing worker or its missing first report has zero capacity.
 pub(super) fn capacity(config: &Config, shared: &Shared, host: &str) -> Option<u32> {
     match config.remote(host) {
-        true => shared
+        true => match shared
             .workers
             .get(host)
             .and_then(|connection| connection.capacity())
-            .and_then(|capacity| capacity.lanes),
-        false => config.hosts.get(host).map(|host| host.lanes),
+        {
+            Some(capacity) => capacity.lanes,
+            None => Some(0),
+        },
+        false => Some(config.hosts.get(host).map_or(0, |host| host.lanes)),
     }
 }
 
@@ -463,7 +468,7 @@ pub struct LaneUse {
     pub held_parked: Vec<TicketId>,
     /// The held tickets waiting on GitHub's checks without a lane, a pass
     /// that only reads GitHub running or not (worker.md section 6a).
-    pub released: Vec<TicketId>,
+    pub(crate) released: Vec<TicketId>,
 }
 
 /// How the lane cap counts `held` (the host's live claims) and `running`

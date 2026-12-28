@@ -158,7 +158,6 @@ fn a_job_on_an_old_park_is_working() {
         crate::store::Activating {
             wake_on: Vec::new(),
             max_parallel: 4,
-            max_minutes: 60,
             max_tokens_per_day: None,
             improve_every_hours: 0,
             always_max_bytes: 8000,
@@ -331,13 +330,14 @@ fn legacy_nav(
         })
         .collect::<Result<Vec<Value>, StoreError>>()?;
     let pictures = store.picture_hashes()?;
+    let smalls = store.small_picture_hashes()?;
     let names = store.role_names()?;
     let role_marks: serde_json::Map<String, Value> = marks
         .iter()
         .map(|(role, mark)| {
             (
                 role.clone(),
-                json!({ "mark": mark.mark, "name": names.get(role), "picture": pictures.get(role) }),
+                json!({ "mark": mark.mark, "name": names.get(role), "picture": pictures.get(role), "small": smalls.get(role) }),
             )
         })
         .collect();

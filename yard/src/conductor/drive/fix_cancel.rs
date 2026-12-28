@@ -17,17 +17,17 @@ use crate::store::TicketState;
 /// workflow's median it has run.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Candidate {
-    pub run: RunAttempt,
+    pub(crate) run: RunAttempt,
     /// The ticket whose branch it runs on.
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// That ticket is a `fixes_main` one: never cancelled for another fix.
-    pub fixes_main: bool,
+    pub(crate) fixes_main: bool,
     /// Its time run over its workflow's median; `None` when no median is
     /// known, and such a run is never cancelled.
-    pub done: Option<f64>,
+    pub(crate) done: Option<f64>,
     /// What of its workflow's median it had still to run: the time a runner
     /// it frees saves the fix, at most (measure 8 of section 7).
-    pub left_secs: Option<u64>,
+    pub(crate) left_secs: Option<u64>,
 }
 
 /// The runs to cancel for a fix that needs `needed` runners: the least
