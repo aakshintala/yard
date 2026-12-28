@@ -164,6 +164,18 @@ fn code_beside_a_table_still_scrolls_with_its_line_whole() {
 }
 
 #[test]
+fn wide_table_wraps_long_sentence_to_fit_post() {
+    let sentence = "The deploy waits for the owner to approve the change before it starts on \
+                    the box, and then it waits for the checks to pass on the exact commit.";
+    let rt = thread(
+        &format!("| Step | What happens |\n|---|---|\n| Wait | {sentence} |"),
+        WIDE,
+    );
+    assert!(fits(&rt), "table {:?}, body {:?}", table(&rt).rect, rect(&rt, "body-602"));
+    assert!(words(&rt, sentence)[3] > words(&rt, "Wait")[3] * 1.5);
+}
+
+#[test]
 fn from_900_points_a_cell_stays_on_one_line() {
     let sentence = "The deploy waits for the owner to approve the change before it starts on \
                     the box, and then it waits for the checks to pass on the exact commit.";
