@@ -1511,6 +1511,22 @@ pub fn execute_store_guarded(
 /// --not-a-gap` asks of the document it names.
 pub type OnBase<'a> = &'a dyn Fn(&str, &str) -> Result<bool, CliError>;
 
+fn page_check(stdin: &mut dyn Read) -> Result<Output, CliError> {
+    let mut text = String::new();
+    stdin.read_to_string(&mut text).map_err(CliError::Body)?;
+    let page = crate::pages::parse(text.as_bytes()).map_err(|errors| {
+        CliError::Usage(
+            errors
+                .iter()
+                .map(|e| format!("{}: {}", e.path, e.reason))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    })?;
+    let text = crate::pages::plain_text(&page)?;
+    Output::new(json!({"text": text}), text)
+}
+
 /// [`execute_store_guarded`] with `on_base`, the git read `yard unpark
 /// --not-a-gap` needs.
 pub fn execute_store_on(
@@ -1523,21 +1539,7 @@ pub fn execute_store_on(
 ) -> Result<Output, CliError> {
     match command {
         Command::Guide { topic } => guide::show(topic.as_deref()),
-        Command::Page { .. } => {
-            let mut text = String::new();
-            stdin.read_to_string(&mut text).map_err(CliError::Body)?;
-            let page = crate::pages::parse(text.as_bytes()).map_err(|errors| {
-                CliError::Usage(
-                    errors
-                        .iter()
-                        .map(|e| format!("{}: {}", e.path, e.reason))
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                )
-            })?;
-            let text = crate::pages::plain_text(&page);
-            Output::new(json!({"text": text}), text)
-        }
+        Command::Page { .. } => page_check(stdin),
         Command::Ticket { command } => ticket_command(command, store, config, stdin, guard),
         Command::Commitment { command } => commitment_command(command, store, config),
         Command::Lesson { command } => lessons::lesson_command(command, store, config),

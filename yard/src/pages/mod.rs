@@ -225,7 +225,7 @@ pub struct Refusal {
 }
 
 /// Render the validated page without executing or printing its SQL.
-pub fn plain_text(page: &Page) -> String {
+pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
     fn render(value: &serde_json::Value, lines: &mut Vec<String>) {
         match value {
             serde_json::Value::Object(map) => {
@@ -265,12 +265,9 @@ pub fn plain_text(page: &Page) -> String {
         lines.push(note.clone());
     }
     for part in &page.parts {
-        render(
-            &serde_json::to_value(part).expect("page parts serialize"),
-            &mut lines,
-        );
+        render(&serde_json::to_value(part)?, &mut lines);
     }
-    lines.join("\n")
+    Ok(lines.join("\n"))
 }
 
 /// Parse and validate a page without evaluating its queries.
@@ -645,7 +642,7 @@ mod tests {
     #[test]
     fn text_form_includes_written_figures_and_query_names() {
         let input = br#"{"v":1,"title":"Spending","queries":{"cost":"SELECT 1"},"parts":[{"type":"text","text":"Report"},{"type":"stats","items":[{"label":"Total","value":{"query":"cost","column":"amount"}}]},{"type":"bar_chart","id":"written","bars":[{"name":"A","value":12}]}]}"#;
-        let text = plain_text(&parse(input).unwrap());
+        let text = plain_text(&parse(input).unwrap()).unwrap();
         for expected in [
             "Spending",
             "Report",
