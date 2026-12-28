@@ -5,7 +5,7 @@ use super::*;
 use crate::store::LaneMove;
 
 /// The wait row's `detail` of a ticket a move would give work up for.
-pub const NO_SAVE: &str = "not moved: no save after the last job";
+pub(crate) const NO_SAVE: &str = "not moved: no save after the last job";
 
 /// What one pass reads once: the tickets taking a lane, and those waiting
 /// to, per host. A move updates it, so each lane is counted once.

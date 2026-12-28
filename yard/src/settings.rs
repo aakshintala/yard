@@ -27,10 +27,10 @@ mod approval;
 mod limits;
 mod repo;
 
-pub use approval::{decision_needed, set_decided};
+pub(crate) use approval::{decision_needed, set_decided};
 
 /// The longest `--why`, in bytes.
-pub const WHY_MAX: usize = 200;
+pub(crate) const WHY_MAX: usize = 200;
 
 /// The steps of `[models]` a set list may replace.
 const STEPS: [&str; 7] = [
@@ -120,7 +120,7 @@ const REPO_KEYS: [(&str, Bound); 17] = [
 ];
 
 /// The list of keys a refusal names.
-pub const LIST: &str = "models.<step> and models.<step>.<small|normal|deep> (steps: diagnose, \
+pub(crate) const LIST: &str = "models.<step> and models.<step>.<small|normal|deep> (steps: diagnose, \
      build, review, behaviour, questions, fix, verify), roles.<name>.model, \
      jobs.job_timeout_secs, jobs.check_timeout_secs, waits.alert_after_minutes, \
      waits.ci_minutes, parks.absent_minutes, service.host_alert_secs, \
@@ -196,9 +196,9 @@ fn kind_words() -> String {
 
 /// An operating key, read against the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Key {
+pub(crate) struct Key {
     /// As typed: `models.fix`.
-    pub name: String,
+    pub(crate) name: String,
     /// Its path in the file.
     path: Vec<String>,
     bound: Bound,
@@ -209,7 +209,7 @@ pub struct Key {
 impl Key {
     /// `name` as an operating key of `file`; refused, naming the list, when
     /// it is not one.
-    pub fn of(file: &Config, name: &str) -> Result<Key, String> {
+    pub(crate) fn of(file: &Config, name: &str) -> Result<Key, String> {
         let not_one =
             || format!("{name} is not an operating setting: yard set takes {LIST} (settings.md)");
         let key = |path: Vec<&str>, bound, tier| Key {
@@ -282,7 +282,7 @@ impl Key {
 
     /// Every operating key of `file`: the fixed ones, each step, each role
     /// with a table and each repo.
-    pub fn all(file: &Config) -> Vec<Key> {
+    pub(crate) fn all(file: &Config) -> Vec<Key> {
         let steps = STEPS.iter().map(|step| format!("models.{step}"));
         // A step whose tiers differ in the file is also set tier by tier,
         // so each tier's value is listed.
@@ -452,7 +452,7 @@ impl Key {
     }
 
     /// The key's bound in words.
-    pub fn bound(&self) -> String {
+    pub(crate) fn bound(&self) -> String {
         self.bound.words()
     }
 
@@ -460,7 +460,7 @@ impl Key {
     /// `input`): the control and the values it may reach, the same bound
     /// [`Key::value`] holds. `config` is the config in force, for the bound
     /// that follows another value (`console.files_max_total_bytes`).
-    pub fn input(&self, file: &Config, config: &Config) -> Value {
+    pub(crate) fn input(&self, file: &Config, config: &Config) -> Value {
         let models = || {
             pool(file)
                 .iter()
@@ -597,7 +597,7 @@ impl Key {
 /// The models a set list may name, each with its whole entry: the file's
 /// `[[models.pool]]`, then each other name the file's model lists give one
 /// entry ([`entry_of`]), in the file's order.
-pub fn pool(file: &Config) -> Vec<Model> {
+pub(crate) fn pool(file: &Config) -> Vec<Model> {
     let steps = STEPS.iter().filter_map(|step| step_of(file, step));
     let roles = file
         .roles
@@ -665,7 +665,7 @@ fn written(value: &toml::Value) -> Option<String> {
 /// The file's entry for `model`: its `[[models.pool]]` row, else the one
 /// entry every list of the file gives it. A name the file does not hold is
 /// refused, and so is one whose entries differ with no pool row.
-pub fn entry_of(file: &Config, model: &str) -> Result<Model, String> {
+pub(crate) fn entry_of(file: &Config, model: &str) -> Result<Model, String> {
     if let Some(entry) = file.models.pool.iter().find(|entry| entry.model == model) {
         return Ok(entry.clone());
     }
@@ -855,7 +855,7 @@ fn built(file: &Arc<Config>, rows: Vec<SettingRow>) -> Result<Arc<Config>, Strin
 /// check and start keep from happening) is logged and the last good config,
 /// or the file's, is used.
 #[inline(never)]
-pub fn in_force(file: &Config, store: &Store) -> Result<Config, StoreError> {
+pub(crate) fn in_force(file: &Config, store: &Store) -> Result<Config, StoreError> {
     let file = Arc::new(file.clone());
     read_in_force(&file, store, || file.clone()).map(Arc::unwrap_or_clone)
 }
@@ -901,32 +901,12 @@ fn read_in_force(
 
 /// The limits on a file a post carries, as the config in force sets them;
 /// the file's when the stored values cannot be read.
-pub fn file_limits(file: &Config, store: &Store) -> crate::store::FileLimits {
+pub(crate) fn file_limits(file: &Config, store: &Store) -> crate::store::FileLimits {
     match in_force(file, store) {
         Ok(config) => config.file_limits(),
         Err(error) => {
             eprintln!("yardd: reading the set values for a file's limits: {error}");
             file.file_limits()
-        }
-    }
-}
-
-/// What a launch is handed: a callback given the runner to use.
-pub type Launch<'l> = &'l mut dyn FnMut(&dyn crate::ports::job_runner::JobRunner);
-
-/// A launch's runner source for [`crate::ports::job_runner::FreshJobs`]:
-/// each call reads the values in force now ([`in_force`]) and runs `build`
-/// with them; `false`, `build` not run, when no read has ever succeeded.
-pub fn fresh<'a>(
-    file: &'a Config,
-    store: &'a Store,
-    build: impl Fn(&Config, Launch<'_>) -> bool + 'a,
-) -> impl Fn(Launch<'_>) -> bool + 'a {
-    move |launch| match in_force(file, store) {
-        Ok(now) => build(&now, launch),
-        Err(error) => {
-            eprintln!("yardd: reading the set values for a launch: {error}");
-            false
         }
     }
 }
@@ -938,13 +918,13 @@ pub fn fresh<'a>(
 /// Returns the config in force. The file alone was checked by its load.
 /// A set value newly ignored while applying a file.
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct NewlyIgnored {
-    pub key: String,
-    pub reason: String,
+pub(crate) struct NewlyIgnored {
+    pub(crate) key: String,
+    pub(crate) reason: String,
 }
 
 /// Apply the file, returning newly ignored values and telling the chief once.
-pub fn at_start_with_ignored(
+pub(crate) fn at_start_with_ignored(
     file: &Config,
     store: &Store,
 ) -> Result<(Config, Vec<NewlyIgnored>), StoreError> {
@@ -984,7 +964,7 @@ pub fn at_start_with_ignored(
     Ok((config, ignored))
 }
 
-pub fn at_start(file: &Config, store: &Store) -> Result<Config, StoreError> {
+pub(crate) fn at_start(file: &Config, store: &Store) -> Result<Config, StoreError> {
     at_start_with_ignored(file, store).map(|(config, _)| config)
 }
 
@@ -1072,7 +1052,7 @@ pub fn set(
 /// `yard set --dry-run` for a repo's key: every check [`set`] makes but
 /// `--why` and decision approval, writing nothing. The two lines are the state now and
 /// the state asked for, each written from the value as yard parsed it.
-pub fn dry_run(
+pub(crate) fn dry_run(
     file: &Config,
     store: &Store,
     name: &str,
@@ -1145,7 +1125,7 @@ fn loads(file: &Config, name: &str, rows: &[SettingRow]) -> Result<(), String> {
 /// The set values that still win over keys of the file that `changed`
 /// (dotted names, as [`crate::config::live::changed_keys`] gives them):
 /// each key and who set it.
-pub fn shadowed(
+pub(crate) fn shadowed(
     file: &Config,
     store: &Store,
     changed: &[String],
@@ -1187,7 +1167,7 @@ pub fn shadowed(
 
 /// `yard settings`: each operating key with the value in force, the file's,
 /// and who set it, when and why, or why it is ignored.
-pub fn view(file: &Config, store: &Store) -> Result<Vec<Value>, StoreError> {
+pub(crate) fn view(file: &Config, store: &Store) -> Result<Vec<Value>, StoreError> {
     let rows = store.settings()?;
     let config = in_force(file, store)?;
     let mut keys = Key::all(file);
@@ -1262,7 +1242,7 @@ pub fn view(file: &Config, store: &Store) -> Result<Vec<Value>, StoreError> {
 /// name, a list), or the text `yard settings` shows when it is not one
 /// TOML value; `set_by`, `why` and `at` are null for the file's value;
 /// `ignored` says why a stored value is not in force.
-pub fn operating(file: &Config, store: &Store) -> Result<Vec<Value>, StoreError> {
+pub(crate) fn operating(file: &Config, store: &Store) -> Result<Vec<Value>, StoreError> {
     let as_json = |text: &str| match parse_value(text) {
         Ok(value) => serde_json::to_value(value).unwrap_or_else(|_| json!(text)),
         Err(_) => json!(text),
@@ -1328,7 +1308,7 @@ fn console_key(name: &str) -> Option<Key> {
 
 /// A value the console sends as JSON (a whole number, a name, or a list of
 /// them), as the TOML text `yard set` takes; `None` for anything else.
-pub fn toml_text(value: &Value) -> Option<String> {
+pub(crate) fn toml_text(value: &Value) -> Option<String> {
     match value {
         Value::Number(n) => n.as_i64().map(|n| n.to_string()),
         Value::String(text) => serde_json::to_string(text).ok(),
@@ -1509,7 +1489,7 @@ fn shown(config: &Config, key: &Key) -> String {
 /// `yard settings` as text: one line a key, `<key> = <value>`, then the
 /// file's when a set value is in force, who set it, when and why, or why
 /// it is ignored.
-pub fn text(rows: &[Value], now: crate::types::Timestamp) -> String {
+pub(crate) fn text(rows: &[Value], now: crate::types::Timestamp) -> String {
     let mut lines = Vec::new();
     for row in rows {
         let key = row["key"].as_str().unwrap_or_default();

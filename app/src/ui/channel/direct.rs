@@ -5,24 +5,23 @@
 //! screen, at its own place in time (D-998-1). A thread split out of it stays an entry with its
 //! fold, at its root's `at` (D-844-1).
 
-use rune::{El, Tx, col, el, row, text};
+use rune::{El, col, el, row, text};
 use rune_kit::markdown::MissingImage;
 use rune_kit::{Kit, Markdown};
 
 use super::entry::{entry_with, marked_sign};
-use super::{Channel, find, hm, home, keep, mark_of};
+use super::{Channel, find, hm, home, mark_of};
 use crate::client::nav::Nav;
 use crate::client::thread::{self, Post};
 use crate::client::topics::{DmThread, Page, Row};
 use crate::client::{Fetch, ReadError};
 use crate::ui::about;
-use crate::ui::attach::Target;
 use crate::ui::post_actions::{self, At};
-use crate::ui::{Fit as _, Screen, State, links};
+use crate::ui::{Fit as _, State, links};
 
 /// What a read of the standing topic found: its top-level posts after the root.
 pub(super) struct Standing {
-    pub posts: Result<Vec<Post>, ReadError>,
+    pub(crate) posts: Result<Vec<Post>, ReadError>,
 }
 
 /// Reads the standing topic `page` names, when it names one. It tells `yardd` nothing: the owner
@@ -174,7 +173,7 @@ pub(super) enum Item<'a> {
 }
 
 impl Item<'_> {
-    pub fn at(&self) -> i64 {
+    pub(crate) fn at(&self) -> i64 {
         match self {
             Item::Thread(r) => r.at,
             Item::Message(p) => p.at,
@@ -368,28 +367,6 @@ fn alone(
     post_actions::wrap(at, label, out, k)
 }
 
-/// Quote on selected text of a message: `quote` goes after what the role's box holds, with an
-/// empty line between and the caret after it, and the box takes focus. The box replies in the
-/// standing topic and carries no `reply_to`.
-pub(in crate::ui) fn add_quote(st: &mut State, quote: &str, tx: &mut Tx) {
-    let Some(c) = find(st) else {
-        return;
-    };
-    let text = c.draft.text();
-    let tail = text.len() - text.trim_end_matches('\n').len();
-    if !text.is_empty() {
-        let gap = "\n".repeat(2usize.saturating_sub(tail));
-        c.draft.append(&gap);
-    }
-    c.draft.append(quote);
-    keep(st);
-    // On the iPhone the box is a line standing for the field until it is the focused one.
-    if st.device.phone && matches!(st.top(), Screen::Channel(_)) {
-        st.boxed = Some(Target::NewThread);
-    }
-    tx.focus("compose-text", true);
-}
-
 /// A post's text as the thread draws it: Markdown, with each reference a link to its thing.
 pub(super) fn markdown(p: &Post, at: At, nav: Option<&Nav>, k: &Kit) -> El {
     markdown_text(&p.text, p.repo.as_deref(), at, nav, k)
@@ -415,7 +392,7 @@ pub(super) fn markdown_text(
                     .html_as_text(true)
                     .wrap_anywhere(true)
                     .missing_image(MissingImage::AltText)
-                    .selectable(!post_actions::phone())
+                    .selectable(!post_actions::phone() || at.entry)
                     .on_link_tx(links::press),
                 &shown,
                 k,

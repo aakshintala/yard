@@ -10,8 +10,9 @@ needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 4"
 - "4" 277 121 7 12 bg=#000000 ink=#e0a060
 recent "" 0 145 300 36 bg=#000000 ink=#e0e0e0 label="Recent"
 - "Recent" 16 153 43 20 bg=#000000 ink=#e0e0e0
-- "Channels" 0 181 300 32 bg=#202020 ink=#e0e0e0
-- "General" 48 221 221 20 bg=#202020 ink=#e0e0e0
+- "Channels" 0 181 300 32 bg=#000000 ink=#c0c0c0
+- "General" 48 221 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 225 5 12 bg=#000000 ink=#e0e0e0
 - "Eval" 48 257 221 20 bg=#202020 ink=#e0e0e0
 - "Identities" 48 293 221 20 bg=#202020 ink=#e0e0e0
 - "Fiber cutover" 48 329 236 20 bg=#202020 ink=#e0e0e0
@@ -61,13 +62,9 @@ new-replies "" 571 101 137 24 bg=#000000 ink=#e0e0e0 label="1 unread thread"
 compose "" 313 563 766 138 bg=#000000 ink=#e0e0e0
 compose-text "" 315 609 762 34 bg=#000000 ink=#c0c0c0
 compose-send "" 1021 642 44 44 bg=#606060 ink=#000000 label="Send"
-glance-panel "" 61 173 336 487 bg=#202020 ink=#e0e0e0 label="System"
-- "System" 61 173 50 21 bg=#202020 ink=#e0e0e0
-panel-word "running" 119 174 47 20 bg=#202020 ink=#e0e0e0
-panel-attention "" 61 210 336 82 bg=#202020 ink=#e0e0e0
-- "Needs attention" 61 210 336 12 bg=#202020 ink=#e0e0e0
-- "Codex Weekly runs out Fri afternoon, 3 days before it resets" 85 230 312 40 bg=#202020 ink=#e0e0e0
-- "Work goes to the other subscriptions first." 85 272 312 12 bg=#202020 ink=#e0e0e0
+glance-panel "" 61 271 336 389 bg=#202020 ink=#e0e0e0 label="System"
+- "System" 61 271 50 21 bg=#202020 ink=#e0e0e0
+panel-word "running" 119 272 47 20 bg=#202020 ink=#e0e0e0
 panel-fuel "" 61 308 336 232 bg=#202020 ink=#e0e0e0
 - "Fuel" 61 308 336 12 bg=#202020 ink=#e0e0e0
 - "Claude" 61 326 336 20 bg=#202020 ink=#e0e0e0

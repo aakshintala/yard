@@ -13,7 +13,7 @@ use std::time::Duration;
 /// One flag, not a count: any number of raises before the next tick is
 /// taken make one woken tick.
 #[derive(Default)]
-pub struct Wake {
+pub(crate) struct Wake {
     raised: Mutex<bool>,
     changed: Condvar,
     /// Threads inside [`Wake::wait`] now.
@@ -22,25 +22,25 @@ pub struct Wake {
 
 impl Wake {
     /// Ask for a tick soon. Cheap, never blocks on the dispatcher.
-    pub fn raise(&self) {
+    pub(crate) fn raise(&self) {
         *self.raised.lock().unwrap_or_else(PoisonError::into_inner) = true;
         self.changed.notify_all();
     }
 
     /// Whether a wake is waiting to be taken.
-    pub fn raised(&self) -> bool {
+    pub(crate) fn raised(&self) -> bool {
         *self.raised.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Clear the flag as a tick is about to run: a raise after this makes
     /// another tick.
-    pub fn take(&self) -> bool {
+    pub(crate) fn take(&self) -> bool {
         std::mem::take(&mut *self.raised.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// Wait up to `most`, returning early once the flag is raised; at once
     /// when it already is.
-    pub fn wait(&self, most: Duration) {
+    pub(crate) fn wait(&self, most: Duration) {
         let raised = self.raised.lock().unwrap_or_else(PoisonError::into_inner);
         // Counted under the lock: a thread seeing the count then raising
         // finds this one blocked in the condition variable, not before it.
@@ -55,7 +55,7 @@ impl Wake {
     /// How many threads are blocked in [`Wake::wait`]; a test uses it to
     /// raise only once the wait has begun.
     #[cfg(test)]
-    pub fn waiters(&self) -> usize {
+    pub(crate) fn waiters(&self) -> usize {
         self.waiting.load(Ordering::SeqCst)
     }
 }

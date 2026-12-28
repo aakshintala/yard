@@ -9,6 +9,7 @@
 //! once, a `wait` or `run` in progress among them; one over the cap gets an
 //! error answer and is closed.
 
+use crate::ports::github::reader::reading;
 use std::io::{BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
@@ -46,7 +47,7 @@ mod status_history;
 
 pub use client::{ask, ask_url, ask_url_within, ask_within, park_bundle};
 pub use failure::{Failure, FailureCode};
-pub use status::{gh_token, settings, status};
+pub(crate) use status::{gh_token, settings, status};
 
 pub(super) use checks::deploying_text;
 use checks::{
@@ -58,7 +59,7 @@ use status::record_gh_token;
 
 /// How a Unix-socket peer is named in the drop log before its token is read
 /// (`docs/contracts.md`, "Dropped connections").
-pub const UNIX: &str = "unix";
+pub(crate) const UNIX: &str = "unix";
 
 /// The address part of a network peer's `ip:port`.
 pub(super) fn from_ip(from: &str) -> &str {
@@ -703,6 +704,7 @@ impl Server {
             let config = self.config.get();
             let store = Store::open_configured(&config, self.clock.clone())?;
             crate::conductor::check_ci_ended_add(&store, &config, when, |repo, pr| {
+                let _reading = reading("service::check_ci_ended");
                 Ok::<_, CliError>(self.lanes.ticket_pr_snapshot(repo, pr)?)
             })?;
             crate::conductor::check_main_green_add(&config, when, |repo, shas, counted| {

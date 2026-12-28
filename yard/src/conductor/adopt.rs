@@ -1,6 +1,7 @@
 //! `yard adopt`: take a head a role pushed by hand as the ticket's pushed
 //! head, after a `head_moved` park.
 
+use crate::ports::github::reader::reading;
 use serde_json::json;
 
 use super::drive::ConductorError;
@@ -62,6 +63,7 @@ pub fn adopt(
     git.current_head(worktree)?;
     // GitHub's head is read once: every later step uses this commit, never
     // the branch name.
+    let _reading = reading("conductor::adopt");
     let shown = github.fetch_pr(&repo, pr)?.head;
     let check = || check(git, ticket, worktree, pushed, &shown, rewritten);
     let Checked { head, descends } = check()?;

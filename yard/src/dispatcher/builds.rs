@@ -43,22 +43,22 @@ pub(super) enum Idle {
 /// A worktree whose build output has not been cleared since its last job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct IdleWorktree {
-    pub ticket: TicketId,
-    pub host: String,
-    pub idle: Idle,
+    pub(crate) ticket: TicketId,
+    pub(crate) host: String,
+    pub(crate) idle: Idle,
     /// When it closed or parked; for a waiting one, its last job's end.
-    pub since: Timestamp,
+    pub(crate) since: Timestamp,
     /// When its last job ended, or the worktree was made if none has.
-    pub last_end: Timestamp,
+    pub(crate) last_end: Timestamp,
     /// Its repo's `park_clean`: the directories a clear deletes; unset, every
     /// tagged `target` at any depth.
-    pub paths: Option<Vec<String>>,
+    pub(crate) paths: Option<Vec<String>>,
     /// Its repo's `park_clean_after`: how long a park keeps them.
-    pub after: Duration,
+    pub(crate) after: Duration,
     /// Each `build.cleared` since its last job ended: its `why`, when, and
     /// how many listed paths it left whole (`left`, absent when none), and
     /// whether it came after the park record of the current run of stops.
-    pub cleared: Vec<(String, Timestamp, u64, bool)>,
+    pub(crate) cleared: Vec<(String, Timestamp, u64, bool)>,
 }
 
 impl IdleWorktree {
@@ -240,15 +240,16 @@ fn standing(
 
 /// Deletes the build output at the given paths in a ticket's worktree:
 /// each path cleared or skipped.
-pub type ClearFn<'a> = dyn Fn(TicketId, Option<&[String]>) -> Result<Vec<ClearedPath>, String> + 'a;
+pub(crate) type ClearFn<'a> =
+    dyn Fn(TicketId, Option<&[String]>) -> Result<Vec<ClearedPath>, String> + 'a;
 
 /// Deletes idle worktrees' build output at the paths given, through
 /// `clear` (each path cleared or skipped), and records each clear.
-pub struct Clearing<'a> {
-    pub store: &'a Store,
-    pub config: &'a Config,
-    pub shared: &'a Shared,
-    pub clear: &'a ClearFn<'a>,
+pub(crate) struct Clearing<'a> {
+    pub(crate) store: &'a Store,
+    pub(crate) config: &'a Config,
+    pub(crate) shared: &'a Shared,
+    pub(crate) clear: &'a ClearFn<'a>,
 }
 
 impl Clearing<'_> {
@@ -262,7 +263,7 @@ impl Clearing<'_> {
     }
 
     /// Clear what the timed rule says is due at `now`.
-    pub fn timed(&self, now: Timestamp) {
+    pub(crate) fn timed(&self, now: Timestamp) {
         let idle = match idle_worktrees(self.store, self.config, &self.busy()) {
             Ok(idle) => idle,
             Err(error) => {
@@ -283,7 +284,7 @@ impl Clearing<'_> {
     /// first. Each clear counts its bytes in the reading of each host on
     /// the same disk ([`sharing_disk`]), which a heartbeat replaces, so it
     /// stops as soon as the disk is back above.
-    pub fn low_disk(&self, host: &str) {
+    pub(crate) fn low_disk(&self, host: &str) {
         let slots = self.shared.slots(host);
         let low = || slots.gauges().is_some_and(|gauges| gauges.below_clear());
         if !low() || !connected(self.config, self.shared, host) {

@@ -12,7 +12,7 @@ use crate::ui::{Screen, State};
 pub(super) const LIT: f64 = 2.0;
 
 /// Opens thread `id` at `post`: the thread drawn on top goes there at once, any other opens.
-pub fn open_at(st: &mut State, origin: String, id: u64, title: String, post: u64) {
+pub(crate) fn open_at(st: &mut State, origin: String, id: u64, title: String, post: u64) {
     super::open_with(st, origin, id, title, None, Some(post));
 }
 

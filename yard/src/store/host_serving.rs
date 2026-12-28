@@ -13,28 +13,32 @@ use crate::types::Timestamp;
 /// How long a host serves none of the ready repos before the condition
 /// opens: longer than a worker's first heartbeat and repo scan. A constant,
 /// not a setting (D-820-1).
-pub const SERVES_NONE_AFTER_MS: i64 = 10 * 60 * 1000;
+pub(crate) const SERVES_NONE_AFTER_MS: i64 = 10 * 60 * 1000;
 
 /// The role the opening alert goes to.
 const TO: &str = "coordinator";
 
 /// The condition a connected host waits on while it serves none of the
 /// ready repos.
-pub fn serves_none_condition(host: &str) -> String {
+pub(crate) fn serves_none_condition(host: &str) -> String {
     format!("host:{host}:serves_none")
 }
 
 /// The host of a `host:<name>:serves_none` condition, or `None` for any
 /// other. Its alert is the one [`Store::serves_none_open`] sends, so the
 /// wait sweep passes it over.
-pub fn serves_none_host(name: &str) -> Option<&str> {
+pub(crate) fn serves_none_host(name: &str) -> Option<&str> {
     name.strip_prefix("host:")?.strip_suffix(":serves_none")
 }
 
 impl Store {
     /// Since when `host` has served none of the ready repos: `now` when it
     /// had not been marked, else the time kept, which survives a restart.
-    pub fn serves_none_since(&self, host: &str, now: Timestamp) -> Result<Timestamp, StoreError> {
+    pub(crate) fn serves_none_since(
+        &self,
+        host: &str,
+        now: Timestamp,
+    ) -> Result<Timestamp, StoreError> {
         let conn = &self.conn;
         conn.execute(
             "INSERT OR IGNORE INTO host_serves_none_since (host, since) VALUES (?1, ?2)",
@@ -49,7 +53,7 @@ impl Store {
     }
 
     /// Forget `host`'s mark: it serves a ready repo, or has no free lane.
-    pub fn serves_none_clear(&self, host: &str) -> Result<(), StoreError> {
+    pub(crate) fn serves_none_clear(&self, host: &str) -> Result<(), StoreError> {
         self.conn.execute(
             "DELETE FROM host_serves_none_since WHERE host = ?1",
             params![host],
@@ -62,7 +66,7 @@ impl Store {
     /// coordinator one alert naming the host, the repos and the reason, in
     /// one transaction. Returns whether it opened: a condition already open
     /// keeps its alert and sends none.
-    pub fn serves_none_open(&self, host: &str, detail: &str) -> Result<bool, StoreError> {
+    pub(crate) fn serves_none_open(&self, host: &str, detail: &str) -> Result<bool, StoreError> {
         let name = serves_none_condition(host);
         self.joined(|| {
             let open = self

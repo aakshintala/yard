@@ -71,27 +71,27 @@ impl LiveJobRunner {
 
     /// This runner with `[hosts.<name>] build_threads` as given, for a host
     /// that runs in `yardd` (repos.md, Amendment 2026-12-12).
-    pub fn with_build_threads(mut self, build_threads: Option<u32>) -> LiveJobRunner {
+    pub(crate) fn with_build_threads(mut self, build_threads: Option<u32>) -> LiveJobRunner {
         self.build_threads = build_threads;
         self
     }
 
     /// This runner with `[hosts.<name>] send_mid_run` as given: false
     /// answers every `send` `ended` (`docs/design/harness.md` section 2).
-    pub fn with_send_mid_run(mut self, send_mid_run: bool) -> LiveJobRunner {
+    pub(crate) fn with_send_mid_run(mut self, send_mid_run: bool) -> LiveJobRunner {
         self.send_mid_run = send_mid_run;
         self
     }
 
     /// This runner with `[hosts.<name>] test_threads` as given, for a host
     /// that runs in `yardd` (worker.md section 6c).
-    pub fn with_test_threads(mut self, test_threads: u32) -> LiveJobRunner {
+    pub(crate) fn with_test_threads(mut self, test_threads: u32) -> LiveJobRunner {
         self.test_threads = test_threads;
         self
     }
 
     /// This runner for `yardd`: its jobs end through `yard job end`.
-    pub fn through_tool(mut self) -> LiveJobRunner {
+    pub(crate) fn through_tool(mut self) -> LiveJobRunner {
         self.through_tool = true;
         self
     }
@@ -99,19 +99,19 @@ impl LiveJobRunner {
     /// This runner sharing `tokens` with others, so a runner made to wait on a
     /// check finds the token the one that launched it was given.
     /// Share output identities among the worker's per-call runners.
-    pub fn with_output_roots(mut self, roots: OutputRoots) -> LiveJobRunner {
+    pub(crate) fn with_output_roots(mut self, roots: OutputRoots) -> LiveJobRunner {
         self.output_roots = roots;
         self
     }
 
     /// This runner sharing `base_runs` with others, as
     /// [`Self::with_tokens`] does tokens.
-    pub fn with_base_runs(mut self, base_runs: BaseRuns) -> LiveJobRunner {
+    pub(crate) fn with_base_runs(mut self, base_runs: BaseRuns) -> LiveJobRunner {
         self.base_runs = base_runs;
         self
     }
 
-    pub fn with_tokens(mut self, tokens: Tokens) -> LiveJobRunner {
+    pub(crate) fn with_tokens(mut self, tokens: Tokens) -> LiveJobRunner {
         self.tokens = tokens;
         self
     }
@@ -186,7 +186,7 @@ impl LiveJobRunner {
     }
 
     /// The root of the job dirs.
-    pub fn state(&self) -> &Path {
+    pub(crate) fn state(&self) -> &Path {
         &self.config.state
     }
 
@@ -196,7 +196,8 @@ impl LiveJobRunner {
     }
 
     /// The `PATH` model jobs and the check run with.
-    pub fn path(&self) -> &std::ffi::OsStr {
+    #[cfg(test)]
+    pub(crate) fn path(&self) -> &std::ffi::OsStr {
         &self.config.path
     }
 
@@ -229,7 +230,7 @@ impl LiveJobRunner {
 
     /// The pick as on a host that refuses the harnesses `refused`: an entry
     /// whose harness it refuses is passed over, with that reason.
-    pub fn pick_refusing(&self, spec: &JobSpec, refused: &[String]) -> Option<Pick> {
+    pub(crate) fn pick_refusing(&self, spec: &JobSpec, refused: &[String]) -> Option<Pick> {
         // A pipeline node's `models` names the step whose list the job walks.
         let key = spec.models.unwrap_or(spec.kind);
         let lists = |tier| self.config.models.get(&(key, tier)).map(Vec::as_slice);
@@ -878,12 +879,12 @@ impl LiveJobRunner {
 
     /// The harness the job under `key` was ordered on, where its order is on
     /// record.
-    pub fn harness_name(&self, key: &str) -> Option<String> {
+    pub(crate) fn harness_name(&self, key: &str) -> Option<String> {
         ordered_harness(&self.dir(key)).map(|picked| picked.name)
     }
 
     /// The harness that serves `model` now.
-    pub fn serving_harness(&self, model: &str) -> Option<String> {
+    pub(crate) fn serving_harness(&self, model: &str) -> Option<String> {
         let now = self.config.harness.serving(model)?;
         Some(now.name.clone())
     }

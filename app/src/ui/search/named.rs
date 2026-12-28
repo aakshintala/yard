@@ -21,7 +21,7 @@ const FIRST: usize = 5;
 
 /// A channel or a role whose name holds the words.
 #[derive(Clone, PartialEq)]
-pub struct Named {
+pub(crate) struct Named {
     pub(super) place: channel::Place,
     name: String,
     face: Face,
