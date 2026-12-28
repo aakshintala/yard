@@ -6,7 +6,7 @@ use emojis::Emoji;
 /// The emoji whose name holds every word of `search`, in Unicode's order. An empty search lists
 /// each emoji once, with no skin-tone variant of it; a word finds the variants too, so "thumbs up
 /// light" finds 👍🏻.
-pub fn find(search: &str) -> Vec<(&'static str, &'static str)> {
+pub(crate) fn find(search: &str) -> Vec<(&'static str, &'static str)> {
     let words: Vec<String> = search.split_whitespace().map(str::to_lowercase).collect();
     let all = emojis::iter().flat_map(|e| -> Vec<&'static Emoji> {
         match e.skin_tones() {

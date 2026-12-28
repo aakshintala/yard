@@ -46,7 +46,7 @@ mod status_history;
 
 pub use client::{ask, ask_url, ask_url_within, ask_within, park_bundle};
 pub use failure::{Failure, FailureCode};
-pub use status::{gh_token, settings, status};
+pub(crate) use status::{gh_token, settings, status};
 
 pub(super) use checks::deploying_text;
 use checks::{
@@ -58,7 +58,7 @@ use status::record_gh_token;
 
 /// How a Unix-socket peer is named in the drop log before its token is read
 /// (`docs/contracts.md`, "Dropped connections").
-pub const UNIX: &str = "unix";
+pub(crate) const UNIX: &str = "unix";
 
 /// The address part of a network peer's `ip:port`.
 pub(super) fn from_ip(from: &str) -> &str {
@@ -1107,10 +1107,25 @@ impl Server {
                 if !self.config.get().role_names().contains(&role.as_str()) {
                     return Err(CliError::Service(format!("no role is named {role}")));
                 }
-                // debt: no role activation runs through yardd's job runner
-                // until roles.md R5's runner; then this cancels the role's
-                // running one. Upgrade with R5, as the console's button.
-                Err(CliError::Service(format!("{role} has nothing running")))
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                let text = format!("Restarting {role}");
+                let count = store.joined(|| {
+                    let count = store.restart_role_activations(role)?;
+                    if count != 0 {
+                        store.action_post(&caller.actor.name(), None, &text)?;
+                    }
+                    Ok::<_, StoreError>(count)
+                })?;
+                if count == 0 {
+                    return Err(CliError::Service(format!("{role} has nothing running")));
+                }
+                Ok(Output {
+                    value: json!({"ok": true, "text": text}),
+                    text,
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                })
             }
             Command::Restart {
                 command: RestartCommand::Workers,

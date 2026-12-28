@@ -31,15 +31,15 @@ use crate::client::topics;
 /// A post an action is on: a post in thread `thread`, or a channel entry's root, whose post is
 /// the thread's own id.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct At {
-    pub thread: u64,
-    pub post: u64,
-    pub entry: bool,
+pub(crate) struct At {
+    pub(crate) thread: u64,
+    pub(crate) post: u64,
+    pub(crate) entry: bool,
     /// The root of a thread that is not Direct, which has no Reply (`Thread::is_root`).
-    pub root: bool,
+    pub(crate) root: bool,
     /// A message of a role's standing topic, drawn on the role's page (app.md, Direct): Reply
     /// opens a thread rooted at it (D-998-1), and Quote writes into the page's box.
-    pub direct: bool,
+    pub(crate) direct: bool,
 }
 
 impl At {
@@ -53,9 +53,9 @@ impl At {
 }
 
 /// What the actions keep on the state.
-pub struct Acts {
+pub(crate) struct Acts {
     /// The swipe of each row and the one whose menu is open.
-    pub swipe: SwipeState<At>,
+    pub(crate) swipe: SwipeState<At>,
     /// The post under the pointer.
     hover: Option<At>,
     /// The post focus is in.
@@ -83,13 +83,13 @@ pub struct Acts {
     pub(crate) file_press: Option<crate::ui::image::remove::Pressed>,
     /// What was shared and copied, for tests: Rune keeps its own records to itself.
     #[cfg(test)]
-    pub shared: Vec<String>,
+    pub(crate) shared: Vec<String>,
     #[cfg(test)]
-    pub copied: Vec<String>,
+    pub(crate) copied: Vec<String>,
 }
 
 impl Acts {
-    pub fn new() -> Acts {
+    pub(crate) fn new() -> Acts {
         Acts {
             swipe: SwipeState::new(),
             hover: None,
@@ -1466,7 +1466,7 @@ const QUOTE_CAP: usize = 2000;
 
 /// `words` as a Markdown quote: each line after `> `, then an empty line. Over 2,000 bytes it
 /// is cut at the last line end that leaves room for `> …`, else at the last whole character.
-pub fn quote(words: &str) -> String {
+pub(crate) fn quote(words: &str) -> String {
     let mut out = String::new();
     for line in words.trim_end_matches('\n').lines() {
         let next = format!("> {line}\n");
@@ -1491,7 +1491,7 @@ pub fn quote(words: &str) -> String {
 
 /// What Share… hands the system: the words whole as a quote, then who said them and where. The
 /// 2,000 bytes `quote` takes are the reply box's limit, not the share sheet's.
-pub fn share_text(words: &str, name: &str, place: &str) -> String {
+pub(crate) fn share_text(words: &str, name: &str, place: &str) -> String {
     let mut out = String::new();
     for line in words.trim_end_matches('\n').lines() {
         out.push_str(&format!("> {line}\n"));
@@ -1500,12 +1500,12 @@ pub fn share_text(words: &str, name: &str, place: &str) -> String {
 }
 
 /// A post's address in the console.
-pub fn link(origin: &str, thread: u64, post: u64) -> String {
+pub(crate) fn link(origin: &str, thread: u64, post: u64) -> String {
     format!("{origin}/#inbox/topic/{thread}/post/{post}")
 }
 
 /// The box Forward fills: the quote, an empty line, and the line that links the original.
-pub fn forwarded(quote: &str, name: &str, place: &str, link: &str) -> String {
+pub(crate) fn forwarded(quote: &str, name: &str, place: &str, link: &str) -> String {
     format!("{quote}[Forwarded from {name} in {place}]({link})")
 }
 

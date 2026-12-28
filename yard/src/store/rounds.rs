@@ -12,15 +12,15 @@ use crate::types::{TicketId, Timestamp};
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RoundsReport {
     /// Tickets whose `merge.done` is in the window.
-    pub tickets: u32,
+    pub(crate) tickets: u32,
     /// Tickets by fix-round count: 0, 1, 2, 3, 4 or more.
-    pub per_ticket: [u32; 5],
+    pub(crate) per_ticket: [u32; 5],
     /// Every fix round of those tickets, one that was sent no findings (a CI
     /// fix) included: the denominator of a cause's share.
-    pub fix_rounds: u32,
+    pub(crate) fix_rounds: u32,
     /// Rounds by cause: a round sent `n` findings gives 1/`n` to each one's
     /// cause. A round sent none (a CI fix) gives nothing.
-    pub by_cause: Vec<(Cause, f64)>,
+    pub(crate) by_cause: Vec<(Cause, f64)>,
     /// The rounds of those tickets at the `fix_ci` node: a `fix.done` of
     /// node `fix_ci` and a `fix_ci.flake` each count one
     /// (`docs/design/ci-throughput.md`, section 7, measure 3).
@@ -29,19 +29,19 @@ pub struct RoundsReport {
 
 /// One park reason's line of `parks[]` (`docs/design/parks.md`, section 5).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParkStat {
-    pub reason: String,
+pub(crate) struct ParkStat {
+    pub(crate) reason: String,
     /// Parks with this reason that began in the window.
-    pub count: u32,
+    pub(crate) count: u32,
     /// Median and 90th percentile length, nearest rank, whole seconds; an
     /// open park runs to now.
-    pub median_secs: i64,
-    pub p90_secs: i64,
+    pub(crate) median_secs: i64,
+    pub(crate) p90_secs: i64,
     /// Repeats over `count`, in whole percent: a repeat is a park whose
     /// ticket had an earlier, ended park with the same reason.
-    pub repeat_share: i64,
+    pub(crate) repeat_share: i64,
     /// The lengths summed, whole seconds: the ticket-hours of the reason.
-    pub total_secs: i64,
+    pub(crate) total_secs: i64,
 }
 
 /// The records that make a merge assisted when they fall between its claim
@@ -56,7 +56,7 @@ pub struct ParkStat {
 /// (`yard note`) writes no event either; [`Store::unassisted`] counts it.
 /// A `parked` at `plan_review`, and the plain `unparked` that accepts it,
 /// are not counted (D-1260-1).
-pub const ASSISTED: &[&str] = &[
+pub(crate) const ASSISTED: &[&str] = &[
     "parked",
     crate::dispatcher::SPEND_STOPPED,
     crate::dispatcher::UNPARKED,
@@ -77,22 +77,22 @@ pub const ASSISTED: &[&str] = &[
 /// One line of `round_models[]` of `GET /api/rounds` (`docs/design/models.md`,
 /// section 5): the model an author job of a merged ticket was picked on.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RoundModel {
-    pub ticket: TicketId,
+pub(crate) struct RoundModel {
+    pub(crate) ticket: TicketId,
     /// 0 for a build, `n` for fix round `n`.
-    pub round: u32,
-    pub model: Option<String>,
-    pub provider: Option<String>,
+    pub(crate) round: u32,
+    pub(crate) model: Option<String>,
+    pub(crate) provider: Option<String>,
     /// Whether the pick passed an entry over: not the list's first.
-    pub fallback: bool,
+    pub(crate) fallback: bool,
 }
 
 /// One park of a ticket; `start` and `end` are in milliseconds.
 pub(super) struct Park {
     pub reason: String,
-    pub start: i64,
+    pub(crate) start: i64,
     /// `None` while it is open.
-    pub end: Option<i64>,
+    pub(crate) end: Option<i64>,
 }
 
 /// The value at percentile `p` (of 100) of `sorted`, by nearest rank.
@@ -109,7 +109,7 @@ impl Store {
     /// (a ticket may close while parked), or to now while it is open; a
     /// `parked` record while the ticket is already parked is the same park.
     /// A `spend.stopped` is no park here: `unassisted` counts it.
-    pub fn park_report(&self, since: Timestamp) -> Result<Vec<ParkStat>, StoreError> {
+    pub(crate) fn park_report(&self, since: Timestamp) -> Result<Vec<ParkStat>, StoreError> {
         let now = self.now().0;
         // Per reason: each park's length in ms, and how many were repeats.
         let mut by_reason: Vec<(String, Vec<i64>, u32)> = Vec::new();
@@ -206,7 +206,7 @@ impl Store {
     /// the tickets whose `merge.done` is since `since`, how many have no
     /// [`ASSISTED`] record between their first `claim.done` (their first
     /// record, with none) and that merge; and how many tickets that is of.
-    pub fn unassisted(&self, since: Timestamp) -> Result<(u32, u32), StoreError> {
+    pub(crate) fn unassisted(&self, since: Timestamp) -> Result<(u32, u32), StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT DISTINCT ticket_id FROM events WHERE name = 'merge.done' AND at >= ?1",
         )?;
@@ -269,7 +269,7 @@ impl Store {
     /// `fix.done` (its `round`, else its place among the fixes) in record
     /// order, with the model, provider and fallback of the job it names, as
     /// the job's row and its latest `job.model_picked` record them.
-    pub fn round_models(&self, since: Timestamp) -> Result<Vec<RoundModel>, StoreError> {
+    pub(crate) fn round_models(&self, since: Timestamp) -> Result<Vec<RoundModel>, StoreError> {
         let mut tickets = self.conn.prepare(
             "SELECT DISTINCT ticket_id FROM events WHERE name = 'merge.done' AND at >= ?1
              ORDER BY ticket_id",

@@ -38,7 +38,7 @@ pub enum ReportCommand {
 impl ReportCommand {
     /// The name the row is kept under, for the check against the caller's
     /// token.
-    pub fn claimed(&self) -> &str {
+    pub(crate) fn claimed(&self) -> &str {
         match self {
             ReportCommand::Write { from, .. } => from,
         }

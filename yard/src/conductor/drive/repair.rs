@@ -324,6 +324,7 @@ impl Conductor<'_> {
                     commit: head.clone(),
                     failed,
                     check_failed: Vec::new(),
+                    carried: false,
                 };
                 self.append(ticket.id, &event)?;
             }
@@ -503,12 +504,7 @@ impl Conductor<'_> {
                         // dies before the event repeats it.
                         if let Some(pr) = facts.pr {
                             let note = merge_note(&repairs);
-                            let body = self.pr_body(ticket, Some(&note))?;
-                            self.code_host.for_ticket(ticket.id).set_pr_body(
-                                &ticket.repo,
-                                pr,
-                                &body,
-                            )?;
+                            self.write_pr_body(ticket, pr, Some(&note))?;
                         }
                         let event = Event::MergeRepaired {
                             job,
