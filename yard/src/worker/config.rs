@@ -137,13 +137,15 @@ pub struct WorkerConfig {
     pub url: Option<String>,
     /// Optional: `true` for the review worker (identities.md ticket 6). It
     /// registers with `scope.review` under a `worker:review` token, asks
-    /// `url`, or else `socket`, for each review's fetch token, and its runner fetches each
-    /// review's head into a checkout under `worktrees`.
+    /// `socket` for each review's fetch token, and its runner fetches each
+    /// review's head into a checkout under `worktrees`. It must leave `url`
+    /// unset: `yardd` refuses this token over the network.
     #[serde(default)]
     pub(crate) review: bool,
     /// Optional, review worker only: `yardd`'s socket, which the worker asks
-    /// for each fetch token when `url` is unset. The worker's user is in the
-    /// socket's group; its runner's is not.
+    /// for each fetch token. A review worker must set it with `url` unset,
+    /// since `yardd` refuses its token over the network. The worker's user is
+    /// in the socket's group; its runner's is not.
     #[serde(default)]
     pub(crate) socket: Option<PathBuf>,
     /// Optional: where a review runner fetches a repo from, as

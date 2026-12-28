@@ -155,6 +155,8 @@ pub(crate) struct Brief {
     pub(crate) parts: Vec<Part>,
     /// The bytes of parts 1 to 3.
     pub(crate) stable_bytes: usize,
+    /// End of the common system prompt, when shorter than the tracked fixed part.
+    pub(crate) cache_bytes: Option<usize>,
     /// The matched lessons rendered, and those the budget cut.
     pub(crate) lessons_applied: Vec<i64>,
     pub(crate) lessons_left_out: Vec<i64>,
@@ -188,11 +190,20 @@ impl Brief {
     /// between [`FIXED_OPEN`] and [`FIXED_CLOSE`], then the rest.
     pub(crate) fn framed(&self) -> String {
         let text = self.text();
-        format!(
-            "{FIXED_OPEN}{}{FIXED_CLOSE}{}",
-            &text[..self.stable_bytes],
-            &text[self.stable_bytes..]
-        )
+        if let Some(end) = self.cache_bytes {
+            format!(
+                "{FIXED_OPEN}{}{FIXED_CLOSE}{FIXED_OPEN}{}{FIXED_CLOSE}{}",
+                &text[..end],
+                &text[end..self.stable_bytes],
+                &text[self.stable_bytes..]
+            )
+        } else {
+            format!(
+                "{FIXED_OPEN}{}{FIXED_CLOSE}{}",
+                &text[..self.stable_bytes],
+                &text[self.stable_bytes..]
+            )
+        }
     }
 }
 
@@ -303,10 +314,19 @@ pub(crate) fn triage_for(
     let text =
         std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let names = store.role_names().map_err(|error| error.to_string())?;
-    Ok(Triage {
-        text,
-        roles: role_lines(config, &names),
-    })
+    let mut roles = role_lines(config, &names);
+    if let Some(group) = config
+        .shared_charters
+        .values()
+        .find(|group| group.members.iter().any(|member| member == name))
+    {
+        for role in &mut roles {
+            if role.name != name && group.members.contains(&role.name) {
+                role.charter.clear();
+            }
+        }
+    }
+    Ok(Triage { text, roles })
 }
 
 /// The display names of the configured roles, each as its id and its name,
@@ -540,6 +560,7 @@ pub(crate) fn build_carrying(
     Ok(Brief {
         parts,
         stable_bytes,
+        cache_bytes: None,
         lessons_applied: applied,
         lessons_left_out: left_out,
         lessons_always,
@@ -573,6 +594,8 @@ pub(crate) fn restore(
     let about = about(store, subject)?;
     let part = restore_subject(store, role, brief, subject, &about)?;
     let mut brief = brief.clone();
+    // Restore the complete tracked state inside the summary-exclusion frame.
+    brief.cache_bytes = None;
     if let Some(slot) = brief.parts.iter_mut().find(|part| part.name == "Subject") {
         *slot = part;
     }

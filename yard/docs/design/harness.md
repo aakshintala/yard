@@ -375,7 +375,7 @@ The default tool set and accompanying text cost 17,296 tokens over Bash; the emp
 
 One settings file. Checked against the installed CLI (2.1.347): with two `--settings` flags only the last one is in force, the other's `autoMode` entries missing from `claude auto-mode config`; so an activation gets one file. `yardd` sends the built `autoMode` as the order's `auto_mode_settings`, and the worker writes it with `cleanupPeriodDays` (from `[session_log] keep_days`) as `settings.json` and passes no other `--settings`. A resume carries the same settings, since its reviewer needs them too. Every other job keeps the `--settings` that holds `cleanupPeriodDays` alone. With no user-scope `autoMode`, a `--settings` list replaces Claude Code's default list of that name rather than adding to it; the rules file's text, which is the owner's, decides what is kept.
 
-Where the fixed part goes. Claude Code marks a cache breakpoint at the end of the system prompt and at the last message only, so a prefix inside the first user message is never read from the cache by another session. The live runner splits the brief at the fixed part's closing line (`split_fixed` in `launch.rs`), sends the fixed part as the order's `system`, and the subject as the prompt. The worker writes `system` to `system.md` in the job directory and passes its absolute path. A resume carries no `system`: the session keeps the system prompt it started with. Checked against the real CLI: a session started with `--session-id` and `--append-system-prompt-file` naming a codeword, then resumed with `--resume` and no system flag, answered the codeword. A harness with no system prompt file gets `system` first in its prompt.
+Where the fixed part goes. For a shared-charter activation the first fixed frame contains the common preamble, authority and shared charter, and the following fixed frame contains the member's role part and lessons in the first prompt. The runner splits at the first frame; both frames are excluded from compaction summaries, and restore returns both pieces as fixed state. Other layouts keep their existing split. Claude Code marks a cache breakpoint at the end of the system prompt and at the last message only, so a prefix inside the first user message is never read from the cache by another session. The live runner splits the brief at the fixed part's closing line (`split_fixed` in `launch.rs`), sends the fixed part as the order's `system`, and the subject as the prompt. The worker writes `system` to `system.md` in the job directory and passes its absolute path. A resume carries no `system`: the session keeps the system prompt it started with. Checked against the real CLI: a session started with `--session-id` and `--append-system-prompt-file` naming a codeword, then resumed with `--resume` and no system flag, answered the codeword. A harness with no system prompt file gets `system` first in its prompt.
 
 Measured on a lane, one activation brief, call 1 (12-19):
 
@@ -400,6 +400,18 @@ A `status` activation (roles.md section 3, "The status note"; t-1181) launches l
 The repo's role writes one note per pack, so every pack is a fresh session (roles.md section 10, Sessions): a fixed part shared with the role's other activations is read from the cache, and the pack is the only part written. Measured on the live store: the first status activation (A-692, 2026-12-22 UTC, `claude-opus-5-6:medium`, a 15,116-byte brief) cost $0.12, under the $0.50 limit t-1181 set.
 
 ## What a role needs from its tool
+
+**Machine extension — decided, not built (t-2809):**
+[role-machines.md](role-machines.md), section 7, applies these capabilities and
+t-1818's config/doctor checks in the selected machine's actual role account.
+A program or login on yardd's host proves nothing about another machine.
+Preflight and the version activation check are keyed by host, role account,
+harness version and policy revision. Missing login, protected policy or a
+required safety check holds that placement; it never selects another account,
+login, harness or machine silently. Moves start fresh, copy no login or saved
+conversation, and retain store memory. The worker routes lifecycle and message
+calls to the role-account runner; harness drivers remain machine-independent.
+See that design's final section for implementation order and blockers.
 
 A role may run on any of six tools: Claude Code, Fiber, Grok Build, Codex, Pi and Antigravity. The person picks the tool, and yard never assumes a Claude login (t-1780). This section says what an activation needs from its tool, which needs have a fallback, how each tool meets them and what config refuses.
 
@@ -626,7 +638,7 @@ The harness crate's drivers are checked once a day with one real session each by
 | roles.md section 3, "An activation delegates" | Helper jobs are `yard job run` (section 1), from an activation, the chief or the owner token |
 | identities.md section 2 | The `owner` token, and who may run `yard job run` |
 | identities.md | A `--slot` helper's token, kind `yard_helper_` (section 1, With a build slot) |
-| roles.md section 6, "The cached block" | The brief's fixed part is the system prompt of an activation on Claude Code, launched stripped (An activation's launch) |
+| roles.md section 6, "The cached block" | The common fixed frame is the system prompt of an activation on Claude Code; shared members' role-specific frame follows in the first prompt (An activation's launch) |
 | roles.md section 1 | An activation on Claude Code launches with one `--settings` file holding the owner's auto-mode rules, the authority file and `cleanupPeriodDays` (An activation's launch) |
 | roles.md section 3, "The status note" | A `status` activation's prompt is its facts pack, and its fixed part is `briefs/status.md`, the authority file and the charter (A status activation's prompt) |
 | roles.md sections 1 and 10 | `auto_mode_rules` only for a role that can reach Claude Code; compactions a tool doesn't report (What a role needs from its tool) |
@@ -634,6 +646,7 @@ The harness crate's drivers are checked once a day with one real session each by
 | identities.md section 3, "yardd's host (a Mac)" | Which tools can log in for a role there without a Keychain |
 | eval.md section 12 | The activation check, and the drivers that join the canary (When a tool updates) |
 | spec.md, the list of tools; contracts.md Harnesses | The six tools, and the check of a role's tool (How config names a tool, and what it refuses) |
+| roles.md section 7; identities.md section 3; worker.md, Role machines | Remote role placement is decided, not built; role-machines.md owns target-account preflight, route-bound relay and fresh conversations on moves |
 | roles.md section 7 | Which harness runs a role's job is set by `[harness.<name>]` |
 | roles.md section 10, Boundaries | The posts of an activation's subject reach it while it runs (section 2). Everything else still arrives at a boundary |
 | roles.md section 10, The owner's words | Which owner posts are messages of their own (section 1, The owner's messages), their frame (section 2, How it arrives) and what they bind |
