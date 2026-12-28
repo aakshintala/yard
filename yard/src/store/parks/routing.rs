@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use super::super::{Activating, OWNER, Store};
+use super::super::{Activating, OWNER};
 
 /// What the default table needs from config: the roles in config order, the
 /// reasons a role's `parks` list moves to it, and the holders of the
@@ -135,7 +135,7 @@ impl ParkRouting {
     ///
     /// A park of a repo the config does not name, which no step above
     /// takes, is the owner's. A `question`'s `[questions]` route is read
-    /// before this, in [`Store::park_taker`].
+    /// before this, in [`Store::park_taker`](super::super::Store::park_taker).
     pub fn taker_in(&self, reason: &str, filed_by: Option<&str>, repo: Option<&str>) -> String {
         let owner = repo.and_then(|repo| self.repo_roles.get(repo));
         match reason {
@@ -171,7 +171,7 @@ impl ParkRouting {
     /// [`ParkRouting::taker_in`], with a `question` park's `[questions]`
     /// route read first: the role `[questions]` names for the question's
     /// `kind`, then the same rule as any park (`docs/design/pipeline.md`,
-    /// section 2). The one routing [`Store::park_taker`] and
+    /// section 2). The one routing [`Store::park_taker`](super::super::Store::park_taker) and
     /// `yard config check` share.
     pub fn taker(
         &self,
