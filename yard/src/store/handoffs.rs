@@ -1192,6 +1192,19 @@ impl Store {
             .optional()?)
     }
 
+    /// Every handoff [`Store::newest_author_handoff`] has chosen from, in
+    /// no particular order.
+    pub fn author_handoffs(&self, ticket: TicketId) -> Result<Vec<Handoff>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {HANDOFF_COLUMNS} FROM handoffs
+             WHERE ticket = ?1 AND outcome = 'done'
+               AND node IN ('build', 'fix', 'repair')
+               AND job NOT IN (SELECT id FROM jobs WHERE state = 'failed')"
+        ))?;
+        let rows = statement.query_map([ticket.0], handoff_from)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// The newest `done` handoff of a build whose job did not fail.
     pub fn newest_build_handoff(&self, ticket: TicketId) -> Result<Option<Handoff>, StoreError> {
         Ok(self

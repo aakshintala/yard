@@ -211,6 +211,26 @@ impl GitHub for LiveGitHub {
         )))
     }
 
+    fn pr_body(&self, repo: &str, pr: PrNumber) -> Result<Option<String>, PortError> {
+        #[derive(Deserialize)]
+        struct Body {
+            body: Option<String>,
+        }
+        let what = format!("read #{pr}'s body");
+        let answer: Body = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/pulls/{pull_number}",
+                &format!("/repos/{repo}/pulls/{pr}"),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        Ok(answer.body)
+    }
+
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
         self.call(
             App::Agents,
