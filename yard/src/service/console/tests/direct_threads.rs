@@ -9,7 +9,7 @@ use super::passkey::{Authenticator, enrolled_with};
 use super::seen::open_work;
 use super::threads::{ok, post, refused};
 use super::tickets::json_of;
-use crate::store::{NewPost, PostKind, legacy_standing_topic};
+use crate::store::{NewPost, PostKind, moved_conversation};
 
 /// The old conversation's root, and each subject's message by the owner with
 /// the role's answer.
@@ -24,7 +24,7 @@ struct Subjects {
 /// Two subjects of one old conversation, each its own thread after the move.
 fn moved(name: &str) -> (World, Authenticator, Subjects) {
     let (world, phone) = enrolled_with(name, false);
-    let standing = legacy_standing_topic(&world.store, "flywheel");
+    let standing = moved_conversation(&world.store, "flywheel");
     let say = |sender: &str, reply_to: i64| {
         world
             .store
@@ -50,7 +50,6 @@ fn moved(name: &str) -> (World, Authenticator, Subjects) {
         second,
         second_answer,
     };
-    world.store.move_direct_threads().unwrap();
     (world, phone, subjects)
 }
 
@@ -124,13 +123,11 @@ fn a_moved_thread_is_read_marked_unread_and_answered_apart_from_the_others() {
 }
 
 #[test]
-fn a_direct_thread_is_renamed_summarised_and_followed_as_a_channel_thread_is() {
+fn a_direct_thread_is_renamed_and_followed_as_a_channel_thread_is() {
     let (world, phone, s) = moved("direct-moved-menu");
     write(&world, &phone, s.first, "title", json!({"title": "Fuel"}));
     assert_eq!(world.store.topic(s.first).unwrap().title(), "Fuel");
     assert_ne!(world.store.topic(s.second).unwrap().title(), "Fuel");
-    write(&world, &phone, s.first, "summary", json!({}));
-    assert_eq!(world.store.live_summary_jobs().unwrap().len(), 1);
     write(&world, &phone, s.first, "unsubscribe", json!({}));
     assert!(!world.store.is_subscribed(s.first, "owner").unwrap());
     assert!(world.store.is_subscribed(s.second, "owner").unwrap());

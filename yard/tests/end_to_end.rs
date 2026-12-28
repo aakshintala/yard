@@ -56,6 +56,8 @@ mod gave_up;
 mod group;
 #[path = "end_to_end/group_checks.rs"]
 mod group_checks;
+#[path = "end_to_end/group_parallel.rs"]
+mod group_parallel;
 #[path = "end_to_end/hand_verdicts.rs"]
 mod hand_verdicts;
 use crate::hermetic;
@@ -113,6 +115,8 @@ mod second_review_carry;
 mod slot_waits;
 #[path = "end_to_end/split_receipts.rs"]
 mod split_receipts;
+#[path = "end_to_end/unanswered_merge.rs"]
+mod unanswered_merge;
 #[path = "end_to_end/verify_and_close.rs"]
 mod verify_and_close;
 #[path = "end_to_end/world.rs"]

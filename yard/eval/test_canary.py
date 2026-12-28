@@ -115,11 +115,13 @@ class Run(unittest.TestCase):
         self.addCleanup(patch.stop)
 
     def test_each_driver_gets_a_graded_row_and_a_clean_run_exits_0(self):
-        s = Scratch(self.tmp.name, {"claude": "good", "fiber": "good", "muse": "good", "grok": "good"})
+        with open(canary.CONFIG) as f:
+            self.assertEqual(list(json.load(f)["drivers"]), ["claude", "fiber", "grok", "antigravity"])
+        s = Scratch(self.tmp.name, {"claude": "good", "fiber": "good", "grok": "good", "antigravity": "good"})
         code, out, err = s.run()
         self.assertEqual(code, 0, out + err)
         rows = s.rows()
-        self.assertEqual([r["driver"] for r in rows], ["claude", "fiber", "muse", "grok"])
+        self.assertEqual([r["driver"] for r in rows], ["claude", "fiber", "grok", "antigravity"])
         for r in rows:
             self.assertEqual(r["result"], "ok", r)
             self.assertEqual(r["score"], r["cases"], r)
@@ -133,16 +135,16 @@ class Run(unittest.TestCase):
         self.assertIn("cost $0.0400", out)
 
     def test_a_broken_driver_fails_the_run_by_name_and_the_others_still_run(self):
-        s = Scratch(self.tmp.name, {"claude": "good", "fiber": "crash", "muse": "none"})
+        s = Scratch(self.tmp.name, {"claude": "good", "fiber": "crash", "grok": "none"})
         code, out, err = s.run()
         self.assertEqual(code, 1)
         rows = {r["driver"]: r for r in s.rows()}
         self.assertEqual(rows["claude"]["result"], "ok")
         self.assertEqual(rows["fiber"]["result"], "fail")
         self.assertIn("no driver", rows["fiber"]["reason"])
-        self.assertEqual(rows["muse"]["result"], "fail")
+        self.assertEqual(rows["grok"]["result"], "fail")
         self.assertIn("FAILED: fiber on utf16", err)
-        self.assertIn("FAILED: muse on utf16: no graded case passed", err)
+        self.assertIn("FAILED: grok on utf16: no graded case passed", err)
         self.assertNotIn("FAILED: claude", err)
 
     def test_a_usage_limit_is_unavailable_and_fails_nothing(self):
@@ -155,7 +157,7 @@ class Run(unittest.TestCase):
         self.assertEqual(rows["fiber"]["result"], "ok")
 
     def test_a_partial_score_passes_a_capped_run_is_graded_and_a_watchdog_fails(self):
-        s = Scratch(self.tmp.name, {"claude": "half", "fiber": "capped", "muse": "idle"})
+        s = Scratch(self.tmp.name, {"claude": "half", "fiber": "capped", "grok": "idle"})
         code, out, err = s.run()
         rows = {r["driver"]: r for r in s.rows()}
         self.assertEqual(rows["claude"]["result"], "ok")
@@ -163,9 +165,9 @@ class Run(unittest.TestCase):
         self.assertLess(rows["claude"]["score"], rows["claude"]["cases"])
         self.assertEqual(rows["fiber"]["result"], "ok")
         self.assertEqual(rows["fiber"]["capped"], "turns")
-        self.assertEqual(rows["muse"]["result"], "fail")
+        self.assertEqual(rows["grok"]["result"], "fail")
         self.assertEqual(code, 1)
-        self.assertIn("FAILED: muse on utf16: the run ended by the idle watchdog", err)
+        self.assertIn("FAILED: grok on utf16: the run ended by the idle watchdog", err)
 
     def test_full_runs_every_task_and_the_day_picks_one_in_turn(self):
         s = Scratch(self.tmp.name, {"claude": "good"})
@@ -261,22 +263,22 @@ class Report(unittest.TestCase):
             row("2026-12-19", "claude", score=10, tokens=1000),
             row("2026-12-20", "claude", score=None, tokens=0, result="unavailable"),
         ]
-        lines, missing = canary.report(rows, self.TODAY, 14, ["claude", "muse"], "claude")
+        lines, missing = canary.report(rows, self.TODAY, 14, ["claude", "grok"], "claude")
         claude = next(l for l in lines if l.split()[1] == "claude").split()
         self.assertEqual(claude[2], "unavailable")
         self.assertEqual(claude[3:9], ["-", "100%", "-", "-", "1000", "-"])
-        self.assertEqual(missing, ["muse on utf16"])
+        self.assertEqual(missing, ["grok on utf16"])
 
     def test_the_command_exits_1_on_a_missing_pair_or_no_rows(self):
         with tempfile.TemporaryDirectory() as tmp:
-            s = Scratch(tmp, {"claude": "good", "muse": "good"})
+            s = Scratch(tmp, {"claude": "good", "grok": "good"})
             with open(s.series, "w") as f:
                 f.write(json.dumps(row("2026-12-20", "claude")) + "\n")
             out, err = io.StringIO(), io.StringIO()
             args = ["report", "--config", s.config, "--series", s.series, "--today", "2026-12-20"]
             with redirect_stdout(out), redirect_stderr(err):
                 self.assertEqual(canary.main(args), 1)
-                self.assertIn("NO ROW: muse on utf16", err.getvalue())
+                self.assertIn("NO ROW: grok on utf16", err.getvalue())
                 self.assertEqual(canary.main(args + ["--days", "1", "--today", "2027-01-30"]), 1)
 
 

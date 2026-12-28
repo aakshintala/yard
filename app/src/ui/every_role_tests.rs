@@ -230,6 +230,77 @@ fn a_direct_reply_box_offers_no_all() {
     }
 }
 
+#[test]
+fn a_direct_reply_keeps_another_roles_name_plain_text() {
+    for size in [PHONE, MAC] {
+        let fake = Arc::new(Fake::console());
+        fake.serve(
+            "/api/topics/500",
+            json!({
+                "id": 500, "title": "T", "state": "open", "posts": [],
+                "members": ["owner", "design"], "direct_role": "design",
+                "direct_split": true,
+            })
+            .to_string(),
+        );
+        let mut rt = thread_opened(&fake, size, 500);
+        crate::ui_tests::tap(&mut rt, "reply");
+        frame(&mut rt);
+        write(&mut rt, "@");
+        assert!(has(&rt, "reply-choice-design"), "{size:?}");
+        assert!(!has(&rt, "reply-choice-surveyor"), "{size:?}");
+        write(&mut rt, "surveyor look");
+        fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
+        crate::ui_tests::tap(&mut rt, "send");
+        until(&mut rt, |_| {
+            !sent(&fake, "/api/topics/500/reply").is_empty()
+        });
+        let body = sent(&fake, "/api/topics/500/reply").remove(0);
+        assert_eq!(body["text"], json!("@surveyor look"), "{size:?} {body}");
+        assert_eq!(body["tags"], json!([]), "{size:?} {body}");
+    }
+}
+
+#[test]
+fn a_direct_reply_does_not_broadcast_a_name_typed_before_its_first_read() {
+    let fake = Arc::new(Fake::console());
+    fake.serve(
+        "/api/topics/500",
+        json!({
+            "id": 500, "title": "T", "state": "open", "posts": [],
+            "members": ["owner", "design"], "direct_role": "design", "direct_split": true,
+        })
+        .to_string(),
+    );
+    fake.hold_reads("/api/topics/500");
+    let mut rt = runtime(&fake, kept(KEPT), MAC);
+    rt.update(|st, _| super::home::refresh(st));
+    until(&mut rt, crate::ui_tests::home_settled);
+    rt.update(|st, _| super::thread::open(st, KEPT.into(), 500, "T".into()));
+    until(&mut rt, |_| fake.blocked() > 0);
+    crate::ui_tests::tap(&mut rt, "reply");
+    write(&mut rt, "@all look");
+    assert!(crate::ui_tests::read(&mut rt, |st| matches!(
+        st.top(), super::Screen::Thread(t) if t.draft.pills().any(|(_, id)| id == "all")
+    )));
+    fake.release_reads();
+    until(
+        &mut rt,
+        |st| matches!(st.top(), super::Screen::Thread(t) if matches!(t.read, super::thread::Read::Ready(_))),
+    );
+    assert!(crate::ui_tests::read(&mut rt, |st| matches!(
+        st.top(), super::Screen::Thread(t) if t.draft.pills().next().is_none()
+    )));
+    fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
+    crate::ui_tests::tap(&mut rt, "send");
+    until(&mut rt, |_| {
+        !sent(&fake, "/api/topics/500/reply").is_empty()
+    });
+    let body = sent(&fake, "/api/topics/500/reply").remove(0);
+    assert_eq!(body["text"], json!("@all look"));
+    assert_eq!(body["tags"], json!([]));
+}
+
 /// A console whose nav is the fixture's as `change` leaves it.
 fn with_nav(change: impl FnOnce(&mut Value)) -> Arc<Fake> {
     let fake = Arc::new(Fake::console());

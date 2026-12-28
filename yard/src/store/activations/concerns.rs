@@ -90,7 +90,9 @@ impl Store {
             .query_row(
                 "SELECT a.end_reason = 'waiting' AND a.declared_on IS ?3 FROM activations a
                  WHERE a.role = ?1 AND a.ended_at IS NOT NULL
-                   AND (a.subject_kind IN ('topic', 'post') AND a.subject_id = ?4
+                   AND (a.subject_kind IN ('topic', 'post') AND (a.subject_id = ?4
+                        OR EXISTS (SELECT 1 FROM posts s WHERE CAST(s.id AS TEXT) = a.subject_id
+                                   AND coalesce(s.topic, s.id) = ?2))
                         OR EXISTS (SELECT 1 FROM posts p WHERE p.activation = a.id
                                    AND coalesce(p.topic, p.id) = ?2))
                  ORDER BY a.ended_at DESC, a.id DESC LIMIT 1",

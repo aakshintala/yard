@@ -43,16 +43,6 @@ impl Store {
     }
 }
 
-/// Index the posts stored before `post_names` was: its migration's data step.
-pub(in crate::store) fn index_stored(conn: &Connection) -> Result<(), StoreError> {
-    let mut statement = conn.prepare("SELECT id, body FROM posts WHERE instr(body, 't-') > 0")?;
-    let mut rows = statement.query([])?;
-    while let Some(row) = rows.next()? {
-        index(conn, row.get(0)?, &row.get::<_, String>(1)?)?;
-    }
-    Ok(())
-}
-
 /// Add a row for each ticket `body`, the text of post `id`, names. None when
 /// the post is in no thread, by the rule of [`Store::is_root`].
 fn index(conn: &Connection, id: i64, body: &str) -> Result<(), StoreError> {
@@ -121,7 +111,7 @@ mod tests {
     }
 
     #[test]
-    fn the_index_follows_new_edited_and_already_stored_posts() {
+    fn the_index_follows_new_and_edited_posts() {
         let (store, _) = store();
         let first = say(&store, None, "Cafe\u{301}t-45 is named");
         let second = say(&store, None, "Nothing yet");
@@ -136,15 +126,5 @@ mod tests {
         store.edit_post(edited, 1, OWNER, "On t-45").unwrap();
         let all = vec![first, second, edited];
         assert_eq!((naming(45), naming(46)), (all.clone(), vec![]));
-        // The migration, run on the posts already stored, finds the same.
-        store
-            .conn
-            .execute_batch(
-                "DROP TABLE post_names;
-                 DELETE FROM migrations WHERE name LIKE '%_post_names';",
-            )
-            .unwrap();
-        store.migrate_with(crate::store::MIGRATIONS).unwrap();
-        assert_eq!((naming(45), naming(46)), (all, vec![]));
     }
 }

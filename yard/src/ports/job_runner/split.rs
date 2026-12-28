@@ -47,6 +47,14 @@ pub fn test_key(key: &str) -> String {
     format!("{key}{TEST_SUFFIX}")
 }
 
+/// The check a run's key belongs to: `key` without a rerun's, a base run's
+/// or a test job's suffix.
+pub fn check_of(key: &str) -> &str {
+    let key = key.strip_suffix(super::live::RERUN_SUFFIX).unwrap_or(key);
+    let key = key.strip_suffix(super::live::BASE_SUFFIX).unwrap_or(key);
+    key.strip_suffix(TEST_SUFFIX).unwrap_or(key)
+}
+
 /// Where a split check's archive lives between its build and its test, under
 /// the host's `check_tmp`: beside the build job's own temp dir, which is
 /// removed when the build ends, and outside any slot's directory, so the

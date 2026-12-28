@@ -54,7 +54,9 @@ mod fact_triggers;
 mod factory;
 mod files;
 mod finding_causes;
+mod finds;
 pub use finding_causes::{CauseReason, CauseSet};
+pub use finds::{Find, FindSource, NewFind};
 mod failure_groups;
 pub use failure_groups::{CI_TESTS_FAILED, FAILURE_GROUPED};
 mod filings;
@@ -89,12 +91,10 @@ pub mod major;
 mod marks;
 mod merge_holds;
 mod migrate;
-mod migrate_copy;
 #[cfg(test)]
 use migrate::back_up_before_folding;
 pub use migrate::check_backup;
 use migrate::{back_up_before_migrating, copy_name};
-pub use migrate_copy::{MIGRATE_COPY_ARG, migrate_copy_main};
 mod model_pins;
 pub(crate) mod pace;
 pub use merge_holds::{MergeHold, MergeStop, TICKET_MERGE_HOLD};
@@ -165,7 +165,7 @@ pub use session_read::{RunFilter, SessionHit, SessionReader};
 mod lane_sessions;
 pub use lane_sessions::{LanePlace, LaneSession, lane_key};
 mod role_sweeps;
-pub use role_sweeps::{SweepCost, SweepItem};
+pub use role_sweeps::{SweepCost, SweepItem, SweepWait};
 mod sessions;
 mod settings;
 pub use headline_writes::{Write, WriteKind};
@@ -179,12 +179,11 @@ mod status_notes;
 pub use status_notes::{StatusNote, StatusPrep, status_slug};
 mod standing;
 #[cfg(test)]
-pub(crate) use standing_migration::legacy_standing_topic;
-mod standing_migration;
+#[cfg(test)]
+pub(crate) use posts::moved_conversation;
 mod standing_reports;
 mod standup;
 mod stop_notice;
-mod summaries;
 pub use standing::{STANDING_RESTORE_LINE, direct_by_subscribers};
 pub use standup::{
     ChangeOp, FigureOf, LedgerEntry, LessonChange, Measured, Outcome, ProposedLesson, REPO_FIGURES,
@@ -201,8 +200,10 @@ mod triage;
 mod typed_answer;
 mod verdicts;
 mod wake_models;
+mod warmups;
 pub(crate) use parks::stop_reason;
 pub use verdicts::{Forgave, VERDICT_MASKED, VERDICT_POSTED, VerdictMeasures};
+pub use warmups::{OpenWarmup, RecentSession, WarmupDay, WarmupEnd};
 mod waits;
 mod wal;
 mod work_edit;
@@ -243,6 +244,7 @@ pub use blocks::{BlockedReport, BlockedStat};
 pub use brief_facts::EarlierActivation;
 pub use builds::{BUILD_DAYS, Pair, RepoHostBuilds};
 pub use check_sightings::CheckSighting;
+pub(crate) use claims::blocker_allows_pass;
 pub use claims::{Claim, Held, MergeLockKeeper};
 pub use commitments::{
     CiEnd, Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
@@ -356,12 +358,12 @@ pub use service::{
 pub use severity::{Marks, Severity};
 pub use slots::{Caps, SlotHold, SlotWait};
 pub use stale_quarantine::{StaleQuarantine, entry_ticket};
-pub use summaries::{Pressed, SummaryEnd, SummaryJob, SummaryLimits, SummaryView, cut};
 pub use tickets::{
-    Effective, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX,
-    RETURNED, SUMMARY_MAX, TICKET_BODY_CHANGED, TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED,
-    TICKET_NOT_HARNESS, TICKET_RETURNED, TICKET_RUN_MARKED, TICKET_SUMMARY, Ticket, TicketEdit,
-    TicketKind, TicketState, UNKNOWN_FILER, bad_summary, mark_bar, run_bar,
+    Effective, ExternalHold, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewExternalHold,
+    NewTicket, PRIORITY_WHY_MAX, RETURNED, SUMMARY_MAX, TICKET_BODY_CHANGED, TICKET_EDITED,
+    TICKET_FIXES_MAIN, TICKET_MARKED, TICKET_NOT_HARNESS, TICKET_RETURNED, TICKET_RUN_MARKED,
+    TICKET_SUMMARY, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER, bad_summary,
+    mark_bar, run_bar,
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};
@@ -386,6 +388,8 @@ pub struct Store {
     /// Which store this is in the process: what tells two stores in memory
     /// apart, which have no file ([`Store::gate_key`]).
     instance: u64,
+    /// Waiters shared by connections to this store for this process's lifetime.
+    merge_waiters: Arc<std::sync::Mutex<claims::MergeWaiters>>,
     clock: Arc<dyn Clock>,
     /// The histories kept while a dispatcher pass runs
     /// ([`Store::keep_histories`]).
@@ -400,6 +404,9 @@ pub struct Store {
     /// Whether the post being written keeps configured host names: set
     /// around an alert whose subject is the hosts.
     keep_hosts: std::cell::Cell<bool>,
+    /// What the redactor has replaced since [`Store::take_masks`] was last
+    /// called: `yard post` tells its sender (t-1896).
+    masks: std::cell::Cell<crate::ports::github::redact::Masks>,
     /// Whether the post being written is not recorded as Direct
     /// ([`Store::outside_standing`]).
     no_standing: std::cell::Cell<bool>,
@@ -454,7 +461,7 @@ pub struct Store {
     tools_repo: Option<String>,
     /// The config in force as of the last read of the stored settings that
     /// succeeded, kept for a read that fails after it (settings.md).
-    pub(crate) last_settings: std::cell::RefCell<Option<Box<crate::config::Config>>>,
+    pub(crate) last_settings: std::cell::RefCell<Option<Arc<crate::config::Config>>>,
     /// The activation whose token this request carries, and its role: the
     /// posts that role writes are stamped with it (D-170-1, 1).
     activation: Option<(i64, String)>,
@@ -646,6 +653,7 @@ impl Store {
                 .open(path);
         }
         let conn = Connection::open(path)?;
+        crate::dispatcher::counts::store_opened();
         conn.busy_timeout(wal::BUSY_WAIT)?;
         wal::into_wal(&conn)?;
         // A test store never outlives an OS crash (template.rs).
@@ -688,15 +696,19 @@ impl Store {
         let mut conn = conn;
         #[cfg(test)]
         work::install(&mut conn);
+        let instance = next_instance();
+        let merge_waiters = claims::merge_waiters(&conn, instance);
         let store = Store {
             conn,
-            instance: next_instance(),
+            instance,
+            merge_waiters,
             clock,
             histories: Default::default(),
             ending: Default::default(),
             seen_running: Default::default(),
             runner_up: std::cell::Cell::new(true),
             keep_hosts: std::cell::Cell::new(false),
+            masks: Default::default(),
             no_standing: std::cell::Cell::new(false),
             answer_follows: Default::default(),
             closing_note: Default::default(),
@@ -876,7 +888,12 @@ pub(crate) mod testing {
         ).unwrap();
     }
 
-    pub(crate) use super::work::count_operation;
+    pub(crate) use super::work::{Taken, count_operation};
+
+    /// Replace the clock on an in-memory fixture.
+    pub(crate) fn set_clock(store: &mut Store, clock: Arc<dyn crate::ports::clock::Clock>) {
+        store.clock = clock;
+    }
 
     /// The work a store does from now on, as [`count_work`] counts it.
     #[derive(Clone, Default)]

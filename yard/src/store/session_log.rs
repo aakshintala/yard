@@ -116,7 +116,7 @@ pub(super) fn side(kind: Option<JobKind>) -> Option<&'static str> {
         JobKind::Review | JobKind::Behaviour | JobKind::Verify | JobKind::PlanVerify => {
             Some("review")
         }
-        JobKind::Check | JobKind::Activation | JobKind::Summarise | JobKind::Helper => None,
+        JobKind::Check | JobKind::Activation | JobKind::Helper => None,
     }
 }
 

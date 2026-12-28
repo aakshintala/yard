@@ -3,6 +3,78 @@
 use super::*;
 
 #[test]
+fn enforce_requires_distinct_accounts_for_activated_roles() {
+    let base = testing::full("yard.db")
+        .replace("enforce = \"off\"", "enforce = \"on\"")
+        .replacen(
+            "builds = 1\n",
+            "builds = 1\nworker_token = \"keys/lane.token\"\n",
+            1,
+        )
+        .replacen(
+            "[service]\n",
+            "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+            1,
+        );
+    let active = base.replace(
+        "[roles.surveyor]\nactivations = false",
+        "[roles.surveyor]\nactivations = true",
+    );
+    let parse = |text: &str| Config::parse(text, Path::new("etc"));
+    assert!(
+        parse(&active)
+            .unwrap_err()
+            .to_string()
+            .contains("[roles.surveyor]")
+    );
+    let own = crate::accounts::user_name(unsafe { libc::geteuid() }).unwrap();
+    let with = |account: &str| {
+        active.replace(
+            "[roles.surveyor]\n",
+            &format!("[roles.surveyor]\naccount = \"{account}\"\n"),
+        )
+    };
+    assert!(
+        parse(&with("yard"))
+            .unwrap_err()
+            .to_string()
+            .contains("yardd's user")
+    );
+    // A role CLI may parse its own account; only the daemon checks its own uid.
+    if own != "yard"
+        && crate::accounts::user("yard").is_none_or(|(uid, _)| uid != unsafe { libc::geteuid() })
+    {
+        let config = parse(&with(&own)).unwrap();
+        assert!(
+            config
+                .check_daemon_role_uid(unsafe { libc::geteuid() })
+                .unwrap_err()
+                .contains("[roles.surveyor]")
+        );
+        assert!(config.check_daemon_role_uid(u32::MAX).is_ok());
+    }
+    let valid = with("yard-test-role-a");
+    assert!(parse(&valid).is_ok());
+    let shared = valid.replace(
+        "[roles.flywheel]\nactivations = false",
+        "[roles.flywheel]\nactivations = true\naccount = \"yard-test-role-a\"",
+    );
+    assert!(
+        parse(&shared)
+            .unwrap_err()
+            .to_string()
+            .contains("also used")
+    );
+    assert!(
+        parse(&shared.replace(
+            "account = \"yard-test-role-a\"\nratifier = \"surveyor\"",
+            "account = \"yard-test-role-b\"\nratifier = \"surveyor\""
+        ))
+        .is_ok()
+    );
+}
+
+#[test]
 fn parks_stale_hours_defaults_to_4_and_0_fails_the_load() {
     let full = testing::full("yard.db");
     let config = Config::parse(&full, Path::new("")).unwrap();
@@ -861,7 +933,7 @@ fn tickets_unknown_filer_is_required_and_must_name_a_role() {
     let config = crate::config::testing::parse(&full, Path::new("")).unwrap();
     assert_eq!(config.tickets.unknown_filer, "surveyor");
     assert_eq!(config.park_routing().unknown_filer, "surveyor");
-    let line = "[tickets]\nunknown_filer = \"surveyor\"\ntitle_max = 80\n";
+    let line = "[tickets]\nunknown_filer = \"surveyor\"\n";
     assert!(full.contains(line));
     let absent = full.replacen(line, "", 1);
     let error = crate::config::testing::parse(&absent, Path::new(""))
@@ -894,28 +966,17 @@ fn tickets_unknown_filer_is_required_and_must_name_a_role() {
 }
 
 #[test]
-fn tickets_title_max_loads_and_defaults_to_80() {
+fn removed_ticket_and_wake_settings_are_unknown_keys() {
     let full = testing::full("yard.db");
-    assert!(full.contains("\ntitle_max = 80\n"));
-    let absent = full.replacen("\ntitle_max = 80\n", "\n", 1);
-    let config = Config::parse(&absent, Path::new("")).unwrap();
-    assert_eq!(config.tickets.title_max, 80);
-    let set = full.replacen("\ntitle_max = 80\n", "\ntitle_max = 60\n", 1);
-    let config = Config::parse(&set, Path::new("")).unwrap();
-    assert_eq!(config.tickets.title_max, 60);
-    for bad in ["0", "1"] {
-        let text = full.replacen("\ntitle_max = 80\n", &format!("\ntitle_max = {bad}\n"), 1);
+    for (anchor, key) in [
+        ("\n[tickets]\n", "title_max = 80"),
+        ("\n[service]\n", "wake_floor_secs = 2"),
+    ] {
+        let text = full.replacen(anchor, &format!("{anchor}{key}\n"), 1);
         let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
-        assert!(error.contains("[tickets] title_max"), "{error}");
+        assert!(error.contains("unknown field"), "{error}");
+        assert!(error.contains(key.split_once(' ').unwrap().0), "{error}");
     }
-    let two = full.replacen("\ntitle_max = 80\n", "\ntitle_max = 2\n", 1);
-    assert_eq!(
-        Config::parse(&two, Path::new(""))
-            .unwrap()
-            .tickets
-            .title_max,
-        2
-    );
 }
 
 #[test]
