@@ -3,6 +3,105 @@
 use super::*;
 use crate::store::testing::{store, ticket};
 
+/// A disappeared lane must not stop every healthy lane in the repo, but a
+/// reclaimed ticket keeps its original place among the eligible waiters.
+#[test]
+fn an_expired_waiter_is_skipped_until_its_lane_reclaims_it() {
+    let (store, clock) = store();
+    let lease = Duration::from_secs(60);
+    let repo = "example/widgets";
+    let holder = ticket(&store, "holder", &[]).id;
+    let expired = ticket(&store, "expired", &[]).id;
+    let healthy = ticket(&store, "healthy", &[]).id;
+    let later = ticket(&store, "later", &[]).id;
+    store.claim(expired, "disconnected", lease).unwrap();
+    store.claim(healthy, "healthy", lease * 10).unwrap();
+    store.claim(later, "later", lease * 10).unwrap();
+    assert_eq!(
+        store
+            .take_merge_lock(repo, holder, "holder", lease)
+            .unwrap(),
+        None
+    );
+    for (id, lane) in [
+        (expired, "disconnected"),
+        (healthy, "healthy"),
+        (later, "later"),
+    ] {
+        assert_eq!(
+            store.take_merge_lock(repo, id, lane, lease).unwrap(),
+            Some(holder)
+        );
+    }
+    clock.advance(lease);
+    assert_eq!(
+        store.take_merge_lock(repo, later, "later", lease).unwrap(),
+        Some(healthy)
+    );
+    assert_eq!(
+        store
+            .take_merge_lock(repo, healthy, "healthy", lease)
+            .unwrap(),
+        None
+    );
+    store.release_merge_lock(repo, healthy, "healthy").unwrap();
+    // The expired row still exists: renewal as another claim must not move
+    // this ticket behind the later waiter.
+    store.claim(expired, "replacement", lease).unwrap();
+    assert_eq!(
+        store.take_merge_lock(repo, later, "later", lease).unwrap(),
+        Some(expired)
+    );
+    assert_eq!(
+        store
+            .take_merge_lock(repo, expired, "replacement", lease)
+            .unwrap(),
+        None
+    );
+    store
+        .release_merge_lock(repo, expired, "replacement")
+        .unwrap();
+    assert_eq!(
+        store.take_merge_lock(repo, later, "later", lease).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn an_unread_check_on_an_expired_lane_does_not_stop_healthy_lanes() {
+    let (store, clock) = store();
+    let lease = Duration::from_secs(60);
+    let repo = "example/widgets";
+    let lost = ticket(&store, "lost", &[]).id;
+    let healthy = ticket(&store, "healthy", &[]).id;
+    store.claim(lost, "disconnected", lease).unwrap();
+    store.claim(healthy, "healthy", lease * 10).unwrap();
+    let run = store.start_run(lost, "test-host").unwrap();
+    assert_eq!(
+        store
+            .take_merge_lock(repo, lost, "disconnected", lease)
+            .unwrap(),
+        None
+    );
+    store.new_job(run, lost, JobKind::Check).unwrap();
+    assert_eq!(
+        store
+            .take_merge_lock(repo, healthy, "healthy", lease)
+            .unwrap(),
+        Some(lost)
+    );
+    store
+        .release_merge_lock(repo, lost, "disconnected")
+        .unwrap();
+    clock.advance(lease);
+    assert_eq!(
+        store
+            .take_merge_lock(repo, healthy, "healthy", lease)
+            .unwrap(),
+        None
+    );
+}
+
 #[test]
 fn an_unread_check_keeps_its_turn_but_not_after_its_ticket_leaves_merge() {
     let lease = Duration::from_secs(60);

@@ -1,5 +1,124 @@
 use super::*;
 
+/// Losing this result used to waste a completed check (or accept a check
+/// against stale main). Stage a dead pass after the check finished on its
+/// temporary merge, before its result was collected.
+#[test]
+fn a_temporary_merge_check_is_collected_without_remerging_unless_the_base_moved() {
+    for moved in [false, true] {
+        let world = World::new();
+        let blocker = world.ticket(TicketKind::Task, &[]);
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let repo = repo_of(&world, ticket);
+        world
+            .store
+            .take_merge_lock(&repo, blocker, "blocker", MERGE_LOCK)
+            .unwrap();
+        let outcome = merge_checked(&world).run(ticket).unwrap().outcome;
+        assert!(waits_on_merge_lock(&outcome, &repo, blocker), "{outcome:?}");
+        world
+            .store
+            .release_merge_lock(&repo, blocker, "blocker")
+            .unwrap();
+        let pushed = pushed_head(&world, ticket);
+        let worktree = world.worktree(ticket);
+        world
+            .git
+            .set_merge_main(MergeMain::Merged(sha("temporary-merge")));
+        world
+            .git
+            .set_parents("temporary-merge", &[&pushed, "base-before"]);
+        world.code_host.queue_base_heads(&["base-before"]);
+        let jobs = Hooked {
+            inner: &world.jobs,
+            started: &|_| Ok(()),
+            wait: &|| panic!("pass interrupted before collecting the merge check"),
+        };
+        let conductor = Conductor {
+            jobs: &jobs,
+            ..merge_checked(&world)
+        };
+        let interrupted =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conductor.run(ticket)));
+        assert!(interrupted.is_err());
+        let unread = world
+            .store
+            .unfinished_job(ticket, JobKind::Check)
+            .unwrap()
+            .unwrap();
+        assert_eq!(unread.commit, Some(sha("temporary-merge")));
+        // The fake's check is already finished; only the store has not read it.
+        assert_eq!(
+            world
+                .jobs
+                .wait(&JobHandle(unread.handle.clone().unwrap()))
+                .unwrap(),
+            JobState::Succeeded
+        );
+        assert_eq!(
+            world.git.current_head(&worktree).unwrap(),
+            sha("temporary-merge")
+        );
+        assert_eq!(merge_checks(&world).len(), 1);
+
+        let base = if moved { "base-after" } else { "base-before" };
+        world.code_host.queue_base_heads(&[base, base]);
+        // Any re-merge, even with unchanged main, has another timestamp and
+        // commit. This makes deleting `resuming` discard the original job.
+        world
+            .git
+            .set_merge_main(MergeMain::Merged(sha("replacement-merge")));
+        world.git.set_parents("replacement-merge", &[&pushed, base]);
+        let observed = Cell::new(false);
+        let read = || {
+            assert_eq!(
+                world.git.current_head(&worktree).unwrap(),
+                sha(if moved {
+                    "replacement-merge"
+                } else {
+                    "temporary-merge"
+                })
+            );
+            observed.set(true);
+            Ok(())
+        };
+        let jobs = Hooked {
+            inner: &world.jobs,
+            started: &|_| Ok(()),
+            wait: &read,
+        };
+        let conductor = Conductor {
+            jobs: &jobs,
+            ..merge_checked(&world)
+        };
+        assert_eq!(conductor.run(ticket).unwrap().outcome, Outcome::Done);
+        assert!(observed.get());
+        let collected = world
+            .store
+            .jobs(ticket)
+            .unwrap()
+            .into_iter()
+            .find(|job| job.id == unread.id)
+            .unwrap();
+        assert!(collected.ended_at.is_some());
+        if moved {
+            assert_eq!(collected.state, Some(JobState::Failed));
+            assert!(
+                collected
+                    .log
+                    .unwrap()
+                    .contains("discarded: started on temporary-merge, not replacement-merge")
+            );
+            assert_eq!(merge_checks(&world).len(), 2);
+        } else {
+            assert_eq!(collected.state, Some(JobState::Succeeded));
+            assert_eq!(merge_checks(&world).len(), 1);
+        }
+        assert_eq!(world.git.current_head(&worktree).unwrap(), sha(&pushed));
+        assert!(world.record(ticket).contains(&"merge.done".to_string()));
+    }
+}
+
 // FakeGit has one checkout; restore each lane's head when switching tickets.
 fn checkout(world: &World, id: TicketId) {
     let events = world.store.events(id).unwrap();

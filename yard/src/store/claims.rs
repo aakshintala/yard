@@ -610,7 +610,8 @@ impl Store {
             .optional()?;
         let recovering = match recovering.map(TicketId) {
             Some(id)
-                if !self.is_held_at(id, now)?
+                if self.is_claimed(id)?
+                    && !self.is_held_at(id, now)?
                     && self.merge_hold(id)?.is_none()
                     && self.open_blockers(id)?.is_empty()
                     && !self.stopped_by_owner(id)? =>
@@ -627,13 +628,20 @@ impl Store {
             }
             return Ok(Some(TicketId(other)));
         }
-        // A later caller waits even when the lock is free: the oldest waiter
-        // must be allowed to take it on its next pass.
+        // Keep an expired waiter's place, but skip it until it has a live
+        // lane again. Otherwise healthy lanes can all wait behind a ticket
+        // that cannot get a lane (or whose worker is disconnected).
+        let mut first = None;
+        for waiter in queue.iter() {
+            if !waiter.had_claim || self.is_claimed(waiter.ticket)? {
+                first = Some(waiter.ticket);
+                break;
+            }
+        }
         if recovering != Some(ticket.0)
-            && let Some(first) = queue.front()
-            && first.ticket != ticket
+            && let Some(first) = first
+            && first != ticket
         {
-            let first = first.ticket;
             if !queue.iter().any(|waiter| waiter.ticket == ticket) {
                 queue.push_back(self.new_merge_waiter(ticket, now)?);
             }
@@ -854,12 +862,6 @@ mod tests {
         assert_eq!(
             store.take_merge_lock(repo, later, "c", LEASE).unwrap(),
             Some(holder)
-        );
-        // An expired claim is not a lost lane: a later pass may reclaim it.
-        clock.advance(LEASE);
-        assert_eq!(
-            store.take_merge_lock(repo, later, "c", LEASE).unwrap(),
-            Some(oldest)
         );
         // A subsequent pass reclaims the lane. That is still the same
         // merge visit, not a new arrival behind the later ticket.
