@@ -318,10 +318,15 @@ impl Console {
                             if !self.config.get().role_names().contains(&role.as_str()) {
                                 return Err(Refusal::new(404, format!("no role is named {role}")));
                             }
-                            // debt: no role activation runs through yardd's
-                            // job runner until roles.md R5's runner; then this
-                            // cancels the role's running one. Upgrade with R5.
-                            refuse(Refusal::new(409, format!("{role} has nothing running")))
+                            if store.restart_role_activations(&role)? == 0 {
+                                return refuse(Refusal::new(
+                                    409,
+                                    format!("{role} has nothing running"),
+                                ));
+                            }
+                            let text = format!("Restarting {role}");
+                            let post = store.action_post(OWNER, None, &text)?;
+                            Ok((json!({"ok": true, "text": text}), Some(post.id)))
                         }
                         "restart-workers" => {
                             let Empty {} = parse(value)?;

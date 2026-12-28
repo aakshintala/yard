@@ -1455,8 +1455,9 @@ impl LiveGit {
         made
     }
 
-    /// A name for a file kept beside `path`: `path` and `suffix`, then
-    /// `suffix.N`, the first that no tree in `at` and no name in `taken` uses.
+    /// A name for a kept file. Workflow sidecars live outside the workflows
+    /// directory, so saving them does not require workflow-write permission.
+    /// Numbered alternatives avoid files and directories already in use.
     pub(super) fn beside_name(
         &self,
         dir: &Path,
@@ -1467,11 +1468,29 @@ impl LiveGit {
     ) -> Result<String, PortError> {
         let mut n = 0;
         loop {
-            let name = match n {
-                0 => format!("{path}{suffix}"),
-                _ => format!("{path}{suffix}.{n}"),
+            let name = if let Some(workflow) = path.strip_prefix(".github/workflows/") {
+                let numbered = if n == 0 {
+                    String::new()
+                } else {
+                    format!(".{n}")
+                };
+                format!(".github/yard-saved-workflows{numbered}/{workflow}{suffix}")
+            } else {
+                match n {
+                    0 => format!("{path}{suffix}"),
+                    _ => format!("{path}{suffix}.{n}"),
+                }
             };
-            if !taken.iter().any(|(taken, _)| *taken == name) && !self.occupied(dir, at, &name)? {
+            if !taken.iter().any(|(taken, _)| {
+                *taken == name
+                    || taken
+                        .strip_prefix(&name)
+                        .is_some_and(|rest| rest.starts_with('/'))
+                    || name
+                        .strip_prefix(taken)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            }) && !self.occupied(dir, at, &name)?
+            {
                 return Ok(name);
             }
             n += 1;
