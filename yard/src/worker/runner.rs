@@ -52,8 +52,8 @@ mod tools;
 mod watch;
 
 use git::{git, git_out};
-pub use role::RoleRunner;
-pub use tools::TOOLS_GONE;
+pub(crate) use role::RoleRunner;
+pub(crate) use tools::TOOLS_GONE;
 pub(crate) use tools::link_version;
 
 /// The folder in a role's home its sessions run in ([`Runner::role_folder`]).
@@ -68,7 +68,7 @@ const TOKEN_RETRY: Duration = Duration::from_secs(1);
 
 /// What a deploy note names as unpinned for a model job on a host whose
 /// `worker.toml` has no `[skills]`: no harness has a per-job skills dir.
-pub const NO_SKILLS_TABLE: &str = "every harness (worker.toml has no [skills])";
+pub(crate) const NO_SKILLS_TABLE: &str = "every harness (worker.toml has no [skills])";
 
 /// The most a `fetch` reply carries, whatever `max` it was asked for.
 const FETCH_MAX: u64 = 4 << 20;
@@ -201,14 +201,15 @@ impl Runner {
 
     /// Take a connection only from a user other than the runner's own
     /// (`yard runner --confined`): the worker's.
-    pub fn confined(mut self, confined: bool) -> Runner {
+    pub(crate) fn confined(mut self, confined: bool) -> Runner {
         self.confined = confined;
         self
     }
 
     /// Stop serving: close every worker connection, remove the socket and
     /// make [`Runner::serve`] return. Jobs already started keep running.
-    pub fn stop(&self) {
+    #[cfg(test)]
+    pub(crate) fn stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         for peer in self.lock_peers().iter() {
             let writer = peer.writer.lock().unwrap_or_else(PoisonError::into_inner);
@@ -221,7 +222,7 @@ impl Runner {
 
     /// Bind the socket at the config's `runner` path, mode 0660, replacing a
     /// socket a runner before this one left.
-    pub fn bind(&self) -> std::io::Result<UnixListener> {
+    pub(crate) fn bind(&self) -> std::io::Result<UnixListener> {
         let path = &self.config.runner;
         if let Ok(meta) = fs::symlink_metadata(path) {
             use std::os::unix::fs::FileTypeExt;
@@ -244,7 +245,7 @@ impl Runner {
 
     /// Wait on every job left unfinished by an earlier runner, then serve each
     /// worker connection on its own thread until the listener fails.
-    pub fn serve(self: &Arc<Runner>, listener: UnixListener) -> std::io::Result<()> {
+    pub(crate) fn serve(self: &Arc<Runner>, listener: UnixListener) -> std::io::Result<()> {
         self.adopt_unmarked_checks();
         self.watch_unfinished();
         for stream in listener.incoming() {
@@ -1226,7 +1227,7 @@ pub(crate) fn peer_ids(fd: RawFd) -> Option<(u32, u32)> {
 /// worker's token nor extend its own lease. A role runner has no lease, and
 /// reaches neither the store nor a key ([`RoleRunner`]). Empty when it is
 /// confined.
-pub fn unconfined(config: &WorkerConfig) -> Vec<String> {
+pub(crate) fn unconfined(config: &WorkerConfig) -> Vec<String> {
     let mut found = Vec::new();
     if fs::File::open(&config.token_file).is_ok() {
         found.push(format!(

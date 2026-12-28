@@ -16,9 +16,9 @@ use crate::store::{Post, PostActivation, PostKind, Store, StoreError};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PostReach {
     /// The roles it starts, whatever they are doing now.
-    pub starts: Vec<String>,
+    pub(crate) starts: Vec<String>,
     /// The thread's other subscribed roles, which read it on a later run.
-    pub reads_later: Vec<String>,
+    pub(crate) reads_later: Vec<String>,
 }
 
 impl Store {
@@ -108,7 +108,7 @@ impl Store {
     /// queued, at its limit or attached to the thread is still one the post
     /// starts; a role with no daily budget is not. A stand-up's thread and
     /// a settled park's start nothing from a role's post.
-    pub fn post_reach(&self, post: &Post) -> Result<Option<PostReach>, StoreError> {
+    pub(crate) fn post_reach(&self, post: &Post) -> Result<Option<PostReach>, StoreError> {
         if !self.is_role(&post.sender) {
             return Ok(None);
         }

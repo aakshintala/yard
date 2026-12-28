@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, OnceLock};
 
+#[cfg(target_arch = "wasm32")]
 use rune::App;
 use rune::prefs::Prefs;
 
@@ -11,7 +12,7 @@ use crate::ui::{self, Device, State};
 
 /// The address the web build's reads are asked of. No such host exists, and it is never saved:
 /// a later build that makes real calls must not start on it.
-pub const ORIGIN: &str = "https://sample.invalid";
+pub(crate) const ORIGIN: &str = "https://sample.invalid";
 
 /// The refusal: 501, never 401, which would open sign-in.
 const STATUS: u16 = 501;
@@ -28,7 +29,7 @@ fn refused() -> Result<Answer, NoAnswer> {
 }
 
 /// The sample data's `Fetch`.
-pub struct Sample;
+pub(crate) struct Sample;
 
 impl Sample {
     fn showcase() -> &'static Showcase {
@@ -76,14 +77,15 @@ impl Fetch for Sample {
 
 /// Settings held in memory, with [`ORIGIN`] kept in them, so that the app opens on Home and
 /// nothing is written to the browser's storage.
-pub fn prefs() -> Prefs {
+pub(crate) fn prefs() -> Prefs {
     let mut prefs = Prefs::memory();
     ui::keep_origin(&mut prefs, ORIGIN);
     prefs
 }
 
 /// The app as the web build runs it.
-pub fn app() -> App<State> {
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn app() -> App<State> {
     Sample::showcase();
     ui::app(Arc::new(Sample), prefs(), Device::this())
 }

@@ -36,17 +36,17 @@ const DAY_MS: i64 = 24 * HOUR_MS;
 
 /// Minutes after the `improve` runs were queued that the stand-up opens
 /// though some have not ended.
-pub const OPEN_AFTER_MINUTES: i64 = 60;
+pub(crate) const OPEN_AFTER_MINUTES: i64 = 60;
 /// The chair's summary to the owner is at most this many bytes.
-pub const SUMMARY_MAX_BYTES: usize = 1500;
+pub(crate) const SUMMARY_MAX_BYTES: usize = 1500;
 /// The day's figures in the root are cut at this many bytes.
-pub const FIGURES_MAX_BYTES: usize = 2000;
+pub(crate) const FIGURES_MAX_BYTES: usize = 2000;
 /// A ledger entry's default `check_after`, in days.
-pub const CHECK_AFTER_DAYS: i64 = 7;
+pub(crate) const CHECK_AFTER_DAYS: i64 = 7;
 
 /// The figures a ledger measure may name for one role (D-212-1): those
 /// `yard activation cost` prints, then those its `--quality` form prints.
-pub const ROLE_FIGURES: [&str; 22] = [
+pub(crate) const ROLE_FIGURES: [&str; 22] = [
     "activations",
     "tokens_in",
     "cache_read",
@@ -76,7 +76,7 @@ pub const ROLE_FIGURES: [&str; 22] = [
 const COST_FIGURES: usize = 18;
 
 /// The figures a ledger measure may name for one repo (D-212-1).
-pub const REPO_FIGURES: [&str; 3] = [
+pub(crate) const REPO_FIGURES: [&str; 3] = [
     "median_review_rounds",
     "median_claim_to_merge_hours",
     "parks_per_day",
@@ -85,7 +85,7 @@ pub const REPO_FIGURES: [&str; 3] = [
 /// What a lesson change does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ChangeOp {
+pub(crate) enum ChangeOp {
     Add,
     Rescope,
     Retire,
@@ -93,7 +93,7 @@ pub enum ChangeOp {
 
 /// A lesson command an `improve` run gave, held as a proposal.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProposedLesson {
+pub(crate) enum ProposedLesson {
     Add(NewLesson),
     Rescope {
         id: i64,
@@ -109,35 +109,35 @@ pub enum ProposedLesson {
 
 /// A `lesson_changes` row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LessonChange {
+pub(crate) struct LessonChange {
     /// Shown as `LC-<id>`.
-    pub id: i64,
-    pub standup: Option<i64>,
-    pub role: String,
-    pub op: ChangeOp,
+    pub(crate) id: i64,
+    pub(crate) standup: Option<i64>,
+    pub(crate) role: String,
+    pub(crate) op: ChangeOp,
     /// The lesson a rescope or retire changes, or the one an add replaces.
-    pub lesson: Option<i64>,
-    pub args: serde_json::Value,
-    pub evidence: Option<String>,
+    pub(crate) lesson: Option<i64>,
+    pub(crate) args: serde_json::Value,
+    pub(crate) evidence: Option<String>,
     /// `proposed`, `applied` or `dropped`.
-    pub state: String,
-    pub activation: i64,
-    pub at: Timestamp,
+    pub(crate) state: String,
+    pub(crate) activation: i64,
+    pub(crate) at: Timestamp,
     /// The lesson the apply wrote, or the one it retired.
-    pub result: Option<i64>,
-    pub closed_at: Option<Timestamp>,
+    pub(crate) result: Option<i64>,
+    pub(crate) closed_at: Option<Timestamp>,
     /// Why it was dropped.
-    pub why: Option<String>,
+    pub(crate) why: Option<String>,
 }
 
 impl LessonChange {
     /// `LC-<id>`.
-    pub fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         format!("LC-{}", self.id)
     }
 
     /// One line: what it changes, with its evidence.
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         let args = &self.args;
         let words = |key: &str| -> String {
             args[key]
@@ -214,29 +214,29 @@ fn row_change(row: &Row<'_>) -> rusqlite::Result<LessonChange> {
 
 /// A `ledger` row.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct LedgerEntry {
+pub(crate) struct LedgerEntry {
     /// Shown as `LE-<id>`.
-    pub id: i64,
-    pub standup: i64,
-    pub change: String,
-    pub lesson_change: Option<i64>,
-    pub by: String,
-    pub evidence: Option<String>,
-    pub state: String,
-    pub measure: Option<String>,
-    pub role: Option<String>,
-    pub repo: Option<String>,
-    pub reason: Option<String>,
-    pub value_then: Option<f64>,
-    pub events_then: Option<i64>,
-    pub measured_at: Option<Timestamp>,
+    pub(crate) id: i64,
+    pub(crate) standup: i64,
+    pub(crate) change: String,
+    pub(crate) lesson_change: Option<i64>,
+    pub(crate) by: String,
+    pub(crate) evidence: Option<String>,
+    pub(crate) state: String,
+    pub(crate) measure: Option<String>,
+    pub(crate) role: Option<String>,
+    pub(crate) repo: Option<String>,
+    pub(crate) reason: Option<String>,
+    pub(crate) value_then: Option<f64>,
+    pub(crate) events_then: Option<i64>,
+    pub(crate) measured_at: Option<Timestamp>,
     /// Days.
-    pub check_after: i64,
-    pub due_at: Option<Timestamp>,
-    pub outcome: Option<String>,
-    pub outcome_at: Option<Timestamp>,
-    pub note: Option<String>,
-    pub at: Timestamp,
+    pub(crate) check_after: i64,
+    pub(crate) due_at: Option<Timestamp>,
+    pub(crate) outcome: Option<String>,
+    pub(crate) outcome_at: Option<Timestamp>,
+    pub(crate) note: Option<String>,
+    pub(crate) at: Timestamp,
 }
 
 // A figure is read from SQLite, which stores no NaN.
@@ -244,12 +244,12 @@ impl Eq for LedgerEntry {}
 
 impl LedgerEntry {
     /// `LE-<id>`.
-    pub fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         format!("LE-{}", self.id)
     }
 
     /// What the measure is of: the figure, for whom, and the reason.
-    pub fn figure_words(&self) -> String {
+    pub(crate) fn figure_words(&self) -> String {
         let Some(measure) = &self.measure else {
             return "no measure".to_string();
         };
@@ -300,24 +300,24 @@ fn row_entry(row: &Row<'_>) -> rusqlite::Result<LedgerEntry> {
 
 /// What a figure is measured for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct FigureOf {
-    pub role: Option<String>,
-    pub repo: Option<String>,
+pub(crate) struct FigureOf {
+    pub(crate) role: Option<String>,
+    pub(crate) repo: Option<String>,
     /// For `parks_per_day`: one park reason; none counts every reason.
-    pub reason: Option<String>,
+    pub(crate) reason: Option<String>,
 }
 
 /// A figure over a window, and how many events it counted.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Measured {
+pub(crate) struct Measured {
     /// None when the window holds nothing to measure, such as a median of
     /// no tickets.
-    pub value: Option<f64>,
-    pub events: i64,
+    pub(crate) value: Option<f64>,
+    pub(crate) events: i64,
 }
 
 impl Measured {
-    pub fn words(&self) -> String {
+    pub(crate) fn words(&self) -> String {
         let value = self.value.map_or("-".to_string(), number);
         format!("{value} ({} events)", self.events)
     }
@@ -325,7 +325,7 @@ impl Measured {
 
 /// A figure as the root and `ledger list` print it: whole numbers bare,
 /// others to two places.
-pub fn number(value: f64) -> String {
+pub(crate) fn number(value: f64) -> String {
     match value.fract() == 0.0 && value.abs() < 1e15 {
         true => format!("{}", value as i64),
         false => format!("{value:.2}"),
@@ -335,7 +335,7 @@ pub fn number(value: f64) -> String {
 /// The outcome a chair records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Outcome {
+pub(crate) enum Outcome {
     Helped,
     NoChange,
     Worse,
@@ -344,7 +344,7 @@ pub enum Outcome {
 
 /// The first line of a reply in a stand-up's topic, when it is one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StandupWord {
+pub(crate) enum StandupWord {
     /// `OBJECTION <id>`.
     Objection,
     /// `WITHDRAWN <id>`.
@@ -363,7 +363,7 @@ impl StandupWord {
 /// The word and change a reply's first line gives, when its first word is
 /// `OBJECTION` or `WITHDRAWN`; an error when the rest is not one change id
 /// (`LC-<n>` or `<n>`). `None` for any other reply.
-pub fn standup_line(body: &str) -> Option<Result<(StandupWord, i64), String>> {
+pub(crate) fn standup_line(body: &str) -> Option<Result<(StandupWord, i64), String>> {
     let first = body
         .lines()
         .next()
@@ -406,10 +406,10 @@ fn median(values: &mut [f64]) -> Option<f64> {
 
 /// A stand-up's thread, as what the owner is shown and told of turns on it.
 #[derive(Debug, Clone, Copy)]
-pub struct StandupState {
+pub(crate) struct StandupState {
     /// The post recorded as its summary.
-    pub summary: Option<i64>,
-    pub closed: bool,
+    pub(crate) summary: Option<i64>,
+    pub(crate) closed: bool,
 }
 
 impl StandupState {
@@ -417,7 +417,7 @@ impl StandupState {
     /// told of: the summary, a post to `owner` (a reply's `--to` is a tag) or
     /// a reply to one of the owner's. The reports and the roles' discussion
     /// are not (D-1503-1). [`TELLS_OWNER`] is this rule in SQL.
-    pub fn for_owner(self, topic: &Topic, post: &Post) -> bool {
+    pub(crate) fn for_owner(self, topic: &Topic, post: &Post) -> bool {
         self.summary == Some(post.id)
             || post.addressee == OWNER
             || post.tags.iter().any(|name| name == OWNER)
@@ -446,18 +446,18 @@ fn refused(why: impl Into<String>) -> StoreError {
 impl Store {
     /// Whether a stand-up runs: at least two moved roles (section 4). With
     /// fewer a run's lesson changes apply when it ends.
-    pub fn standups_on(&self) -> bool {
+    pub(crate) fn standups_on(&self) -> bool {
         self.routing.activating.len() >= 2
     }
 
     /// The chair: `[roles] standup_chair`.
-    pub fn standup_chair(&self) -> &str {
+    pub(crate) fn standup_chair(&self) -> &str {
         &self.routing.standup.chair
     }
 
     /// The `improve` activation this request runs under, if it is one:
     /// its lesson commands are proposals.
-    pub fn improve_proposer(&self) -> Result<Option<i64>, StoreError> {
+    pub(crate) fn improve_proposer(&self) -> Result<Option<i64>, StoreError> {
         let Some(activation) = self.activation.as_ref().map(|(id, _)| *id) else {
             return Ok(None);
         };
@@ -474,7 +474,7 @@ impl Store {
 
     /// Record a lesson command of `improve` activation `activation` as a
     /// proposed change: checked as the command is, and changing no lesson.
-    pub fn propose_lesson_change(
+    pub(crate) fn propose_lesson_change(
         &self,
         activation: i64,
         proposed: &ProposedLesson,
@@ -563,7 +563,7 @@ impl Store {
         Ok(change)
     }
 
-    pub fn lesson_change(&self, id: i64) -> Result<LessonChange, StoreError> {
+    pub(crate) fn lesson_change(&self, id: i64) -> Result<LessonChange, StoreError> {
         self.conn
             .query_row(
                 &format!("SELECT {CHANGE_COLUMNS} FROM lesson_changes WHERE id = ?1"),
@@ -587,13 +587,17 @@ impl Store {
     }
 
     /// The lesson changes of stand-up `standup`, oldest first.
-    pub fn standup_changes(&self, standup: i64) -> Result<Vec<LessonChange>, StoreError> {
+    pub(crate) fn standup_changes(&self, standup: i64) -> Result<Vec<LessonChange>, StoreError> {
         self.changes_where("standup = ?1", [standup])
     }
 
     /// The changes of `role` dropped from `since` on, each one line, for
     /// its next `improve` brief (section 4, step 6).
-    pub fn dropped_changes(&self, role: &str, since: Timestamp) -> Result<Vec<String>, StoreError> {
+    pub(crate) fn dropped_changes(
+        &self,
+        role: &str,
+        since: Timestamp,
+    ) -> Result<Vec<String>, StoreError> {
         let dropped = self.changes_where(
             "role = ?1 AND state = 'dropped' AND closed_at >= ?2",
             params![role, since.0],
@@ -847,7 +851,7 @@ impl Store {
 
     /// `role`'s newest ended `improve` run of stand-up `standup`, the
     /// conversation its stand-up turn may go on from (section 4).
-    pub fn standup_improve_run(
+    pub(crate) fn standup_improve_run(
         &self,
         standup: i64,
         role: &str,
@@ -892,7 +896,7 @@ impl Store {
     }
 
     /// The stand-up whose thread has root `root`, `None` off a stand-up.
-    pub fn standup_state(&self, root: i64) -> Result<Option<StandupState>, StoreError> {
+    pub(crate) fn standup_state(&self, root: i64) -> Result<Option<StandupState>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -909,7 +913,7 @@ impl Store {
     }
 
     /// The stand-up whose topic `root` is, if any.
-    pub fn standup_of_topic(&self, root: i64) -> Result<Option<i64>, StoreError> {
+    pub(crate) fn standup_of_topic(&self, root: i64) -> Result<Option<i64>, StoreError> {
         Ok(self
             .conn
             .query_row("SELECT id FROM standups WHERE topic = ?1", [root], |row| {
@@ -927,7 +931,7 @@ impl Store {
     }
 
     /// The root of stand-up `standup`'s topic, once it opened.
-    pub fn standup_topic(&self, standup: i64) -> Result<Option<i64>, StoreError> {
+    pub(crate) fn standup_topic(&self, standup: i64) -> Result<Option<i64>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -951,7 +955,7 @@ impl Store {
     /// all ended, or that started 60 minutes ago; queue the chair of each
     /// open one whose other activations have all ended, or that opened
     /// `standup_wait_minutes` ago. Returns the stand-ups it opened.
-    pub fn standup_tick(&self) -> Result<Vec<i64>, StoreError> {
+    pub(crate) fn standup_tick(&self) -> Result<Vec<i64>, StoreError> {
         if !self.standups_on() {
             return Ok(Vec::new());
         }
@@ -1321,7 +1325,7 @@ impl Store {
     }
 
     /// A due entry with its figure then and now.
-    pub fn due_line(&self, entry: &LedgerEntry) -> Result<String, StoreError> {
+    pub(crate) fn due_line(&self, entry: &LedgerEntry) -> Result<String, StoreError> {
         let now = self.now().0;
         let window = entry.check_after * DAY_MS;
         let of = FigureOf {
@@ -1557,7 +1561,7 @@ impl Store {
 
     /// The post recorded as stand-up `standup`'s summary.
     #[cfg(test)]
-    pub fn summary_of(&self, standup: i64) -> Result<Option<i64>, StoreError> {
+    pub(crate) fn summary_of(&self, standup: i64) -> Result<Option<i64>, StoreError> {
         Ok(self.conn.query_row(
             "SELECT summary FROM standups WHERE id = ?1",
             [standup],
@@ -1627,7 +1631,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn ledger_entry(&self, id: i64) -> Result<LedgerEntry, StoreError> {
+    pub(crate) fn ledger_entry(&self, id: i64) -> Result<LedgerEntry, StoreError> {
         self.conn
             .query_row(
                 &format!("SELECT {LEDGER_COLUMNS} FROM ledger WHERE id = ?1"),
@@ -1641,7 +1645,11 @@ impl Store {
     /// Ledger entries, oldest first: with `due` only those past their
     /// `check_after` with no outcome yet, or due again after `--too-few`;
     /// with `role` only those it made.
-    pub fn ledger(&self, due: bool, role: Option<&str>) -> Result<Vec<LedgerEntry>, StoreError> {
+    pub(crate) fn ledger(
+        &self,
+        due: bool,
+        role: Option<&str>,
+    ) -> Result<Vec<LedgerEntry>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {LEDGER_COLUMNS} FROM ledger
              WHERE (?1 IS NULL OR by = ?1)
@@ -1667,7 +1675,7 @@ impl Store {
     /// store its value now, over the `check_after` days before now. Only
     /// the chair. Refused on a dropped entry, a figure not in the list, a
     /// repo figure with no repo and a role figure with one.
-    pub fn ledger_measure(
+    pub(crate) fn ledger_measure(
         &self,
         id: i64,
         by: &str,
@@ -1740,7 +1748,7 @@ impl Store {
     /// `yard ledger outcome`: record what entry `id`'s change did, once it
     /// is due. Only the chair. `too_few` puts it due again after another
     /// `check_after`.
-    pub fn ledger_outcome(
+    pub(crate) fn ledger_outcome(
         &self,
         id: i64,
         by: &str,
@@ -1835,7 +1843,7 @@ impl Store {
     }
 
     /// Figure `name` over `[from, to)` for `of`.
-    pub fn figure(
+    pub(crate) fn figure(
         &self,
         name: &str,
         of: &FigureOf,
@@ -2080,6 +2088,6 @@ impl Store {
 }
 
 /// A stand-up's name: `SU-<id>`.
-pub fn standup_name(id: i64) -> String {
+pub(crate) fn standup_name(id: i64) -> String {
     format!("SU-{id}")
 }
