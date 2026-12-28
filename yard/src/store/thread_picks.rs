@@ -97,7 +97,7 @@ impl Store {
 
     /// Record what run `id` of a covered thread was started with.
     pub fn set_run_picks(&self, id: i64, picks: &RunPicks) -> Result<(), StoreError> {
-        let picks = serde_json::to_string(picks).expect("strings serialize");
+        let picks = serde_json::to_string(picks)?;
         self.conn.execute(
             "UPDATE activations SET picks = ?2 WHERE id = ?1",
             params![id, picks],

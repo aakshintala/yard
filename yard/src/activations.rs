@@ -403,6 +403,50 @@ fn moved_thread(
     Ok(part.replace("{{posts}}", &posts.join("\n\n")))
 }
 
+/// Records what run `row` of the owner's thread of `root` keeps of it: the
+/// move up it was `required` to make, the picks it started on and the thread.
+fn record_thread(
+    store: &Store,
+    role: &Role,
+    row: &Activation,
+    (root, required): (i64, bool),
+    sessions: [Option<i64>; 2],
+    normal: &Model,
+) -> Result<(), String> {
+    let normal_name = normal.recorded();
+    if required {
+        store
+            .record_required_move(&row.role, root, row.id, &normal_name)
+            .map_err(|error| error.to_string())?;
+    }
+    if role.owner_threads.is_some() {
+        let picks = wake_model::run_picks(store, role, row, root, sessions, normal)
+            .map_err(|error| error.to_string())?;
+        store
+            .set_run_picks(row.id, &picks)
+            .map_err(|error| error.to_string())?;
+    }
+    store
+        .set_owner_thread(row.id, root, &normal_name)
+        .map_err(|error| error.to_string())
+}
+
+/// Ends the resume prompt of a run that follows run `from` for a changed
+/// pick with what it is told of it, and counts the posts that gives.
+fn say_repicked(
+    store: &Store,
+    config: &Config,
+    role: &str,
+    from: i64,
+    (prompt, owners): (&mut String, &mut Owners),
+) -> Result<(), String> {
+    let (said, posts) = brief::repicked(store, config, from)?;
+    *prompt = format!("{}\n\n{said}", prompt.trim_end());
+    owners
+        .also(store, role, &posts)
+        .map_err(|error| error.to_string())
+}
+
 /// The job of an activation: what it is told and nothing of a ticket's.
 fn activation_spec(worktree: PathBuf, brief: String, activation: ActivationJob) -> JobSpec {
     JobSpec {
@@ -895,27 +939,12 @@ fn start(
     }
     let mut handoff = handoff;
     if let Some(root) = choice.thread {
-        let normal_name = normal.recorded();
         if wake_key == wake_model::NORMAL {
             let taking_over = handed_from.is_some() && repick_from.is_none();
             let part = moved_thread(store, config, &row.role, root, taking_over)?;
             handoff = format!("{handoff}\n\n{part}").trim().to_string();
         }
-        if choice.required {
-            store
-                .record_required_move(&row.role, root, row.id, &normal_name)
-                .map_err(|error| error.to_string())?;
-        }
-        if role.owner_threads.is_some() {
-            let picks = wake_model::run_picks(store, &role, row, root, sessions, normal)
-                .map_err(|error| error.to_string())?;
-            store
-                .set_run_picks(row.id, &picks)
-                .map_err(|error| error.to_string())?;
-        }
-        store
-            .set_owner_thread(row.id, root, &normal_name)
-            .map_err(|error| error.to_string())?;
+        record_thread(store, &role, row, (root, choice.required), sessions, normal)?;
     }
     let text = start_text(config, &brief, &handoff, &wake_key)?;
     let owner_messages = brief.owners.texts();
@@ -1170,11 +1199,13 @@ fn start(
                             };
                             let mut owners = owners;
                             if let Some(from) = repick_from {
-                                let (said, posts) = brief::repicked(store, config, from)?;
-                                prompt = format!("{}\n\n{said}", prompt.trim_end());
-                                owners
-                                    .also(store, &row.role, &posts)
-                                    .map_err(|error| error.to_string())?;
+                                say_repicked(
+                                    store,
+                                    config,
+                                    &row.role,
+                                    from,
+                                    (&mut prompt, &mut owners),
+                                )?;
                             }
                             (close(&owners, prompt)?, listed, owners)
                         }
