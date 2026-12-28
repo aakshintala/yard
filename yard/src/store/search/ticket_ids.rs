@@ -390,7 +390,7 @@ pub(super) fn numbered(sql: &str) -> String {
                 continue;
             };
             let mut depth = 0;
-            for at in i + 1..tokens.len() {
+            for (at, inner) in tokens.iter().enumerate().skip(i + 1) {
                 if is(at, "(") {
                     depth += 1;
                 } else if is(at, ")") {
@@ -399,7 +399,7 @@ pub(super) fn numbered(sql: &str) -> String {
                         break;
                     }
                 } else if depth == 1
-                    && tokens[at].kind == Kind::Text
+                    && inner.kind == Kind::Text
                     && (is(at - 1, "(") || is(at - 1, ","))
                 {
                     edit(column, at);
