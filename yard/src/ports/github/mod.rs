@@ -4,8 +4,10 @@
 pub mod fake;
 pub mod live;
 pub mod main_run_cache;
+pub mod main_state_cache;
 pub mod redact;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -972,6 +974,18 @@ pub trait GitHub {
         Err(reads_no_issues())
     }
 
+    /// Close or open each of the repo's milestones named in `closed` (title
+    /// to whether it is to be closed) that is not so already. A title the
+    /// repo has no milestone of is passed over: none is made. Answers the
+    /// titles the repo does have, each now as `closed` says.
+    fn set_milestones_closed(
+        &self,
+        _repo: &str,
+        _closed: &BTreeMap<String, bool>,
+    ) -> Result<BTreeSet<String>, PortError> {
+        Err(reads_no_issues())
+    }
+
     /// Make the agents App's comment on the issue whose first line is
     /// `marker` read `marker`, a blank line, then `body`: posted when there
     /// is none, edited in place when its text differs, left alone when it
@@ -1212,6 +1226,24 @@ pub trait GitHub {
             port: "github",
             operation: "commit_failed",
         })
+    }
+
+    /// The shared readings of main ([`main_state_cache`]) and the base
+    /// branch they are of, when this adapter supplies them. The adapter
+    /// drops a repo's on its own merge and rerun.
+    fn main_state_cache(&self) -> Option<(&main_state_cache::MainStateCache, &str)> {
+        None
+    }
+
+    /// Main of `repo` for [`main_state_cache`]: its CI, and unless that is
+    /// green its failed checks and head.
+    fn base_reading(&self, repo: &str) -> Result<main_state_cache::BaseReading, PortError> {
+        let ci = self.base_ci(repo)?;
+        let (failed, head) = match ci {
+            BaseCi::Green => (Vec::new(), None),
+            _ => (self.base_failed(repo)?, self.base_head(repo)?),
+        };
+        Ok(main_state_cache::BaseReading { ci, failed, head })
     }
 
     /// Shared cache for main's run lists, when this adapter supplies one.
@@ -1546,6 +1578,14 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.write_issue(repo, issue, write))
     }
 
+    fn set_milestones_closed(
+        &self,
+        repo: &str,
+        closed: &BTreeMap<String, bool>,
+    ) -> Result<BTreeSet<String>, PortError> {
+        self.scoped(|github| github.set_milestones_closed(repo, closed))
+    }
+
     fn upsert_comment(
         &self,
         repo: &str,
@@ -1634,6 +1674,14 @@ impl GitHub for ForTicket<'_> {
 
     fn run_jobs(&self, repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
         self.scoped(|github| github.run_jobs(repo, run))
+    }
+
+    fn main_state_cache(&self) -> Option<(&main_state_cache::MainStateCache, &str)> {
+        self.code_host.main_state_cache()
+    }
+
+    fn base_reading(&self, repo: &str) -> Result<main_state_cache::BaseReading, PortError> {
+        self.scoped(|github| github.base_reading(repo))
     }
 
     fn main_run_cache(&self) -> Option<&main_run_cache::MainRunCache> {

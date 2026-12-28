@@ -384,7 +384,7 @@ A fresh author session (section 4) is sent the newest handoff of each earlier au
 
 `approach`, `rejected`, `traps` and `state` are strings, and a job may give each as a list of strings instead (t-2520): yard joins the items with newlines, checks the joined string against the field's limits and stores that string, so every reader gets a string. An empty list is an empty string. A list holding anything but strings is refused, as is a list in any other text field.
 
-Forms are config beside the pipeline: `[forms.<name>]` lists each field with `required`, `max_lines` or `max_bytes`, and `readers` (`pr`, `reviewer`, `author`, `role`). The shipped forms are the table above. Every text field passes the leak scan before it is stored, and a form over 16 KB is refused.
+Forms are config beside the pipeline: `[forms.<name>]` lists each field with `required`, `max_lines` or `max_bytes`, and `readers` (`pr`, `reviewer`, `author`, `role`). The shipped forms are the table above. Every text field passes the leak scan before it is stored, and a JSON form over 16,384 bytes is refused. Each job's form brief states that total limit and its applicable field shapes, so jobs can submit a valid handoff without discovering the rules by refusal (t-2738).
 
 Reason for writing it at every job end: the form is the record of the work whether or not a later session reads it, it is the only thing a fresh session has when the old one cannot be resumed, and a job cannot know at its end which of those will happen.
 
@@ -605,6 +605,10 @@ The slow-pass line measures `fitting tickets to hosts` (placement and the explan
 Picks of a repo share a built runner policy while the config in force is the same `Arc<Config>`; a set, clear or reload is visible to the next pick. Host refusals, connections and lane tokens are still read on each pick, and ticket marks and host marks are read on the next tick. Successful stop targets, including no target, are worked out once per ticket per tick across hosts. Failed reads are not cached: they remain unread fits, and malformed events still fail their own ticket before the shared fit cache is touched. The three log counts keep their existing meanings.
 
 ## 8. The watch
+
+### Merge lock turns
+
+Merge-lock order belongs to the ticket's merge visit, not a pass or claim generation (t-2722; contracts.md, the merge step). Pass retries and replacement claims keep the first-wait order. A waiter with an expired lane claim is skipped until it reclaims a lane, without losing its original position among eligible waiters; it cannot block healthy lanes while capped or disconnected. An interrupted pass with an unread merge check keeps its current turn while it has a live lane claim; later waiters do not move it to the back of the queue. A recovering check uses the exact temporary merge commit when its head and base still match. A ticket with no running job waiting on another ticket's `merge_lock` raises no stall alert: the ticket ahead is watched on its own. A self-lock wait, as after lock loss or an interrupted check, is still judged for a stall because no other ticket accounts for its quiet.
 
 Some faults raise no event: a job that died on a host leaves its ticket silent, a loop of parks or main merges goes round without a new kind of event, and a free lane stays free while tickets wait. Each tick, at most once a minute, `yardd` reads these itself, with no model session, and opens a wait condition for each that holds (D-1148-1; `src/dispatcher/watch.rs`). Its alert goes to the role `[alerts]` names for its key. Unset, `stall` and `churn` go to the role of the ticket's repo, and `idle` to the chief of staff, or with no chief to the role `[tickets] unknown_filer` names (D-1598-1, D-1708-1; roles.md section 9, "The coordinator's watch duties").
 

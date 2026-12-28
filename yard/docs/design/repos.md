@@ -111,7 +111,7 @@ A quarantine entry (a file in `yard/scripts/quarantine/`, its first line the tic
 
 The shipped `briefs/build.md` and `briefs/fix.md` name no one repo's tools or paths. Yard's own repo keeps its advice (`cargo test <module>`, the one browser test in place of `console/check.sh`) in `deploy/briefs/yard/`, which its deployment names as that repo's `briefs`.
 
-Every word a job is told lives in a brief file, with its variable parts as `{{placeholders}}`.
+Every word a job is told lives in a brief file, with its variable parts as `{{placeholders}}`. Ticket jobs are told the commands their token cannot run and how to treat refused optional and required commands; their form briefs state the total size limit and applicable field shapes. Repo overrides carry the same form limits (t-2738; pipeline.md section 3).
 
 A job kind's brief puts its static text first and its variable parts last, so two jobs of one kind for different tickets share a byte-identical prefix a harness can cache (t-1079): its title names no ticket, its instructions and `## How to end` come before `{{docs}}`, and only then come the job's own parts, `{{docs}}`, the findings, a merge's commit and files, and the ticket under `## Ticket {{ticket}}`. A brief's static part holds no ticket, id, date or time; `{{base}}` is the repo's and stays the same across its tickets. A resumed brief cuts `## How to end` at the next heading or placeholder line, so the job's own parts after it are not sent again. Besides one file per job kind, the runner and the conductor read these sections:
 

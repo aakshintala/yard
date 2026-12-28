@@ -88,7 +88,7 @@ The conductor writes a PR's body from the ticket (the open-PR step and every lat
 | `## What changed` | The newest author handoff's `changed` (pipeline.md, section 3): at most 5 lines, each one change in plain words. The newest `done` handoff from a build, fix or check repair replaces the one before; nothing is appended, so the text cannot describe an earlier round's code |
 | `## How to check` | The same handoff's `check`: at most 5 lines, each a command to run with the result to expect, or a thing to look at with what it should show. "Run the tests" is not one |
 | `## Left out` | The same handoff's `left_out`: what the ticket asked for that the change does not do. Absent when it is empty |
-| `## Why no test` | The `Why no test:` lines of the newest build handoff's `left_out`, which "Left out" does not repeat (review-rounds.md, section 2e). Absent when there are none. A `pr_template` without `{why_no_test}` keeps the reason under `## Left out` |
+| `## Why no test` | The first `Why no test:` line of the newest author handoff's `left_out`, or of the newest build handoff's `left_out` if the author gives none. "Left out" does not repeat it (review-rounds.md, section 2e). Absent when there is none. A `pr_template` without `{why_no_test}` keeps the reason under `## Left out` |
 | `## Weakened tests` | The same handoff's `weakened`: each test deleted, skipped or made to assert less. Absent when it is `none` |
 | `## Done when` | The ticket's |
 | `## Decisions` | The ticket's role decisions, each with its id and who made it |
