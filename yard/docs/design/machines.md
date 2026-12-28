@@ -308,6 +308,26 @@ Commands, for the chief of staff and admin only, and refused over the network as
 
 There is no `wake`: a ticket wakes a machine, and nothing else needs one.
 
+## 5a. Check machines set up by script
+
+Two scripts in `yard/deploy/` prepare a machine for Fiber's check (`setup-check-machine.sh`, `prepare-check.sh`). They are not rental adapters: they run on any Linux machine the repo's role can reach as root, rented or not, and they do not rent, sleep, wake or delete anything. Their steps are in INSTALL.md, section 14.
+
+Setup, run once as root with the repo's public address and the commit of the older Fiber binary:
+
+- It runs steps in order and prints one line per step with its exit code. A step whose result is already in place prints `already done` and is skipped; the first failing step stops the script with its exit code.
+- Pins: shellcheck 0.11.0 and cargo-nextest 0.9.152, each with the sha256 of the archive it downloads. The rustup installer is not pinned yet (OPEN).
+- All of the repo's code runs as `lane`, a user with no admin rights. The older Fiber binary is built as `lane` in a temporary worktree of its commit, then copied to `/opt/yard-check/fiber`, owned by root, with the commit beside it. The worktree and its build are then removed.
+- The last line is a version marker, so yard can tell a machine set up by an older script.
+
+Preparing one check, run as `lane` before each check:
+
+- It checks the saved commit against the sha asked for, from the `refs/yard/wip/` ref on origin, before it deletes anything.
+- It ends every `lane` process, makes the checkout afresh, and empties `lane`'s temp directory and the rest of its home. It keeps only the build directory, cargo's and rustup's downloads and tools.
+- The checkout is detached and clean, and `refs/remotes/origin/main` is set to the base sha given. The workspace's own crates are cleaned from the build directory with `cargo clean -p`; dependencies stay.
+- Free space is checked against the amount the check needs. When short after that cleaning, it removes the build directory, then cargo's downloads if still short. It prints what it removed and the space left. If still short, it exits 75.
+
+OPEN: whether a rented machine gets its setup from yard, and which setting names these scripts. No setting in the config above names them; the scripts are run by hand until one is decided. The ticket that adds it would also update the config in section 5.
+
 ## 6. Paper check
 
 Read and not run, 2026-12-24. "Not documented" means the public pages do not say.
@@ -417,4 +437,5 @@ Adding another service later is ticket 11 again, plus its row in section 6. Its 
 | identities.md, "Commands by identity" and worker tokens | The new commands, and the token `yardd` issues itself, in tickets 5 and 8 |
 | contracts.md | The two ports and the config tables, in tickets 2 and 3 |
 | INSTALL.md section 9 | A rented host is set up by yard, in ticket 8 |
+| INSTALL.md section 14 | The check-machine scripts and how to run them (section 5a here) |
 | console-api.md, hosts | The asleep state, cost and limit, in ticket 12 |

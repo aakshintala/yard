@@ -582,6 +582,11 @@ check_deploy() {
 [Service];;lacks;;token
 
 = yard/deploy/INSTALL.md
+# The check machine's two scripts and the root-owned Fiber binary they install
+# are named where section 14 says what they do.
+## 14. Check machine;;has;;setup-check-machine.sh
+## 14. Check machine;;has;;prepare-check.sh
+## 14. Check machine;;has;;/opt/yard-check/fiber
 # An upgrade that only replaced the binaries would leave the installed unit
 # without the settings the new one ships.
 ## Upgrade;;has;;deploy/systemd/yardd.service /etc/systemd/system/
