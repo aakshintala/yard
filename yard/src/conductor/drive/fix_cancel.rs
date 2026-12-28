@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::conductor::{CI_CANCELLED_FOR_FIX, CI_REQUEUED};
+use crate::ports::github::reader::reading;
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -231,6 +232,7 @@ impl Conductor<'_> {
             let Some(pr) = facts.pr else {
                 continue;
             };
+            let _reading = reading("conductor::requeue_for_fix");
             let head = github.fetch_pr(&ticket.repo, pr)?.head;
             let runs = github.commit_runs(&ticket.repo, &head.0)?;
             if !runs.iter().any(|candidate| candidate.run.run == run.run) {

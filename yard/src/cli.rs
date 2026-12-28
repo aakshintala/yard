@@ -9,6 +9,7 @@
 //! Edit it for: Command dispatch, execution or global options. Declarations
 //! are in `command.rs`; service communication is in `send.rs`.
 
+use crate::ports::github::reader::reading;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -1245,6 +1246,7 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
     if let Some(when) = awaited_trigger(command) {
         let config = Arc::new(env.config.clone());
         conductor::check_ci_ended_add(env.store, &config, when, |repo, pr| {
+            let _reading = reading("cli::check_ci_ended");
             Ok::<_, CliError>(Some(
                 env.code_host
                     .fetch_pr(repo, pr)

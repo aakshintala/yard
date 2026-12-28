@@ -70,6 +70,7 @@ pub(super) fn record_gh_token(
         ticket: None,
         actor: Some(actor.name()),
         outcome: Some(outcome.to_string()),
+        caller: None,
     })?;
     Ok(())
 }

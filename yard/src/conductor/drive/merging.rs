@@ -1,6 +1,7 @@
 //! The merge lock, merges of main and the merge check.
 
 use super::*;
+use crate::ports::github::reader::reading;
 
 impl Conductor<'_> {
     /// Take the repo's merge lock for this pass, or the wait on the ticket
@@ -582,6 +583,7 @@ impl Conductor<'_> {
             facts.merged || facts.finished || facts.close_reason.is_some(),
         ) {
             (Some(pr), Some(pushed), Some(_), false) => {
+                let _reading = reading("conductor::read_pr");
                 let mut read =
                     self.code_host
                         .for_ticket(ticket.id)

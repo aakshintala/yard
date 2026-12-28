@@ -1,6 +1,7 @@
 //! The pull request: readiness, second review, briefs, body and the worktree's place.
 
 use super::*;
+use crate::ports::github::reader::reading;
 
 impl Conductor<'_> {
     /// Whether the code `text` cites is on main as it says: every file it
@@ -98,6 +99,7 @@ impl Conductor<'_> {
         pr: PrNumber,
         facts: &Facts,
     ) -> Result<(), Halt> {
+        let _reading = reading("conductor::mark_ready");
         let error = match self.code_host.for_ticket(ticket).mark_ready(repo, pr) {
             Ok(()) => {
                 self.append(ticket, &Event::PrMarkedReady { pr })?;
@@ -502,6 +504,7 @@ impl Conductor<'_> {
         // This lookup is for the ticket's own moved branch, which may have
         // existed before the ticket was filed; it must not use the lane-branch
         // creation-time cutoff used by close.rs.
+        let _reading = reading("conductor::existing_work");
         let open = match github.find_pr(&ticket.repo, branch, None)? {
             Some(pr) if github.fetch_pr(&ticket.repo, pr)?.state == PrState::Open => Some(pr),
             _ => None,

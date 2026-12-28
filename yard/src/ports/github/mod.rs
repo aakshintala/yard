@@ -4,6 +4,7 @@
 pub mod fake;
 pub mod live;
 pub mod main_run_cache;
+pub mod reader;
 pub mod redact;
 
 use std::sync::Arc;
