@@ -30,6 +30,10 @@ impl PlacedRouter {
 }
 
 impl JobRunner for PlacedRouter {
+    fn await_stop(&self, ticket: crate::types::TicketId) {
+        self.home.await_stop(ticket);
+    }
+
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         self.home.pick(spec)
     }

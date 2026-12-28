@@ -33,9 +33,18 @@ struct Stopped<'a> {
     job: RefCell<Option<JobHandle>>,
     waited: Cell<bool>,
     during: &'a dyn Fn(&FakeJobRunner),
+    await_stop: Option<&'a dyn Fn()>,
 }
 
 impl JobRunner for Stopped<'_> {
+    fn await_stop(&self, _ticket: TicketId) {
+        if self.waited.get()
+            && let Some(wait) = self.await_stop
+        {
+            wait();
+        }
+    }
+
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         self.inner.pick(spec)
     }
@@ -157,6 +166,7 @@ impl World {
             job: RefCell::new(None),
             waited: Cell::new(false),
             during: &during,
+            await_stop: None,
         };
         setup(&jobs.inner);
         jobs.inner.script(kind, state, output);
@@ -253,25 +263,37 @@ fn a_stop_that_ends_a_dirty_build_before_its_record_keeps_the_reason_and_until()
             let key: String = stop_rx.borrow().recv().unwrap();
             inner.stop(&key).unwrap();
         };
+        let reached = Cell::new(false);
+        let await_stop = || {
+            if !reached.replace(true) {
+                ended_tx.send(()).unwrap();
+                resume_rx.recv().unwrap();
+            }
+        };
         let jobs = Stopped {
             inner: FakeJobRunner::new(),
             kind: JobKind::Build,
             job: RefCell::new(None),
             waited: Cell::new(false),
             during: &during,
+            await_stop: Some(&await_stop),
         };
         jobs.inner
             .script(JobKind::Build, JobState::Failed, JobOutput::None);
         let outcome = worker.run(ticket, &jobs);
-        ended_tx.send(()).unwrap();
-        resume_rx.recv().unwrap();
+        // If the conductor never waits on the fence, finish its pass first
+        // to expose the old race without leaving either thread blocked.
+        if !reached.get() {
+            ended_tx.send(()).unwrap();
+            resume_rx.recv().unwrap();
+        }
         if matches!(outcome, Outcome::Wait { .. }) {
             worker.run(ticket, &jobs);
         }
     });
     ready_rx.recv().unwrap();
     let until = UntilArg {
-        trigger: Some("deploy:done"),
+        trigger: Some("at:2030-01-01T00:00Z"),
         hosts: &[],
     };
     stop_jobs(
@@ -297,13 +319,14 @@ fn a_stop_that_ends_a_dirty_build_before_its_record_keeps_the_reason_and_until()
     let parks: Vec<_> = rows.iter().filter(|row| row.name == "parked").collect();
     assert_eq!(parks.len(), 1, "{parks:?}");
     assert_eq!(parks[0].payload["reason"], "stopped", "{parks:?}");
+    assert_eq!(parks[0].payload["stopped_by"], "flywheel");
     assert!(
         parks[0].payload.to_string().contains("weekend hold"),
         "{parks:?}"
     );
     assert_eq!(
         world.store.pending_until(ticket).unwrap().as_deref(),
-        Some("deploy:done")
+        Some("at:2030-01-01T00:00Z")
     );
 }
 
@@ -317,7 +340,7 @@ fn a_stopped_build_parks_with_job_failed_naming_who_stopped_it() {
     assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
     let park = the_park(&world, ticket);
     assert_eq!(park.reason, ParkReason::Stopped);
-    assert_eq!(park.seen, "the build job was stopped by admin");
+    assert_eq!(park.seen, "the build job was stopped by admin: testing");
     let stopped = world
         .events(ticket)
         .into_iter()
@@ -349,7 +372,7 @@ fn a_stopped_check_parks_and_starts_no_repair() {
     assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
     let park = the_park(&world, ticket);
     assert_eq!(park.reason, ParkReason::Stopped);
-    assert_eq!(park.seen, "the check job was stopped by admin");
+    assert_eq!(park.seen, "the check job was stopped by admin: testing");
     let repaired = world
         .events(ticket)
         .into_iter()
@@ -369,7 +392,7 @@ fn a_stopped_job_that_ended_well_still_parks() {
     assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
     let park = the_park(&world, ticket);
     assert_eq!(park.reason, ParkReason::Stopped);
-    assert_eq!(park.seen, "the build job was stopped by admin");
+    assert_eq!(park.seen, "the build job was stopped by admin: testing");
     let built = world
         .events(ticket)
         .into_iter()

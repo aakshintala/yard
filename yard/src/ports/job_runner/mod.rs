@@ -1102,6 +1102,10 @@ impl FreshJobs<'_> {
 }
 
 impl JobRunner for FreshJobs<'_> {
+    fn await_stop(&self, ticket: TicketId) {
+        self.held.await_stop(ticket);
+    }
+
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         self.launching(|runner| runner.pick(spec))
     }
@@ -1296,6 +1300,13 @@ pub trait JobRunner {
     /// Stop the job started under `key` and return once it no longer runs.
     /// A job that already ended, or was never started, is left as it is.
     fn stop(&self, key: &str) -> Result<(), PortError>;
+
+    /// Wait until a stop already under way has recorded its outcome before
+    /// the conductor reads stopped jobs. Call with no store or slot lock held.
+    /// Runners without a stop fence have nothing to wait for.
+    fn await_stop(&self, ticket: TicketId) {
+        let _ = ticket;
+    }
 
     /// Block until the job ends.
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError>;

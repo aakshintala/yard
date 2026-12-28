@@ -272,6 +272,11 @@ fn failed(message: String) -> PortError {
 }
 
 impl JobRunner for Gated<'_> {
+    fn await_stop(&self, ticket: TicketId) {
+        drop(self.starts.start(ticket));
+        self.jobs.await_stop(ticket);
+    }
+
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         self.jobs.pick(spec)
     }

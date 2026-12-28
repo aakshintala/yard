@@ -149,6 +149,8 @@ The `parks` lists keep today's routing on deploy, and come out when the roles me
 | `merge_workflow` (t-909) | The repo's role | A PR that edits `.github/workflows/` passed every gate, and GitHub refused the App's merge with 403: the App lacks `workflows`, and is never given it. It parks at once, with no retry. `seen` names the PR, GitHub's message and the hand merge with the head pinned (`gh pr merge <pr> --repo <repo> --<method> --match-head-commit <head>`). Next: merge the PR by hand so, then unpark. The unpark runs the merge pass again, with no path of its own: a merged PR finishes as any merged PR does, and one still open meets the 403 and parks `merge_workflow` again. The owner is not the taker |
 | `workflow_edit` (identities.md) | The first role in config order that holds the `workflows` grant; `owner` when none does | Only a holder can push the change; with no holder, only the owner can |
 
+A job stopped by yard or a role parks once as `stopped`, with who, why and any `--until`, even with unsaved work and when the job ends before the stop command records `job.stopped`; a failed stop records no `job.stopped` and does not make the job park `stopped`.
+
 Every default taker is the ticket's repo's role, `[repos.<name>] role` (roles.md section 1, Areas), whatever the park's reason, unless a role's `parks` list holds the reason (section 2's order); the chief of staff, which runs with `activations = false`, takes none by default.
 
 Amended: owner 2026-12-19, one role per repo. Default takers that named a scheduling, design, tooling or triage role now name the repo's role or the chief of staff.
