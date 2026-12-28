@@ -419,11 +419,13 @@ impl LiveGitHub {
         &self,
         repo: &str,
         closed: &std::collections::BTreeMap<String, bool>,
-    ) -> Result<(), PortError> {
+    ) -> Result<std::collections::BTreeSet<String>, PortError> {
+        let mut had = std::collections::BTreeSet::new();
         for found in self.milestones(repo)? {
             let Some(&close) = closed.get(&found.title) else {
                 continue;
             };
+            had.insert(found.title.clone());
             let state = if close { "closed" } else { "open" };
             if found.state.as_deref() == Some(state) {
                 continue;
@@ -439,7 +441,7 @@ impl LiveGitHub {
             )?
             .expect_ok(&format!("set the milestone {:?} {state}", found.title))?;
         }
-        Ok(())
+        Ok(had)
     }
 
     /// The number of the repo's milestone titled `title`, open or closed;

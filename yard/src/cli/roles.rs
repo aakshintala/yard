@@ -237,7 +237,7 @@ pub(super) fn milestones_shared(
         }
     }
     let hidden = rows.len() - shown.len();
-    if hidden > 0 {
+    if !all && !rows.is_empty() {
         let noun = if hidden == 1 {
             "milestone"
         } else {

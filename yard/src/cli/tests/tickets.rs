@@ -878,7 +878,8 @@ fn milestones_are_ranked_and_listed() {
     assert_eq!(listed.value[0]["name"], "v1");
     assert_eq!(
         listed.text,
-        "example/widgets\n  1. v1  2 open, 0 done\n  2. v2  1 open, 0 done"
+        "example/widgets\n  1. v1  2 open, 0 done\n  2. v2  1 open, 0 done\n\
+         0 finished milestones not shown; --all lists them"
     );
     let other = world.yard(&["milestone", "list", "--repo", "example/gadgets"]);
     assert_eq!(other.unwrap().text, "no milestones");
@@ -913,7 +914,8 @@ fn a_finished_milestone_leaves_the_list_and_comes_back_at_its_rank() {
     file("C", "v1");
     assert_eq!(
         world.yard(&["milestone", "list"]).unwrap().text,
-        "example/widgets\n  1. v1  1 open, 1 done\n  2. v2  1 open, 0 done"
+        "example/widgets\n  1. v1  1 open, 1 done\n  2. v2  1 open, 0 done\n\
+         0 finished milestones not shown; --all lists them"
     );
 }
 

@@ -368,7 +368,7 @@ impl GitHub for HoldMerges<'_> {
         &self,
         repo: &str,
         closed: &std::collections::BTreeMap<String, bool>,
-    ) -> Result<(), PortError> {
+    ) -> Result<std::collections::BTreeSet<String>, PortError> {
         self.code_host.set_milestones_closed(repo, closed)
     }
 

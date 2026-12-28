@@ -1103,7 +1103,7 @@ fn publish_changes(
 }
 
 mod milestones;
-pub use milestones::retire_milestones;
+pub use milestones::{Told, retire_milestones};
 
 #[cfg(test)]
 mod tests;

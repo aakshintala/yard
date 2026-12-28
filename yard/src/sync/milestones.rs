@@ -12,14 +12,20 @@ use super::SyncError;
 use crate::ports::github::GitHub;
 use crate::store::Store;
 
-/// Tell GitHub which of `repo`'s milestones are finished. `told` is what it
-/// was last told: while that still holds, GitHub is not called, and a failed
-/// call leaves it, so the next pass tries again.
+/// What GitHub was last told of each of a repo's milestones, by name:
+/// whether it is finished, and whether GitHub had a milestone to tell.
+pub type Told = BTreeMap<String, (bool, bool)>;
+
+/// Tell GitHub which of `repo`'s milestones are finished. While `told` still
+/// holds, GitHub is not called, and a failed call leaves it, so the next pass
+/// tries again. A milestone GitHub did not have may be made there later, so
+/// `look_again` asks for those once more.
 pub fn retire_milestones(
     store: &Store,
     github: &dyn GitHub,
     repo: &str,
-    told: &mut BTreeMap<String, bool>,
+    told: &mut Told,
+    look_again: bool,
 ) -> Result<(), SyncError> {
     let now: BTreeMap<String, bool> = store
         .milestone_list(Some(repo))?
@@ -29,11 +35,22 @@ pub fn retire_milestones(
             (row.name, finished)
         })
         .collect();
-    if now == *told {
+    let holds = now.len() == told.len()
+        && now.iter().all(|(name, &finished)| {
+            told.get(name)
+                .is_some_and(|&(was, found)| was == finished && (found || !look_again))
+        });
+    if holds {
         return Ok(());
     }
-    github.set_milestones_closed(repo, &now)?;
-    *told = now;
+    let found = github.set_milestones_closed(repo, &now)?;
+    *told = now
+        .into_iter()
+        .map(|(name, finished)| {
+            let had = found.contains(&name);
+            (name, (finished, had))
+        })
+        .collect();
     Ok(())
 }
 
@@ -84,7 +101,7 @@ mod tests {
         let first = ticket(&store, "done");
         ticket(&store, "other");
         let mut told = BTreeMap::new();
-        let mut pass = || retire_milestones(&store, &github, REPO, &mut told).unwrap();
+        let mut pass = || retire_milestones(&store, &github, REPO, &mut told, true).unwrap();
         pass();
         assert_eq!(github.milestone_writes(), []);
         store.close_ticket(first).unwrap();
@@ -117,7 +134,32 @@ mod tests {
             .unwrap();
         let old = ticket(&store, "old");
         store.close_ticket(old).unwrap();
-        retire_milestones(&store, &github, REPO, &mut BTreeMap::new()).unwrap();
+        retire_milestones(&store, &github, REPO, &mut Told::new(), false).unwrap();
+        assert_eq!(github.milestone_closed("old"), Some(true));
+    }
+
+    /// A sync can make a milestone on GitHub, open, after this one found
+    /// none there and with nothing about it changed here.
+    #[test]
+    fn a_finished_milestone_made_on_github_later_is_closed() {
+        let (store, _clock) = store();
+        let github = FakeCodeHost::new();
+        let old = ticket(&store, "old");
+        store.close_ticket(old).unwrap();
+        let mut told = Told::new();
+        retire_milestones(&store, &github, REPO, &mut told, true).unwrap();
+        github
+            .create_issue(&NewIssue {
+                repo: REPO.to_string(),
+                title: "Old".to_string(),
+                body: String::new(),
+                labels: Vec::new(),
+                milestone: Some("old".to_string()),
+            })
+            .unwrap();
+        retire_milestones(&store, &github, REPO, &mut told, false).unwrap();
+        assert_eq!(github.milestone_closed("old"), Some(false));
+        retire_milestones(&store, &github, REPO, &mut told, true).unwrap();
         assert_eq!(github.milestone_closed("old"), Some(true));
     }
 }

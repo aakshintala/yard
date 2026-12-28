@@ -1994,18 +1994,21 @@ impl GitHub for FakeCodeHost {
         &self,
         _repo: &str,
         closed: &std::collections::BTreeMap<String, bool>,
-    ) -> Result<(), PortError> {
+    ) -> Result<std::collections::BTreeSet<String>, PortError> {
+        let mut found = std::collections::BTreeSet::new();
         for (title, is_closed) in self.milestones.borrow_mut().iter_mut() {
-            if let Some(&want) = closed.get(title)
-                && want != *is_closed
-            {
+            let Some(&want) = closed.get(title) else {
+                continue;
+            };
+            found.insert(title.clone());
+            if want != *is_closed {
                 *is_closed = want;
                 self.milestone_writes
                     .borrow_mut()
                     .push((title.clone(), want));
             }
         }
-        Ok(())
+        Ok(found)
     }
 
     fn upsert_comment(

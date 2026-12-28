@@ -298,16 +298,11 @@ impl Lanes for LiveLanes {
         }
         crate::sync::publish(store, &self.config.get(), &github, repo, &clean)?;
         // After the issues are written, so a milestone one of them made is
-        // there to close. The lock is not held over the calls to GitHub.
-        let told = || {
-            shared
-                .milestones_told
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        };
-        let mut last = told().get(repo).cloned().unwrap_or_default();
-        crate::sync::retire_milestones(store, &github, repo, &mut last)?;
-        told().insert(repo.to_string(), last);
+        // there to close. A poll is paced, so only it looks again for a
+        // milestone GitHub did not have.
+        shared.retiring(repo, |told| {
+            crate::sync::retire_milestones(store, &github, repo, told, poll)
+        })?;
         Ok(())
     }
 

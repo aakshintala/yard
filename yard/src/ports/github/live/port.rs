@@ -763,7 +763,7 @@ impl GitHub for LiveGitHub {
         &self,
         repo: &str,
         closed: &std::collections::BTreeMap<String, bool>,
-    ) -> Result<(), PortError> {
+    ) -> Result<std::collections::BTreeSet<String>, PortError> {
         self.close_milestones(repo, closed)
     }
 
