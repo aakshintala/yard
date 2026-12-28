@@ -8,6 +8,19 @@ use super::*;
 use crate::store::{compress_copy, unpack_copy};
 use crate::testing::TempDir;
 
+thread_local! {
+    // Replace only this thread's attachment copy with a command that succeeds
+    // without copying anything; other tests continue to use real rsync.
+    pub(super) static OMIT_FILE_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct OmitFileCopy;
+impl Drop for OmitFileCopy {
+    fn drop(&mut self) {
+        OMIT_FILE_COPY.with(|omit| omit.set(false));
+    }
+}
+
 const DAY: i64 = 24 * HOUR_MS;
 /// Thursday 1970-01-01, 00:16:40 UTC.
 const THURSDAY: i64 = 1_000_000;
@@ -201,6 +214,111 @@ fn daily_and_weekly_are_pruned_across_endings_but_files_never() {
         ]
     );
     assert_eq!(names(&to.join("files")), ["gone-here"]);
+}
+
+#[test]
+fn failed_file_copy_does_not_publish_the_new_database() {
+    let dir = TempDir::new("backup-push", "files-fail-before-db");
+    let (local, to) = (dir.join("local"), dir.join("away"));
+    std::fs::create_dir_all(local.join("files")).unwrap();
+    let (store, _) = crate::store::testing::store();
+    let destinations = [path(&to)];
+    let first = copy(&local, SUNDAY, b"previous");
+    push(
+        &store,
+        &destinations,
+        &first,
+        &local.join("files"),
+        Timestamp(SUNDAY),
+        LIMITS,
+    );
+    let next = SUNDAY + 7 * DAY;
+    std::fs::create_dir_all(local.join("files/new-attachment")).unwrap();
+    std::fs::write(local.join("files/new-attachment/content"), b"attachment").unwrap();
+    std::fs::write(to.join("files/new-attachment"), b"blocker").unwrap();
+    let second = copy(&local, next, b"new");
+    push(
+        &store,
+        &destinations,
+        &second,
+        &local.join("files"),
+        Timestamp(next),
+        LIMITS,
+    );
+    let pushes = store.backup_pushes(&destinations).unwrap();
+    assert!(!pushes.last().unwrap().ok, "file copy should fail");
+    assert_eq!(
+        std::fs::read(to.join("files/new-attachment")).unwrap(),
+        b"blocker"
+    );
+    for sub in ["daily", "weekly"] {
+        assert_eq!(names(&to.join(sub)), [format!("yard-{SUNDAY}.db.zst")]);
+    }
+}
+
+#[test]
+fn successful_copy_missing_attachment_does_not_publish_database() {
+    let dir = TempDir::new("backup-push", "missing-after-copy");
+    let (local, to) = (dir.join("local"), dir.join("away"));
+    std::fs::create_dir_all(local.join("files")).unwrap();
+    std::fs::create_dir_all(to.join("daily")).unwrap();
+    let previous = format!("yard-{}.db.zst", THURSDAY - DAY);
+    std::fs::write(to.join("daily").join(&previous), b"previous").unwrap();
+    std::fs::write(local.join("files/attachment"), b"attachment").unwrap();
+    let written = copy(&local, THURSDAY, b"database");
+    let (store, _) = crate::store::testing::store();
+    let destinations = [path(&to)];
+    OMIT_FILE_COPY.with(|omit| omit.set(true));
+    let _reset = OmitFileCopy;
+    push(
+        &store,
+        &destinations,
+        &written,
+        &local.join("files"),
+        Timestamp(THURSDAY),
+        LIMITS,
+    );
+    assert!(
+        !store
+            .backup_pushes(&destinations)
+            .unwrap()
+            .last()
+            .unwrap()
+            .ok
+    );
+    assert!(!to.join("files/attachment").exists());
+    assert_eq!(names(&to.join("daily")), [previous]);
+    assert!(names(&to.join("weekly")).is_empty());
+}
+
+#[test]
+fn directory_at_attachment_name_fails_without_publishing_database() {
+    let dir = TempDir::new("backup-push", "directory-blocks-file");
+    let (local, to) = (dir.join("local"), dir.join("away"));
+    std::fs::create_dir_all(local.join("files")).unwrap();
+    std::fs::create_dir_all(to.join("files/attachment")).unwrap();
+    std::fs::write(local.join("files/attachment"), b"attachment").unwrap();
+    let written = copy(&local, THURSDAY, b"database");
+    let (store, _) = crate::store::testing::store();
+    let destinations = [path(&to)];
+    push(
+        &store,
+        &destinations,
+        &written,
+        &local.join("files"),
+        Timestamp(THURSDAY),
+        LIMITS,
+    );
+    assert!(
+        !store
+            .backup_pushes(&destinations)
+            .unwrap()
+            .last()
+            .unwrap()
+            .ok
+    );
+    assert!(to.join("files/attachment").is_dir());
+    assert!(names(&to.join("daily")).is_empty());
 }
 
 #[test]
