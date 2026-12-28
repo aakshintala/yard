@@ -868,6 +868,17 @@ fn history_reports_completed_console_requests_without_secrets() {
     tokens(&world);
     owner_get(&world, "/api/tickets/t-12345?secret=first");
     owner_get(&world, "/api/tickets/t-67890?secret=second");
+    let blocked = send(
+        world.addr,
+        b"POST /api/files/blocked HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}",
+    );
+    assert_eq!(status(&blocked), "400");
+    let file = format!(
+        "DELETE /api/files/123456 HTTP/1.1\r\nOrigin: http://{}\r\nCookie: yard_session={}\r\n\r\n",
+        world.addr,
+        reader(&world)
+    );
+    let _ = send(world.addr, file.as_bytes());
     get(world.addr, "/unknown-secret");
     let body = serde_json::to_string(&command(&["status"])).unwrap();
     post(
@@ -888,6 +899,8 @@ fn history_reports_completed_console_requests_without_secrets() {
             ("command refused", 1),
             ("command status", 1),
             ("command ticket show", 1),
+            ("POST files blocked", 1),
+            ("DELETE File", 1),
             ("other", 1),
         ]
         .iter()
@@ -908,6 +921,8 @@ fn history_reports_completed_console_requests_without_secrets() {
     assert_eq!(find("command refused")["count"], 1);
     assert_eq!(find("command status")["count"], 1);
     assert_eq!(find("command ticket show")["count"], 1);
+    assert_eq!(find("POST files blocked")["count"], 1);
+    assert_eq!(find("DELETE File")["count"], 1);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     assert!(find("command status")["cpu_ms"].is_number());
     assert_eq!(find("other")["count"], 1);

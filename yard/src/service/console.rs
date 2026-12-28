@@ -136,6 +136,9 @@ fn request_kind(method: &str, path: &str) -> Option<String> {
     {
         return Some(format!("{method} /auth/{route}"));
     }
+    if path == FILES_BLOCKED {
+        return Some(format!("{method} files blocked"));
+    }
     if let Some(target) = writes::Target::of(path) {
         let name = format!("{target:?}");
         let name = name.split(['(', ' ']).next()?;
@@ -148,9 +151,6 @@ fn request_kind(method: &str, path: &str) -> Option<String> {
     }
     if push::routed(path) {
         return Some(format!("{method} push"));
-    }
-    if matches!(path, FILES_BLOCKED) {
-        return Some(format!("{method} files blocked"));
     }
     None
 }

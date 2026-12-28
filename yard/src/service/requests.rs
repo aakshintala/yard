@@ -148,6 +148,48 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn real_thread_clock_accounts_for_a_request() {
+        let system_thread_time = || {
+            let mut ts = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            // SAFETY: the clock call fills the valid timespec pointer.
+            assert_eq!(
+                unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut ts) },
+                0
+            );
+            Duration::new(
+                u64::try_from(ts.tv_sec).unwrap(),
+                u32::try_from(ts.tv_nsec).unwrap(),
+            )
+        };
+        let before = system_thread_time();
+        let actual = crate::cpu_time::thread().expect("thread clock");
+        let after = system_thread_time();
+        assert!(before > Duration::ZERO);
+        assert!(
+            before <= actual && actual <= after,
+            "must read the calling thread's clock"
+        );
+
+        let requests = Requests::default();
+        {
+            let mut guard = requests.guard();
+            guard.kind("command status".into());
+            let request: Value =
+                serde_json::from_str(r#"{"command":"status","stdin":""}"#).unwrap();
+            assert_eq!(request["command"], "status");
+        }
+        let totals = requests.totals.lock().unwrap();
+        let total = &totals["command status"];
+        assert_eq!(total.count, 1);
+        assert!(total.cpu.unwrap() > Duration::ZERO);
+        assert_eq!(total.cpu, total.max);
+    }
+
+    #[test]
     fn completed_request_adds_its_processor_time() {
         let requests = Requests::default();
         {
