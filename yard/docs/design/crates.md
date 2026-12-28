@@ -2,18 +2,23 @@
 
 ## One-screen plan
 
-* **First action:** a read-only profitability preflight, before any quiet
-  window. It must nominate one independently useful production-leaf PR,
-  including its dependency cuts; CLI client is examined first, worker second.
-  If neither is a bounded viable move, stop for a revised design, not a move.
+* **Preflight result (12-27):** the read-only profitability preflight ran.
+  Neither production leaf passes: CLI client and worker each touch only five
+  of the 455 landings, and even with their tests saved on every other change
+  the upper bound is about 0.32 minutes (worker) and 0.20 (CLI), against 1.0.
+  The whole-split replay also misses 1.0 (about 0.75 minutes at best). **No
+  first crate move is scheduled.** Tickets 2 to 12 in section 7 wait for a
+  later measurement to give a reason (section 3, "What would reopen this").
 * **Feasibility is separate:** `yard-checks` is an optional packaging pilot,
   not the first savings-gated move and not a prerequisite. Its replay has
   only one eligible landing out of 652; **do not schedule it to test the
   one-minute bar** or spend fourteen days rediscovering that shortfall.
-* **Saving and quiet period:** production savings are **UNVERIFIED** until
-  preflight uses duration data. Only a viable one-PR leaf gets a quiet window:
-  stop new Yard starts, drain running tickets, reserve two-to-four hours
-  (estimate), one session and unchanged tests. Other repos continue.
+* **Saving and quiet period:** the savings figures are **estimates**, from
+  landing counts and a CI-time mean, not measured per-change check time. No
+  quiet window is reserved, because no leaf passed the preflight. Any later
+  leaf that passes gets one: stop new Yard starts, drain running tickets,
+  reserve two-to-four hours (estimate), one session and unchanged tests.
+  Other repos continue.
 * **Bar for the production pilot:** at least **1.0 minute of check
   critical-path time saved per merged Yard code change**, averaged across
   all changes, and at least ten independently eligible changes. Preflight
@@ -25,8 +30,10 @@
   that enables fewer PR tests. Code-only moves do not need that agreement.
 
 Status: proposed, not permission to reduce a check. Ticket t-2632. Read at
-`9b4ebfa44f6acd25912a4c4c3f7ebc448f206292` (2026-12-27). No code moves,
-workflow change, build, test execution, or coverage deletion in this ticket.
+`9b4ebfa44f6acd25912a4c4c3f7ebc448f206292` (2026-12-27). The preflight
+(ticket t-2651, same read window) found no viable first production move, so
+no crate move is scheduled and no quiet window is reserved. No code moves,
+workflow change, build, test execution, or coverage deletion in these tickets.
 A second role must agree to this design **before a ticket enabling reduced
 PR tests is filed**. Extraction tickets may precede that agreement, but keep
 full PR tests. The app workspace and t-2576's compiler settings are unchanged.
@@ -189,33 +196,43 @@ eliminating that one check cannot plausibly earn one minute averaged over
 455 code landings. Do not reserve its two-hour window or a fourteen-day
 measurement to test a savings claim the replay has already ruled out.
 
-### First savings-gated move: nominate a viable production leaf first
+### First savings-gated move: none nominated
 
-Before filing a production move, perform the section 7 read-only preflight.
-Examine CLI client first (144 weekly CLI-directory touches, plus 42 touching
-cli.rs), then worker (54 directory touches). These are candidates, **not**
-claims of independent eligibility: callers, reverse imports, mixed paths,
-privileged reruns and binary journeys can erase the apparent saving. Include
-all value/helper cuts needed for the leaf in that candidate's cost and graph;
-a crate with temporary callbacks into its old owner is not independent.
+The section 7 read-only preflight examined both production leaves, CLI client
+first (144 weekly CLI-directory touches, plus 42 touching cli.rs) and worker
+second (54 directory touches). Neither passes, so **no production move is
+nominated and none is scheduled.** Its result is in section 7.
 
-The nominated leaf must change often, have few reverse dependants, save time
-without later extractions, fit one mechanical PR and one session's four-hour
-quiet limit, and pass the preflight bound. Do not count the full target DAG's
-savings as that leaf's result. No broad contracts/store/adapters preparation
-is authorized merely to discover afterward whether the leaf was viable.
-If neither candidate qualifies, stop before code moves and return a revised
-first-leaf proposal with evidence; this design does not invent a profitable
-move from missing duration data. The existing count replay alone cannot
-nominate either one. This separates feasibility from savings rather than
-forcing the checks-only package to pass an impossible gate.
+A leaf must change often, have few reverse dependants, save time without
+later extractions, fit one mechanical PR and one session's four-hour quiet
+limit, and pass the preflight bound. A crate with temporary callbacks into its
+old owner is not independent. No broad contracts/store/adapters preparation is
+authorized to discover whether a leaf is viable, and the full target DAG's
+savings are never a leaf's result.
 
-Only after that production pilot passes its measured gate, extract remaining
+The sections that follow still describe the target and its order, but they
+are not a plan to start. They apply only after a later measurement gives a
+reason (see "What would reopen this" below).
+
+Once a production leaf passes its gate, the order is: extract remaining
 contracts/api values and cut reverse imports; config; db and one store domain
 at a time; adapters; engine/roles; CLI/worker/service and the composition root.
 Retain old public paths by temporary re-exports during moves, without
 permanent umbrella imports. Crate moves keep full tests until their
 dependency audit is done.
+
+### What would reopen this
+
+Nothing in this document justifies a move on its own. A move is reconsidered
+only when a measurement shows that smaller crates make builds clearly faster
+or cheaper, which the preflight's test-time figures cannot show:
+
+* t-2636's recompilation measurement, if it shows that a crate split would
+  cut rebuild time for a common change by a clear margin; and
+* t-2576's memory measurement of compiling the tests, if it shows that
+  smaller crates would keep a compile inside the slot's memory limit.
+
+Until one of these gives that reason, tickets 2 to 12 are not filed.
 
 ## 4. Every suite test keeps an owner
 
@@ -413,8 +430,9 @@ permission implicit in this document. Keep scans/fmt/clippy/app policy.
 landings**, not a hand-picked sample: a hypothetical checks-packaging-stage
 estimated share and a final-stage estimated share for each. The checks column
 is retained as evidence for rejecting it as the first savings-gated move;
-it is not a recommended first production stage. The nominated production
-pilot needs its own same-window replay before filing. Window is the seven days ending
+it is not a recommended first production stage. No production pilot was
+nominated, so none needs its own same-window replay (the 12-27 figures in
+section 7 are that preflight's). Window is the seven days ending
 at the read commit's timestamp, 2026-12-27 21:06:53Z. There are 455 landings
 touching yard/src or yard/tests. “Landing” includes squash merges (the normal
 merge method) and direct commits; PR identity was not fetched.
@@ -590,8 +608,49 @@ including build/lint/root/report floors. Require a credible estimate above
 the bar, not merely the optimistic bound, and a one-PR/four-hour import cut.
 Do not treat summed test-seconds divided by four as measured check wall time.
 The checks pilot already fails the eligibility screen; do not measure it to
-try to pass this gate. The production candidates have not passed the screen
-in this document and no move window is scheduled for them yet.
+try to pass this gate.
+
+#### Result of the 12-27 preflight (ticket t-2651)
+
+Scope: the seven days ending 2026-12-27 21:06:53Z (section 6's window), 455
+landings touching `yard/src` or `yard/tests`. All figures are estimates except
+the CI times. Two rules were applied. Section 6's rule counts a Markdown file
+as a full run. A kinder rule counts Markdown outside `yard/src` and
+`yard/briefs` as selecting nothing, and `app/` paths as selecting nothing.
+Under the kinder rule the console, brief, deploy and script paths select their
+owner instead of everything. The owners were assigned by path, roughly: all
+store files other than the db ones count as `factory`.
+
+Measured CI time: 54 successful full pull request runs of `yard.yml`, from
+the first job's start to the end of `check`, have a mean of 8.3 minutes. The
+slowest test part averages 4.9 minutes and the mean part 3.8. Test time: the
+`yard-junit-linux` report of run 52180544057 adds up to 3,352 s, of which
+`src/worker` tests are 6.6% and `src/cli` tests 3.2%.
+
+| Candidate | Landings touching only it | Eligible? | Upper bound, own changes | Plus skipping its tests on every other change, at most |
+|---|---:|---|---:|---:|
+| CLI client | 5 (section 7 asks for 10) | No | 5 × 8.3 / 455 = 0.09 min | 0.11 min |
+| Worker | 5 | No | 5 × 8.3 / 455 = 0.09 min | 0.23 min |
+
+The "at most" column assumes the leaf's tests were split perfectly evenly
+across the parts. Both candidates fail the ten-change screen and the 1.0-minute
+bound even before any dependency cut.
+
+Whole split, section 6's rule: the mean share of tests is 93.5% over these 455
+landings (95.37% over all 652).
+
+Whole split, the kinder rule: about 78% of test time, median 79%. That is
+about 0.75 minutes a change at best, with even parts, so the whole split also
+misses 1.0.
+
+Why the whole split saves little: 375 of the 455 landings also change a
+Markdown file, which section 6 counts as a full run; and a change to the
+store, engine or shared types still reaches most tests.
+
+Conclusion: neither production leaf is nominated, no quiet window is reserved,
+and no measurement campaign is run. A leaf or whole-split proposal needs a
+new reason (section 3, "What would reopen this") before any of section 3's
+order is revisited.
 
 ### Continue only for minutes saved by the production pilot
 
@@ -641,13 +700,14 @@ second-role agreement still precedes **filing** any activation ticket.
 
 ## Tickets to file, in order
 
-1. **Read-only production-pilot preflight**, one report PR, no move or quiet
-   window. Obtain duration/inventory evidence, examine CLI client then worker,
-   and publish each candidate's actual intermediate graph, independent path
-   replay, optimistic bound, credible minute estimate and one-PR import cut.
-   Reject checks as a savings pilot immediately; if neither production leaf
-   passes section 7, stop here and return a revised design, not more tickets.
-2. **Land privilege-rerun guards before any affected extraction**, a separate
+None of tickets 2 to 12 is filed now. Ticket 1 is done. The list stands as the
+order to follow if a reason from section 3 reopens the work.
+
+1. **Read-only production-pilot preflight: done (t-2651, 12-27).** Neither CLI
+   client nor worker passes section 7, so the design stops here, as it
+   directed. The result is in section 7. Tickets 2 to 12 are not filed.
+   Re-open only with a reason from section 3, "What would reopen this".
+2. *(Not filed; waits on the reason above.)* **Land privilege-rerun guards before any affected extraction**, a separate
    CI-safety ticket as section 4 specifies. Fail closed on absent binaries,
    zero matches, either missing exact worker test or missing/skipped execution,
    on both main and PR root paths. Capture extraction counts after this lands.
