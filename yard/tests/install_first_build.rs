@@ -71,9 +71,13 @@ fn github(checks: &str) -> String {
     )
 }
 
+/// One `check-macos` run of [`COMMIT`] that ended `success`.
+const MAC_PASSED: &str =
+    r#"{"name": "check-macos", "id": 1, "check_suite": {"id": 1}, "conclusion": "success"}"#;
+
 #[test]
 fn a_successful_pick_is_checked_out_built_and_installed() {
-    let answer = github("");
+    let answer = github(MAC_PASSED);
     let (ok, ran) = run("picked", &answer, "");
     assert!(ok, "{ran}");
     let start = format!("git checkout --detach {COMMIT}\ncargo build --release\nsudo install");
@@ -82,7 +86,7 @@ fn a_successful_pick_is_checked_out_built_and_installed() {
 
 #[test]
 fn a_failed_pick_or_checkout_builds_and_installs_nothing() {
-    let answer = github("");
+    let answer = github(MAC_PASSED);
     let failed = github(
         r#"{"name": "check-macos", "id": 1, "check_suite": {"id": 1}, "conclusion": "failure"}"#,
     );
@@ -123,10 +127,25 @@ fn the_upgrade_block_needs_no_script_in_the_checkout() {
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/mac_check.py");
     let git = format!("[ \"$1\" != show ] || cat '{script}'");
     let pick = format!("case \"$*\" in *'deploy pick'*) echo {COMMIT} ;; esac");
-    let (ok, ran) = run_block("upgrade", &block, None, &github(""), &git, &pick);
+    let (ok, ran) = run_block("upgrade", &block, None, &github(MAC_PASSED), &git, &pick);
     assert!(ok, "{ran}");
     assert!(
         ran.contains(&format!("git checkout --detach {COMMIT}\ncargo build")),
         "{ran}"
     );
+}
+
+/// A commit no `check-macos` run covers: a Linux host takes it, a Mac refuses
+/// it before any checkout.
+#[test]
+fn a_commit_with_no_mac_check_is_taken_on_linux_only() {
+    let (ok, ran) = run("unchecked", &github(""), "");
+    if cfg!(target_os = "macos") {
+        assert!(!ok, "{ran}");
+        assert_eq!(ran, "", "nothing runs after the pick");
+    } else {
+        assert!(ok, "{ran}");
+        let start = format!("git checkout --detach {COMMIT}\ncargo build --release\nsudo install");
+        assert!(ran.starts_with(&start), "{ran}");
+    }
 }
