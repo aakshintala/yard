@@ -1,9 +1,10 @@
 //! The job runner activations use, routing each `yard job run --slot`
-//! helper to the host it was placed on (`docs/design/harness.md`,
-//! section 1).
+//! helper to the host it was placed on, and each edit job to the service
+//! host's worker (`docs/design/harness.md`, section 1 and Edit mode).
 //!
 //! Holds: [`PlacedRouter`], which sends every call about a placed helper's
-//! key to that host's runner and every other call to the activations' own.
+//! or an edit job's key to that host's runner and every other call to the
+//! activations' own.
 //!
 //! Edit it for: where a placed job's calls go.
 
@@ -18,14 +19,31 @@ use crate::ports::PortError;
 pub(crate) struct PlacedRouter {
     pub(crate) home: Box<dyn JobRunner>,
     pub(crate) placed: Vec<(String, Box<dyn JobRunner>)>,
+    /// Where edit jobs run, when not at home. Asked at each call, so it
+    /// reaches the start of a job recorded after the router was made.
+    pub(crate) edits: Option<EditRoute>,
+}
+
+/// Whether a job key is an edit job's.
+pub(crate) type IsEdit = Box<dyn Fn(&str) -> Result<bool, PortError>>;
+
+/// The runner of edit jobs, and whether a key is an edit job's.
+pub(crate) struct EditRoute {
+    pub(crate) is_edit: IsEdit,
+    pub(crate) runner: Box<dyn JobRunner>,
 }
 
 impl PlacedRouter {
-    fn by_key(&self, key: &str) -> &dyn JobRunner {
-        self.placed
-            .iter()
-            .find(|(placed, _)| placed == key)
-            .map_or(&*self.home, |(_, runner)| &**runner)
+    /// An error when the store cannot say whether `key` is an edit job's:
+    /// guessing would call the wrong account's runner.
+    fn by_key(&self, key: &str) -> Result<&dyn JobRunner, PortError> {
+        if let Some((_, runner)) = self.placed.iter().find(|(placed, _)| placed == key) {
+            return Ok(&**runner);
+        }
+        match &self.edits {
+            Some(edits) if (edits.is_edit)(key)? => Ok(&*edits.runner),
+            _ => Ok(&*self.home),
+        }
     }
 }
 
@@ -39,39 +57,39 @@ impl JobRunner for PlacedRouter {
     }
 
     fn ready(&self, key: &str) -> Result<(), PortError> {
-        self.by_key(key).ready(key)
+        self.by_key(key)?.ready(key)
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        self.by_key(key).start(key, spec)
+        self.by_key(key)?.start(key, spec)
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
-        self.by_key(key).find(key)
+        self.by_key(key)?.find(key)
     }
 
     fn stop(&self, key: &str) -> Result<(), PortError> {
-        self.by_key(key).stop(key)
+        self.by_key(key)?.stop(key)
     }
 
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
-        self.by_key(&job.0).wait(job)
+        self.by_key(&job.0)?.wait(job)
     }
 
     fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
-        self.by_key(&job.0).wait_for(job, timeout)
+        self.by_key(&job.0)?.wait_for(job, timeout)
     }
 
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
-        self.by_key(&job.0).result(job)
+        self.by_key(&job.0)?.result(job)
     }
 
     fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
-        self.by_key(&job.0).reported_tokens(job)
+        self.by_key(&job.0)?.reported_tokens(job)
     }
 
     fn hub_answers(&self, job: &JobHandle, within: Duration) -> Result<bool, PortError> {
-        self.by_key(&job.0).hub_answers(job, within)
+        self.by_key(&job.0)?.hub_answers(job, within)
     }
 
     fn stop_session(
@@ -80,7 +98,7 @@ impl JobRunner for PlacedRouter {
         session: &str,
         within: Duration,
     ) -> Result<SessionStop, PortError> {
-        self.by_key(&job.0).stop_session(job, session, within)
+        self.by_key(&job.0)?.stop_session(job, session, within)
     }
 
     fn compactions_confirmed(
@@ -88,15 +106,15 @@ impl JobRunner for PlacedRouter {
         job: &JobHandle,
         ended: bool,
     ) -> Result<Option<u32>, PortError> {
-        self.by_key(&job.0).compactions_confirmed(job, ended)
+        self.by_key(&job.0)?.compactions_confirmed(job, ended)
     }
 
     fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
-        self.by_key(&job.0).send(job, text)
+        self.by_key(&job.0)?.send(job, text)
     }
 
     fn tools(&self, job: &JobHandle) -> Option<crate::worker::protocol::JobTools> {
-        self.by_key(&job.0).tools(job)
+        self.by_key(&job.0).ok()?.tools(job)
     }
 
     fn check_command(&self) -> Option<Vec<String>> {
@@ -104,7 +122,7 @@ impl JobRunner for PlacedRouter {
     }
 
     fn slot(&self, key: &str) -> Option<u32> {
-        self.by_key(key).slot(key)
+        self.by_key(key).ok()?.slot(key)
     }
 
     fn splits_checks(&self) -> bool {
@@ -112,11 +130,12 @@ impl JobRunner for PlacedRouter {
     }
 
     fn awaits_test(&self, job: &JobHandle) -> bool {
-        self.by_key(&job.0).awaits_test(job)
+        self.by_key(&job.0)
+            .is_ok_and(|runner| runner.awaits_test(job))
     }
 
     fn test_slot_of(&self, job: &JobHandle) -> Option<u32> {
-        self.by_key(&job.0).test_slot_of(job)
+        self.by_key(&job.0).ok()?.test_slot_of(job)
     }
 
     fn start_test(
@@ -125,15 +144,16 @@ impl JobRunner for PlacedRouter {
         slot: u32,
         threads: Option<u32>,
     ) -> Result<(), PortError> {
-        self.by_key(&job.0).start_test(job, slot, threads)
+        self.by_key(&job.0)?.start_test(job, slot, threads)
     }
 
     fn needs_token(&self, job: &JobHandle) -> bool {
-        self.by_key(&job.0).needs_token(job)
+        self.by_key(&job.0)
+            .is_ok_and(|runner| runner.needs_token(job))
     }
 
     fn give_token(&self, job: &JobHandle, token: super::LaneToken) -> Result<(), PortError> {
-        self.by_key(&job.0).give_token(job, token)
+        self.by_key(&job.0)?.give_token(job, token)
     }
 
     fn ends_through_tool(&self, kind: JobKind) -> bool {
@@ -145,23 +165,27 @@ impl JobRunner for PlacedRouter {
     }
 
     fn can_resume(&self, job: &JobHandle) -> bool {
-        self.by_key(&job.0).can_resume(job)
+        self.by_key(&job.0)
+            .is_ok_and(|runner| runner.can_resume(job))
     }
 
     fn recorded_lost(&self, job: &JobHandle) -> bool {
-        self.by_key(&job.0).recorded_lost(job)
+        self.by_key(&job.0)
+            .is_ok_and(|runner| runner.recorded_lost(job))
     }
 
     fn supervisor_gone(&self, key: &str) -> bool {
-        self.by_key(key).supervisor_gone(key)
+        self.by_key(key)
+            .is_ok_and(|runner| runner.supervisor_gone(key))
     }
 
     fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
-        self.by_key(&job.0).same_harness(job, model)
+        self.by_key(&job.0)
+            .is_ok_and(|runner| runner.same_harness(job, model))
     }
 
     fn finished_at(&self, job: &JobHandle) -> Option<crate::types::Timestamp> {
-        self.by_key(&job.0).finished_at(job)
+        self.by_key(&job.0).ok()?.finished_at(job)
     }
 
     fn recorded_by(&self, kind: JobKind) -> Option<String> {
@@ -175,7 +199,7 @@ impl JobRunner for PlacedRouter {
         spec: &JobSpec,
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
-        self.by_key(key).resume(key, from, spec, prompt)
+        self.by_key(key)?.resume(key, from, spec, prompt)
     }
 
     fn start_routed(
@@ -184,7 +208,7 @@ impl JobRunner for PlacedRouter {
         spec: &JobSpec,
         review: Option<bool>,
     ) -> Result<JobHandle, PortError> {
-        self.by_key(key).start_routed(key, spec, review)
+        self.by_key(key)?.start_routed(key, spec, review)
     }
 
     fn resume_routed(
@@ -195,7 +219,7 @@ impl JobRunner for PlacedRouter {
         prompt: &str,
         review: Option<bool>,
     ) -> Result<JobHandle, PortError> {
-        self.by_key(key)
+        self.by_key(key)?
             .resume_routed(key, from, spec, prompt, review)
     }
 }
@@ -214,6 +238,7 @@ mod tests {
         let router = PlacedRouter {
             home: Box::new(home),
             placed: vec![("t-0-helper-1-2".to_string(), Box::new(placed))],
+            edits: None,
         };
         // Each runner knows only its own job: a call sent to the other
         // would find nothing.
