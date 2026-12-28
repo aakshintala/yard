@@ -360,6 +360,7 @@ impl Conductor<'_> {
                     commit: head.clone(),
                     failed,
                     check_failed: Vec::new(),
+                    carried: false,
                 };
                 self.append(ticket.id, &event)?;
             }
