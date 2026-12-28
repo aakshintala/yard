@@ -980,7 +980,9 @@ pub trait Git {
     /// is on `imported`, its own remote branch: that one is deleted, even
     /// when no worktree was ever made and so nothing maps the ticket's
     /// branch to it. A branch already gone from the remote is removed with
-    /// success. The local branch is kept.
+    /// success. If the branch or its WIP ref moves after inspection, it is
+    /// kept and the error names its new commit; retries retain the inspected
+    /// tip rather than adopting the new one. The local branch is kept.
     fn delete_branch(
         &self,
         repo: &str,
@@ -1000,7 +1002,7 @@ pub trait Git {
     fn save_closed(&self, repo: &str, ticket: TicketId) -> Result<Option<CommitSha>, PortError>;
 
     /// Delete [`closed_ref`] from the remote. A ref already gone is deleted
-    /// with success.
+    /// with success. A moved ref is kept and reported, including on retry.
     fn delete_closed(&self, repo: &str, ticket: TicketId) -> Result<(), PortError>;
 
     /// The commit [`Git::save_closed`] would push now, made as it makes it
