@@ -1938,7 +1938,12 @@ pub(crate) fn execute_store_on(
             command: TopicCommand::Pass { post, why },
         } => {
             let pass = store.pass_post(*post, why)?;
-            let text = format!("passed post {}: {}", pass.post, pass.why);
+            let mut text = format!("passed post {}: {}", pass.post, pass.why);
+            if let Some(topic) = pass.unsubscribe {
+                text += &format!(
+                    "\nIf this thread is not yours to follow: yard topic unsubscribe {topic}"
+                );
+            }
             Output::new(pass, text)
         }
         Command::Topic {

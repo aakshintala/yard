@@ -212,6 +212,22 @@ pub struct CommitRun {
     pub conclusion: Option<String>,
 }
 
+/// A cancel request received a definite 4xx refusal from the code host.
+const CANCEL_REFUSED: &str = "cancel refused: ";
+
+/// Construct the definite-refusal result of `GitHub::cancel_run`.
+pub fn cancel_refused(message: &str) -> PortError {
+    PortError::Failed {
+        port: "github",
+        message: format!("{CANCEL_REFUSED}{message}"),
+    }
+}
+
+/// Whether a cancel was definitely refused, rather than left uncertain.
+pub fn is_cancel_refused(error: &PortError) -> bool {
+    matches!(error, PortError::Failed { port: "github", message } if message.starts_with(CANCEL_REFUSED))
+}
+
 /// One open PR against a base branch, as [`GitHub::open_prs`] lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenPull {
@@ -1132,7 +1148,8 @@ pub trait GitHub {
 
     /// Cancel `run`, to free its runners for a red main's fix. Answers the
     /// attempt it cancelled: the run's current one, which is not `run`'s when
-    /// the run was rerun after it was listed.
+    /// the run was rerun after it was listed. A definite 4xx refusal is
+    /// returned by [`cancel_refused`]; any other error leaves its result uncertain.
     fn cancel_run(&self, _repo: &str, _run: RunAttempt) -> Result<RunAttempt, PortError> {
         Err(PortError::NotImplemented {
             port: "github",

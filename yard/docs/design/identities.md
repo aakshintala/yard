@@ -269,6 +269,10 @@ A worker has one token, in its `token_file`, and sends it two ways: on its link,
 
 Where this shows elsewhere: worker.md section 2 resolves `register`'s token in the tokens table as `worker:<host>`, the file only while no row exists, and gives `registered` and `heartbeat_ack` a `token_expires_at`; `refused` is unchanged. contracts.md, `yard status` and `yard doctor` say "worker token not issued", or the days left under 7. INSTALL.md issues the worker's token and writes it to the worker's `token_file`.
 
+### A role session's token
+
+A role activation's token travels in memory in the launch order, including over a worker connection, and is added as `YARD_TOKEN` only to that session's process environment. The saved order omits it; an empty `tokened` marker records that the launch had one, so a restarted runner treats the lost token as it does a lane job's. A warm-up has no role token. Existing job files are not rewritten: any role tokens they hold die with their sessions and are not used as launch credentials.
+
 ### A lane's token: launch to close
 
 1. At each job's launch, once the start is past the spend brake, the build cap and the stop fence, `yardd` mints a lane token for `lane:t-123`, records `ticket_id` and the `gen` of the conductor's live claim, and sends it to the worker inside the launch order. The token's `scope` names the job's key: `yard job end` takes that job's key and no other, so a token kept from an earlier job ends no later one (pipeline.md, section 2). A lane token with no job in its scope, such as the one the conductor's git calls use, ends no job. A review, behaviour review or verify job gets a reviewer job's token in its place, identity `reviewer:t-123`, minted the same way and bound to the same claim, its scope naming the job: it permits `yard job end` on that one job and nothing else, under every `enforce` value, and dies when the job ends (pipeline.md (Reviewers)). The review worker's own token never reaches the job: the runner passes the launch's token alone. A helper job an activation starts with `yard job run --slot` gets a helper token, identity `helper:<key>` and prefix `yard_helper_`, its scope naming the job and its row naming the activation: it permits `yard slot run` for that one job and the helper reads listed under "Reads by identity" below, and nothing else under every `enforce` value. It carries no GitHub permission and is revoked when the job ends (harness.md (A role's helper jobs), With a build slot; t-1224).
@@ -288,6 +292,26 @@ Where this shows elsewhere: worker.md section 2 resolves `register`'s token in t
 - `--direct` opens the database file, which only the `yard` uid can read. Records it writes carry `by: "direct:<uid>"`.
 
 ## 3. Unix users and what protects what
+
+### Roles on another worker machine — decided, not built
+
+[Role machines](role-machines.md), sections 3–4, extends this section for
+remote role placements. Each new machine uses the role's own OS account on
+Linux and macOS, with private files and separately provisioned harness logins;
+never the lane account or the person's user. The existing local shared-account
+path is unchanged until explicitly migrated. Running as the person's user is
+a separate, disabled option requiring the owner's explicit access grant, not
+an implication of choosing a machine.
+
+A uid-bound token remains refused over the network. A remote activation uses
+a live activation/job grant bound to the authenticated worker host, role runner,
+account mapping and placement generation, through a uid-checked local CLI
+relay. yardd checks that route as well as the ordinary role permissions. A
+stolen grant off-route cannot act; compromise of the role account can exercise
+its live permissions and compromise of the trusted worker/root can impersonate
+that host's live roles. Neither grants owner authority. Revocation blocks yard
+writes, not offline file access or proof of process death. Full lifecycle,
+lost-machine fencing and the ordered implementation tickets are in that design.
 
 ### yardd's host (Linux)
 
