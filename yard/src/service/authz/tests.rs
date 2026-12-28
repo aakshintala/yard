@@ -298,6 +298,20 @@ fn the_owner_token_runs_its_jobs_and_reads_and_writes_nothing_else() {
     }
 }
 
+#[test]
+fn owner_token_refuses_status_and_card_writes() {
+    let facts = holding();
+    let owner = Actor::Identity("owner".to_string());
+    let allowed: Vec<_> = [
+        &["status", "--role", "surveyor", "--doing", "working"][..],
+        &["card", "withdraw", "1", "--by", "surveyor", "--why", "moot"],
+    ]
+    .into_iter()
+    .filter(|args| authorize(&owner, &command(args), &facts, config()).is_ok())
+    .collect();
+    assert!(allowed.is_empty(), "owner token permitted writes: {allowed:?}");
+}
+
 /// harness.md section 2 (H6): a note to the lane is a role's or the
 /// owner's, never a lane's, under every `enforce` value; and so is every
 /// other post (console-api.md, The board, "Who may post").
