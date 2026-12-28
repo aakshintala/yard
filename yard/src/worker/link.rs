@@ -147,9 +147,9 @@ pub(super) const FETCH_TOKEN_TRIES: [Duration; 6] = [
 ];
 
 /// A 1-hour `contents` read token for `repo`, for the job under `job`,
-/// asked of `yardd` with the review worker's own `token`: by the network API
-/// at `config.url` when it is set, else on the socket `config.socket` names,
-/// which a review worker with no network API uses (identities.md section 1).
+/// asked of `yardd` with the review worker's own `token` on the socket
+/// `config.socket` names. A review worker must leave `config.url` unset:
+/// `yardd` refuses its token over the network (identities.md section 1).
 /// `yardd` gives it only from the job's receipt.
 pub(super) fn fetch_token_from(
     config: &WorkerConfig,
