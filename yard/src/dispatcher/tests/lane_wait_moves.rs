@@ -154,10 +154,15 @@ fn a_two_hour_build_slot_wait_goes_on_over_the_lane_cap() {
 }
 
 fn slot_wait_rig(name: &str, capacity: u32) -> Rig {
+    slot_wait_rig_with(name, capacity, |_| {})
+}
+
+fn slot_wait_rig_with(name: &str, capacity: u32, edit: impl FnOnce(&mut Config)) -> Rig {
     let rig = rig(name, |config| {
         let host = config.hosts.get_mut(&config.service.host).unwrap();
         host.lanes = capacity;
         host.builds = 2;
+        edit(config);
     });
     rig.store
         .set_caps(
@@ -175,12 +180,15 @@ fn slot_wait_rig(name: &str, capacity: u32) -> Rig {
 }
 
 fn start_slot_wait(rig: &Rig) -> TicketId {
+    start_slot_wait_with_lease(rig, Duration::from_secs(30000))
+}
+
+fn start_slot_wait_with_lease(rig: &Rig, lease: Duration) -> TicketId {
     let id = ticket(&rig.store, "slot waiter", &[]).id;
     rig.store
         .append_event(id, "placed", &json!({"host": rig.from}))
         .unwrap();
     let who = holder(&rig.from);
-    let lease = Duration::from_secs(30000);
     rig.store.claim(id, &who, lease).unwrap();
     rig.store.record_slot_wait(id, "job", "full").unwrap();
     rig.store
@@ -250,12 +258,27 @@ fn a_repeated_slot_timeout_keeps_the_first_ask_age() {
 
 #[test]
 fn the_longest_slot_wait_gets_the_one_over_cap_place() {
-    let mut rig = slot_wait_rig("old-slot-order", 3);
-    let oldest = start_slot_wait(&rig);
+    let mut rig = slot_wait_rig_with("old-slot-order", 3, |config| {
+        let repo = config.repos.get_mut("example/widgets").unwrap();
+        repo.share_milestones = vec!["app".to_string()];
+        repo.share_percent = 25;
+    });
+    let oldest = start_slot_wait_with_lease(&rig, Duration::from_secs(7200));
+    rig.store
+        .set_priority(oldest, crate::types::Priority::Low, "chief", None)
+        .unwrap();
+    rig.store.set_milestone(oldest, Some("one")).unwrap();
     rig.advance(60);
     let newer = start_slot_wait(&rig);
+    rig.store
+        .set_priority(newer, crate::types::Priority::Low, "chief", None)
+        .unwrap();
+    rig.store.set_milestone(newer, Some("app")).unwrap();
     rig.advance(7200);
-    rig.filler(&rig.from);
+    assert!(!rig.store.is_claimed(oldest).unwrap());
+    assert!(rig.store.is_claimed(newer).unwrap());
+    let filler = rig.filler(&rig.from);
+    rig.store.set_milestone(filler, Some("one")).unwrap();
     *rig.lanes.on_pass.lock().unwrap() = Some(Box::new(move |id, host, _, store| {
         if id == oldest {
             let who = holder(host);
