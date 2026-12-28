@@ -169,7 +169,7 @@ impl fmt::Display for Priority {
 pub struct Timestamp(pub i64);
 
 impl Timestamp {
-    pub fn plus(self, duration: Duration) -> Timestamp {
+    pub(crate) fn plus(self, duration: Duration) -> Timestamp {
         let millis = i64::try_from(duration.as_millis()).unwrap_or(i64::MAX);
         Timestamp(self.0.saturating_add(millis))
     }
@@ -187,7 +187,7 @@ pub struct LockWatch {
 
 impl LockWatch {
     /// A watch on a lock whose lease ends at `expires_at`.
-    pub fn new(expires_at: Timestamp) -> Arc<LockWatch> {
+    pub(crate) fn new(expires_at: Timestamp) -> Arc<LockWatch> {
         Arc::new(LockWatch {
             lost: AtomicBool::new(false),
             expires_at: AtomicI64::new(expires_at.0),
@@ -196,28 +196,28 @@ impl LockWatch {
 
     /// A watch on a lock nothing renews and nothing can take: never lost,
     /// its lease never ends.
-    pub fn unbounded() -> Arc<LockWatch> {
+    pub(crate) fn unbounded() -> Arc<LockWatch> {
         LockWatch::new(Timestamp(i64::MAX))
     }
 
     /// The keeper cannot keep the lock.
-    pub fn lose(&self) {
+    pub(crate) fn lose(&self) {
         self.lost.store(true, Ordering::SeqCst);
     }
 
-    pub fn lost(&self) -> bool {
+    pub(crate) fn lost(&self) -> bool {
         self.lost.load(Ordering::SeqCst)
     }
 
     /// The lease was written to end at `to`. A write that ends earlier than
     /// one already known changes nothing.
-    pub fn extend(&self, to: Timestamp) {
+    pub(crate) fn extend(&self, to: Timestamp) {
         self.expires_at.fetch_max(to.0, Ordering::SeqCst);
     }
 
     /// True when the lock is not lost and its lease has more than `span`
     /// left at `now`: a request that takes up to `span` ends under the lock.
-    pub fn holds_for(&self, now: Timestamp, span: Duration) -> bool {
+    pub(crate) fn holds_for(&self, now: Timestamp, span: Duration) -> bool {
         !self.lost() && self.expires_at.load(Ordering::SeqCst) > now.plus(span).0
     }
 }

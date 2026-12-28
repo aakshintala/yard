@@ -15,51 +15,51 @@ use crate::types::JobId;
 /// What an edit job was asked: the repo and base its worktree was made
 /// from, the gate run after it, and where the worktree is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EditJob {
-    pub repo: String,
-    pub base: String,
+pub(crate) struct EditJob {
+    pub(crate) repo: String,
+    pub(crate) base: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gate: Option<String>,
-    pub worktree: String,
+    pub(crate) gate: Option<String>,
+    pub(crate) worktree: String,
 }
 
 /// The gate's result: whether it exited 0, and the tail of its output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GateResult {
-    pub passed: bool,
-    pub tail: String,
+    pub(crate) passed: bool,
+    pub(crate) tail: String,
 }
 
 /// What yardd did after an edit job ended.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EditResult {
+pub(crate) struct EditResult {
     /// The branch pushed, `job/<id>`; `None` when nothing was pushed.
     #[serde(default)]
-    pub branch: Option<String>,
+    pub(crate) branch: Option<String>,
     /// The commit pushed.
     #[serde(default)]
-    pub head: Option<String>,
+    pub(crate) head: Option<String>,
     /// `git diff --shortstat` against the base, or `no change`.
     #[serde(default)]
-    pub diff_stat: String,
+    pub(crate) diff_stat: String,
     /// The gate's result, when a gate was given and ran.
     #[serde(default)]
-    pub gate: Option<GateResult>,
+    pub(crate) gate: Option<GateResult>,
     /// What went wrong making the push or removing the worktree, if
     /// anything did.
     #[serde(default)]
-    pub error: Option<String>,
+    pub(crate) error: Option<String>,
     /// The worktree is still there and yardd means to remove it: set when
     /// the result is recorded after a push that went through, cleared when
     /// the removal is done. Yardd takes a result with it set again, so a
     /// restart between the two does not leave the worktree behind.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub unremoved: bool,
+    pub(crate) unremoved: bool,
 }
 
 impl Store {
     /// Record what edit job `id` was asked, before it starts.
-    pub fn set_job_edit(&self, id: JobId, edit: &EditJob) -> Result<(), StoreError> {
+    pub(crate) fn set_job_edit(&self, id: JobId, edit: &EditJob) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE jobs SET edit = ?2 WHERE id = ?1",
             params![id.0, serde_json::to_string(edit)?],
@@ -71,7 +71,7 @@ impl Store {
     /// them yet: those no one has claimed, and those claimed before
     /// `stale_before` (ms), whose claimer went away. Each comes back once
     /// per claim.
-    pub fn claim_ended_edits(
+    pub(crate) fn claim_ended_edits(
         &self,
         stale_before: i64,
     ) -> Result<Vec<(JobId, EditJob)>, StoreError> {
@@ -97,7 +97,7 @@ impl Store {
     /// Take in hand the edit jobs whose result is recorded but whose
     /// worktree is still to be removed ([`EditResult::unremoved`]), under
     /// the same claim rule as [`Store::claim_ended_edits`].
-    pub fn claim_unremoved_edits(
+    pub(crate) fn claim_unremoved_edits(
         &self,
         stale_before: i64,
     ) -> Result<Vec<(JobId, EditJob)>, StoreError> {
@@ -124,7 +124,11 @@ impl Store {
     /// Record that edit job `id`'s worktree was removed (`failure` `None`),
     /// or why it was not, in the result's `error`; the removal is then
     /// tried again at the next claim.
-    pub fn set_edit_removal(&self, id: JobId, failure: Option<&str>) -> Result<(), StoreError> {
+    pub(crate) fn set_edit_removal(
+        &self,
+        id: JobId,
+        failure: Option<&str>,
+    ) -> Result<(), StoreError> {
         let (_, Some(mut result)) = self.job_edit(id)? else {
             return Ok(());
         };
@@ -143,7 +147,7 @@ impl Store {
 
     /// Record what yardd did after edit job `id` ended. The first record
     /// stands.
-    pub fn finish_edit(&self, id: JobId, result: &EditResult) -> Result<(), StoreError> {
+    pub(crate) fn finish_edit(&self, id: JobId, result: &EditResult) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE jobs SET edit_result = ?2 WHERE id = ?1 AND edit_result IS NULL",
             params![id.0, serde_json::to_string(result)?],
@@ -152,7 +156,10 @@ impl Store {
     }
 
     /// Edit job `id`'s ask and result, as its row holds them.
-    pub fn job_edit(&self, id: JobId) -> Result<(Option<EditJob>, Option<EditResult>), StoreError> {
+    pub(crate) fn job_edit(
+        &self,
+        id: JobId,
+    ) -> Result<(Option<EditJob>, Option<EditResult>), StoreError> {
         let row: Option<(Option<String>, Option<String>)> = self
             .conn
             .query_row(

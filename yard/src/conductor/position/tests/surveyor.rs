@@ -427,6 +427,31 @@ fn a_wip_save_between_equal_events_does_not_break_the_run() {
 }
 
 #[test]
+fn lane_over_cap_records_do_not_park_or_break_repeated_fixes() {
+    let over_cap = || Event::Other {
+        name: "lane.over_cap".to_string(),
+        payload: serde_json::json!({"host": "rh2"}),
+    };
+    let mut events = up_to_review(&[1]);
+    events.extend([over_cap(), over_cap(), over_cap()]);
+    assert_eq!(reason(at(&events, None)), None);
+
+    let fixed = || Event::Fixed {
+        job: JobId(4),
+        commit: sha("c2"),
+        report: None,
+        round: 1,
+        findings: Vec::new(),
+        unclaimed: Vec::new(),
+        claims: Vec::new(),
+        evidence_notes: Vec::new(),
+        node: None,
+    };
+    events.extend([fixed(), over_cap(), fixed(), over_cap(), fixed()]);
+    assert_eq!(reason(at(&events, None)), Some(ParkReason::NoProgress));
+}
+
+#[test]
 fn an_event_the_fold_does_not_know_breaks_a_run() {
     let pushed = || Event::Pushed { commit: sha("h1") };
     let mut events = checked_c1();
@@ -478,7 +503,15 @@ fn checks_of_one_head_with_only_wip_saves_between_park_no_progress() {
         payload: serde_json::json!({"commit": "c1", "after_job": 1}),
     };
     let mut events = checked_c1();
-    events.extend([saved(), checked(3), saved()]);
+    events.extend([
+        saved(),
+        checked(3),
+        Event::Other {
+            name: "lane.over_cap".to_string(),
+            payload: serde_json::json!({"host": "rh2"}),
+        },
+        saved(),
+    ]);
     assert_eq!(reason(at(&events, None)), None);
     events.push(checked(4));
     let Position::Park(report) = at(&events, None) else {

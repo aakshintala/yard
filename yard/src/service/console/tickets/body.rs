@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 /// The body's text before its `## Done when` heading, all of it without
 /// one; `None` when that is blank. The page shows it when the body has
 /// no Problem, After this or Done when heading.
-pub fn intro(body: &str) -> Option<String> {
+pub(crate) fn intro(body: &str) -> Option<String> {
     let text: Vec<&str> = body
         .lines()
         .take_while(|line| {
@@ -22,7 +22,7 @@ pub fn intro(body: &str) -> Option<String> {
 
 /// The text under the body's `## <name>` heading, up to the next heading of
 /// its level or above; `None` when the body has no such heading.
-pub fn section(body: &str, name: &str) -> Option<String> {
+pub(crate) fn section(body: &str, name: &str) -> Option<String> {
     let mut lines = body.lines();
     lines.by_ref().find(|line| {
         line.trim()
@@ -35,7 +35,7 @@ pub fn section(body: &str, name: &str) -> Option<String> {
 
 /// The line from its `#` on when it is a first or second level heading, which
 /// Markdown lets stand behind up to three spaces.
-pub fn heading(line: &str) -> Option<&str> {
+pub(crate) fn heading(line: &str) -> Option<&str> {
     let text = line.trim_start_matches(' ');
     let opens = text.starts_with("# ") || text.starts_with("## ");
     (opens && line.len() - text.len() <= 3).then_some(text)
@@ -117,7 +117,7 @@ pub(super) fn other_sections(body: &str) -> Vec<Value> {
 /// The items of the body's `## Done when` list, checkboxes dropped. The list
 /// ends at the first line that is neither a bullet, a blank line between
 /// bullets nor an indented continuation, so a later list is not read.
-pub fn done_when(body: &str) -> Vec<String> {
+pub(crate) fn done_when(body: &str) -> Vec<String> {
     let mut lines = body.lines();
     if !lines.by_ref().any(|line| {
         line.trim()

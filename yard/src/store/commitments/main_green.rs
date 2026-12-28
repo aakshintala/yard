@@ -14,7 +14,7 @@ use crate::types::CommitSha;
 
 impl Store {
     /// The open commitments that wait for a main, as (id, repo, sha).
-    pub fn main_waits(&self) -> Result<Vec<(i64, String, String)>, StoreError> {
+    pub(crate) fn main_waits(&self) -> Result<Vec<(i64, String, String)>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT id, trigger FROM commitments
              WHERE state = ?1 AND trigger LIKE 'main:%' ORDER BY id",
@@ -33,7 +33,7 @@ impl Store {
     }
 
     /// Fire the `main:` commitment `id`: main passed at `green`.
-    pub fn fire_main_green(&self, id: i64, green: &CommitSha) -> Result<(), StoreError> {
+    pub(crate) fn fire_main_green(&self, id: i64, green: &CommitSha) -> Result<(), StoreError> {
         self.joined(|| {
             let line = format!("main passed at {}", &green.0[..green.0.len().min(7)]);
             self.fire(&self.commitment(id)?, &line, None)?;

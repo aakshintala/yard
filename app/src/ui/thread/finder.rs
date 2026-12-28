@@ -13,7 +13,7 @@ use crate::ui::{Screen, State};
 
 /// The find bar's words: the posts that hold them, oldest first, and the one stepped to. Close
 /// drops it, and so does leaving the thread.
-pub struct Find {
+pub(crate) struct Find {
     pub(super) words: String,
     pub(super) matches: Vec<u64>,
     pub(super) at: usize,

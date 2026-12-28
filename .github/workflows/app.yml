@@ -231,7 +231,7 @@ jobs:
     # Owner 12-15: macOS runs after merge only; PRs get it from the Mac lane's check, and main fixes forward.
     if: ${{ !cancelled() && github.event_name == 'push' && needs.platform-scope.outputs.skip != 'true' }}
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     defaults:
       run:
         working-directory: app
@@ -244,6 +244,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: app
+          prefix-key: v1-rust
+          cache-on-failure: true
           save-if: ${{ github.event_name == 'push' }}
       - run: cargo check --locked --target aarch64-apple-ios
       - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
@@ -252,6 +254,7 @@ jobs:
       # The whole suite on macOS, so the Apple-only code paths are tested before merge. Under
       # cargo-nextest, as in `app`.
       - run: cargo nextest run --locked --profile ci -E "$(bash ../yard/scripts/quarantine-skips.sh app --nextest)"
+        timeout-minutes: 35
       # binaries.json beside junit.xml: nextest's full test list, so the yard/ci verdict
       # knows which binaries had a test to run and can map a JUnit case to its binary
       # (t-858, D-858-1, t-950). Same profile and filter as the run above.

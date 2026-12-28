@@ -14,7 +14,7 @@ use crate::store::{Store, StoreError};
 
 /// The report `text` holds, with what it left out filled in as the reads
 /// give it, or why it is refused, naming the field with its place.
-pub fn checked(text: &str) -> Result<Value, String> {
+pub(crate) fn checked(text: &str) -> Result<Value, String> {
     let file: Value =
         serde_json::from_str(text).map_err(|error| format!("the file is not JSON: {error}"))?;
     let file = Object::new(&file, "", &["verdict", "path", "findings", "detail"])?;
