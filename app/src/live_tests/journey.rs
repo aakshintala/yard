@@ -82,7 +82,7 @@ fn a_ticket_followed_to_its_merge_shows_its_state_and_the_stores_cost() {
     let mut rig = Rig::start();
     let [origin, session, ticket] = <[String; 3]>::try_from(rig.line()).unwrap();
     let http = Arc::new(Http::new());
-    http.set_token(&origin, Some(session.into()));
+    http.set_token(&origin, Some(session));
     let mut app = app_at(http, &origin, PHONE, true);
     app.update(|st, _| ui::ticket::open_runs(st, ticket.clone()));
 
