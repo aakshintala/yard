@@ -462,20 +462,31 @@ impl Lanes for LiveLanes {
             role_of: Box::new(move |key| roles.role_of_job(key).map_err(failed)),
         });
         // A `--slot` helper runs on the host it was placed on, so every call
-        // about it goes there (harness.md, section 1).
+        // about it goes there (harness.md, section 1). An edit job runs on
+        // the service host, whose worker's account owns its worktree
+        // (harness.md, Edit mode).
         let store =
             Store::open_configured(&self.config.get(), Arc::new(SystemClock)).map_err(failed)?;
         let helpers = store.running_slot_helpers().map_err(failed)?;
-        if helpers.is_empty() {
+        let service_host = &config.service.host;
+        if helpers.is_empty() && !config.remote(service_host) {
             return Ok(home);
         }
         let mut placed = Vec::new();
         for helper in helpers {
             placed.push((helper.key, runner(&helper.host)?));
         }
+        let edits = match config.remote(service_host) {
+            true => Some(crate::ports::job_runner::placed::EditRoute {
+                is_edit: Box::new(move |key| store.is_edit_job(key).map_err(failed)),
+                runner: runner(service_host)?,
+            }),
+            false => None,
+        };
         Ok(Box::new(crate::ports::job_runner::placed::PlacedRouter {
             home,
             placed,
+            edits,
         }))
     }
 

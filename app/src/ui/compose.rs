@@ -307,6 +307,7 @@ impl Draft {
         d
     }
 
+    #[cfg(test)]
     pub(crate) fn text(&self) -> &str {
         &self.edit.text
     }

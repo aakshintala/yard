@@ -323,6 +323,7 @@ impl Helper {
             self.request(id, action)?;
         }
         let started = Instant::now();
+        let mut written = started;
         loop {
             if let Ok(now) = self.answer() {
                 if now.answers(id) && now.outcome != "working" {
@@ -343,20 +344,29 @@ impl Helper {
                     self.limit.as_secs() / 60
                 ));
             }
+            // launchd can miss the notice of a request written while the
+            // helper is exiting, so one nobody took is written again.
+            if written.elapsed() >= self.every * 20 && self.waits(id) {
+                self.request(id, action)?;
+                written = Instant::now();
+            }
             std::thread::sleep(self.every);
         }
     }
 
     /// Take back a request nobody took, so its token does not stay there.
     fn withdraw(&self, id: &str) {
-        let file = self.request_file();
-        let ours = fs::read(&file)
+        if self.waits(id) {
+            let _ = fs::remove_file(self.request_file());
+        }
+    }
+
+    /// Whether the request `id` is there, taken by nobody.
+    fn waits(&self, id: &str) -> bool {
+        fs::read(self.request_file())
             .ok()
             .and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok())
-            .is_some_and(|request| request["id"] == id);
-        if ours {
-            let _ = fs::remove_file(&file);
-        }
+            .is_some_and(|request| request["id"] == id)
     }
 }
 

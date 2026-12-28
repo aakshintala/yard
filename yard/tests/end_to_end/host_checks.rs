@@ -752,6 +752,28 @@ fn host_check_slot_timeouts_wait_on_the_check_host() {
 /// No free build slot on the mac is a wait on the host check, with no
 /// limit and no park; the merge goes on once the check has run.
 #[test]
+fn a_refused_host_check_quotes_the_refusal() {
+    let world = World::new();
+    let mac = Mac::new();
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let line = "scripts/check: FAIL (exit 75): not started: no room";
+    mac.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        super::check_failures::check_ended("exit 75"),
+        &format!("{line}\ncp: failed\n"),
+    );
+    let Outcome::Park(report) = drive_with(&world, &checked_on(&world, &mac, "test-host"), ticket)
+    else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert!(report.seen.contains(line), "{}", report.seen);
+    assert_eq!(mac.checks().len(), 1);
+}
+
+#[test]
 fn a_taken_build_slot_on_the_mac_is_a_wait_on_the_host_check() {
     let world = World::new();
     let mac = Mac::new();
