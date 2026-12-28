@@ -1336,6 +1336,23 @@ fn on_the_mac_a_direct_message_has_the_hover_bar_and_the_right_click_menu() {
     }
 }
 
+/// Quoting a Direct message opens its thread instead of writing into the role's box.
+#[test]
+fn quoting_a_direct_message_opens_its_thread() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut rt = opened(&fake, WIDE);
+    rt.update(|_, tx| tx.select_all_text("body-91"));
+    frames(&mut rt, 2);
+    right_click(&mut rt, "acts-91");
+    tap(&mut rt, "menu-quote");
+    frames(&mut rt, 2);
+    assert!(
+        read(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Thread(t) if t.id == 91))),
+        "Quote did not open the message's thread"
+    );
+}
+
 /// t-1007: text selected in a message is offered Quote, which goes into the role's box.
 #[test]
 fn on_the_mac_quote_on_text_in_a_direct_message_goes_into_the_box() {
