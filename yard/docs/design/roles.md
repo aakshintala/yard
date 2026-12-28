@@ -742,11 +742,19 @@ be 15 minutes more for each full brief.
 **The run** treats each member on its own: a reminder is closed with `done` or
 `drop`, an alert or role ask is answered in its own thread with `--reply-to`, a stopped ticket is unparked,
 answered, moved or closed, or left with the reason written on it, and what it decides about a
-ticket is written on that ticket. A session is never resumed or restarted. After
-a compaction the part is put back whole.
+ticket is written on that ticket. A stopped ticket is handled for this sweep once its
+current taker writes a `yard note` on it after the current stop began. A note by
+another role or from before that stop does not count; a new stop needs a new note.
+The ticket stays parked and visible in status and parked lists, and a note is no
+wait for the status note's preparation run (The status note, below). A session is
+never resumed or restarted. After a compaction the part is put back whole.
 
 **What a run leaves.** A run that ends other than clean returns every open member
-to the next boundary. After a clean run, a member still open returns once; a
+to the next boundary. A stopped ticket handled by its taker's note is no longer
+open for the sweep, so a clean run need not return it or hand it to the normal
+model. `--settled` accepts it when nothing else is open; its refusal names a
+note as a way to handle a stop. `--waiting-on <ticket>` remains for park
+activations only. After a clean run, a member still open returns once; a
 second clean run that leaves it starts nothing more. An alert then stays open and
 follows its own time to the owner; a reminder stays `fired`, for the 24-hour
 missed rule; a stopped ticket stays parked and follows the stale and 24-hour rules
