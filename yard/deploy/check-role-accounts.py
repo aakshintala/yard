@@ -611,8 +611,8 @@ class Run:
         if not args.read_only:
             self.sender = next((name for name, table in sorted(self.configured_roles.items())
                                 if name not in self.roles and table.get("activations") is False), None)
-            self.need("a configured role with activations disabled can post (none found)",
-                      self.sender is not None)
+            if self.sender is None:
+                self.need("a configured role with activations disabled can post (none found)", False)
             # Before anything posts or starts: a missing login stops the run here.
             self.logins(args.moved_conversation)
             self.ticket_guard()

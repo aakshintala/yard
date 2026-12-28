@@ -246,6 +246,7 @@ class RoleAccountCheck(unittest.TestCase):
         code, out = self.run_check(host, "--deploy")
         self.assertEqual(code, 0, out)
         self.assertNotIn("FAIL", out)
+        self.assertNotIn("none found", out)
         for line in ("ok    scout cannot read the store",
                      "ok    judge cannot use scout's token",
                      "ok    scout cannot ratify its own decision",
