@@ -1,6 +1,13 @@
 # Design: role sessions on worker machines
 
-Status: decided, not built (t-2809). Extends roles.md section 7. Nothing here
+Status: placement-record foundation built and tested by t-2832;
+remote execution not built
+(t-2809). Ticket 1 adds configured role defaults, durable thread-root placements
+and queued snapshots, owner/admin-only storage gates and immutable local job
+route records. A reload does not move queued or returning work; a changed
+account/runner is refused by the activation engine. All nonlocal placements
+remain refused. Tickets 2–7 and the selected tool's role support must land
+before remote placement is exposed or enabled. Extends roles.md section 7. Nothing here
 moves an existing role, creates an exploring role, installs a login or grants
 access. Existing local placements, including the legacy shared account, remain
 unchanged until explicitly migrated. The chief's outside-yard repair session

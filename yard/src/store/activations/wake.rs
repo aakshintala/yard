@@ -248,6 +248,7 @@ impl Store {
             ],
             |row| row.get(0),
         )?;
+        self.place_activation(id, role, subject)?;
         // Its session, by the table of section 10, in the same transaction.
         self.assign_session(id, role, subject, ticket, standup.is_some())?;
         Ok(id)

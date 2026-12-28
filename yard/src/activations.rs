@@ -74,6 +74,13 @@ pub(crate) fn tick(
     // The stand-up: opened when its runs have ended, then its chair.
     store.standup_tick()?;
     for row in store.running_activations()? {
+        if let Err(error) = store.bind_role_route(&row, config) {
+            eprintln!(
+                "yardd: refusing changed route of activation A-{}: {error}",
+                row.id
+            );
+            continue;
+        }
         // A helper that ended is recorded whether or not anyone waits on
         // it: its usage counts against the role's day.
         if let Err(error) = poll_helpers(store, jobs, row.id) {
@@ -644,6 +651,9 @@ fn start(
     jobs: &dyn JobRunner,
     row: &Activation,
 ) -> Result<bool, String> {
+    store
+        .bind_role_route(row, config)
+        .map_err(|error| error.to_string())?;
     let role = config.role(&row.role);
     let charter_path = role
         .charter

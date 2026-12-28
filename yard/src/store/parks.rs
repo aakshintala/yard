@@ -326,6 +326,7 @@ impl Store {
     /// does, on a store already open: the dispatcher's, whose routing
     /// follows what `yard set` stored since it was opened.
     pub fn set_routing(&mut self, routing: ParkRouting) -> Result<(), StoreError> {
+        self.sync_role_defaults(&routing)?;
         if self.routing == routing {
             return Ok(());
         }

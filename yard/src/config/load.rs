@@ -293,6 +293,18 @@ impl Config {
             }
         }
         crate::store::ParkRouting {
+            role_host: self.service.host.clone(),
+            role_hosts: roles
+                .iter()
+                .map(|name| {
+                    (
+                        name.clone(),
+                        self.role(name)
+                            .host
+                            .unwrap_or_else(|| self.service.host.clone()),
+                    )
+                })
+                .collect(),
             set_up: self
                 .roles
                 .iter()
@@ -1033,6 +1045,18 @@ impl Config {
             }
             role.authority_max_bytes = config.authority.max_bytes;
             role.check(name).map_err(serde::de::Error::custom)?;
+            if let Some(host) = &role.host {
+                if !config.hosts.contains_key(host) {
+                    return Err(serde::de::Error::custom(format!(
+                        "[roles.{name}] host {host:?} names no configured host"
+                    )));
+                }
+                if host != &config.service.host {
+                    return Err(serde::de::Error::custom(format!(
+                        "[roles.{name}] remote placement is not enabled; keep host at [service] host"
+                    )));
+                }
+            }
         }
         (config.authority.check_roles(&config.roles)).map_err(serde::de::Error::custom)?;
         let activating = config

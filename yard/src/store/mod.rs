@@ -19,6 +19,7 @@ mod backup_events;
 mod baseline;
 mod blocks;
 mod board_search;
+mod role_placements;
 pub(crate) use board_search::{
     BoardHit, BoardKey, BoardPlace, BoardQuery, TicketHit, TopicHit, board_words,
 };

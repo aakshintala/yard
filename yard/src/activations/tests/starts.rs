@@ -4,6 +4,42 @@
 use super::*;
 
 #[test]
+fn a_saved_machine_is_not_replaced_by_a_reloaded_service_host() {
+    let mut h = harness("");
+    h.post("owner", ROLE, PostKind::Post, None);
+    let [queued] = h.rows().try_into().unwrap();
+    h.config.service.host = "different-machine".to_string();
+    assert!(h.tick().is_empty());
+    assert!(
+        h.jobs.started().is_empty(),
+        "must not launch on a fallback machine"
+    );
+    assert_eq!(
+        h.store.activation_placement(queued.id).unwrap().host,
+        "lane-host"
+    );
+}
+
+#[test]
+fn a_running_job_cannot_be_redirected_to_a_changed_account() {
+    let mut h = harness("");
+    h.post("owner", ROLE, PostKind::Post, None);
+    let [id] = h.tick().try_into().unwrap();
+    let route = h.store.role_route(id).unwrap().unwrap();
+    h.config
+        .roles
+        .as_mut()
+        .unwrap()
+        .get_mut(ROLE)
+        .unwrap()
+        .account = Some("another-role-account".to_string());
+    assert!(h.tick().is_empty());
+    assert_eq!(h.row(id).state, ActivationState::Running);
+    assert_eq!(h.store.role_route(id).unwrap(), Some(route));
+    assert_eq!(h.jobs.started().len(), 1);
+}
+
+#[test]
 fn a_triage_note_from_the_owner_starts_the_role_on_the_triage_brief() {
     let h = harness("");
     let note = h.store.joined(|| {

@@ -1,0 +1,268 @@
+//! Durable role defaults, subject placements and immutable job routes
+//! (role-machines.md section 1). Remote execution remains disabled.
+//!
+//! Edit for: placement resolution, owner/admin gates and route snapshots.
+
+use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+
+use super::{Activation, Store, StoreError, Subject, SubjectKind};
+use crate::config::Config;
+use crate::service::actor::Actor;
+
+/// A selected machine, not evidence that a process runs there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Placement {
+    pub host: String,
+    pub generation: i64,
+}
+
+/// Internal routing data: account and socket must not appear in public labels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RoleRoute {
+    pub key: String,
+    pub placement: Placement,
+    pub account: Option<String>,
+    pub runner: Option<String>,
+    pub mapping_revision: String,
+}
+
+fn authorized(actor: &Actor) -> Result<(), StoreError> {
+    match actor {
+        Actor::Owner | Actor::Admin => Ok(()),
+        _ => Err(StoreError::Activation(
+            "only the owner or admin may change role placement".into(),
+        )),
+    }
+}
+
+impl Store {
+    /// Config is administrator-owned. Reload changes defaults, never saved
+    /// subjects or queued activation snapshots.
+    pub(super) fn sync_role_defaults(
+        &self,
+        routing: &super::ParkRouting,
+    ) -> Result<(), StoreError> {
+        // Read before taking a write lock: ordinary configured readers do
+        // not write when defaults already match.
+        let mut changed = false;
+        for (role, host) in &routing.role_hosts {
+            let saved: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT host FROM role_defaults WHERE role = ?1",
+                    [role],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            changed |= saved.as_ref() != Some(host);
+        }
+        if !changed {
+            return Ok(());
+        }
+        self.joined(|| {
+            for (role, host) in &routing.role_hosts {
+                self.conn.execute(
+                    "INSERT INTO role_defaults (role, host) VALUES (?1, ?2)
+                     ON CONFLICT(role) DO UPDATE SET host = excluded.host
+                     WHERE host != excluded.host",
+                    params![role, host],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    fn local_placement_host(&self, host: &str) -> Result<(), StoreError> {
+        if host.is_empty() || host != self.routing.role_host {
+            return Err(StoreError::Activation(
+                "remote role placement is not enabled; no fallback host is chosen".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Storage gate for future owner controls. No role grant bypasses it.
+    #[allow(dead_code)] // User-facing controls land in the later placement ticket.
+    pub(crate) fn set_role_host(
+        &self,
+        actor: &Actor,
+        role: &str,
+        host: &str,
+    ) -> Result<(), StoreError> {
+        authorized(actor)?;
+        self.local_placement_host(host)?;
+        if !self.routing.roles.iter().any(|name| name == role) {
+            return Err(StoreError::Activation(format!("unknown role {role}")));
+        }
+        self.conn.execute(
+            "INSERT INTO role_defaults (role, host) VALUES (?1, ?2)
+             ON CONFLICT(role) DO UPDATE SET host = excluded.host",
+            params![role, host],
+        )?;
+        Ok(())
+    }
+
+    /// Post and topic aliases share the thread's root, including a Direct
+    /// root; a Direct conversation as a whole is never the placement key.
+    fn placement_subject(&self, subject: Subject) -> Result<Option<String>, StoreError> {
+        match (subject.kind, subject.id) {
+            (SubjectKind::Topic | SubjectKind::Post, Some(id)) => match self.topic_root(id) {
+                Ok(root) => Ok(Some(format!("topic:{}", root.id))),
+                Err(StoreError::NotInTopic(_)) => Ok(None),
+                Err(error) => Err(error),
+            },
+            _ => Ok(None),
+        }
+    }
+
+    /// Only an unqueued, never-launched subject can receive an override here.
+    /// Moving live/returning work needs the later stop-and-confirm protocol.
+    #[allow(dead_code)]
+    pub(crate) fn set_role_subject_host(
+        &self,
+        actor: &Actor,
+        role: &str,
+        subject: Subject,
+        host: &str,
+    ) -> Result<(), StoreError> {
+        authorized(actor)?;
+        self.local_placement_host(host)?;
+        if !self.routing.roles.iter().any(|name| name == role) {
+            return Err(StoreError::Activation(format!("unknown role {role}")));
+        }
+        let subject = self.placement_subject(subject)?.ok_or_else(|| {
+            StoreError::Activation("only threads have placement overrides".into())
+        })?;
+        self.joined(|| {
+            let saved: bool = self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM role_placements WHERE role = ?1 AND subject = ?2)",
+                params![role, subject], |row| row.get(0),
+            )?;
+            if saved {
+                return Err(StoreError::Activation(
+                    "subject already has a placement; moving it requires confirmed stop and cleanup".into(),
+                ));
+            }
+            self.conn.execute(
+                "INSERT INTO role_placements (role, subject, host, generation) VALUES (?1, ?2, ?3, 1)",
+                params![role, subject, host],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Called in the transaction which queues the activation.
+    pub(super) fn place_activation(
+        &self,
+        id: i64,
+        role: &str,
+        subject: Subject,
+    ) -> Result<(), StoreError> {
+        let host: String = self.conn.query_row(
+            "SELECT COALESCE((SELECT host FROM role_defaults WHERE role = ?1),
+                            (SELECT host FROM activation_host))",
+            [role],
+            |row| row.get(0),
+        )?;
+        let placement = if let Some(subject) = self.placement_subject(subject)? {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO role_placements (role, subject, host, generation)
+                 VALUES (?1, ?2, ?3, 1)",
+                params![role, subject, host],
+            )?;
+            self.conn.query_row(
+                "SELECT host, generation FROM role_placements WHERE role = ?1 AND subject = ?2",
+                params![role, subject],
+                |row| {
+                    Ok(Placement {
+                        host: row.get(0)?,
+                        generation: row.get(1)?,
+                    })
+                },
+            )?
+        } else {
+            Placement {
+                host,
+                generation: 1,
+            }
+        };
+        self.conn.execute(
+            "INSERT INTO activation_placements (activation, host, generation) VALUES (?1, ?2, ?3)",
+            params![id, placement.host, placement.generation],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn activation_placement(&self, id: i64) -> Result<Placement, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT host, generation FROM activation_placements WHERE activation = ?1",
+            [id],
+            |row| {
+                Ok(Placement {
+                    host: row.get(0)?,
+                    generation: row.get(1)?,
+                })
+            },
+        )?)
+    }
+
+    pub(crate) fn role_route(&self, id: i64) -> Result<Option<RoleRoute>, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT key, host, generation, account, runner, mapping_revision FROM role_routes WHERE activation = ?1",
+            [id], |row| Ok(RoleRoute {
+                key: row.get(0)?,
+                placement: Placement { host: row.get(1)?, generation: row.get(2)? },
+                account: row.get(3)?, runner: row.get(4)?, mapping_revision: row.get(5)?,
+            }),
+        ).optional()?)
+    }
+
+    /// Bind before any runner call. A changed config cannot redirect the key.
+    pub(crate) fn bind_role_route(
+        &self,
+        row: &Activation,
+        config: &Config,
+    ) -> Result<(), StoreError> {
+        let role = config.role(&row.role);
+        let placement = self.activation_placement(row.id)?;
+        if placement.host != config.service.host {
+            return Err(StoreError::Activation(
+                "saved role placement is not local; remote execution is not enabled".into(),
+            ));
+        }
+        let runner = role
+            .runner_socket()
+            .map(|path| path.to_string_lossy().into_owned());
+        // A content revision of the currently supported account mapping. No
+        // uid lookup here: account provisioning/preflight owns that check.
+        let mapping_revision = serde_json::to_string(&(&role.account, &runner))?;
+        let route = RoleRoute {
+            key: row.job_key(),
+            placement,
+            account: role.account,
+            runner,
+            mapping_revision,
+        };
+        self.joined(|| {
+            if let Some(saved) = self.role_route(row.id)? {
+                if saved != route {
+                    return Err(StoreError::Activation(
+                        "role job route changed; restore its original account and runner before continuing".into(),
+                    ));
+                }
+                return Ok(());
+            }
+            self.conn.execute(
+                "INSERT INTO role_routes (activation, key, host, generation, account, runner, mapping_revision)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![row.id, route.key, route.placement.host, route.placement.generation,
+                    route.account, route.runner, route.mapping_revision],
+            )?;
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

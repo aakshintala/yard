@@ -2,6 +2,35 @@
 
 What the stage 1 modules promise each other. `spec.md` says why; this page says what must not break, and each module's `//!` header says what it holds and what it may be edited for. Change a contract in its own PR, not inside a feature.
 
+## Role placement records
+
+Ticket t-2832 implements the storage foundation of `design/role-machines.md`
+section 1, not remote execution. `[roles.<name>] host` defaults to `[service]
+host`. An explicit host must be configured; a different machine is refused
+until the remaining role-machine tickets and the selected tool's role support
+land. No fallback host or additional account access is granted.
+
+- `role_defaults` keeps the administrator-configured default per role. Config
+  reload updates defaults only; `role_placements` keeps each role/thread root's
+  selected host and positive generation, initially 1. Post/topic aliases and
+  Direct replies use their root, never a whole Direct conversation.
+- Queueing snapshots the selected host/generation in `activation_placements`
+  in the same transaction as the activation. Returning threads reuse their
+  saved placement; non-thread work snapshots the current default. Migration
+  keeps existing subjects and activations on the recorded local activation host.
+- Store placement mutation gates require the resolved owner/admin actor,
+  independently of identity-enforcement mode. A role cannot change its own
+  default or override. The initial override gate refuses an already placed
+  subject; moving it awaits the confirmed-stop protocol in the later ticket.
+  These gates have no new CLI or console surface yet.
+- Before calling the runner, the engine records `role_routes`: job key, host,
+  generation, account, runner identity (the local socket) and a content revision
+  of that account mapping. Routes and queued placement snapshots cannot be
+  updated. Subsequent engine calls refuse a changed account/runner or a saved
+  nonlocal host rather than redirecting the job. Route account/socket fields
+  are internal, never public labels. Existing local shared-account roles remain
+  supported. Remote mapping, relay, moves and lifecycle routing are later work.
+
 ## Page check
 
 `yard page check <file>` reads the caller's file and sends its contents to yardd, which validates it without running queries or storing the page. A configured role, the owner or admin may check; lanes and other callers are refused under every authorization mode. Success exits 0 with the plain-text form, including the name of each query feeding a part. Invalid pages are refused with locations and reasons. `--json` returns the text in `text`.
