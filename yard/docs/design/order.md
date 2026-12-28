@@ -159,6 +159,26 @@ the live calm hour after deployment; the lane does not read allowance counts.
 
 The t-2396 follow-up found that forecast omitted per-ticket verdict reads of main's run lists. For the local two-PR fixture with two cancelled newer commits, the newest commit's list was requested five times before and once after the change. If that exact workload repeats once per minute with one page per list, this one commit saves 240 list requests per hour; an older cancelled commit, once warm, is listed six rather than 60 times per hour. This is not a production-hour measurement: caller-level counts, the number of waiting PRs, pagination and the distribution of cancelled commits are unknown. The merge and main-colour reads still need current checks, statuses and unfinished-run conclusions; those routes save zero from this change. The verdict still lists each PR head's runs and main's commit history, and those requests are not included in the saving. A calm-hour total and the amount above or below 1,487 remain unmeasured until a role reads `yard status` after deployment.
 
+Reads of one pull request are counted by the part of yard that made them
+(t-2742): the request record keeps a caller for a `GET` of `pulls/{n}`, and
+`yard status` and the low-allowance alert count each caller apart. A caller
+written as `module::function` is the function that wanted the read; a bare
+name such as `fetch_pr` is a read no function has named. A pass that waits on
+checks reads its pull request once: what keeps the `ci:<repo>` conditions
+reuses the pass's own read, where it read the pull request and its checks a
+second time. Every pass still reads before it decides a merge, so a waiting
+ticket is still read once every `wait_secs`.
+
+The pass was found to be the largest caller on 28 December, from one hour of
+the records of every ticket and commitment, those that closed or merged in
+that hour included, since the running yard named no caller yet. `yard status`
+counted 1,811 such reads. The once-a-minute refresh reads again only a pull
+request recorded as closed on an open ticket, and no ticket had one in the
+hour. The waits for CI to end that were open at any time in the hour add up
+to about 200 reads. Opening, merging and merging main happened some tens of
+times. The rest, about 1,500, are the conductor's passes. This is worked out
+from the records, not counted per caller.
+
 ### Conditional REST reads (t-2799)
 
 Repeated REST GETs still reach GitHub on every read, including the reads

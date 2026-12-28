@@ -25,6 +25,7 @@ impl Conductor<'_> {
         &self,
         ticket: &Ticket,
         outcome: &Outcome,
+        read: Option<PrRead>,
     ) -> Result<(), ConductorError> {
         let repo = &ticket.repo;
         let outages = ["github".to_string(), format!("github:{repo}")];
@@ -134,10 +135,10 @@ impl Conductor<'_> {
                 on: Wait::ChecksPending | Wait::Rerun | Wait::FailedRunNotDone,
             }
         );
-        // The checks still to finish on the head, read once for both
-        // conditions; `None` when the read does not show them.
+        // The checks still to finish on the head, from the pass's own read of
+        // the PR; `None` when the read does not show them.
         let pending = match on_checks {
-            true => self.pending_checks(ticket)?,
+            true => pending_checks(read),
             false => Some((Vec::new(), false)),
         };
         let Some((pending, is_draft)) = pending else {
@@ -289,27 +290,6 @@ impl Conductor<'_> {
             }
         }
         Ok(())
-    }
-
-    /// The checks on the ticket's head not yet finished, read now, with
-    /// whether GitHub shows the PR as a draft; `None` when the read does not
-    /// show them.
-    pub(super) fn pending_checks(
-        &self,
-        ticket: &Ticket,
-    ) -> Result<Option<(Vec<Check>, bool)>, ConductorError> {
-        let facts = Facts::fold(&self.events(ticket.id)?);
-        Ok(match self.read_pr(ticket, &facts)? {
-            Some(PrRead::Ready(snapshot)) => Some((
-                snapshot
-                    .checks
-                    .into_iter()
-                    .filter(|check| check.state == CheckState::Pending)
-                    .collect(),
-                snapshot.draft,
-            )),
-            _ => None,
-        })
     }
 
     /// `pending`, each Actions check with its run and platform where the
@@ -1001,4 +981,15 @@ impl Conductor<'_> {
         }
         Ok((WIP_FAILED, failed))
     }
+}
+
+/// The checks on the head not yet finished, with whether GitHub shows the PR
+/// as a draft; `None` when the read does not show them.
+fn pending_checks(read: Option<PrRead>) -> Option<(Vec<Check>, bool)> {
+    let Some(PrRead::Ready(snapshot)) = read else {
+        return None;
+    };
+    let checks = snapshot.checks.into_iter();
+    let pending = checks.filter(|check| check.state == CheckState::Pending);
+    Some((pending.collect(), snapshot.draft))
 }
