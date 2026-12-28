@@ -2,7 +2,8 @@
 //! in the role's colour, light or dark by the device's setting. A role or the owner with a
 //! picture (Amendment 2026-12-05 (6)) has it drawn in a circle in place of the mark, once it has
 //! loaded; the mark shows until then, and stays when it fails. A retired role's picture or mark is
-//! drawn grayed wherever this draws it; the full-size viewer alone shows the stored picture.
+//! drawn grayed wherever this draws it; the full-size viewer alone shows the stored picture. A
+//! role with a close-up (t-2741) has that drawn here, and its picture is read by the viewer alone.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -120,7 +121,7 @@ pub(super) fn picture(hash: &str) -> Option<Pixels> {
 /// where it is kept, else from the console at `origin`. One that fails is asked for again after
 /// the next read of the nav, as the page does.
 pub(super) fn want(st: &mut State, origin: &str, nav: &Nav) {
-    for (name, hash) in nav.pictures() {
+    for (name, hash, small) in nav.pictures() {
         if landed(hash) || !st.asked.insert(hash.to_owned()) {
             continue;
         }
@@ -132,7 +133,7 @@ pub(super) fn want(st: &mut State, origin: &str, nav: &Nav) {
         let (origin, name, hash) = (origin.to_owned(), name.to_owned(), hash.to_owned());
         let failed = hash.clone();
         let spawned = rune::task::spawn("picture", move || {
-            let drawn = pictures::load(&*fetch, &origin, dir.as_deref(), &name, &hash)
+            let drawn = pictures::load(&*fetch, &origin, dir.as_deref(), &name, &hash, small)
                 .ok()
                 .and_then(|bytes| pictures::drawn(&bytes));
             handle.update(move |st, _| {

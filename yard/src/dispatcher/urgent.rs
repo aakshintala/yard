@@ -71,7 +71,7 @@ pub(super) fn may_go(
     }
     let here = || in_flight.iter().filter(|(on, _)| on == host);
     let used = here().filter(|(_, other)| other.id != ticket.id).count();
-    let most = capacity(config, shared, host).unwrap_or(lanes) as usize;
+    let within_worker = capacity(config, shared, host).is_none_or(|most| used < most as usize);
     let ceiling = config.repos.get(&ticket.repo).and_then(|repo| repo.lanes);
     let at_ceiling = ceiling.is_some_and(|most| {
         here()
@@ -86,7 +86,7 @@ pub(super) fn may_go(
             another_over |= over.is_some_and(|event| event["host"] == host);
         }
     }
-    Ok((used < most && !at_ceiling && !another_over).then_some(wait.job))
+    Ok((within_worker && !at_ceiling && !another_over).then_some(wait.job))
 }
 
 /// What the build slots of its host say to a ticket [`may_go`] let by.

@@ -646,7 +646,7 @@ fn direct(nav: &Nav, k: &Kit) -> El {
             None => shown.clone(),
         };
         let label = with_unread(label, d.unread);
-        let picture = nav.picture(&d.role);
+        let picture = nav.drawn(&d.role);
         let mut face = mark::view(d.mark.as_ref(), picture, &d.role, 22.0, false, k);
         // A state's dot has the corner the session's dot would.
         let dot = match state {

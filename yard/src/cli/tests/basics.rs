@@ -800,6 +800,49 @@ fn role_picture_sets_by_the_bytes_and_refuses_a_bad_file_storing_nothing() {
     assert!(Cli::try_parse_from(args).is_err(), "a file or --clear");
 }
 
+/// `yard role picture --small`: the close-up is set only over a picture, by
+/// the role's own name; `--clear` clears it alone, or with the picture.
+#[test]
+fn role_picture_small_is_set_over_a_picture_and_cleared_alone_or_with_it() {
+    use crate::store::picture_samples::png;
+    let world = World::new("role-close-up");
+    let role = world.config.role_names()[0].to_string();
+    let file = |name: &str, side: u32| {
+        let path = world.dir.join(name);
+        std::fs::write(&path, png(side, side)).unwrap();
+        path.to_str().unwrap().to_string()
+    };
+    let (full, other, close) = (file("a.png", 128), file("b.png", 256), file("c.png", 64));
+    let picture = |args: &[&str]| {
+        let mut command = vec!["role", "picture", "--by", &role];
+        command.extend(args);
+        world.yard(&command)
+    };
+    let refused = picture(&["--small", &close]).unwrap_err().to_string();
+    assert!(refused.contains("set the picture first"), "{refused}");
+    picture(&[&full]).unwrap();
+    let set = picture(&["--small", &close]).unwrap();
+    assert!(set.text.contains("close-up set"), "{}", set.text);
+    let refused = world
+        .yard(&["role", "picture", "--small", &close, "--by", "owner"])
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("not a configured role"), "{refused}");
+    let cleared = picture(&["--small", "--clear"]).unwrap();
+    assert_eq!(cleared.value["cleared"], true, "{}", cleared.text);
+    let none = picture(&["--small", "--clear"]).unwrap();
+    assert!(none.text.contains("no close-up"), "{}", none.text);
+    assert!(world.store.picture(&role).unwrap().is_some());
+    picture(&["--small", &close]).unwrap();
+    let new = picture(&[&other]).unwrap();
+    assert!(new.text.contains("is cleared"), "{}", new.text);
+    assert_eq!(world.store.small_picture(&role).unwrap(), None);
+    picture(&["--small", &close]).unwrap();
+    picture(&["--clear"]).unwrap();
+    assert_eq!(world.store.picture(&role).unwrap(), None);
+    assert_eq!(world.store.small_picture(&role).unwrap(), None);
+}
+
 /// `yard role name`: a configured role sets and clears its own display
 /// name; a refused name stores nothing.
 #[test]
