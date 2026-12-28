@@ -680,6 +680,28 @@ fn a_merge_held_ticket_is_not_a_stall() {
     assert!(watched.open().contains(&format!("stall:{id}")));
 }
 
+/// An open overlap remains quiet when another ticket outranks it.
+#[test]
+fn an_open_overlap_on_an_outranked_wait_is_not_a_stall() {
+    use crate::store::{Reason, Waiting};
+    let (mut watched, _dir) = Watched::new("watch-overlap-outranked");
+    let id = green(&mut watched);
+    watched
+        .store
+        .append_event(
+            id,
+            "merge.overlap_wait",
+            &json!({"behind": "t-99", "files": ["src/x"]}),
+        )
+        .unwrap();
+    watched
+        .store
+        .wait_set(id, &Waiting::new(Reason::Outranked).cause("unplaced"))
+        .unwrap();
+    watch_after(&mut watched, 46);
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+}
+
 /// t-1383: an overlap wait stays open while the ticket's stored wait is
 /// `lane_cap`, its host full: still no stall.
 #[test]
