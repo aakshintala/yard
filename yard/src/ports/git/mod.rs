@@ -2,8 +2,8 @@
 
 pub mod fake;
 pub mod live;
-pub mod migrations;
-pub mod remote;
+pub(crate) mod migrations;
+pub(crate) mod remote;
 
 use std::path::PathBuf;
 
@@ -17,15 +17,15 @@ use crate::types::{CommitSha, TicketId};
 pub struct JobPush {
     /// The remote branch, `job/<id>`; `None` when the job changed nothing,
     /// so nothing was pushed.
-    pub branch: Option<String>,
+    pub(crate) branch: Option<String>,
     /// The commit pushed.
-    pub head: Option<CommitSha>,
+    pub(crate) head: Option<CommitSha>,
     /// `git diff --shortstat` of the branch against its base, or `no change`.
-    pub diff_stat: String,
+    pub(crate) diff_stat: String,
 }
 
 /// The branch edit job `job` pushes to: never main, never a lane's.
-pub fn job_branch(job: i64) -> String {
+pub(crate) fn job_branch(job: i64) -> String {
     format!("job/{job}")
 }
 
@@ -37,7 +37,7 @@ fn no_edit_jobs(repo: &str, job: i64, base: &str) -> PortError {
 }
 
 /// A file of a directory read from git: its name and its text.
-pub type DirFile = (String, String);
+pub(crate) type DirFile = (String, String);
 
 /// A ticket's checkout and the branch it is on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,8 +126,8 @@ pub struct Renumber {
 /// the merge, a commit of yard's on top of the head (t-802).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Renumbered {
-    pub commit: CommitSha,
-    pub renumbers: Vec<Renumber>,
+    pub(crate) commit: CommitSha,
+    pub(crate) renumbers: Vec<Renumber>,
 }
 
 /// Two commits merged in memory (`git merge-tree --write-tree`): the tree
@@ -135,8 +135,8 @@ pub struct Renumbered {
 /// conflicted, the tree holds it with conflict markers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MergeTree {
-    pub tree: String,
-    pub conflicted: Vec<String>,
+    pub(crate) tree: String,
+    pub(crate) conflicted: Vec<String>,
 }
 
 /// How a merge of main differs from the merge git makes of its two parents:
@@ -144,27 +144,27 @@ pub struct MergeTree {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Resolution {
     /// The files git's own merge of the parents conflicted in.
-    pub conflicted: Vec<String>,
+    pub(crate) conflicted: Vec<String>,
     /// The files whose content in the merge commit is not git's own merge,
     /// conflicted or not.
-    pub differs: Vec<String>,
+    pub(crate) differs: Vec<String>,
     /// Per file of `conflicted` and `differs`: the merge commit against git's
     /// own merge, and, where the file conflicted, against each parent.
-    pub diff: String,
+    pub(crate) diff: String,
     /// Per file named, the subject lines of the base branch's commits since
     /// the merge base that touched it, newest first.
-    pub subjects: Vec<(String, Vec<String>)>,
+    pub(crate) subjects: Vec<(String, Vec<String>)>,
     /// Each file `git show --remerge-diff` shows for the merge commit: the
     /// commit against git's own merge, conflict markers and all.
     #[serde(default)]
-    pub remerged: Vec<Remerged>,
+    pub(crate) remerged: Vec<Remerged>,
     /// The conflicted files that are binary, whose lines no count sees.
     #[serde(default)]
-    pub binary: Vec<String>,
+    pub(crate) binary: Vec<String>,
     /// Per conflicted file, each change of either side the merge commit
     /// undid, in file order.
     #[serde(default)]
-    pub undone: Vec<Undone>,
+    pub(crate) undone: Vec<Undone>,
 }
 
 /// The commits a repair job made after its merge commit, as one diff: what
@@ -174,13 +174,13 @@ pub struct Resolution {
 pub struct FollowUp {
     /// Per file the diff touches, the lines it adds and removes; a binary
     /// file counts none.
-    pub files: Vec<Remerged>,
+    pub(crate) files: Vec<Remerged>,
     /// `git diff <merge> <head>`.
-    pub diff: String,
+    pub(crate) diff: String,
     /// The commits after the merge up to the head, first-parent, oldest
     /// first.
     #[serde(default)]
-    pub commits: Vec<CommitSha>,
+    pub(crate) commits: Vec<CommitSha>,
 }
 
 /// One file of a merge commit's remerge diff.
@@ -211,9 +211,9 @@ pub struct OnMain {
 /// path, counting only the lines it changed; a binary file counts none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileLines {
-    pub path: String,
-    pub added: u32,
-    pub deleted: u32,
+    pub(crate) path: String,
+    pub(crate) added: u32,
+    pub(crate) deleted: u32,
 }
 
 /// One file's lines that git's move detection (`--color-moved=zebra`) marks
@@ -225,9 +225,9 @@ pub struct FileLines {
 /// paths are left out of the count.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MovedLines {
-    pub path: String,
-    pub removed: Vec<String>,
-    pub added: Vec<String>,
+    pub(crate) path: String,
+    pub(crate) removed: Vec<String>,
+    pub(crate) added: Vec<String>,
 }
 
 /// A change one side of a merge made that the merge commit undid.
@@ -263,10 +263,10 @@ pub struct WorkflowFile {
 /// with main.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowFiles {
-    pub remote: Option<CommitSha>,
-    pub files: Vec<WorkflowFile>,
+    pub(crate) remote: Option<CommitSha>,
+    pub(crate) files: Vec<WorkflowFile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub behind: Vec<String>,
+    pub(crate) behind: Vec<String>,
 }
 
 /// What a close would save, read before it is pushed: the commit
@@ -274,8 +274,8 @@ pub struct WorkflowFiles {
 /// the remote branch's head and the base branch (parks.md section 3b).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClosedWorkflows {
-    pub commit: CommitSha,
-    pub files: Vec<WorkflowFile>,
+    pub(crate) commit: CommitSha,
+    pub(crate) files: Vec<WorkflowFile>,
 }
 
 /// One `park_clean` path a [`Git::clear_build`] looked at, present in the
@@ -283,12 +283,12 @@ pub struct ClosedWorkflows {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClearedPath {
     /// As listed, relative to the worktree.
-    pub path: String,
+    pub(crate) path: String,
     /// The bytes the worktree's disk gained; 0 when skipped.
-    pub bytes: u64,
+    pub(crate) bytes: u64,
     /// Why it was left whole, when it was.
     #[serde(default)]
-    pub skipped: Option<String>,
+    pub(crate) skipped: Option<String>,
 }
 
 /// What a ticket's worktree holds now, read before a job is stopped.
@@ -344,13 +344,13 @@ pub enum Located {
 
 /// The ref a branch's unpushed head is saved under on the remote (parks.md
 /// section 3).
-pub fn wip_ref(branch: &str) -> String {
+pub(crate) fn wip_ref(branch: &str) -> String {
     format!("refs/yard/wip/{branch}")
 }
 
 /// The ref a `workflow_edit` park's head is kept under in yardd's own clone
 /// of the repo, never on the remote (parks.md section 3b, D-816-1).
-pub fn parked_ref(branch: &str) -> String {
+pub(crate) fn parked_ref(branch: &str) -> String {
     format!("refs/yard/parked/{branch}")
 }
 
@@ -362,13 +362,13 @@ pub fn kept_ref(branch: &str) -> String {
 }
 
 /// The ref a closed ticket's work is kept under on the remote.
-pub fn closed_ref(ticket: TicketId) -> String {
+pub(crate) fn closed_ref(ticket: TicketId) -> String {
     format!("refs/yard/closed/{ticket}")
 }
 
 impl Resolution {
     /// The files the resolution names: conflicted, then differing, each once.
-    pub fn files(&self) -> Vec<String> {
+    pub(crate) fn files(&self) -> Vec<String> {
         let mut files = self.conflicted.clone();
         for file in &self.differs {
             if !files.contains(file) {
@@ -382,17 +382,17 @@ impl Resolution {
 /// The subject of a commit that saves uncommitted work over the head. A
 /// worktree made from it checks out its parent and lays its files over that
 /// as uncommitted changes.
-pub const WIP_SUBJECT: &str = "yard: uncommitted work at the end of a job";
+pub(crate) const WIP_SUBJECT: &str = "yard: uncommitted work at the end of a job";
 
 /// A trailer line of that commit's message. The subject alone does not tell
 /// a saved commit from an ordinary one that happens to carry it: a commit is
 /// a save only with this line too, and exactly one parent.
-pub const WIP_TRAILER: &str = "Yard-Wip: saved";
+pub(crate) const WIP_TRAILER: &str = "Yard-Wip: saved";
 
 /// The message of the commit yard adds on top of a repair job's commits
 /// when it renumbers the branch's migrations over them (t-802): a subject,
 /// then a trailer as the save commits carry.
-pub const RENUMBER_MESSAGE: &str =
+pub(crate) const RENUMBER_MESSAGE: &str =
     "yard: renumber the branch's migrations after main's\n\nYard-Renumber: migrations";
 
 pub trait Git {

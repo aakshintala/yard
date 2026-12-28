@@ -48,7 +48,7 @@ pub(super) fn merge_waiters(conn: &Connection, instance: u64) -> Arc<Mutex<Merge
 }
 
 impl Store {
-    /// Whether an enqueued ticket still has a lane and the same merge visit.
+    /// Whether an enqueued ticket is still on the same merge visit.
     /// Claim generations change between passes; they do not define a turn.
     fn merge_waiter_eligible(
         &self,
@@ -57,38 +57,48 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let valid: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM tickets t WHERE t.id = ?1 AND t.state = 'open'
-                AND (NOT ?2 OR EXISTS (SELECT 1 FROM claims c
-                    WHERE c.ticket_id = t.id))
                 AND NOT EXISTS (SELECT 1 FROM events e WHERE e.ticket_id = t.id
-                    AND e.seq > ?3 AND e.name IN ('parked', 'spend.stopped', 'check.failed',
+                    AND e.seq > ?2 AND e.name IN ('parked', 'spend.stopped', 'check.failed',
                         'job.started', 'push.done', 'head.adopted', 'ticket.closed',
                         'ticket.placed', 'review.asked_again', 'wait_ci.rerun',
                         'wait_ci.merged_main', 'wait_ci.merged_main_before_rerun',
                         'second_review.due', 'close.requested', 'merge.repair_started',
                         'worktree.moved'))) ",
-            params![waiter.ticket.0, waiter.had_claim, waiter.event_seq],
+            params![waiter.ticket.0, waiter.event_seq],
             |row| row.get(0),
         )?;
         Ok(valid
             && !self.is_held_at(waiter.ticket, now)?
             && self.merge_hold(waiter.ticket)?.is_none()
             && self.open_blockers(waiter.ticket)?.is_empty()
-            && !self.stopped_by_owner(waiter.ticket)?)
+            && !self.stopped_by_owner(waiter.ticket)?
+            && !self.merge_waiting_on_overlap(waiter.ticket)?)
+    }
+
+    /// The latest overlap event decides whether another merge must go first.
+    fn merge_waiting_on_overlap(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE((SELECT name = 'merge.overlap_wait' FROM events
+             WHERE ticket_id = ?1 AND name IN ('merge.overlap_wait', 'merge.overlap_done')
+             ORDER BY seq DESC LIMIT 1), 0)",
+            [ticket.0],
+            |row| row.get(0),
+        )?)
     }
 
     fn new_merge_waiter(
         &self,
         ticket: TicketId,
-        now: Timestamp,
+        _now: Timestamp,
     ) -> Result<MergeWaiter, StoreError> {
-        let claim_gen: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT gen FROM claims WHERE ticket_id = ?1 AND expires_at > ?2",
-                params![ticket.0, now.0],
-                |row| row.get(0),
-            )
-            .optional()?;
+        // A released claim leaves no row; a lane's run still distinguishes
+        // it from a caller which has never used claims at all.
+        let had_claim: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM claims WHERE ticket_id = ?1)
+                 OR EXISTS (SELECT 1 FROM runs WHERE ticket_id = ?1)",
+            [ticket.0],
+            |row| row.get(0),
+        )?;
         let event_seq = self.conn.query_row(
             "SELECT COALESCE(MAX(seq), 0) FROM events WHERE ticket_id = ?1",
             [ticket.0],
@@ -96,7 +106,7 @@ impl Store {
         )?;
         Ok(MergeWaiter {
             ticket,
-            had_claim: claim_gen.is_some(),
+            had_claim,
             event_seq,
         })
     }
@@ -115,16 +125,16 @@ pub(crate) fn blocker_allows_pass(events: &[super::EventRow]) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Claim {
-    pub ticket: TicketId,
-    pub holder: String,
-    pub claimed_at: Timestamp,
+    pub(crate) ticket: TicketId,
+    pub(crate) holder: String,
+    pub(crate) claimed_at: Timestamp,
     /// The claim is live while the clock is before this.
-    pub expires_at: Timestamp,
+    pub(crate) expires_at: Timestamp,
     /// The claim's generation: taken from a store-wide counter when the claim
     /// is made, never reused, so a later claim on the same ticket always has
     /// a different one.
     #[serde(rename = "gen")]
-    pub generation: i64,
+    pub(crate) generation: i64,
 }
 
 /// The claim a conductor writes under: the ticket, who holds it, and the
@@ -156,7 +166,7 @@ impl Store {
     /// [`Store::while_held`] for a caller outside the store: `write`, under
     /// the claim, in one transaction (a conductor's mark and move of a
     /// ticket, review-rounds.md section 2c).
-    pub fn write_held<T>(
+    pub(crate) fn write_held<T>(
         &self,
         held: Held<'_>,
         write: impl FnOnce() -> Result<T, StoreError>,
@@ -300,7 +310,7 @@ impl Store {
     }
 
     /// A recorded pushed head lets passes continue past an open blocker.
-    pub fn blocker_allows_pass(&self, ticket: TicketId) -> Result<bool, StoreError> {
+    pub(crate) fn blocker_allows_pass(&self, ticket: TicketId) -> Result<bool, StoreError> {
         Ok(blocker_allows_pass(&self.events(ticket)?))
     }
 
@@ -346,7 +356,7 @@ impl Store {
     /// When the ticket's claim was taken, live or lapsed; `None` when it was
     /// never claimed. A renewal keeps the time; a claim taken anew after one
     /// lapsed has its own.
-    pub fn claimed_at(
+    pub(crate) fn claimed_at(
         &self,
         ticket: TicketId,
     ) -> Result<Option<crate::types::Timestamp>, StoreError> {
@@ -364,7 +374,7 @@ impl Store {
     /// owner's Stop on the console: a `parked` with reason `stopped`. Read in
     /// the same transaction as the write it fences, so a write either lands
     /// before the stop commits or sees it.
-    pub fn stopped_by_owner(&self, ticket: TicketId) -> Result<bool, StoreError> {
+    pub(crate) fn stopped_by_owner(&self, ticket: TicketId) -> Result<bool, StoreError> {
         let last: Option<(String, String)> = self
             .conn
             .query_row(
@@ -393,7 +403,7 @@ impl Store {
     }
 
     /// The generation of `ticket`'s live claim, if it has one.
-    pub fn live_claim_gen(&self, ticket: TicketId) -> Result<Option<i64>, StoreError> {
+    pub(crate) fn live_claim_gen(&self, ticket: TicketId) -> Result<Option<i64>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -406,7 +416,7 @@ impl Store {
 
     /// Extend `holder`'s live claim to `lease` from now. Returns false, and
     /// changes nothing, when `holder` has no live claim on the ticket.
-    pub fn renew_claim(
+    pub(crate) fn renew_claim(
         &self,
         ticket: TicketId,
         holder: &str,
@@ -452,7 +462,7 @@ impl Store {
     /// `only_marked` is the only change and bars no work already admitted
     /// (D-162-2). A mark changed after the claim bars it (identities.md
     /// section 3).
-    pub fn drains(&self, ticket: TicketId) -> Result<bool, StoreError> {
+    pub(crate) fn drains(&self, ticket: TicketId) -> Result<bool, StoreError> {
         let changed: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM events WHERE ticket_id = ?1 AND name = ?2
                  AND seq > COALESCE((SELECT seen_seq FROM claims WHERE ticket_id = ?1), 0))",
@@ -468,7 +478,7 @@ impl Store {
     /// bars (identities.md section 3). A close renews with
     /// [`Store::renew_claim`], which they do not hold. A held unmarked
     /// ticket drains on a host that turned `only_marked` ([`Store::drains`]).
-    pub fn renew_claim_for_work(
+    pub(crate) fn renew_claim_for_work(
         &self,
         ticket: TicketId,
         holder: &str,
@@ -489,7 +499,11 @@ impl Store {
     /// Extend `claim` to `lease` from now, only while it is still live and
     /// still the ticket's claim: the same holder and generation. False, and
     /// nothing changed, when it lapsed or another claim replaced it.
-    pub fn renew_own_claim(&self, claim: &Claim, lease: Duration) -> Result<bool, StoreError> {
+    pub(crate) fn renew_own_claim(
+        &self,
+        claim: &Claim,
+        lease: Duration,
+    ) -> Result<bool, StoreError> {
         let now = self.now();
         let changed = self.conn.execute(
             "UPDATE claims SET expires_at = ?5
@@ -507,7 +521,7 @@ impl Store {
 
     /// Give up `claim`, matched on holder and generation: a later claim by the
     /// same or another holder stays.
-    pub fn release_own_claim(&self, claim: &Claim) -> Result<(), StoreError> {
+    pub(crate) fn release_own_claim(&self, claim: &Claim) -> Result<(), StoreError> {
         self.conn.execute(
             "DELETE FROM claims WHERE ticket_id = ?1 AND holder = ?2 AND gen = ?3",
             params![claim.ticket.0, claim.holder, claim.generation],
@@ -573,7 +587,8 @@ impl Store {
         let queue = waiters.0.entry(repo.to_string()).or_default();
         // Retain order while dropping tickets which have left this merge visit.
         let mut kept = VecDeque::new();
-        while let Some(waiter) = queue.pop_front() {
+        while let Some(mut waiter) = queue.pop_front() {
+            waiter.had_claim |= self.new_merge_waiter(waiter.ticket, now)?.had_claim;
             if self.merge_waiter_eligible(&waiter, now)? {
                 kept.push_back(waiter);
             }
@@ -593,7 +608,7 @@ impl Store {
              WHERE l.repo = ?1 AND t.state = 'open' AND EXISTS (
                  SELECT 1 FROM jobs j JOIN runs r ON r.id = j.run_id
                  WHERE r.ticket_id = l.ticket_id AND j.kind = 'check'
-                   AND j.ended_at IS NULL
+                   AND j.ended_at IS NULL AND j.handle IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM events e
                      WHERE e.ticket_id = l.ticket_id AND e.seq > COALESCE(
                        (SELECT MAX(s.seq) FROM events s WHERE s.ticket_id = l.ticket_id
@@ -614,7 +629,8 @@ impl Store {
                     && !self.is_held_at(id, now)?
                     && self.merge_hold(id)?.is_none()
                     && self.open_blockers(id)?.is_empty()
-                    && !self.stopped_by_owner(id)? =>
+                    && !self.stopped_by_owner(id)?
+                    && !self.merge_waiting_on_overlap(id)? =>
             {
                 Some(id.0)
             }
@@ -633,7 +649,14 @@ impl Store {
         // that cannot get a lane (or whose worker is disconnected).
         let mut first = None;
         for waiter in queue.iter() {
-            if !waiter.had_claim || self.is_claimed(waiter.ticket)? {
+            let unstarted_check: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM jobs j JOIN runs r ON r.id = j.run_id
+                 WHERE r.ticket_id = ?1 AND j.kind = 'check'
+                   AND j.ended_at IS NULL AND j.handle IS NULL)",
+                [waiter.ticket.0],
+                |row| row.get(0),
+            )?;
+            if (!waiter.had_claim || self.is_claimed(waiter.ticket)?) && !unstarted_check {
                 first = Some(waiter.ticket);
                 break;
             }
@@ -646,6 +669,19 @@ impl Store {
                 queue.push_back(self.new_merge_waiter(ticket, now)?);
             }
             return Ok(Some(first));
+        }
+        let caller = self.new_merge_waiter(ticket, now)?;
+        if ((caller.had_claim
+            || queue
+                .iter()
+                .any(|waiter| waiter.ticket == ticket && waiter.had_claim))
+            && !self.is_claimed(ticket)?)
+            || self.merge_waiting_on_overlap(ticket)?
+        {
+            if !queue.iter().any(|waiter| waiter.ticket == ticket) {
+                queue.push_back(caller);
+            }
+            return Ok(Some(ticket));
         }
         tx.execute(
             "INSERT OR REPLACE INTO merge_locks (repo, ticket_id, holder, expires_at)
@@ -660,7 +696,7 @@ impl Store {
     /// Extend `ticket`'s live merge lock on `repo` to `lease` from now, as
     /// [`Store::renew_claim`] does a claim. False, and nothing changed, when
     /// its lease ran out or another ticket's lock replaced it.
-    pub fn renew_merge_lock(
+    pub(crate) fn renew_merge_lock(
         &self,
         repo: &str,
         ticket: TicketId,
@@ -688,7 +724,7 @@ impl Store {
     /// write a renewal, stops at once and reports it by
     /// [`MergeLockKeeper::lost`], while most of the lease is still left: the
     /// holder aborts its merge call on it (D-473-3).
-    pub fn keep_merge_lock(
+    pub(crate) fn keep_merge_lock(
         &self,
         repo: &str,
         ticket: TicketId,
@@ -811,14 +847,14 @@ pub struct MergeLockKeeper {
 impl MergeLockKeeper {
     /// True once the keeper has stopped for want of a renewal: the lock is
     /// gone, or the lease may run out under the holder.
-    pub fn lost(&self) -> bool {
+    pub(crate) fn lost(&self) -> bool {
         self.watch.lost()
     }
 
     /// The watch [`MergeLockKeeper::lost`] reads, with the end of the lease
     /// the keeper last wrote, for a call that checks them before it sends
     /// (`GitHub::merge_unless_lost`).
-    pub fn watch(&self) -> Arc<LockWatch> {
+    pub(crate) fn watch(&self) -> Arc<LockWatch> {
         self.watch.clone()
     }
 }
@@ -840,6 +876,48 @@ mod merge_turn_tests;
 mod tests {
     use super::*;
     use crate::store::testing::{store, ticket};
+
+    #[test]
+    fn waiter_joining_after_claim_expires_does_not_block_a_live_lane() {
+        let (store, clock) = store();
+        let holder = ticket(&store, "holder", &[]).id;
+        let lapsed = ticket(&store, "lapsed", &[]).id;
+        let next = ticket(&store, "next", &[]).id;
+        let repo = "example/widgets";
+        store.claim(lapsed, "old", Duration::from_secs(1)).unwrap();
+        assert_eq!(
+            store
+                .take_merge_lock(repo, holder, "holder", LEASE)
+                .unwrap(),
+            None
+        );
+        clock.advance(Duration::from_secs(2));
+        assert_eq!(
+            store.take_merge_lock(repo, lapsed, "old", LEASE).unwrap(),
+            Some(holder)
+        );
+        store.claim(next, "next", LEASE).unwrap();
+        store.release_merge_lock(repo, holder, "holder").unwrap();
+        assert_eq!(
+            store.take_merge_lock(repo, next, "next", LEASE).unwrap(),
+            None
+        );
+        // A dormant caller cannot award itself the otherwise free turn.
+        store.release_merge_lock(repo, next, "next").unwrap();
+        assert_eq!(
+            store.take_merge_lock(repo, lapsed, "old", LEASE).unwrap(),
+            Some(lapsed)
+        );
+        store.claim(lapsed, "new", LEASE).unwrap();
+        assert_eq!(
+            store.take_merge_lock(repo, next, "next", LEASE).unwrap(),
+            Some(lapsed)
+        );
+        assert_eq!(
+            store.take_merge_lock(repo, lapsed, "new", LEASE).unwrap(),
+            None
+        );
+    }
 
     #[test]
     fn longest_merge_lock_waiter_goes_before_a_later_caller() {
@@ -928,6 +1006,19 @@ mod tests {
         store.block(blocked, blocker).unwrap();
         store.release_merge_lock(repo, holder, "a").unwrap();
         assert_eq!(store.take_merge_lock(repo, next, "d", LEASE).unwrap(), None);
+        // Losing the lane skips its turn, but does not erase its place.
+        store.claim(lost, "replacement", LEASE).unwrap();
+        store.release_merge_lock(repo, next, "d").unwrap();
+        assert_eq!(
+            store.take_merge_lock(repo, next, "d", LEASE).unwrap(),
+            Some(lost)
+        );
+        assert_eq!(
+            store
+                .take_merge_lock(repo, lost, "replacement", LEASE)
+                .unwrap(),
+            None
+        );
     }
 
     #[test]

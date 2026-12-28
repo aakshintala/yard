@@ -15,15 +15,15 @@ use super::{Store, StoreError};
 use crate::types::TicketId;
 
 /// The most characters a display name may have.
-pub const ROLE_NAME_MAX: usize = 24;
+pub(crate) const ROLE_NAME_MAX: usize = 24;
 /// The names no role may take: the owner, `yardd` and what addresses more
 /// than one.
 const RESERVED: [&str; 6] = ["owner", "admin", "yard", "yardd", "you", "all"];
 
 /// The audit action a name set writes.
-pub const ROLE_NAME_SET: &str = "role.name_set";
+pub(crate) const ROLE_NAME_SET: &str = "role.name_set";
 /// The audit action a name cleared writes.
-pub const ROLE_NAME_CLEARED: &str = "role.name_cleared";
+pub(crate) const ROLE_NAME_CLEARED: &str = "role.name_cleared";
 
 /// Around a role's id in a text whose labels are not known yet: a label, a
 /// label that starts a sentence, and the end of either. Private-use
@@ -43,7 +43,7 @@ pub struct Labels {
 impl Labels {
     /// Labels for a text worded later: each is the role's id between marks,
     /// which [`Labels::word`] replaces when the text is written.
-    pub fn marks() -> Labels {
+    pub(crate) fn marks() -> Labels {
         Labels {
             names: BTreeMap::new(),
             marks: true,
@@ -51,7 +51,7 @@ impl Labels {
     }
 
     /// A role's label: its display name, else its id.
-    pub fn label<'a>(&'a self, role: &'a str) -> Cow<'a, str> {
+    pub(crate) fn label<'a>(&'a self, role: &'a str) -> Cow<'a, str> {
         match self.marks {
             true => format!("{LABEL_MARK}{role}{END_MARK}").into(),
             false => self.names.get(role).map_or(role, String::as_str).into(),
@@ -60,7 +60,7 @@ impl Labels {
 
     /// The label as a sentence starts with it: a display name as the role
     /// wrote it, an id capitalised.
-    pub fn start(&self, role: &str) -> String {
+    pub(crate) fn start(&self, role: &str) -> String {
         match self.names.get(role) {
             _ if self.marks => format!("{START_MARK}{role}{END_MARK}"),
             Some(name) => name.clone(),
@@ -70,7 +70,7 @@ impl Labels {
 
     /// `text`, built with [`Labels::marks`], with these labels in place of
     /// its marks.
-    pub fn word(&self, text: &str) -> String {
+    pub(crate) fn word(&self, text: &str) -> String {
         let mut worded = String::new();
         let mut rest = text;
         while let Some(at) = rest.find([LABEL_MARK, START_MARK]) {
@@ -115,7 +115,7 @@ fn bad_form(name: &str) -> Option<String> {
 
 impl Store {
     /// The display names roles have set, by role id.
-    pub fn role_names(&self) -> Result<BTreeMap<String, String>, StoreError> {
+    pub(crate) fn role_names(&self) -> Result<BTreeMap<String, String>, StoreError> {
         Ok(self
             .conn
             .prepare("SELECT role, name FROM role_names")?
@@ -129,7 +129,7 @@ impl Store {
     /// `admin`, `yardd`, `lane`, a ticket's own sender (`t-<n>`) and a lane
     /// (`lane-t-<n>`, which posted before lanes were refused) are senders
     /// that were never roles.
-    pub fn retired_roles(&self, roles: &[&str]) -> Result<BTreeSet<String>, StoreError> {
+    pub(crate) fn retired_roles(&self, roles: &[&str]) -> Result<BTreeSet<String>, StoreError> {
         // Each step seeks the next sender, past the other posts of this one,
         // on the index `posts_sender` and by its expression.
         let mut statement = self.conn.prepare(
@@ -156,7 +156,7 @@ impl Store {
     }
 
     /// The labels as they stand now.
-    pub fn labels(&self) -> Result<Labels, StoreError> {
+    pub(crate) fn labels(&self) -> Result<Labels, StoreError> {
         Ok(Labels {
             names: self.role_names()?,
             marks: false,
@@ -183,7 +183,12 @@ impl Store {
     /// compared without case. A name kept for a role that is configured no
     /// longer is free to take, and that role loses it, so no two roles ever
     /// hold one name. Writes `role.name_set` to the audit.
-    pub fn set_role_name(&self, role: &str, name: &str, roles: &[&str]) -> Result<(), StoreError> {
+    pub(crate) fn set_role_name(
+        &self,
+        role: &str,
+        name: &str,
+        roles: &[&str],
+    ) -> Result<(), StoreError> {
         if let Some(reason) = bad_form(name) {
             return Err(StoreError::Board(reason));
         }
@@ -238,7 +243,7 @@ impl Store {
 
     /// Clear `role`'s display name. Returns whether it had one; only then
     /// is `role.name_cleared` written to the audit.
-    pub fn clear_role_name(&self, role: &str) -> Result<bool, StoreError> {
+    pub(crate) fn clear_role_name(&self, role: &str) -> Result<bool, StoreError> {
         self.drop_role_name(role, role)
     }
 
@@ -246,7 +251,7 @@ impl Store {
     /// configured roles as a start or a reload leaves them: a role added
     /// under an id has it, and `yardd` takes the name from the role that
     /// showed it.
-    pub fn free_role_ids(&self, roles: &[&str]) -> Result<(), StoreError> {
+    pub(crate) fn free_role_ids(&self, roles: &[&str]) -> Result<(), StoreError> {
         self.joined(|| {
             for (role, name) in self.role_names()? {
                 if roles

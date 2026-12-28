@@ -252,5 +252,10 @@
       ]
     }
   ],
-  "closed_at": null
+  "closed_at": null,
+  "comments": {
+    "count": 0,
+    "to": null,
+    "topic": null
+  }
 }

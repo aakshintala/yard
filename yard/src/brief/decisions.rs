@@ -289,7 +289,10 @@ fn ticket_groups(
 /// joined to it, newest first, one uncut line each, with every owner answer
 /// marked as holding or replaced: what part 7's "decisions left out" line
 /// sends a role to read.
-pub fn ticket_decision_lines(store: &Store, ticket: TicketId) -> Result<Vec<String>, StoreError> {
+pub(crate) fn ticket_decision_lines(
+    store: &Store,
+    ticket: TicketId,
+) -> Result<Vec<String>, StoreError> {
     let (same, joined) = ticket_groups(store, ticket, Reader::Caller)?;
     Ok(same
         .into_iter()
@@ -300,7 +303,7 @@ pub fn ticket_decision_lines(store: &Store, ticket: TicketId) -> Result<Vec<Stri
 
 /// One decision `role` recorded, as `yard read --decisions --by` lists it:
 /// its name, ticket, time, whether it stands, and its text.
-pub fn role_decision_line(role: &str, decision: &crate::store::RoleDecision) -> String {
+pub(crate) fn role_decision_line(role: &str, decision: &crate::store::RoleDecision) -> String {
     let ticket = decision
         .ticket
         .map_or("-".to_string(), |ticket| ticket.to_string());
@@ -321,7 +324,7 @@ pub fn role_decision_line(role: &str, decision: &crate::store::RoleDecision) -> 
 /// Every owner answer on the topic of post `post`, console or in session,
 /// whoever asked and whichever role recorded it, newest recorded first, one
 /// uncut line each, marked as holding or replaced.
-pub fn topic_decision_lines(store: &Store, post: i64) -> Result<Vec<String>, StoreError> {
+pub(crate) fn topic_decision_lines(store: &Store, post: i64) -> Result<Vec<String>, StoreError> {
     let (console, session) = store.topic_owner_answers(post)?;
     let none = TicketId(0);
     let mut entries: Vec<Entry> = console
@@ -354,7 +357,7 @@ pub fn topic_decision_lines(store: &Store, post: i64) -> Result<Vec<String>, Sto
 }
 
 /// Every live `repo` decision of `repo`, newest first, one uncut line each.
-pub fn repo_decision_lines(store: &Store, repo: &str) -> Result<Vec<String>, StoreError> {
+pub(crate) fn repo_decision_lines(store: &Store, repo: &str) -> Result<Vec<String>, StoreError> {
     Ok(store
         .live_repo_decisions(repo)?
         .iter()
@@ -366,7 +369,7 @@ pub fn repo_decision_lines(store: &Store, repo: &str) -> Result<Vec<String>, Sto
 /// in any repo, each marked new and naming its repo: what every form of
 /// `yard read --decisions` prints first for an activation (roles.md
 /// section 5).
-pub fn new_repo_decision_lines(decisions: &[RepoDecision]) -> Vec<String> {
+pub(crate) fn new_repo_decision_lines(decisions: &[RepoDecision]) -> Vec<String> {
     decisions
         .iter()
         .map(|decision| {

@@ -21,7 +21,7 @@ const TITLE_MAX: usize = 120;
 
 /// What the ⋯ menu holds open.
 #[derive(Default)]
-pub struct ThreadMenu {
+pub(crate) struct ThreadMenu {
     /// The thread the menu is open for, its title, and where a long press opened it.
     open: Option<(u64, String, Option<[f32; 2]>)>,
     /// The iPhone's sheet for it.
@@ -49,9 +49,9 @@ pub struct ThreadMenu {
 pub(in crate::ui) struct RowThread {
     /// It is inside a Direct conversation, so the menu holds no Thread details and offers
     /// neither Rename nor Subscribe (D-1517-1).
-    pub inside: bool,
+    pub(crate) inside: bool,
     /// When the row is unread, its newest post: the menu says Mark read, which sends it.
-    pub unread: Option<u64>,
+    pub(crate) unread: Option<u64>,
 }
 
 /// Hands each read of the menu its own token, so the newest read of a thread is the one that lands.
@@ -485,7 +485,7 @@ fn actions_sheet(
 }
 
 /// Whether `title` can be a thread's: not empty, one line, at most 120 bytes.
-pub fn fits(title: &str) -> bool {
+pub(crate) fn fits(title: &str) -> bool {
     let title = title.trim();
     !title.is_empty() && title.len() <= TITLE_MAX && !title.contains('\n')
 }

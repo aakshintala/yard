@@ -1,15 +1,10 @@
-//! The console's own fixtures, one file per read under `src/fixtures/`. Compiled for tests, with
-//! the fake console that serves them (`fixtures/fake.rs`), and for the web build, which answers
-//! its reads from them (`src/sample.rs`); no Mac, iPhone or Linux binary holds one.
+//! The console's own fixtures and fake console, compiled only for tests.
 //! `reads!` lists the reads served.
-
-// The web build serves the reads and names none of their bodies.
-#![cfg_attr(not(test), allow(dead_code))]
 
 #[cfg(test)]
 mod fake;
 #[cfg(test)]
-pub use fake::{Fake, Passkeys};
+pub(crate) use fake::{Fake, Passkeys};
 
 /// A file of the console's fixtures, `yard/console/fixtures/<path>`.
 macro_rules! fixture {
@@ -54,12 +49,12 @@ reads! {
 }
 
 /// The body the console gives for `path`, with its query; `None` when no fixture holds it.
-pub fn serve(path: &str) -> Option<&'static str> {
+pub(crate) fn serve(path: &str) -> Option<&'static str> {
     SERVES.iter().find_map(|serve| serve(path))
 }
 
 /// The path of `url`, with its query.
-pub fn path(url: &str) -> String {
+pub(crate) fn path(url: &str) -> String {
     url.splitn(4, '/')
         .nth(3)
         .map(|p| format!("/{p}"))

@@ -59,35 +59,35 @@ impl Room {
 
 /// One tab of the row.
 pub(super) struct Pill {
-    pub key: &'static str,
-    pub name: &'static str,
+    pub(crate) key: &'static str,
+    pub(crate) name: &'static str,
     /// The count beside its name; a zero is left off by the page.
-    pub count: Option<usize>,
+    pub(crate) count: Option<usize>,
 }
 
 /// What tells one tabbed page from another.
 pub(super) struct Page {
     /// The id of the screen, handed back to `select` and `measure`.
-    pub at: u64,
+    pub(crate) at: u64,
     /// The keys of the area under the header, the head, the tabs' bar, the row in it, the open
     /// tab's panel and the scrolling area. That last is one for every tab, so that focus stays in
     /// the row when a short window scrolls the tabs with the content.
-    pub area: &'static str,
-    pub head: &'static str,
-    pub bar: &'static str,
-    pub row: &'static str,
-    pub panel: &'static str,
-    pub main: &'static str,
+    pub(crate) area: &'static str,
+    pub(crate) head: &'static str,
+    pub(crate) bar: &'static str,
+    pub(crate) row: &'static str,
+    pub(crate) panel: &'static str,
+    pub(crate) main: &'static str,
     /// The row's accessible name.
-    pub label: &'static str,
+    pub(crate) label: &'static str,
     /// The widest the one column goes, its sides included, and the space at each side.
-    pub width: f32,
-    pub side: f32,
+    pub(crate) width: f32,
+    pub(crate) side: f32,
     /// The space at each side of the open tab's content: 0 for content that brings its own.
-    pub panel_side: f32,
+    pub(crate) panel_side: f32,
     /// Opens the tab at this place in the row.
-    pub select: fn(&mut State, u64, usize, &mut Tx),
-    pub measure: fn(&mut State, u64, Measure, &mut Tx),
+    pub(crate) select: fn(&mut State, u64, usize, &mut Tx),
+    pub(crate) measure: fn(&mut State, u64, Measure, &mut Tx),
 }
 
 /// The row of tabs: one stop for Tab, with the arrows, Home and End moving between them and
