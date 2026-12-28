@@ -206,7 +206,9 @@ fn the_chief_the_owner_and_admin_read_a_log_of_a_repo_they_do_not_own() {
         let command = crate::cli::Cli::try_parse_from(["yard", "job", "log", &job])
             .unwrap()
             .command;
-        let out = world.run(actor.clone(), command).expect(&actor.name());
+        let out = world
+            .run(actor.clone(), command)
+            .unwrap_or_else(|error| panic!("{}: {error}", actor.name()));
         assert!(out.text.ends_with("last line\n"), "{}", out.text);
     }
 }
