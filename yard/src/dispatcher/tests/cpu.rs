@@ -109,3 +109,138 @@ fn a_claim_refused_for_cpu_pressure_opens_the_hosts_cpu_condition() {
     assert!(!open().contains(&format!("host:{host}:cpu")), "{}", open());
     assert_eq!(slots.claim("run", Some(7)), Ok(true));
 }
+
+/// A real shortage speaks without treating the host as full for other repos.
+#[test]
+fn repo_disk_shortage_opens_and_closes_without_blocking_other_placement() {
+    use crate::gauges::DiskGauge;
+    use crate::service::gate::{HeldBack, Need};
+    let (mut config, _dir) = config("repo-disk-wait");
+    let repo = config.repos["example/widgets"].clone();
+    config.repos.insert("example/other".into(), repo);
+    let host = config.service.host.clone();
+    let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let shared = Arc::new(Shared::new(2));
+    let dispatcher =
+        Dispatcher::new(config.clone(), clock, Arc::new(Failing), shared.clone()).unwrap();
+    let id = ticket(&store, "disk wait", &[]).id;
+    store
+        .append_event(id, "placed", &json!({"host": host}))
+        .unwrap();
+    let reading = |free_gb| Gauges {
+        disks: vec![DiskGauge {
+            path: "lanes".into(),
+            free_gb,
+            min_free_gb: 20,
+            lanes: true,
+            unreadable: false,
+        }],
+        ..Default::default()
+    };
+    let slots = shared.slots(&host);
+    slots.set_gauges(Some(reading(50)));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let waiting = {
+        let slots = slots.clone();
+        std::thread::spawn(move || {
+            slots.take_noting(
+                "waiting",
+                Duration::from_secs(10),
+                &Need {
+                    ticket: Some(id),
+                    repo: "example/widgets".into(),
+                    disk_gb: 40,
+                    ..Need::default()
+                },
+                &|why| {
+                    if matches!(why, HeldBack::Disk { .. }) {
+                        tx.send(()).unwrap();
+                    }
+                },
+            )
+        })
+    };
+    rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    dispatcher.read_guards();
+    let open = store.open_conditions().unwrap();
+    let disk = open
+        .iter()
+        .find(|c| c.name == format!("host:{host}:disk"))
+        .unwrap();
+    assert_eq!(disk.tickets, [id]);
+    let detail = disk.detail.as_deref().unwrap();
+    assert!(
+        detail.contains("example/widgets") && detail.contains("50 GB") && detail.contains("60 GB"),
+        "{detail}"
+    );
+    let mut new = new_ticket("other repo", &[]);
+    new.repo = "example/other".into();
+    let other = store.new_ticket(&new).unwrap();
+    assert_eq!(
+        super::super::place_ready(&store, &config, &shared, &other).unwrap(),
+        Ok(host.clone())
+    );
+    slots.set_gauges(Some(reading(60)));
+    assert!(waiting.join().unwrap().is_ok());
+    dispatcher.read_guards();
+    assert!(
+        store
+            .open_conditions()
+            .unwrap()
+            .iter()
+            .all(|c| c.name != format!("host:{host}:disk"))
+    );
+}
+
+/// Space reserved for another build is not an actual disk shortage.
+#[test]
+fn disk_promises_alone_open_no_disk_condition() {
+    use crate::gauges::DiskGauge;
+    use crate::service::gate::{HeldBack, Need};
+    let (config, _dir) = config("repo-disk-promise");
+    let host = config.service.host.clone();
+    let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let shared = Arc::new(Shared::new(2));
+    let dispatcher = Dispatcher::new(config, clock, Arc::new(Failing), shared.clone()).unwrap();
+    let slots = shared.slots(&host);
+    slots.set_gauges(Some(Gauges {
+        disks: vec![DiskGauge {
+            path: "lanes".into(),
+            free_gb: 100,
+            min_free_gb: 20,
+            lanes: true,
+            unreadable: false,
+        }],
+        ..Default::default()
+    }));
+    let need = Need {
+        repo: "example/widgets".into(),
+        disk_gb: 57,
+        ..Need::default()
+    };
+    assert!(slots.take("first", Duration::ZERO, &need).is_ok());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let waiting = {
+        let slots = slots.clone();
+        std::thread::spawn(move || {
+            slots.take_noting("second", Duration::from_secs(10), &need, &|why| {
+                if matches!(why, HeldBack::Disk { .. }) {
+                    tx.send(()).unwrap();
+                }
+            })
+        })
+    };
+    rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    dispatcher.read_guards();
+    assert!(
+        store
+            .open_conditions()
+            .unwrap()
+            .iter()
+            .all(|c| c.name != format!("host:{host}:disk"))
+    );
+    slots.free_key("first");
+    assert!(waiting.join().unwrap().is_ok());
+}

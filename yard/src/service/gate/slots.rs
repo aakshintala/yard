@@ -71,6 +71,8 @@ pub(super) struct Taken {
     /// Every take waiting for a slot, by key, with its need: read again
     /// when a slot is free, to see which are a red main's fix as of then.
     pub(super) waiting: HashMap<String, Need>,
+    /// Active builds whose current admission cause is a disk shortage.
+    disk_waiting: HashSet<String>,
     /// Each take's place in the order (`slots/order.rs`), kept across the
     /// takes that ran out of their bound, until the key gets its slot: the
     /// wait recorded for a build is all of it (repos.md section 6). In memory
@@ -940,6 +942,27 @@ impl BuildSlots {
         self.lock().guarded.remove(&limit);
     }
 
+    /// Active build waits caused by actual free space, without subtracting
+    /// promises. This is separate from the host-wide disk guard.
+    pub fn disk_shortages(&self) -> Vec<(Option<TicketId>, String, u64, u64)> {
+        let taken = self.lock();
+        let Some(disk) = taken.gauges.as_ref().and_then(Gauges::lanes_disk) else {
+            return Vec::new();
+        };
+        let mut shortages: Vec<_> = taken
+            .disk_waiting
+            .iter()
+            .filter_map(|key| {
+                let need = taken.waiting.get(key)?;
+                let required = need.disk_gb.saturating_add(disk.min_free_gb);
+                (need.disk_gb > 0 && disk.free_gb < required)
+                    .then(|| (need.ticket, need.repo.clone(), disk.free_gb, required))
+            })
+            .collect();
+        shortages.sort();
+        shortages
+    }
+
     /// How many starts are waiting for a slot.
     pub fn queued(&self) -> usize {
         self.lock().queued
@@ -1212,6 +1235,11 @@ impl BuildSlots {
                     }
                 }
             };
+            if matches!(why, HeldBack::Disk { .. }) {
+                taken.disk_waiting.insert(key.to_string());
+            } else {
+                taken.disk_waiting.remove(key);
+            }
             if let HeldBack::Guard { limit, .. } = &why {
                 taken.guarded.entry(*limit).or_default().extend(need.ticket);
             }
@@ -1240,6 +1268,7 @@ impl BuildSlots {
             taken.refresh_started = None;
         }
         taken.waiting.remove(key);
+        taken.disk_waiting.remove(key);
         taken.fixes.remove(key);
         if granted.is_err() {
             let now = taken.monotonic();
