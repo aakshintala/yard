@@ -1,0 +1,123 @@
+//! The owner's model and effort picks (roles.md section 10, "The owner's
+//! pick"; t-2623).
+
+use super::*;
+
+fn pick(h: &Harness, root: i64, model: &str, effort: &str) {
+    h.store
+        .set_thread_pick(root, Some(model), Some(effort))
+        .unwrap();
+}
+
+#[test]
+fn a_picked_model_holds_through_every_sign_and_refuses_a_hand_up() {
+    let clean = Exit::Job { succeeded: true };
+    for (exit, ended) in [
+        (clean, job_end(None, true)),
+        (failed(), job_end(Some("exit 1"), false)),
+    ] {
+        let h = threads();
+        let (root, id) = opened(&h);
+        settle(&h, id);
+        pick(&h, root, "haiku", "auto");
+        h.post(OWNER, ROLE, PostKind::Post, Some(root));
+        let id = started(&h, HAIKU);
+        let told = brief(&h);
+        assert!(told.contains("The owner picked this model"), "{told}");
+        assert!(!told.contains(CORRECTION), "{told}");
+        assert!(h.store.hand_up_activation(id, "A ruling.").is_err());
+        assert!(h.store.hand_up_corrected(id, "It was wrong.").is_err());
+        h.store.end_activation(id, exit, &ended).unwrap();
+        let next = started(&h, HAIKU);
+        assert!(moves(&h).is_empty(), "{next}");
+    }
+}
+
+#[test]
+fn auto_after_a_normal_run_stays_there_and_before_one_goes_on_from_start() {
+    for (first, then) in [("opus", NORMAL), ("haiku", SONNET)] {
+        let h = threads();
+        let (root, id) = opened(&h);
+        settle(&h, id);
+        for (model, runs) in [
+            (first, if first == "opus" { NORMAL } else { HAIKU }),
+            ("auto", then),
+        ] {
+            pick(&h, root, model, "auto");
+            h.post(OWNER, ROLE, PostKind::Post, Some(root));
+            let id = started(&h, runs);
+            settle(&h, id);
+        }
+    }
+}
+
+#[test]
+fn a_pick_changed_mid_run_makes_one_following_run_only_with_a_message() {
+    for message in [true, false] {
+        let h = threads();
+        let (root, id) = opened(&h);
+        match message {
+            // As a write does: the post and its pick in one.
+            true => h.store.with_pick(Some("opus".into()), None, || {
+                h.post(OWNER, ROLE, PostKind::Post, Some(root));
+            }),
+            false => pick(&h, root, "opus", "auto"),
+        }
+        if message {
+            let [send] = h.store.pending_sends().unwrap().try_into().unwrap();
+            let sent = crate::sends::as_sent(&h.config.jobs.briefs, &send.text);
+            assert!(sent.starts_with(harness::NO_MORE_TURN), "{sent}");
+            assert!(sent.contains("a following run takes this"), "{sent}");
+            h.store.answer_send(send.id, harness::Sent::Sent).unwrap();
+        }
+        settle(&h, id);
+        if message {
+            let next = started(&h, NORMAL);
+            let told = brief(&h);
+            assert!(told.contains("treat each as unanswered"), "{told}");
+            assert!(!told.contains("# Handed to the normal model"), "{told}");
+            settle(&h, next);
+        }
+        assert!(h.tick().is_empty(), "{:?}", h.rows());
+        assert!(moves(&h).is_empty());
+    }
+}
+
+#[test]
+fn an_effort_change_keeps_the_conversation_and_a_model_change_does_not() {
+    let mut h = threads();
+    let entry = |model: &str| {
+        format!("{{ model = \"{model}\", effort = \"low\", family = \"anthropic\" }}")
+    };
+    let text = format!(
+        "start = \"sonnet\"\nsonnet = {}\nhaiku = {{ model = \"{HAIKU}\", family = \"anthropic\" }}\n",
+        entry(SONNET)
+    );
+    role(&mut h).owner_threads = Some(toml::from_str(&text).unwrap());
+    h.jobs.resumable();
+    let (root, first) = opened(&h);
+    settle(&h, first);
+    for (model, effort, recorded, resumed, mid_run) in [
+        ("auto", "high", format!("{SONNET}:high"), true, false),
+        // Changed by a message into the run before.
+        ("auto", "medium", format!("{SONNET}:medium"), true, true),
+        // An entry with no effort takes no pick.
+        ("haiku", "high", HAIKU.to_string(), false, false),
+    ] {
+        if !mid_run {
+            pick(&h, root, model, effort);
+            h.post(OWNER, ROLE, PostKind::Post, Some(root));
+        }
+        let [id] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(id).model, Some(recorded), "{model} {effort}");
+        assert_eq!(h.row(id).resumed, resumed, "{model} {effort}");
+        if model == "auto" && effort == "high" {
+            h.store.with_pick(None, Some("medium".into()), || {
+                h.post(OWNER, ROLE, PostKind::Post, Some(root));
+            });
+            let [send] = h.store.pending_sends().unwrap().try_into().unwrap();
+            h.store.answer_send(send.id, harness::Sent::Sent).unwrap();
+        }
+        settle(&h, id);
+    }
+}

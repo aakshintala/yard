@@ -108,7 +108,8 @@ pub fn takes_decisions(kind: JobKind) -> bool {
 
 /// The columns [`row_send`] reads; the text of a message for the normal
 /// model is given the harness's mark in front (D-1777-2).
-const SEND_COLUMNS: &str = "id, job, ticket, activation, item, kind, text, state, hand_over";
+const SEND_COLUMNS: &str =
+    "id, job, ticket, activation, item, kind, text, state, hand_over + repick";
 
 fn row_send(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueuedSend> {
     Ok(QueuedSend {
@@ -118,9 +119,10 @@ fn row_send(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueuedSend> {
         activation: row.get(3)?,
         item: row.get(4)?,
         kind: row.get(5)?,
-        text: match (row.get(8)?, row.get::<_, String>(6)?) {
-            (true, text) => format!("{}{text}", harness::NO_MORE_TURN),
-            (false, text) => text,
+        text: match (row.get::<_, i64>(8)?, row.get::<_, String>(6)?) {
+            (0, text) => text,
+            (1, text) => format!("{}{text}", harness::NO_MORE_TURN),
+            (_, text) => format!("{}{}{text}", harness::NO_MORE_TURN, crate::sends::REPICKED),
         },
         state: row.get(7)?,
     })
@@ -554,6 +556,7 @@ impl Store {
     /// delivered, the mark is set then (or, the activation having ended, the
     /// activation is queued). For the caller's transaction.
     pub(super) fn send_and_activate_on_post(&self, post: &Post) -> Result<(), StoreError> {
+        self.set_pending_pick(post)?;
         let mut sent: Vec<(i64, i64, bool)> = Vec::new();
         // No role has activations: none runs to send to.
         if !self.routing.activating.is_empty() && self.sendable(post)? {
@@ -599,7 +602,9 @@ impl Store {
                     // For a run on another model, what needs the normal one
                     // is not its to take: one normal-model run follows,
                     // however the send and the run end.
+                    // A thread the owner picked a model for is not moved.
                     if self.hand_over(activation.id)?.wake_model
+                        && !self.thread_picked(activation.id)?
                         && (self.moves_on_owner_post(activation.id, post)?
                             || self.post_needs_normal_model(post.id, &activation.role)?)
                     {
@@ -612,6 +617,15 @@ impl Store {
                         self.move_session_to_normal(activation.id)?;
                         // In an owner's thread this is the move.
                         self.record_run_move(activation.id, "required")?;
+                    } else if self.repicks(activation.id, post)? {
+                        self.conn.execute(
+                            "UPDATE sends SET hand_over = 1, repick = 1 WHERE id = ?1",
+                            [send],
+                        )?;
+                        self.conn.execute(
+                            "UPDATE activations SET repick = 1 WHERE id = ?1",
+                            [activation.id],
+                        )?;
                     } else {
                         sent.push((send, activation.id, activation.again));
                     }

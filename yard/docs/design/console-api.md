@@ -379,13 +379,13 @@ The owner's Direct threads with one role: a row for every thread with no channel
 
 ### Model picks
 
-The owner's model and effort preference for one owner thread (roles.md section 10, "Owner threads"). It is stored and reported only: no pick changes how a run is chosen yet.
+The owner's model and effort preference for one owner thread (roles.md section 10, "Owner threads"). It chooses the model and effort of the thread's later runs, by the rules there under "The owner's pick".
 
 - A model pick is `auto`, `haiku`, `sonnet` or `opus`; an effort pick is `auto`, `low`, `medium` or `high`. Both are `auto` until set, are kept per thread root, apart from each other, in `thread_picks`, and so survive a restart. In Direct the thread is the message's, so each message's pick is its own. A thread that continues another has its own pick, `auto` until set.
 - `POST /api/topics` and `POST /api/topics/{id}/reply` take `model` and `effort`, both optional; one left out keeps what is stored. `POST /api/topics/{id}/model` changes them without a post and takes one or both; `{id}` is any post in the thread. Its auth is a reply's.
 - 400, with nothing written, for an unknown value, for `/model` with neither field, and for a pick on a thread the owner did not start or on a standing topic itself.
 - `posts[].model`, in the thread read, is `Haiku`, `Sonnet` or `Opus` for a role's post, from the model recorded for the activation that wrote it; a model of none of these names is given by its id. Null when none is stored.
-- `model_pick`, `effort_pick` and `model_now` are in the thread read and in Direct's `topics[]` rows. All three are null unless the thread is an owner thread of a role with `owner_threads`: the role the root is addressed to, else its first subscriber with the setting. `model_now` is shown as `posts[].model` is: what a next run that needs no more would take by the rules that start it (roles.md section 10, "Owner threads"): the role's `model` once the thread has moved or when its session is from before the setting, else the entry its session took, else the entry `start` names.
+- `model_pick`, `effort_pick` and `model_now` are in the thread read and in Direct's `topics[]` rows. All three are null unless the thread is an owner thread of a role with `owner_threads`: the role the root is addressed to, else its first subscriber with the setting. `model_now` is shown as `posts[].model` is: what a next run that needs no more would take by the rules that start it (roles.md section 10, "Owner threads"): the model the owner picked, or `model` for a pick the role has no entry for; under `auto`, the role's `model` once the thread has moved, has run on it or when its session is from before the setting, else the entry its session took, else the entry `start` names.
 - Nav's `direct[].models` is the role's `owner_threads` entries and `opus`, empty when the setting is off. `direct[].efforts` is `low`, `medium`, `high`, and empty when the setting is off or none of its entries has an `effort`.
 
 ### GET /api/tickets

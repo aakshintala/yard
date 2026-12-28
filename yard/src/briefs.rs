@@ -76,6 +76,12 @@ pub const OWNER_THREAD_RUN_FILE: &str = "owner-thread-run.md";
 pub const THREAD_MOVED_FILE: &str = "thread-moved.md";
 /// The line sent with a message such a run is not to act on.
 pub const HAND_OVER_MESSAGE_FILE: &str = "hand-over-message.md";
+/// The line sent with a message that changed an owner thread's pick.
+pub const REPICK_MESSAGE_FILE: &str = "repick-message.md";
+/// What the run that follows a changed pick is told of those messages.
+pub const REPICKED_FILE: &str = "repicked.md";
+/// What a run on a model the owner picked, below the role's own, is told.
+pub const PICKED_RUN_FILE: &str = "picked-model-run.md";
 /// The heading of what a run is told of the one that handed to it.
 pub const HANDED_UP_FILE: &str = "handed-up.md";
 /// What that run left open, at `{{why}}`.

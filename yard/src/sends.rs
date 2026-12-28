@@ -133,17 +133,28 @@ pub fn deliver_job(store: &Store, job: &str, send: &SendFn<'_>) -> Result<(), St
 /// `text` as the session is given it: one marked as not for it
 /// (`harness::NO_MORE_TURN`) goes with yard's line saying so.
 pub(crate) fn as_sent(briefs: &std::path::Path, text: &str) -> String {
-    if !text.starts_with(harness::NO_MORE_TURN) {
+    let Some(rest) = text.strip_prefix(harness::NO_MORE_TURN) else {
         return text.to_string();
-    }
-    match crate::briefs::shared(briefs, crate::briefs::HAND_OVER_MESSAGE_FILE) {
+    };
+    let (file, text) = match rest.strip_prefix(REPICKED) {
+        Some(rest) => (
+            crate::briefs::REPICK_MESSAGE_FILE,
+            format!("{}{rest}", harness::NO_MORE_TURN),
+        ),
+        None => (crate::briefs::HAND_OVER_MESSAGE_FILE, text.to_string()),
+    };
+    match crate::briefs::shared(briefs, file) {
         Ok(line) => format!("{text}\n\n{}", line.trim_end()),
         Err(error) => {
             eprintln!("yardd: the line sent with a message: {error}");
-            text.to_string()
+            text
         }
     }
 }
+
+/// Follows `harness::NO_MORE_TURN` on a message a changed pick holds for the
+/// following run; [`as_sent`] takes it out.
+pub(crate) const REPICKED: char = '\u{1f}';
 
 /// The thread that queues and delivers messages to running jobs.
 pub struct Deliverer {

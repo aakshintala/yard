@@ -181,6 +181,12 @@ impl Store {
                 "A-{id} is on your role's normal model: decide it here"
             ));
         }
+        if self.thread_picked(id)? {
+            return refused(format!(
+                "the owner picked this model for this thread: answer what you can and say in \
+                 your reply that the rest needs Opus (A-{id} does not hand up)"
+            ));
+        }
         Ok(why.to_string())
     }
 
@@ -524,7 +530,7 @@ impl Store {
         self.record_move_of_ended_run(id, ended.repeated_error_at)?;
         self.move_on_trouble(&row, reason, ended)?;
         let hand = self.hand_over(id)?;
-        if hand.moves() {
+        if hand.forces_normal() {
             self.move_session_to_normal(id)?;
         }
         // Ordinary batches return their members to a later sweep. A failed
@@ -707,6 +713,7 @@ impl Store {
         if reason == EndReason::Stopped
             || !self.hand_over(id)?.wake_model
             || self.owner_thread_of(id)?.is_none()
+            || self.thread_picked(id)?
         {
             return Ok(());
         }

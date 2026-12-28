@@ -1147,7 +1147,11 @@ fn open_write(
             reply_to: None,
             body: text,
         };
-        let write = || store.new_post_placed(&new, &tags, work.as_deref(), None);
+        let write = || {
+            store.with_pick(pick.model.clone(), pick.effort.clone(), || {
+                store.new_post_placed(&new, &tags, work.as_deref(), None)
+            })
+        };
         // A note to be triaged opens a thread that is not Direct; any other
         // note to one role opens a Direct one (roles.md section 10).
         let post = match triaged {
@@ -1342,7 +1346,11 @@ fn reply_write(
             reply_to: Some(reply_to),
             body: text,
         };
-        let write = || store.new_post_files(&new, &tags, &files, OWNER, seen);
+        let write = || {
+            store.with_pick(pick.model.clone(), pick.effort.clone(), || {
+                store.new_post_files(&new, &tags, &files, OWNER, seen)
+            })
+        };
         let post = match &typed {
             Some(typed) => store.before_answer(&typed.question.sender, write),
             None => write(),
