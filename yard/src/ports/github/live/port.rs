@@ -588,6 +588,10 @@ impl GitHub for LiveGitHub {
         Ok(found)
     }
 
+    fn job_failures(&self, repo: &str, commit: &CommitSha) -> Result<Vec<JobFailure>, PortError> {
+        self.every_job_failure(repo, commit)
+    }
+
     /// Lists the Actions runs on `commit`, every page. While a run that has
     /// not completed has a failed job at its latest attempt, answers
     /// [`FailedRuns::NotDone`]; otherwise each failed run at its latest

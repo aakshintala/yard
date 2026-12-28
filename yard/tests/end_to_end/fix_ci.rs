@@ -384,6 +384,50 @@ fn a_test_failing_its_rerun_reopens_its_closed_flake_ticket() {
     assert_eq!(reopened[0]["on"], ticket.to_string());
 }
 
+/// A gate that fails its rerun too still fails CI and gets the fix, and
+/// reopens no closed flake ticket of its own or of the summary's.
+#[test]
+fn a_listed_gate_that_keeps_failing_fails_ci_and_reopens_nothing() {
+    let world = World::new();
+    let flake = NewTicket {
+        github_issue: None,
+        repo: REPO.to_string(),
+        title: "Flaky test: job:CI/CI".to_string(),
+        body: String::new(),
+        kind: TicketKind::Bug,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let flake = world.store.new_ticket(&flake).unwrap().id;
+    world.store.close_ticket(flake).unwrap();
+    let gated = |repo: &mut yard::config::Repo| repo.gate_jobs = vec!["CI/CI".to_string()];
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.code_host.open_with(CheckState::Pending);
+    world.run_with(ticket, gated);
+    world
+        .code_host
+        .set_pr(PrNumber(1), failing("c1", &["CI"], 1))
+        .unwrap();
+    world
+        .code_host
+        .add_failed_log_in(&sha("c1"), "CI", 1, "CI", "the gate says no");
+    world.run_with(ticket, gated);
+    world
+        .code_host
+        .set_pr(PrNumber(1), failing("c1", &["CI"], 2))
+        .unwrap();
+
+    world.run_with(ticket, gated);
+
+    assert_eq!(payloads(&world, ticket, "wait_ci.failed").len(), 1);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+    assert_eq!(
+        world.store.ticket(flake).unwrap().state,
+        TicketState::Closed
+    );
+}
+
 #[test]
 fn a_passed_rerun_on_a_head_lacking_the_flake_fix_does_not_reopen_it() {
     let world = World::new();

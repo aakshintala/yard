@@ -802,8 +802,10 @@ impl Conductor<'_> {
         let lacks = self.lacks_fix(ticket, &commit, &failed)?;
         // A branch's own repeated failure is only noted there (D-1520-1).
         let excepted = self.excepted_failures(ticket, facts, &commit, &lacks)?;
+        // A gate's failure and a cancelled run's reopen no flake ticket.
+        let flaked = self.sightable(ticket, &commit, &failed)?;
         self.store
-            .reopen_failed_flakes_with_lacks(ticket.id, &failed, &commit, &lacks, &excepted)?;
+            .reopen_failed_flakes_with_lacks(ticket.id, &flaked, &commit, &lacks, &excepted)?;
         // No `fix_ci` job to start: the failure is recorded for the failure
         // groups only, and the caller parks or fixes as before.
         if !fixes_ci {

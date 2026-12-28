@@ -628,6 +628,14 @@ impl GitHub for Redacting<'_> {
         self.code_host.past_reruns(repo, commit)
     }
 
+    fn job_failures(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+    ) -> Result<Vec<crate::ports::github::JobFailure>, PortError> {
+        self.code_host.job_failures(repo, commit)
+    }
+
     fn failed_runs(
         &self,
         repo: &str,

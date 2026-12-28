@@ -9,8 +9,8 @@ use std::cell::{Cell, RefCell};
 use super::{
     ActiveRun, ArtifactFiles, BaseCi, Check, CheckState, CommentWrite, CommitRun, ExternalIssue,
     FailedLog, FailedRuns, FinishedMainRun, GitHub, Issue, IssueClose, IssueComment, IssueState,
-    IssueWrite, Mergeable, NewIssue, OpenPr, OpenPull, PolledIssue, PrSnapshot, PrState, Rerun,
-    Reruns, ReviewStatus, RunAttempt, RunJob, Squash, WorkflowRun,
+    IssueWrite, JobFailure, Mergeable, NewIssue, OpenPr, OpenPull, PolledIssue, PrSnapshot,
+    PrState, Rerun, Reruns, ReviewStatus, RunAttempt, RunJob, Squash, WorkflowRun,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber, Timestamp};
@@ -77,6 +77,7 @@ pub struct FakeCodeHost {
     die_after_create: Cell<bool>,
     failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
     failed_logs: RefCell<Vec<(CommitSha, FailedLog)>>,
+    job_failures: RefCell<Vec<(CommitSha, JobFailure)>>,
     reruns: RefCell<Vec<CommitSha>>,
     /// The runs still going, for [`GitHub::ended_runs`].
     going_runs: RefCell<Vec<(CommitSha, i64)>>,
@@ -221,6 +222,7 @@ impl FakeCodeHost {
             die_after_create: Cell::new(false),
             failed_tests: RefCell::new(Vec::new()),
             failed_logs: RefCell::new(Vec::new()),
+            job_failures: RefCell::new(Vec::new()),
             going_runs: RefCell::new(Vec::new()),
             reruns: RefCell::new(Vec::new()),
             extra_runs: RefCell::new(Vec::new()),
@@ -874,6 +876,18 @@ impl FakeCodeHost {
     pub fn set_failed_tests(&self, commit: &CommitSha, tests: &[&str]) {
         let tests = tests.iter().map(|name| name.to_string()).collect();
         self.failed_tests.borrow_mut().push((commit.clone(), tests));
+    }
+
+    /// A failed job on `commit`, for [`GitHub::job_failures`].
+    pub fn add_job_failure(&self, commit: &CommitSha, job: &str, names: &[&str], cancelled: bool) {
+        let failure = JobFailure {
+            job: job.to_string(),
+            names: names.iter().map(|name| name.to_string()).collect(),
+            cancelled,
+        };
+        self.job_failures
+            .borrow_mut()
+            .push((commit.clone(), failure));
     }
 
     /// A failed job's log on `commit`, for [`GitHub::failed_logs`].
@@ -1603,6 +1617,12 @@ impl GitHub for FakeCodeHost {
         let found = tests.iter().find(|(on, _)| on == commit);
         let tests = found.map(|(_, tests)| tests.clone()).unwrap_or_default();
         Ok(Reruns { runs, tests })
+    }
+
+    fn job_failures(&self, _repo: &str, commit: &CommitSha) -> Result<Vec<JobFailure>, PortError> {
+        let failures = self.job_failures.borrow();
+        let on = failures.iter().filter(|(on, _)| on == commit);
+        Ok(on.map(|(_, failure)| failure.clone()).collect())
     }
 
     /// The logs added for `commit`.
