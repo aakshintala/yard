@@ -1248,12 +1248,12 @@ mod tests {
         assert!(took < Duration::from_millis(2250), "ran {took:?}: {log}");
     }
 
-    /// Each half sleeps 0.4 s under a 0.6 s limit of its own; together they
-    /// run 0.8 s. Reusing the build's deadline for the test would kill it.
+    /// Each half sleeps 2 s under a 3 s limit of its own; together they
+    /// run 4 s. Reusing the build's deadline for the test would kill it.
     #[test]
     fn a_split_check_whose_halves_each_fit_but_together_do_not_passes() {
-        let limits = ["--timeout-ms", "600"];
-        let (result, log, _, dir) = run_timed("phase-sleeps", &limits, "sleep 0.4", "sleep 0.4");
+        let limits = ["--timeout-ms", "3000"];
+        let (result, log, _, dir) = run_timed("phase-sleeps", &limits, "sleep 2", "sleep 2");
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(result, "0", "{log}");
     }

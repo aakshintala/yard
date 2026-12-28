@@ -7,6 +7,7 @@ pub mod main_run_cache;
 pub mod main_state_cache;
 pub mod redact;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -976,6 +977,18 @@ pub trait GitHub {
         Err(reads_no_issues())
     }
 
+    /// Close or open each of the repo's milestones named in `closed` (title
+    /// to whether it is to be closed) that is not so already. A title the
+    /// repo has no milestone of is passed over: none is made. Answers the
+    /// titles the repo does have, each now as `closed` says.
+    fn set_milestones_closed(
+        &self,
+        _repo: &str,
+        _closed: &BTreeMap<String, bool>,
+    ) -> Result<BTreeSet<String>, PortError> {
+        Err(reads_no_issues())
+    }
+
     /// Make the agents App's comment on the issue whose first line is
     /// `marker` read `marker`, a blank line, then `body`: posted when there
     /// is none, edited in place when its text differs, left alone when it
@@ -1566,6 +1579,14 @@ impl GitHub for ForTicket<'_> {
         write: &IssueWrite,
     ) -> Result<(), PortError> {
         self.scoped(|github| github.write_issue(repo, issue, write))
+    }
+
+    fn set_milestones_closed(
+        &self,
+        repo: &str,
+        closed: &BTreeMap<String, bool>,
+    ) -> Result<BTreeSet<String>, PortError> {
+        self.scoped(|github| github.set_milestones_closed(repo, closed))
     }
 
     fn upsert_comment(

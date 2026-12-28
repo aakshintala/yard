@@ -2054,8 +2054,8 @@ pub(crate) fn execute_store_on(
             Output::new(ranked, text)
         }
         Command::Milestone {
-            command: MilestoneCommand::List { repo },
-        } => milestones_direct(store, config, repo.as_deref()),
+            command: MilestoneCommand::List { repo, all },
+        } => milestones_direct(store, config, repo.as_deref(), *all),
         Command::Decision {
             command: DecisionCommand::End { id, why, by },
         } => {
@@ -2076,11 +2076,12 @@ fn milestones_direct(
     store: &Store,
     config: &Config,
     repo: Option<&str>,
+    all: bool,
 ) -> Result<Output, CliError> {
     let none = BTreeSet::new();
     let config = crate::settings::in_force(config, store)?;
     let shares = Shares::count(store, &config, &none, &none)?;
-    milestones_shared(store, repo, &shares)
+    milestones_shared(store, repo, &shares, all)
 }
 
 /// `ticket ready` and `milestone list`, which read a repo's lane share, over
@@ -2097,8 +2098,8 @@ pub(crate) fn share_read(
             command: TicketCommand::Ready,
         } => tickets::ready_shared(store, config, shares),
         Command::Milestone {
-            command: MilestoneCommand::List { repo },
-        } => milestones_shared(store, repo.as_deref(), &shares),
+            command: MilestoneCommand::List { repo, all },
+        } => milestones_shared(store, repo.as_deref(), &shares, *all),
         _ => Err(not_this_command(command)),
     }
 }

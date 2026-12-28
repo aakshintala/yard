@@ -30,6 +30,7 @@ pub mod gauges;
 pub(crate) mod import;
 pub(crate) mod improve;
 pub mod memory;
+pub mod pages;
 pub mod ports;
 pub(crate) mod push;
 pub(crate) mod sends;

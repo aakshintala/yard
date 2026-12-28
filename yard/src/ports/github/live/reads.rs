@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// A milestone as GitHub lists it.
+#[derive(Deserialize)]
+struct Milestone {
+    number: i64,
+    title: String,
+    state: Option<String>,
+}
+
 impl LiveGitHub {
     pub(crate) fn new(config: LiveConfig, clock: Arc<dyn Clock>, log: CallLog) -> LiveGitHub {
         let http = ureq::Agent::config_builder()
@@ -396,26 +404,57 @@ impl LiveGitHub {
         ))
     }
 
-    /// The number of the repo's milestone titled `title`, open or closed;
-    /// made when there is none.
-    pub(super) fn milestone_number(&self, repo: &str, title: &str) -> Result<i64, PortError> {
-        #[derive(Deserialize)]
-        struct Listed {
-            number: i64,
-            title: String,
-        }
-        let listed: Vec<Listed> = self.every_page(
+    /// The repo's milestones, open and closed.
+    fn milestones(&self, repo: &str) -> Result<Vec<Milestone>, PortError> {
+        self.every_page(
             repo,
             "/repos/{owner}/{repo}/milestones",
             &format!("/repos/{repo}/milestones?{}", query(&[("state", "all")])),
             "list the milestones",
-            |page: Vec<Listed>| page,
-        )?;
+            |page: Vec<Milestone>| page,
+        )
+    }
+
+    /// [`GitHub::set_milestones_closed`]: one list, then one PATCH for each
+    /// milestone whose state differs.
+    pub(super) fn close_milestones(
+        &self,
+        repo: &str,
+        closed: &std::collections::BTreeMap<String, bool>,
+    ) -> Result<std::collections::BTreeSet<String>, PortError> {
+        let mut had = std::collections::BTreeSet::new();
+        for found in self.milestones(repo)? {
+            let Some(&close) = closed.get(&found.title) else {
+                continue;
+            };
+            had.insert(found.title.clone());
+            let state = if close { "closed" } else { "open" };
+            if found.state.as_deref() == Some(state) {
+                continue;
+            }
+            let number = found.number;
+            self.call(
+                App::Agents,
+                repo,
+                "PATCH",
+                "/repos/{owner}/{repo}/milestones/{milestone_number}",
+                &format!("/repos/{repo}/milestones/{number}"),
+                Some(&json!({ "state": state })),
+            )?
+            .expect_ok(&format!("set the milestone {:?} {state}", found.title))?;
+        }
+        Ok(had)
+    }
+
+    /// The number of the repo's milestone titled `title`, open or closed;
+    /// made when there is none.
+    pub(super) fn milestone_number(&self, repo: &str, title: &str) -> Result<i64, PortError> {
+        let listed = self.milestones(repo)?;
         if let Some(found) = listed.into_iter().find(|listed| listed.title == title) {
             return Ok(found.number);
         }
         let what = format!("make the milestone {title:?}");
-        let made: Listed = self
+        let made: Milestone = self
             .call(
                 App::Agents,
                 repo,

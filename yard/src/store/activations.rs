@@ -529,6 +529,7 @@ impl Store {
                 let subject = row.subject()?;
                 subject.kind == SubjectKind::Due
                     && subject.wake.is_none()
+                    && self.hand_over(row.id)?.handed_from.is_none()
                     && self.subject_settled(&row, subject)?
             } else {
                 false

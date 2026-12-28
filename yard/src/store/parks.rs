@@ -47,10 +47,13 @@ pub const PARK_BUNDLED: &str = "park.bundled";
 /// tracked and untracked files (ignored ones left out), made through a temp
 /// index so the worktree, its index and the branch do not move. Not `job`, so
 /// no step takes it for a job's done record. Like `park.moved`, an annotation:
-/// it neither breaks nor joins a no-progress run.
+/// it neither breaks nor joins a no-progress run. With `kept` true, the
+/// remote refused the push for a workflow edit and the commit is on yardd's
+/// host only, under [`crate::ports::git::kept_ref`].
 pub const WIP_SAVED: &str = "wip.saved";
 /// The save after `after_job` failed with `error`: the job's result stands and
 /// the ticket goes on. Only a lost claim on the append ends the pass.
+/// `kept_error` says why yardd could not keep a refused save either.
 pub const WIP_FAILED: &str = "wip.failed";
 
 /// Appended by the conductor when a `workflow_edit` park's head did not reach

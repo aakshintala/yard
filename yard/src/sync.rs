@@ -1194,6 +1194,9 @@ fn publish_changes(
     Ok(())
 }
 
+mod milestones;
+pub use milestones::{Told, retire_milestones};
+
 #[cfg(test)]
 mod tests;
 

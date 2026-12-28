@@ -308,6 +308,10 @@ pub enum MilestoneCommand {
         /// Only this repo, as `<owner>/<name>`.
         #[arg(long)]
         repo: Option<String>,
+        /// Print finished milestones too: those with no open ticket.
+        #[arg(long)]
+        #[serde(default)]
+        all: bool,
     },
 }
 

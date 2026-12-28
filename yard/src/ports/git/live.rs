@@ -18,7 +18,7 @@ use super::{
     DirFile, EmptyPush, FileLines, FollowUp, Git, Located, MergeMain, MergeTree, Migrations,
     MovedLines, OnMain, PatchCommit, RENUMBER_MESSAGE, Remerged, Renumber, Renumbered, Resolution,
     Start, Undone, WIP_SUBJECT, WIP_TRAILER, WorkflowFile, WorkflowFiles, Worktree, WorktreeState,
-    closed_ref, migrations, wip_ref,
+    closed_ref, kept_ref, migrations, wip_ref,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};

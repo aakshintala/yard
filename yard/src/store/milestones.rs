@@ -31,6 +31,13 @@ pub(crate) struct MilestoneRow {
     pub(crate) done: i64,
 }
 
+impl MilestoneRow {
+    /// No ticket of it is open. Worked out from the tickets, never stored.
+    pub fn finished(&self) -> bool {
+        self.open == 0
+    }
+}
+
 /// A move `yard milestone rank` made: `milestone.ranked`'s payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Ranked {

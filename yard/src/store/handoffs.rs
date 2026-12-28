@@ -1348,6 +1348,44 @@ mod tests {
     use crate::ports::github::redact::Known;
     use crate::store::testing::{store, ticket};
 
+    #[test]
+    fn every_job_form_brief_states_the_actual_size_limit() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let limit = format!("{},{:03}", MAX_FORM_BYTES / 1000, MAX_FORM_BYTES % 1000);
+        let sentence = format!("must be at most {limit} bytes");
+        for name in [
+            "build",
+            "fix",
+            "questions",
+            "diagnose",
+            "plan",
+            "plan-verify",
+            "merge",
+            "repair",
+            "review",
+            "review-behaviour",
+            "review-merge",
+            "verify",
+        ] {
+            let path = root.join("briefs").join(format!("{name}.md"));
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                text.contains(&sentence),
+                "{}: missing {sentence}",
+                path.display()
+            );
+            let override_path = root.join("deploy/briefs/yard").join(format!("{name}.md"));
+            if override_path.exists() {
+                let text = std::fs::read_to_string(&override_path).unwrap();
+                assert!(
+                    text.contains(&sentence),
+                    "{}: missing {sentence}",
+                    override_path.display()
+                );
+            }
+        }
+    }
+
     const GOOD: &str = r#"{
         "changed": "- A full widget refuses a fourth item.",
         "check": "- `cargo test widget_full`: 1 test passes",

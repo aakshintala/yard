@@ -308,6 +308,12 @@ impl Lanes for LiveLanes {
             })?;
         }
         crate::sync::publish(store, &self.config.get(), &github, repo, &clean)?;
+        // After the issues are written, so a milestone one of them made is
+        // there to close. A poll is paced, so only it looks again for a
+        // milestone GitHub did not have.
+        shared.retiring(repo, |told| {
+            crate::sync::retire_milestones(store, &github, repo, told, poll)
+        })?;
         Ok(())
     }
 

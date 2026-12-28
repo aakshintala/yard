@@ -1,0 +1,137 @@
+# Pages: charts, tables and screens a role describes
+
+Status: approved 2026-12-26; step 1 in build. Nothing here is in the app. It replaces the version of 25 December, in which pages were scripts.
+
+A **page** is one JSON file of parts and figures. It holds no code and no formulas. The app draws it with Rune's own parts, and the app does the searching, sorting, filtering, folding and layout. A page can sit in a message, or have its own place in the app and show live figures. The first live page is the spend dashboard.
+
+What no part can show goes in an HTML file, opened in the browser.
+
+## What the owner gets
+
+| Where | What |
+|---|---|
+| In a message | A chart, table, diagram, diff or timeline under the text. A press opens it full screen. Its figures are the ones it was posted with |
+| Under Pages | Screens with a name and live figures. The owner asks a role for one, or for a change to one, in chat. No app build |
+| In the browser | An HTML page for the rare thing no part can draw, with live figures too |
+
+Every page shows which role made it, the time of its figures, and Reload. The app draws that line, not the page.
+
+## Buttons
+
+A page cannot approve, answer, send or change anything. Presses do what the app has built in: search, sort, filter, fold, and open a thread or a ticket.
+
+One more is built in: **Ask about this**, on every part. It puts the part's name in a message box for the owner to finish and send. The app writes that draft, never the page.
+
+A decision stays a question with a card, answered as today. A question can carry page parts above its buttons, so the evidence sits beside the choice.
+
+## Parts in version 1
+
+| Part | Drawn with |
+|---|---|
+| Heading, text, note, Markdown, code, fold | Rune, as is |
+| Bar chart, line chart | Rune, as is |
+| Table, with search, filters, sort, groups and totals | Rune's table. A group's name spans its row; the test cut it to "Hai..." |
+| Diff | Rune, as is |
+| Big numbers | New, small |
+| Timeline of events | New, small. Rune's `Timeline` is a media editor |
+| Diagram of boxes and labelled links | Rune's Mermaid part, fed by the app |
+
+A new kind of part needs an app build. In the tests a part took about 10 to 60 lines to draw, except the table (145).
+
+Question cards gain four properties: `required`, `show_when`, `min_len` and `max_len`, with the error shown while typing. `yardd` checks every answer again and never trusts the app. A field hidden by `show_when` is left out of the answer. `console-cards.md` changes in the same pull request.
+
+### Diagrams
+
+The page gives boxes and links and no positions. The app turns them into Mermaid text; a role never writes Mermaid.
+
+- At most 12 boxes and 18 links. A bigger picture becomes two diagrams.
+- It always shrinks to fit the width, and never cuts off a side. At the limit, on a phone, the text is about 8 pt; at 8 boxes it is 10 pt. A press opens it full screen, where it can be enlarged.
+- Top to bottom under 700 points wide. Wider, left to right if that fits at full size.
+- Mermaid skips a line it cannot read. So the app counts the boxes and links drawn against the page's, and shows an error in that part if they differ.
+- Tests cover titles with quotes, brackets, `-->`, `;`, `end`, a line break, non-English text, and a backslash before "n", which Mermaid dropped.
+
+## Live figures
+
+A page names its queries, and a part says which query and columns fill it. A query is one read-only `yard query`, so a role can add a chart with no change to `yardd`.
+
+| Rule | Value |
+|---|---|
+| Limits per page | 10 queries, 500 rows each (the limit of `yard query` today), 1 second each, 512 KB in all |
+| When they run | Only while a page is open, at most once a minute for all devices together. `yardd` is over its CPU target today, so an unopened page must cost nothing |
+| Which rights | Those of the role that made the page, never more |
+| Formats | The part names one: money, number, percent, duration or time. No formulas: sums and shares are done in the query, and table totals by the app |
+| A failed query | The part keeps its last figures, with their time and the failure |
+| New figures while reading | Search, filters and scroll position stay as they are |
+| Money | Labelled as list price, with the number of runs that recorded no cost |
+
+The tests used figures written into the file. Filling parts from queries has not been tried yet, so step 1 tries it first.
+
+## HTML with live figures
+
+Today `yardd` shows a role's HTML in a sealed frame that can fetch nothing except code, styles and fonts from a few listed hosts. That stays. For live figures the page around the frame, which is `yardd`'s own, fetches the named queries and hands the results in.
+
+- An HTML page with live figures may load from no other host at all, because the address of a request can carry figures out. Its script and style must be in the file.
+- The frame can still not sign in, press anything in Yard or open another site.
+- The same limits on queries apply.
+
+The viewer's rules in `console-api.md` change first, with a browser test that tries to send a figure out and fails.
+
+## Who may make one
+
+A configured role. A lane may not: it reads text from repositories, and what it wants shown goes through its role.
+
+## Checks
+
+`yard page check <file>` and the post run the same check, in `yardd`, with no drawing needed. The app checks again before it draws.
+
+- Unknown parts and properties, missing values and anything over a limit are refused with the place and the reason.
+- Limits: 512 KB a file, 256 parts, 8 levels of nesting, 2,000 rows in a table, 16 columns, 64 points on a chart.
+- A web link shows its full address and asks before it opens.
+- Each page has a plain-text form, made by `yardd`, for notifications, `yard read` and older apps.
+- A part that cannot be drawn shows an error in its own place, and the rest of the page stays.
+- One setting turns all pages off and leaves the text.
+
+A role gets a short guide, `briefs/pages.md`, with worked examples.
+
+## What the tests showed
+
+On a Linux server with no graphics chip, with other builds running, so these are not frame rates. Nothing has run on a Mac or an iPhone.
+
+| | Result |
+|---|---|
+| Pages written from the guide alone, first try | 12 of 12 passed the check with the right content |
+| Looks | Dashboard, card and ticket story good. The diagram was bad in Rune's node graph, and readable once drawn with Mermaid |
+| First draw | 11 to 29 ms, slowest 65 |
+| A key typed in search, 2,000 rows | 1.6 ms, slowest 3.9 |
+| Memory, whole test program | 33 to 40 MB |
+| Growth over 15,000 changes of figures | Under 2 MB |
+| Added to the program | 7.6 MB. The app has some of these parts already |
+| Bad input | Refused with a reason, no crash |
+
+The 12 pages came from Grok 4.7 at high effort. Our roles use other models, so step 1 repeats a few with those.
+
+Before the first release, on the owner's Mac and iPhone: first draw under 100 ms, no dropped frames while scrolling a thread with ten pages, under 30 MB for those ten, and the size added to the download is measured. If the iPhone misses these, pages ship on the Mac first and the owner is told.
+
+## Order of work
+
+1. The format, the check and the guide, with queries filling parts, tried blind by our own models. Drawing on the Mac and iPhone, measured.
+2. Pages in messages, and the four card properties.
+3. Live pages, starting with spend: today against the last 7 days, cost per merged pull request, spend by model and by kind of work, and what is left of each subscription.
+4. HTML with live figures.
+
+Storing pages changes the store, so a second role agrees to that step before it is built.
+
+## Rejected
+
+| Instead | Why not |
+|---|---|
+| Pages as scripts: JSX, Blood, MoonBit, QuickJS or Luau | Each needs an engine in the app and limits to contain it. A slow built-in froze the JSX prototype and got past QuickJS's time limit. Parts cover nearly everything we want to show |
+| Role-written HTML inside the app | A browser in the app, with its own look, memory and security. In the owner's browser it costs nothing |
+| Roles writing Mermaid text | It drops what it cannot read without saying so, and the check could not count what was meant |
+| Pages that approve, answer or run Yard | Pages are for understanding. A specific action can be added later, each with its own confirmation |
+
+## Version 1 format and validation
+
+The format uses the part properties in the tested page guide, except that cards are not page parts. A page has version `v: 1`, a title, an optional note, optional named queries, and parts. Each query is one SELECT. Stats values may be strings, numbers or query-and-column references. Bar charts, line charts, tables and timelines may instead name a query and its result columns in `from`; figures and `from` cannot appear together. Formats are money (US dollars), number, percent (0–100), duration (milliseconds), and time (epoch milliseconds). No formulas are supported. Unknown keys are refused.
+
+Limits: 512 KiB per file, 256 parts, eight levels of parts, ten queries, 2,000 table rows, 16 table columns, 64 chart points, eight chart series, eight stats, 40 timeline items, 12 graph nodes, 18 graph edges, and 16 KiB per string. Numbers must be finite; graph edge endpoints must name nodes, and positions are forbidden. A query reference must name a declared query. Validation does not run queries. These limits supersede the earlier prototype guide's limits.

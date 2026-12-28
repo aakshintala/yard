@@ -180,11 +180,14 @@ pub(super) fn no_blank_label(labels: &[String]) -> Result<(), CliError> {
 
 /// `yard milestone list`: each repo under its name, its milestones in
 /// order with their open and done counts, then its lane share if it has one.
-/// `--json` gives that share on each of the repo's rows.
+/// `--json` gives that share on each of the repo's rows. Without `all`,
+/// finished milestones (no open ticket) are left out, and a last line says
+/// how many.
 pub(super) fn milestones_shared(
     store: &Store,
     only: Option<&str>,
     shares: &Shares,
+    all: bool,
 ) -> Result<Output, CliError> {
     let rows = store.milestone_list(only)?;
     let unknown = |repo: &str, share: &Share| -> Vec<String> {
@@ -199,8 +202,9 @@ pub(super) fn milestones_shared(
             .cloned()
             .collect()
     };
+    let shown: Vec<_> = rows.iter().filter(|row| all || !row.finished()).collect();
     // Every repo with a share is shown, one with no milestone among them.
-    let mut repos: BTreeSet<&str> = rows.iter().map(|row| row.repo.as_str()).collect();
+    let mut repos: BTreeSet<&str> = shown.iter().map(|row| row.repo.as_str()).collect();
     repos.extend(
         shares
             .repos
@@ -211,7 +215,7 @@ pub(super) fn milestones_shared(
     let mut lines = Vec::new();
     for repo in repos {
         lines.push(repo.to_string());
-        for row in rows.iter().filter(|row| row.repo == repo) {
+        for row in shown.iter().filter(|row| row.repo == repo) {
             lines.push(format!(
                 "  {}. {}  {} open, {} done",
                 row.rank, row.name, row.open, row.done
@@ -232,11 +236,22 @@ pub(super) fn milestones_shared(
             }
         }
     }
-    if lines.is_empty() {
+    let hidden = rows.len() - shown.len();
+    if lines.is_empty() && hidden == 0 {
         lines.push("no milestones".to_string());
     }
-    let mut value = serde_json::to_value(&rows).map_err(StoreError::from)?;
-    for (row, listed) in value.as_array_mut().into_iter().flatten().zip(&rows) {
+    if !all {
+        let noun = if hidden == 1 {
+            "milestone"
+        } else {
+            "milestones"
+        };
+        lines.push(format!(
+            "{hidden} finished {noun} not shown; --all lists them"
+        ));
+    }
+    let mut value = serde_json::to_value(&shown).map_err(StoreError::from)?;
+    for (row, listed) in value.as_array_mut().into_iter().flatten().zip(&shown) {
         if let Some(share) = shares.repos.get(&listed.repo) {
             row["share"] = serde_json::json!({
                 "milestones": share.milestones,
