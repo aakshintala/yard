@@ -22,12 +22,12 @@ const MARKER_PREFIX: &str = "<!-- yard:review-notes ";
 
 /// The comment marker of review job `job`'s notes: one comment per pass,
 /// however many times the post is retried.
-pub fn notes_marker(job: JobId) -> String {
+pub(crate) fn notes_marker(job: JobId) -> String {
     format!("{MARKER_PREFIX}{} -->", job.0)
 }
 
 /// The summary comment of `notes`, one line each.
-pub fn notes_body(notes: &[&str]) -> String {
+pub(crate) fn notes_body(notes: &[&str]) -> String {
     let mut body = String::from(
         "Review notes: not blocking, so not sent back as fixes and not holding the merge. \
          Kept for the retro pass.\n",

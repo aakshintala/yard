@@ -25,7 +25,7 @@ const MAX_DAYS: i64 = 90;
 
 /// The window in days from a query string; `None` for a `days` that is not a
 /// whole number from 1 to 90.
-pub fn days(query: &str) -> Option<i64> {
+pub(crate) fn days(query: &str) -> Option<i64> {
     let mut days = DEFAULT_DAYS;
     for pair in query.split('&').filter(|pair| !pair.is_empty()) {
         if let Some(("days", value)) = pair.split_once('=') {
@@ -52,7 +52,7 @@ pub fn days(query: &str) -> Option<i64> {
 /// where the record of `blocked[]` starts for this window); `round_models[]`
 /// (`{ticket, round, model, provider, fallback}`, round 0 a build, by ticket
 /// then record order).
-pub fn report(store: &Store, days: i64) -> Result<Value, StoreError> {
+pub(crate) fn report(store: &Store, days: i64) -> Result<Value, StoreError> {
     let since = Timestamp(store.now().0.saturating_sub(days * DAY_MS));
     let notes: Vec<Value> = store
         .description_notes(since)?
@@ -156,7 +156,7 @@ pub fn report(store: &Store, days: i64) -> Result<Value, StoreError> {
 /// merged_clean, share}`, `share` whole percent of `tickets` or null with
 /// none (D-184-1); `waited_minutes[]`: `{step, minutes}`, the whole minutes
 /// `quota:<step>` conditions were open within the window, longest first.
-pub fn models(store: &Store) -> Result<Value, StoreError> {
+pub(crate) fn models(store: &Store) -> Result<Value, StoreError> {
     let since = Timestamp(store.now().0.saturating_sub(DEFAULT_DAYS * DAY_MS));
     let providers: Vec<Value> = store
         .provider_measures(since)?

@@ -1115,6 +1115,86 @@ fn a_check_that_exited_75_or_a_signal_killed_is_lost_and_runs_again_with_no_repa
 }
 
 #[test]
+fn a_disk_refusal_is_quoted_in_the_check_stop() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let refusal = "not started: not enough free disk";
+    for _ in 0..3 {
+        world.jobs.script_text(
+            JobKind::Check,
+            JobState::Failed,
+            check_ended("exit 75"),
+            refusal,
+        );
+    }
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert!(report.seen.contains(refusal), "{}", report.seen);
+}
+
+#[test]
+fn a_prefixed_refusal_stops_the_first_check_and_unpark_retries() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let line = "scripts/check: FAIL (exit 75): not started: disk is full";
+    world.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        check_ended("exit 75"),
+        &format!("not started: earlier\n{line}\ncp: failed\n"),
+    );
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park")
+    };
+    assert_eq!(report.reason, ParkReason::Environment);
+    assert!(report.seen.contains(line), "{}", report.seen);
+    assert!(!report.seen.contains("earlier"));
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 0);
+    assert_eq!(
+        world
+            .record(ticket)
+            .iter()
+            .filter(|event| *event == "check.lost")
+            .count(),
+        1
+    );
+    world
+        .store
+        .append_event(ticket, "unparked", &serde_json::json!({"by": "test"}))
+        .unwrap();
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+}
+
+#[test]
+fn a_refusal_stop_limits_the_quoted_line_to_500_characters() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let line = format!("not started: {}", "é".repeat(600));
+    world.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        check_ended("exit 75"),
+        &line,
+    );
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park")
+    };
+    assert!(
+        report
+            .seen
+            .contains(&line.chars().take(500).collect::<String>())
+    );
+    assert!(
+        !report
+            .seen
+            .contains(&line.chars().take(501).collect::<String>())
+    );
+}
+
+#[test]
 fn three_lost_checks_in_a_row_of_any_kind_park_environment() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);

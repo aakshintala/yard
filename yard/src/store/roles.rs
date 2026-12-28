@@ -11,7 +11,7 @@ use crate::types::Timestamp;
 /// What a role's jobs say of it (console-api.md, `direct[].state`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum RoleState {
+pub(crate) enum RoleState {
     Working,
     Idle,
     Stuck,
@@ -19,13 +19,13 @@ pub enum RoleState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RoleStatus {
-    pub name: String,
+    pub(crate) name: String,
     /// The one line the role set.
-    pub doing: String,
+    pub(crate) doing: String,
     /// When it set that line. Setting the same line again keeps the time.
-    pub since: Timestamp,
+    pub(crate) since: Timestamp,
     /// What it waits on, as it wrote them.
-    pub waiting: Vec<String>,
+    pub(crate) waiting: Vec<String>,
 }
 
 impl Store {
@@ -36,7 +36,7 @@ impl Store {
 
     /// Set a role's status and return it. A name not in `roles` and a
     /// blank `doing` are refused.
-    pub fn set_role_status(
+    pub(crate) fn set_role_status(
         &self,
         roles: &[&str],
         name: &str,

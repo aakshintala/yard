@@ -9,8 +9,8 @@ use crate::store::{Store, StoreError};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Edit {
-    pub text: String,
-    pub at: i64,
+    pub(crate) text: String,
+    pub(crate) at: i64,
 }
 
 /// The id of `GET /api/posts/{id}/history`, with no extra path segments.

@@ -17,17 +17,17 @@ pub struct BackupPushed {
     /// The destination as `[service] backup_push` names it.
     pub destination: String,
     /// The copy's file name, `yard-<ms>.db.zst`.
-    pub file: String,
+    pub(crate) file: String,
     pub ok: bool,
     /// Why it failed; `None` when it worked.
-    pub error: Option<String>,
+    pub(crate) error: Option<String>,
     /// When the push started.
-    pub at: Timestamp,
+    pub(crate) at: Timestamp,
 }
 
 impl Store {
     /// Record one destination's push.
-    pub fn record_backup_pushed(&self, pushed: &BackupPushed) -> Result<(), StoreError> {
+    pub(crate) fn record_backup_pushed(&self, pushed: &BackupPushed) -> Result<(), StoreError> {
         let payload = json!({
             "destination": pushed.destination,
             "file": pushed.file,

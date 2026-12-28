@@ -65,23 +65,20 @@ system-tab-fuel "" 557 152 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 6"
 system-tab-reports "" 615 152 60 32 bg=#e0e0e0 ink=#202020 label="Reports"
 - "Reports" 625 162 40 12 bg=#e0e0e0 ink=#202020
 system-list "" 300 192 892 600 bg=#e0e0e0 ink=#202020
-system-panel "" 300 192 892 398 bg=#e0e0e0 ink=#202020 label="Overview"
-- "Muse Monthly runs out Sun evening, 7 days before it resets" 368 220 780 20 bg=#e0e0e0 ink=#202020
-- "Work goes to the other subscriptions first." 368 242 780 12 bg=#e0e0e0 ink=#606060
-- "Codex Weekly runs out Thu evening, less than a day before it resets" 368 270 780 20 bg=#e0e0e0 ink=#202020
-- "Work goes to the other subscriptions first." 368 292 780 12 bg=#e0e0e0 ink=#606060
-system-glance "" 332 328 828 181 bg=#e0e0e0 ink=#202020
-- "At a glance" 332 328 75 21 bg=#e0e0e0 ink=#202020
-glance-work "" 332 357 828 50 bg=#e0e0e0 ink=#202020 label="Work, 2 running, 0 parked, 0 waiting"
-- "Work" 344 365 804 20 bg=#e0e0e0 ink=#202020
-- "2 running, 0 parked, 0 waiting" 344 387 156 12 bg=#e0e0e0 ink=#606060
-glance-machines "" 332 407 828 50 bg=#e0e0e0 ink=#202020 label="Machines, 2 of 4 lanes in use, no reading from mac"
-- "Machines" 344 415 804 20 bg=#e0e0e0 ink=#202020
-- "2 of 4 lanes in use" 344 437 95 12 bg=#e0e0e0 ink=#606060
-- "no reading from mac" 449 437 108 12 bg=#e0e0e0 ink=#808080
-glance-fuel "" 332 457 828 52 bg=#e0e0e0 ink=#202020 label="Fuel, 2 of 6 run out before their reset"
-- "Fuel" 344 465 804 20 bg=#e0e0e0 ink=#202020
-- "2 of 6 run out before their reset" 363 488 163 12 bg=#e0e0e0 ink=#806000
-system-version "" 332 525 828 41 bg=#e0e0e0 ink=#202020
-- "Version" 332 525 51 21 bg=#e0e0e0 ink=#202020
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 554 828 12 bg=#e0e0e0 ink=#808080
+system-panel "" 300 192 892 342 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Nothing needs attention." 344 224 804 20 bg=#e0e0e0 ink=#606060
+system-glance "" 332 272 828 181 bg=#e0e0e0 ink=#202020
+- "At a glance" 332 272 75 21 bg=#e0e0e0 ink=#202020
+glance-work "" 332 301 828 50 bg=#e0e0e0 ink=#202020 label="Work, 2 running, 0 parked, 0 waiting"
+- "Work" 344 309 804 20 bg=#e0e0e0 ink=#202020
+- "2 running, 0 parked, 0 waiting" 344 331 156 12 bg=#e0e0e0 ink=#606060
+glance-machines "" 332 351 828 50 bg=#e0e0e0 ink=#202020 label="Machines, 2 of 4 lanes in use, no reading from mac"
+- "Machines" 344 359 804 20 bg=#e0e0e0 ink=#202020
+- "2 of 4 lanes in use" 344 381 95 12 bg=#e0e0e0 ink=#606060
+- "no reading from mac" 449 381 108 12 bg=#e0e0e0 ink=#808080
+glance-fuel "" 332 401 828 52 bg=#e0e0e0 ink=#202020 label="Fuel, 2 of 6 run out before their reset"
+- "Fuel" 344 409 804 20 bg=#e0e0e0 ink=#202020
+- "2 of 6 run out before their reset" 363 432 163 12 bg=#e0e0e0 ink=#806000
+system-version "" 332 469 828 41 bg=#e0e0e0 ink=#202020
+- "Version" 332 469 51 21 bg=#e0e0e0 ink=#202020
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 498 828 12 bg=#e0e0e0 ink=#808080

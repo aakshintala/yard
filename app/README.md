@@ -31,7 +31,7 @@ The app asks for the console's address at first launch and keeps its origin. Set
 
 ## Web
 
-The app also builds for a browser. It opens on sample data (the console's fixtures) and does not talk to a Yard yet: every write answers "not available yet".
+The app also builds for a browser. It opens on an invented showcase day in `showcase/`, with no connection to a Yard. Its fixed times shift together at startup, so the newest is two minutes old. Writes are refused with "This is a demo, so nothing is sent."; unavailable reads say "This isn't part of the demo." Typed text and controls remain available. Console fixtures are test-only.
 
 ```sh
 rustup target add wasm32-unknown-unknown
