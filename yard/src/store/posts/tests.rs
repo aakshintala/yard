@@ -1304,6 +1304,18 @@ fn posts_in_one_millisecond_are_ordered_by_id() {
 }
 
 #[test]
+fn live_topics_is_read_only() {
+    let (mut store, _) = store();
+    store
+        .new_post(&post(OWNER, "flywheel", PostKind::Post, "Root"))
+        .unwrap();
+    let counted = crate::store::testing::count_operation(&mut store);
+    assert_eq!(store.live_topics().unwrap().len(), 1);
+    let taken = counted.taken();
+    assert_eq!(taken.writes, 0, "write tables: {:?}", taken.write_tables);
+}
+
+#[test]
 fn a_read_closed_thread_is_pruned_after_its_unread_reply_is_seen() {
     let (store, _) = store();
     let root = store
