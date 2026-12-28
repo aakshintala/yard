@@ -53,6 +53,9 @@ mod pass_ends;
 mod passes;
 #[path = "restarts/signed_answer.rs"]
 mod signed_answer;
+#[path = "restarts/waits.rs"]
+#[cfg(debug_assertions)]
+mod waits;
 #[path = "restarts/worker.rs"]
 pub(crate) mod worker;
 #[path = "restarts/worker_cases.rs"]
