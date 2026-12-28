@@ -262,7 +262,10 @@ impl Listener {
         // insertion, `yard host forget` waits: the stop list and the
         // forgotten-worktree scan are read after any forget that ran first,
         // and a forget that comes later sees this worker connected.
-        let registering = self.shared.workers.registering();
+        let registration = self.shared.workers.registering(&host);
+        let registering = registration
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.shared.workers.get(&host).is_some() {
             return refuse(format!("a worker for {host} is already connected"));
         }
@@ -518,7 +521,10 @@ impl Listener {
     /// Drop `connection` from the registry and note when the worker went,
     /// under the registration lock.
     fn lost(&self, host: &str, connection: &Arc<Connection>) {
-        let _registering = self.shared.workers.registering();
+        let registration = self.shared.workers.registering(host);
+        let _registering = registration
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.shared.workers.remove(connection) {
             let at = crate::ports::job_runner::remote::now_ms();
             self.keep_worker(|store| store.worker_gone(host, at));

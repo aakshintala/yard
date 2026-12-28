@@ -122,21 +122,121 @@ fn simultaneous_operations_on_different_databases_are_isolated() {
 }
 
 #[test]
+fn registration_cleanup_preserves_placement_history_semantics() {
+    use crate::service::hosts::{forgotten_on, moved_from};
+    use crate::store::{NewTicket, TicketKind};
+    use crate::types::Tier;
+    let dir = TempDir::new("work", "placement-cases");
+    let store = Store::open(
+        &dir.join("store.db"),
+        Arc::new(FakeClock::new(Timestamp(0))),
+    )
+    .unwrap();
+    let ticket = || {
+        store
+            .new_ticket(&NewTicket {
+                github_issue: None,
+                repo: "example/yard".into(),
+                title: "case".into(),
+                body: String::new(),
+                kind: TicketKind::Task,
+                internal: false,
+                blocked_by: Vec::new(),
+                tier: Tier::Normal,
+            })
+            .unwrap()
+            .id
+    };
+    let event = |id, name, payload| {
+        store.append_event(id, name, &payload).unwrap();
+    };
+    let forgotten = ticket();
+    event(forgotten, "placed", serde_json::json!({"host":"target"}));
+    event(
+        forgotten,
+        "parked",
+        serde_json::json!({"reason":"host_lost"}),
+    );
+    let moved = ticket();
+    event(moved, "placed", serde_json::json!({"host":"target"}));
+    event(
+        moved,
+        "placement.moved",
+        serde_json::json!({"from":"target","to":"other"}),
+    );
+    let back = ticket();
+    event(back, "placed", serde_json::json!({"host":"target"}));
+    event(
+        back,
+        "placement.moved",
+        serde_json::json!({"from":"target","to":"other"}),
+    );
+    event(
+        back,
+        "placement.moved",
+        serde_json::json!({"from":"other","to":"target"}),
+    );
+    let replaced = ticket();
+    event(replaced, "placed", serde_json::json!({"host":"target"}));
+    event(
+        replaced,
+        "parked",
+        serde_json::json!({"reason":"host_lost"}),
+    );
+    event(replaced, "placed", serde_json::json!({"host":"other"}));
+    let closed = ticket();
+    event(closed, "placed", serde_json::json!({"host":"target"}));
+    event(closed, "parked", serde_json::json!({"reason":"host_lost"}));
+    store
+        .conn
+        .execute(
+            "UPDATE tickets SET state = 'closed' WHERE id = ?1",
+            [closed.0],
+        )
+        .unwrap();
+    assert_eq!(forgotten_on(&store, "target").unwrap(), [forgotten, closed]);
+    assert_eq!(moved_from(&store, "target").unwrap(), [moved]);
+}
+
+#[test]
 fn registration_placement_scans_do_not_grow_with_closed_tickets() {
     use crate::service::hosts::{forgotten_on, moved_from};
     use crate::store::{NewTicket, TicketKind};
     use crate::types::Tier;
     let dir = TempDir::new("work", "registration-placement");
-    let mut store = Store::open(&dir.join("store.db"), Arc::new(FakeClock::new(Timestamp(0)))).unwrap();
+    let mut store = Store::open(
+        &dir.join("store.db"),
+        Arc::new(FakeClock::new(Timestamp(0))),
+    )
+    .unwrap();
     let add = |store: &Store, count| {
         for _ in 0..count {
-            let ticket = store.new_ticket(&NewTicket {
-                github_issue: None, repo: "example/yard".into(), title: "closed".into(),
-                body: String::new(), kind: TicketKind::Task, internal: false,
-                blocked_by: Vec::new(), tier: Tier::Normal,
-            }).unwrap();
-            store.append_event(ticket.id, "placed", &serde_json::json!({"host": "elsewhere"})).unwrap();
-            store.conn.execute("UPDATE tickets SET state = 'closed' WHERE id = ?1", [ticket.id.0]).unwrap();
+            let ticket = store
+                .new_ticket(&NewTicket {
+                    github_issue: None,
+                    repo: "example/yard".into(),
+                    title: "closed".into(),
+                    body: String::new(),
+                    kind: TicketKind::Task,
+                    internal: false,
+                    blocked_by: Vec::new(),
+                    tier: Tier::Normal,
+                })
+                .unwrap();
+            store
+                .append_event(
+                    ticket.id,
+                    "placed",
+                    &serde_json::json!({"host": "elsewhere"}),
+                )
+                .unwrap();
+            store
+                .conn
+                .execute(
+                    "UPDATE tickets SET state = 'closed' WHERE id = ?1",
+                    [ticket.id.0],
+                )
+                .unwrap();
         }
     };
     let measure = |store: &mut Store| {
@@ -149,8 +249,52 @@ fn registration_placement_scans_do_not_grow_with_closed_tickets() {
     let baseline = measure(&mut store);
     add(&store, 90);
     let larger = measure(&mut store);
-    assert_eq!(larger.selects, baseline.selects, "baseline={baseline:?}, larger={larger:?}");
-    assert!(larger.steps * 5 <= baseline.steps * 6, "baseline={baseline:?}, larger={larger:?}");
+    eprintln!("closed tickets: baseline={baseline:?}, larger={larger:?}");
+    assert_eq!(
+        larger.selects, baseline.selects,
+        "baseline={baseline:?}, larger={larger:?}"
+    );
+    assert!(
+        larger.steps * 5 <= baseline.steps * 6,
+        "baseline={baseline:?}, larger={larger:?}"
+    );
+    let id = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/yard".into(),
+            title: "history".into(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    store
+        .append_event(id, "placed", &serde_json::json!({"host":"target"}))
+        .unwrap();
+    for _ in 0..10 {
+        store
+            .append_event(id, "unrelated", &serde_json::json!({}))
+            .unwrap();
+    }
+    let baseline = measure(&mut store);
+    for _ in 0..90 {
+        store
+            .append_event(id, "unrelated", &serde_json::json!({}))
+            .unwrap();
+    }
+    let larger = measure(&mut store);
+    eprintln!("unrelated events: baseline={baseline:?}, larger={larger:?}");
+    assert_eq!(
+        larger.selects, baseline.selects,
+        "baseline={baseline:?}, larger={larger:?}"
+    );
+    assert!(
+        larger.steps * 5 <= baseline.steps * 6,
+        "baseline={baseline:?}, larger={larger:?}"
+    );
 }
 
 #[test]

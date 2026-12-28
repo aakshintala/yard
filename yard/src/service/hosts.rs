@@ -60,13 +60,7 @@ fn held_up_by(store: &Store, host: &str) -> Result<BTreeSet<TicketId>, StoreErro
 
 /// Every ticket, open or closed, that `yard host forget` took from `host`.
 pub fn forgotten_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
-    let mut found = Vec::new();
-    for ticket in store.list_tickets()? {
-        if dispatcher::forgotten(&store.events(ticket.id)?) == Some(host) {
-            found.push(ticket.id);
-        }
-    }
-    Ok(found)
+    store.forgotten_on(host)
 }
 
 /// Every ticket, open or closed, that `yard ticket mark` moved off `host` and
@@ -74,17 +68,7 @@ pub fn forgotten_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreErr
 /// ticket's (parks.md section 3, "The old host"). A ticket moved back is
 /// placed on `host` again, and the conductor replaces its worktree there.
 pub fn moved_from(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
-    let mut found = Vec::new();
-    for ticket in store.list_tickets()? {
-        let events = store.events(ticket.id)?;
-        let left = events.iter().any(|event| {
-            event.name == dispatcher::PLACEMENT_MOVED && event.payload["from"] == host
-        });
-        if left && dispatcher::placed(&events) != Some(host) {
-            found.push(ticket.id);
-        }
-    }
-    Ok(found)
+    store.moved_from(host)
 }
 
 /// The tickets whose worktrees a registering worker on `host` removes,
@@ -465,7 +449,10 @@ pub fn forget(
     }
     // Held to the end: a worker that registers meanwhile waits, so none
     // renews the lease or takes a job while the tickets are parked.
-    let _registering = shared.workers.registering();
+    let registration = shared.workers.registering(host);
+    let _registering = registration
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if shared.workers.get(host).is_some() {
         return Err(format!("{host}'s worker is connected"));
     }
