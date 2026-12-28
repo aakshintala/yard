@@ -89,6 +89,14 @@ impl SignIn {
     }
 }
 
+/// A session is given, as a sign-in that comes back does.
+#[cfg(test)]
+pub(super) fn given(st: &mut State) {
+    st.signin.signed += 1;
+    st.signin.ended = false;
+    st.signin.open = false;
+}
+
 /// Current session generation: captured when a read starts, and advanced by sign-in or restore.
 pub fn signed(st: &State) -> u64 {
     st.signin.signed

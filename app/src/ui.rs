@@ -608,10 +608,10 @@ impl State {
             _ => None,
         };
         let entries = self.nav.entries().to_vec();
-        let ended = self.signin.ended();
+        let session = (!self.signin.ended()).then(|| signin::signed(self));
         for (i, screen) in &mut self.screens {
             if let Screen::Channel(c) = screen {
-                channel::visit::left(&mut self.pages, c, entries.contains(i), ended);
+                channel::visit::left(&mut self.pages, c, entries.contains(i), session);
             }
         }
         self.screens

@@ -188,6 +188,10 @@ pub struct Channel {
     restore: Option<visit::Scroll>,
     /// The page has been kept since it left the stack.
     stored: bool,
+    /// Its kept older rows are yet to be read again since it was opened (`visit::catch_up`).
+    recheck: bool,
+    /// The session generation its content was read in.
+    session: u64,
     pull_armed: bool,
     pull_busy: bool,
     /// The console its rows were read from: the root's images are read from there.
@@ -261,6 +265,8 @@ impl Channel {
             last: Rc::default(),
             restore: None,
             stored: false,
+            recheck: false,
+            session: 0,
             pull_armed: true,
             pull_busy: false,
             origin: String::new(),
@@ -460,6 +466,7 @@ fn build(st: &mut State, place: Place, bare: bool) -> Channel {
     let nav = home::nav(st).cloned();
     let saved = crate::prefs::get::<Saved>(&st.prefs, &place.key());
     let mut c = Channel::new(place, nav, saved);
+    c.session = super::signin::signed(st);
     if bare {
         c.bare = true;
         c.draft = c.draft.unplaced();
@@ -545,6 +552,7 @@ fn load(st: &mut State, before: Option<i64>) {
     let (Some(handle), Some(origin)) = (st.handle.clone(), st.kept()) else {
         return;
     };
+    let since = super::signin::signed(st);
     let Some(c) = find(st) else {
         return;
     };
@@ -562,6 +570,10 @@ fn load(st: &mut State, before: Option<i64>) {
         }
     }
     let round = c.round;
+    // The oldest and newest kept rows, while the older of them are to be read again.
+    let kept = (before.is_none() && c.recheck)
+        .then(|| Some((c.rows.first()?.id, c.rows.last()?.id)))
+        .flatten();
     // The send this read checks, when there is one.
     let probe = c
         .unsure
@@ -580,6 +592,10 @@ fn load(st: &mut State, before: Option<i64>) {
         };
         if let (Ok(page), None) = (&answer, before) {
             proof.standing = direct::read(&*fetch, &origin, page);
+        }
+        proof.session = since;
+        if let (Ok(page), Some(kept)) = (&answer, kept) {
+            proof.caught = Some(visit::catch_up(&*fetch, &origin, &asked, page, kept));
         }
         handle.update(move |st, _| landed(st, &asked, before, round, answer, proof));
     });
@@ -667,6 +683,15 @@ fn landed(
     let standing = proof.standing;
     match (answer, before) {
         (Ok(mut page), None) => {
+            // What an ended session read is not joined to what this one reads.
+            if std::mem::replace(&mut c.session, proof.session) != proof.session
+                && matches!(c.read, Read::Ready)
+            {
+                c.rows.clear();
+                c.messages.clear();
+                c.next_before = None;
+                c.read = Read::Loading;
+            }
             // The standing topic is the conversation, drawn as its messages, not as an entry.
             c.standing = page.standing;
             let told = page.unread;
@@ -715,11 +740,26 @@ fn landed(
                 .filter(|o| page.topics.iter().all(|r| r.id != o.id))
                 .cloned()
                 .collect();
-            let next = if rows.is_empty() {
+            let mut next = if rows.is_empty() {
                 page.next_before
             } else {
                 c.next_before
             };
+            if let Some(mut caught) = proof.caught {
+                c.recheck = !caught.done;
+                if meets && !caught.rows.is_empty() {
+                    // The pages read again stand for the kept rows from their cursor up.
+                    let from = caught.next.map_or(0, |at| u64::try_from(at).unwrap_or(0));
+                    rows.retain(|r| r.id < from);
+                    if rows.is_empty() {
+                        next = caught.next;
+                    }
+                    caught.rows.retain(|r| {
+                        page.topics.iter().all(|n| n.id != r.id) && Some(r.id) != c.standing
+                    });
+                    rows.append(&mut caught.rows);
+                }
+            }
             // What the console says is read is read here, on the older rows too.
             if let Some(u) = &told {
                 let first = u.oldest.unwrap_or(u64::MAX);

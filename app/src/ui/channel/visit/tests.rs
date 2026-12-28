@@ -111,6 +111,10 @@ fn a_page_left_at_its_foot_returns_to_the_newest_thread() {
     let mut rt = eval(&fake, PHONE);
     leave(&mut rt);
     serve(&fake, 40);
+    fake.serve(
+        "/api/topics?work=eval&state=any&order=started&before=11",
+        crate::fixtures::topics::page(&many(40), "work=eval&before=11"),
+    );
     back_to_eval(&mut rt);
     fresh(&mut rt);
     assert_eq!(channel(&mut rt, |c| c.rows.len()), 40);
@@ -132,6 +136,103 @@ fn older_rows_that_no_longer_meet_the_newest_page_are_dropped_and_read_again() {
         (30, 51, Some(51))
     );
     assert!(has(&rt, "entry-80"), "the reader's thread went: the foot");
+    for before in [51, 21] {
+        let query = format!("work=eval&before={before}");
+        fake.serve(
+            &format!("/api/topics?work=eval&state=any&order=started&before={before}"),
+            crate::fixtures::topics::page(&many(80), &query),
+        );
+    }
+    for rows in [60, 80] {
+        rt.update(|st, _| top_shown(st));
+        until(&mut rt, |st| {
+            st.screens
+                .iter()
+                .any(|(_, s)| matches!(s, Screen::Channel(c) if c.rows.len() == rows))
+        });
+    }
+    assert_eq!(ids(&mut rt), (1..=80).collect::<Vec<u64>>());
+}
+
+fn ids(rt: &mut Runtime<State>) -> Vec<u64> {
+    channel(rt, |c| c.rows.iter().map(|r| r.id).collect())
+}
+
+/// `n` threads, each changed by `set`.
+fn threads(n: i64, set: impl Fn(u64, &mut serde_json::Value)) -> String {
+    let mut all: serde_json::Value = serde_json::from_str(&many(n)).unwrap();
+    for t in all["topics"].as_array_mut().unwrap() {
+        let id = t["id"].as_u64().unwrap();
+        set(id, t);
+    }
+    all.to_string()
+}
+
+#[test]
+fn a_return_reads_which_older_threads_were_read_elsewhere() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = eval(&fake, PHONE);
+    leave(&mut rt);
+    // Only the oldest and the fourth stay unread.
+    let now = threads(35, |id, t| t["unread"] = (id == 1 || id == 4).into());
+    fake.serve(EVAL, crate::fixtures::topics::page(&now, "work=eval"));
+    fake.serve(OLDER, crate::fixtures::topics::page(&now, "work=eval&before=6"));
+    back_to_eval(&mut rt);
+    fresh(&mut rt);
+    assert_eq!(channel(&mut rt, |c| c.unseen()), vec![1, 4]);
+    assert_eq!(ids(&mut rt), (1..=35).collect::<Vec<u64>>());
+}
+
+#[test]
+fn a_page_trimmed_to_fit_pages_back_with_no_gap() {
+    let fake = Arc::new(Fake::console());
+    // Five older threads of 4 MiB each, in a field that is not drawn: two must go.
+    let big = threads(35, |id, t| {
+        t["unread"] = false.into();
+        if id <= 5 {
+            t["state"] = "x".repeat(4 << 20).into();
+        }
+    });
+    fake.serve(EVAL, crate::fixtures::topics::page(&big, "work=eval"));
+    fake.serve(OLDER, crate::fixtures::topics::page(&big, "work=eval&before=6"));
+    let mut rt = opened(&fake, PHONE, "channel-eval");
+    rt.update(|st, _| top_shown(st));
+    until(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Channel(c) if c.rows.len() == 35))
+    });
+    frames(&mut rt);
+    leave(&mut rt);
+    fake.serve(
+        "/api/topics?work=eval&state=any&order=started&before=3",
+        crate::fixtures::topics::page(&big, "work=eval&before=3"),
+    );
+    back_to_eval(&mut rt);
+    fresh(&mut rt);
+    assert_eq!(ids(&mut rt), (3..=35).collect::<Vec<u64>>());
+    rt.update(|st, _| top_shown(st));
+    until(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Channel(c) if c.next_before.is_none()))
+    });
+    assert_eq!(ids(&mut rt), (1..=35).collect::<Vec<u64>>());
+}
+
+#[test]
+fn a_page_open_while_the_session_ended_keeps_nothing_of_it() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = eval(&fake, PHONE);
+    rt.update(|st, _| {
+        crate::ui::signin::refused(st, Box::new(|_, _| {}));
+        crate::ui::signin::given(st);
+    });
+    leave(&mut rt);
+    fake.fail_reads(EVAL, Some(500));
+    tap(&mut rt, "channel-eval");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(channel(&mut rt, |c| c.rows.len()), 0);
 }
 
 #[test]
@@ -204,4 +305,34 @@ fn a_direct_page_returns_as_left_and_a_link_to_a_post_still_goes_to_it() {
         let [_, y, _, h] = rect(&rt, "message-140");
         assert!(y >= 0.0 && y + h <= size.1, "{size:?}: the linked post");
     }
+}
+
+#[test]
+fn a_trimmed_direct_conversation_is_whole_again_on_return() {
+    let fake = Arc::new(Fake::console());
+    direct::serve(&fake, &direct::fifty());
+    // Five messages of 4 MiB each, in a field that is not drawn.
+    let mut topic: serde_json::Value =
+        serde_json::from_str(&direct::standing(&direct::fifty())).unwrap();
+    for post in topic["posts"].as_array_mut().unwrap() {
+        if post["id"].as_u64().is_some_and(|id| (91..=95).contains(&id)) {
+            post["repo"] = "x".repeat(4 << 20).into();
+        }
+    }
+    fake.serve("/api/topics/90", topic.to_string());
+    let mut rt = direct::opened(&fake, PHONE);
+    let ids = |rt: &mut Runtime<State>| -> Vec<u64> {
+        channel(rt, |c| c.messages.iter().map(|m| m.id).collect())
+    };
+    leave(&mut rt);
+    fake.fail_reads("/api/direct/coordinator", Some(500));
+    tap(&mut rt, "role-coordinator");
+    fresh(&mut rt);
+    assert!(ids(&mut rt).len() < 50, "the kept copy was trimmed");
+    fake.fail_reads("/api/direct/coordinator", None);
+    rt.update(|st, _| {
+        tick(st);
+    });
+    fresh(&mut rt);
+    assert_eq!(ids(&mut rt), (91..=140).collect::<Vec<u64>>());
 }
