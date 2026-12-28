@@ -569,7 +569,7 @@ A role's status sheet. Fixture: `fixtures/roles/*.json`. Unknown role: 404.
 | `posts[].decision` | object or null | For a decision post | |
 | `posts[].decision.id` | string or null | Decision id | the first `D-<ticket>-<n>` in the post's body that the decisions table holds; `null` when it names none (a decision with no ticket has no id in the store) |
 | `posts[].decision.ratified_by` | string or null | Ratifying role | decisions.ratified_by of that decision |
-| `posts[].decision.ratified_at` | ms or null | When ratified | decisions.ratified_at |
+| `posts[].decision.ratified_at` | ms or null | Stored ratification time in milliseconds; null when unratified | decisions.ratified_at of that decision |
 | `lessons[].id` | string | `L-<id>` | lessons.id; live lessons only, by id |
 | `lessons[].kind` | `command`, `quirk`, `fact` | Kind | lessons.kind |
 | `lessons[].scope` | string[] | Its scopes as written, sorted: `always`, `repo:<owner/name>`, `tool:<name>`, `kind:<subject kind>`, `park:<reason>`, `ticket:t-<n>` | lesson_scopes.scope |
