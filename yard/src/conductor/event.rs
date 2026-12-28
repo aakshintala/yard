@@ -1115,6 +1115,22 @@ pub enum Event {
         message: String,
         count: u32,
     },
+    /// The exact input of a merge-check attempt, recorded before starting
+    /// or collecting its job (including a receipt hit). `main` is the fetched
+    /// base commit, `assumed_tree` the base plus the ordered predecessors,
+    /// and `tree` the tree checked at `commit` after adding `head`.
+    /// Predecessors identify a ticket's merge visit by its enqueue event
+    /// sequence, not its claim generation. Serial checks have none.
+    /// This is evidence, not permission to merge or a check verdict.
+    #[serde(rename = "merge_check.assumed")]
+    MergeCheckAssumed {
+        head: CommitSha,
+        main: Option<CommitSha>,
+        assumed_tree: Option<String>,
+        commit: CommitSha,
+        tree: String,
+        predecessors: Vec<(TicketId, i64)>,
+    },
     /// The repo's `merge_check` failed at the merge step on `commit`, the
     /// pushed head merged with the base branch's `base` as fetched then (`None`
     /// when the branch already held the base's head, and `commit` is the pushed

@@ -3,6 +3,58 @@
 use super::*;
 use crate::store::testing::{store, ticket};
 
+/// Restarting the daemon must not let a later arrival overtake ready work.
+#[test]
+fn merge_visits_and_predecessors_survive_reopening_the_store() {
+    let dir = crate::testing::temp_path("merge-queue-restart");
+    std::fs::create_dir_all(&dir).unwrap();
+    let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let path = dir.join("yard.db");
+    let first = Store::open(&path, clock.clone()).unwrap();
+    let holder = ticket(&first, "holder", &[]).id;
+    let older = ticket(&first, "older", &[]).id;
+    let later = ticket(&first, "later", &[]).id;
+    let repo = "example/widgets";
+    let lease = Duration::from_secs(60);
+    assert_eq!(
+        first.take_merge_lock(repo, holder, "a", lease).unwrap(),
+        None
+    );
+    assert_eq!(
+        first.take_merge_lock(repo, older, "b", lease).unwrap(),
+        Some(holder)
+    );
+    assert_eq!(
+        first.take_merge_lock(repo, later, "c", lease).unwrap(),
+        Some(holder)
+    );
+    let before = first.merge_predecessors(repo, later).unwrap();
+    assert_eq!(
+        before.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        vec![holder, older]
+    );
+    assert!(first.merge_predecessors(repo, holder).unwrap().is_empty());
+    drop(first);
+    let reopened = Store::open(&path, clock).unwrap();
+    assert_eq!(reopened.merge_predecessors(repo, later).unwrap(), before);
+    reopened.release_merge_lock(repo, holder, "a").unwrap();
+    assert_eq!(
+        reopened.take_merge_lock(repo, later, "c", lease).unwrap(),
+        Some(older)
+    );
+    assert_eq!(
+        reopened.take_merge_lock(repo, older, "b", lease).unwrap(),
+        None
+    );
+    reopened.release_merge_lock(repo, older, "b").unwrap();
+    assert_eq!(
+        reopened.take_merge_lock(repo, later, "c", lease).unwrap(),
+        None
+    );
+    drop(reopened);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A disappeared lane must not stop every healthy lane in the repo, but a
 /// reclaimed ticket keeps its original place among the eligible waiters.
 #[test]
@@ -67,6 +119,46 @@ fn an_expired_waiter_is_skipped_until_its_lane_reclaims_it() {
     );
 }
 
+/// Recovering a check must not make its predecessor visit look like new work.
+#[test]
+fn an_unread_checks_visit_identity_survives_a_replacement_claim() {
+    let (store, clock) = store();
+    let lease = Duration::from_secs(60);
+    let repo = "example/widgets";
+    let first = ticket(&store, "first", &[]).id;
+    let later = ticket(&store, "later", &[]).id;
+    store.claim(first, "old", lease).unwrap();
+    let run = store.start_run(first, "test-host").unwrap();
+    assert_eq!(
+        store.take_merge_lock(repo, first, "old", lease).unwrap(),
+        None
+    );
+    assert_eq!(
+        store.take_merge_lock(repo, later, "later", lease).unwrap(),
+        Some(first)
+    );
+    let before = store.merge_predecessors(repo, later).unwrap();
+    assert_eq!(
+        before.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        vec![first]
+    );
+    let job = store.new_job(run, first, JobKind::Check).unwrap();
+    store.set_job_handle(job.id, "unread-check").unwrap();
+    store
+        .append_event(first, "job.started", &serde_json::json!({"job": job.id.0}))
+        .unwrap();
+    store.release_merge_lock(repo, first, "old").unwrap();
+    clock.advance(lease);
+    store.claim(first, "replacement", lease).unwrap();
+    assert_eq!(
+        store
+            .take_merge_lock(repo, first, "replacement", lease)
+            .unwrap(),
+        None
+    );
+    assert_eq!(store.merge_predecessors(repo, later).unwrap(), before);
+}
+
 #[test]
 fn an_unread_check_on_an_expired_lane_does_not_stop_healthy_lanes() {
     let (store, clock) = store();
@@ -95,6 +187,7 @@ fn an_unread_check_on_an_expired_lane_does_not_stop_healthy_lanes() {
         .release_merge_lock(repo, lost, "disconnected")
         .unwrap();
     clock.advance(lease);
+    assert!(store.merge_predecessors(repo, healthy).unwrap().is_empty());
     assert_eq!(
         store
             .take_merge_lock(repo, healthy, "healthy", lease)

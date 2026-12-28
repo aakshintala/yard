@@ -295,6 +295,7 @@ impl Conductor<'_> {
         if !holds_base && self.move_head_first(ticket.id, facts, worktree, pushed)? {
             return Ok(false);
         }
+        let fetched_base = base.cloned();
         let merged = if resuming {
             // Keep the exact commit the unread check judged, not a newly
             // timestamped merge of the same parents that would discard it.
@@ -339,10 +340,37 @@ impl Conductor<'_> {
         // on the tree alone (it runs clippy only when main is not in the
         // head, and passes a clippy failure main has too): a merge is keyed
         // by both parents as well.
-        let merged_of = match &base {
+        let mut merged_of = match &base {
             Some(main) => vec![format!("head {}", pushed.0), format!("main {}", main.0)],
             None => Vec::new(),
         };
+        // Persist the input before the runner can leave an unread job. In
+        // serial mode the assumed base is main, never another queued ticket.
+        let main = base.as_ref().or(fetched_base.as_ref());
+        let assumption = Event::MergeCheckAssumed {
+            head: pushed.clone(),
+            main: main.cloned(),
+            assumed_tree: main.map(|main| self.git.tree(worktree, main)).transpose()?,
+            commit: commit.clone(),
+            tree: self.git.tree(worktree, &commit)?,
+            predecessors: self.store.merge_predecessors(&ticket.repo, ticket.id)?,
+        };
+        if let Event::MergeCheckAssumed {
+            assumed_tree,
+            predecessors,
+            ..
+        } = &assumption
+        {
+            merged_of.push(format!(
+                "assumed_tree={}",
+                assumed_tree.as_deref().unwrap_or_default()
+            ));
+            merged_of.push(format!(
+                "predecessors={}",
+                serde_json::to_string(predecessors).map_err(StoreError::Json)?
+            ));
+        }
+        self.append(ticket.id, &assumption)?;
         let receipt = match self.git.changed(worktree)? {
             true => None,
             false => self.receipt_key(ticket, worktree, &commit, Some((command, &merged_of)))?,

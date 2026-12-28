@@ -272,7 +272,8 @@ impl Facts {
                 Event::MergeSent { .. }
                 | Event::MergeAnswered { .. }
                 | Event::MergeHeadMoving { .. }
-                | Event::MergeHeadMoved { .. } => {}
+                | Event::MergeHeadMoved { .. }
+                | Event::MergeCheckAssumed { .. } => {}
                 Event::Parked(_)
                 | Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
@@ -1752,6 +1753,7 @@ impl Facts {
                 }
                 // The `check.failed` or park that follows it decides.
                 Event::MergeCheckFailed { .. }
+                | Event::MergeCheckAssumed { .. }
                 // The merge recorded with it moved the head.
                 | Event::MigrationRenumbered { .. }
                 | Event::FlakeSeen { .. }

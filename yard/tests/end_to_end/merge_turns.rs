@@ -60,6 +60,19 @@ fn a_temporary_merge_check_is_collected_without_remerging_unless_the_base_moved(
             sha("temporary-merge")
         );
         assert_eq!(merge_checks(&world).len(), 1);
+        let inputs = world.store.events(ticket).unwrap();
+        let input = inputs
+            .iter()
+            .rev()
+            .find(|event| event.name == "merge_check.assumed")
+            .unwrap();
+        let input = Event::from_row(input).unwrap();
+        assert!(
+            matches!(input, Event::MergeCheckAssumed { head, main: Some(main), commit, tree, assumed_tree: Some(assumed), predecessors }
+            if head == sha(&pushed) && main == sha("base-before")
+                && commit == sha("temporary-merge") && tree == "tree-temporary-merge"
+                && assumed == "tree-base-before" && predecessors.is_empty())
+        );
 
         let base = if moved { "base-after" } else { "base-before" };
         world.code_host.queue_base_heads(&[base, base]);

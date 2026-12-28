@@ -398,6 +398,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         }
         Event::MergeHeadMoved { .. } => "Branch moved past a merge with no answer".to_string(),
         Event::MergeRefused { count, .. } => format!("GitHub refused the merge ({count})"),
+        Event::MergeCheckAssumed { .. } => "Merge check input recorded".to_string(),
         Event::MergeCheckFailed { .. } => "Merge check failed".to_string(),
         Event::MigrationRenumbered { from, to, .. } => {
             format!("Migration {from} renumbered to {to}")

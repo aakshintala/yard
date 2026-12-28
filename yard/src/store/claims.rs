@@ -7,8 +7,8 @@
 //!
 //! Edit it for: Leases, sweep path claims.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -18,99 +18,7 @@ use super::{Store, StoreError, TicketState};
 use crate::ports::job_runner::JobKind;
 use crate::types::{LockWatch, TicketId, Timestamp};
 
-/// Process-local turn order, shared by every connection to the same store.
-#[derive(Default)]
-pub(super) struct MergeWaiters(HashMap<String, VecDeque<MergeWaiter>>);
-
-struct MergeWaiter {
-    ticket: TicketId,
-    had_claim: bool,
-    event_seq: i64,
-}
-
-pub(super) fn merge_waiters(conn: &Connection, instance: u64) -> Arc<Mutex<MergeWaiters>> {
-    static STORES: OnceLock<Mutex<HashMap<String, Weak<Mutex<MergeWaiters>>>>> = OnceLock::new();
-    let key = match conn.path() {
-        Some(path) if !path.is_empty() => path.to_string(),
-        _ => format!("memory:{instance}"),
-    };
-    let mut stores = STORES
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    stores.retain(|_, state| state.strong_count() != 0);
-    if let Some(state) = stores.get(&key).and_then(Weak::upgrade) {
-        return state;
-    }
-    let state = Arc::new(Mutex::new(MergeWaiters::default()));
-    stores.insert(key, Arc::downgrade(&state));
-    state
-}
-
-impl Store {
-    /// Whether an enqueued ticket is still on the same merge visit.
-    /// Claim generations change between passes; they do not define a turn.
-    fn merge_waiter_eligible(
-        &self,
-        waiter: &MergeWaiter,
-        now: Timestamp,
-    ) -> Result<bool, StoreError> {
-        let valid: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM tickets t WHERE t.id = ?1 AND t.state = 'open'
-                AND NOT EXISTS (SELECT 1 FROM events e WHERE e.ticket_id = t.id
-                    AND e.seq > ?2 AND e.name IN ('parked', 'spend.stopped', 'check.failed',
-                        'job.started', 'push.done', 'head.adopted', 'ticket.closed',
-                        'ticket.placed', 'review.asked_again', 'wait_ci.rerun',
-                        'wait_ci.merged_main', 'wait_ci.merged_main_before_rerun',
-                        'second_review.due', 'close.requested', 'merge.repair_started',
-                        'worktree.moved'))) ",
-            params![waiter.ticket.0, waiter.event_seq],
-            |row| row.get(0),
-        )?;
-        Ok(valid
-            && !self.is_held_at(waiter.ticket, now)?
-            && self.merge_hold(waiter.ticket)?.is_none()
-            && self.open_blockers(waiter.ticket)?.is_empty()
-            && !self.stopped_by_owner(waiter.ticket)?
-            && !self.merge_waiting_on_overlap(waiter.ticket)?)
-    }
-
-    /// The latest overlap event decides whether another merge must go first.
-    fn merge_waiting_on_overlap(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        Ok(self.conn.query_row(
-            "SELECT COALESCE((SELECT name = 'merge.overlap_wait' FROM events
-             WHERE ticket_id = ?1 AND name IN ('merge.overlap_wait', 'merge.overlap_done')
-             ORDER BY seq DESC LIMIT 1), 0)",
-            [ticket.0],
-            |row| row.get(0),
-        )?)
-    }
-
-    fn new_merge_waiter(
-        &self,
-        ticket: TicketId,
-        _now: Timestamp,
-    ) -> Result<MergeWaiter, StoreError> {
-        // A released claim leaves no row; a lane's run still distinguishes
-        // it from a caller which has never used claims at all.
-        let had_claim: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM claims WHERE ticket_id = ?1)
-                 OR EXISTS (SELECT 1 FROM runs WHERE ticket_id = ?1)",
-            [ticket.0],
-            |row| row.get(0),
-        )?;
-        let event_seq = self.conn.query_row(
-            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE ticket_id = ?1",
-            [ticket.0],
-            |row| row.get(0),
-        )?;
-        Ok(MergeWaiter {
-            ticket,
-            had_claim,
-            event_seq,
-        })
-    }
-}
+use super::merge_queue::save_merge_queue;
 
 /// Whether the current opening has a pushed or adopted head.
 pub(crate) fn blocker_allows_pass(events: &[super::EventRow]) -> bool {
@@ -580,11 +488,8 @@ impl Store {
             tx.commit()?;
             return Ok(None);
         }
-        let mut waiters = self
-            .merge_waiters
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let queue = waiters.0.entry(repo.to_string()).or_default();
+        let mut saved = self.merge_queue(repo)?;
+        let queue = &mut saved;
         // Retain order while dropping tickets which have left this merge visit.
         let mut kept = VecDeque::new();
         while let Some(mut waiter) = queue.pop_front() {
@@ -598,50 +503,21 @@ impl Store {
             if other != ticket.0 && !queue.iter().any(|waiter| waiter.ticket == ticket) {
                 queue.push_back(self.new_merge_waiter(ticket, now)?);
             }
+            save_merge_queue(&tx, repo, queue)?;
+            tx.commit()?;
             return Ok(Some(TicketId(other)));
         }
         // An interrupted pass's check is still this repo's current turn.
         // Read it before admitting another waiter, even after its lease died.
-        let recovering: Option<i64> = tx
-            .query_row(
-                "SELECT l.ticket_id FROM merge_locks l JOIN tickets t ON t.id = l.ticket_id
-             WHERE l.repo = ?1 AND t.state = 'open' AND EXISTS (
-                 SELECT 1 FROM jobs j JOIN runs r ON r.id = j.run_id
-                 WHERE r.ticket_id = l.ticket_id AND j.kind = 'check'
-                   AND j.ended_at IS NULL AND j.handle IS NOT NULL
-                   AND NOT EXISTS (SELECT 1 FROM events e
-                     WHERE e.ticket_id = l.ticket_id AND e.seq > COALESCE(
-                       (SELECT MAX(s.seq) FROM events s WHERE s.ticket_id = l.ticket_id
-                         AND s.name = 'job.started' AND json_extract(s.payload, '$.job') = j.id),
-                       r.after_seq, 0)
-                     AND e.name IN ('parked', 'spend.stopped', 'check.failed',
-                       'push.done', 'head.adopted', 'ticket.closed', 'ticket.placed',
-                       'review.asked_again', 'wait_ci.rerun', 'wait_ci.merged_main',
-                       'wait_ci.merged_main_before_rerun', 'second_review.due',
-                       'close.requested', 'merge.repair_started', 'worktree.moved')))",
-                [repo],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let recovering = match recovering.map(TicketId) {
-            Some(id)
-                if self.is_claimed(id)?
-                    && !self.is_held_at(id, now)?
-                    && self.merge_hold(id)?.is_none()
-                    && self.open_blockers(id)?.is_empty()
-                    && !self.stopped_by_owner(id)?
-                    && !self.merge_waiting_on_overlap(id)? =>
-            {
-                Some(id.0)
-            }
-            _ => None,
-        };
+        let recovering = self.recovering_merge_turn(repo, now)?;
         if let Some(other) = recovering
             && other != ticket.0
         {
             if !queue.iter().any(|waiter| waiter.ticket == ticket) {
                 queue.push_back(self.new_merge_waiter(ticket, now)?);
             }
+            save_merge_queue(&tx, repo, queue)?;
+            tx.commit()?;
             return Ok(Some(TicketId(other)));
         }
         // Keep an expired waiter's place, but skip it until it has a live
@@ -649,14 +525,7 @@ impl Store {
         // that cannot get a lane (or whose worker is disconnected).
         let mut first = None;
         for waiter in queue.iter() {
-            let unstarted_check: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM jobs j JOIN runs r ON r.id = j.run_id
-                 WHERE r.ticket_id = ?1 AND j.kind = 'check'
-                   AND j.ended_at IS NULL AND j.handle IS NULL)",
-                [waiter.ticket.0],
-                |row| row.get(0),
-            )?;
-            if (!waiter.had_claim || self.is_claimed(waiter.ticket)?) && !unstarted_check {
+            if self.merge_waiter_ready(waiter)? {
                 first = Some(waiter.ticket);
                 break;
             }
@@ -668,6 +537,8 @@ impl Store {
             if !queue.iter().any(|waiter| waiter.ticket == ticket) {
                 queue.push_back(self.new_merge_waiter(ticket, now)?);
             }
+            save_merge_queue(&tx, repo, queue)?;
+            tx.commit()?;
             return Ok(Some(first));
         }
         let caller = self.new_merge_waiter(ticket, now)?;
@@ -681,15 +552,30 @@ impl Store {
             if !queue.iter().any(|waiter| waiter.ticket == ticket) {
                 queue.push_back(caller);
             }
+            save_merge_queue(&tx, repo, queue)?;
+            tx.commit()?;
             return Ok(Some(ticket));
         }
+        let visit_seq = if recovering == Some(ticket.0) {
+            tx.query_row(
+                "SELECT visit_seq FROM merge_locks WHERE repo = ?1",
+                [repo],
+                |row| row.get(0),
+            )?
+        } else {
+            queue
+                .iter()
+                .find(|waiter| waiter.ticket == ticket)
+                .map_or(caller.event_seq, |waiter| waiter.event_seq)
+        };
         tx.execute(
-            "INSERT OR REPLACE INTO merge_locks (repo, ticket_id, holder, expires_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![repo, ticket.0, holder, now.plus(lease).0],
+            "INSERT OR REPLACE INTO merge_locks (repo, ticket_id, holder, expires_at, visit_seq)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![repo, ticket.0, holder, now.plus(lease).0, visit_seq],
         )?;
-        tx.commit()?;
         queue.retain(|waiter| waiter.ticket != ticket);
+        save_merge_queue(&tx, repo, queue)?;
+        tx.commit()?;
         Ok(None)
     }
 
