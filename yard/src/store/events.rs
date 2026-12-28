@@ -344,6 +344,24 @@ impl Store {
         Ok((events, bytes))
     }
 
+    /// The payload of a ticket's latest event called `name`.
+    pub fn last_event_named(
+        &self,
+        ticket: TicketId,
+        name: &str,
+    ) -> Result<Option<serde_json::Value>, StoreError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT payload FROM events WHERE ticket_id = ?1 AND name = ?2
+             ORDER BY seq DESC LIMIT 1",
+        )?;
+        let mut rows = statement.query(rusqlite::params![ticket.0, name])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let payload: String = row.get(0)?;
+        Ok(Some(serde_json::from_str(&payload)?))
+    }
+
     /// The last `most` of a ticket's events, oldest first.
     pub fn last_events(&self, ticket: TicketId, most: usize) -> Result<Vec<EventRow>, StoreError> {
         self.ticket(ticket)?;
