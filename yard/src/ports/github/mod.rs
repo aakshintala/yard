@@ -692,6 +692,12 @@ pub trait GitHub {
         status: ReviewStatus,
     ) -> Result<(), PortError>;
 
+    /// The PR's body as GitHub shows it now. `None` when the adapter cannot
+    /// read one.
+    fn pr_body(&self, _repo: &str, _pr: PrNumber) -> Result<Option<String>, PortError> {
+        Ok(None)
+    }
+
     /// Set the PR's body to `body`. Idempotent: the same body twice leaves the
     /// PR as once.
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError>;
@@ -1386,6 +1392,10 @@ impl GitHub for ForTicket<'_> {
         status: ReviewStatus,
     ) -> Result<(), PortError> {
         self.scoped(|github| github.post_status(repo, commit, status))
+    }
+
+    fn pr_body(&self, repo: &str, pr: PrNumber) -> Result<Option<String>, PortError> {
+        self.scoped(|github| github.pr_body(repo, pr))
     }
 
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {

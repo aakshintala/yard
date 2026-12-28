@@ -236,10 +236,7 @@ impl Conductor<'_> {
         if let Some(pr) = pr
             && (had_note || !posted.forgiven.is_empty())
         {
-            let body = self.pr_body(ticket, None)?;
-            self.code_host
-                .for_ticket(ticket.id)
-                .set_pr_body(&ticket.repo, pr, &body)?;
+            self.write_pr_body(ticket, pr, None)?;
         }
         Ok(())
     }

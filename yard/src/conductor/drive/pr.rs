@@ -597,10 +597,28 @@ impl Conductor<'_> {
         &self,
         ticket: &Ticket,
         repairs: Option<&str>,
-    ) -> Result<String, ConductorError> {
-        self.with_pr_parts(ticket, repairs, |_, parts| {
-            describe::render(&self.started().pr_template(), parts)
+        open: Option<PrNumber>,
+    ) -> Result<(String, PrWritten), ConductorError> {
+        self.with_pr_parts(ticket, repairs, open, |_, parts, written| {
+            let body = describe::render(&self.started().pr_template(), parts);
+            (body, written)
         })
+    }
+
+    /// Write `pr`'s body, keeping the sections edited on it, and record
+    /// what the handoff gave for them.
+    pub(super) fn write_pr_body(
+        &self,
+        ticket: &Ticket,
+        pr: PrNumber,
+        repairs: Option<&str>,
+    ) -> Result<(), ConductorError> {
+        let (body, written) = self.pr_body(ticket, repairs, Some(pr))?;
+        self.code_host
+            .for_ticket(ticket.id)
+            .set_pr_body(&ticket.repo, pr, &body)?;
+        self.store.set_pr_written(ticket.id, &written)?;
+        Ok(())
     }
 
     /// The squash commit's title, `<PR title> (#N)`, and message, from the
@@ -616,14 +634,19 @@ impl Conductor<'_> {
         step: Step,
     ) -> Result<Squash, Halt> {
         let repairs = (!facts.repairs.is_empty()).then(|| merge_note(&facts.repairs));
-        let (current, body, message) =
-            self.with_pr_parts(ticket, repairs.as_deref(), |ticket, parts| {
+        let (current, body, message, written) = self.with_pr_parts(
+            ticket,
+            repairs.as_deref(),
+            Some(pr),
+            |ticket, parts, written| {
                 (
                     ticket.clone(),
                     describe::render(&self.started().pr_template(), parts),
                     describe::squash_message(&self.started().pr_template(), parts),
+                    written,
                 )
-            })?;
+            },
+        )?;
         let title = self.pr_title(&current, step)?;
         // The repo's `commit_message` is the whole subject; unset, it is
         // `<PR title> (#N)` (repos.md section 2, D-655-1).
@@ -634,6 +657,7 @@ impl Conductor<'_> {
         let github = self.code_host.for_ticket(ticket.id);
         github.set_pr_title(&ticket.repo, pr, &title)?;
         github.set_pr_body(&ticket.repo, pr, &body)?;
+        self.store.set_pr_written(ticket.id, &written)?;
         Ok(Squash {
             title: describe::unlink_closing(&subject).to_string(),
             message,
@@ -678,12 +702,16 @@ impl Conductor<'_> {
             })
     }
 
-    /// `make` given the ticket as stored now and the parts of its PR body.
+    /// `make` given the ticket as stored now, the parts of its PR body and
+    /// what the handoff gives for the sections a person may edit. A section
+    /// of the `open` PR stands while the handoff's text for it is the one
+    /// last written.
     pub(super) fn with_pr_parts<T>(
         &self,
         ticket: &Ticket,
         repairs: Option<&str>,
-        make: impl FnOnce(&Ticket, &describe::Parts<'_>) -> T,
+        open: Option<PrNumber>,
+        make: impl FnOnce(&Ticket, &describe::Parts<'_>, PrWritten) -> T,
     ) -> Result<T, ConductorError> {
         // The ticket read at the pass's start may be an edit behind.
         let ticket = &self.store.ticket(ticket.id)?;
@@ -770,6 +798,28 @@ impl Conductor<'_> {
             ..
         } = Facts::fold(&self.events(ticket.id)?);
         let forgiven = self.forgiven_note(ticket.id)?;
+        let written = PrWritten {
+            changed: describe::block(&changed),
+            check: describe::block(&check),
+        };
+        let (mut changed_edit, mut check_edit) = (None, None);
+        // A PR that cannot be read is written as if nobody had edited it.
+        if let Some(pr) = open
+            && let Some(last) = self.store.pr_written(ticket.id)?
+            && let Ok(Some(body)) = self
+                .code_host
+                .for_ticket(ticket.id)
+                .pr_body(&ticket.repo, pr)
+        {
+            let template = self.started().pr_template();
+            let kept = |name: &str, new: &str, last: &str| {
+                (new == last)
+                    .then(|| template.section_in(&body, name))
+                    .flatten()
+            };
+            changed_edit = kept("changed", &written.changed, &last.changed);
+            check_edit = kept("check", &written.check, &last.check);
+        }
         Ok(make(
             ticket,
             &describe::Parts {
@@ -777,6 +827,8 @@ impl Conductor<'_> {
                 ticket_body: &ticket.body,
                 changed,
                 check,
+                changed_edit,
+                check_edit,
                 left_out,
                 weakened,
                 why_no_test,
@@ -787,6 +839,7 @@ impl Conductor<'_> {
                 forgiven: forgiven.as_deref(),
                 note: None,
             },
+            written,
         ))
     }
 
@@ -797,11 +850,7 @@ impl Conductor<'_> {
             return Ok(());
         };
         let repairs = (!facts.repairs.is_empty()).then(|| merge_note(&facts.repairs));
-        let body = self.pr_body(ticket, repairs.as_deref())?;
-        self.code_host
-            .for_ticket(ticket.id)
-            .set_pr_body(&ticket.repo, pr, &body)?;
-        Ok(())
+        self.write_pr_body(ticket, pr, repairs.as_deref())
     }
 
     /// Whether the ticket has a role or owner decision, which its PR body

@@ -164,6 +164,41 @@ impl PrTemplate {
             .any(|piece| matches!(piece, Piece::Part(index) if PLACEHOLDERS[*index] == name))
     }
 
+    /// What `body` holds now under the heading this template puts over
+    /// `{name}`, up to the next heading of that level or above. `None` when
+    /// the template does not give the part a section of its own, or `body`
+    /// has no such heading or nothing under it.
+    pub fn section_in(&self, body: &str, name: &str) -> Option<String> {
+        let blank = |line: &&Vec<Piece>| {
+            line.iter()
+                .all(|piece| matches!(piece, Piece::Text(text) if text.trim().is_empty()))
+        };
+        let heading = |line: &Vec<Piece>| match line.as_slice() {
+            [Piece::Text(text)] if text.starts_with('#') => Some(text.trim_end().to_string()),
+            _ => None,
+        };
+        let at = self.lines.iter().position(
+            |line| matches!(line.as_slice(), [Piece::Part(index)] if PLACEHOLDERS[*index] == name),
+        )?;
+        let title = heading(self.lines[..at].iter().rev().find(|line| !blank(line))?)?;
+        // Text of the template's own after the part would be read as an edit.
+        if let Some(next) = self.lines[at + 1..].iter().find(|line| !blank(line)) {
+            heading(next)?;
+        }
+        let level = |line: &str| line.len() - line.trim_start_matches('#').len();
+        let mut lines = body.lines().map(str::trim_end);
+        lines.find(|line| *line == title)?;
+        let section: Vec<&str> = lines
+            .take_while(|line| {
+                let found = level(line);
+                !(found > 0 && found <= level(&title) && line[found..].starts_with(' '))
+            })
+            .collect();
+        let section = section.join("\n");
+        let section = section.trim_start_matches('\n').trim_end();
+        (!section.is_empty()).then(|| section.to_string())
+    }
+
     /// The body, each placeholder given its part's text by `part`. A line
     /// holding only a placeholder whose part is empty (blank or only
     /// whitespace) is removed, and so is the nearest non-blank line above
