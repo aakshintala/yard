@@ -6,9 +6,11 @@ use super::*;
 #[test]
 fn ten_live_jobs_need_only_one_process_look() {
     const CHILD: &str = "YARD_BATCH_LOOK_CHILD";
+    // hermetic: the parent sets this marker for the child.
     if std::env::var_os(CHILD).is_some() {
         let dir = temp_dir("batch-look-child");
         let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+        // hermetic: the parent passes the lock it just made.
         let lock = std::env::var("YARD_BATCH_LOOK_LOCK").unwrap();
         for n in 1..=10 {
             locked_check(&config.state, &format!("t-{n}-check-1-1"), &lock);
@@ -23,18 +25,168 @@ fn ten_live_jobs_need_only_one_process_look() {
     let dir = temp_dir("batch-look");
     let ps = dir.join("ps");
     let count = dir.join("count");
-    fs::write(&ps, "#!/bin/sh\necho look >> \"$YARD_BATCH_LOOK_COUNT\"\nexec /bin/ps \"$@\"\n").unwrap();
+    fs::write(
+        &ps,
+        "#!/bin/sh\necho look >> \"$YARD_BATCH_LOOK_COUNT\"\nexec /bin/ps \"$@\"\n",
+    )
+    .unwrap();
     fs::set_permissions(&ps, fs::Permissions::from_mode(0o755)).unwrap();
+    // hermetic: the child prepends its ps wrapper to the inherited tool path.
     let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
     let pid = std::process::id();
-    let lock = format!("{pid} {}", crate::ports::job_runner::live::process_start(pid).unwrap());
+    let lock = format!(
+        "{pid} {}",
+        crate::ports::job_runner::live::process_start(pid).unwrap()
+    );
     let result = crate::testing::command(std::env::current_exe().unwrap())
-        .args(["--exact", "worker::tests::lost_jobs::ten_live_jobs_need_only_one_process_look"])
-        .env(CHILD, "1").env("YARD_BATCH_LOOK_LOCK", lock).env("YARD_BATCH_LOOK_COUNT", &count).env("PATH", path)
-        .output().unwrap();
-    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
-    let looks = fs::read_to_string(count).unwrap_or_default().lines().count();
+        .args([
+            "--exact",
+            "worker::tests::lost_jobs::ten_live_jobs_need_only_one_process_look",
+        ])
+        .env(CHILD, "1")
+        .env("YARD_BATCH_LOOK_LOCK", lock)
+        .env("YARD_BATCH_LOOK_COUNT", &count)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let looks = fs::read_to_string(count)
+        .unwrap_or_default()
+        .lines()
+        .count();
     assert!(looks <= 1, "ten live jobs started {looks} ps processes");
+}
+
+/// An idle look must not reread logs or start a process per job. The same
+/// measurement covers one job, ten jobs, and ten-times-longer logs.
+#[cfg(target_os = "linux")]
+#[test]
+fn idle_jobs_have_one_process_look_and_read_no_log_bytes() {
+    const CHILD: &str = "YARD_IDLE_SCALE_CHILD";
+    // hermetic: the parent sets this marker for the child.
+    if std::env::var_os(CHILD).is_some() {
+        let dir = temp_dir("idle-scale-child");
+        let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+        // hermetic: the parent supplies the lock for this child.
+        let lock = std::env::var("YARD_BATCH_LOOK_LOCK").unwrap();
+        // hermetic: the parent supplies the counter in its scratch dir.
+        let count = std::env::var("YARD_BATCH_LOOK_COUNT").unwrap();
+        let runner = runner::Runner::new(config.clone());
+        let rchar = || -> u64 {
+            fs::read_to_string("/proc/thread-self/io")
+                .unwrap()
+                .lines()
+                .find_map(|line| line.strip_prefix("rchar: "))
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        for (jobs, lines) in [(1, 100), (10, 100), (10, 1000)] {
+            for n in 1..=jobs {
+                let key = format!("t-{n}-check-1-1");
+                let job = locked_check(&config.state, &key, &lock);
+                fs::write(
+                    job.join("events.jsonl"),
+                    "{\"kind\":\"said\"}\n".repeat(lines),
+                )
+                .unwrap();
+                runner.events(&key, 0, u64::MAX).unwrap();
+            }
+            let before = rchar();
+            for n in 1..=jobs {
+                runner
+                    .events(&format!("t-{n}-check-1-1"), lines as u64, u64::MAX)
+                    .unwrap();
+            }
+            let used = rchar() - before;
+            let overhead = rchar();
+            let overhead = rchar() - overhead;
+            assert!(
+                used <= overhead + 64,
+                "{jobs} idle logs of {lines} lines read {used} bytes (counter overhead {overhead})"
+            );
+            fs::write(&count, "").unwrap();
+            assert_eq!(runner.jobs().len(), jobs);
+            let looks = fs::read_to_string(&count).unwrap().lines().count();
+            assert_eq!(
+                looks, 1,
+                "{jobs} jobs need one process-table read and one process"
+            );
+        }
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("idle-scale");
+    let ps = dir.join("ps");
+    let count = dir.join("count");
+    fs::write(
+        &ps,
+        "#!/bin/sh\necho look >> \"$YARD_BATCH_LOOK_COUNT\"\nexec /bin/ps \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&ps, fs::Permissions::from_mode(0o755)).unwrap();
+    let pid = std::process::id();
+    let lock = format!(
+        "{pid} {}",
+        crate::ports::job_runner::live::process_start(pid).unwrap()
+    );
+    let output = crate::testing::command(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "worker::tests::lost_jobs::idle_jobs_have_one_process_look_and_read_no_log_bytes",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .env("YARD_BATCH_LOOK_LOCK", lock)
+        .env("YARD_BATCH_LOOK_COUNT", count)
+        .env(
+            "PATH",
+            // hermetic: the child prepends its ps wrapper to the inherited tool path.
+            format!("{}:{}", dir.display(), std::env::var("PATH").unwrap()),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Listing jobs must not mistake a reused pid for its old supervisor, or
+/// lose a live supervisor whose lock predates recorded start times.
+#[test]
+fn a_jobs_listing_checks_each_supervisors_identity() {
+    let dir = temp_dir("batch-identities");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let pid = std::process::id();
+    let start = crate::ports::job_runner::live::process_start(pid).unwrap();
+    for (n, lock) in [
+        format!("{pid} {start}"),
+        format!("{pid} {NO_START}"),
+        pid.to_string(),
+        format!("{} {NO_START}", dead_pid()),
+    ]
+    .iter()
+    .enumerate()
+    {
+        locked_check(&config.state, &format!("t-{}-check-1-1", n + 1), lock);
+    }
+    let jobs = runner::Runner::new(config).jobs();
+    assert_eq!(
+        jobs.iter().map(|job| job.state).collect::<Vec<_>>(),
+        [
+            JobDirState::Running,
+            JobDirState::Lost,
+            JobDirState::Running,
+            JobDirState::Lost
+        ]
+    );
 }
 
 /// A check's job dir `key` under `state` with `lock` and no `exit`.
