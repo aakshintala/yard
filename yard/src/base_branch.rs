@@ -163,6 +163,12 @@ mod tests {
             "base_branch: \"main\".to_string()",
             "unread",
         ),
+        // The merge repair event's payload key names a commit, not a branch.
+        (
+            "conductor/drive/steps.rs",
+            "start.payload[\"main\"]",
+            "event payload key",
+        ),
         // SQLite's main database, not a branch.
         ("store/search.rs", "*db != \"main\"", "database"),
         (

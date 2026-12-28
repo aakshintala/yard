@@ -160,6 +160,11 @@ fn a_build_that_ends_in_a_deploy_is_collected_once_when_the_store_is_restored() 
 #[test]
 fn an_activation_that_ends_in_a_deploy_is_ended_once_it_is_kept() {
     let mut pass = with_role("deploy-role", Held::Build);
+    // The ask must start before the deploy, not wait for the shared sweep.
+    pass.rig.yard.edit_config(|text| {
+        assert!(text.contains("sweep_minutes = 15"));
+        text.replacen("sweep_minutes = 15", "sweep_minutes = 0", 1)
+    });
     pass.start();
     let post = [
         "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "Look.",
