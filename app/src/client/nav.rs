@@ -95,6 +95,8 @@ impl Nav {
     }
 }
 
+/// A channel. The app reads neither `keeper` nor `kind`, which an older `yardd` may still send:
+/// serde skips what the struct does not name, and the nav lists every channel in the order sent.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Work {
     pub slug: String,
@@ -102,11 +104,6 @@ pub struct Work {
     /// What belongs in it, in one line.
     #[serde(default)]
     pub scope: String,
-    /// The role that keeps it, if any.
-    #[serde(default)]
-    pub keeper: Option<String>,
-    /// `work` or `stream`.
-    pub kind: String,
     pub open: u32,
     pub needs_you: u32,
     #[serde(default)]
