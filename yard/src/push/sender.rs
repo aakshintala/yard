@@ -143,15 +143,14 @@ impl Pusher {
             let root = post.topic.unwrap_or(post.id);
             return Ok(!store.read_of(root)?.is_some_and(|(seen, _)| seen >= id));
         }
-        if let Some(notice) = notice {
-            if let Some(name) = &notice.confirm
-                && !store
-                    .pending_answers()?
-                    .iter()
-                    .any(|a| a.decision.name() == *name)
-            {
-                return Ok(false);
-            }
+        if let Some(notice) = notice
+            && let Some(name) = &notice.confirm
+            && !store
+                .pending_answers()?
+                .iter()
+                .any(|a| a.decision.name() == *name)
+        {
+            return Ok(false);
         }
         Ok(true)
     }
