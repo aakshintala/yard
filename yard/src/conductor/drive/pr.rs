@@ -2,6 +2,29 @@
 
 use super::*;
 
+/// Where [`Conductor::fill_brief`] puts main's known failing tests and the
+/// work on the ticket's branch into the brief of a job that writes to it,
+/// and, for a check repair, that main is red.
+pub(super) const KNOWN_FAILURES_SLOT: &str = "\u{1}known failures\u{1}";
+pub(super) const EXISTING_WORK_SLOT: &str = "\u{1}existing work\u{1}";
+pub(super) const MAIN_RED_SLOT: &str = "\u{1}main red\u{1}";
+
+/// The texts of one job's brief that GitHub is asked for.
+pub(super) struct BriefTexts {
+    existing: String,
+    known: String,
+    red: String,
+}
+
+impl BriefTexts {
+    /// `text` with each slot replaced by its text.
+    fn fill(&self, text: &str) -> String {
+        text.replace(EXISTING_WORK_SLOT, &self.existing)
+            .replace(KNOWN_FAILURES_SLOT, &self.known)
+            .replace(MAIN_RED_SLOT, &self.red)
+    }
+}
+
 impl Conductor<'_> {
     /// Whether the code `text` cites is on main as it says: every file it
     /// cites is at `origin/<main>` as it is now, and the code it quotes is in
@@ -445,8 +468,53 @@ impl Conductor<'_> {
         Ok(brief)
     }
 
+    /// Put into `spec`'s brief, and into what a resume of it is sent, the
+    /// texts its slots stand for. They are read here, for a job that is
+    /// starting, and kept in `texts` for a second start of the same job.
+    pub(super) fn fill_brief(
+        &self,
+        spec: &mut JobSpec,
+        texts: &std::cell::OnceCell<BriefTexts>,
+    ) -> Result<(), ConductorError> {
+        let slots = [EXISTING_WORK_SLOT, KNOWN_FAILURES_SLOT, MAIN_RED_SLOT];
+        if !slots.iter().any(|slot| spec.brief.contains(slot)) {
+            return Ok(());
+        }
+        let texts = match texts.get() {
+            Some(texts) => texts,
+            None => {
+                let ticket = self.store.ticket(spec.ticket)?;
+                let existing = match spec.brief.contains(EXISTING_WORK_SLOT) {
+                    true => self.existing_work(&ticket)?.unwrap_or_default(),
+                    false => String::new(),
+                };
+                let known = match spec.brief.contains(KNOWN_FAILURES_SLOT) {
+                    true => known_failures_note(&self.known_failures(&ticket)?),
+                    false => String::new(),
+                };
+                let red = match spec.brief.contains(MAIN_RED_SLOT) {
+                    true => self.local_main_read(&ticket)?.0,
+                    false => None,
+                };
+                let red = red.map_or_else(String::new, |red| main_red_note(&ticket.repo, &red));
+                texts.get_or_init(|| BriefTexts {
+                    existing,
+                    known,
+                    red,
+                })
+            }
+        };
+        if !texts.red.is_empty() {
+            self.told_main_red
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        spec.brief = texts.fill(&spec.brief);
+        spec.lane.news = spec.lane.news.as_deref().map(|news| texts.fill(news));
+        Ok(())
+    }
+
     /// Main's known failing tests (order.md section 4, DECISION-trial-1),
-    /// read fresh for each brief, each by exact name once with the ticket
+    /// read for each job that starts, each by exact name once with the ticket
     /// that owns it: first each test an open host ticket of the repo names
     /// (the check's base run filed it, `host.filed`), with that ticket;
     /// then, while main is red, each test main's head's failed CI logs name,
