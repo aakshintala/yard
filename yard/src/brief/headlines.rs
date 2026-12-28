@@ -93,6 +93,14 @@ pub(super) fn headlines(
                     .is_some_and(|ticket| blockers.contains(&ticket))
         };
         writes = store.role_posts(name, session, seq)?;
+        for write in &mut writes {
+            if write.kind == WriteKind::Reply
+                && write.ticket.is_none()
+                && let Some(topic) = write.topic
+            {
+                write.ticket = store.post(topic)?.ticket;
+            }
+        }
         writes.retain(|write| {
             (about.ticket.is_some() && write.ticket == about.ticket)
                 || (about.thread.is_some() && write.topic == about.thread)

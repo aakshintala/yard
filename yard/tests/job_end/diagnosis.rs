@@ -13,7 +13,7 @@ use yard::conductor::{Event, Outcome, ParkReason, Report, Step};
 use yard::config::Questions;
 use yard::ports::git::{Git, Worktree};
 use yard::ports::job_runner::{Diagnosis, JobKind, JobOutput, JobState};
-use yard::store::{ParkRouting, TicketKind};
+use yard::store::{ParkRouting, Store, TicketKind};
 use yard::types::TicketId;
 
 use super::world::*;
@@ -839,4 +839,48 @@ fn a_builds_reason_for_no_test_stays_in_the_pr_body_after_a_fix() {
         part(&built, "Left out").contains("The old widget keeps its cap."),
         "{built}"
     );
+}
+
+/// The reason for no test is part of `left_out`, so a configured build form
+/// that does not mark that field for `pr` keeps it out of the PR body.
+#[test]
+fn a_reason_for_no_test_stays_out_of_a_pr_its_form_does_not_give_left_out() {
+    let mut world = World::new("why-no-test-readers");
+    let mut config = yard::conductor::settings::testing::config_leased(
+        REPO,
+        std::time::Duration::from_secs(600),
+    );
+    let form = toml::from_str(
+        "[changed]\nreaders = [\"pr\"]\n[check]\nreaders = [\"pr\"]\n\
+         [left_out]\nreaders = [\"author\"]\n[weakened]\nreaders = [\"pr\"]\n",
+    )
+    .unwrap();
+    config.pipelines.forms.insert("mine".to_string(), form);
+    let path = world.dir.join("yard.db");
+    let mut store = Store::open(&path, world.clock.clone())
+        .unwrap()
+        .with_forms(&config);
+    store.set_routing(crate::team::team()).unwrap();
+    world.store = store;
+    let ticket = world.ticket();
+    world.reviews_approve(ticket);
+    let mut build: serde_json::Value = serde_json::from_str(&done_form("- The build's.")).unwrap();
+    build["left_out"] = json!("Why no test: internal-only explanation");
+    let (open, clock) = (path.clone(), world.clock.clone());
+    world.jobs.on_start(JobKind::Build, move |key| {
+        let store = Store::open(&open, clock.clone())
+            .unwrap()
+            .with_forms(&config);
+        let job = store.jobs(ticket).unwrap().last().unwrap().id;
+        store.set_job_node(job, "form:mine").unwrap();
+        store
+            .end_job_with_form(ticket, Some(key), key, "done", &build.to_string())
+            .unwrap();
+    });
+
+    world.run(ticket);
+
+    let body = world.code_host.body(PR).unwrap();
+    assert!(body.contains("- The build's."), "{body}");
+    assert!(!body.contains("internal-only explanation"), "{body}");
 }

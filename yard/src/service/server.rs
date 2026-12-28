@@ -708,6 +708,12 @@ impl Server {
             crate::conductor::check_main_green_add(&config, when, |repo, shas, counted| {
                 Ok::<_, CliError>(self.lanes.main_since(repo, shas, counted)?)
             })?;
+            // A hold refuses a run wait itself, without reading GitHub.
+            if matches!(request.command, Command::Commitment { .. }) {
+                crate::conductor::check_run_ended_add(&config, when, |repo, run| {
+                    Ok::<_, CliError>(self.lanes.workflow_run(repo, run)?)
+                })?;
+            }
         }
         match &request.command {
             Command::Token { command } => {
@@ -1133,6 +1139,9 @@ impl Server {
                 command: TicketCommand::Show(_),
             } => self.ticket_show(&request.command, request),
             Command::Wait(_) => self.wait_command(&request.command, caller, from, gone),
+            command @ Command::Ticket {
+                command: TicketCommand::Place(place),
+            } => self.place(command, place.ticket, request, caller),
             command => self.execute_on_store(command, request, caller),
         }
     }

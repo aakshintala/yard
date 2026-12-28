@@ -40,6 +40,7 @@ pub const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) struct Refusal {
     pub(super) detail: String,
     pub(super) proven: bool,
+    pub(super) unknown_host: bool,
     /// For a worker of another build: what brings its host to yardd's.
     pub(super) update: Option<UpdateOrder>,
 }
@@ -49,6 +50,7 @@ impl Refusal {
         Refusal {
             detail,
             proven: false,
+            unknown_host: false,
             update: None,
         }
     }
@@ -57,6 +59,7 @@ impl Refusal {
         Refusal {
             detail,
             proven: true,
+            unknown_host: false,
             update: None,
         }
     }
@@ -212,9 +215,10 @@ impl Listener {
         }
         let config = self.config.get();
         let Some(configured) = config.hosts.get(host) else {
-            return Err(Refusal::unproven(format!(
-                "host {host} is not in yard.toml"
-            )));
+            return Err(Refusal {
+                unknown_host: true,
+                ..Refusal::unproven(format!("host {host} is not in yard.toml"))
+            });
         };
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
             .map_err(|error| Refusal::unproven(format!("reading the store: {error}")))?;

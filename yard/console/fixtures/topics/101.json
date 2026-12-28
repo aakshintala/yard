@@ -147,13 +147,6 @@
     "owner",
     "surveyor"
   ],
-  "summary": {
-    "at": null,
-    "error": null,
-    "pending": false,
-    "text": null,
-    "upto": null
-  },
   "ticket": null,
   "ticket_repo": null,
   "ticket_title": null,

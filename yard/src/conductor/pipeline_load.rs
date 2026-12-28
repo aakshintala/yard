@@ -436,7 +436,7 @@ fn keys_of(kind: &str) -> &'static [&'static str] {
         "job" => &[
             "type", "brief", "models", "form", "session", "limit", "when",
         ],
-        "review" => &["type", "kind", "brief", "verify_brief", "limit"],
+        "review" => &["type", "kind", "brief", "limit"],
         "command" => &["type", "run", "timeout_secs", "receipt", "session", "limit"],
         "park" => &["type", "reason", "when"],
         "group" => &["type", "members"],
@@ -529,15 +529,13 @@ fn node(
                 ReviewKind::Behaviour => "behaviour",
                 _ => "review",
             };
-            for (key, own) in [("brief", shipped), ("verify_brief", "verify")] {
-                if let Some(brief) = text(&mut table, key, faults)
-                    && brief != own
-                {
-                    faults.push(format!(
-                        "{at} {key} {brief:?}: a {} review runs the shipped {own:?}",
-                        review_word(kind)
-                    ));
-                }
+            if let Some(brief) = text(&mut table, "brief", faults)
+                && brief != shipped
+            {
+                faults.push(format!(
+                    "{at} brief {brief:?}: a {} review runs the shipped {shipped:?}",
+                    review_word(kind)
+                ));
             }
             NodeType::Review(kind)
         }
@@ -1432,6 +1430,16 @@ type = "merge"
             faults.iter().any(|fault| fault.contains(part)),
             "no refusal holds {part:?}: {faults:#?}"
         );
+    }
+
+    #[test]
+    fn a_removed_verify_brief_is_an_unknown_review_key() {
+        let text = DEFAULT.replacen(
+            "[pipeline.p.code_review]\ntype = \"review\"",
+            "[pipeline.p.code_review]\ntype = \"review\"\nverify_brief = \"verify\"",
+            1,
+        );
+        has(&refused(&text), "verify_brief");
     }
 
     #[test]

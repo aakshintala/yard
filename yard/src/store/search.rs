@@ -320,7 +320,10 @@ fn refused(
                 false => None,
             }
         }
-        AuthAction::Read { table_name, .. } => {
+        AuthAction::Read {
+            table_name,
+            column_name,
+        } => {
             let table = table_name.to_ascii_lowercase();
             let db = context.database_name;
             // The views of the guarded tables, which the connection defined.
@@ -350,6 +353,10 @@ fn refused(
                 return match (journal_reader, context.accessor) {
                     (None, _) => None,
                     (Some(_), Some(accessor)) if accessor == hidden[at] => None,
+                    // A query that names no column of `decisions` (a count, a
+                    // join on nothing) reads no word of it, and the view holds
+                    // every row, so the count tells a role nothing new.
+                    (Some(_), None) if at == 3 && column_name.is_empty() => None,
                     (Some(_), _) => Some(format!(
                         "a role reads {what} only through the view {view}, \
                          which holds what it may read: SELECT … FROM {view}"
@@ -879,6 +886,60 @@ mod tests {
         }
     }
 
+    /// A ticket with two decisions on it: one plain, one recorder-only.
+    /// Returns the ticket's id.
+    fn ticket_with_two_decisions(store: &Store) -> crate::types::TicketId {
+        let t = ticket(store, "a", &[]);
+        let plain = crate::store::OwnerSaid {
+            ticket: Some(t.id),
+            topic: None,
+            text: "Yes, plainly.",
+            recorded_by: "owner",
+            said_at: store.now(),
+        };
+        store
+            .record_owner_said_with(&plain, &crate::store::Terms::default())
+            .unwrap();
+        let withheld = crate::store::OwnerSaid {
+            ticket: Some(t.id),
+            topic: None,
+            text: "Yes, zebra.",
+            recorded_by: "surveyor",
+            said_at: store.now(),
+        };
+        let terms = crate::store::Terms {
+            asked: Some("May I zebra?"),
+            covers: Some("the zebra"),
+            keep_list: Some(crate::store::KeepItem::Credentials),
+            ..Default::default()
+        };
+        store.record_owner_said_with(&withheld, &terms).unwrap();
+        t.id
+    }
+
+    #[test]
+    fn a_role_can_count_decisions_without_reading_a_column() {
+        let (store, _files) = on_disk("count-decisions");
+        ticket_with_two_decisions(&store);
+        let store = store.with_caller("flywheel");
+        assert_eq!(
+            store.query("SELECT count(*) FROM decisions").unwrap().rows,
+            [[serde_json::json!(2)]]
+        );
+    }
+
+    #[test]
+    fn a_role_can_join_decisions_without_reading_a_column() {
+        let (store, _files) = on_disk("join-decisions");
+        let ticket = ticket_with_two_decisions(&store);
+        let store = store.with_caller("flywheel");
+        let rows = store
+            .query("select t.id from tickets t left join decisions d on 1=1 limit 1")
+            .unwrap()
+            .rows;
+        assert_eq!(rows, [[serde_json::json!(ticket.0)]]);
+    }
+
     #[test]
     fn query_aliases_preserve_existing_reads_and_refusals() {
         let (store, _files) = on_disk("aliases");
@@ -1116,6 +1177,39 @@ mod tests {
             let found = store.search("zebra", &SearchFilter::default()).unwrap();
             assert_eq!(found.len(), hits, "{caller}");
         }
+    }
+
+    #[test]
+    fn a_taken_back_record_is_read_by_its_recorder() {
+        let (store, _files) = on_disk("taken-back-record");
+        let t = ticket(&store, "a", &[]);
+        let said = crate::store::OwnerSaid {
+            ticket: Some(t.id),
+            topic: None,
+            text: "Yes, rotate the zebra key.",
+            recorded_by: "surveyor",
+            said_at: store.now(),
+        };
+        let terms = crate::store::Terms {
+            keep_list: Some(crate::store::KeepItem::Credentials),
+            ..Default::default()
+        };
+        let decision = store.record_owner_said_with(&said, &terms).unwrap();
+        store.retract_decision(&decision.name(), "owner").unwrap();
+        let store = store.with_caller("flywheel");
+        let found = store.search("zebra", &SearchFilter::default()).unwrap();
+        assert!(found.is_empty(), "another role's search: {found:?}");
+        let alerts = store.posts_since(crate::types::Timestamp(0)).unwrap();
+        let alert = alerts
+            .iter()
+            .find(|post| post.kind == crate::store::PostKind::Alert)
+            .unwrap();
+        assert!(alert.body.contains(&decision.name()));
+        assert!(!format!("{alert:?}").contains("zebra"));
+        assert!(!alert.headline().contains("zebra"));
+        assert!(crate::push::notice_for(&store, alert).unwrap().is_none());
+        let rows = store.query("SELECT * FROM posts").unwrap();
+        assert!(!format!("{rows:?}").contains("zebra"));
     }
 
     #[test]
@@ -1427,6 +1521,7 @@ mod tests {
             "SELECT * FROM (SELECT * FROM journal) AS journal_own",
             "WITH journal_own AS (SELECT * FROM journal) SELECT * FROM journal_own",
             "SELECT * FROM main.journal",
+            "SELECT count(*) FROM journal",
         ] {
             let refused = refusal(&store, sql);
             assert!(
@@ -1500,6 +1595,8 @@ mod tests {
         for sql in [
             "SELECT * FROM session_runs",
             "SELECT * FROM session_events",
+            "SELECT count(*) FROM session_runs",
+            "SELECT count(*) FROM session_events",
             "SELECT * FROM session_events_readable e JOIN session_events x ON x.run != e.run",
             "WITH session_runs_readable AS (SELECT * FROM session_runs) \
              SELECT * FROM session_runs_readable",
