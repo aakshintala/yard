@@ -732,7 +732,6 @@ The owner does these steps by hand. They are not the team's (the keep list): sud
    | `grok` | Unsupported on the Mac until its login is shown to live in a file. On a box, the owner runs `grok login --device-auth` as `yard-lane`; do not set `XAI_API_KEY`, which may bill at API prices |
    | codex, where a harness runs it | Its auth file, `~/.codex/auth.json` under `yard-lane`'s home, with `cli_auth_credentials_store = "file"` in `~/.codex/config.toml` there: `sudo -u yard-lane -H codex login --device-auth` |
    | `fiber` | Supported as `yard-lane`: `sudo -u yard-lane -H /var/lib/yard-lane/.local/bin/fiber login codex --device` stores its credential under `~/.fiber/credentials/codex/`, not in the Keychain. Its hub runs as a LaunchDaemon (step 9) |
-   | `muse` | Unsupported on the Mac until its login is shown to live in a file: no file credential is known. Runs on the boxes |
 
    List the unsupported ones in `refuse_harness` (step 7), so `yardd` offers the Mac no job on them. Write the lane user's harness settings now too, with tool paths under `/var/lib/yard-lane/jobs/*/tools/bin/` where a harness allows tools by path (section 9).
 
@@ -764,7 +763,7 @@ The owner does these steps by hand. They are not the team's (the keep list): sud
    lease = "/var/lib/yard-worker/lease"
    bare = "/var/lib/yard-worker/bare"
    only_marked = false
-   refuse_harness = ["muse"]
+   refuse_harness = []
    ```
 
    `yardd` is yardd's host's `worker_listen`, and `url` its network API (`[client] url`). `path` is the `PATH` of every job and check on the Mac: name the directories of `cargo`, `git` and each harness's program. Set no `socket`.
@@ -1148,7 +1147,7 @@ yard deploy status    # the step, what it waits on, each host's build
 yard deploy rollback  # back to the build before, on every host or none
 ```
 
-yardd then upgrades every host, or puts every host back, and posts the result to the chief. `yard deploy stop` ends it before any host has changed. `docs/design/worker.md`, section 9a, has the steps. It needs the update helper on every host ("The update helper", below). When `start` refuses because a unit, a plist, the helper or its installer changed, install the new ones on each host first: the units as below or in section 11, the helper by running its script again from the new commit. A helper from before `yard deploy start` needs that script run again on yardd's host too: it makes the fetched builds readable for `yardd`, which checks `yard.toml` with the new build. Then add `--units-by-hand`. `rollback` refuses in the same way when the older build's differ: install that build's first. `--without <host>`, for both, leaves out a lane host that is off: it takes no jobs until it connects and gets the build. A review worker (section 12) is one of the deploy's hosts while it has a live token and review trust is on; `--without worker:review` leaves it out. Where it runs on a lane host left out, name both.
+yardd then upgrades every host, or puts every host back, and posts the result to the chief. `yard deploy stop` ends it before any host has changed. `docs/design/worker.md`, section 9a, has the steps. Install the update helper on every host before the deploy starts ("The update helper", below). When `start` refuses because a unit, a plist, the helper or its installer changed, install the new ones on each host first: the units as below or in section 11, the helper by running its script again from the new commit. On the Mac, the chief can install a newer helper with `sudo -n /usr/local/sbin/yard-admin helper <full commit>`; without `yard-admin`, run the script by hand with the admin's password. A changed plist or any other admin step on the Mac is still the owner's. A helper from before `yard deploy start` needs that script run again on yardd's host too: it makes the fetched builds readable for `yardd`, which checks `yard.toml` with the new build. Then add `--units-by-hand`. `rollback` refuses in the same way when the older build's differ: install that build's first. `--without <host>`, for both, leaves out a lane host that is off: it takes no jobs until it connects and gets the build. A review worker (section 12) is one of the deploy's hosts while it has a live token and review trust is on; `--without worker:review` leaves it out. Where it runs on a lane host left out, name both.
 
 `rollback` also refuses when a migration ran since the last deploy, and names the store's copy from before it. Going back then takes the hand steps below with the older commit and that copy, and loses every record made since the copy.
 
