@@ -363,7 +363,7 @@ impl Store {
         blockable: bool,
     ) -> Result<(Job, bool), StoreError> {
         self.while_held(held, || {
-            self.unfinished_or_new(held.ticket, run, kind, blockable)
+            self.unfinished_or_new(held.ticket, run, kind, None, blockable)
         })
     }
 
@@ -372,18 +372,23 @@ impl Store {
         ticket: TicketId,
         run: RunId,
         kind: JobKind,
+        node: Option<&str>,
         blockable: bool,
     ) -> Result<(Job, bool), StoreError> {
-        if blockable
-            && !self.blocker_allows_pass(ticket)?
-            && !self.job_under_way(ticket, Some(kind))?
-        {
+        let job = self.unfinished_job_of(ticket, kind, node)?;
+        // With `node`, only that node's own job counts as under way.
+        let under_way = || match (node, &job) {
+            (None, _) => self.job_under_way(ticket, Some(kind)),
+            (Some(_), Some(job)) => Ok(job.handle.is_some() || self.handoff(job.id)?.is_some()),
+            (Some(_), None) => Ok(false),
+        };
+        if blockable && !self.blocker_allows_pass(ticket)? && !under_way()? {
             let by = self.open_blockers(ticket)?;
             if !by.is_empty() {
                 return Err(StoreError::Blocked { ticket, by });
             }
         }
-        match self.unfinished_job(ticket, kind)? {
+        match job {
             Some(job) => Ok((job, true)),
             None => Ok((self.new_job(run, ticket, kind)?, false)),
         }
@@ -392,12 +397,14 @@ impl Store {
     /// [`Store::reserve_job`] for a review whose order was built from a record
     /// holding `placements` `ticket.placed`: `None`, with nothing reserved,
     /// when the ticket has been placed since. So a job newer than a placement
-    /// always carries it (t-1773).
+    /// always carries it (t-1773). With `node`, a group's review node, the
+    /// job taken up or made is that node's.
     pub fn reserve_review_job(
         &self,
         held: Held<'_>,
         run: RunId,
         kind: JobKind,
+        node: Option<&str>,
         placements: u32,
         blockable: bool,
     ) -> Result<Option<(Job, bool)>, StoreError> {
@@ -405,8 +412,11 @@ impl Store {
             if self.placed_since(held.ticket, placements)? {
                 return Ok(None);
             }
-            self.unfinished_or_new(held.ticket, run, kind, blockable)
-                .map(Some)
+            let reserved = self.unfinished_or_new(held.ticket, run, kind, node, blockable)?;
+            if let Some(node) = node {
+                self.set_job_producer(reserved.0.id, node)?;
+            }
+            Ok(Some(reserved))
         })
     }
 
@@ -636,15 +646,26 @@ impl Store {
         ticket: TicketId,
         kind: JobKind,
     ) -> Result<Option<Job>, StoreError> {
+        self.unfinished_job_of(ticket, kind, None)
+    }
+
+    /// [`Store::unfinished_job`] without the jobs another `node` produced.
+    pub fn unfinished_job_of(
+        &self,
+        ticket: TicketId,
+        kind: JobKind,
+        node: Option<&str>,
+    ) -> Result<Option<Job>, StoreError> {
         let job = self
             .conn
             .query_row(
                 &format!(
                     "SELECT {JOB_COLUMNS} FROM jobs JOIN runs ON runs.id = jobs.run_id
                      WHERE runs.ticket_id = ?1 AND kind = ?2 AND state IS NULL
+                       AND (?3 IS NULL OR producer IS NULL OR producer = ?3)
                      ORDER BY jobs.id DESC LIMIT 1"
                 ),
-                params![ticket.0, text(&kind)?],
+                params![ticket.0, text(&kind)?, node],
                 job_from,
             )
             .optional()?;

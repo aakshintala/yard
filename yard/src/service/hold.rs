@@ -306,6 +306,14 @@ impl GitHub for HoldMerges<'_> {
         self.code_host.past_reruns(repo, commit)
     }
 
+    fn job_failures(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+    ) -> Result<Vec<crate::ports::github::JobFailure>, PortError> {
+        self.code_host.job_failures(repo, commit)
+    }
+
     fn failed_runs(
         &self,
         repo: &str,
@@ -491,6 +499,14 @@ impl GitHub for HoldMerges<'_> {
         branch: &str,
     ) -> Result<Vec<crate::ports::github::WorkflowRun>, PortError> {
         self.code_host.workflow_runs(repo, workflow, branch)
+    }
+
+    fn workflow_run(
+        &self,
+        repo: &str,
+        run: i64,
+    ) -> Result<Option<crate::ports::github::WorkflowRun>, PortError> {
+        self.code_host.workflow_run(repo, run)
     }
 
     fn run_jobs(

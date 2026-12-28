@@ -786,7 +786,14 @@ pub fn status(
             text += &format!("\n  {line}");
         }
     }
-    let running = state.running.iter().map(ToString::to_string).collect();
+    let mut running = Vec::new();
+    for id in &state.running {
+        // One entry a ticket, naming its group's running members.
+        running.push(match store.members_at(&store.ticket(*id)?)? {
+            Some(members) if !members.is_empty() => format!("{id} ({members})"),
+            _ => id.to_string(),
+        });
+    }
     text += &format!("\nrunning: {}", list(running));
     text += &match parks.len() {
         0 => "\nparked: none".to_string(),

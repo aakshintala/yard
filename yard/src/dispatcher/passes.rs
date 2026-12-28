@@ -109,6 +109,9 @@ pub fn pass(
             slots.end_pass(id);
         } else {
             slots.forget_job_waiter(id);
+            // Admission may have kept a slot for a job this pass never
+            // started (order.md section 4).
+            slots.drop_unstarted(id);
         }
     }
     let now = clock.monotonic();
