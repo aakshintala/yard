@@ -1508,22 +1508,6 @@ impl BuildSlots {
     }
 }
 
-#[cfg(test)]
-mod wait_tests {
-    use super::*;
-
-    #[test]
-    fn an_unmet_gate_condition_panics_at_its_caller() {
-        let panic = std::panic::catch_unwind(|| {
-            let slots = BuildSlots::new(1);
-            slots.until_within(Duration::from_millis(10), |_| false);
-        })
-        .expect_err("an unmet condition must time out");
-        let message = panic.downcast_ref::<String>().unwrap();
-        assert!(message.contains("timed out waiting for gate condition"));
-    }
-}
-
 /// A repo's cache being cleared, released when dropped.
 struct Clearing<'a> {
     slots: &'a BuildSlots,
@@ -1540,5 +1524,21 @@ impl Drop for Clearing<'_> {
             }
         }
         self.slots.changed.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::*;
+
+    #[test]
+    fn an_unmet_gate_condition_panics_at_its_caller() {
+        let panic = std::panic::catch_unwind(|| {
+            let slots = BuildSlots::new(1);
+            slots.until_within(Duration::from_millis(10), |_| false);
+        })
+        .expect_err("an unmet condition must time out");
+        let message = panic.downcast_ref::<String>().unwrap();
+        assert!(message.contains("timed out waiting for gate condition"));
     }
 }
