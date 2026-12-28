@@ -468,6 +468,18 @@ fn a_passed_rerun_on_a_head_lacking_the_flake_fix_does_not_reopen_it() {
 }
 
 #[test]
+fn an_owed_flake_rerun_already_green_goes_on() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world.code_host.answer_next_rerun(yard::ports::github::Rerun::NotYet);
+    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { step: Step::Fix, .. }));
+    world.code_host.set_pr(PrNumber(1), FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Passed, 3)).unwrap();
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+}
+
+#[test]
 fn a_suspected_flake_reruns_once_and_a_pass_records_flake_seen() {
     let world = World::new();
     world.code_host.set_failed_tests(&sha("c1"), &[FLAKY]);
