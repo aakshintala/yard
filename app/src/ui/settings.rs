@@ -951,6 +951,39 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_failed_read_keeps_its_line_inside_its_own_section() {
+        for (path, lines) in [
+            ("/api/settings", &[("How Yard runs", "Could not read the settings")][..]),
+            (
+                "/api/system",
+                &[
+                    ("The record", "Could not read the record"),
+                    ("Your devices", "Could not read your passkeys"),
+                ][..],
+            ),
+        ] {
+            let fake = Arc::new(Fake::console());
+            fake.fail_reads(path, Some(500));
+            let mut rt = settings(&fake);
+            settled(&mut rt);
+            rt.frame(1.0 / 60.0);
+            for (section, words) in lines {
+                let [_, top, _, tall] = rect(&rt, section);
+                let line = rt
+                    .elements()
+                    .iter()
+                    .find(|e| e.text.as_deref() == Some(*words))
+                    .unwrap_or_else(|| panic!("no {words:?} in {:?}", texts(&rt)))
+                    .rect;
+                assert!(
+                    line[1] >= top && line[1] + line[3] <= top + tall,
+                    "{words:?} at {line:?} is outside {section:?}, {top} + {tall}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn settings_at_the_largest_text_on_a_narrow_phone_clips_nothing() {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake, (320.0, 568.0));

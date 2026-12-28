@@ -153,8 +153,8 @@ pub(crate) fn points(step: u32) -> u32 {
 mod tests {
     use std::sync::Arc;
 
-    use rune::Runtime;
     use rune::prefs::Prefs;
+    use rune::{Key, Runtime};
 
     use super::*;
     use crate::fixtures::Fake;
@@ -216,6 +216,30 @@ mod tests {
         assert!(off(&rt, "text-size-larger") && !off(&rt, "text-size-smaller"));
         press(&mut rt, "text-size-value");
         assert_eq!((step(&mut rt), stored(&mut rt)), (100, None));
+        // Both buttons are named, and the keyboard reaches and presses them.
+        for (key, words, to) in [
+            ("text-size-smaller", "Smaller text", 85),
+            ("text-size-larger", "Larger text", 100),
+        ] {
+            assert_eq!(
+                element(&rt, key).unwrap().accessible_name.as_deref(),
+                Some(words)
+            );
+            let on = |rt: &Runtime<State>| {
+                rt.elements()
+                    .iter()
+                    .any(|e| e.focused && e.key.as_deref() == Some(key))
+            };
+            for _ in 0..80 {
+                if on(&rt) {
+                    break;
+                }
+                crate::ui_tests::press(&mut rt, Key::Tab);
+            }
+            assert!(on(&rt), "Tab does not reach {key}");
+            crate::ui_tests::press(&mut rt, Key::Text(" ".into()));
+            assert_eq!(step(&mut rt), to, "Space on {key}");
+        }
         // Kept on the device: nothing is sent to `yardd`.
         assert!(fake.written().is_empty(), "{:?}", fake.written());
     }
