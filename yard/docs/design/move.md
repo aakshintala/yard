@@ -78,7 +78,7 @@ A flake stays a `task`. A repo may gate a `bug` PR on a failing commit, which a 
 
 ## 3. The import
 
-`yard import github <owner>/<name> [--parks <dir>] [--dry-run]`, admin or any role.
+`yard import github <owner>/<name> [--parks <dir>] [--dry-run]`, admin or any role. The start-to-finish journey in `tests/restarts/journeys.rs` checks two open issues and a repeated import after manual repo setup.
 
 | Rule | Detail |
 |---|---|
