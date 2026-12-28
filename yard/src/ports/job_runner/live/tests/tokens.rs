@@ -58,10 +58,55 @@ fn activation_token_is_only_in_child_environment() {
         ..setup.spec(JobKind::Activation)
     };
     let key = "t-0-activation-1000-9";
-    let job = runner.start(key, &spec).unwrap();
-    assert_eq!(runner.wait_for(&job, wait::bound()).unwrap(), Some(JobState::Succeeded));
+    // A worker receives the same order over its serialized launch protocol.
+    let order = runner.prepare(&spec).unwrap();
+    let wire = serde_json::to_string(&order).unwrap();
+    let order: Order = serde_json::from_str(&wire).unwrap();
+    let job = runner.launch(key, &order).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
     assert_eq!(fs::read_to_string(setup.bin("run-1.token")).unwrap(), token);
-    assert!(nowhere_under(&setup.job_dir(key), token), "role token persisted in the job directory");
+    assert!(
+        nowhere_under(&setup.job_dir(key), token),
+        "role token persisted in the job directory"
+    );
+    assert!(setup.job_dir(key).join(TOKENED).exists());
+    assert!(setup.runner().lost_token(key));
+    let saved: Order =
+        serde_json::from_str(&fs::read_to_string(setup.job_dir(key).join(ORDER)).unwrap()).unwrap();
+    assert!(saved.token.is_none());
+    assert!(!saved.env.iter().any(|(name, _)| name == "YARD_TOKEN"));
+}
+
+#[test]
+fn activation_does_not_reuse_a_token_from_an_old_order() {
+    let setup = Setup::new("activation-old-order");
+    let runner = setup.runner();
+    setup.record("DONE", "Finished.");
+    let mut order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
+    order.kind = JobKind::Activation;
+    order
+        .env
+        .push(("YARD_TOKEN".into(), "old-role-token".into()));
+    let key = "t-0-activation-1000-9";
+    runner.write_order(key, &order).unwrap();
+    order.env.clear();
+    let job = setup.runner().launch(key, &order).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(
+        fs::read_to_string(setup.bin("run-1.token")).unwrap(),
+        "unset"
+    );
+    assert!(
+        fs::read_to_string(setup.job_dir(key).join(ORDER))
+            .unwrap()
+            .contains("old-role-token")
+    );
 }
 
 #[test]

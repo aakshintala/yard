@@ -137,13 +137,12 @@ impl LiveJobRunner {
             )];
             // A warm-up is no activation and reaches `yardd` as nobody.
             if !job.warm_up {
-                order.env.splice(
-                    0..0,
-                    [
-                        ("YARD_ACTIVATION".to_string(), job.id.to_string()),
-                        ("YARD_TOKEN".to_string(), job.token.clone()),
-                    ],
-                );
+                order
+                    .env
+                    .insert(0, ("YARD_ACTIVATION".to_string(), job.id.to_string()));
+                order.token = Some(LaneToken(job.token.clone()));
+            } else {
+                order.token = None;
             }
             // The role's output cap, for Claude Code's own limit on the output
             // one command reads back (roles.md section 1); none when unset.
@@ -366,9 +365,18 @@ impl LiveJobRunner {
         // recorded is the one that runs, so the settings the worker reads back
         // from it to process the result are the ones the job ran with.
         let recorded = read(&dir.join(ORDER))?;
-        let recorded: Option<Order> = recorded.and_then(|text| serde_json::from_str(&text).ok());
+        let mut recorded: Option<Order> =
+            recorded.and_then(|text| serde_json::from_str(&text).ok());
+        // Older activation orders may contain a token in their environment.
+        // Never use one recovered from a job directory.
+        if let Some(recorded) = &mut recorded
+            && recorded.kind == JobKind::Activation
+        {
+            recorded.env.retain(|(name, _)| name != "YARD_TOKEN");
+        }
         // The token is not on disk: it comes with this launch, in the order
         // or, on another host, beside the API's address.
+        let activation_token = order.token.clone();
         let token = order
             .token
             .clone()
@@ -404,14 +412,15 @@ impl LiveJobRunner {
             let mut tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
             tokens.insert(key.to_string(), token.clone());
         }
-        // An activation's token is in its order's environment: no lane
-        // token to set, and none to remove, but it reaches `yardd` as its
-        // token says all the same.
+        // Activations use only their own token, never the host's lane token.
         let mut command = match kind {
             JobKind::Activation => {
                 let mut command = command;
-                if order.env.iter().any(|(name, _)| name == "YARD_TOKEN") {
+                if let Some(token) = &activation_token {
+                    command.env("YARD_TOKEN", &token.0);
                     self.reach_as_lane(&mut command)?;
+                } else {
+                    command.env_remove("YARD_TOKEN");
                 }
                 command
             }
