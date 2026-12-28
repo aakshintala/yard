@@ -84,15 +84,21 @@ jobs:
           key: web-quick
           # Only main saves the cache: PR caches evicted main's under the 10 GB limit.
           save-if: ${{ github.event_name == 'push' }}
-      # Post actions run in reverse order: save yard-live before the app cache cleans
-      # its nested target with the app's dependency list. Restore it after the app cache.
-      - if: steps.scope.outputs.skip != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Keep this cache out of app/target until after the app cache is restored:
+      # neither its restore nor its save may touch the app's Cargo registry or git.
+      - id: live-cache
+        if: steps.scope.outputs.skip != 'true'
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          workspaces: yard -> ../app/target/yard-live
-          key: app-live-v1
-          cache-bin: false
-          save-if: ${{ github.event_name == 'push' }}
+          path: ${{ runner.temp }}/yard-live
+          key: live-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('yard/Cargo.lock', 'yard/Cargo.toml', 'yard/harness/Cargo.toml', 'yard/rust-toolchain.toml', 'app/rust-toolchain.toml') }}
+      - if: steps.scope.outputs.skip != 'true'
+        run: |
+          if [ -d "$RUNNER_TEMP/yard-live" ]; then
+            mkdir -p target
+            rm -rf target/yard-live
+            mv "$RUNNER_TEMP/yard-live" target/yard-live
+          fi
       - if: steps.scope.outputs.skip != 'true'
         run: python3 tests/test_web_build.py
       - if: steps.scope.outputs.skip != 'true'
@@ -119,6 +125,25 @@ jobs:
           start=$(date +%s)
           trap 'echo "nextest: $(( $(date +%s) - start )) s; live target: $(du -sh target/yard-live 2>/dev/null | cut -f1)"' EXIT
           cargo nextest run --locked --profile ci -E "$(bash ../yard/scripts/quarantine-skips.sh app --nextest)"
+      # Save dependencies only: workspace outputs must always be rebuilt from this tree.
+      # Move the target out even on a cache hit so the app cache does not include it.
+      - if: steps.scope.outputs.skip != 'true'
+        run: |
+          if [ "${{ github.event_name }}" = push ] && [ "${{ steps.live-cache.outputs.cache-hit }}" != true ]; then
+            (cd ../yard && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/app/target/yard-live" cargo clean --locked -p yard -p harness)
+            rm -rf target/yard-live/run
+          fi
+          mv target/yard-live "$RUNNER_TEMP/yard-live"
+      # An estimate, not the cache service's stored size: its compression may differ.
+      - if: ${{ github.event_name == 'push' && steps.scope.outputs.skip != 'true' && steps.live-cache.outputs.cache-hit != 'true' }}
+        run: |
+          bytes=$(tar -C "$RUNNER_TEMP" -cf - yard-live | zstd -T1 -q -3 | wc -c)
+          echo "live cache compressed estimate: $bytes bytes (excluding cache service metadata)"
+      - if: ${{ github.event_name == 'push' && steps.scope.outputs.skip != 'true' && steps.live-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ runner.temp }}/yard-live
+          key: ${{ steps.live-cache.outputs.cache-primary-key }}
       # binaries.json beside junit.xml: nextest's full test list, so the yard/ci verdict
       # knows which binaries had a test to run and can map a JUnit case to its binary
       # (t-858, D-858-1, t-950). Same profile and filter as the run above.

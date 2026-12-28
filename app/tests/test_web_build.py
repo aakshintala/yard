@@ -69,14 +69,48 @@ class WebBuild(unittest.TestCase):
         web = '\n'.join(line[10:] for line in web.splitlines())
         app_job = workflow.split('  app:\n', 1)[1].split('  platform-scope:', 1)[0]
         caches = app_job.split('uses: Swatinem/rust-cache@')[1:]
+        self.assertEqual(len(caches), 1, 'a second Rust cache would prune the app Cargo home')
         cache = caches[0].split('      - ', 1)[0]
-        live_cache = caches[1].split('      - ', 1)[0]
         self.assertIn('workspaces: app', cache)
         self.assertIn('key: web-quick', cache)
-        self.assertIn('workspaces: yard -> ../app/target/yard-live', live_cache)
-        self.assertIn('key: app-live-v1', live_cache)
-        for entry in (cache, live_cache):
-            self.assertIn("save-if: ${{ github.event_name == 'push' }}", entry)
+        self.assertIn("save-if: ${{ github.event_name == 'push' }}", cache)
+        live = app_job.split('      - id: live-cache\n', 1)[1].split('      - if: steps.scope.outputs.skip', 1)[0]
+        self.assertIn('uses: actions/cache/restore@', live)
+        self.assertIn('path: ${{ runner.temp }}/yard-live', live)
+        self.assertIn("hashFiles('yard/Cargo.lock'", live)
+        save = app_job.split('uses: actions/cache/save@', 1)[0].rsplit('      - if:', 1)[1]
+        self.assertIn("github.event_name == 'push'", save)
+        self.assertIn("steps.live-cache.outputs.cache-hit != 'true'", save)
+        self.assertIn('path: ${{ runner.temp }}/yard-live', app_job.split('uses: actions/cache/save@', 1)[1].split('      - ', 1)[0])
+        staging = app_job.split('      # Save dependencies only:', 1)[1].split('        run: |\n', 1)[1].split('      # An estimate', 1)[0]
+        staging = '\n'.join(line[10:] for line in staging.splitlines())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'app').mkdir()
+            (root / 'yard').mkdir()
+            (root / 'bin').mkdir()
+            cargo = root / 'bin/cargo'
+            cargo.write_text('#!/bin/sh\nprintf "%s\\n" "$*" > "$LOG"\n')
+            cargo.chmod(0o755)
+            for event, hit in [('push', 'false'), ('push', 'true'), ('pull_request', 'false')]:
+                target = root / 'app/target/yard-live'
+                target.mkdir(parents=True, exist_ok=True)
+                (target / 'artifact').write_text('dependency')
+                (target / 'run').mkdir()
+                log = root / 'log'
+                log.unlink(missing_ok=True)
+                env = dict(os.environ, PATH=f'{root / "bin"}:{os.environ["PATH"]}', RUNNER_TEMP=str(root / 'runner'), GITHUB_WORKSPACE=str(root), LOG=str(log))
+                (root / 'runner').mkdir(exist_ok=True)
+                command = staging.replace('${{ github.event_name }}', event).replace('${{ steps.live-cache.outputs.cache-hit }}', hit)
+                subprocess.run(['bash', '-e', '-c', command], cwd=root / 'app', env=env, check=True)
+                saved = root / 'runner/yard-live'
+                self.assertEqual((saved / 'artifact').read_text(), 'dependency')
+                self.assertFalse(target.exists())
+                self.assertEqual(log.exists(), event == 'push' and hit == 'false')
+                if log.exists():
+                    self.assertEqual(log.read_text().strip(), 'clean --locked -p yard -p harness')
+                    self.assertFalse((saved / 'run').exists())
+                subprocess.run(['rm', '-rf', str(saved)], check=True)
         warm = workflow.split('# Keep the quick profile separate', 1)[1].split('# A skipped job', 1)[0]
         self.assertIn("github.event_name == 'push'", warm)
         self.assertIn('CARGO_TARGET_DIR=target/quick ./build-web.sh --quick', warm)
