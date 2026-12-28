@@ -14,7 +14,7 @@ use crate::store::{BetweenFilter, Store, StoreError};
 /// The other filters of the query combine with it, as they do for any read of
 /// this endpoint, and apply before the page is cut. `state` and `all` do not
 /// apply: these threads never close and the owner is not in them.
-pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, StoreError> {
+pub(crate) fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, StoreError> {
     let keep = |thread: &Thread| {
         query
             .work

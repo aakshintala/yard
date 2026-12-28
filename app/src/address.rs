@@ -2,7 +2,7 @@
 
 /// The origin of what was typed: trimmed, `https://` when no scheme is given, and with any
 /// path, query or fragment dropped. `Err` is the line the field shows.
-pub fn origin(typed: &str) -> Result<String, &'static str> {
+pub(crate) fn origin(typed: &str) -> Result<String, &'static str> {
     let typed = typed.trim();
     if typed.is_empty() {
         return Err("Type the console's address");

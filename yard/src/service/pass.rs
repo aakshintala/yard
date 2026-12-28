@@ -67,7 +67,7 @@ pub fn run_pass_on(
 pub type HostPorts<'a> = &'a dyn Fn(&str) -> Result<OnHost, PortError>;
 
 /// A host's git and job runner, as [`HostPorts`] gives them.
-pub type OnHost = (Box<dyn Git>, Box<dyn JobRunner>);
+pub(crate) type OnHost = (Box<dyn Git>, Box<dyn JobRunner>);
 
 /// [`run_pass_on`], with `hosts` the other hosts its repo's host checks
 /// run on (repos.md section 2); `None` where the pass reaches none, and a

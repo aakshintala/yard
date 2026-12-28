@@ -15,11 +15,11 @@ use crate::ui::{Screen, State, attach, nav};
 /// A file the owner has pressed and asked to remove: the post's origin and thread, and the file
 /// and its name, which the question names.
 #[derive(Clone)]
-pub struct Removing {
-    pub origin: String,
-    pub thread: u64,
-    pub file: u64,
-    pub name: String,
+pub(crate) struct Removing {
+    pub(crate) origin: String,
+    pub(crate) thread: u64,
+    pub(crate) file: u64,
+    pub(crate) name: String,
 }
 
 /// The file whose press, or whose menu key with it focused, opened a post's menu: the tile or the
@@ -28,14 +28,14 @@ pub struct Removing {
 /// where it always does, so the menu at `at` is the one for the file. The More tool and a press on
 /// the post's text record nothing, so their menus have no row.
 #[derive(Clone)]
-pub struct Pressed {
-    pub at: At,
-    pub point: Option<[f32; 2]>,
-    pub removing: Removing,
+pub(crate) struct Pressed {
+    pub(crate) at: At,
+    pub(crate) point: Option<[f32; 2]>,
+    pub(crate) removing: Removing,
 }
 
 /// The keys that open a context menu: the Menu key, and Shift+F10.
-pub fn is_menu_key(ev: &KeyEvent) -> bool {
+pub(crate) fn is_menu_key(ev: &KeyEvent) -> bool {
     let m = ev.mods;
     let plain = !m.cmd && !m.ctrl && !m.alt && !m.logo;
     match ev.key {
@@ -47,7 +47,7 @@ pub fn is_menu_key(ev: &KeyEvent) -> bool {
 
 /// A press on a file, or the menu key with it focused: records the file and opens the post's
 /// menu at `point`.
-pub fn press(st: &mut State, at: At, removing: Removing, [x, y]: [f32; 2]) {
+pub(crate) fn press(st: &mut State, at: At, removing: Removing, [x, y]: [f32; 2]) {
     st.acts.file_press = Some(Pressed {
         at,
         point: Some([x, y]),
@@ -58,7 +58,7 @@ pub fn press(st: &mut State, at: At, removing: Removing, [x, y]: [f32; 2]) {
 
 /// The menu key with the file focused: records the file for the menu that the key opens at
 /// `at`. It opens nothing itself, so the post's row opens its menu as it does for any key.
-pub fn focused(st: &mut State, at: At, removing: Removing) {
+pub(crate) fn focused(st: &mut State, at: At, removing: Removing) {
     st.acts.file_press = Some(Pressed {
         at,
         point: None,
@@ -68,7 +68,7 @@ pub fn focused(st: &mut State, at: At, removing: Removing) {
 
 /// The file the menu at `at` and `point` was opened for, while it is still a file that can be
 /// removed (`files`: the post's files as they are now).
-pub fn pressed(st: &State, at: At, point: [f32; 2], files: &[File]) -> Option<Removing> {
+pub(crate) fn pressed(st: &State, at: At, point: [f32; 2], files: &[File]) -> Option<Removing> {
     let p = st.acts.file_press.as_ref()?;
     if p.at != at || p.point.is_some_and(|q| q != point) {
         return None;
@@ -80,12 +80,12 @@ pub fn pressed(st: &State, at: At, point: [f32; 2], files: &[File]) -> Option<Re
 }
 
 /// VoiceOver's "Remove file" on a file: the question, as the menu's row asks.
-pub fn ask(st: &mut State, r: Removing) {
+pub(crate) fn ask(st: &mut State, r: Removing) {
     st.acts.removing = Some(r);
 }
 
 /// The menu's "Remove file…" row, in the destructive style: it closes the menu and asks first.
-pub fn item(r: Removing) -> MenuItem {
+pub(crate) fn item(r: Removing) -> MenuItem {
     MenuItem::new("Remove file…")
         .key("menu-remove-file")
         .danger(true)
@@ -96,7 +96,7 @@ pub fn item(r: Removing) -> MenuItem {
 }
 
 /// The question: "Remove <name>? It can't be put back." with Remove and Cancel.
-pub fn dialog(st: &State, k: &Kit, layer: &mut Vec<El>) {
+pub(crate) fn dialog(st: &State, k: &Kit, layer: &mut Vec<El>) {
     let Some(r) = st.acts.removing.as_ref() else {
         return;
     };

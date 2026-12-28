@@ -21,27 +21,27 @@ use crate::types::{TicketId, Timestamp};
 
 /// The most bytes a post's text and detail hold together: what a post sent
 /// through the console may hold.
-pub const POST_MAX_BYTES: usize = 64 * 1024;
+pub(crate) const POST_MAX_BYTES: usize = 64 * 1024;
 
 /// What a card's text may hold: half the limit, so the detail and the key
 /// line keep the rest.
-pub const BODY_MAX_BYTES: usize = POST_MAX_BYTES / 2;
+pub(crate) const BODY_MAX_BYTES: usize = POST_MAX_BYTES / 2;
 
 /// A part of a first line: the template's own words, which are never cut
 /// (a ticket's id is one), or a part filled in from data, which may be.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Part {
+pub(crate) enum Part {
     Words(String),
     Fill(String),
 }
 
 /// The template's words, kept whole.
-pub fn words(text: impl Into<String>) -> Part {
+pub(crate) fn words(text: impl Into<String>) -> Part {
     Part::Words(text.into())
 }
 
 /// A part filled in from data: a title, a check's name, a repo, a host.
-pub fn fill(text: impl Into<String>) -> Part {
+pub(crate) fn fill(text: impl Into<String>) -> Part {
     let text: String = text.into();
     Part::Fill(text.replace(['\r', '\n'], " ").trim().to_string())
 }
@@ -100,7 +100,7 @@ fn cut_chars(text: &str, max: usize) -> String {
 /// A line with a role's mark in it ([`Labels::marks`]) is not fitted: what
 /// it is fitted to is not known. Its filled-in parts are marked too, and
 /// [`Card::worded`] fits it.
-pub fn first_line(parts: &[Part]) -> String {
+pub(crate) fn first_line(parts: &[Part]) -> String {
     let marked = parts
         .iter()
         .any(|part| matches!(part, Part::Words(text) | Part::Fill(text) if is_marked(text)));
@@ -145,7 +145,7 @@ pub fn first_line(parts: &[Part]) -> String {
 }
 
 /// A duration in words: minutes, hours or days, never seconds.
-pub fn duration_words(ms: i64) -> String {
+pub(crate) fn duration_words(ms: i64) -> String {
     super::commitments::age_words(ms.max(0))
 }
 
@@ -179,7 +179,7 @@ pub fn set_process_zone(name: Option<&str>) -> Result<(), String> {
 /// `--backup`), before it names a day: the config's `[console] time_zone`,
 /// else the host's zone, never the one the shell's `TZ` names. Call it before
 /// any thread starts, as [`set_process_zone`].
-pub fn set_command_zone(name: Option<&str>) -> Result<(), String> {
+pub(crate) fn set_command_zone(name: Option<&str>) -> Result<(), String> {
     if name.is_some() {
         return set_process_zone(name);
     }
@@ -196,7 +196,7 @@ pub fn set_command_zone(name: Option<&str>) -> Result<(), String> {
 /// Refuse a zone name the system's zone database does not hold, changing
 /// nothing: what `set_process_zone` checks before it sets, and a reload
 /// checks alone.
-pub fn check_zone(name: Option<&str>) -> Result<(), String> {
+pub(crate) fn check_zone(name: Option<&str>) -> Result<(), String> {
     let Some(name) = name else {
         return Ok(());
     };
@@ -275,7 +275,7 @@ pub fn clock_words(at: Timestamp, now: Timestamp) -> String {
 }
 
 /// A time and how long ago it was: `14:05, 2 hours ago`.
-pub fn when_words(at: Timestamp, now: Timestamp) -> String {
+pub(crate) fn when_words(at: Timestamp, now: Timestamp) -> String {
     format!(
         "{}, {} ago",
         clock_words(at, now),
@@ -284,18 +284,18 @@ pub fn when_words(at: Timestamp, now: Timestamp) -> String {
 }
 
 /// The "Nothing is needed" line of a card with no control.
-pub fn nothing_needed(why: &str) -> String {
+pub(crate) fn nothing_needed(why: &str) -> String {
     format!("Nothing is needed from you: {why}")
 }
 
 /// A control on a card and one line on its effect.
-pub fn control(name: &str, effect: &str) -> String {
+pub(crate) fn control(name: &str, effect: &str) -> String {
     format!("{name}: {effect}")
 }
 
 /// The "Ask <role>" control: a thread to that role with the card's first
 /// line quoted.
-pub fn ask(role: &str) -> String {
+pub(crate) fn ask(role: &str) -> String {
     control(
         &format!("Ask {role}"),
         &format!("starts a thread to {role} with this card quoted"),
@@ -310,18 +310,18 @@ pub struct Card {
     /// One sentence on what is stopped or at risk.
     pub means: String,
     /// What is needed and who does it, or the "Nothing is needed" line.
-    pub act: Vec<String>,
+    pub(crate) act: Vec<String>,
     /// Each control with its effect: the card's buttons, which the detail
     /// names and the text does not.
     #[serde(default)]
-    pub controls: Vec<String>,
+    pub(crate) controls: Vec<String>,
     /// The facts the lines above rest on.
     pub evidence: Vec<String>,
     /// What goes under "Show the detail": `seen`, commands, logs, ids.
-    pub detail: Option<String>,
+    pub(crate) detail: Option<String>,
     /// The key by which the card is found again, to close it or not to
     /// write it twice. It ends the stored detail and is never cut with it.
-    pub key: Option<String>,
+    pub(crate) key: Option<String>,
 }
 
 impl Card {
@@ -329,7 +329,7 @@ impl Card {
     /// owner's with the display names as they stand when it is written, a
     /// role's with the default, which gives ids. A card with no mark is
     /// left as it is.
-    pub fn worded(&self, labels: &Labels) -> Card {
+    pub(crate) fn worded(&self, labels: &Labels) -> Card {
         let all = |lines: &[String]| lines.iter().map(|line| labels.word(line)).collect();
         Card {
             first: match self.first.contains(FILL_MARK) {
@@ -350,7 +350,7 @@ impl Card {
     /// own paragraph, fitted to the one template: at most three lines below
     /// the headline, each at most 100 characters, at most 300 bytes in all
     /// ([`fit_text`]). What does not fit opens the stored detail.
-    pub fn body(&self) -> String {
+    pub(crate) fn body(&self) -> String {
         fit_text(&self.compose()).0
     }
 
@@ -385,21 +385,21 @@ impl Card {
     /// The bytes the post holds before the card's own detail: its text, the
     /// controls and what did not fit. What a writer gives the detail keeps
     /// [`POST_MAX_BYTES`] less this.
-    pub fn held_len(&self) -> usize {
+    pub(crate) fn held_len(&self) -> usize {
         let spilled = self.spilled();
         self.body().len() + spilled.len() + if spilled.is_empty() { 0 } else { 2 }
     }
 
     /// The card found again by `key`: the stored detail ends with the line
     /// `card: <key>`.
-    pub fn keyed(mut self, key: &str) -> Card {
+    pub(crate) fn keyed(mut self, key: &str) -> Card {
         self.key = Some(key.to_string());
         self
     }
 
     /// [`Card::stored_detail`] for a card with no key, `None` when empty: a
     /// park's notice.
-    pub fn parked_detail(&self) -> Option<String> {
+    pub(crate) fn parked_detail(&self) -> Option<String> {
         Some(self.stored_detail()).filter(|detail| !detail.is_empty())
     }
 
@@ -408,7 +408,7 @@ impl Card {
     /// [`POST_MAX_BYTES`], then the key line, which is never cut. Empty for
     /// a card with none of them; a post from `yardd` that is a card is the
     /// one with a stored detail.
-    pub fn stored_detail(&self) -> String {
+    pub(crate) fn stored_detail(&self) -> String {
         // What spilled is cut so that the card's own detail keeps up to
         // half of the room: a long line cannot push the detail out.
         let own = self.detail.clone().unwrap_or_default();
@@ -455,7 +455,7 @@ impl Store {
     /// Write `card` as a `kind` post from `yardd` to `to`, about `ticket`,
     /// replying to `reply_to` when given: its first line is the headline,
     /// its text the body, its detail apart.
-    pub fn write_card(
+    pub(crate) fn write_card(
         &self,
         kind: PostKind,
         to: &str,
@@ -518,7 +518,7 @@ impl Store {
     /// [`Store::write_card`] keyed by `key`, unless a post from `yardd` to
     /// `to` already carries it: in its detail, or in its body for one
     /// written before cards had a detail. Returns the post when it wrote.
-    pub fn card_once(
+    pub(crate) fn card_once(
         &self,
         kind: PostKind,
         to: &str,
@@ -549,13 +549,13 @@ impl Store {
 
     /// The open, unresolved topic root from `yardd` to the owner keyed by
     /// `key`.
-    pub fn open_card(&self, key: &str) -> Result<Option<i64>, StoreError> {
+    pub(crate) fn open_card(&self, key: &str) -> Result<Option<i64>, StoreError> {
         self.open_card_or_legacy(key, None)
     }
 
     /// [`Store::open_card`], and an open post written before cards had a
     /// detail whose text starts with `legacy`.
-    pub fn open_card_or_legacy(
+    pub(crate) fn open_card_or_legacy(
         &self,
         key: &str,
         legacy: Option<&str>,
@@ -583,7 +583,7 @@ impl Store {
     /// finds by `legacy`) has ended: close its open topic from `yardd` with
     /// `text`, the one line saying what ended. Nothing when none is open.
     /// Returns the `closed` post.
-    pub fn close_card(
+    pub(crate) fn close_card(
         &self,
         key: &str,
         legacy: Option<&str>,
@@ -606,7 +606,7 @@ impl Store {
     /// (console-api.md, "When it ends": resolving closes nothing). Nothing
     /// when none is open. The line is worded for who reads the thread
     /// ([`Store::worded_for`]). Returns the event.
-    pub fn resolve_card(&self, key: &str, text: &str) -> Result<Option<Post>, StoreError> {
+    pub(crate) fn resolve_card(&self, key: &str, text: &str) -> Result<Option<Post>, StoreError> {
         let tx = self.join()?;
         let Some(root) = self.open_card(key)? else {
             return Ok(None);
@@ -631,7 +631,7 @@ impl Store {
     /// finds by `legacy`) gains a line: `text` in its thread as an `event`
     /// from `yardd`, which changes nothing else about it. Nothing when none
     /// is open. Returns the event.
-    pub fn note_card(
+    pub(crate) fn note_card(
         &self,
         key: &str,
         legacy: Option<&str>,
@@ -651,7 +651,7 @@ impl Store {
 
     /// Close every open failing-check card of `ticket` but the one for the
     /// head `keep`, with `why` saying what ended.
-    pub fn close_red_checks(
+    pub(crate) fn close_red_checks(
         &self,
         ticket: TicketId,
         keep: Option<&str>,
@@ -668,12 +668,12 @@ impl Store {
 
     /// The open cards from `yardd` to the owner whose key starts with
     /// `prefix`, each as its key and root id.
-    pub fn open_cards(&self, prefix: &str) -> Result<Vec<(String, i64)>, StoreError> {
+    pub(crate) fn open_cards(&self, prefix: &str) -> Result<Vec<(String, i64)>, StoreError> {
         self.open_cards_to(Some(OWNER), prefix)
     }
 
     /// [`Store::open_cards`] to `to`, or to anyone when `to` is none.
-    pub fn open_cards_to(
+    pub(crate) fn open_cards_to(
         &self,
         to: Option<&str>,
         prefix: &str,
@@ -702,7 +702,7 @@ impl Store {
 }
 
 /// A role's or the owner's name as a sentence starts with it.
-pub fn cap(name: &str) -> String {
+pub(crate) fn cap(name: &str) -> String {
     let mut chars = name.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
@@ -711,7 +711,7 @@ pub fn cap(name: &str) -> String {
 }
 
 /// "1 ticket waits" or "<n> tickets wait".
-pub fn tickets_wait(n: usize) -> String {
+pub(crate) fn tickets_wait(n: usize) -> String {
     match n {
         1 => "1 ticket waits".to_string(),
         n => format!("{n} tickets wait"),
@@ -720,15 +720,15 @@ pub fn tickets_wait(n: usize) -> String {
 
 /// Who moved a park to the owner, why, and when.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Moved {
-    pub by: String,
-    pub why: String,
-    pub at: Timestamp,
+pub(crate) struct Moved {
+    pub(crate) by: String,
+    pub(crate) why: String,
+    pub(crate) at: Timestamp,
 }
 
 /// The two controls parks.md gives the owner on a park it takes, each with
 /// its effect.
-pub fn park_controls() -> [String; 2] {
+pub(crate) fn park_controls() -> [String; 2] {
     [
         control(
             "Let it continue",
@@ -745,25 +745,25 @@ pub fn park_controls() -> [String; 2] {
 /// ticket, the step it stopped in, the cause, what happened and the next
 /// step.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Stop {
-    pub id: TicketId,
+pub(crate) struct Stop {
+    pub(crate) id: TicketId,
     /// The ticket's full title, the detail's first line.
-    pub title: String,
+    pub(crate) title: String,
     /// The park's step as recorded; `None` for a park with none.
-    pub step: Option<String>,
+    pub(crate) step: Option<String>,
     /// The job's `summary`, the per-reason cause or the reason's headline.
-    pub cause: String,
+    pub(crate) cause: String,
     /// What happened, in at most three sentences; empty when nothing more
     /// than the cause is known.
-    pub happened: String,
+    pub(crate) happened: String,
     /// The `Next:` line.
-    pub next: String,
+    pub(crate) next: String,
 }
 
 /// A stop's headline: `<id> stopped in <step>: <cause>`, `stopped before
 /// merge` for a park at merge and `stopped` for one with no step. Cut to the
 /// headline's 70 characters in the cause only.
-pub fn stop_headline(stop: &Stop) -> String {
+pub(crate) fn stop_headline(stop: &Stop) -> String {
     let at = match stop.step.as_deref().map(str::trim) {
         None | Some("") => "stopped".to_string(),
         Some("merge") => "stopped before merge".to_string(),
@@ -796,7 +796,7 @@ fn without_command(next: &str) -> String {
 /// the taker only. The detail opens `Ticket: <full title>`, then `detail`,
 /// the park's fields in the form they have always had: reason, step, `seen`,
 /// logs, the count and the commands that end it.
-pub fn park_card(
+pub(crate) fn park_card(
     stop: &Stop,
     taker: &str,
     moved: Option<&Moved>,
@@ -908,14 +908,14 @@ pub fn host_card(
 /// `card` for a host whose worker `yardd` refused at `register`: the reason
 /// is the card's evidence and its meaning, so the alert says what to do
 /// (t-719).
-pub fn host_refused(mut card: Card, reason: &str) -> Card {
+pub(crate) fn host_refused(mut card: Card, reason: &str) -> Card {
     card.means = format!("{} Its worker was refused: {reason}.", card.means);
     card.evidence.push(format!("Refused: {reason}"));
     card
 }
 
 /// How a host alert written before cards had a detail starts.
-pub fn host_legacy_prefix(host: &str, review: bool) -> String {
+pub(crate) fn host_legacy_prefix(host: &str, review: bool) -> String {
     match review {
         true => "The review worker has not been connected for over ".to_string(),
         false => format!("Host {host} has had no worker for over "),
@@ -923,7 +923,7 @@ pub fn host_legacy_prefix(host: &str, review: bool) -> String {
 }
 
 /// The line that closes a host card when its worker registers.
-pub fn host_back(host: &str, review: bool) -> String {
+pub(crate) fn host_back(host: &str, review: bool) -> String {
     match review {
         true => "The review worker is connected again".to_string(),
         false => format!("{} is reachable again", cap(host)),
@@ -931,7 +931,7 @@ pub fn host_back(host: &str, review: bool) -> String {
 }
 
 /// GitHub has not answered for `repo` for `open_ms`.
-pub fn github_card(repo: &str, open_ms: i64, waiting: usize, detail: Option<&str>) -> Card {
+pub(crate) fn github_card(repo: &str, open_ms: i64, waiting: usize, detail: Option<&str>) -> Card {
     Card {
         first: first_line(&[
             words("GitHub has not answered for "),
@@ -949,7 +949,12 @@ pub fn github_card(repo: &str, open_ms: i64, waiting: usize, detail: Option<&str
 }
 
 /// A required check has been queued past the limit on a ticket's head.
-pub fn queued_card(id: TicketId, open_ms: i64, waiting: usize, detail: Option<&str>) -> Card {
+pub(crate) fn queued_card(
+    id: TicketId,
+    open_ms: i64,
+    waiting: usize,
+    detail: Option<&str>,
+) -> Card {
     Card {
         first: first_line(&[
             words(format!("{id}: CI has been queued for ")),
@@ -965,7 +970,7 @@ pub fn queued_card(id: TicketId, open_ms: i64, waiting: usize, detail: Option<&s
 }
 
 /// The clearing note of a wait the owner was told of.
-pub fn wait_cleared(name: &str, open_ms: i64) -> String {
+pub(crate) fn wait_cleared(name: &str, open_ms: i64) -> String {
     let (kind, what) = name.split_once(':').unwrap_or((name, ""));
     let took = duration_words(open_ms);
     match kind {
@@ -980,14 +985,8 @@ pub fn wait_cleared(name: &str, open_ms: i64) -> String {
 /// The key of the failing-check card of `ticket` at head `head`. `yardd`
 /// no longer writes that card (a `ci_failed` park goes to its role alone);
 /// the key finds the ones written before, so they still close themselves.
-pub fn red_check_key(ticket: TicketId, head: &str) -> String {
+pub(crate) fn red_check_key(ticket: TicketId, head: &str) -> String {
     format!("{}{head}", red_check_prefix(ticket))
-}
-
-/// The key of the failing-check alert of `ticket` at head `head` for the
-/// park that began with event `park`.
-pub fn red_check_park_key(ticket: TicketId, head: &str, park: i64) -> String {
-    format!("{} park {park}", red_check_key(ticket, head))
 }
 
 /// Whether `key` is a failing-check card's of `ticket` at `head`: with a
@@ -1003,7 +1002,7 @@ fn red_check_prefix(ticket: TicketId) -> String {
 }
 
 /// Tokens in words: "12.4 of 12 million".
-pub fn tokens_words(used: u64, cap: u64) -> String {
+pub(crate) fn tokens_words(used: u64, cap: u64) -> String {
     let (scale, unit) = match cap.max(used) {
         n if n >= 1_000_000_000 => (1e9, " billion"),
         n if n >= 1_000_000 => (1e6, " million"),
@@ -1045,12 +1044,12 @@ pub fn token_cap_card(
 }
 
 /// The line that closes a token-cap card when the day turns.
-pub fn tokens_back(role: &str, labels: &Labels) -> String {
+pub(crate) fn tokens_back(role: &str, labels: &Labels) -> String {
     format!("A new day began: {} may work again", labels.start(role))
 }
 
 /// How an activation ended, in words.
-pub fn ended_words(reason: &str) -> &'static str {
+pub(crate) fn ended_words(reason: &str) -> &'static str {
     match reason {
         "unsettled" => "without settling what it was started for",
         "timeout" => "out of time",
@@ -1062,7 +1061,7 @@ pub fn ended_words(reason: &str) -> &'static str {
 
 /// An activation ended badly twice and was not restarted. `doing` is what
 /// it was doing in words; `looker` the role that looks at why.
-pub fn failed_twice_card(
+pub(crate) fn failed_twice_card(
     role: &str,
     doing: Vec<Part>,
     reason: &str,

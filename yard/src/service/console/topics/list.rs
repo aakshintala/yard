@@ -18,7 +18,7 @@ fn whole_role(query: &Query) -> Option<&str> {
 }
 
 /// `GET /api/topics`.
-pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, StoreError> {
+pub(crate) fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, StoreError> {
     if query.between {
         return between::list(store, roles, query);
     }
