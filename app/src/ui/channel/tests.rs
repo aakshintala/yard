@@ -1367,6 +1367,32 @@ fn settled(st: &State) -> bool {
 }
 
 #[test]
+fn lost_answer_for_picked_channel_checks_the_destination() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = eval_page(&fake);
+    fake.lose_writes(true);
+    let body = json!({ "topics": [started(500, "#identities hi", AFTER_THE_SEND)] }).to_string();
+    fake.after_write(
+        "POST /api/topics",
+        "/api/topics?work=identities&state=any&order=started",
+        crate::fixtures::topics::page(&body, "work=identities"),
+    );
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "#iden");
+    crate::ui_tests::tap(&mut rt, "choice-identities");
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "hi");
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, settled);
+    let posts = sent(&fake);
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0]["work"], "identities");
+    assert_eq!(posts[0]["text"], "#identities hi");
+    assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()), "stored destination post was not found");
+}
+
+#[test]
 fn a_send_lost_after_yardd_stored_it_clears_the_draft_and_shows_one_post() {
     let (fake, mut rt) = lost_send(true, vec![started(500, "hi", AFTER_THE_SEND)]);
     until(&mut rt, |st| {
