@@ -1,6 +1,8 @@
 //! The sender against a fake push service that decrypts what it is sent
 //! with each device's private key.
 
+mod restart;
+
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -705,9 +707,14 @@ fn an_owed_retry_survives_sender_restart() {
         bench.hub.clone(),
         bench.fake.clone(),
         &bench.store,
-    ).unwrap();
+    )
+    .unwrap();
     bench.pass(Duration::from_secs(30));
-    assert_eq!(bench.tick().len(), 1, "the owed retry is sent after restart");
+    assert_eq!(
+        bench.tick().len(),
+        1,
+        "the owed retry is sent after restart"
+    );
 }
 
 /// A 429 is tried again after the time its `Retry-After` gives.
@@ -848,6 +855,9 @@ fn the_key_is_made_once_as_a_0600_file_and_its_private_half_goes_nowhere() {
     );
     // The sender made it when it started, and opening it again makes none.
     assert!(path.exists());
+    // Interrupted old-style first creation left an empty file. Recover it,
+    // then keep the completed key unchanged on every later open.
+    std::fs::write(&path, []).unwrap();
     let key = PushKey::open(&path).unwrap();
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&path), 0o600);

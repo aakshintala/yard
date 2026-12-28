@@ -1,6 +1,7 @@
 //! The devices notifications go to and the owner's switches
 //! (docs/design/console-api.md, Amendment 2026-12-05 (9)). The key pair that
 //! signs the sends is a file ([`crate::push::PushKey`]), never a row.
+//! Also holds the sender's durable progress and per-device delivery obligations.
 
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -92,6 +93,26 @@ fn device(row: &rusqlite::Row<'_>) -> rusqlite::Result<PushDevice> {
 }
 
 impl Store {
+    /// The last committed notification cursor and outstanding deliveries.
+    pub(crate) fn push_delivery(&self) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT state FROM push_delivery WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    }
+
+    /// Commit progress and all device obligations together, before sending.
+    pub(crate) fn save_push_delivery(&self, state: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO push_delivery (id, state) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET state = excluded.state",
+            [state],
+        )?;
+        Ok(())
+    }
+
     /// Store a device made under `bound_to`, or relabel and rekey the one
     /// with this endpoint. Returns its id.
     #[cfg(test)]
