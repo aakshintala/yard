@@ -178,6 +178,9 @@ pub struct Facts {
     /// later, is no verdict, and the requeue makes the next
     /// (ci-throughput.md, section 6).
     pub cancelled_runs: Vec<CancelledRun>,
+    /// The PR runs found `cancelled` whose one rerun was asked for since the
+    /// last unpark, each at the attempt that was cancelled.
+    pub cancelled_reruns: Vec<RunAttempt>,
     /// The commit CI was last seen green on.
     pub ci_passed: Option<CommitSha>,
     /// The kinds of review recorded: the first review is done once both the

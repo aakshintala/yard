@@ -93,6 +93,7 @@ fn a_fix_waiting_on_a_runner_cancels_a_run_and_it_is_requeued_once_the_fix_runs(
         "a cancelled run is waited on, not judged: {outcome:?}"
     );
     assert_eq!(world.code_host.run_acts(), vec![cancel]);
+    assert_eq!(world.code_host.reruns(), Vec::new());
     assert!(
         !world
             .record(victim)
@@ -421,7 +422,8 @@ fn cancelled_run_dependency_failure_does_not_merge_main() {
     world.git.set_merge_main(MergeMain::Merged(sha("m1")));
     assert!(matches!(world.run(victim).outcome, Outcome::Wait { .. }));
     assert!(!world.record(victim).contains(&"wait_ci.rerun".to_string()));
-    assert!(world.code_host.reruns().is_empty());
+    // The cancelled run has its one rerun, which is no flake rerun.
+    assert_eq!(world.code_host.reruns(), vec![sha("c1")]);
     assert!(
         !world
             .record(victim)

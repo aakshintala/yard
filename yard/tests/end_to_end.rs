@@ -14,6 +14,8 @@ mod already_on_main;
 mod branch_findings;
 #[path = "end_to_end/cache_suspect.rs"]
 mod cache_suspect;
+#[path = "end_to_end/cancelled_run.rs"]
+mod cancelled_run;
 #[path = "end_to_end/check_failures.rs"]
 mod check_failures;
 #[path = "end_to_end/check_repeat.rs"]

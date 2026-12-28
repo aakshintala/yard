@@ -97,6 +97,7 @@ pub(crate) use overlap::overlap_open;
 mod amend;
 mod check_repeat;
 pub use check_repeat::log_failures;
+mod cancelled_run;
 mod checks;
 mod ci_ended;
 mod ci_excepted;
@@ -891,6 +892,17 @@ impl Conductor<'_> {
             if self.closed_on_main_while_waiting(ticket.id, &position, &facts)? {
                 continue;
             }
+            // A cancelled run nothing will replace is rerun, once.
+            let position = match position {
+                Position::Wait {
+                    step: step @ (Step::WaitCi | Step::Merge),
+                    on: Wait::ChecksPending,
+                } => match self.rerun_cancelled(ticket, &facts, pr.as_ref(), step)? {
+                    Some(report) => Position::Park(report),
+                    None => position,
+                },
+                position => position,
+            };
             let outcome = match position {
                 Position::Finished => Outcome::Done,
                 // A host check runs while CI does, so the merge waits for the
