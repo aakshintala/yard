@@ -138,6 +138,14 @@ fn every_operating_key_names_its_input_with_its_bound() {
     for name in &fixes {
         want.push((name, int(1, None, "seconds")));
     }
+    let limits: Vec<String> = with
+        .repos
+        .keys()
+        .map(|repo| format!("repos.{repo}.open_pr_limit"))
+        .collect();
+    for name in &limits {
+        want.push((name, int(1, None, "count")));
+    }
     let shares: Vec<String> = with
         .repos
         .keys()

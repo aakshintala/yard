@@ -70,6 +70,38 @@ fn connect_and_close(addr: &str) {
 /// once; the idle ones are closed once the register time is up. Each drop is
 /// logged, and the sixteen timeouts of one peer make one line.
 #[test]
+fn another_host_registers_while_cleanup_waits_for_a_worktree_removal() {
+    let (dir, addr, shared, _) = watched("independent-cleanup", Drops::default());
+    let config = config(&dir, &addr, TOKEN);
+    let store = store_of(&config);
+    let ticket = crate::store::testing::ticket(&store, "left behind", &[]).id;
+    store
+        .append_event(ticket, "placed", &serde_json::json!({"host":"lane-host"}))
+        .unwrap();
+    store
+        .append_event(ticket, "parked", &serde_json::json!({"reason":"host_lost"}))
+        .unwrap();
+    let mut first = connect(&addr);
+    first
+        .write_all(register_line("lane-host", TOKEN, VERSION, BUILD).as_bytes())
+        .unwrap();
+    let mut reader = BufReader::new(first.try_clone().unwrap());
+    assert!(reply(&mut reader, "first registration").contains("registered"));
+    let removal = reply(&mut reader, "worktree removal");
+    assert!(removal.contains("remove_worktree"), "{removal}");
+    let mut second = connect(&addr);
+    second
+        .write_all(register_line("second-host", TOKEN, VERSION, BUILD).as_bytes())
+        .unwrap();
+    let mut second_reader = BufReader::new(second.try_clone().unwrap());
+    assert!(reply(&mut second_reader, "second registration").contains("registered"));
+    wait_until("second host connected", || {
+        shared.workers.get("second-host").is_some()
+    });
+    assert!(shared.workers.get("lane-host").is_none());
+}
+
+#[test]
 fn idle_peers_are_capped_and_closed_once_the_register_time_is_up() {
     // The idle peers are all connected and counted, then the one over the
     // cap is refused, within this: the listener takes each at once.

@@ -6,7 +6,7 @@
 
 use crate::ui::Fit as _;
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -200,6 +200,8 @@ pub(crate) struct Channel {
     held: bool,
     /// The newest message as last laid out: its id and place in window points.
     foot: Option<(u64, [f32; 4])>,
+    /// Ticks whose words a long press has opened.
+    ticks: HashSet<u64>,
 }
 
 impl Channel {
@@ -260,6 +262,7 @@ impl Channel {
             marking: false,
             held: false,
             foot: None,
+            ticks: HashSet::new(),
         }
     }
 
@@ -324,6 +327,15 @@ fn find(st: &mut State) -> Option<&mut Channel> {
         Screen::Channel(c) if *id == last => Some(c),
         _ => None,
     })
+}
+
+/// Opens or shuts the words of post `post`'s tick (`thread/tick.rs`).
+pub(in crate::ui) fn toggle_tick(st: &mut State, post: u64) {
+    if let Some(c) = find(st)
+        && !c.ticks.remove(&post)
+    {
+        c.ticks.insert(post);
+    }
 }
 
 /// Shows a channel's new settings on its page, if it is open: the name at the top and the box,
@@ -975,6 +987,7 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
                             k,
                             device.phone,
                             thumbs,
+                            &c.ticks,
                         )
                     }
                     direct::Item::Message(p) => {

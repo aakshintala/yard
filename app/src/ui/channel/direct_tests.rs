@@ -936,6 +936,39 @@ fn a_direct_message_with_a_thread_keeps_its_markdown_and_its_links() {
 /// A message whose own post names a ticket says which, alone and with a thread, and the line opens
 /// the ticket and not the thread (app.md, The ticket a thread is about).
 #[test]
+fn each_of_the_owners_direct_messages_has_its_own_tick_with_a_thread_or_without() {
+    use crate::client::Fetch as _;
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    threaded(&fake, &[(94, 8, "coordinator", "Under the first.")]);
+    let read = fake.get(&format!("{KEPT}/api/topics/90")).unwrap().body;
+    let mut standing: Value = serde_json::from_str(&read).unwrap();
+    for p in standing["posts"].as_array_mut().unwrap() {
+        if p["id"] == 91 || p["id"] == 92 {
+            let by_all = p["id"] == 91;
+            p["sender"] = "owner".into();
+            p["picked_up_by_all"] = by_all.into();
+            p["picked_up"] = match by_all {
+                true => json!([{"role": "coordinator", "at": T0}]),
+                false => json!([]),
+            };
+        }
+    }
+    fake.serve("/api/topics/90", standing.to_string());
+    let rt = opened(&fake, PHONE);
+    let label = |key: &str| {
+        crate::ui_tests::on_screen(&rt)
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .and_then(|e| e.label)
+    };
+    assert!(has(&rt, "replies-91"), "message 91 has its thread");
+    assert!(label("tick-91").is_some_and(|l| l.starts_with("Picked up by ")));
+    assert_eq!(label("tick-92").as_deref(), Some("Sent"));
+    assert!(!has(&rt, "tick-93"), "a role's message carries none");
+}
+
+#[test]
 fn a_direct_message_names_its_ticket_and_the_line_opens_it() {
     const LINE: &str = "About t-844: Panes keep their names";
     for size in [PHONE, WIDE] {

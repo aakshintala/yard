@@ -251,12 +251,10 @@ fn decision(store: &Store, body: &str) -> Result<Value, StoreError> {
         };
         let decisions = store.decisions(TicketId(ticket))?;
         if let Some(found) = decisions.iter().find(|decision| decision.n == n) {
-            // debt: ratified_at is null until decisions store a ratification
-            // time (console API slice 6).
             return Ok(json!({
                 "id": found.name(),
                 "ratified_by": found.ratified_by,
-                "ratified_at": null,
+                "ratified_at": found.ratified_at.map(|at| at.0),
             }));
         }
     }

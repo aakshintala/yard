@@ -154,6 +154,9 @@ impl Runner {
                 GitCall::CurrentHead { worktree } => {
                     json(serde_json::to_value(git.current_head(&worktree)?))
                 }
+                GitCall::ConflictsWithMain { worktree, commit } => json(serde_json::to_value(
+                    git.conflicts_with_main(&worktree, &commit)?,
+                )),
                 GitCall::MergeMain { worktree } => {
                     json(serde_json::to_value(git.merge_main(&worktree)?))
                 }

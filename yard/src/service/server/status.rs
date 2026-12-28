@@ -70,6 +70,7 @@ pub(super) fn record_gh_token(
         ticket: None,
         actor: Some(actor.name()),
         outcome: Some(outcome.to_string()),
+        caller: None,
     })?;
     Ok(())
 }
@@ -286,6 +287,26 @@ fn serving(
         |capacity| json!({"repos": capacity.repos, "only_marked": capacity.only_marked}),
     );
     (serves, json!(none), line)
+}
+
+fn open_pr_status(
+    config: &Config,
+    store: &Store,
+    shared: &Shared,
+) -> Result<Vec<(String, dispatcher::OpenPrs, String)>, StoreError> {
+    let effective = crate::settings::in_force(config, store)?;
+    config
+        .repos
+        .keys()
+        .map(|repo| {
+            let prs = dispatcher::open_prs(store, &effective, shared, repo)?;
+            Ok((
+                repo.clone(),
+                prs,
+                format!("open PRs: {} of {}", prs.open, prs.limit),
+            ))
+        })
+        .collect()
 }
 
 /// The `yard status` payload and its text: launching, red mains, running
@@ -586,17 +607,9 @@ pub(crate) fn status(
             (repo.clone(), value, line)
         })
         .collect();
-    // Each repo's open ticket PRs against its lane count (order.md section
-    // 3, Open pull requests limit new starts).
-    let mut open_prs = Vec::new();
-    for repo in config.repos.keys() {
-        let prs = dispatcher::open_prs(&store, config, shared, repo)?;
-        open_prs.push((
-            repo.clone(),
-            prs,
-            format!("open PRs: {} of {}", prs.open, prs.limit),
-        ));
-    }
+    // Each repo's open ticket PRs against the effective limit (order.md
+    // section 3). A live setting applies at its next use, including status.
+    let open_prs = open_pr_status(config, &store, shared)?;
     // A red main whose repo sets `red_main_holds_merges = false` is red and
     // holds nothing (order.md, Amendment 2026-12-12).
     let (red_held, red_not_held): (Vec<String>, Vec<String>) =
