@@ -162,6 +162,8 @@ Four fences replace what the pass lock gives an in-process runner, since a call 
 
 A ticket's host is recorded before anything touches its disk: the Claim step appends the new event `placed {host}` under the claim, then calls `git.worktree` on that host. `LiveGit::worktree` returns a worktree that already exists, so a pass that died between the two finds it again.
 
+Registration cleanup finds forgotten and moved worktrees from indexed placement and host-loss events, without reading every ticket's history. Registrations and forgets exclude each other per host: a worker waiting for a worktree removal does not delay another host's registration. The cleanup still completes, in its existing order, before that worker can receive any other call.
+
 When checking whether a supervisor has gone, the runner checks for its `exit` again after seeing it dead: it may have written the result and ended between the first check and the liveness check. Such a job is collected, not reported lost and run again (t-2787).
 
 | Event | What happens |
