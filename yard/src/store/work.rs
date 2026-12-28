@@ -33,16 +33,19 @@ struct Database {
     steps: AtomicUsize,
     writes: AtomicUsize,
     event_rows: AtomicUsize,
+    write_tables: Mutex<std::collections::BTreeMap<String, usize>>,
 }
 
 /// Exact SQL VM steps (not thousands), prepared SELECTs, write signals and
 /// event content rows returned to Rust. Read only after participating threads end.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Taken {
-    pub selects: usize,
-    pub steps: usize,
-    pub writes: usize,
-    pub event_rows: usize,
+    pub(crate) selects: usize,
+    pub(crate) steps: usize,
+    pub(crate) writes: usize,
+    pub(crate) event_rows: usize,
+    /// Authorizer write signals, by table, for diagnosing a GET's writes.
+    pub write_tables: std::collections::BTreeMap<String, usize>,
 }
 
 /// A database-scoped measurement. Dropping it ends the measurement; a later
@@ -57,6 +60,7 @@ impl Operation {
             steps: self.0.steps.load(Relaxed),
             writes: self.0.writes.load(Relaxed),
             event_rows: self.0.event_rows.load(Relaxed),
+            write_tables: self.0.write_tables.lock().unwrap().clone(),
         }
     }
 }
@@ -106,6 +110,7 @@ pub(crate) fn count_operation(store: &mut Store) -> Operation {
     state.steps.store(0, Relaxed);
     state.writes.store(0, Relaxed);
     state.event_rows.store(0, Relaxed);
+    state.write_tables.lock().unwrap().clear();
     state.active.store(true, Relaxed);
     operation
 }
@@ -128,6 +133,12 @@ pub(super) fn install(conn: &mut Connection) {
                     if context.database_name == Some("main") && !schema_table(table_name) =>
                 {
                     prepared.writes.fetch_add(1, Relaxed);
+                    *prepared
+                        .write_tables
+                        .lock()
+                        .unwrap()
+                        .entry(table_name.to_string())
+                        .or_default() += 1;
                 }
                 _ => {}
             }

@@ -15,10 +15,10 @@ use crate::ports::git::WorkflowFile;
 /// The workflow paths a push changes, and those needing an owner answer,
 /// with the two sides each path was compared on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct WorkflowEdits {
-    pub paths: Vec<String>,
-    pub permissions: Vec<String>,
-    pub changes: Vec<WorkflowChange>,
+pub(crate) struct WorkflowEdits {
+    pub(crate) paths: Vec<String>,
+    pub(crate) permissions: Vec<String>,
+    pub(crate) changes: Vec<WorkflowChange>,
 }
 
 /// A workflow file a push changes: its text on the side the push is measured
@@ -26,17 +26,17 @@ pub struct WorkflowEdits {
 /// be pushed, and whether it needs an owner answer. `None` is a side with
 /// no file.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkflowChange {
-    pub path: String,
-    pub before: Option<String>,
-    pub after: Option<String>,
-    pub permissions: bool,
+pub(crate) struct WorkflowChange {
+    pub(crate) path: String,
+    pub(crate) before: Option<String>,
+    pub(crate) after: Option<String>,
+    pub(crate) permissions: bool,
 }
 
 /// What `files` say a push of their head changes. A remaining workflow
 /// requires an answer unless every job's effective permissions are explicitly
 /// at most `contents: read`. A file deleted whole requires none.
-pub fn workflow_edits(files: &[WorkflowFile]) -> WorkflowEdits {
+pub(crate) fn workflow_edits(files: &[WorkflowFile]) -> WorkflowEdits {
     let mut edits = WorkflowEdits::default();
     for file in files {
         if file.head == file.remote || file.head == file.base {
@@ -66,7 +66,7 @@ pub fn workflow_edits(files: &[WorkflowFile]) -> WorkflowEdits {
 /// `None` when `message` is another failure. The case the blob compare lets
 /// through: a branch that put a workflow back to the base branch's content
 /// is not held, and its push can still be refused.
-pub fn refused_for_workflows(message: &str) -> Option<Vec<String>> {
+pub(crate) fn refused_for_workflows(message: &str) -> Option<Vec<String>> {
     if !message.contains("refusing to allow") || !message.contains("create or update workflow") {
         return None;
     }
@@ -74,7 +74,10 @@ pub fn refused_for_workflows(message: &str) -> Option<Vec<String>> {
     let mut rest = message;
     while let Some(at) = rest.find("`.github/workflows/") {
         let from = &rest[at + 1..];
-        let end = from.find('`')?;
+        // An unterminated path ends the list: the message is still a refusal.
+        let Some(end) = from.find('`') else {
+            break;
+        };
         paths.push(from[..end].to_string());
         rest = &from[end + 1..];
     }
@@ -266,6 +269,16 @@ mod tests {
         assert_eq!(
             refused_for_workflows("git push failed: non-fast-forward"),
             None
+        );
+    }
+
+    #[test]
+    fn a_refusal_whose_path_is_unterminated_is_still_known() {
+        let message = "git push failed: remote: refusing to allow a GitHub App to create or \
+             update workflow `.github/workflows/ci.yml` and `.github/workflows/old.yml";
+        assert_eq!(
+            refused_for_workflows(message),
+            Some(vec![".github/workflows/ci.yml".to_string()])
         );
     }
 

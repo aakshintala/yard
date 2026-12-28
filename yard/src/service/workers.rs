@@ -35,27 +35,31 @@ mod register;
 mod tokens;
 
 #[cfg(test)]
+pub(crate) use register::MAX_REGISTER;
+pub(crate) use register::REGISTER_TIMEOUT;
+#[cfg(test)]
 use register::register_head;
-pub use register::{MAX_REGISTER, REGISTER_TIMEOUT};
 use register::{Unregistered, read_message};
-pub use tokens::{MIN_TOKEN, TokenState, WARN_DAYS, check_tokens, expected_token, token_state};
+#[cfg(test)]
+pub(crate) use tokens::expected_token;
+pub(crate) use tokens::{TokenState, WARN_DAYS, check_tokens, token_state};
 
 /// How long a failed reservation waits before it tries again.
 const RESERVE_RETRY: Duration = Duration::from_secs(2);
 
 /// The longest line from a registered worker. A `fetch` reply carries up to
 /// 4 MiB, which is about 5.6 MiB as base64.
-pub const MAX_LINE: u64 = 16 << 20;
+pub(crate) const MAX_LINE: u64 = 16 << 20;
 
 /// How long a registered worker may stay silent. It sends a heartbeat every
 /// 15 s.
-pub const SILENCE: Duration = Duration::from_secs(45);
+pub(crate) const SILENCE: Duration = Duration::from_secs(45);
 
 /// The most connections open at once that have not registered.
-pub const MAX_UNREGISTERED: usize = 16;
+pub(crate) const MAX_UNREGISTERED: usize = 16;
 
 /// What a peer whose token is not proven is told, whatever the reason.
-pub const REFUSED: &str = "refused";
+pub(crate) const REFUSED: &str = "refused";
 
 /// How a registered worker proved itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,14 +78,14 @@ enum Proof {
 }
 
 /// The listener and what it needs to accept and serve workers.
-pub struct Listener {
-    pub config: crate::config::Live,
-    pub yard: PathBuf,
-    pub shared: Arc<Shared>,
+pub(crate) struct Listener {
+    pub(crate) config: crate::config::Live,
+    pub(crate) yard: PathBuf,
+    pub(crate) shared: Arc<Shared>,
     /// How long a registered worker may send nothing before it is dropped.
-    pub silence: Duration,
+    pub(crate) silence: Duration,
     /// How long a peer has to send its whole `register`: [`REGISTER_TIMEOUT`].
-    pub register_timeout: Duration,
+    pub(crate) register_timeout: Duration,
 }
 
 /// A connection's log store, receipt store and the guards its worker last named.
@@ -90,7 +94,7 @@ type Stores = (Option<Store>, Option<Store>, Option<Heard>);
 impl Listener {
     /// Accept workers until the listener fails, one thread each. A
     /// connection over [`MAX_UNREGISTERED`] is closed unanswered.
-    pub fn serve(self, listener: TcpListener) {
+    pub(crate) fn serve(self, listener: TcpListener) {
         self.serve_counting(listener, Arc::new(AtomicUsize::new(0)));
     }
 
@@ -183,11 +187,26 @@ impl Listener {
                         ),
                     },
                     Err(refusal) => {
-                        let named = match &message {
-                            Message::Register { host, .. } => format!("{peer} ({host})"),
-                            _ => peer.clone(),
+                        let (named, configured) = match &message {
+                            Message::Register { scope, .. } if scope.review => {
+                                (format!("{peer} ({REVIEW_WORKER})"), true)
+                            }
+                            Message::Register { host, .. } => (
+                                format!("{peer} ({host})"),
+                                self.config.get().hosts.contains_key(host),
+                            ),
+                            _ => (peer.clone(), true),
                         };
-                        dropped(&named, &refusal.detail);
+                        if refusal.unknown_host || !configured {
+                            self.shared.drops.note_key(
+                                &named,
+                                &refusal.detail,
+                                &peer,
+                                "unconfigured host",
+                            );
+                        } else {
+                            dropped(&named, &refusal.detail);
+                        }
                         let reason = match refusal.proven {
                             true => refusal.detail,
                             false => REFUSED.to_string(),
@@ -238,7 +257,10 @@ impl Listener {
             connection.close();
         };
         // A revoke reaches the connection from here, not only once it is in
-        // the table.
+        // the table, and closes it by this check.
+        if let Some(check) = self.token_check(&proof) {
+            connection.set_token_check(check);
+        }
         let _pending = self.shared.workers.register_pending(&connection);
         // From the check that no worker is connected to the connection's
         // insertion, `yard host forget` waits: the stop list and the
@@ -267,10 +289,9 @@ impl Listener {
                 Ok(false) => return refuse("the worker's token is no longer live".to_string()),
                 Err(error) => return refuse(format!("yardd could not read its store: {error}")),
             }
+            #[cfg(test)]
+            self.shared.workers.pause_after_token_use();
             expires_at = *at;
-        }
-        if let Some(check) = self.token_check(&proof) {
-            connection.set_token_check(check);
         }
         // The review worker holds no lane's work: no ticket is placed on
         // it, it has no build slots and no worktrees to forget, and a pass
@@ -872,6 +893,7 @@ impl Listener {
                 id,
                 ticket,
                 base_branch: "main".to_string(),
+                reopens: 0,
                 call,
                 token: None,
             };

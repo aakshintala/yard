@@ -6,32 +6,32 @@
 //! the reads, one `pub mod` each.
 
 // The reads. A new read adds one line here.
-pub mod auth;
-pub mod direct;
-pub mod edits;
-pub mod files;
-pub mod inbox;
-pub mod nav;
-pub mod needs_you;
-pub mod picture;
-pub mod push;
-pub mod reactions;
-pub mod recent;
-pub mod reports;
-pub mod roles;
-pub mod rounds;
-pub mod search;
-pub mod sessions;
-pub mod settings;
-pub mod shelf;
-pub mod signed;
-pub mod system;
-pub mod thread;
-pub mod ticket;
-pub mod tickets;
-pub mod topics;
-pub mod updating;
-pub mod works;
+pub(crate) mod auth;
+pub(crate) mod direct;
+pub(crate) mod edits;
+pub(crate) mod files;
+pub(crate) mod inbox;
+pub(crate) mod nav;
+pub(crate) mod needs_you;
+pub(crate) mod picture;
+pub(crate) mod push;
+pub(crate) mod reactions;
+pub(crate) mod recent;
+pub(crate) mod reports;
+pub(crate) mod roles;
+pub(crate) mod rounds;
+pub(crate) mod search;
+pub(crate) mod sessions;
+pub(crate) mod settings;
+pub(crate) mod shelf;
+pub(crate) mod signed;
+pub(crate) mod system;
+pub(crate) mod thread;
+pub(crate) mod ticket;
+pub(crate) mod tickets;
+pub(crate) mod topics;
+pub(crate) mod updating;
+pub(crate) mod works;
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
@@ -42,17 +42,18 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 
 /// Every read gives up after this long.
-pub const LIMIT: Duration = Duration::from_secs(10);
+pub(crate) const LIMIT: Duration = Duration::from_secs(10);
 
 /// The System and Tickets reads give up after this long: the server's heavy reads were measured
 /// at 9.4 s, and a cache does not help a first open (t-1178, D-1178-2).
-pub const SLOW_LIMIT: Duration = Duration::from_secs(30);
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const SLOW_LIMIT: Duration = Duration::from_secs(30);
 
 /// An HTTP answer: its status and body (empty when the body could not be read).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Answer {
-    pub status: u16,
-    pub body: String,
+    pub(crate) status: u16,
+    pub(crate) body: String,
 }
 
 /// No answer came: no route, refused, a failed TLS handshake, or [`LIMIT`] passed.
@@ -62,8 +63,8 @@ pub struct NoAnswer;
 /// An HTTP answer whose body is bytes: a picture.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bytes {
-    pub status: u16,
-    pub body: Vec<u8>,
+    pub(crate) status: u16,
+    pub(crate) body: Vec<u8>,
 }
 
 /// How a write is sent: `Post` and `Delete` carry bytes (a picture), `Json` is a `POST` of JSON,
@@ -150,7 +151,8 @@ pub trait Fetch: Send + Sync {
 }
 
 /// How long an upload may take: a file is at most 10 MB, where a write is a few bytes.
-pub const UPLOAD_LIMIT: Duration = Duration::from_secs(300);
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const UPLOAD_LIMIT: Duration = Duration::from_secs(300);
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Reads `body` and tells `sent` how far it has got.
@@ -379,11 +381,22 @@ fn add<B>(
 
 /// Why a read failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReadError {
+pub(crate) enum ReadError {
     /// Nothing answered.
     NoAnswer,
     /// Something answered, but not with a 200 holding the read asked for.
     NotYard,
+    /// Yard answered 401 `sign_in`: no credential, or an expired session. An answer, not an
+    /// outage: the sign-in sheet opens for it (`ui/signin.rs`).
+    SignIn,
+}
+
+/// Whether `answer` is a 401 `sign_in`: no credential, or an expired session. A 403 `forbidden`
+/// is not, and asks for no sign-in.
+pub(crate) fn is_sign_in(answer: &Answer) -> bool {
+    answer.status == 401
+        && serde_json::from_str::<serde_json::Value>(&answer.body)
+            .is_ok_and(|v| v["error"] == "sign_in")
 }
 
 /// `GET <url>`, read as JSON into `T`.
@@ -401,6 +414,9 @@ fn read_with<T: DeserializeOwned>(
     url: &str,
 ) -> Result<T, ReadError> {
     let answer = answer.map_err(|NoAnswer| ReadError::NoAnswer)?;
+    if is_sign_in(&answer) {
+        return Err(ReadError::SignIn);
+    }
     if answer.status != 200 {
         return Err(ReadError::NotYard);
     }
@@ -712,7 +728,7 @@ mod tests {
         }
 
         /// The limit each request was sent with, one per connection tried.
-        pub type Limits = Arc<Mutex<Vec<Option<std::time::Duration>>>>;
+        pub(crate) type Limits = Arc<Mutex<Vec<Option<std::time::Duration>>>>;
 
         /// Notes the limit the request's own settings give, the agent's or the request's, and
         /// refuses the connection: nothing is sent and no clock runs.
@@ -734,7 +750,7 @@ mod tests {
 
         /// The app's own client, as `Http::unsigned` builds it, over a connector that records the
         /// limit of each request.
-        pub fn limits() -> (super::Http, Limits) {
+        pub(crate) fn limits() -> (super::Http, Limits) {
             let seen = Limits::default();
             let agent = ureq::Agent::with_parts(
                 super::super::agent_config(super::super::LIMIT),
@@ -752,7 +768,7 @@ mod tests {
         }
 
         /// A client, and the bytes its requests wrote.
-        pub fn http(response: Vec<u8>) -> (super::Http, Seen) {
+        pub(crate) fn http(response: Vec<u8>) -> (super::Http, Seen) {
             let seen = Seen::default();
             let config = ureq::Agent::config_builder()
                 .http_status_as_error(false)

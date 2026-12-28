@@ -10,10 +10,10 @@ use crate::config::Config;
 use crate::store::{REVIEW_WORKER, Store, StoreError};
 
 /// The shortest worker token yardd accepts, after trimming.
-pub const MIN_TOKEN: usize = 32;
+pub(crate) const MIN_TOKEN: usize = 32;
 
 /// The token in the file `path`, trimmed, or why it cannot be used.
-pub fn expected_token(path: &Path) -> Result<String, String> {
+pub(crate) fn expected_token(path: &Path) -> Result<String, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("worker token file {}: {e}", path.display()))?;
     let token = text.trim();
@@ -31,7 +31,7 @@ pub fn expected_token(path: &Path) -> Result<String, String> {
 /// in `store`, as yardd starts: once a row exists the file is not read for
 /// that host again (identities.md, amendment 2026-12-06). A missing file is
 /// no error: its host registers with a token `yard token issue` gave it.
-pub fn check_tokens(config: &Config, store: &Store) -> Result<(), String> {
+pub(crate) fn check_tokens(config: &Config, store: &Store) -> Result<(), String> {
     for (name, host) in &config.hosts {
         let issued = store
             .tokens_of(&format!("worker:{name}"))
@@ -48,7 +48,7 @@ pub fn check_tokens(config: &Config, store: &Store) -> Result<(), String> {
 
 /// The days left at which a worker token is shown as expiring and the
 /// worker rotates it.
-pub const WARN_DAYS: i64 = 7;
+pub(crate) const WARN_DAYS: i64 = 7;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -56,7 +56,7 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// worker token. `None` from [`token_state`] is a token issued with more
 /// than [`WARN_DAYS`] left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TokenState {
+pub(crate) enum TokenState {
     /// No `worker:<host>` row: the worker registers with the file, if
     /// yardd's host holds one.
     NotIssued,
@@ -68,7 +68,7 @@ pub enum TokenState {
 }
 
 /// The state of `host`'s worker token, or `None` when nothing needs saying.
-pub fn token_state(store: &Store, host: &str) -> Result<Option<TokenState>, StoreError> {
+pub(crate) fn token_state(store: &Store, host: &str) -> Result<Option<TokenState>, StoreError> {
     let rows = store.tokens_of(&format!("worker:{host}"))?;
     if rows.is_empty() {
         return Ok(Some(TokenState::NotIssued));
@@ -101,7 +101,7 @@ pub fn token_state(store: &Store, host: &str) -> Result<Option<TokenState>, Stor
 
 impl TokenState {
     /// The line for `host`, as `yard status` and `yard doctor` print it.
-    pub fn line(self, host: &str) -> String {
+    pub(crate) fn line(self, host: &str) -> String {
         match self {
             TokenState::NotIssued => "worker token not issued: its pushes are refused".to_string(),
             TokenState::ExpiresSoon { days } => format!("worker token expires in {days} days"),
@@ -113,7 +113,7 @@ impl TokenState {
     }
 
     /// The `worker_token` value of `GET /api/system` and `yard status`.
-    pub fn json(state: Option<TokenState>) -> serde_json::Value {
+    pub(crate) fn json(state: Option<TokenState>) -> serde_json::Value {
         match state {
             None => serde_json::Value::Null,
             Some(TokenState::NotIssued) => serde_json::json!({"state": "not_issued"}),

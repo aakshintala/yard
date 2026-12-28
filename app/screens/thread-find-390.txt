@@ -12,6 +12,7 @@ mark-owner "" 16 58 28 28 bg=#e0e0e0 ink=#202020
 - "You" 54 58 24 20 bg=#e0e0e0 ink=#202020
 - "10:00" 84 62 28 12 bg=#e0e0e0 ink=#808080
 - "Can the merge queue run on the box now, or is the box still too small?\u{a0}\u{e000}" 54 80 320 45 bg=#e0e0e0 ink=#202020
+tick-30 "" 204 111 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 10:00"
 - "Surveyor put this in Fiber cutover and added flywheel." 16 131 358 12 bg=#e0e0e0 ink=#808080
 - "Reply" 39 181 29 12 bg=#e0e0e0 ink=#202020
 - "Flywheel" 54 159 56 20 bg=#e0e0e0 ink=#202020

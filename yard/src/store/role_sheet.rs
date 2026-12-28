@@ -23,7 +23,7 @@ const ITS_WORK: &str = "Its work";
 /// Why a role is stuck. The newest ended job's outcome wins over the wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum StuckCause {
+pub(crate) enum StuckCause {
     Failed,
     Timeout,
     Waited,
@@ -31,26 +31,26 @@ pub enum StuckCause {
 
 /// What a role's jobs say of it now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RoleJobs {
-    pub state: RoleState,
+pub(crate) struct RoleJobs {
+    pub(crate) state: RoleState,
     /// Why, when `state` is stuck.
-    pub cause: Option<StuckCause>,
+    pub(crate) cause: Option<StuckCause>,
     /// When the newest job ended, for an idle role that has had one.
-    pub idle_since: Option<Timestamp>,
+    pub(crate) idle_since: Option<Timestamp>,
 }
 
 /// One running job as a role's sheet lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct SheetJob {
+pub(crate) struct SheetJob {
     /// What it is about, in words, at most 140 bytes.
-    pub subject: String,
-    pub started_at: Timestamp,
+    pub(crate) subject: String,
+    pub(crate) started_at: Timestamp,
     /// The ticket the words name, for the app to link.
     #[serde(serialize_with = "ticket_name")]
-    pub ticket: Option<TicketId>,
+    pub(crate) ticket: Option<TicketId>,
     /// The post or thread the words name, when no ticket is; a sweep of one
     /// alert gives both.
-    pub post: Option<i64>,
+    pub(crate) post: Option<i64>,
 }
 
 fn ticket_name<S: serde::Serializer>(
@@ -209,13 +209,10 @@ impl Store {
                     [SweepItem::Reminder(one) | SweepItem::Fire(_, one)] => {
                         Words::bare(first_line(&one.text))
                     }
-                    [SweepItem::Alert(post)] => self.post_words(*post)?,
+                    [SweepItem::Post(post) | SweepItem::Alert(post)] => self.post_words(*post)?,
                     [SweepItem::Stop { ticket, .. }] => self.ticket_words(*ticket)?,
                     [] => Words::bare("Its sweep"),
-                    many => Words::bare(&format!(
-                        "{} stopped tickets, reminders and alerts",
-                        many.len()
-                    )),
+                    many => Words::bare(&format!("{} sweep items", many.len())),
                 }
             }
             (SubjectKind::Alerts, Some(batch), _) => self.sweep_words(batch)?,

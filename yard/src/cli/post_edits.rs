@@ -9,23 +9,23 @@ use super::*;
 pub struct PostEditArgs {
     /// The post to edit, `P-<n>` or `<n>`.
     #[arg(value_parser = super::lessons::parse_post)]
-    pub post: i64,
+    pub(crate) post: i64,
     /// The revision you read. A conflict returns the current text and revision.
     #[arg(long)]
-    pub at: i64,
+    pub(crate) at: i64,
     /// The author. Default: the caller; only the author may edit.
     #[arg(long)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
     /// The replacement text, in Markdown. Attachments stay as they are.
     #[arg(
         long,
         required_unless_present = "text_file",
         conflicts_with = "text_file"
     )]
-    pub text: Option<String>,
+    pub(crate) text: Option<String>,
     /// A file holding replacement text, or `-` for stdin.
     #[arg(long)]
-    pub text_file: Option<PathBuf>,
+    pub(crate) text_file: Option<PathBuf>,
 }
 
 pub(super) fn edit(

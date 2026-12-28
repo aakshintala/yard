@@ -20,16 +20,16 @@ use crate::client::thread::{self as client, FormCard, Post, Question, QuestionOp
 
 mod draw;
 mod form;
-pub use draw::question;
+pub(crate) use draw::question;
 #[cfg(test)]
 use form::is_date;
 use form::{Form, date_field, edits, flip, moment_field, note_edits, number, set_value, value_of};
 
 /// What the owner has done to a thread's cards and not sent.
 #[derive(Default)]
-pub struct Cards {
+pub(crate) struct Cards {
     /// The option picked on the question the owner owes: its card offers Send answer.
-    pub pick: Option<(u64, String)>,
+    pub(crate) pick: Option<(u64, String)>,
     /// Answered questions unfolded with Show.
     unfolded: HashSet<u64>,
     /// Each live form card's controls, from its starting values.
@@ -46,7 +46,7 @@ pub struct Cards {
     /// after a write began: each keeps its note while this screen is open.
     held: HashSet<u64>,
     /// An answer of a card is out.
-    pub sending: bool,
+    pub(crate) sending: bool,
     /// Why a card's answer was not taken, by its post.
     errors: HashMap<u64, String>,
     /// Cards whose answer or close got no reply: the console may have it, and the next read says.
@@ -60,15 +60,15 @@ pub struct Cards {
 /// taken; an answer no longer sends the draft (t-1166), so it is empty, but a copy kept by an
 /// older build may hold one.
 #[derive(Default, Clone, Serialize, Deserialize)]
-pub struct Submitted {
-    pub draft: String,
-    pub note: String,
-    pub files: Vec<u64>,
+pub(crate) struct Submitted {
+    pub(crate) draft: String,
+    pub(crate) note: String,
+    pub(crate) files: Vec<u64>,
     /// The device's clock when it was sent, in milliseconds.
-    pub at: i64,
+    pub(crate) at: i64,
     /// A close with only a note, not an option answer.
     #[serde(default)]
-    pub close: bool,
+    pub(crate) close: bool,
 }
 
 impl Submitted {
@@ -93,7 +93,7 @@ impl Submitted {
 
 impl Cards {
     /// Starts the controls of each form card that waits for an answer and has none yet.
-    pub fn start(&mut self, thread: &client::Thread) {
+    pub(crate) fn start(&mut self, thread: &client::Thread) {
         for p in &thread.posts {
             if p.answered.is_none()
                 && !self.forms.contains_key(&p.id)
@@ -109,13 +109,13 @@ impl Cards {
 impl Cards {
     /// The answers that got no reply, to keep with the app's settings: leaving the thread or the
     /// app must not forget what they sent before a read says whether they were taken.
-    pub fn unsure_answers(&self) -> Vec<(u64, Submitted)> {
+    pub(crate) fn unsure_answers(&self) -> Vec<(u64, Submitted)> {
         self.unsure.iter().map(|(p, s)| (*p, s.clone())).collect()
     }
 
     /// The question cards' open notes, to keep with the app's settings: leaving the thread or
     /// the app must not lose a note not yet sent (t-1166).
-    pub fn kept_notes(&self) -> Vec<(u64, String)> {
+    pub(crate) fn kept_notes(&self) -> Vec<(u64, String)> {
         let mut out: Vec<(u64, String)> = self
             .notes
             .iter()
@@ -126,7 +126,7 @@ impl Cards {
     }
 
     /// The note `post`'s card sends with its option: empty when none is written.
-    pub fn note(&self, post: u64) -> String {
+    pub(crate) fn note(&self, post: u64) -> String {
         self.notes
             .get(&post)
             .map(|e| e.text.trim().to_owned())
@@ -135,7 +135,7 @@ impl Cards {
 
     /// Cards with the answers that got no reply, and the notes open, when the thread was last
     /// open.
-    pub fn restored(
+    pub(crate) fn restored(
         unsure: Vec<(u64, Submitted)>,
         notes: Vec<(u64, String)>,
         saved_forms: HashMap<u64, serde_json::Map<String, serde_json::Value>>,
@@ -157,7 +157,7 @@ impl Cards {
     }
 
     /// An answer to `post` is about to go: what an earlier one left under it is stale.
-    pub fn begin(&mut self, post: u64) {
+    pub(crate) fn begin(&mut self, post: u64) {
         self.errors.remove(&post);
         self.unsure.remove(&post);
         self.held.remove(&post);
@@ -169,7 +169,7 @@ impl Cards {
     /// write began, its close was refused, or its lost close is not in the thread. An answer that
     /// got no reply is known not to have been taken when its card still waits. Gives what those
     /// the read shows taken had sent besides an option: the reply box is done with it.
-    pub fn settle(
+    pub(crate) fn settle(
         &mut self,
         thread: &client::Thread,
         writing: &HashMap<u64, String>,
@@ -256,7 +256,7 @@ fn cancel_note(st: &mut State, id: u64, post: u64) {
 }
 
 /// A card write was taken: forget its note only when it is still the note sent.
-pub fn closed(st: &mut State, id: u64, post: u64, sent: &str) {
+pub(crate) fn closed(st: &mut State, id: u64, post: u64, sent: &str) {
     if let Some(c) = cards(st, id) {
         if c.notes.get(&post).is_some_and(|note| note.text == sent) {
             c.notes.remove(&post);
@@ -271,7 +271,7 @@ pub fn closed(st: &mut State, id: u64, post: u64, sent: &str) {
 
 /// `yardd` refused the close of question `post` of thread `id`: the card says why, keeps its
 /// note, and the thread is read again.
-pub fn close_refused(st: &mut State, id: u64, post: u64, line: String) {
+pub(crate) fn close_refused(st: &mut State, id: u64, post: u64, line: String) {
     if let Some(c) = cards(st, id) {
         c.held.insert(post);
         c.errors.insert(post, line);
@@ -379,7 +379,7 @@ fn answer_as(st: &mut State, id: u64, post: u64, work: Work, done: Done, again: 
 /// An answer to `post` of thread `id` got no reply: the console may have taken it, so the card
 /// says it is checking and the thread is read again; that read settles the line, and clears
 /// from the reply box what `sent` carried when it shows the answer was taken.
-pub fn unsure(st: &mut State, id: u64, post: u64, sent: Submitted) {
+pub(crate) fn unsure(st: &mut State, id: u64, post: u64, sent: Submitted) {
     if let Some(c) = cards(st, id) {
         c.sending = false;
         c.unsure.insert(post, sent);
@@ -393,7 +393,7 @@ pub fn unsure(st: &mut State, id: u64, post: u64, sent: Submitted) {
 }
 
 /// An answer to `post` of thread `id` was refused: the card says why.
-pub fn refused(st: &mut State, id: u64, post: u64, line: String) {
+pub(crate) fn refused(st: &mut State, id: u64, post: u64, line: String) {
     if let Some(c) = cards(st, id) {
         c.errors.insert(post, line);
     }
@@ -454,13 +454,13 @@ fn press_button(st: &mut State, id: u64, post: u64, source: String) {
 /// "<key>,", and what it says after that (and after the option's label on the "<key>." line),
 /// which shows as a note. An answer in words matches no option (the page's `answerOf`), and on a
 /// question with a form card none does: its options are arguments, and only its buttons answer.
-pub struct Answer<'a> {
-    pub post: &'a Post,
-    pub opt: Option<&'a QuestionOption>,
-    pub note: String,
+pub(crate) struct Answer<'a> {
+    pub(crate) post: &'a Post,
+    pub(crate) opt: Option<&'a QuestionOption>,
+    pub(crate) note: String,
 }
 
-pub fn answer_of<'a>(p: &Post, q: &'a Question, posts: &'a [Post]) -> Option<Answer<'a>> {
+pub(crate) fn answer_of<'a>(p: &Post, q: &'a Question, posts: &'a [Post]) -> Option<Answer<'a>> {
     let ans = posts.iter().find(|x| Some(x.id) == p.answered)?;
     let words = ans.text.trim_start();
     let choices = q.options.iter().filter(|_| p.form().is_none());
@@ -499,7 +499,7 @@ pub fn answer_of<'a>(p: &Post, q: &'a Question, posts: &'a [Post]) -> Option<Ans
 
 /// The answer posts the window does not draw: each matched an option of a question in the
 /// window, and shows on its card. An answer whose question is above the window shows as a post.
-pub fn folded(thread: &client::Thread, shown: &[Post]) -> HashSet<u64> {
+pub(crate) fn folded(thread: &client::Thread, shown: &[Post]) -> HashSet<u64> {
     shown
         .iter()
         .filter_map(|p| answer_of(p, p.question.as_ref()?, &thread.posts))
@@ -511,7 +511,7 @@ pub fn folded(thread: &client::Thread, shown: &[Post]) -> HashSet<u64> {
 /// Whether `p` is a question that waits on the owner: `thread` is open and owes the owner, and
 /// the question is to the owner and unanswered. One closed with a note, dismissed or withdrawn
 /// has no answer, but its thread is no longer open.
-pub fn waits_on_owner(thread: &client::Thread, p: &Post) -> bool {
+pub(crate) fn waits_on_owner(thread: &client::Thread, p: &Post) -> bool {
     thread.state == "open"
         && thread.owes.iter().any(|o| o == "owner")
         && p.question.is_some()
@@ -521,7 +521,7 @@ pub fn waits_on_owner(thread: &client::Thread, p: &Post) -> bool {
 }
 
 /// The question the owner owes: the latest that [`waits_on_owner`].
-pub fn owed(thread: &client::Thread) -> Option<u64> {
+pub(crate) fn owed(thread: &client::Thread) -> Option<u64> {
     thread
         .posts
         .iter()

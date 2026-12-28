@@ -17,13 +17,14 @@ impl Runner {
     /// Run one `Git` port call under the ticket's lock, unless the
     /// connection that carried it has closed by then, or the ticket has a
     /// tombstone ([`Runner::closed`]) and the call is not one of the cleanup
-    /// calls ([`GitCall::cleanup`]). A call that makes the worktree clears
-    /// the tombstone of a removal, though not of a close.
+    /// calls ([`GitCall::cleanup`]). Making a worktree clears a removal, or
+    /// a close from an earlier reopening generation.
     pub(super) fn git(
         &self,
         peer: &Peer,
         ticket: TicketId,
         base_branch: &str,
+        reopens: u64,
         call: GitCall,
         token: Option<String>,
     ) -> Result<Answer, PortError> {
@@ -56,16 +57,23 @@ impl Runner {
                 )));
             }
             let closed = self.closed(&name);
-            // A tombstone that says `removed` records only a removal; any other
-            // (`closed`, or the empty file an older worker wrote for both)
-            // is treated as a close, the safe reading. A removal's one which a ticket moved or forgotten off
-            // the host takes too. A call that makes the worktree is the
-            // ticket placed here again: it clears a removal's tombstone, never
-            // a close's.
+            // Unknown and legacy close contents have generation zero; only
+            // a strictly later reopening can clear a close.
             let tombstone = fs::read(&closed).ok();
             let removed_only = tombstone.as_deref().is_some_and(|t| t == REMOVED);
+            let closed_at = tombstone
+                .as_deref()
+                .and_then(|t| {
+                    std::str::from_utf8(t)
+                        .ok()?
+                        .strip_prefix("closed ")?
+                        .trim()
+                        .parse::<u64>()
+                        .ok()
+                })
+                .unwrap_or(0);
             match &tombstone {
-                Some(_) if call.makes_worktree() && removed_only => {
+                Some(_) if call.makes_worktree() && (removed_only || reopens > closed_at) => {
                     fs::remove_file(&closed).map_err(|e| git_failed(e.to_string()))?;
                 }
                 Some(_) if !call.cleanup() && !call.scratch() => {
@@ -80,7 +88,12 @@ impl Runner {
                 // The worker sends `delete_branch` here before it deletes the
                 // branch, the last step of a close.
                 GitCall::DeleteBranch { .. } => {
-                    write_tombstone(&closed, CLOSED).map_err(|e| git_failed(e.to_string()))?;
+                    let close = if reopens == 0 {
+                        CLOSED.to_vec()
+                    } else {
+                        format!("closed {reopens}\n").into_bytes()
+                    };
+                    write_tombstone(&closed, &close).map_err(|e| git_failed(e.to_string()))?;
                     return Ok(serde_json::Value::Null);
                 }
                 _ => {}
@@ -111,6 +124,16 @@ impl Runner {
                     } else {
                         crate::ports::git::Start::Wip
                     }),
+                )?)),
+                GitCall::Receive {
+                    repo,
+                    commit,
+                    bundle,
+                } => json(serde_json::to_value(git.receive_save(
+                    &repo,
+                    ticket,
+                    &commit,
+                    bundle.as_deref(),
                 )?)),
                 GitCall::WorktreeOn { repo, branch } => json(serde_json::to_value(
                     git.worktree_on(&repo, ticket, &branch)?,

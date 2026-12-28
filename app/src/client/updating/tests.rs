@@ -198,7 +198,7 @@ fn signed_actions_unpark_and_resume_wait_with_fresh_challenges_and_keep_confirm_
                     ),
                     _ => {
                         let action = match path {
-                            "/api/actions/stop-lane" => settings::Stop::StopLane {
+                            "/api/actions/stop-lane" => settings::Stop::Lane {
                                 ticket: "t-1".into(),
                                 why: "Keep note".into(),
                             },

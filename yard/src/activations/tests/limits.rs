@@ -17,6 +17,21 @@ fn capped_harness() -> Harness {
 }
 
 #[test]
+fn restarting_an_owner_started_run_at_the_cap_keeps_its_priority_and_model() {
+    let h = capped_harness();
+    let root = h.post("owner", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    assert!(h.row(first).uncapped);
+    assert!(h.store.activation_owner_caused(first).unwrap());
+    h.store.restart_role_activations(ROLE).unwrap();
+    let [next] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(next).subject, format!("post:{root}"));
+    assert!(h.row(next).uncapped);
+    assert!(h.store.activation_owner_caused(next).unwrap());
+    assert_eq!(h.row(next).model, h.row(first).model);
+}
+
+#[test]
 fn owner_closing_question_with_note_starts_asker_at_cap() {
     let h = capped_harness();
     let question = NewPost {

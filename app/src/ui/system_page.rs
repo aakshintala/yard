@@ -9,7 +9,7 @@ use rune::{El, FillRule, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::system::System;
-use super::system_fuel::{Runway, fuel, runway};
+use super::system_fuel::fuel;
 use super::system_glance::at_a_glance;
 use super::system_machines::machines;
 use super::system_tabs::Tab;
@@ -284,6 +284,19 @@ fn trouble(sys: &client::System, now: i64) -> Vec<Row> {
     // row: its role and waiting tickets are added to the row's line and, for a row that opens
     // nothing of its own, its first ticket opens. A row about a machine opens Machines.
     for c in &sys.conditions {
+        let eligible = if let Some(repo) = c.name.strip_prefix("main:") {
+            !repo.is_empty()
+        } else if let Some(host) = c.name.strip_prefix("host:") {
+            match host.split_once(':') {
+                None => !host.is_empty(),
+                Some((name, suffix)) => !name.is_empty() && matches!(suffix, "disk" | "memory"),
+            }
+        } else {
+            false
+        };
+        if !eligible {
+            continue;
+        }
         let mut line = format!("{} has it", home::name(&c.role));
         if !c.tickets.is_empty() {
             line += &format!("; {} wait on it", c.tickets.join(", "));
@@ -398,59 +411,6 @@ fn stopped(sys: &client::System) -> Option<Row> {
 pub(super) fn attention(sys: &client::System, now: i64) -> Vec<Row> {
     let mut out = trouble(sys, now);
     out.extend(stopped(sys));
-    let mut quota: Vec<&client::Quota> = sys.quota.iter().collect();
-    // Not Fuel's order: what is projected left at reset, then what is left, then the raw name,
-    // which is the limit's identity.
-    quota.sort_by_key(|q| (q.at_reset.is_none(), q.at_reset, q.left, &q.name));
-    for q in quota {
-        if let Runway::RunsOut { at, early, .. } = runway(q, now) {
-            out.push(Row {
-                mark: Mark::Watch,
-                says: format!(
-                    "{} runs out {}, {} before it resets",
-                    q.full_name(),
-                    day_part(at),
-                    if early == 0 {
-                        "less than a day".to_owned()
-                    } else {
-                        format!("{early} days")
-                    }
-                ),
-                line: "Work goes to the other subscriptions first.".into(),
-                opens: Opens::Section("system-fuel"),
-            });
-        }
-    }
-    for h in &sys.hosts {
-        if h.connected && h.lanes > 0 && h.lanes_busy >= h.lanes && h.waiting.lanes > 0 {
-            let waits: Vec<&str> = sys
-                .waiting
-                .iter()
-                .filter(|w| {
-                    w.kind == "ready"
-                        && w.why.as_ref().is_some_and(|y| {
-                            y.reason == "lane_cap" && y.host.as_deref() == Some(h.name.as_str())
-                        })
-                })
-                .map(|w| w.ticket.as_str())
-                .collect();
-            out.push(Row {
-                mark: Mark::Watch,
-                says: format!(
-                    "All {} lanes on {} are taken; {} wait for one",
-                    h.lanes,
-                    h.name,
-                    tickets(h.waiting.lanes)
-                ),
-                line: if waits.is_empty() {
-                    "They start as lanes free.".into()
-                } else {
-                    format!("{} wait for a lane.", waits.join(", "))
-                },
-                opens: Opens::Section("system-machines"),
-            });
-        }
-    }
     out.sort_by_key(|r| r.mark);
     out
 }
@@ -591,12 +551,13 @@ fn vitals(sys: &client::System, now: i64, down: Option<i64>, at: i64, k: &Kit) -
     }
     let n = sys.hosts.len();
     let on = sys.hosts.iter().filter(|h| h.connected).count();
+    let machine = if n == 1 { "machine" } else { "machines" };
     items.push(if on == n {
-        item(known(Mark::Good), format!("{n} machines connected"), k)
+        item(known(Mark::Good), format!("{n} {machine} connected"), k)
     } else {
         item(
             known(Mark::Bad),
-            format!("{on} of {n} machines connected"),
+            format!("{on} of {n} {machine} connected"),
             k,
         )
     });
@@ -879,6 +840,26 @@ mod tests {
 
     fn read(json: &str) -> client::System {
         serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn vitals_name_one_or_two_machines_in_both_connection_states() {
+        for (count, connected, expected) in [
+            (1, 1, "1 machine connected"),
+            (2, 2, "2 machines connected"),
+            (1, 0, "0 of 1 machine connected"),
+            (2, 1, "1 of 2 machines connected"),
+        ] {
+            let mut body: serde_json::Value = serde_json::from_str(SYSTEM).unwrap();
+            let hosts = body["hosts"].as_array_mut().unwrap();
+            hosts.truncate(count);
+            for (index, host) in hosts.iter_mut().enumerate() {
+                host["connected"] = (index < connected).into();
+            }
+            let (_, rt) = crate::ui::system_tests::system(&body.to_string(), crate::ui_tests::WIDE);
+            let texts = crate::ui_tests::texts(&rt);
+            assert!(texts.iter().any(|text| text == expected), "{texts:?}");
+        }
     }
 
     #[test]

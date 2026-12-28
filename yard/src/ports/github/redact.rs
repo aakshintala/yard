@@ -22,10 +22,46 @@ pub struct Redactor<'a> {
     issued: Box<dyn Fn(&str) -> bool + 'a>,
 }
 
+/// What a redaction replaced, by kind (t-1896): a host name, a home path cut
+/// to `~`, a secret or token replaced by `[redacted]`, a path inside a
+/// worktree cut or masked. Text the sender typed as a mask is not counted.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Masks {
+    pub host: usize,
+    pub home: usize,
+    pub redacted: usize,
+    pub worktree: usize,
+}
+
+impl Masks {
+    /// Each kind replaced, as the notice names it: `[host] x5`, `~ x1`. A
+    /// kind replaced none is left out.
+    pub fn summary(&self) -> Vec<String> {
+        [
+            ("[host]", self.host),
+            ("~", self.home),
+            ("[redacted]", self.redacted),
+            ("worktree path", self.worktree),
+        ]
+        .into_iter()
+        .filter(|(_, count)| *count > 0)
+        .map(|(kind, count)| format!("{kind} x{count}"))
+        .collect()
+    }
+
+    /// `other` added to these counts.
+    pub fn add(&mut self, other: Masks) {
+        self.host += other.host;
+        self.home += other.home;
+        self.redacted += other.redacted;
+        self.worktree += other.worktree;
+    }
+}
+
 /// The values a redactor removes that yardd knows when it starts: no test
 /// for issued tokens, so a [`crate::store::Store`] can keep one and answer
 /// that test from its own tokens.
-pub struct Known {
+pub(crate) struct Known {
     /// Secret values: loaded tokens and the App keys' text.
     secrets: Vec<String>,
     /// The worktrees' root: a path inside a worktree loses everything up to
@@ -50,7 +86,10 @@ impl<'a> Redactor<'a> {
 
     /// The redactor for yardd's config ([`Known::from_config`]). `issued`
     /// says whether a word is a token yardd issued.
-    pub fn from_config(config: &Config, issued: Box<dyn Fn(&str) -> bool + 'a>) -> Redactor<'a> {
+    pub(crate) fn from_config(
+        config: &Config,
+        issued: Box<dyn Fn(&str) -> bool + 'a>,
+    ) -> Redactor<'a> {
         Redactor {
             known: Known::from_config(config),
             issued,
@@ -59,19 +98,20 @@ impl<'a> Redactor<'a> {
 
     /// `text` with every secret, GitHub token, worktree root, home path and
     /// host name replaced.
-    pub fn redact(&self, text: &str) -> String {
+    #[cfg(test)]
+    pub(crate) fn redact(&self, text: &str) -> String {
         self.redact_with(text, &[])
     }
 
     /// [`Redactor::redact`], and also every value in `held`: secrets that
     /// exist only while yardd runs, such as GitHub installation tokens.
-    pub fn redact_with(&self, text: &str, held: &[String]) -> String {
+    pub(crate) fn redact_with(&self, text: &str, held: &[String]) -> String {
         self.known.redact(text, held, &*self.issued)
     }
 }
 
 impl Known {
-    pub fn new(secrets: Vec<String>, worktrees: Option<&Path>, hosts: Vec<String>) -> Known {
+    pub(crate) fn new(secrets: Vec<String>, worktrees: Option<&Path>, hosts: Vec<String>) -> Known {
         let secrets = secrets
             .into_iter()
             .map(|secret| secret.trim().to_string())
@@ -91,7 +131,7 @@ impl Known {
 
     /// The values for yardd's config: the token files it loads, the App
     /// keys, `YARD_TOKEN`, the configured hosts and the console's origin.
-    pub fn from_config(config: &Config) -> Known {
+    pub(crate) fn from_config(config: &Config) -> Known {
         let mut files: Vec<&PathBuf> = Vec::new();
         for github in config.github.iter() {
             files.extend(github.agents.key_path.as_ref());
@@ -131,51 +171,76 @@ impl Known {
     /// `text` with every secret, every value in `held`, every GitHub token
     /// by its shape, each yard token `issued` accepts, worktree root, home
     /// path and host name replaced.
-    pub fn redact(&self, text: &str, held: &[String], issued: &dyn Fn(&str) -> bool) -> String {
+    pub(crate) fn redact(
+        &self,
+        text: &str,
+        held: &[String],
+        issued: &dyn Fn(&str) -> bool,
+    ) -> String {
         self.redact_hosts(text, held, issued, true)
     }
 
     /// [`Known::redact`], and with `mask` false a configured host name
     /// stays, a `.ts.net` one too: for `yardd`'s own posts, which name
     /// their hosts (console-api.md, Secrets).
-    pub fn redact_hosts(
+    pub(crate) fn redact_hosts(
         &self,
         text: &str,
         held: &[String],
         issued: &dyn Fn(&str) -> bool,
         mask: bool,
     ) -> String {
+        self.redact_hosts_counted(text, held, issued, mask).0
+    }
+
+    /// [`Known::redact_hosts`], and what each kind of mask replaced.
+    pub fn redact_hosts_counted(
+        &self,
+        text: &str,
+        held: &[String],
+        issued: &dyn Fn(&str) -> bool,
+        mask: bool,
+    ) -> (String, Masks) {
+        let mut masks = Masks::default();
         let held = held.iter().filter(|secret| secret.len() >= 8);
-        let text = secrets_removed(text, held.chain(&self.secrets));
+        let text = secrets_removed(text, held.chain(&self.secrets), &mut masks);
         let text = self.words(
             &text,
             |c| c.is_ascii_alphanumeric() || c == '_',
-            |word| issued_tokens(word, issued),
+            |word| issued_tokens(word, issued, &mut masks),
         );
         let text = match &self.worktrees {
-            Some(root) => inside_worktree(&text, root),
+            Some(root) => inside_worktree(&text, root, &mut masks),
             None => text,
         };
-        let text = worker_worktrees(&text);
-        let text = home_paths(&text);
+        let text = worker_worktrees(&text, &mut masks);
+        let text = home_paths(&text, &mut masks);
         let text = match mask {
-            true => mask_hosts(&text, &self.hosts),
+            true => mask_hosts(&text, &self.hosts, &mut masks),
             false => text,
         };
         let host_char = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
-        self.words(&text, host_char, |word| {
+        let text = self.words(&text, host_char, |word| {
             let name = word.trim_end_matches('.');
             let lower = name.to_ascii_lowercase();
-            (lower.ends_with(".ts.net") && (mask || !self.hosts.contains(&lower)))
-                .then(|| format!("[host]{}", &word[name.len()..]))
-        })
+            let hit = lower.ends_with(".ts.net") && (mask || !self.hosts.contains(&lower));
+            hit.then(|| {
+                masks.host += 1;
+                format!("[host]{}", &word[name.len()..])
+            })
+        });
+        (text, masks)
     }
 }
 
 /// `text` with every value in `values` and every GitHub token replaced. All
 /// are looked for in `text` as it came, and matches that overlap are removed
 /// as one, so a value inside a token cannot leave the rest of it behind.
-fn secrets_removed<'v>(text: &str, values: impl Iterator<Item = &'v String>) -> String {
+fn secrets_removed<'v>(
+    text: &str,
+    values: impl Iterator<Item = &'v String>,
+    masks: &mut Masks,
+) -> String {
     let mut found: Vec<(usize, usize)> = GITHUB_TOKEN
         .find_iter(text)
         .map(|token| (token.start(), token.end()))
@@ -199,6 +264,7 @@ fn secrets_removed<'v>(text: &str, values: impl Iterator<Item = &'v String>) -> 
     for (start, end) in merged {
         out.push_str(&text[at..start]);
         out.push_str("[redacted]");
+        masks.redacted += 1;
         at = end;
     }
     out.push_str(&text[at..]);
@@ -207,7 +273,7 @@ fn secrets_removed<'v>(text: &str, values: impl Iterator<Item = &'v String>) -> 
 
 /// `word` with each yard token `issued` accepts replaced: a token may sit
 /// inside a longer run of letters, digits and underscores.
-fn issued_tokens(word: &str, issued: &dyn Fn(&str) -> bool) -> Option<String> {
+fn issued_tokens(word: &str, issued: &dyn Fn(&str) -> bool, masks: &mut Masks) -> Option<String> {
     let mut out = String::new();
     let mut from = 0;
     let mut at = 0;
@@ -226,6 +292,7 @@ fn issued_tokens(word: &str, issued: &dyn Fn(&str) -> bool) -> Option<String> {
             Some(end) => {
                 out.push_str(&word[from..start]);
                 out.push_str("[redacted]");
+                masks.redacted += 1;
                 from = end;
                 at = end;
             }
@@ -242,7 +309,7 @@ impl Known {
         &self,
         text: &str,
         part: impl Fn(char) -> bool,
-        swap: impl Fn(&str) -> Option<String>,
+        mut swap: impl FnMut(&str) -> Option<String>,
     ) -> String {
         let mut out = String::with_capacity(text.len());
         let mut rest = text;
@@ -281,7 +348,7 @@ fn origin_host(origin: &str) -> String {
 /// it stands whole: not inside a longer run of letters, digits, `-` and `.`,
 /// though a sentence's closing dots may follow it. An IPv6 address is matched
 /// whole, colons and all.
-fn mask_hosts(text: &str, hosts: &[String]) -> String {
+fn mask_hosts(text: &str, hosts: &[String], masks: &mut Masks) -> String {
     let lower = text.to_ascii_lowercase();
     let inner = |c: char| c.is_ascii_alphanumeric() || c == '-';
     let mut out = String::with_capacity(text.len());
@@ -299,6 +366,7 @@ fn mask_hosts(text: &str, hosts: &[String]) -> String {
             .max_by_key(|host| host.len());
         match hit {
             Some(host) => {
+                masks.host += 1;
                 out.push_str("[host]");
                 at += host.len();
             }
@@ -314,7 +382,7 @@ fn mask_hosts(text: &str, hosts: &[String]) -> String {
 
 /// `text` with each `<root>/<owner>/<repo>/<ticket>/` cut, so a path inside
 /// a worktree reads from the repo's root, and a worktree's own path is `.`.
-fn inside_worktree(text: &str, root: &str) -> String {
+fn inside_worktree(text: &str, root: &str, masks: &mut Masks) -> String {
     let root = root.trim_end_matches('/');
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -323,6 +391,7 @@ fn inside_worktree(text: &str, root: &str) -> String {
         let after = &rest[at + root.len()..];
         let path_end = after.find(char::is_whitespace).unwrap_or(after.len());
         let parts: Vec<&str> = after[..path_end].splitn(5, '/').collect();
+        masks.worktree += 1;
         match parts.as_slice() {
             ["", _, _, _, inner] => {
                 out.push_str(inner);
@@ -346,7 +415,7 @@ fn inside_worktree(text: &str, root: &str) -> String {
 /// repo's root. A worker's `worktrees` root is its own, so yardd cannot know
 /// it, but the layout is fixed: a path with at least a root, an owner and a
 /// repo before a `t-<n>` segment is `<root>/<owner>/<repo>/t-<n>/<inner>`.
-fn worker_worktrees(text: &str) -> String {
+fn worker_worktrees(text: &str, masks: &mut Masks) -> String {
     let path_char = |c: char| !(c.is_whitespace() || "`'\"(),;<>[]".contains(c));
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -369,6 +438,7 @@ fn worker_worktrees(text: &str) -> String {
                         .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
                 });
             if let Some(at) = ticket.map(|at| at + 4) {
+                masks.worktree += 1;
                 match segments.get(at + 1..) {
                     Some([]) | None => out.push('.'),
                     Some(inner) => out.push_str(&inner.join("/")),
@@ -386,7 +456,7 @@ fn worker_worktrees(text: &str) -> String {
 }
 
 /// `text` with each `/Users/<x>` and `/home/<x>` prefix replaced by `~`.
-fn home_paths(text: &str) -> String {
+fn home_paths(text: &str, masks: &mut Masks) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     loop {
@@ -406,6 +476,7 @@ fn home_paths(text: &str) -> String {
             .unwrap_or(after.len());
         match bounded && name > 0 {
             true => {
+                masks.home += 1;
                 out.push_str(&rest[..at]);
                 out.push('~');
                 rest = &after[name..];
@@ -427,7 +498,7 @@ pub struct Redacting<'a> {
 impl Redacting<'_> {
     /// `text` redacted, with the tokens the GitHub adapter holds now: the
     /// text as GitHub receives it, which is also what a sync compares with.
-    pub fn clean(&self, text: &str) -> String {
+    pub(crate) fn clean(&self, text: &str) -> String {
         self.redactor
             .redact_with(text, &self.code_host.held_tokens())
     }
@@ -443,6 +514,20 @@ impl Redacting<'_> {
 }
 
 impl GitHub for Redacting<'_> {
+    fn main_state_cache(
+        &self,
+    ) -> Option<(
+        &crate::ports::github::main_state_cache::MainStateCache,
+        &str,
+    )> {
+        self.code_host.main_state_cache()
+    }
+    fn base_reading(
+        &self,
+        repo: &str,
+    ) -> Result<crate::ports::github::main_state_cache::BaseReading, PortError> {
+        self.code_host.base_reading(repo)
+    }
     fn main_run_cache(&self) -> Option<&crate::ports::github::main_run_cache::MainRunCache> {
         self.code_host.main_run_cache()
     }
@@ -488,6 +573,10 @@ impl GitHub for Redacting<'_> {
         status: ReviewStatus,
     ) -> Result<(), PortError> {
         self.code_host.post_status(repo, commit, status)
+    }
+
+    fn pr_body(&self, repo: &str, pr: PrNumber) -> Result<Option<String>, PortError> {
+        self.code_host.pr_body(repo, pr)
     }
 
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
@@ -564,6 +653,14 @@ impl GitHub for Redacting<'_> {
 
     fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
         self.code_host.past_reruns(repo, commit)
+    }
+
+    fn job_failures(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+    ) -> Result<Vec<crate::ports::github::JobFailure>, PortError> {
+        self.code_host.job_failures(repo, commit)
     }
 
     fn failed_runs(
@@ -711,6 +808,14 @@ impl GitHub for Redacting<'_> {
         self.code_host.write_issue(repo, issue, &write)
     }
 
+    fn set_milestones_closed(
+        &self,
+        repo: &str,
+        closed: &std::collections::BTreeMap<String, bool>,
+    ) -> Result<std::collections::BTreeSet<String>, PortError> {
+        self.code_host.set_milestones_closed(repo, closed)
+    }
+
     fn upsert_comment(
         &self,
         repo: &str,
@@ -808,6 +913,14 @@ impl GitHub for Redacting<'_> {
         self.code_host.workflow_runs(repo, workflow, branch)
     }
 
+    fn workflow_run(
+        &self,
+        repo: &str,
+        run: i64,
+    ) -> Result<Option<crate::ports::github::WorkflowRun>, PortError> {
+        self.code_host.workflow_run(repo, run)
+    }
+
     fn run_jobs(
         &self,
         repo: &str,
@@ -879,6 +992,10 @@ impl GitHub for Redacting<'_> {
         counted: &[String],
     ) -> Result<crate::ports::github::BaseCi, PortError> {
         self.code_host.commit_main_state(repo, commit, counted)
+    }
+
+    fn commit_check_passed(&self, repo: &str, commit: &str, name: &str) -> Result<bool, PortError> {
+        self.code_host.commit_check_passed(repo, commit, name)
     }
 
     fn commit_passed(
@@ -1020,6 +1137,30 @@ mod tests {
                  and /srv/w/o/r/t-9 ok. Not /acme/app/t-3/src or https://h.example/o/r/t-3/x."
             ),
             "Edited src/a.rs:4:2, (x/y.rs) and . ok. Not /acme/app/t-3/src or https://h.example/o/r/t-3/x."
+        );
+    }
+
+    #[test]
+    fn each_kind_replaced_is_counted_and_nothing_else() {
+        let redactor = redactor();
+        let token = format!("ghs_{}", "a1B2".repeat(9));
+        let text = format!(
+            "{TOKEN} {token} ghs_loadedsecretvalue. \
+             /Users/someone/yard-run/worktrees/acme/app/t-3/src/a.rs, \
+             /srv/w/o/r/t-12/x/y.rs, /home/stranger/notes.txt, \
+             LANE-HOST and node.tail1234.ts.net. [host] ~ [redacted]"
+        );
+        let issued = |word: &str| word == TOKEN;
+        let (out, masks) = redactor
+            .known
+            .redact_hosts_counted(&text, &[], &issued, true);
+        assert_eq!(
+            out,
+            "[redacted] [redacted] [redacted]. src/a.rs, x/y.rs, ~/notes.txt, [host] and [host]. [host] ~ [redacted]"
+        );
+        assert_eq!(
+            masks.summary(),
+            ["[host] x2", "~ x1", "[redacted] x3", "worktree path x2"]
         );
     }
 

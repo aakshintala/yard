@@ -101,7 +101,7 @@ The verdict is not turned on until both workflows run their tests with nextest, 
 
 What each test job uploads, and how yardd finds it (D-858-1):
 
-- One artifact per test job, named `<suite>-junit-<os>`: `yard-junit-linux` and `yard-junit-macos` from yard.yml, `app-junit-linux` from app.yml. It holds `junit.xml`, nextest's JUnit report from the `ci` profile (`target/nextest/ci/junit.xml`), and `binaries.json`, the output of `cargo nextest list --message-format json` run with the same profile, filter and features as the run. That full listing names each test and whether the filter matches it, so the binaries yardd expects a result from are those with at least one matching test: a binary with no tests, or none the filter leaves, is not expected (t-950). The binaries-only listing named every binary built, `yard::bin/yard` among them, and failed passing PRs. yardd still reads that older shape, expecting a result from every binary on it. A test job whose scope step skips the suite (yard.yml for a change to docs only, app.yml for a change to docs only or to nothing under `app/`, `yard/` or app.yml, section 1, "The split") uploads the artifact with an empty report, zero tests and no binary, so its skip is never a missing artifact (pipeline.md, "Already on main").
+- One artifact per test job, named `<suite>-junit-<os>`: `yard-junit-linux` from yard.yml, `yard-junit-macos` from yard-macos.yml, `app-junit-linux` from app.yml. It holds `junit.xml`, nextest's JUnit report from the `ci` profile (`target/nextest/ci/junit.xml`), and `binaries.json`, the output of `cargo nextest list --message-format json` run with the same profile, filter and features as the run. That full listing names each test and whether the filter matches it, so the binaries yardd expects a result from are those with at least one matching test: a binary with no tests, or none the filter leaves, is not expected (t-950). The binaries-only listing named every binary built, `yard::bin/yard` among them, and failed passing PRs. yardd still reads that older shape, expecting a result from every binary on it. A test job whose scope step skips the suite (yard.yml for a change to docs only, app.yml for a change to docs only or to nothing under `app/`, `yard/` or app.yml, section 1, "The split") uploads the artifact with an empty report, zero tests and no binary, so its skip is never a missing artifact (pipeline.md, "Already on main").
 - A test's identity is (workflow, job, nextest binary-id, test name). The JUnit testsuite's name is the binary-id.
 - Which artifact is which job's is declared per repo next to `main_checks`: `ci_test_jobs`, a list of `{ job, artifact, parts }`, with `parts` an optional list of job names defaulting to empty. A part name cannot occur twice or also name a test job. yardd does not guess from names. A failed part adds no separate failure only when its test job failed in the same run; that job's artifact holds the part's results and identities keep the test job's name. A failed part beside a missing, skipped or successful test job, or a part ending otherwise than success, skipped or failure, is an unforgiven job failure. Parts upload nothing yardd reads. With no parts in a run the verdict is unchanged; rerunning failed jobs still reruns failed parts and their dependants. A test job on that list that ran with no such artifact fails the verdict (rule 3); a job not on the list or named as a part is held to rule 2.
 
@@ -120,6 +120,7 @@ One Linux machine took about 26 minutes over a pull request, 22 of them in the t
 - `check` stays the one required job. It runs whatever the others ended as (`always()`), since GitHub takes a skipped required check as passed; a job that failed, was cancelled or was skipped fails it.
 - A docs-only change runs every job with its Rust steps skipped, and `check` uploads the empty report. No job is skipped, so `check` needs no exception for one.
 - The app job (app.yml) skips its steps the same way when a pull request changes only documentation: the `docs` pattern of yard.yml's scope step. Documentation that the app's tests or the yardd build read is never skipped: `yard/docs/design/app.md` (`app/tests/design_lines.rs`), `yard/docs/design/settings.md` (`yard/src/settings.rs`), and anything under `yard/briefs/` or `yard/console/`. A pull request that mixes documentation with another file, or whose changed files cannot be listed or are none, runs every step. A change to nothing under `app/`, `yard/` or app.yml still skips, as before.
+- The app's macOS `platform` job runs only on main pushes, when the app or its workflow changes or the scope cannot be determined. Its Rust cache uses a separate `v1-rust` prefix and attempts a save on failure too. The 50-minute job limit leaves time for a cold build and cache save; the nextest step, which also compiles, has a 35-minute limit so an overlong test step fails rather than leaving the job cancelled at its limit (t-2823). After a lock-file change, check that a main run saves the cache and a subsequent run restores an exact match and passes in under 20 minutes. If the new prefix also cannot be saved, investigate cache space.
 - On main nothing is split: `check` runs every step itself. The steps are written once, in `check`, and the split's jobs name them by YAML alias. The build cache is saved on main only, and the split's jobs read it.
 - The tests read files by the path they were built at, so a part unpacks the archive over its own checkout, at the same path.
 
@@ -138,7 +139,7 @@ How yardd holds it (as built):
 
 - yardd decides on every pass that reads an open, mergeable PR of a `ci_verdict` repo, lays the verdict over the checks it read (a success passes the failed Actions jobs, no verdict while a run goes on holds them pending, a failure keeps them failed and adds a failed `yard/ci` when none failed), and posts `yard/ci` once the pass holds the claim, only when the state, its description or the head's runs changed. Each post records `verdict.posted`, with the failures it read and main's list, so a later pass on the same runs reads no artifact again.
 - Because every read decides again, the pass that would merge judges against main's list with the run-list freshness in order.md section 4; a forgiven failure main no longer has is then a failed check, and `wait_ci` merges main in before a rerun as it does for any failure.
-- main's list is read from its newest decided head among its 30 newest commits: the newest commit whose push runs all completed and none was cancelled.
+- main's list is read from its newest decided head among its 30 newest commits: the newest commit whose push runs all completed and none was cancelled. A timed or hand-started run is not one of them, so yard's macOS tests, which run only so (t-2337), put no test on the list.
 - The PRs no ticket owns are listed with `open_prs` (the open PRs against the base branch, each with its head, head branch and whether it is a fork); their verdicts go through the same decision as a ticket's, with no `fixes_main` targets, and record no event.
 - The two held files join the second review's paths (`check_paths`) for a repo with `ci_verdict`, so a push that changes either is held as the workflow files are.
 
@@ -177,7 +178,7 @@ The PR opens later, at `publish`, after review. Review notes from passes before 
 The fix-CI brief differs from the review-findings fix brief in what it is given and in its steps:
 
 - Given: the failed jobs, each failing test by full identity, the failing lines of each log, and the verdict's list of new failures. main's failures are not its business: the verdict already left them out. When the verdict supplies a synthetic `yard/ci` failure while the PR check read still shows the jobs pending, the brief selects their logs by the new failures' full workflow/job identities, and includes each `fix_first_pattern` match as for a failed job read directly.
-- Steps, in order: reproduce each failing test locally, through `yard slot run`, except that a script test that compiles nothing and starts no build runs directly in the worktree; if it may compile anything or the job is not sure, it uses a slot (t-2014). Name the cause in the handoff before changing code; change the code; run each failing test again, by exact name, and name the result.
+- Steps, in order: reproduce each failing test locally, through `yard slot run`, or directly when it compiles nothing (`briefs/host-cpu.md` holds the list, t-2014). Name the cause in the handoff before changing code; change the code; run each failing test again, by exact name, and name the result.
 - A test it cannot make fail locally, and whose log shows no cause in the change, it may report as a suspected flake: the job ends `blocked` with kind `flake`. yard then reruns that test's job once more, outside `wait_ci`'s one rerun. A pass records `flake.seen` and the ticket goes on; a second failure counts the round and starts the next `fix_ci`, told the rerun failed. A claim is never a flake record on its own.
 
 From the second round on the same failing test, the brief adds the earlier rounds' handoffs: what was tried, the `rejected` and `traps` fields. From the third, the job must show the cause before any change: a local run that fails the same way, and the line that makes it fail. It is the same job and the same node, so the graph has no hidden step.
@@ -201,7 +202,7 @@ The local check runs, on the slot's checkout of the head:
 - the tests of the modules the change touches, chosen from the diff by a script in the repo;
 - every build-script test when `build.rs` or `build_version.rs` changes;
 - the app's live tests when the change touches yard's service or wire types (`yard/src/service`, `yard/src/types`);
-- the console check when `console/`, `console-api.md` or `app.md` change, and the eval unit test when `eval/` changes.
+- the console check when `console/`, `console-api.md` or `app.md` change, the eval unit tests when `eval/` changes, and the Python tests in `deploy/` and `deploy/setup/` when any `deploy/` file changes; either deploy test part failing fails the check.
 
 A changed path the script cannot map selects the whole crate's tests. The choice is a script in the repo, not yard config, so yard stays ignorant of cargo, as repos.md section 3 holds.
 
@@ -213,9 +214,36 @@ Source scans written as tests (the hermetic lint, `this_tree_passes`, the migrat
 
 The check's receipt is keyed by the head and the base it was diffed against, since the tests chosen depend on both.
 
-### As built (t-861)
+### As built: live configuration (checked for t-2632)
 
-Yard's own repo runs `check = "bash yard/scripts/local-check.sh"`. It runs, in order: `repo-checks.sh`, the quarantine bring-back check, the console's fixture contract when its paths changed, fmt, clippy on every target, and `cargo test --all-targets --no-run`. Then come the tests `yard/scripts/check-select.sh` chooses from the paths changed since `git merge-base HEAD origin/main`, committed or not, untracked included:
+The live `yard.toml` check runs source scans, fmt and clippy, and the app's
+tests for app changes. It runs **no server tests**. The repository contains
+`local-check.sh` and `check-select.sh`, but the live check does not call them.
+Their existence is not evidence that module-selected server tests run today.
+This live-state correction uses the t-2632 measurement report; the deployed
+configuration is not a tracked file in this repository.
+
+The `hermetic` repo-check also runs the literal-main scan directly on the
+current checkout's `yard/src`, before any compiled test can read a path from a
+previous build. It keeps the old test's exclusions and exceptions; the Rust
+test calls the same scanner. A rejected source file fails the lane check as
+`scan:hermetic`, and CI and merge checks run that same scan. This adds no
+server-test selection. The old source-test selection in the historical script
+below was not evidence that the live check ran that test; the two t-2755 check
+logs were not available to establish what happened in those individual runs.
+
+[crates.md](crates.md) proposes crate boundaries and conservative reverse-
+dependency selection, with full main tests, unchanged report/quarantine
+safety and a second-role agreement before enabling fewer PR tests. Once the
+split exists, adding fast crate-selected server tests locally is a separate
+measured configuration decision; do not restore module filters as a substitute.
+
+### Historical implementation: t-861 scripts, not the live check
+
+The following describes the checked-in scripts and t-861's earlier run, not
+what the live `yard.toml` invokes now.
+
+With `check = "bash yard/scripts/local-check.sh"`, the script runs, in order: `repo-checks.sh`, the quarantine bring-back check, the console's fixture contract when its paths changed, fmt, clippy on every target, and `cargo test --all-targets --no-run`. On Linux, immediately after clippy it also runs `cargo clippy --all-targets --target aarch64-apple-darwin -- -D warnings` when a changed `yard/` Rust file contains `target_os` in the base or working tree, including deleted and untracked files, or when `CHECK_SCOPE=all`. Its target-only C compiler and archiver stand-in writes empty outputs, leaving host C builds real; clippy does not link. The script attempts to install a missing target using yard's pinned toolchain, and reports a skipped part without failing if installation fails. On macOS the ordinary clippy covers the host. This does not change GitHub's scheduled macOS check or add a PR job; an unused helper in a file without `target_os` still relies on that scheduled check. Then come the tests `yard/scripts/check-select.sh` chooses from the paths changed since `git merge-base HEAD origin/main`, committed or not, untracked included:
 
 - a file under `yard/src/<module>` selects the lib tests under `<module>::`, and `tests/<module>.rs` when it exists;
 - a file under `yard/tests/<name>` selects that file's tests (below);
@@ -225,6 +253,7 @@ Yard's own repo runs `check = "bash yard/scripts/local-check.sh"`. It runs, in o
 - `yard/src/service` or `types` selects the app's `live_tests`, and the console contract test;
 - `console/` and the two docs select `console/check.sh`;
 - `eval/` selects the eval unit tests;
+- `deploy/` selects Python unittest discovery separately in `deploy/` and `deploy/setup/`;
 - `app/` selects the app's own fmt, clippy and tests.
 
 Yard's test files are built as one program, `suite` (`yard/tests/suite.rs`, which names each as a module), so that a rebuild links once, not once per file (t-2318). `autotests` is off, and a test fails when a file in `tests/` is in no program. `lane_uid` stays its own program, since a root step in CI starts it by name. A changed test file is therefore chosen by filter, `cargo test --test suite -- <file>::`, with `lane_uid` run by `--test lane_uid`, and a change to `suite.rs` runs the whole program. Under `cargo test` the modules share one process (nextest gives each test its own), so a test that changes process-wide state, such as `TZ`, runs itself in a child process (`tests/support/own_process.rs`). `harness/tests/` is built the same way.
@@ -325,7 +354,7 @@ A cancelled run gives no verdict, so it is no failure: no fix round, no rerun co
 - A workflow run that ends cancelled gives no verdict on any of its jobs, including dependency failures, even when another run in its concurrency group cancelled it. A workflow run at the current head in `pending`, `queued`, `waiting` or `requested` prevents a `ci_missing` park even if no check has started.
 - Measure 8 reads from the record: `ci.cancelled_for_fix` carries `saved_secs`, the median less the time the run had run (the most the fix could have waited for that runner). An eviction's saved time is from its `ticket.evicted` to the `unparked` that a freed lane ended, which is when the fix would otherwise have had a lane. The weekly report of section 7 is not built for any measure yet.
 
-- If GitHub confirms that it refused a cancel, `ci.requeued` records `reason: "cancel refused"`; that recorded attempt is not treated as cancelled. An unconfirmed cancel keeps its debt and no-verdict protection.
+- If GitHub confirms that it refused a cancel with a 4xx answer, `ci.requeued` records `reason: "cancel refused"`; that recorded attempt is not treated as cancelled. A lost answer, timeout, 5xx or unreadable cancel attempt keeps its debt and no-verdict protection. Before a rerun, yard compares the live run's attempt to the owed attempt: a newer attempt settles the debt without another request, as does the owed attempt already completed successfully. A failed read leaves the debt owed. Events from before `attempt` was recorded continue to use attempt 1 for reconciliation, while settlement retains the original event payload.
 
 ### Decided while building (t-913)
 
@@ -334,7 +363,7 @@ A cancelled run gives no verdict, so it is no failure: no fix round, no rerun co
 
 ## 7. Measures
 
-From the store, weekly, against the four weeks before. `python3 eval/verdict_measures.py --db yard.db [--repo NAME] [--days 7] [--before-weeks 4]`, on a copy of the store, prints measures 1, 2 and 4 for the last week and for the four weeks before it, each with the same fields (`Store::verdict_measures` gives the same figures in the service):
+From the store, weekly, against the four weeks before. `python3 eval/verdict_measures.py --db yard.db [--repo NAME] [--days 7] [--before-weeks 4]`, on a copy of the store, prints measures 1, 2 and 4 for the last week and for the four weeks before it, each with the same fields:
 
 1. Of PR runs that failed while main was red, how many failed only on tests main failed (forgiven by the verdict) and how many on a build, clippy, fmt or other job (not forgiven).
 2. CI runs per merged ticket, and runner-hours per merged ticket. `eval/verdict_measures.py` (below) reports it.

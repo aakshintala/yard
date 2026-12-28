@@ -32,12 +32,55 @@ fn an_issue_state_reads_410_as_closed_and_404_as_an_error() {
 }
 
 #[test]
+fn issues_since_keeps_an_issue_when_an_earlier_issue_moves_between_pages() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let requests = AtomicUsize::new(0);
+    let stub = Stub::serve(move |line| {
+        if line.ends_with("/installation") {
+            return installation();
+        }
+        if line.ends_with("/access_tokens") {
+            return token(1);
+        }
+        let request = requests.fetch_add(1, Ordering::SeqCst);
+        let issue = |number: u32, updated: &str| {
+            serde_json::json!({
+                "number": number, "title": "Issue", "body": "", "labels": [],
+                "milestone": null, "user": {"login": "member"}, "state": "open",
+                "updated_at": updated
+            })
+        };
+        let items: Vec<Value> = match request {
+            0 => (1..=100)
+                .map(|n| issue(n, "2026-12-01T10:00:00Z"))
+                .collect(),
+            1 if line.contains("sort=created") && line.contains("page=2") => {
+                vec![issue(101, "2026-12-01T10:00:10Z")]
+            }
+            _ => vec![issue(1, "2026-12-01T10:00:20Z")],
+        };
+        reply("", 200, &serde_json::to_string(&items).unwrap())
+    });
+    let h = harness(&stub, "moving-issues");
+    let first = h.code_host.issues_since(REPO, None).unwrap();
+    let cursor = first.iter().map(|p| p.updated_at.as_str()).max().unwrap();
+    let second = h.code_host.issues_since(REPO, Some(cursor)).unwrap();
+    assert!(
+        first
+            .iter()
+            .chain(&second)
+            .any(|p| p.issue.number == IssueNumber(101)),
+        "issue 101, updated at 10:00:10, was missing from both reads"
+    );
+}
+
+#[test]
 fn issues_since_lists_every_state_by_update_and_leaves_out_pulls() {
     let stub = Stub::start(vec![
         installation(),
         token(1),
         reply(
-            "GET /repos/example/widgets/issues?state=all&sort=updated&direction=asc\
+            "GET /repos/example/widgets/issues?state=all&sort=created&direction=asc\
              &since=2026-12-01T09%3A59%3A59Z&per_page=100&page=1",
             200,
             r#"[
@@ -148,6 +191,39 @@ fn create_and_write_issue_find_the_milestone_and_send_each_change() {
         serde_json::json!({"title": "Renamed", "milestone": 3})
     );
     assert_eq!(body(7), serde_json::json!({"labels": ["bug"]}));
+}
+
+#[test]
+fn only_a_milestone_whose_state_differs_is_closed_or_reopened() {
+    let milestones = "GET /repos/example/widgets/milestones?state=all&per_page=100&page=1";
+    let listed = r#"[{"number": 2, "title": "done", "state": "open"},
+                     {"number": 3, "title": "again", "state": "closed"},
+                     {"number": 4, "title": "same", "state": "closed"}]"#;
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(milestones, 200, listed),
+        reply("PATCH /repos/example/widgets/milestones/2", 200, "{}"),
+        reply("PATCH /repos/example/widgets/milestones/3", 200, "{}"),
+    ]);
+    let h = harness(&stub, "close-milestones");
+    let closed = [
+        ("done", true),
+        ("again", false),
+        ("same", true),
+        ("none", true),
+    ]
+    .map(|(title, closed)| (title.to_string(), closed));
+    let had = h
+        .code_host
+        .set_milestones_closed(REPO, &closed.into())
+        .unwrap();
+    assert_eq!(had, ["again", "done", "same"].map(String::from).into());
+    let sent = stub.sent();
+    assert_eq!(sent.len(), 5);
+    let body = |n: usize| -> Value { serde_json::from_str(&sent[n].body).unwrap() };
+    assert_eq!(body(3), serde_json::json!({"state": "closed"}));
+    assert_eq!(body(4), serde_json::json!({"state": "open"}));
 }
 
 const EXPORT: &str = "<!-- yard:export t-1 -->";
@@ -300,6 +376,31 @@ fn workflow_runs_and_run_jobs_read_the_runs_of_a_workflow_on_a_branch_and_their_
             },
         ]
     );
+}
+
+#[test]
+fn one_workflow_run_is_read_by_its_id_and_a_deleted_one_is_none() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/example/widgets/actions/runs/9",
+            200,
+            r#"{"id": 9, "status": "completed", "conclusion": "cancelled",
+                "created_at": "2026-12-09T02:00:00Z",
+                "html_url": "https://github.com/example/widgets/actions/runs/9"}"#,
+        ),
+        reply(
+            "GET /repos/example/widgets/actions/runs/8",
+            404,
+            r#"{"message": "Not Found"}"#,
+        ),
+    ]);
+    let h = harness(&stub, "workflow-run");
+    let run = h.code_host.workflow_run(REPO, 9).unwrap().unwrap();
+    assert_eq!(run.conclusion.as_deref(), Some("cancelled"));
+    assert_eq!(run.url, "https://github.com/example/widgets/actions/runs/9");
+    assert_eq!(h.code_host.workflow_run(REPO, 8).unwrap(), None);
 }
 
 #[test]

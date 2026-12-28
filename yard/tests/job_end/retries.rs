@@ -12,6 +12,47 @@ use yard::types::TicketId;
 use super::world::*;
 
 #[test]
+fn a_denied_ending_parks_without_retry_but_a_recorded_form_wins() {
+    let command = "'/usr/local/bin/yard' job end question --job 't-3-build-1-1' --form - <<'EOF'";
+    let reason = "the reviewer refused the submission";
+    let denied = || JobOutput::DeniedEnding {
+        command: command.into(),
+        reason: reason.into(),
+        reading: None,
+    };
+    let world = World::new("denied-ending");
+    let ticket = world.ticket();
+    world
+        .jobs
+        .script(JobKind::Build, JobState::Succeeded, denied());
+    let report = world.run(ticket);
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected park: {report:?}")
+    };
+    assert_eq!(park.reason, ParkReason::Denied);
+    assert!(park.seen.contains(command), "{}", park.seen);
+    assert!(park.seen.contains(reason), "{}", park.seen);
+    assert_eq!(world.started(JobKind::Build), 1);
+    assert!(retries(&world, ticket).is_empty());
+
+    let world = World::new("denied-then-recorded");
+    let ticket = world.ticket();
+    world.reviews_approve(ticket);
+    world
+        .jobs
+        .script(JobKind::Build, JobState::Succeeded, denied());
+    world.ends_with(
+        JobKind::Build,
+        ticket,
+        "done",
+        done_form("- The fourth item."),
+    );
+    let report = world.run(ticket);
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert_eq!(world.started(JobKind::Build), 1);
+}
+
+#[test]
 fn a_build_that_ends_with_no_result_gets_one_more_turn_then_fails() {
     let world = World::new("noresult");
     let ticket = world.ticket();

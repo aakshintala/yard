@@ -8,13 +8,14 @@
 #     deploy, briefs, fixtures, hermetic), the
 #     quarantine bring-back check (quarantine-check.sh), the
 #     console's fixture contract when its paths changed, and cargo fmt;
-#   - clippy on every target;
+#   - clippy on every target; on Linux, macOS clippy when a changed yard Rust
+#     file contains target_os before or after the change, or CHECK_SCOPE=all;
 #   - the build of every test target of yard's crates, then quarantine-skips.sh
 #     --check-listed over libtest's list of them, so an entry in
 #     scripts/quarantine/yard/ that names no test fails here as in CI (t-1252).
 # Then what check-select.sh chooses from the paths changed since the base:
 # the tests of the modules touched (or every test, for a path it cannot map),
-# the build-script tests, the console check, the eval unit tests, and
+# the build-script tests, the console check, the eval and deploy Python tests, and
 # the app's check (on a Mac with the iOS target's cargo check too) or its live tests,
 # each followed by the same --check-listed guard over the app's tests. Tests in
 # scripts/quarantine/<workspace>/ are skipped.
@@ -60,6 +61,7 @@ app=0
 app_live=0
 console=0
 eval_tests=0
+deploy_tests=0
 while IFS= read -r line; do
   case "$line" in
     "base "*) base="${line#base }" ;;
@@ -74,6 +76,7 @@ while IFS= read -r line; do
     app-live) app_live=1 ;;
     console) console=1 ;;
     eval) eval_tests=1 ;;
+    deploy) deploy_tests=1 ;;
     "") ;;
     *) echo "local-check: check-select.sh printed an unknown line: $line" >&2; exit 1 ;;
   esac
@@ -139,11 +142,58 @@ check_listed() {
   return "$status"
 }
 
+# Select cross-clippy from the same changed paths and base as check-select.
+# Explicit paths support dry runs; a missing git base simply has no old file.
+macos=0
+if [ "${LOCAL_CHECK_OS:-$(uname -s)}" = Linux ]; then
+  if [ "${CHECK_SCOPE:-}" = all ]; then
+    macos=1
+  else
+    paths=()
+    if [ "$#" -gt 0 ]; then
+      paths=("$@")
+      scan_base="$(git merge-base HEAD "${CHECK_BASE:-origin/main}" 2>/dev/null || :)"
+    else
+      scan_base="$base"
+      while IFS= read -r -d '' path; do paths+=("$path"); done \
+        < <(git diff --name-only -z --no-renames "$base"; git ls-files -z --others --exclude-standard)
+    fi
+    for path in ${paths[@]+"${paths[@]}"}; do
+      case "$path" in
+        yard/*.rs)
+          if { [ -f "$path" ] && grep -q 'target_os' "$path"; } ||
+             { [ -n "$scan_base" ] && git show "$scan_base:$path" 2>/dev/null | grep 'target_os' >/dev/null; }; then
+            macos=1
+            break
+          fi ;;
+      esac
+    done
+  fi
+fi
+
+# Install in yard/ so rustup uses the workspace's pinned toolchain. A missing
+# target is a skipped part, not a failed check; clippy failures still fail it.
+clippy_macos() {
+  local why
+  if ! rustup target list --installed | grep -qx aarch64-apple-darwin; then
+    if ! why="$(rustup target add aarch64-apple-darwin 2>&1)"; then
+      echo "local-check: clippy-macos not run: $why"
+      return 0
+    fi
+  fi
+  CC_aarch64_apple_darwin="$root/yard/scripts/macos-clippy-cc.sh" \
+  AR_aarch64_apple_darwin="$root/yard/scripts/macos-clippy-cc.sh" \
+    cargo clippy --all-targets --target aarch64-apple-darwin -- -D warnings
+}
+
 part repo-checks . sh yard/scripts/repo-checks.sh
 part quarantine yard bash scripts/quarantine-check.sh
 part contract yard bash console/contract.sh --if-changed "${CHECK_BASE:-origin/main}"
 part fmt yard cargo fmt --check
 part clippy yard cargo clippy --all-targets -- -D warnings
+if [ "$macos" = 1 ]; then
+  part clippy-macos yard clippy_macos
+fi
 if part build yard cargo test --all-targets --no-run; then
   part yard-check-listed yard check_listed yard cargo test --all-targets
   if [ "$all" = 1 ]; then
@@ -170,6 +220,10 @@ if [ "$console" = 1 ]; then
 fi
 if [ "$eval_tests" = 1 ]; then
   part eval yard python3 -m unittest discover -s eval
+fi
+if [ "$deploy_tests" = 1 ]; then
+  part deploy yard python3 -m unittest discover -s deploy
+  part deploy-setup yard python3 -m unittest discover -s deploy/setup
 fi
 if [ "$app" = 1 ]; then
   part app-fmt app cargo fmt --check

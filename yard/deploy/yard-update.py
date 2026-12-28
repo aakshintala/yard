@@ -301,6 +301,20 @@ class GitHub:
         return data
 
 
+def mac_verdict(runs):
+    """scripts/mac_check.py's `verdict`; this helper is installed alone."""
+    newest = {}
+    for run in runs:
+        if run["name"] == "check-macos" and run["conclusion"] != "skipped":
+            suite = run["check_suite"]["id"]
+            if suite not in newest or run["id"] > newest[suite]["id"]:
+                newest[suite] = run
+    ended = [run["conclusion"] for run in newest.values()]
+    if any(end not in (None, "success", "neutral") for end in ended):
+        return False
+    return True if "success" in ended else None
+
+
 def verified_download(github, commit, target):
     commits = github.get("/commits?sha=main&per_page=50")
     require(commit in [item["sha"] for item in commits[:50]], "commit not among main's last 50")
@@ -313,9 +327,20 @@ def verified_download(github, commit, target):
     require(bool(full), "no successful yard workflow")
     checks = github.pages(f"/commits/{commit}/check-runs?filter=latest", "check_runs")
     statuses = github.pages(f"/commits/{commit}/status", "statuses")
-    require(bool(checks or statuses) and all(check["status"] == "completed" and
-            check["conclusion"] in ("success", "neutral", "skipped") for check in checks) and
+    # The timed Mac tests (yard-macos.yml) need not have finished, except for
+    # a Mac, which needs check-macos passed. A failed one refuses every host.
+    # A later run that skipped the tests must not hide it, so every run is read.
+    mac = mac_verdict(github.pages(
+        f"/commits/{commit}/check-runs?check_name=check-macos&filter=all", "check_runs"))
+    passing = ("success", "neutral", "skipped")
+    require(bool(checks or statuses) and mac is not False and all(
+            check["conclusion"] in passing if check["status"] == "completed"
+            else check.get("name") == "check-macos-due"
+            for check in checks if check.get("name") != "check-macos") and
             all(status["state"] == "success" for status in statuses), "checks not green")
+    require(target != "macos" or mac is True,
+            "check-macos has not passed on this commit: `gh workflow run yard-macos.yml "
+            "--ref main` starts it on main's newest commit")
     run = max(full, key=lambda item: item["id"])
     workflow = github.get(f'/actions/workflows/{run["workflow_id"]}')
     require(workflow["name"] == "yard" and workflow["path"] == WORKFLOW,
@@ -736,6 +761,7 @@ class Helper:
     def fetch(self, value, github_factory):
         commit = value["commit"]
         github = github_factory(self.settings["repo"], value["token"])
+        self.name_installed(github)
         data, metadata = verified_download(github, commit, self.settings["platform"])
         with opened(directory("builds", self.root, self.uid)) as builds:
             try:
@@ -769,6 +795,28 @@ class Helper:
                     shutil.rmtree(stale, ignore_errors=True)
             finally:
                 os.fchdir(self.root)
+
+    def name_installed(self, github):
+        """A build installed by hand says only 12 digits of its commit, and
+        going back to it takes all 40. This fetch can ask GitHub for them.
+        yardd's host refuses the fetch when it cannot, before anything changed:
+        its workers are sent back by that name."""
+        try:
+            running = stamp(f"{self.settings['binaries']}/yard")
+            known = self.state["installed"]
+            if known is not None and running is not None and known[:12] == running:
+                return
+            require(running is not None, "the installed yard names no commit")
+            commit = github.get(f"/commits/{running}")["sha"]
+            require(re.fullmatch(r"[0-9a-f]{40}", commit) and commit.startswith(running),
+                    "not the commit of the installed build")
+            self.state["installed"] = commit
+            self.save()
+        except FAILURES:
+            if self.yardd_host:
+                self.state["installed"] = None
+                raise Refused("could not record the full commit of the installed build, "
+                              "which a rollback needs") from None
 
     # A build's files: yard, yardd and briefs/*.md. A source is builds/<commit>
     # or saved-<n>.
@@ -983,10 +1031,13 @@ class Helper:
             try:
                 self.services.start(name)
             except FAILURES as error:
-                if name not in ignored:
+                if name not in ignored and name not in self.already_down():
                     failed = error
         if failed:
             raise Refused("a service did not start") from None
+
+    def already_down(self):
+        return (self.state.get("operation") or {}).get("down", [])
 
     def start_down(self):
         """A run by hand with nothing to do: start what the gate kept down, after
@@ -1050,10 +1101,11 @@ class Helper:
         pids = None
         review_pids = {}
         down = set()
+        names = [name for name in self.settings["services"]
+                 if name not in ignored and name not in self.already_down()]
         while True:
             now = self.clock.monotonic()
-            seen = [self.services.pid(name) for name in self.settings["services"]
-                    if name not in ignored]
+            seen = [self.services.pid(name) for name in names]
             for name in ignored:
                 pid = self.review_pid(name)
                 if pid is None or (name in review_pids and review_pids[name] != pid):
@@ -1103,6 +1155,10 @@ class Helper:
             "request": value, "step": "saving", "old": old,
             "slot": 1 if self.state["slot"] == 0 else 0,
             "replaced": False, "from": None, "to": None,
+            # A review service that was down before cannot show a fault of the
+            # new build; yardd knows whether the deploy needs it.
+            "down": [name for name in self.settings["services"]
+                     if name.startswith("yard-review-") and self.review_pid(name) is None],
             # The old build is whole until `stopping`.
             "services": process(os.getpid())}
         try:

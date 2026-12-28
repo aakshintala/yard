@@ -4,6 +4,101 @@
 use super::*;
 use crate::ports::clock::fake::FakeClock;
 use crate::ports::job_runner::CheckCommand;
+use crate::types::Priority;
+
+#[test]
+fn waiting_builds_share_queue_refresh_reads() {
+    fn measure(waiters: usize) -> usize {
+        let slots = Arc::new(BuildSlots::new(1));
+        slots.reserve("holder", None);
+        slots.set_refresh(Duration::from_millis(200));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let mut threads = Vec::new();
+        for n in 0..waiters {
+            let slots = slots.clone();
+            let reads = reads.clone();
+            threads.push(std::thread::spawn(move || {
+                slots.take_refreshing_marked(
+                    &format!("waiter-{n}"),
+                    Duration::from_millis(1100),
+                    &need("small", 0, 0),
+                    &|_| {},
+                    &mut || false,
+                    &mut |_| {
+                        reads.fetch_add(1, Ordering::SeqCst);
+                        false
+                    },
+                    &mut |_| None,
+                )
+            }));
+        }
+        slots.until(|taken| taken.queued == waiters);
+        for thread in threads {
+            let _ = thread.join().unwrap();
+        }
+        reads.load(Ordering::SeqCst)
+    }
+    let one = measure(1);
+    let count = measure(8);
+    assert!(one > 0, "the single waiter did not refresh");
+    assert!(count <= 64, "eight waiters made {count} refresh reads");
+    assert!(
+        count <= 8 * (one + 2),
+        "one waiter made {one} reads, eight made {count}"
+    );
+}
+
+/// A stalled reader must not stop everyone else's refreshes.
+#[test]
+fn another_waiter_refreshes_when_a_reader_stalls() {
+    let slots = Arc::new(BuildSlots::new(1));
+    slots.reserve("holder", None);
+    slots.set_refresh(Duration::from_millis(40));
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let first_slots = slots.clone();
+    let first = std::thread::spawn(move || {
+        let mut blocked = false;
+        first_slots.take_refreshing_marked(
+            "first",
+            Duration::from_millis(800),
+            &need("small", 0, 0),
+            &|_| {},
+            &mut || false,
+            &mut |_| {
+                if !blocked {
+                    blocked = true;
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                }
+                false
+            },
+            &mut |_| None,
+        )
+    });
+    started_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let (refreshed_tx, refreshed_rx) = std::sync::mpsc::channel();
+    let second_slots = slots.clone();
+    let second = std::thread::spawn(move || {
+        second_slots.take_refreshing_marked(
+            "second",
+            Duration::from_millis(800),
+            &need("small", 0, 0),
+            &|_| {},
+            &mut || false,
+            &mut |_| {
+                let _ = refreshed_tx.send(());
+                false
+            },
+            &mut |_| None,
+        )
+    });
+    let refreshed = refreshed_rx.recv_timeout(Duration::from_secs(2));
+    release_tx.send(()).unwrap();
+    let _ = first.join().unwrap();
+    let _ = second.join().unwrap();
+    assert!(refreshed.is_ok(), "a stalled reader stopped refreshes");
+}
 
 /// `count` slots whose places are timed by a clock the test moves.
 fn timed(count: u32) -> (Arc<BuildSlots>, Arc<FakeClock>) {
@@ -46,6 +141,171 @@ fn waiting(
     };
     slots.until_queued(queued);
     taking
+}
+
+/// Urgency outranks merge checks and host marks, but not a red main's fix.
+#[test]
+fn urgent_build_takes_the_next_fitting_slot() {
+    let slots = Arc::new(BuildSlots::new(1));
+    slots.reserve("occupied", None);
+    let ordinary = waiting(&slots, "ordinary", check(), 1);
+    let marked = waiting(
+        &slots,
+        "marked",
+        Need {
+            marked: true,
+            ticket: Some(TicketId(2)),
+            ..check()
+        },
+        2,
+    );
+    let merge = waiting(
+        &slots,
+        "merge",
+        Need {
+            first: true,
+            ticket: Some(TicketId(3)),
+            ..check()
+        },
+        3,
+    );
+    let urgent = waiting(
+        &slots,
+        "urgent",
+        Need {
+            level: Priority::Urgent,
+            ticket: Some(TicketId(4)),
+            ..run()
+        },
+        4,
+    );
+    let fix = waiting(
+        &slots,
+        "fix",
+        Need {
+            fix: true,
+            ticket: Some(TicketId(5)),
+            ..check()
+        },
+        5,
+    );
+    slots.free_key("occupied");
+    assert_eq!(fix.join().unwrap(), Ok(1));
+    slots.free_key("fix");
+    assert_eq!(urgent.join().unwrap(), Ok(1));
+    slots.free_key("urgent");
+    assert_eq!(marked.join().unwrap(), Ok(1));
+    slots.free_key("marked");
+    assert_eq!(merge.join().unwrap(), Ok(1));
+    slots.free_key("merge");
+    assert_eq!(ordinary.join().unwrap(), Ok(1));
+}
+
+/// Urgent checks use first wait even when a later one is a merge check.
+#[test]
+fn urgent_builds_keep_first_wait_order() {
+    let (slots, clock) = timed(1);
+    slots.reserve("occupied", None);
+    let urgent = Need {
+        level: Priority::Urgent,
+        ..check()
+    };
+    let merge = Need {
+        first: true,
+        ticket: Some(TicketId(2)),
+        ..urgent.clone()
+    };
+    assert!(ask(&slots, "older", &urgent).is_err());
+    clock.advance(Duration::from_secs(1));
+    assert!(ask(&slots, "merge", &merge).is_err());
+    slots.free_key("occupied");
+    assert_eq!(ask(&slots, "merge", &merge), QUEUED);
+    assert_eq!(ask(&slots, "older", &urgent), Ok(1));
+}
+
+/// Retained checks in one tier reserve memory in first-wait order, not by
+/// whether they are merge checks.
+#[test]
+fn retained_priority_checks_reserve_memory_in_first_wait_order() {
+    for fix in [false, true] {
+        let (slots, clock) = timed(2);
+        slots.set_gauges(Some(reading(13_000, 100)));
+        slots.reserve("occupied-1", None);
+        slots.reserve("occupied-2", None);
+        let older = Need {
+            mem_mb: 8_000,
+            fix,
+            level: Priority::Urgent,
+            ..check()
+        };
+        let newer = Need {
+            ticket: Some(TicketId(2)),
+            mem_mb: 4_000,
+            first: true,
+            ..older.clone()
+        };
+        let ordinary = Need {
+            ticket: Some(TicketId(3)),
+            mem_mb: 3_000,
+            ..check()
+        };
+        assert!(ask(&slots, "older", &older).is_err());
+        clock.advance(Duration::from_secs(1));
+        assert!(ask(&slots, "newer", &newer).is_err());
+        slots.free_key("occupied-1");
+        slots.free_key("occupied-2");
+        let held = ask(&slots, "ordinary", &ordinary).unwrap_err();
+        assert_eq!(
+            held,
+            HeldBack::Urgent {
+                ticket: Some(TicketId(1))
+            }
+        );
+        assert_eq!(ask(&slots, "older", &older), Ok(1));
+    }
+}
+
+/// A retained urgent check explains why a lower-ranked build waits.
+#[test]
+fn urgent_wait_has_a_distinct_cause() {
+    let (slots, clock) = timed(1);
+    slots.reserve("occupied", None);
+    assert!(ask(&slots, "ordinary", &check()).is_err());
+    clock.advance(Duration::from_secs(1));
+    assert!(
+        ask(
+            &slots,
+            "urgent",
+            &Need {
+                level: Priority::Urgent,
+                ..check()
+            }
+        )
+        .is_err()
+    );
+    slots.free_key("occupied");
+    let held = ask(&slots, "ordinary", &check()).unwrap_err();
+    assert_eq!(held.cause(), "urgent");
+    assert!(held.to_string().contains("urgent ticket"));
+}
+
+/// An urgent build that exceeds its repo ceiling leaves a slot for others.
+#[test]
+fn urgent_build_that_does_not_fit_does_not_block() {
+    let slots = Arc::new(BuildSlots::new(2));
+    slots.reserve_with("occupied", None, need("large", 0, 0));
+    let urgent = Need {
+        level: Priority::Urgent,
+        builds: Some(1),
+        ..need("large", 0, 0)
+    };
+    let waiting_slots = slots.clone();
+    let waiter = std::thread::spawn(move || {
+        waiting_slots.take("urgent", Duration::from_millis(200), &urgent)
+    });
+    slots.until_queued(1);
+    assert_eq!(ask(&slots, "other", &check()), Ok(2));
+    assert!(waiter.join().unwrap().is_err());
 }
 
 const QUEUED: Result<u32, HeldBack> = Err(HeldBack::Queued {
@@ -226,6 +486,25 @@ fn an_absent_merge_check_keeps_the_slot_from_an_older_build() {
     slots.free_key("x");
     assert_eq!(ask(&slots, "older", &check()), QUEUED);
     assert_eq!(ask(&slots, "merge", &merge), Ok(1));
+}
+
+#[test]
+fn an_ineligible_queued_merge_check_does_not_hold_a_free_slot() {
+    let slots = Arc::new(BuildSlots::new(2));
+    let limited = Need {
+        builds: Some(1),
+        ..need("limited", 0, 0)
+    };
+    slots.reserve_with("holder", None, limited.clone());
+    let merge = Need {
+        first: true,
+        ..limited
+    };
+    let waiter = waiting(&slots, "merge", merge, 1);
+    let result = ask(&slots, "other", &need("other", 0, 0));
+    slots.withdraw("merge");
+    waiter.join().unwrap().unwrap_err();
+    assert_eq!(result, Ok(2));
 }
 
 #[test]
@@ -639,6 +918,38 @@ fn a_kept_slot_is_free_once_its_job_or_its_pass_ends() {
     assert_eq!(ask(&slots, "later", &of(2, check())), Ok(1));
 }
 
+/// Urgent builds may take a lower-ranked kept slot; a merge check may not
+/// take one kept for an urgent ticket, but a red-main fix may.
+#[test]
+fn urgent_and_kept_slots_follow_priority() {
+    let (slots, _) = kept_for_job();
+    let urgent = Need {
+        level: Priority::Urgent,
+        ..of(2, run())
+    };
+    assert_eq!(ask(&slots, "urgent", &urgent), Ok(1));
+    assert_eq!(slots.kept(), None);
+
+    let (slots, _) = timed(1);
+    let urgent = Need {
+        level: Priority::Urgent,
+        ..of(1, check())
+    };
+    assert!(slots.keep_for(TicketId(1), &urgent));
+    slots.keep_until(TicketId(1), "job");
+    let merge = Need {
+        first: true,
+        ..of(2, check())
+    };
+    assert!(ask(&slots, "merge", &merge).is_err());
+    assert!(!slots.keep_for(TicketId(2), &merge));
+    let fix = Need {
+        fix: true,
+        ..of(3, check())
+    };
+    assert!(slots.keep_for(TicketId(3), &fix));
+}
+
 #[test]
 fn a_merge_check_takes_a_kept_slot_no_command_has_claimed() {
     let (slots, _) = kept_for_job();
@@ -649,6 +960,47 @@ fn a_merge_check_takes_a_kept_slot_no_command_has_claimed() {
     assert_eq!(ask(&slots, "merge", &merge), Ok(1));
     assert_eq!(slots.kept(), None);
     assert!(ask(&slots, "job.slot.1", &of(1, run())).is_err());
+}
+
+/// A marked waiting ticket retains its turn over an unmarked merge check,
+/// including when the two would compete for the host's memory.
+#[test]
+fn a_marked_seeker_goes_before_an_unmarked_merge_seeker() {
+    for cap in [1, 2] {
+        let (slots, clock) = timed(cap);
+        slots.set_gauges(Some(reading(13_000, 100)));
+        slots.reserve("occupied-1", None);
+        if cap == 2 {
+            slots.reserve("occupied-2", None);
+        }
+        let marked = Need {
+            marked: true,
+            mem_mb: 8_000,
+            ..of(1, check())
+        };
+        let merge = Need {
+            first: true,
+            mem_mb: 4_000,
+            ..of(2, check())
+        };
+        assert!(!slots.keep_for(TicketId(1), &marked));
+        slots.end_pass(TicketId(1));
+        clock.advance(Duration::from_secs(1));
+        assert!(!slots.keep_for(TicketId(2), &merge));
+        slots.end_pass(TicketId(2));
+        clock.advance(Duration::from_secs(1));
+        slots.free_key("occupied-1");
+        if cap == 2 {
+            slots.free_key("occupied-2");
+        }
+        let later = Need {
+            first: true,
+            mem_mb: 4_000,
+            ..of(3, check())
+        };
+        assert_eq!(ask(&slots, "later", &later), QUEUED);
+        assert!(slots.keep_for(TicketId(1), &marked));
+    }
 }
 
 /// One slot is kept at a time, so the second ticket goes on once the first's

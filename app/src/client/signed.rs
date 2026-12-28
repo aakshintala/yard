@@ -24,7 +24,7 @@ fn wants_signing(answer: &Answer) -> bool {
 /// `POST <origin><path>` with `body`, signed: the one-use header comes from [`auth::one_use`],
 /// which asks the challenge for `path` (the request target, query included) and `body` as sent,
 /// and has the device's passkey sign it when the console asks for an assertion.
-pub fn write(
+pub(crate) fn write(
     fetch: &dyn Fetch,
     passkey: &dyn Passkey,
     origin: &str,
@@ -65,7 +65,7 @@ pub(super) fn write_answer(
 /// As [`write`] for a write that is signed only sometimes (an answer, when its question holds a
 /// keep-list item): it goes out as a session write, and when the console says it needs signing
 /// it is signed and sent again. A refused write consumed nothing.
-pub fn write_if_asked(
+pub(crate) fn write_if_asked(
     fetch: &dyn Fetch,
     passkey: &dyn Passkey,
     origin: &str,

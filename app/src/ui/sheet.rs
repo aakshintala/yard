@@ -20,8 +20,8 @@ use crate::client::nav::Mark;
 use crate::client::roles::{self, Role};
 use crate::client::topics::{Page, Row};
 
-pub struct Sheet {
-    pub role: String,
+pub(crate) struct Sheet {
+    pub(crate) role: String,
     /// The address it was read from, which a thread opens on.
     origin: String,
     mark: Option<Mark>,
@@ -156,7 +156,7 @@ pub(super) fn revive(st: &mut State, role: &str) {
 }
 
 /// Opens `role`'s sheet and reads it and its threads with the owner.
-pub fn open(st: &mut State, role: &str) {
+pub(crate) fn open(st: &mut State, role: &str) {
     let Some((origin, sheet)) = build(st, role) else {
         return;
     };
@@ -184,7 +184,7 @@ pub(super) fn open_from_thread(st: &mut State, role: &str) {
 fn build(st: &mut State, role: &str) -> Option<(String, Screen)> {
     let origin = st.kept()?;
     let (mark, picture) = home::nav(st).map_or((None, None), |n| {
-        (n.mark(role).cloned(), n.picture(role).map(str::to_owned))
+        (n.mark(role).cloned(), n.drawn(role).map(str::to_owned))
     });
     let sheet = Screen::Sheet(Sheet {
         role: role.to_owned(),
@@ -769,7 +769,7 @@ fn head(s: &Sheet, back: bool, now: i64, k: &Kit) -> El {
         .child(who)
 }
 
-pub fn view(s: &Sheet, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(s: &Sheet, k: &Kit, back: bool, device: &Device) -> El {
     let now = (device.now)();
     let content = match &s.read {
         Read::Loading => col().w_full(),

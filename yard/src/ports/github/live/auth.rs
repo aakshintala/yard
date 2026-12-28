@@ -21,7 +21,7 @@ use crate::ports::clock::Clock;
 /// failure, never the key's contents or its path: they reach the ticket's
 /// record, which lanes read. The path and the OS error go to stderr, which
 /// only the operator reads.
-pub fn jwt(
+pub(crate) fn jwt(
     name: &str,
     app_id: u64,
     key_path: &Path,
