@@ -123,13 +123,11 @@ fn a_moved_thread_is_read_marked_unread_and_answered_apart_from_the_others() {
 }
 
 #[test]
-fn a_direct_thread_is_renamed_summarised_and_followed_as_a_channel_thread_is() {
+fn a_direct_thread_is_renamed_and_followed_as_a_channel_thread_is() {
     let (world, phone, s) = moved("direct-moved-menu");
     write(&world, &phone, s.first, "title", json!({"title": "Fuel"}));
     assert_eq!(world.store.topic(s.first).unwrap().title(), "Fuel");
     assert_ne!(world.store.topic(s.second).unwrap().title(), "Fuel");
-    write(&world, &phone, s.first, "summary", json!({}));
-    assert_eq!(world.store.live_summary_jobs().unwrap().len(), 1);
     write(&world, &phone, s.first, "unsubscribe", json!({}));
     assert!(!world.store.is_subscribed(s.first, "owner").unwrap());
     assert!(world.store.is_subscribed(s.second, "owner").unwrap());

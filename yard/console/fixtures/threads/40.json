@@ -112,7 +112,8 @@
       "tags": [],
       "text": "Schedule the maintenance window this week?",
       "to": "owner",
-      "folded": false
+      "folded": false,
+      "model": null
     },
     {
       "answered": null,
@@ -155,7 +156,8 @@
       "tags": [],
       "text": "Schedule the maintenance window\nMachines to restart: The box\nAnything to keep running: the review lane on t-231",
       "to": null,
-      "folded": false
+      "folded": false,
+      "model": null
     }
   ],
   "question": {
@@ -177,13 +179,6 @@
   "root_text": "Schedule the maintenance window this week?",
   "sightings_7d": null,
   "state": "closed",
-  "summary": {
-    "text": null,
-    "upto": null,
-    "at": null,
-    "pending": false,
-    "error": null
-  },
   "ticket": null,
   "ticket_title": null,
   "ticket_repo": null,
@@ -195,5 +190,8 @@
   "direct_in": null,
   "direct_role": null,
   "direct_split": false,
-  "standup": null
+  "standup": null,
+  "model_pick": null,
+  "effort_pick": null,
+  "model_now": null
 }

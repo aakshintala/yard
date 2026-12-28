@@ -9,6 +9,7 @@
   "direct_in": null,
   "direct_role": "switchyard",
   "direct_split": true,
+  "effort_pick": null,
   "from": "switchyard",
   "headline": "A. Pause on battery",
   "id": 95,
@@ -21,6 +22,8 @@
   "last_id": 199,
   "mark": 0,
   "marked": false,
+  "model_now": null,
+  "model_pick": null,
   "owes": [],
   "park_offer": null,
   "place": "switchyard",
@@ -39,6 +42,7 @@
       "headline": "Should lanes on the Mac pause while it runs on battery?",
       "id": 95,
       "kind": "question",
+      "model": null,
       "picked_up": [],
       "picked_up_by_all": false,
       "question": {
@@ -99,6 +103,7 @@
       "headline": "A. Pause on battery",
       "id": 199,
       "kind": "answer",
+      "model": null,
       "picked_up": [],
       "picked_up_by_all": false,
       "question": null,
@@ -166,13 +171,6 @@
     "owner",
     "switchyard"
   ],
-  "summary": {
-    "at": null,
-    "error": null,
-    "pending": false,
-    "text": null,
-    "upto": null
-  },
   "ticket": null,
   "ticket_repo": null,
   "ticket_title": null,

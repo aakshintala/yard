@@ -165,6 +165,7 @@ pub struct Runner {
     watching: Mutex<HashSet<String>>,
     /// The lane tokens of launched checks, in memory only, for their base runs.
     tokens: Tokens,
+    base_runs: crate::ports::job_runner::live::BaseRuns,
     output_roots: crate::ports::job_runner::live::OutputRoots,
     /// Set by [`Runner::stop`]: `serve` takes no more connections.
     stopping: AtomicBool,
@@ -191,6 +192,7 @@ impl Runner {
             served: AtomicU64::new(0),
             watching: Mutex::new(HashSet::new()),
             tokens: Tokens::default(),
+            base_runs: Default::default(),
             output_roots: Default::default(),
             stopping: AtomicBool::new(false),
             confined: false,
@@ -333,9 +335,13 @@ impl Runner {
                 id,
                 ticket,
                 base_branch,
+                reopens,
                 call,
                 token,
-            } => (id, self.git(peer, ticket, &base_branch, call, token)),
+            } => (
+                id,
+                self.git(peer, ticket, &base_branch, reopens, call, token),
+            ),
             Message::JobGit {
                 id,
                 job,
@@ -536,6 +542,7 @@ impl Runner {
             None => config,
         })
         .with_tokens(self.tokens.clone())
+        .with_base_runs(self.base_runs.clone())
         .with_output_roots(self.output_roots.clone())
     }
 
@@ -839,6 +846,7 @@ impl Runner {
             order.tools = self.pick_tools(key, &order)?;
             let started = LiveJobRunner::new(config)
                 .with_tokens(self.tokens.clone())
+                .with_base_runs(self.base_runs.clone())
                 .with_output_roots(self.output_roots.clone())
                 .launch(key, &order)?;
             if held.is_some() {
@@ -1085,6 +1093,16 @@ impl Runner {
                 self.watch_again(key);
                 value(serde_json::Value::Null)
             }
+            TestCall::NeedsToken => value(self.live(key).needs_token(&handle).into()),
+            TestCall::GiveToken { token } => {
+                self.locked(ticket, || self.live(key).give_token(&handle, token))??;
+                // One whose build awaits its test job is watched from that
+                // job's start: a wait now would end with the build again.
+                if !self.live(key).awaits_test(&handle) {
+                    self.watch_again(key);
+                }
+                value(serde_json::Value::Null)
+            }
         }
     }
 
@@ -1101,7 +1119,8 @@ impl Runner {
     }
 
     /// The tombstone for `ticket`: [`REMOVED`] once its worktree is removed, and
-    /// [`CLOSED`] once the worker deletes its branch, closing it.
+    /// [`CLOSED`] (optionally followed by the reopen count) once the worker
+    /// deletes its branch. A later reopening can clear a close at claim.
     fn closed(&self, ticket: &str) -> PathBuf {
         self.config.state.join("closed").join(ticket)
     }

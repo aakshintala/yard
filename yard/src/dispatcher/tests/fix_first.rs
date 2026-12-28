@@ -4,8 +4,11 @@
 
 use super::*;
 use crate::ports::clock::fake::FakeClock;
+use crate::ports::job_runner::remote::Connection;
 use crate::store::{Reason, Waiting};
 use crate::types::Priority;
+use crate::worker::protocol::Message;
+use std::net::{TcpListener, TcpStream};
 
 /// Main is red. Each pass claims its ticket on the service host, notes it,
 /// and ends with the ticket's next scripted outcome (`Done` with none).
@@ -150,6 +153,45 @@ impl Rig {
     fn stop(&self, id: TicketId) -> Option<String> {
         stopped(&self.store.events(id).unwrap()).map(str::to_string)
     }
+}
+
+#[test]
+fn a_remote_red_main_fix_starts_over_the_cap_without_a_worker_ceiling() {
+    let (mut config, dir) = config("remote-fix-unlimited");
+    config = one_build_entry(config, 1);
+    let host = config.service.host.clone();
+    config.hosts.get_mut(&host).unwrap().worker_token = Some(PathBuf::from("token"));
+    let mut rig = rig_with(config, dir);
+    let repo = rig.repo();
+    rig.store.record_main(&repo, true).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let _peer = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new(&host, stream));
+    connection.receive(Message::Capacity {
+        lanes: None,
+        builds: Some(1),
+        jobs: Some(2),
+        repos: vec![repo],
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+        test_threads: None,
+        os: None,
+        split: false,
+    });
+    assert!(rig.shared.workers.insert(connection));
+    rig.shared
+        .slots(&host)
+        .set_gauges(Some(crate::gauges::Gauges::default()));
+    let filler = rig.held("filler", &host, None);
+    rig.shared.lock().not_before.insert(
+        filler,
+        rig.lanes.clock.monotonic() + Duration::from_secs(3600),
+    );
+    let fix = rig.fix("fix main");
+    rig.tick();
+    assert_eq!(rig.passed(), [fix]);
 }
 
 /// DECISION-t-863-1: an urgent ticket and a red main's fix both wait for

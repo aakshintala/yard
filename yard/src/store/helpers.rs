@@ -466,6 +466,9 @@ impl Store {
         if let Some(role) = helper {
             return Ok(role);
         }
+        if let Some(role) = self.role_of_warmup(key)? {
+            return Ok(Some(role));
+        }
         let Some(id) = key
             .rsplit_once('-')
             .and_then(|(_, id)| id.parse::<i64>().ok())

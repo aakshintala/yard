@@ -178,7 +178,7 @@ impl Store {
                     .as_ref()
                     .map(|tokens| tokens.held(self.now()))
                     .unwrap_or_default();
-                redactor.redact_hosts(
+                let (redacted, masks) = redactor.redact_hosts_counted(
                     text,
                     &held,
                     &|word| {
@@ -188,10 +188,21 @@ impl Store {
                         )
                     },
                     !self.keep_hosts.get(),
-                )
+                );
+                let mut all = self.masks.get();
+                all.add(masks);
+                self.masks.set(all);
+                redacted
             }
             None => text.to_string(),
         }
+    }
+
+    /// What the redactor replaced since the last call, and starts the count
+    /// again. `yard post` reads it around its write to tell the sender
+    /// (t-1896).
+    pub fn take_masks(&self) -> crate::ports::github::redact::Masks {
+        self.masks.take()
     }
 
     /// A post's body as the redactor leaves it. A question's body is JSON:

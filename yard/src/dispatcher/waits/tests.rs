@@ -256,6 +256,7 @@ fn every_wait_maps_to_its_reason() {
         (Wait::ChecksPending, true, Reason::CiQueued, None),
         (Wait::RateLimited(secs), false, Reason::Github, None),
         (held(HeldBy::Port), false, Reason::OwnLimit, None),
+        (held(HeldBy::Paused), false, Reason::Paused, None),
         (
             held(HeldBy::BuildSlot {
                 cause: "full",

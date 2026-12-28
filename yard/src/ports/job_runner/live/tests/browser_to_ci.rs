@@ -100,10 +100,7 @@ fn the_linux_check_job_runs_the_file_viewers_browser_test() {
     let check = workflow
         .split("\n  check:\n")
         .nth(1)
-        .expect("a `check` job")
-        .split("\n  check-macos:\n")
-        .next()
-        .unwrap();
+        .expect("a `check` job");
     assert!(check.contains("runs-on: ubuntu-latest"));
     assert!(check.contains("CHROME_HEADLESS_SHELL="));
     let runs_it = check.split("\n      - ").any(|step| {

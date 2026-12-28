@@ -69,7 +69,9 @@ fn checked(st: &mut State, origin: String, answer: Result<nav::Nav, ReadError>) 
             super::signin::restore(st);
         }
         Err(ReadError::NoAnswer) => field.error = Some(format!("Could not reach Yard at {origin}")),
-        Err(ReadError::NotYard) => field.error = Some("That address did not answer as Yard".into()),
+        Err(ReadError::NotYard | ReadError::SignIn) => {
+            field.error = Some("That address did not answer as Yard".into());
+        }
     }
 }
 
@@ -81,7 +83,8 @@ pub fn change_address(st: &mut State) {
 }
 
 pub fn view(field: &Field, k: &Kit, _back: bool, _device: &Device) -> El {
-    let input = TextInput::new(&field.edit).selection_color(crate::ui::theme::selection(k))
+    let input = TextInput::new(&field.edit)
+        .selection_color(crate::ui::theme::selection(k))
         .placeholder("yard.example.ts.net")
         .label("Console address")
         .width(None)
@@ -109,7 +112,12 @@ pub fn view(field: &Field, k: &Kit, _back: bool, _device: &Device) -> El {
         .w_full()
         .max_w(420.0)
         .gap(12.0)
-        .child(text("Yard").font(k.ty.body_medium).color(k.c.text_base).wrap())
+        .child(
+            text("Yard")
+                .font(k.ty.body_medium)
+                .color(k.c.text_base)
+                .wrap(),
+        )
         .child(
             text("The console's address")
                 .font(k.ty.ui)

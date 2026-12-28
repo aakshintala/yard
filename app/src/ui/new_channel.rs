@@ -1,8 +1,7 @@
 //! New channel (app.md, "New channel"): the sheet the "+" beside Home's Channels heading opens,
-//! with the console's fields: a name, a scope and, when the owner picks one, a keeper. It sends
-//! `POST /api/works` (`client::works`), signed when a keeper is picked. A refusal shows the
-//! console's words in the sheet; a channel opened closes the sheet, joins Home's list and is
-//! opened.
+//! with a name and a scope, the one line saying what belongs in the channel. It sends
+//! `POST /api/works` (`client::works`) as a session write. A refusal shows the console's words in
+//! the sheet; a channel opened closes the sheet, joins Home's list and is opened.
 //!
 //! The same form filled with a channel's values is its Settings (`new_channel/edit.rs`).
 
@@ -14,7 +13,7 @@ use rune::{El, ScrollSpec, TextEdit, col, row};
 use rune_kit::{Button, ButtonVariant, Kit, TextInput};
 
 use super::channel::{self, Place};
-use super::settings::{self, choice, note};
+use super::settings::{self, note};
 use super::{Device, Screen, State, home};
 use crate::client::picture::WriteError;
 use crate::client::topics::Channel;
@@ -23,10 +22,6 @@ use crate::client::works::{self, Change};
 pub struct NewChannel {
     pub name: TextEdit,
     pub scope: TextEdit,
-    /// The roles a keeper is picked from, as `(role, name)`.
-    roles: Vec<(String, String)>,
-    /// The keeper picked; `None` opens a channel with no keeper.
-    pub keeper: Option<String>,
     pub busy: bool,
     /// What the console or the sheet said of the last press.
     pub line: Option<String>,
@@ -44,7 +39,6 @@ pub struct NewChannel {
 struct Values {
     name: String,
     scope: String,
-    keeper: Option<String>,
 }
 
 /// One press of Open: what it sends, and what the first send for the same slug sent when that one
@@ -57,18 +51,9 @@ struct Sent {
 
 /// Opens the sheet over the screen drawn.
 pub fn open(st: &mut State) {
-    let roles = home::role_names(st)
-        .into_iter()
-        .map(|r| {
-            let name = home::name(&r);
-            (r, name)
-        })
-        .collect();
     let sheet = NewChannel {
         name: TextEdit::default(),
         scope: TextEdit::default(),
-        roles,
-        keeper: None,
         busy: false,
         line: None,
         unanswered: None,
@@ -137,24 +122,29 @@ fn read_back(fetch: &dyn crate::client::Fetch, origin: &str, slug: &str) -> Foun
 /// The post, with the read-back rule of D-309-1: after a send that got no answer the read-back
 /// comes first (found: opens it), then the post, whose 409 opens the channel too; a post that gets
 /// no answer is read back to tell whether it arrived.
-fn send(
-    fetch: &dyn crate::client::Fetch,
-    passkey: &dyn crate::platform::Passkey,
-    origin: &str,
-    sent: &Sent,
-) -> Outcome {
-    let Values { name, scope, keeper } = &sent.now;
+fn send(fetch: &dyn crate::client::Fetch, origin: &str, sent: &Sent) -> Outcome {
+    let Values { name, scope } = &sent.now;
     let unanswered = sent.first.is_some();
     let slug = works::slug_of(name);
-    let before = if unanswered { read_back(fetch, origin, &slug) } else { Found::No };
+    let before = if unanswered {
+        read_back(fetch, origin, &slug)
+    } else {
+        Found::No
+    };
     if matches!(before, Found::Yes) {
         return Outcome::Made { slug, found: true };
     }
-    match works::open_again(fetch, passkey, origin, name, scope, keeper.as_deref(), unanswered) {
-        Ok(opened) => Outcome::Made { slug: opened.slug, found: opened.found },
+    match works::open(fetch, origin, name, scope, unanswered) {
+        Ok(opened) => Outcome::Made {
+            slug: opened.slug,
+            found: opened.found,
+        },
         Err(WriteError::NoAnswer) => match read_back(fetch, origin, &slug) {
             // Not there before this post and there after it: this post made it.
-            Found::Yes => Outcome::Made { slug, found: !matches!(before, Found::No) },
+            Found::Yes => Outcome::Made {
+                slug,
+                found: !matches!(before, Found::No),
+            },
             Found::No => Outcome::NotSent,
             Found::Unknown => Outcome::Maybe,
         },
@@ -169,7 +159,6 @@ fn confirm(st: &mut State) {
 }
 
 fn create_at(st: &mut State, id: u64) {
-    let passkey = st.passkey.clone();
     let Some(s) = find(st, id).filter(|s| !s.busy) else {
         return;
     };
@@ -183,14 +172,19 @@ fn create_at(st: &mut State, id: u64) {
         s.line = Some("Say in one line what belongs in it".into());
         return;
     }
-    let keeper = s.keeper.clone();
     // A channel found by a retry is the one the first send made: it keeps what that one sent.
-    let first = s.unanswered.clone().filter(|v| works::slug_of(&v.name) == works::slug_of(&name));
-    let sent = Sent { now: Values { name, scope, keeper }, first };
+    let first = s
+        .unanswered
+        .clone()
+        .filter(|v| works::slug_of(&v.name) == works::slug_of(&name));
+    let sent = Sent {
+        now: Values { name, scope },
+        first,
+    };
     s.busy = true;
     s.line = Some("Sending".into());
     let posted = sent.clone();
-    let job: Job = Arc::new(move |f, o| send(f, &*passkey, o, &posted));
+    let job: Job = Arc::new(move |f, o| send(f, o, &posted));
     dispatch(st, id, sent, job, false);
 }
 
@@ -209,17 +203,17 @@ fn dispatch(st: &mut State, id: u64, sent: Sent, job: Job, again: bool) {
             // closed or covered sheet drops the answer and sends nothing again.
             let asking = *st.nav.top() == id && find(st, id).is_some();
             match outcome {
-            Outcome::Failed(WriteError::SignIn) if !again && asking => {
-                let then: super::signin::Again = Box::new(move |st, signed| {
-                    if signed && find(st, id).is_some() {
-                        dispatch(st, id, sent, job, true);
-                    } else {
-                        landed(st, id, sent, Outcome::Failed(WriteError::SignIn));
-                    }
-                });
-                super::signin::refused(st, then);
-            }
-            outcome => landed(st, id, sent, outcome),
+                Outcome::Failed(WriteError::SignIn) if !again && asking => {
+                    let then: super::signin::Again = Box::new(move |st, signed| {
+                        if signed && find(st, id).is_some() {
+                            dispatch(st, id, sent, job, true);
+                        } else {
+                            landed(st, id, sent, Outcome::Failed(WriteError::SignIn));
+                        }
+                    });
+                    super::signin::refused(st, then);
+                }
+                outcome => landed(st, id, sent, outcome),
             }
         },
     );
@@ -247,7 +241,7 @@ fn landed(st: &mut State, id: u64, sent: Sent, outcome: Outcome) {
             let made = first.filter(|_| found).unwrap_or(now);
             if on_top {
                 super::back(st);
-                home::add_work(st, &slug, &made.name, &made.scope, made.keeper.as_deref());
+                home::add_work(st, &slug, &made.name, &made.scope);
                 home::refresh(st);
                 channel::open(st, Place::Channel(Channel::Work(slug), made.name));
             } else {
@@ -255,7 +249,7 @@ fn landed(st: &mut State, id: u64, sent: Sent, outcome: Outcome) {
                 // finds the channel by its slug.
                 s.unanswered = Some(made.clone());
                 s.line = Some("The channel was made. Open opens it.".into());
-                home::add_work(st, &slug, &made.name, &made.scope, made.keeper.as_deref());
+                home::add_work(st, &slug, &made.name, &made.scope);
                 home::refresh(st);
             }
         }
@@ -275,52 +269,41 @@ fn landed(st: &mut State, id: u64, sent: Sent, outcome: Outcome) {
 /// the top screen: a screen opened over the sheet leaves its focused field in the tree until the
 /// next frame.
 fn field_edit(st: &mut State, pick: fn(&mut NewChannel) -> &mut TextEdit) -> Option<&mut TextEdit> {
-    st.screens.iter_mut().find_map(|(_, s)| match s {
+    st.screens.iter_mut().rev().find_map(|(_, s)| match s {
         Screen::NewChannel(s) => Some(pick(s)),
         _ => None,
     })
 }
 
 pub fn view(s: &NewChannel, k: &Kit, back: bool, _device: &Device) -> El {
-    let field = |edit: &TextEdit, label: &str, key: &str, pick: fn(&mut NewChannel) -> &mut TextEdit| {
-        col().w_full().px(16.0).pt(8.0).child(
-            TextInput::new(edit).selection_color(crate::ui::theme::selection(k))
-                .label(label)
-                .width(None)
-                .read_only(s.busy)
-                .on_edit_opt(move |st: &mut State| field_edit(st, pick))
-                .build(k)
-                .key(key.to_owned()),
-        )
-    };
+    let field =
+        |edit: &TextEdit, label: &str, key: &str, pick: fn(&mut NewChannel) -> &mut TextEdit| {
+            col().w_full().px(16.0).pt(8.0).child(
+                TextInput::new(edit)
+                    .selection_color(crate::ui::theme::selection(k))
+                    .label(label)
+                    .width(None)
+                    .read_only(s.busy)
+                    .on_edit_opt(move |st: &mut State| field_edit(st, pick))
+                    .build(k)
+                    .key(key.to_owned()),
+            )
+        };
     let mut body = col().w_full().pt(8.0).pb(16.0);
     if s.edit.is_none() {
-        body = body.child(note("Something that ends, such as a design being built. It holds threads.", k));
+        body = body.child(note(
+            "Something that ends, such as a design being built. It holds threads.",
+            k,
+        ));
     }
     body = body
         .child(field(&s.name, "Name", "new-channel-name", |s| &mut s.name))
-        .child(field(&s.scope, "Scope: one line saying what belongs in it", "new-channel-scope", |s| {
-            &mut s.scope
-        }))
-        .child(settings::heading("Keeper", k))
-        .child(note(
-            "The role that looks after its threads, and moves one out when it stops being routine. \
-             A channel with a keeper keeps its threads out of your lists unless one needs you.",
-            k,
+        .child(field(
+            &s.scope,
+            "Scope: one line saying what belongs in it",
+            "new-channel-scope",
+            |s| &mut s.scope,
         ));
-    let picks = std::iter::once((None, "No keeper".to_owned()))
-        .chain(s.roles.iter().map(|(r, n)| (Some(r.clone()), n.clone())));
-    for (role, name) in picks {
-        let picked = s.keeper == role;
-        let key = format!("keeper-{}", role.as_deref().unwrap_or("none"));
-        body = body.child(choice(key, &name, picked, k).on_press(move |st: &mut State| {
-            if let Screen::NewChannel(s) = st.top_mut()
-                && !s.busy
-            {
-                s.keeper = role.clone();
-            }
-        }));
-    }
     let (title, button) = match &s.edit {
         None => (
             "New channel",
@@ -350,7 +333,14 @@ pub fn view(s: &NewChannel, k: &Kit, back: bool, _device: &Device) -> El {
         .w_full()
         .h_full()
         .child(settings::head(title, back, k))
-        .child(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body))
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(body),
+        )
 }
 
 #[cfg(test)]
