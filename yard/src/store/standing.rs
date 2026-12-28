@@ -10,14 +10,14 @@ use super::{NewPost, OWNER, Post, PostKind, Store, StoreError};
 
 /// The line `restore` ends with after a compaction of a `dm` session
 /// (roles.md section 10).
-pub const STANDING_RESTORE_LINE: &str = "This is your standing topic with the owner. For each \
+pub(crate) const STANDING_RESTORE_LINE: &str = "This is your standing topic with the owner. For each \
      matter still open in it, open a topic of its own (with the ticket when there is one) and \
      name that topic here.";
 
 /// Whether an unchannelled thread not recorded as Direct is Direct with `role`, by its subscribers: the owner and that
 /// role only, and not a triage note that tags a role (console-api.md, The
 /// board). The console's Direct view and the shelf both go by it.
-pub fn direct_by_subscribers(
+pub(crate) fn direct_by_subscribers(
     no_work: bool,
     subscribers: &[String],
     triage_note: bool,
@@ -34,7 +34,7 @@ pub fn direct_by_subscribers(
 impl Store {
     /// The role a Direct thread is with, while it is in no channel: one opened
     /// as Direct, or migrated from an old conversation.
-    pub fn split_direct_role(&self, topic: i64) -> Result<Option<String>, StoreError> {
+    pub(crate) fn split_direct_role(&self, topic: i64) -> Result<Option<String>, StoreError> {
         Ok(self.conn.query_row(
             "SELECT s.role FROM direct_splits s JOIN posts p ON p.id = s.root WHERE s.root = ?1 AND p.work IS NULL",
             [topic], |row| row.get(0),
@@ -44,7 +44,7 @@ impl Store {
     /// Run `f` with the Direct rule off: a topic it opens is not recorded as
     /// Direct. For the console's triage note, which goes to the triage role to
     /// be triaged and placed, not to talk with it.
-    pub fn outside_standing<T>(&self, f: impl FnOnce() -> T) -> T {
+    pub(crate) fn outside_standing<T>(&self, f: impl FnOnce() -> T) -> T {
         let was = self.no_standing.replace(true);
         let out = f();
         self.no_standing.set(was);
@@ -107,7 +107,7 @@ impl Store {
 
     /// What `restore` adds at its end for session `session`: the line of
     /// roles.md section 10 when it is a `dm` session, else nothing.
-    pub fn restore_tail(&self, session: Option<i64>) -> Result<String, StoreError> {
+    pub(crate) fn restore_tail(&self, session: Option<i64>) -> Result<String, StoreError> {
         let Some(session) = session else {
             return Ok(String::new());
         };

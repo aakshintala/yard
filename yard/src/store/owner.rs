@@ -9,26 +9,26 @@ use super::{Store, StoreError};
 use crate::types::Timestamp;
 
 /// Challenges that may wait for their assertion at once.
-pub const MAX_CHALLENGES: i64 = 64;
+pub(crate) const MAX_CHALLENGES: i64 = 64;
 
 /// A registered passkey.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OwnerCredential {
     pub id: i64,
-    pub credential_id: String,
+    pub(crate) credential_id: String,
     /// The credential as the WebAuthn library serializes it.
     #[serde(skip)]
-    pub passkey: String,
+    pub(crate) passkey: String,
     /// The highest signature counter an accepted assertion carried.
-    pub sign_count: u32,
-    pub label: String,
-    pub created_at: Timestamp,
-    pub last_used_at: Option<Timestamp>,
+    pub(crate) sign_count: u32,
+    pub(crate) label: String,
+    pub(crate) created_at: Timestamp,
+    pub(crate) last_used_at: Option<Timestamp>,
 }
 
 /// What [`Store::consume_challenge`] came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Consumed {
+pub(crate) enum Consumed {
     /// The challenge is used up and the passkey's use is recorded.
     Done,
     /// The challenge is unknown, expired or already used.
@@ -40,18 +40,18 @@ pub enum Consumed {
 
 /// A challenge waiting for its assertion.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Challenge {
-    pub action_hash: String,
-    pub state: String,
+pub(crate) struct Challenge {
+    pub(crate) action_hash: String,
+    pub(crate) state: String,
     /// The session it was issued to; `None` for a sign-in.
-    pub session_hash: Option<String>,
+    pub(crate) session_hash: Option<String>,
 }
 
 /// A live console session: the passkey that signed in.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Session {
-    pub credential: i64,
-    pub label: String,
+pub(crate) struct Session {
+    pub(crate) credential: i64,
+    pub(crate) label: String,
 }
 
 /// An owner answer and how the console made it: `passkey` is the label of
@@ -61,21 +61,21 @@ pub struct Session {
 /// question whose `keep_list` is set, signed, or on the session alone with
 /// `[console] signed_writes` off (identities.md section 4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct OwnerAnswer {
+pub(crate) struct OwnerAnswer {
     #[serde(flatten)]
-    pub post: super::Post,
-    pub passkey: Option<String>,
-    pub signed: bool,
-    pub approves: bool,
+    pub(crate) post: super::Post,
+    pub(crate) passkey: Option<String>,
+    pub(crate) signed: bool,
+    pub(crate) approves: bool,
     /// Whether it holds on its subject: no owner answer said later is
     /// there, in session or on the console.
-    pub holds: bool,
+    pub(crate) holds: bool,
 }
 
 impl OwnerAnswer {
     /// `signed`, `session` for an approval the console made on a session
     /// alone, or `unsigned`.
-    pub fn how(&self) -> &'static str {
+    pub(crate) fn how(&self) -> &'static str {
         match (self.signed, self.approves) {
             (true, _) => "signed",
             (false, true) => "session",
@@ -119,7 +119,7 @@ impl Store {
 
     /// Keep the registration state of a code that is unused and not expired.
     /// Returns the code's label, or `None` when the code is not live.
-    pub fn begin_enrolment(
+    pub(crate) fn begin_enrolment(
         &self,
         code_hash: &str,
         state: &str,
@@ -137,7 +137,7 @@ impl Store {
     }
 
     /// The label of a live code: unused and not expired.
-    pub fn live_enrolment(&self, code_hash: &str) -> Result<Option<String>, StoreError> {
+    pub(crate) fn live_enrolment(&self, code_hash: &str) -> Result<Option<String>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -150,7 +150,7 @@ impl Store {
     }
 
     /// The registration state kept for a live code.
-    pub fn enrolment_state(&self, code_hash: &str) -> Result<Option<String>, StoreError> {
+    pub(crate) fn enrolment_state(&self, code_hash: &str) -> Result<Option<String>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -213,7 +213,7 @@ impl Store {
     }
 
     /// Every passkey that is not revoked, oldest first.
-    pub fn owner_credentials(&self) -> Result<Vec<OwnerCredential>, StoreError> {
+    pub(crate) fn owner_credentials(&self) -> Result<Vec<OwnerCredential>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT id, credential_id, passkey, label, created_at, last_used_at, sign_count
              FROM owner_credentials WHERE revoked_at IS NULL ORDER BY id",
@@ -237,7 +237,7 @@ impl Store {
     /// Revoke passkey `id` and end its sessions, with its audit row. False
     /// when it is not live. Inside the caller's transaction when one is
     /// open, as a console write's is.
-    pub fn revoke_owner_credential(&self, id: i64, actor: &str) -> Result<bool, StoreError> {
+    pub(crate) fn revoke_owner_credential(&self, id: i64, actor: &str) -> Result<bool, StoreError> {
         self.joined(|| {
             let changed = self.conn.execute(
                 "UPDATE owner_credentials SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL",
@@ -254,7 +254,7 @@ impl Store {
 
     /// Rename live passkey `id` to `label`, with its audit row. False when
     /// it is not live. Its sessions record their writes under the new label.
-    pub fn rename_owner_credential(
+    pub(crate) fn rename_owner_credential(
         &self,
         id: i64,
         label: &str,
@@ -280,7 +280,7 @@ impl Store {
     /// Store a challenge for `session_hash`'s session (`None` for a
     /// sign-in), after dropping the expired ones. False, storing nothing,
     /// when [`MAX_CHALLENGES`] already wait.
-    pub fn new_challenge(
+    pub(crate) fn new_challenge(
         &self,
         challenge: &str,
         action_hash: &str,
@@ -311,7 +311,7 @@ impl Store {
     }
 
     /// A challenge that has not expired.
-    pub fn challenge(&self, challenge: &str) -> Result<Option<Challenge>, StoreError> {
+    pub(crate) fn challenge(&self, challenge: &str) -> Result<Option<Challenge>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -342,7 +342,7 @@ impl Store {
     /// write lock, so assertions over challenges issued together cannot be
     /// accepted out of counter order. An authenticator that keeps no counter
     /// sends 0 every time, which passes while the stored one is 0.
-    pub fn consume_challenge(
+    pub(crate) fn consume_challenge(
         &self,
         challenge: &str,
         action_hash: &str,
@@ -385,7 +385,7 @@ impl Store {
     /// session with no assertion (`[console] signed_writes` off), in the
     /// caller's transaction when it has one. True for the one call whose
     /// delete returned the row; on false the caller must roll back.
-    pub fn consume_bare_challenge(
+    pub(crate) fn consume_bare_challenge(
         &self,
         challenge: &str,
         action_hash: &str,
@@ -433,7 +433,7 @@ impl Store {
 
     /// The live session a cookie's hash names: not expired, and its passkey
     /// not revoked.
-    pub fn session(&self, hash: &str) -> Result<Option<Session>, StoreError> {
+    pub(crate) fn session(&self, hash: &str) -> Result<Option<Session>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -452,7 +452,7 @@ impl Store {
     }
 
     /// End the session a cookie's hash names, if any.
-    pub fn end_session(&self, hash: &str) -> Result<(), StoreError> {
+    pub(crate) fn end_session(&self, hash: &str) -> Result<(), StoreError> {
         self.conn
             .execute("DELETE FROM console_sessions WHERE hash = ?1", [hash])?;
         Ok(())
@@ -475,7 +475,7 @@ impl Store {
 
     /// The owner's answers to `addressee`'s questions, oldest first, each
     /// with how the console made it.
-    pub fn owner_answers(&self, addressee: &str) -> Result<Vec<OwnerAnswer>, StoreError> {
+    pub(crate) fn owner_answers(&self, addressee: &str) -> Result<Vec<OwnerAnswer>, StoreError> {
         let columns = super::posts::COLUMNS
             .split(", ")
             .map(|column| format!("p.{column}"))
@@ -497,7 +497,7 @@ impl Store {
 
     /// The console answer `post` with how the console made it and whether
     /// it holds on its subject.
-    pub fn owner_answer_of(&self, post: super::Post) -> Result<OwnerAnswer, StoreError> {
+    pub(crate) fn owner_answer_of(&self, post: super::Post) -> Result<OwnerAnswer, StoreError> {
         let (passkey, signed): (Option<String>, Option<bool>) = self
             .conn
             .query_row(

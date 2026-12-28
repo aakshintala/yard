@@ -1,6 +1,6 @@
 //! `GET /api/topics/{id}`.
 
-pub const THREADS: &[(u64, &str)] = &[
+pub(crate) const THREADS: &[(u64, &str)] = &[
     (1, fixture!("threads/1.json")),
     (9, fixture!("standup.json")),
     (10, fixture!("threads/10.json")),
@@ -17,7 +17,7 @@ pub const THREADS: &[(u64, &str)] = &[
     (90, fixture!("threads/90.json")),
 ];
 
-pub fn serve(path: &str) -> Option<&'static str> {
+pub(crate) fn serve(path: &str) -> Option<&'static str> {
     let (id, query) = match path.strip_prefix("/api/topics/")?.split_once("?q=") {
         Some((id, q)) => (id, Some(q)),
         None => (path.strip_prefix("/api/topics/")?, None),

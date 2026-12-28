@@ -796,7 +796,12 @@ fn doctor_reports_a_repo_that_allows_auto_merge() {
         ),
         ("example/closed".to_string(), &github),
     ];
-    let checks = auto_merge_checks(&repos);
+    let checks = repos.map(|(repo, github)| {
+        auto_merge_check(
+            &repo,
+            github.allows_auto_merge(&repo).map_err(|e| e.to_string()),
+        )
+    });
     assert_eq!(checks.len(), 2);
     assert_eq!(checks[0].name, "example/open auto-merge off");
     let problem = checks[0].problem.as_deref().unwrap();

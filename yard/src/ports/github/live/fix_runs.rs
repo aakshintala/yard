@@ -17,7 +17,7 @@ const MEDIAN_OF: usize = 20;
 const CANCEL_UNCONFIRMED: &str = "cancel unconfirmed";
 
 /// Whether `error` is a cancel that took effect, its attempt unknown.
-pub fn is_cancel_unconfirmed(error: &PortError) -> bool {
+pub(crate) fn is_cancel_unconfirmed(error: &PortError) -> bool {
     matches!(error, PortError::Failed { message, .. } if message.contains(CANCEL_UNCONFIRMED))
 }
 

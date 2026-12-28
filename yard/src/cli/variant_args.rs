@@ -12,97 +12,97 @@ use super::*;
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct ClaimArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// Who is taking the ticket. Admin only: a worker gives none, and its
     /// claim is held as `run@<host>` for its own host.
     #[arg(long)]
-    pub holder: Option<String>,
+    pub(crate) holder: Option<String>,
     /// How long the claim lasts unless renewed, in seconds.
     #[arg(long)]
-    pub lease_secs: u64,
+    pub(crate) lease_secs: u64,
 }
 
 /// The flags of `yard run`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct RunArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// The configured host this pass runs on. Defaults to the config's
     /// only host when it names one.
     #[arg(long, env = "YARD_HOST")]
-    pub host: Option<String>,
+    pub(crate) host: Option<String>,
     /// The name the claim is held under. Defaults to `run@<host>`.
     #[arg(long)]
-    pub holder: Option<String>,
+    pub(crate) holder: Option<String>,
 }
 
 /// The flags of `yard events`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct EventsArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
 }
 
 /// The flags of `yard ack`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct AckArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// The role acknowledging. Checked against the caller's token: it must be the caller's own name.
     /// Default: the caller.
     #[arg(long)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
 }
 
 /// The flags of `yard approve`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct ApproveArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// The head approved: the ticket's current pushed head, in full.
     #[arg(long)]
-    pub head: String,
+    pub(crate) head: String,
     /// The role approving. Checked against the caller's token: it must be the caller's own name.
     /// Default: the caller.
     #[arg(long)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
 }
 
 /// The flags of `yard note`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct NoteArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// The guidance.
     #[arg(long, value_parser = parse_text)]
-    pub text: String,
+    pub(crate) text: String,
     /// An earlier note this one withdraws, `P-<n>`: later briefs leave it out.
     #[arg(long, value_parser = lessons::parse_post)]
-    pub replaces: Option<i64>,
+    pub(crate) replaces: Option<i64>,
     /// The role leaving it. Checked against the caller's token: it must be the caller's own name.
     /// Default: the caller.
     #[arg(long)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
 }
 
 /// The flags of `yard adopt`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct AdoptArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// The role adopting the head. Checked against the caller's token: it must be the caller's own name.
     /// Default: the caller.
     #[arg(long)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
     /// Why the head was pushed by hand.
     #[arg(long)]
-    pub note: String,
+    pub(crate) note: String,
     /// Permit a head that does not descend from the last pushed commit:
     /// a branch whose history was rewritten (rebased, squashed) after
     /// review. The head is taken as new and unreviewed, and both reviews
     /// run on it again. A head that descends adopts as without it.
     #[arg(long)]
-    pub rewritten: bool,
+    pub(crate) rewritten: bool,
 }
 
 /// The flags of `yard resolve`.
@@ -110,20 +110,20 @@ pub struct AdoptArgs {
 pub struct ResolveArgs {
     /// The thread's root, or any post in it, `P-<n>` or `<n>`.
     #[arg(value_parser = lessons::parse_post)]
-    pub id: i64,
+    pub(crate) id: i64,
     /// Who resolves it: the role an alert was sent to, or a stand-up's
     /// chair. Checked against the caller's token: it must be the caller's
     /// own name.
     #[arg(long)]
-    pub by: String,
+    pub(crate) by: String,
     /// The line saying what ended.
     #[arg(long)]
-    pub text: Option<String>,
+    pub(crate) text: Option<String>,
     /// The newest post in the thread you have read (`seen:` of `yard
     /// read --topic`): the resolve is refused, exit 3, while a newer post
     /// by someone else is there.
     #[arg(long, value_parser = lessons::parse_post)]
-    pub seen: Option<i64>,
+    pub(crate) seen: Option<i64>,
 }
 
 /// The flags of `yard wait`.
@@ -147,20 +147,20 @@ pub struct PauseArgs {
     /// pause, and a restart keeps both, until a resume; a resume from the
     /// console asks the owner to confirm while one is held.
     #[arg(long)]
-    pub reason: Option<String>,
+    pub(crate) reason: Option<String>,
     /// Who paused. Under `enforce = "on"` it must be the caller's own
     /// name; until then what is given here is what
     /// `launching.paused_by` reports; with none, the caller (`admin`
     /// for the box's own user).
     #[arg(long)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
     /// Pause only this configured repo (`<owner>/<name>`): its tickets
     /// start no job and its issues are not imported; other repos go on.
     /// Pausing a paused repo again replaces its reason and who paused.
     /// Default: the global pause.
     #[arg(long)]
     #[serde(default)]
-    pub repo: Option<String>,
+    pub(crate) repo: Option<String>,
 }
 
 /// The flags of `yard resume`.
@@ -169,12 +169,12 @@ pub struct ResumeArgs {
     /// Why, when the pause is another name's: required then, and sent
     /// to that name when it is a role.
     #[arg(long)]
-    pub why: Option<String>,
+    pub(crate) why: Option<String>,
     /// Lift only this repo's own pause; the global pause, if any, still
     /// holds. Default: lift only the global pause.
     #[arg(long)]
     #[serde(default)]
-    pub repo: Option<String>,
+    pub(crate) repo: Option<String>,
 }
 
 /// The flags of `yard caps`.
@@ -182,23 +182,23 @@ pub struct ResumeArgs {
 pub struct CapsArgs {
     /// The configured host.
     #[arg(long)]
-    pub host: String,
+    pub(crate) host: String,
     /// Lanes at once. Default: the host's cap now.
     #[arg(long)]
-    pub lanes: Option<u32>,
+    pub(crate) lanes: Option<u32>,
     /// Builds at once. Default: the host's cap now.
     #[arg(long)]
-    pub builds: Option<u32>,
+    pub(crate) builds: Option<u32>,
     /// Model jobs at once (a check is not one). Default: the cap set
     /// before, else `[hosts.<name>] jobs`, else the lane cap.
     #[arg(long)]
-    pub jobs: Option<u32>,
+    pub(crate) jobs: Option<u32>,
     /// `<owner/repo>=<n>`: hold n of the host's lanes for that repo, in
     /// place of `[hosts.<name>] reserve`'s; 0 holds none. A held lane its
     /// repo has no ticket waiting for goes to another repo's ticket.
     #[arg(long)]
     #[serde(default)]
-    pub reserve: Option<String>,
+    pub(crate) reserve: Option<String>,
 }
 
 /// The flags of `yard status`.
@@ -206,13 +206,13 @@ pub struct CapsArgs {
 pub struct StatusArgs {
     /// The role whose status this sets.
     #[arg(long, requires = "doing")]
-    pub role: Option<String>,
+    pub(crate) role: Option<String>,
     /// What the role is doing, in one line.
     #[arg(long, requires = "role")]
-    pub doing: Option<String>,
+    pub(crate) doing: Option<String>,
     /// Something the role waits on; repeat for each.
     #[arg(long, requires = "role")]
-    pub waiting: Vec<String>,
+    pub(crate) waiting: Vec<String>,
     /// `<owner/name>`: start the repo's status note now (roles.md section
     /// 3): one `status` activation of the repo's role, or first its
     /// preparation run, whose end starts the note. Prints the activation's
@@ -221,16 +221,16 @@ pub struct StatusArgs {
     /// preparation run of the repo is queued or running.
     #[arg(long, conflicts_with_all = ["role", "doing", "waiting"])]
     #[serde(default)]
-    pub note: Option<String>,
+    pub(crate) note: Option<String>,
     /// Who starts the note. Checked against the caller's token: it must be
     /// the caller's own name. Default: the caller.
     #[arg(long, requires = "note")]
     #[serde(default)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
     /// Print the last 24 hours of yardd's memory and CPU samples.
     #[arg(long, conflicts_with_all = ["role", "doing", "waiting", "note"])]
     #[serde(default)]
-    pub history: bool,
+    pub(crate) history: bool,
 }
 
 /// The flags of `yard miss`.
@@ -238,15 +238,15 @@ pub struct StatusArgs {
 pub struct MissArgs {
     /// `P-<n>` or `<n>`.
     #[arg(value_parser = lessons::parse_post)]
-    pub post: i64,
+    pub(crate) post: i64,
     /// context or commitment.
     #[arg(long, value_parser = ["context", "commitment"])]
-    pub kind: String,
+    pub(crate) kind: String,
     #[arg(long)]
-    pub why: String,
+    pub(crate) why: String,
     /// Who marks it. Default: the caller.
     #[arg(long)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
 }
 
 /// The flags of `yard query`.
@@ -254,35 +254,35 @@ pub struct MissArgs {
 pub struct QueryArgs {
     /// The SELECT.
     #[arg(required_unless_present = "schema", conflicts_with = "schema")]
-    pub select: Option<String>,
+    pub(crate) select: Option<String>,
     /// Print the tables a query may read and their columns.
     #[arg(long)]
-    pub schema: bool,
+    pub(crate) schema: bool,
     /// Print complete text cells and all returned rows.
     #[arg(long)]
     #[serde(default)]
-    pub full: bool,
+    pub(crate) full: bool,
 }
 
 /// The flags of `yard export`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct ExportArgs {
     #[command(subcommand)]
-    pub command: Option<ExportCommand>,
+    pub(crate) command: Option<ExportCommand>,
     /// Print this thread as Markdown: its root, or any post in it. A
     /// read, open to whoever may `yard read --topic` it.
     #[arg(long, value_parser = lessons::parse_post)]
     #[serde(default)]
-    pub topic: Option<i64>,
+    pub(crate) topic: Option<i64>,
     /// With `--topic`: write the Markdown to this file, not stdout.
     /// Refused when the file exists, unless `--force`.
     #[arg(long, requires = "topic")]
     #[serde(default)]
-    pub out: Option<PathBuf>,
+    pub(crate) out: Option<PathBuf>,
     /// With `--out`: overwrite a file that exists.
     #[arg(long, requires = "out")]
     #[serde(default)]
-    pub force: bool,
+    pub(crate) force: bool,
 }
 
 /// The flags of `yard gh-token`.
@@ -290,39 +290,39 @@ pub struct ExportArgs {
 pub struct GhTokenArgs {
     /// The repo, `owner/name`, as the config names it.
     #[arg(long)]
-    pub repo: String,
+    pub(crate) repo: String,
     /// Add `workflows` to the conductor's set, to push a change under
     /// `.github/workflows/`: only a role holding the `workflows` grant
     /// gets it; anyone else is refused.
     #[arg(long)]
     #[serde(default)]
-    pub workflows: bool,
+    pub(crate) workflows: bool,
     /// Limit the token to reading the repo's contents, whoever asks: a
     /// caller whose own set is wider (a lane host's worker) takes this
     /// for a fetch that needs no more.
     #[arg(long, conflicts_with = "workflows")]
     #[serde(default)]
-    pub read_only: bool,
+    pub(crate) read_only: bool,
     /// The review worker's job the token is for, by its key: the review
     /// worker gets a token only for a job with a receipt that has not
     /// ended, and only for the receipt's repo (identities.md, the
     /// amendment of 2026-12-06). Read by no other caller's check.
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub job: Option<String>,
+    pub(crate) job: Option<String>,
 }
 
 /// The flags of `yard credential`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct CredentialArgs {
     /// What git asks: `get`, `store` or `erase`.
-    pub action: String,
+    pub(crate) action: String,
     /// Ask `yardd` on the config's socket, whatever `[client] url` or
     /// `YARD_URL` say: `yardd`'s own git, which holds no token for the
     /// network API.
     #[arg(long)]
     #[serde(default)]
-    pub socket: bool,
+    pub(crate) socket: bool,
 }
 
 /// The flags of `yard waits`.
@@ -330,18 +330,18 @@ pub struct CredentialArgs {
 pub struct WaitsArgs {
     /// Days of the window, from 1 to 90.
     #[arg(long, default_value_t = 7)]
-    pub days: u32,
+    pub(crate) days: u32,
 }
 
 /// The flags of `yard ticket show`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct TicketShowArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// Show the state and recent activity without the ticket body.
     #[arg(long)]
     #[serde(default)]
-    pub short: bool,
+    pub(crate) short: bool,
 }
 
 /// The flags of `yard ticket template`.
@@ -349,7 +349,7 @@ pub struct TicketShowArgs {
 pub struct TicketTemplateArgs {
     /// `<owner>/<name>`, a configured repo.
     #[arg(long)]
-    pub repo: Option<String>,
+    pub(crate) repo: Option<String>,
 }
 
 /// The flags of `yard ticket list`.
@@ -357,103 +357,103 @@ pub struct TicketTemplateArgs {
 pub struct TicketListArgs {
     /// A label the ticket carries. Repeat for several: all must match.
     #[arg(long)]
-    pub label: Vec<String>,
+    pub(crate) label: Vec<String>,
     #[arg(long)]
-    pub milestone: Option<String>,
+    pub(crate) milestone: Option<String>,
 }
 
 /// The flags of `yard ticket label`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct TicketLabelArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
-    pub label: String,
+    pub(crate) ticket: TicketId,
+    pub(crate) label: String,
     #[arg(long)]
-    pub remove: bool,
+    pub(crate) remove: bool,
 }
 
 /// The flags of `yard ticket milestone`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct TicketMilestoneArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     #[arg(required_unless_present = "clear", conflicts_with = "clear")]
-    pub milestone: Option<String>,
+    pub(crate) milestone: Option<String>,
     #[arg(long)]
-    pub clear: bool,
+    pub(crate) clear: bool,
 }
 
 /// The flags of `yard ticket capture`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct TicketCaptureArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// The capture ticket's title.
     #[arg(long)]
-    pub title: String,
+    pub(crate) title: String,
     /// What the capture change does for the owner or the team, in one
     /// plain line of at most 140 bytes with no code names. Required.
     #[arg(long)]
-    pub summary: String,
+    pub(crate) summary: String,
     /// The owner will notice the change. `yes` or `no`; the flag alone
     /// is `yes`. Default no.
     #[arg(long, num_args = 0..=1, default_value = "no", default_missing_value = "yes", value_parser = parse_yes_no)]
     #[serde(default)]
-    pub visible: bool,
+    pub(crate) visible: bool,
     /// A file holding the capture ticket's body, or `-` for stdin: what
     /// to capture and why. yardd adds the ticket's id, `Refs #<issue>`
     /// and what the diagnoses ruled out.
     #[arg(long, required = true)]
-    pub body_file: Option<PathBuf>,
+    pub(crate) body_file: Option<PathBuf>,
     /// The role ruling. Checked against the caller's token: it must be
     /// the caller's own name. Default: the caller.
     #[arg(long)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
 }
 
 /// The flags of `yard ticket place`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct TicketPlaceArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// A node of the ticket's pipeline (`yard pipeline show`).
-    pub node: String,
+    pub(crate) node: String,
     /// The decision on this ticket that says why, `D-<ticket>-<n>`.
     #[arg(long)]
-    pub decision: String,
+    pub(crate) decision: String,
     /// The role placing it. Checked against the caller's token: it must
     /// be the caller's own name. Default: the caller.
     #[arg(long)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
 }
 
 /// The flags of `yard ticket return`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct TicketReturnArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// Why it goes back. Written into the comment.
     #[arg(long, value_parser = parse_why)]
-    pub why: String,
+    pub(crate) why: String,
     /// The role sending it back. Checked against the caller's token: it
     /// must be the caller's own name. Default: the caller.
     #[arg(long)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
 }
 
 /// The flags of `yard ticket close`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct TicketCloseArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// Why it closes: won't-do, duplicate, split, abandoned.
     #[arg(long, value_parser = parse_note)]
-    pub note: String,
+    pub(crate) note: String,
     /// Close it as covered by this other open ticket of the same repo. A flake
     /// ticket's test is then tracked on that ticket.
     #[arg(long, value_parser = parse_ticket)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub into: Option<TicketId>,
+    pub(crate) into: Option<TicketId>,
     /// Split a ticket parked `too_big` or `plan_review` by hand: a JSON list of 2 or 3 slices,
     /// each {"title", "body", "leaves"}. yardd files them in order, each
     /// blocked by the one before, makes whatever waited on this ticket wait on
@@ -461,87 +461,87 @@ pub struct TicketCloseArgs {
     /// taker, and only at that park (pipeline.md, "Splitting a big ticket").
     #[arg(long, conflicts_with = "into")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub split: Option<String>,
+    pub(crate) split: Option<String>,
     /// The role deciding the close. Checked against the caller's token: it must be the caller's own name.
     /// Default: the caller.
     #[arg(long)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
 }
 
 /// The flags of `yard ticket tier`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct TicketTierArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// small, normal or deep.
     #[arg(value_parser = parse_tier)]
-    pub tier: Tier,
+    pub(crate) tier: Tier,
     /// The role setting the tier. Checked against the caller's token: it must be the caller's own name.
     /// Default: the caller.
     #[arg(long)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
 }
 
 /// The flags of `yard ticket reopen`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct TicketReopenArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// The role reopening it. Checked against the caller's token: it must be the caller's own name.
     /// Default: the caller.
     #[arg(long)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
 }
 
 /// The flags of `yard ticket priority`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct TicketPriorityArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// urgent, normal or low.
     #[arg(value_parser = parse_priority)]
-    pub level: Priority,
+    pub(crate) level: Priority,
     /// Why, one line of at most 200 bytes. Required for urgent.
     #[arg(long)]
-    pub why: Option<String>,
+    pub(crate) why: Option<String>,
     /// The role setting it. Checked against the caller's token: it must be the caller's own name.
     /// Default: the caller.
     #[arg(long)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
 }
 
 /// The flags of `yard ticket fixes-main`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct TicketFixesMainArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// Clear the mark instead of setting it.
     #[arg(long)]
-    pub clear: bool,
+    pub(crate) clear: bool,
     /// Why, one line of at most 200 bytes. Required when setting.
     #[arg(long)]
-    pub why: Option<String>,
+    pub(crate) why: Option<String>,
     /// The role setting it. Checked against the caller's token: it must be the caller's own name.
     /// Default: the caller.
     #[arg(long)]
-    pub by: Option<String>,
+    pub(crate) by: Option<String>,
 }
 
 /// The flags of `yard ticket block`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct TicketBlockArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     /// The ticket that must close first.
     #[arg(long, value_parser = parse_ticket)]
-    pub by: TicketId,
+    pub(crate) by: TicketId,
 }
 
 /// The flags of `yard ticket unblock`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct TicketUnblockArgs {
     #[arg(value_parser = parse_ticket)]
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     #[arg(long, value_parser = parse_ticket)]
-    pub by: TicketId,
+    pub(crate) by: TicketId,
 }

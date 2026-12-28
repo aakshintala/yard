@@ -33,44 +33,44 @@ const MAIN_DEPTH: usize = 30;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Posted {
-    pub head: String,
-    pub state: String,
-    pub description: String,
+    pub(crate) head: String,
+    pub(crate) state: String,
+    pub(crate) description: String,
     /// Each forgiven test by its full identity.
-    pub forgiven: Vec<String>,
+    pub(crate) forgiven: Vec<String>,
     /// Each failure not forgiven.
-    pub new: Vec<String>,
+    pub(crate) new: Vec<String>,
     /// main's decided head whose list was read, when one was.
-    pub main_commit: Option<String>,
+    pub(crate) main_commit: Option<String>,
     /// The runs on the head, each `[run, attempt]`.
-    pub runs: Vec<(i64, u32)>,
-    pub failures: Failures,
+    pub(crate) runs: Vec<(i64, u32)>,
+    pub(crate) failures: Failures,
     /// The tests in `failures` (failed and flaky) by the run that failed
     /// them, `[run, attempt, tests]`, a run that failed none left out: which
     /// run's new attempt is a rerun of a test (D-1520-1). Empty in an older
     /// record.
-    pub failed_in: Vec<(i64, u32, Vec<TestId>)>,
+    pub(crate) failed_in: Vec<(i64, u32, Vec<TestId>)>,
     /// main's failing tests at `main_commit`.
-    pub main_failing: Vec<TestId>,
+    pub(crate) main_failing: Vec<TestId>,
     /// The runs on main's `main_commit`, each `[run, attempt]`: a rerun of
     /// one makes the list read again.
-    pub main_runs: Vec<(i64, u32)>,
+    pub(crate) main_runs: Vec<(i64, u32)>,
     /// Whether main's decided head had a run that did not succeed, whatever
     /// failed in it: red or green for measure 1, which `main_failing`
     /// (tests only) cannot say. `None`: main was not read.
-    pub main_red: Option<bool>,
+    pub(crate) main_red: Option<bool>,
     /// What each run on the head cost the runners, `[run, attempt,
     /// seconds]`: the sum of its jobs' durations (section 7, measure 2).
-    pub runner_seconds: Vec<(i64, u32, u64)>,
+    pub(crate) runner_seconds: Vec<(i64, u32, u64)>,
 }
 
 /// What a head's verdict is decided with: the store, GitHub as the calls are
 /// made (for a ticket, or for none), the repo and its flake policy.
 pub(crate) struct Decider<'a> {
-    pub store: &'a Store,
-    pub code_host: &'a dyn GitHub,
-    pub repo: &'a str,
-    pub flake: FlakePolicy,
+    pub(crate) store: &'a Store,
+    pub(crate) code_host: &'a dyn GitHub,
+    pub(crate) repo: &'a str,
+    pub(crate) flake: FlakePolicy,
 }
 
 /// Whether the public status and its recorded run and forgiveness inputs

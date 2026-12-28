@@ -80,83 +80,83 @@ pub enum ActivationState {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Activation {
     pub id: i64,
-    pub role: String,
+    pub(crate) role: String,
     /// `<kind>:<id>`, or `improve`.
     pub subject: String,
-    pub ticket: Option<TicketId>,
+    pub(crate) ticket: Option<TicketId>,
     pub state: ActivationState,
-    pub end_reason: Option<EndReason>,
+    pub(crate) end_reason: Option<EndReason>,
     pub key: Option<String>,
-    pub handle: Option<String>,
-    pub model: Option<String>,
-    pub family: Option<String>,
-    pub brief_bytes: Option<i64>,
-    pub stable_bytes: Option<i64>,
-    pub stable_hash: Option<String>,
-    pub lessons_applied: Vec<i64>,
-    pub lessons_left_out: Vec<i64>,
-    pub queued_at: Timestamp,
-    pub started_at: Option<Timestamp>,
+    pub(crate) handle: Option<String>,
+    pub(crate) model: Option<String>,
+    pub(crate) family: Option<String>,
+    pub(crate) brief_bytes: Option<i64>,
+    pub(crate) stable_bytes: Option<i64>,
+    pub(crate) stable_hash: Option<String>,
+    pub(crate) lessons_applied: Vec<i64>,
+    pub(crate) lessons_left_out: Vec<i64>,
+    pub(crate) queued_at: Timestamp,
+    pub(crate) started_at: Option<Timestamp>,
     pub ended_at: Option<Timestamp>,
-    pub tokens: Option<i64>,
+    pub(crate) tokens: Option<i64>,
     /// `unknown` when the job reported no usage (D-169-1, 1).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub usage: Option<String>,
+    pub(crate) usage: Option<String>,
     /// The session's earlier activation this one follows, and whether the
     /// harness session was resumed (section 10).
-    pub resumes: Option<i64>,
-    pub resumed: bool,
+    pub(crate) resumes: Option<i64>,
+    pub(crate) resumed: bool,
     /// The session it belongs to (section 10), shown as `S-<id>`.
-    pub session_id: Option<i64>,
+    pub(crate) session_id: Option<i64>,
     /// What the job's record gives, each NULL when it lacks it (section 6).
-    pub tokens_in: Option<i64>,
-    pub cache_read: Option<i64>,
-    pub cache_write: Option<i64>,
+    pub(crate) tokens_in: Option<i64>,
+    pub(crate) cache_read: Option<i64>,
+    pub(crate) cache_write: Option<i64>,
     /// First response usage for a fresh activation, or unknown.
-    pub call1_input: Option<i64>,
-    pub call1_cache_read: Option<i64>,
-    pub call1_cache_write: Option<i64>,
+    pub(crate) call1_input: Option<i64>,
+    pub(crate) call1_cache_read: Option<i64>,
+    pub(crate) call1_cache_write: Option<i64>,
     /// The prompt cache lifetime it ran with, `5m` or `1h`, on Claude Code
     /// (roles.md section 1); NULL on another harness.
-    pub prompt_cache: Option<String>,
+    pub(crate) prompt_cache: Option<String>,
     /// This run's wake reason; older runs have none.
-    pub wake_reason: Option<String>,
-    pub tokens_out: Option<i64>,
-    pub wall_ms: Option<i64>,
-    pub cost_usd: Option<f64>,
+    pub(crate) wake_reason: Option<String>,
+    pub(crate) tokens_out: Option<i64>,
+    pub(crate) wall_ms: Option<i64>,
+    pub(crate) cost_usd: Option<f64>,
     /// Whether `cost_usd` is the session's total so far (P-467).
-    pub cost_per_session: Option<bool>,
-    pub log: Option<String>,
-    pub retry_of: Option<i64>,
-    pub again: bool,
-    pub uncapped: bool,
-    pub started_by: String,
-    pub stop_requested_at: Option<Timestamp>,
+    pub(crate) cost_per_session: Option<bool>,
+    pub(crate) log: Option<String>,
+    pub(crate) retry_of: Option<i64>,
+    pub(crate) again: bool,
+    pub(crate) uncapped: bool,
+    pub(crate) started_by: String,
+    pub(crate) stop_requested_at: Option<Timestamp>,
     /// Its helper jobs, summed: `delegated_jobs` and `delegated_tokens`
     /// (`docs/design/harness.md`, section 1).
-    pub delegated: super::Delegated,
+    pub(crate) delegated: super::Delegated,
     /// The stand-up it belongs to (section 4): an `improve` run of its
     /// round, or one of its `standup` activations, whose subject is the
     /// stand-up's topic.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub standup: Option<i64>,
+    pub(crate) standup: Option<i64>,
     /// The end it declared with `yard activation end`, the last one when
     /// it declared more than once (section 3; D-1156-1).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub declared: Option<Declared>,
+    pub(crate) declared: Option<Declared>,
     /// `yard activation end --waiting-on <ticket>`: the ticket its park
     /// waits on, and why. A clean exit ends it `waiting` while the park is
     /// parked, and that ticket's merge or close wakes the role on the park
     /// (section 3; D-1174-1).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub wait: Option<super::TicketWait>,
+    pub(crate) wait: Option<super::TicketWait>,
 }
 
 // A cost is read from JSON, which has no NaN.
 impl Eq for Activation {}
 
 impl Activation {
-    pub fn subject(&self) -> Result<Subject, StoreError> {
+    pub(crate) fn subject(&self) -> Result<Subject, StoreError> {
         Subject::parse(&self.subject)
     }
 
@@ -164,7 +164,7 @@ impl Activation {
     /// `t-<ticket>-<kind>-<ms>-<id>` and its ticket is the order's, so an
     /// activation's is `t-0-activation-<queued_at>-<id>`: ticket 0 is no
     /// ticket, and no ticket's lock, close or placement applies to it.
-    pub fn job_key(&self) -> String {
+    pub(crate) fn job_key(&self) -> String {
         format!("t-0-activation-{}-{}", self.queued_at.0, self.id)
     }
 }
@@ -362,7 +362,7 @@ impl Store {
 
     /// Average first-call cache writes per role among fresh activations started
     /// in the last `hours`; unknown values are excluded from average and count.
-    pub fn call1_cache_write_stats(
+    pub(crate) fn call1_cache_write_stats(
         &self,
         hours: u32,
     ) -> Result<Vec<(String, Option<f64>, i64)>, StoreError> {
@@ -377,7 +377,7 @@ impl Store {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    pub fn activation(&self, id: i64) -> Result<Activation, StoreError> {
+    pub(crate) fn activation(&self, id: i64) -> Result<Activation, StoreError> {
         self.conn
             .query_row(
                 &format!("SELECT {COLUMNS} FROM activations WHERE id = ?1"),
@@ -400,7 +400,7 @@ impl Store {
 
     /// Like [`Store::activations`], and also every activation that ended at
     /// or after `since`, so each one a day's totals count is listed.
-    pub fn activations_queued_or_ended_since(
+    pub(crate) fn activations_queued_or_ended_since(
         &self,
         role: Option<&str>,
         since: Timestamp,
@@ -428,7 +428,7 @@ impl Store {
     }
 
     /// Every running activation, oldest first.
-    pub fn running_activations(&self) -> Result<Vec<Activation>, StoreError> {
+    pub(crate) fn running_activations(&self) -> Result<Vec<Activation>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM activations WHERE state = 'running' ORDER BY id"
         ))?;
@@ -442,7 +442,7 @@ impl Store {
     /// started; and each of their helper jobs that ended today, by its
     /// reported total, a helper that reported none counting 0
     /// (`docs/design/harness.md`, section 1).
-    pub fn activation_tokens_today(&self, role: &str) -> Result<u64, StoreError> {
+    pub(crate) fn activation_tokens_today(&self, role: &str) -> Result<u64, StoreError> {
         let day = self.today().start.0;
         let used: i64 = self.conn.query_row(
             "SELECT COALESCE(SUM(tokens), 0) FROM activations
@@ -456,7 +456,7 @@ impl Store {
 
     /// End a queued alert or reminder batch that has no current members at
     /// launch.
-    pub fn skip_empty_batch_activation(&self, id: i64) -> Result<bool, StoreError> {
+    pub(crate) fn skip_empty_batch_activation(&self, id: i64) -> Result<bool, StoreError> {
         let tx = self.transaction()?;
         let row = self.activation(id)?;
         let subject = row.subject()?;
@@ -501,7 +501,7 @@ impl Store {
     /// alerts `owner`, once (D-169-1, 2). An ordinary run on a stand-up's
     /// topic, one the owner's post started, never holds a stand-up turn: the
     /// turn starts beside it, and past `max_parallel` for it (D-1511-1).
-    pub fn startable_activations(&self) -> Result<Vec<Activation>, StoreError> {
+    pub(crate) fn startable_activations(&self) -> Result<Vec<Activation>, StoreError> {
         if self.activations_held()? {
             return Ok(Vec::new());
         }
@@ -675,7 +675,7 @@ impl Store {
 
     /// Close each token-cap card of a day before today: the day turned,
     /// so its role may work again.
-    pub fn close_token_caps(&self) -> Result<(), StoreError> {
+    pub(crate) fn close_token_caps(&self) -> Result<(), StoreError> {
         let today = self.today().date();
         let marks = super::Labels::marks();
         for (key, root) in self.open_cards(TOKEN_CAP)? {
@@ -711,7 +711,7 @@ impl Store {
     }
 
     /// Start an activation and record its wake in the same transaction.
-    pub fn mark_running_with_reason(
+    pub(crate) fn mark_running_with_reason(
         &self,
         id: i64,
         started: &Started,
@@ -758,7 +758,7 @@ impl Store {
     /// alert its role closed on this work no longer blocks the role. A
     /// start ends no alert, since it proves nothing (D-1369-1). Not before
     /// the launch: a start that fails before it is no restart (D-341-4).
-    pub fn activation_restarted(&self, id: i64) -> Result<(), StoreError> {
+    pub(crate) fn activation_restarted(&self, id: i64) -> Result<(), StoreError> {
         self.joined(|| {
             let row = self.activation(id)?;
             let subject = row.subject()?;
@@ -780,7 +780,10 @@ impl Store {
     /// conversation as it was (section 7). None for
     /// the first of a session, which an `improve` run and a firing of a
     /// commitment or `wake_on` match with no ticket always are.
-    pub fn session_before(&self, row: &Activation) -> Result<Option<Activation>, StoreError> {
+    pub(crate) fn session_before(
+        &self,
+        row: &Activation,
+    ) -> Result<Option<Activation>, StoreError> {
         let Some(session) = row.session_id else {
             return Ok(None);
         };
@@ -801,7 +804,7 @@ impl Store {
 
     /// Record that activation `id`'s job resumed the harness session of the
     /// activation it follows.
-    pub fn set_activation_resumed(&self, id: i64) -> Result<(), StoreError> {
+    pub(crate) fn set_activation_resumed(&self, id: i64) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE activations SET resumed = 1 WHERE id = ?1 AND resumes IS NOT NULL",
             [id],
@@ -812,7 +815,7 @@ impl Store {
     /// Keep the last total a running activation's job reported, so the
     /// day's cap counts it before the job ends (D-169-1, 1). The end
     /// replaces it with the job's final figure.
-    pub fn record_running_tokens(&self, id: i64, tokens: u64) -> Result<(), StoreError> {
+    pub(crate) fn record_running_tokens(&self, id: i64, tokens: u64) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE activations SET tokens = ?2 WHERE id = ?1 AND state = 'running'",
             params![id, i64::try_from(tokens).unwrap_or(i64::MAX)],
@@ -820,7 +823,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn set_activation_handle(&self, id: i64, handle: &str) -> Result<(), StoreError> {
+    pub(crate) fn set_activation_handle(&self, id: i64, handle: &str) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE activations SET handle = ?2 WHERE id = ?1",
             params![id, handle],
@@ -856,7 +859,7 @@ impl Store {
     /// Ask for an activation to end (`yard activation stop`): a queued one
     /// ends `stopped` now; a running one is marked, and the engine stops its
     /// job and ends it `stopped`. An ended one is refused.
-    pub fn stop_activation(&self, id: i64) -> Result<Activation, StoreError> {
+    pub(crate) fn stop_activation(&self, id: i64) -> Result<Activation, StoreError> {
         let tx = self.transaction()?;
         let row = self.activation(id)?;
         self.conn.execute(
@@ -903,7 +906,7 @@ impl Store {
 
     /// The context in tokens activation `id`'s newest turn read, when its
     /// job reported one.
-    pub fn activation_last_context(&self, id: i64) -> Result<Option<u64>, StoreError> {
+    pub(crate) fn activation_last_context(&self, id: i64) -> Result<Option<u64>, StoreError> {
         let context: Option<i64> = self.conn.query_row(
             "SELECT last_context FROM activations WHERE id = ?1",
             [id],

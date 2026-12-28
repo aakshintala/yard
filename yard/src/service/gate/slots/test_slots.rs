@@ -116,7 +116,7 @@ impl Taken {
 
 impl BuildSlots {
     /// Set the host's test slots and the threads each gets.
-    pub fn set_test_caps(&self, cap: u32, threads: Option<u32>) {
+    pub(crate) fn set_test_caps(&self, cap: u32, threads: Option<u32>) {
         let mut taken = self.lock();
         taken.tests.cap = cap;
         taken.tests.threads = threads;
@@ -124,12 +124,12 @@ impl BuildSlots {
     }
 
     /// The host's test slots: 0 runs a split check whole in its build slot.
-    pub fn test_cap(&self) -> u32 {
+    pub(crate) fn test_cap(&self) -> u32 {
         self.lock().tests.cap
     }
 
     /// The `NEXTEST_TEST_THREADS` a test slot's `check_test` gets.
-    pub fn test_threads(&self) -> Option<u32> {
+    pub(crate) fn test_threads(&self) -> Option<u32> {
         self.lock().tests.threads
     }
 
@@ -146,7 +146,7 @@ impl BuildSlots {
     /// A split check found running after a restart is in its test half, in
     /// test slot `number`: hold the slot for it as before the restart, with
     /// what it was promised, so no other check takes its checkout.
-    pub fn restore_test(&self, handle: &JobHandle, key: &str, number: u32, need: Need) {
+    pub(crate) fn restore_test(&self, handle: &JobHandle, key: &str, number: u32, need: Need) {
         let mut taken = self.lock();
         taken
             .tests
@@ -217,7 +217,8 @@ impl BuildSlots {
     }
 
     /// The number of the test slot `key` holds.
-    pub fn test_number(&self, key: &str) -> Option<u32> {
+    #[cfg(test)]
+    pub(crate) fn test_number(&self, key: &str) -> Option<u32> {
         self.lock().tests.held.get(key).map(|(number, _)| *number)
     }
 

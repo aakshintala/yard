@@ -16,7 +16,7 @@ use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber, Timestamp};
 
 /// The login the fake's own issues carry.
-pub const OWN_LOGIN: &str = "yard-agents[bot]";
+pub(crate) const OWN_LOGIN: &str = "yard-agents[bot]";
 
 /// Each run [`FakeCodeHost`] cancelled or reran, oldest first.
 type RunActs = Vec<(&'static str, RunAttempt)>;
@@ -430,17 +430,20 @@ impl FakeCodeHost {
     }
 
     /// The issues yard opened again, in order.
-    pub fn reopened(&self) -> Vec<IssueNumber> {
+    #[cfg(test)]
+    pub(crate) fn reopened(&self) -> Vec<IssueNumber> {
         self.reopened.borrow().clone()
     }
 
     /// What `base_runs_since` answers from now on; `None` fails.
-    pub fn set_base_runs(&self, runs: Option<u32>) {
+    #[cfg(test)]
+    pub(crate) fn set_base_runs(&self, runs: Option<u32>) {
         self.base_runs.set(runs);
     }
 
     /// Each `since` `base_runs_since` was asked with, in order.
-    pub fn base_runs_asked(&self) -> Vec<Timestamp> {
+    #[cfg(test)]
+    pub(crate) fn base_runs_asked(&self) -> Vec<Timestamp> {
         self.base_runs_asked.borrow().clone()
     }
 
@@ -458,17 +461,20 @@ impl FakeCodeHost {
 
     /// Date the changes made from now on: their `updated_at` is `at`, as
     /// GitHub writes it, not the change count.
-    pub fn set_time(&self, at: Timestamp) {
+    #[cfg(test)]
+    pub(crate) fn set_time(&self, at: Timestamp) {
         *self.time.borrow_mut() = Some(crate::store::github_time(at));
     }
 
     /// The issue of every [`GitHub::issue_comments`] call so far, in order.
-    pub fn comment_reads(&self) -> Vec<IssueNumber> {
+    #[cfg(test)]
+    pub(crate) fn comment_reads(&self) -> Vec<IssueNumber> {
         self.comment_reads.borrow().clone()
     }
 
     /// Make [`GitHub::issue_comments`] fail for `issue`.
-    pub fn fail_comments_of(&self, issue: Option<IssueNumber>) {
+    #[cfg(test)]
+    pub(crate) fn fail_comments_of(&self, issue: Option<IssueNumber>) {
         self.failing_comments.set(issue);
     }
 
@@ -483,7 +489,7 @@ impl FakeCodeHost {
 
     /// Change the issue as someone on GitHub would: its title, body, labels
     /// or milestone.
-    pub fn edit_issue(&self, issue: IssueNumber, edit: impl FnOnce(&mut Issue)) {
+    pub(crate) fn edit_issue(&self, issue: IssueNumber, edit: impl FnOnce(&mut Issue)) {
         if let Some(found) = self
             .issues
             .borrow_mut()
@@ -496,7 +502,7 @@ impl FakeCodeHost {
     }
 
     /// The issue as GitHub shows it now.
-    pub fn issue(&self, issue: IssueNumber) -> Option<Issue> {
+    pub(crate) fn issue(&self, issue: IssueNumber) -> Option<Issue> {
         self.issues
             .borrow()
             .iter()
@@ -505,7 +511,8 @@ impl FakeCodeHost {
     }
 
     /// Every change yard wrote to an issue, oldest first.
-    pub fn issue_writes(&self) -> Vec<(IssueNumber, IssueWrite)> {
+    #[cfg(test)]
+    pub(crate) fn issue_writes(&self) -> Vec<(IssueNumber, IssueWrite)> {
         self.issue_writes.borrow().clone()
     }
 
@@ -522,14 +529,15 @@ impl FakeCodeHost {
 
     /// An issue `open_issues` lists, in the order added; once set closed,
     /// `closed_issues` lists it instead.
-    pub fn add_issue(&self, issue: Issue) {
+    pub(crate) fn add_issue(&self, issue: Issue) {
         let number = issue.number;
         self.issues.borrow_mut().push(issue);
         self.touch(number);
     }
 
     /// A comment on `issue`, after those added before.
-    pub fn add_comment(&self, issue: IssueNumber, comment: IssueComment) {
+    #[cfg(test)]
+    pub(crate) fn add_comment(&self, issue: IssueNumber, comment: IssueComment) {
         self.issue_comments.borrow_mut().push((issue, comment));
         self.touch(issue);
     }
@@ -550,7 +558,7 @@ impl FakeCodeHost {
 
     /// The state `issue_state` reads for `issue`. An issue set closed leaves
     /// `open_issues`. An issue never added or set reads as closed.
-    pub fn set_issue_state(&self, issue: IssueNumber, state: IssueState) {
+    pub(crate) fn set_issue_state(&self, issue: IssueNumber, state: IssueState) {
         // Reopening undoes a close the fake was asked to make.
         if state == IssueState::Open {
             self.closed.borrow_mut().retain(|(n, _)| *n != issue);
@@ -576,7 +584,8 @@ impl FakeCodeHost {
     }
 
     /// `login` closes `issue` on GitHub.
-    pub fn close_by(&self, issue: IssueNumber, login: &str) {
+    #[cfg(test)]
+    pub(crate) fn close_by(&self, issue: IssueNumber, login: &str) {
         self.closers.borrow_mut().push((issue, login.to_string()));
         self.set_issue_state(issue, IssueState::Closed);
     }
@@ -724,7 +733,8 @@ impl FakeCodeHost {
     }
 
     /// The labels issue `issue` carries now, in the order put on.
-    pub fn labels(&self, issue: IssueNumber) -> Vec<String> {
+    #[cfg(test)]
+    pub(crate) fn labels(&self, issue: IssueNumber) -> Vec<String> {
         self.issues
             .borrow()
             .iter()
@@ -750,7 +760,8 @@ impl FakeCodeHost {
     }
 
     /// Make each `remove_label` fail, or stop failing.
-    pub fn fail_remove_label(&self, fail: bool) {
+    #[cfg(test)]
+    pub(crate) fn fail_remove_label(&self, fail: bool) {
         self.fail_remove_label.set(fail);
     }
 
@@ -848,13 +859,15 @@ impl FakeCodeHost {
 
     /// Make the next `create_issue` file the issue and then fail, as a pass
     /// that died after GitHub accepted it and before it recorded the number.
-    pub fn die_after_next_create_issue(&self) {
+    #[cfg(test)]
+    pub(crate) fn die_after_next_create_issue(&self) {
         self.die_after_create.set(true);
     }
 
     /// Make `tokens` the credentials this adapter holds, as a live one holds
     /// installation tokens.
-    pub fn hold_tokens(&self, tokens: &[&str]) {
+    #[cfg(test)]
+    pub(crate) fn hold_tokens(&self, tokens: &[&str]) {
         *self.held.borrow_mut() = tokens.iter().map(|token| token.to_string()).collect();
     }
 
@@ -872,7 +885,8 @@ impl FakeCodeHost {
 
     /// Run `act` as the next `open_pr` begins: something that happens
     /// between a caller building the PR's request and GitHub opening it.
-    pub fn before_next_open(&self, act: impl FnOnce() + Send + 'static) {
+    #[cfg(test)]
+    pub(crate) fn before_next_open(&self, act: impl FnOnce() + Send + 'static) {
         self.before_open.replace(Some(Box::new(act)));
     }
 
@@ -1017,7 +1031,7 @@ impl FakeCodeHost {
     }
 
     /// [`FakeCodeHost::set_main_red`] on attempt `attempt` of run 9.
-    pub fn set_main_red_attempt(&self, head: &str, failed: &[&str], attempt: u32) {
+    pub(crate) fn set_main_red_attempt(&self, head: &str, failed: &[&str], attempt: u32) {
         // A test changing main stands for a reading that has since aged.
         self.main_state.forget_all();
         self.base.set(BaseCi::Red);

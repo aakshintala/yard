@@ -10,39 +10,39 @@ use crate::types::IssueNumber;
 
 /// One archived text: an issue's body, or one of its comments.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ArchiveRow {
-    pub repo: String,
-    pub issue: IssueNumber,
+pub(crate) struct ArchiveRow {
+    pub(crate) repo: String,
+    pub(crate) issue: IssueNumber,
     /// A comment; else the issue's own body.
-    pub comment: bool,
+    pub(crate) comment: bool,
     /// The issue's title, on every row.
-    pub title: String,
+    pub(crate) title: String,
     /// `github:<login>`.
-    pub author: String,
-    pub body: String,
-    pub url: String,
+    pub(crate) author: String,
+    pub(crate) body: String,
+    pub(crate) url: String,
 }
 
 /// A search hit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ArchiveHit {
-    pub repo: String,
-    pub issue: IssueNumber,
-    pub title: String,
+pub(crate) struct ArchiveHit {
+    pub(crate) repo: String,
+    pub(crate) issue: IssueNumber,
+    pub(crate) title: String,
     /// The matched text, each phrase found in `[` `]`.
-    pub snippet: String,
-    pub url: String,
+    pub(crate) snippet: String,
+    pub(crate) url: String,
 }
 
 /// The most hits a search returns at once; `skip` reads the rest.
-pub const ARCHIVE_HITS: usize = 50;
+pub(crate) const ARCHIVE_HITS: usize = 50;
 
 /// One page of a search.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ArchivePage {
-    pub hits: Vec<ArchiveHit>,
+pub(crate) struct ArchivePage {
+    pub(crate) hits: Vec<ArchiveHit>,
     /// Matches remain after this page: search again with a larger `skip`.
-    pub more: bool,
+    pub(crate) more: bool,
 }
 
 /// `words` as an FTS5 query: each word a quoted phrase, all required. A
@@ -60,13 +60,13 @@ impl Store {
     /// Archive `rows` in one transaction. A row whose URL is archived
     /// already is left as it is, so a second import writes nothing. Returns
     /// how many rows were new.
-    pub fn archive(&self, rows: &[ArchiveRow]) -> Result<usize, StoreError> {
+    pub(crate) fn archive(&self, rows: &[ArchiveRow]) -> Result<usize, StoreError> {
         Ok(self.archive_new(rows)?.len())
     }
 
     /// [`Store::archive`], returning the rows that were new.
     /// Joins the caller's transaction when there is one.
-    pub fn archive_new(&self, rows: &[ArchiveRow]) -> Result<Vec<ArchiveRow>, StoreError> {
+    pub(crate) fn archive_new(&self, rows: &[ArchiveRow]) -> Result<Vec<ArchiveRow>, StoreError> {
         let tx = self.join()?;
         let mut added = Vec::new();
         for row in rows {
@@ -95,7 +95,7 @@ impl Store {
 
     /// The archived texts that hold every word of `words`, best first, after
     /// the first `skip`, at most [`ARCHIVE_HITS`], of `repo` alone when given.
-    pub fn archive_search(
+    pub(crate) fn archive_search(
         &self,
         words: &str,
         repo: Option<&str>,
@@ -137,7 +137,7 @@ impl Store {
 
     /// Everything archived of one issue: its body, when archived, then its
     /// comments, oldest first.
-    pub fn archived_issue(
+    pub(crate) fn archived_issue(
         &self,
         repo: &str,
         issue: IssueNumber,

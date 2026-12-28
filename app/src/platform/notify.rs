@@ -13,31 +13,35 @@
 
 /// What the system lets the app do with notifications.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Allowed {
+pub(crate) enum Allowed {
     /// Allowed, loudly or quietly.
     Yes,
     /// Not asked yet: the system shows its prompt once, on the first ask.
+    #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
     NotAsked,
     /// Refused at the prompt, or turned off in system settings since.
+    #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
     Off,
     /// This build can not show notifications: not a bundled app, or not a Mac or an iPhone.
+    // Under test off Apple, nothing that answers it is built.
+    #[cfg_attr(test, allow(dead_code))]
     Unavailable,
 }
 
 /// The longest label a device has (console-api.md, `devices[].label`).
-pub const LABEL_MAX: usize = 40;
+pub(crate) const LABEL_MAX: usize = 40;
 
 /// What a press on a notification says of it, and so what it opens.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Press {
+pub(crate) struct Press {
     /// The thread it is about ([`thread_of`]); `None` opens the app at home.
-    pub thread: Option<u64>,
+    pub(crate) thread: Option<u64>,
     /// The record that waits to be confirmed, by its decision: its confirm card in Needs you,
     /// which the press opens in the thread's place (`confirm` in the user info).
-    pub confirm: Option<String>,
+    pub(crate) confirm: Option<String>,
     /// The id of the device registration it was sent to, which `yardd` sends as a string in the
     /// user info, `device`; `None` in one sent before it did.
-    pub device: Option<u64>,
+    pub(crate) device: Option<u64>,
 }
 
 impl From<Option<u64>> for Press {
@@ -51,7 +55,8 @@ impl From<Option<u64>> for Press {
 
 impl Press {
     /// The press on the notification `id` whose user info holds `thread` and `device`.
-    pub fn of(id: &str, thread: Option<&str>, device: Option<&str>) -> Press {
+    #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
+    pub(crate) fn of(id: &str, thread: Option<&str>, device: Option<&str>) -> Press {
         Press {
             thread: thread_of(id, thread),
             confirm: None,
@@ -63,14 +68,15 @@ impl Press {
 /// The thread a press on a notification opens. `yardd` sends the thread as a string in the
 /// notification's user info, `thread`, which is taken first, and as its collapse id,
 /// `thread-<id>`, which the system gives as the notification's id when it keeps it. `None` opens the app at home.
-pub fn thread_of(id: &str, info: Option<&str>) -> Option<u64> {
+#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
+pub(crate) fn thread_of(id: &str, info: Option<&str>) -> Option<u64> {
     info.and_then(|t| t.trim().parse().ok())
         .or_else(|| id.strip_prefix("thread-")?.parse().ok())
 }
 
 /// What the app makes of the system's permission.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-pub fn allowed_of(p: rune_notify::Permission) -> Allowed {
+pub(crate) fn allowed_of(p: rune_notify::Permission) -> Allowed {
     use rune_notify::Permission as P;
     match p {
         P::Allowed | P::Provisional => Allowed::Yes,
@@ -83,7 +89,7 @@ pub fn allowed_of(p: rune_notify::Permission) -> Allowed {
 /// What the system's click says: [`Press::of`] its id and its `thread` and `device` fields, and
 /// its `confirm` field.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-pub fn press_of(c: &rune_notify::Click) -> Press {
+pub(crate) fn press_of(c: &rune_notify::Click) -> Press {
     Press {
         confirm: c.get("confirm").map(str::to_owned),
         ..Press::of(&c.id, c.get("thread"), c.get("device"))
@@ -112,13 +118,13 @@ fn on_press_via(
 }
 
 /// The push address as `yardd` takes it: lower-case hex.
-pub fn hex(token: &[u8]) -> String {
+pub(crate) fn hex(token: &[u8]) -> String {
     token.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// A device's label from the name the system gives it: one line, trimmed, cut to [`LABEL_MAX`]
 /// characters; "This device" when the system gives none.
-pub fn label_of(name: &str) -> String {
+pub(crate) fn label_of(name: &str) -> String {
     let line: String = name.chars().filter(|c| !c.is_control()).collect();
     let cut: String = line.trim().chars().take(LABEL_MAX).collect();
     match cut.trim() {
@@ -131,7 +137,7 @@ pub fn label_of(name: &str) -> String {
 /// (app.md, Encrypted notifications): made once and kept in the Keychain group the app shares
 /// with its notification extension, on the Mac and the iPhone alike. Under test the key is kept in
 /// memory for the whole run, as the Keychain keeps it across launches. Call it off the UI thread.
-pub fn key() -> Option<String> {
+pub(crate) fn key() -> Option<String> {
     #[cfg(test)]
     let store: Option<&dyn crate::push_key::Store> = Some(&*TEST_KEYS);
     #[cfg(not(test))]
@@ -159,12 +165,12 @@ static TEST_KEYS: std::sync::LazyLock<crate::push_key::memory::Memory> =
     std::sync::LazyLock::new(Default::default);
 
 /// This device's label: its name as the system gives it, through [`label_of`].
-pub fn label() -> String {
+pub(crate) fn label() -> String {
     label_of(&system::name())
 }
 
 /// Reads the system's permission and gives it to `done`, from any thread.
-pub fn permission(done: impl FnOnce(Allowed) + Send + 'static) {
+pub(crate) fn permission(done: impl FnOnce(Allowed) + Send + 'static) {
     #[cfg(not(test))]
     system::permission(done);
     #[cfg(test)]
@@ -173,7 +179,7 @@ pub fn permission(done: impl FnOnce(Allowed) + Send + 'static) {
 
 /// Asks the system for permission, which shows its prompt only the first time, and gives the
 /// answer to `done`, from any thread.
-pub fn ask(done: impl FnOnce(Allowed) + Send + 'static) {
+pub(crate) fn ask(done: impl FnOnce(Allowed) + Send + 'static) {
     #[cfg(not(test))]
     system::ask(done);
     #[cfg(test)]
@@ -187,7 +193,7 @@ pub fn ask(done: impl FnOnce(Allowed) + Send + 'static) {
 
 /// Opens the system's notification settings for the app: the app's page in Settings on the
 /// iPhone, System Settings › Notifications on the Mac.
-pub fn open_settings() {
+pub(crate) fn open_settings() {
     #[cfg(not(test))]
     system::open_settings();
     #[cfg(test)]
@@ -196,7 +202,7 @@ pub fn open_settings() {
 
 /// Calls `pressed` with what each press on a notification says, from any thread. Set it before the
 /// app runs: a press that launched the app comes too.
-pub fn on_press(pressed: impl Fn(Press) + Send + Sync + 'static) {
+pub(crate) fn on_press(pressed: impl Fn(Press) + Send + Sync + 'static) {
     #[cfg(not(test))]
     system::on_press(pressed);
     #[cfg(test)]
@@ -204,7 +210,7 @@ pub fn on_press(pressed: impl Fn(Press) + Send + Sync + 'static) {
 }
 
 /// Brings the Mac's window forward after a press. Call it on the UI thread.
-pub fn to_front() {
+pub(crate) fn to_front() {
     #[cfg(all(target_os = "macos", not(test)))]
     rune_notify::bring_to_front();
 }
@@ -221,7 +227,7 @@ pub fn prepare() {
 const MAC_HOOKS: bool = true;
 
 /// Whether this device can not get a push address yet: the Mac, until [`MAC_HOOKS`].
-pub const fn push_waits() -> bool {
+pub(crate) const fn push_waits() -> bool {
     waits(cfg!(all(target_os = "macos", not(test))), MAC_HOOKS)
 }
 
@@ -231,7 +237,7 @@ pub(crate) const fn waits(mac: bool, hooks: bool) -> bool {
 }
 
 /// The line the Mac's Notifications sheet shows while [`push_waits`].
-pub const WAITS: &str = "Push to this Mac waits on a Rune update";
+pub(crate) const WAITS: &str = "Push to this Mac waits on a Rune update";
 
 #[cfg(test)]
 type Handler = Box<dyn Fn(Press)>;
@@ -248,7 +254,7 @@ thread_local! {
 /// the last app made on this thread set through [`on_press`]. On the Mac and the iPhone it is read
 /// as the system's own click is.
 #[cfg(test)]
-pub fn click(info: &[(&str, &str)]) {
+pub(crate) fn click(info: &[(&str, &str)]) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     let press = press_of(&rune_notify::Click {
         id: String::new(),
@@ -267,19 +273,19 @@ pub fn click(info: &[(&str, &str)]) {
 
 /// Test only: the permission the system holds now, on this thread.
 #[cfg(test)]
-pub fn set_permission(a: Allowed) {
+pub(crate) fn set_permission(a: Allowed) {
     PERMISSION.with(|p| p.set(a));
 }
 
 /// Test only: what the owner answers the system's prompt, on this thread.
 #[cfg(test)]
-pub fn answer(a: Allowed) {
+pub(crate) fn answer(a: Allowed) {
     ANSWER.with(|p| p.set(a));
 }
 
 /// Test only: how many times the settings page was opened on this thread.
 #[cfg(test)]
-pub fn settings_opened() -> u32 {
+pub(crate) fn settings_opened() -> u32 {
     OPENED.with(std::cell::Cell::get)
 }
 

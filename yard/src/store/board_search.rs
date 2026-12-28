@@ -21,21 +21,21 @@ use super::{Store, StoreError};
 /// results it wants. A result's place in the order: title matches first,
 /// then latest activity, newest first; a thread before a ticket, then the
 /// larger id first.
-pub struct BoardQuery<'a> {
-    pub words: &'a [String],
-    pub topics: bool,
-    pub tickets: bool,
-    pub place: Option<BoardPlace<'a>>,
+pub(crate) struct BoardQuery<'a> {
+    pub(crate) words: &'a [String],
+    pub(crate) topics: bool,
+    pub(crate) tickets: bool,
+    pub(crate) place: Option<BoardPlace<'a>>,
     /// Search only the posts this name wrote, and not the titles.
-    pub from: Option<&'a str>,
+    pub(crate) from: Option<&'a str>,
     /// Only the results after this place in the order.
-    pub before: Option<BoardKey>,
+    pub(crate) before: Option<BoardKey>,
     /// The most results; negative for all.
-    pub limit: i64,
+    pub(crate) limit: i64,
 }
 
 /// Where a search narrows threads to.
-pub enum BoardPlace<'a> {
+pub(crate) enum BoardPlace<'a> {
     /// The channel with this slug.
     Work(&'a str),
     /// No channel, and Direct with no one; the roles one can be Direct with.
@@ -46,15 +46,15 @@ pub enum BoardPlace<'a> {
 
 /// A result's place in the order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BoardKey {
-    pub in_title: bool,
-    pub last_at: i64,
-    pub ticket: bool,
-    pub id: i64,
+pub(crate) struct BoardKey {
+    pub(crate) in_title: bool,
+    pub(crate) last_at: i64,
+    pub(crate) ticket: bool,
+    pub(crate) id: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BoardHit {
+pub(crate) enum BoardHit {
     Topic(TopicHit),
     Ticket(TicketHit),
 }
@@ -148,33 +148,33 @@ ORDER BY in_title DESC, last_at DESC, ticket, id DESC";
 
 /// A thread whose title and posts hold every word.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TopicHit {
+pub(crate) struct TopicHit {
     /// Its root post.
-    pub root: i64,
+    pub(crate) root: i64,
     /// Its title holds every word.
-    pub in_title: bool,
+    pub(crate) in_title: bool,
     /// The time of its latest post that is not an `event`.
-    pub last_at: i64,
+    pub(crate) last_at: i64,
     /// Its posts that hold a word, oldest first.
-    pub posts: Vec<i64>,
+    pub(crate) posts: Vec<i64>,
     /// The post that holds the most of the words, the newest of those
     /// that tie; none when only the title holds them.
-    pub best: Option<i64>,
+    pub(crate) best: Option<i64>,
 }
 
 /// A ticket whose id, title and body hold every word.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TicketHit {
-    pub id: i64,
-    pub title: String,
-    pub state: String,
+pub(crate) struct TicketHit {
+    pub(crate) id: i64,
+    pub(crate) title: String,
+    pub(crate) state: String,
     /// Its title (with its id) holds every word.
-    pub in_title: bool,
+    pub(crate) in_title: bool,
     /// The time of its last event, else when it was filed.
-    pub last_at: i64,
+    pub(crate) last_at: i64,
     /// The words of its body around the first match, when its title does
     /// not hold every word.
-    pub line: Option<String>,
+    pub(crate) line: Option<String>,
 }
 
 /// A combining mark, which the index's tokenizer keeps inside its word
@@ -186,7 +186,7 @@ fn combining(c: char) -> bool {
 
 /// The words of a query: its runs of letters and digits, with the
 /// combining marks of a decomposed accent kept in their word.
-pub fn board_words(query: &str) -> Vec<String> {
+pub(crate) fn board_words(query: &str) -> Vec<String> {
     query
         .split(|c: char| !(c.is_alphanumeric() || combining(c)))
         .filter(|word| !word.is_empty())
@@ -259,7 +259,7 @@ impl Store {
     /// searched: hidden channels', and those the owner is not subscribed to.
     /// A ticket, open or closed, matches on its id, title and body. None for
     /// no words.
-    pub fn search_page(&self, query: &BoardQuery) -> Result<Vec<BoardHit>, StoreError> {
+    pub(crate) fn search_page(&self, query: &BoardQuery) -> Result<Vec<BoardHit>, StoreError> {
         let words = query.words;
         if words.is_empty() {
             return Ok(Vec::new());
@@ -412,7 +412,11 @@ impl Store {
 
     /// The words of post `post` around the first of `words` it holds;
     /// none when it holds none.
-    pub fn match_line(&self, post: i64, words: &[String]) -> Result<Option<String>, StoreError> {
+    pub(crate) fn match_line(
+        &self,
+        post: i64,
+        words: &[String],
+    ) -> Result<Option<String>, StoreError> {
         if words.is_empty() {
             return Ok(None);
         }
@@ -429,7 +433,11 @@ impl Store {
     }
 
     /// Of `posts`, those that hold any of `words`, oldest first.
-    pub fn matching_posts(&self, posts: &[i64], words: &[String]) -> Result<Vec<i64>, StoreError> {
+    pub(crate) fn matching_posts(
+        &self,
+        posts: &[i64],
+        words: &[String],
+    ) -> Result<Vec<i64>, StoreError> {
         if words.is_empty() || posts.is_empty() {
             return Ok(Vec::new());
         }
