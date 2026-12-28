@@ -39,22 +39,16 @@ impl Store {
     /// Tickets whose latest placement on this host was followed by host loss.
     pub fn forgotten_on(&self, host: &str) -> Result<Vec<TicketId>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT ticket_id FROM (
-               SELECT ticket_id FROM events WHERE name = 'placed' AND json_extract(payload, '$.host') = ?1
-               UNION
-               SELECT ticket_id FROM events WHERE name = 'placement.moved' AND json_extract(payload, '$.to') = ?1
-             ) AS candidates
-             WHERE EXISTS (
-               SELECT 1 FROM events AS placement
-               WHERE placement.seq = (SELECT seq FROM events
-                   WHERE ticket_id = candidates.ticket_id AND name IN ('placed', 'placement.moved')
-                   ORDER BY seq DESC LIMIT 1)
-                 AND CASE placement.name WHEN 'placed' THEN json_extract(placement.payload, '$.host')
-                     ELSE json_extract(placement.payload, '$.to') END = ?1
-                 AND EXISTS (SELECT 1 FROM events AS lost WHERE lost.ticket_id = candidates.ticket_id
-                     AND lost.name = 'parked' AND json_extract(lost.payload, '$.reason') = 'host_lost'
-                     AND lost.seq > placement.seq)
-             ) ORDER BY ticket_id",
+            "SELECT DISTINCT lost.ticket_id FROM events AS lost INDEXED BY events_host_lost
+             JOIN events AS placement ON placement.seq = (
+                 SELECT seq FROM events
+                 WHERE ticket_id = lost.ticket_id AND name IN ('placed', 'placement.moved')
+                 ORDER BY seq DESC LIMIT 1)
+             WHERE lost.name = 'parked' AND json_extract(lost.payload, '$.reason') = 'host_lost'
+               AND lost.seq > placement.seq
+               AND CASE placement.name WHEN 'placed' THEN json_extract(placement.payload, '$.host')
+                   ELSE json_extract(placement.payload, '$.to') END = ?1
+             ORDER BY lost.ticket_id",
         )?;
         Ok(stmt
             .query_map([host], |row| Ok(TicketId(row.get(0)?)))?

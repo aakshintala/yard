@@ -184,6 +184,30 @@ fn registration_cleanup_preserves_placement_history_semantics() {
         serde_json::json!({"reason":"host_lost"}),
     );
     event(replaced, "placed", serde_json::json!({"host":"other"}));
+    let placed_again = ticket();
+    event(placed_again, "placed", serde_json::json!({"host":"target"}));
+    event(
+        placed_again,
+        "parked",
+        serde_json::json!({"reason":"host_lost"}),
+    );
+    event(placed_again, "placed", serde_json::json!({"host":"target"}));
+    let moved_then_forgotten = ticket();
+    event(
+        moved_then_forgotten,
+        "placed",
+        serde_json::json!({"host":"other"}),
+    );
+    event(
+        moved_then_forgotten,
+        "placement.moved",
+        serde_json::json!({"from":"other", "to":"target"}),
+    );
+    event(
+        moved_then_forgotten,
+        "parked",
+        serde_json::json!({"reason":"host_lost"}),
+    );
     let closed = ticket();
     event(closed, "placed", serde_json::json!({"host":"target"}));
     event(closed, "parked", serde_json::json!({"reason":"host_lost"}));
@@ -194,7 +218,10 @@ fn registration_cleanup_preserves_placement_history_semantics() {
             [closed.0],
         )
         .unwrap();
-    assert_eq!(forgotten_on(&store, "target").unwrap(), [forgotten, closed]);
+    assert_eq!(
+        forgotten_on(&store, "target").unwrap(),
+        [forgotten, moved_then_forgotten, closed]
+    );
     assert_eq!(moved_from(&store, "target").unwrap(), [moved]);
 }
 
@@ -224,11 +251,7 @@ fn registration_placement_scans_do_not_grow_with_closed_tickets() {
                 })
                 .unwrap();
             store
-                .append_event(
-                    ticket.id,
-                    "placed",
-                    &serde_json::json!({"host": "elsewhere"}),
-                )
+                .append_event(ticket.id, "placed", &serde_json::json!({"host": "target"}))
                 .unwrap();
             store
                 .conn
