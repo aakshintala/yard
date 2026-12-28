@@ -84,6 +84,7 @@ fn github_low_allowance_tick_routes_to_configured_roles() {
             ticket: None,
             actor: None,
             outcome: None,
+            caller: None,
         })
         .unwrap();
     dispatcher.tick().unwrap();
@@ -500,6 +501,7 @@ fn the_daily_delete_removes_github_calls_past_their_days() {
         ticket: None,
         actor: None,
         outcome: None,
+        caller: None,
     };
     let routes = |store: &Store| -> Vec<String> {
         let all = store.github_calls(Timestamp(0)).unwrap();

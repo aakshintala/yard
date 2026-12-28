@@ -60,6 +60,8 @@ pub struct FakeGit {
     /// The next `push` fails as a network error would, pushing nothing.
     fail_push: Cell<bool>,
     merge_main: RefCell<MergeMain>,
+    /// The next conflict probe fails with this error.
+    conflict_probe_error: RefCell<Option<PortError>>,
     /// How many `merge_main` calls still find main in the branch before
     /// `merge_main` holds; see [`FakeGit::set_merge_main_after`].
     merge_main_after: Cell<u32>,
@@ -159,6 +161,12 @@ pub struct FakeGit {
     /// commit.
     commit_dirs: RefCell<HashMap<(String, String), Vec<DirFile>>>,
     /// Calls to `is_ancestor` left before the head moves, and where to.
+    /// An ancestry read returns this error while set.
+    ancestry_error: RefCell<Option<PortError>>,
+    /// Fail this many upcoming ancestry reads.
+    fail_ancestry: Cell<u32>,
+    /// Commits whose tree reads fail.
+    unread_trees: RefCell<Vec<CommitSha>>,
     moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
     /// Calls to `changed` left before the head moves, and where to.
     moves_on_changed: RefCell<Option<(u32, CommitSha)>>,
@@ -320,6 +328,7 @@ impl FakeGit {
             fail_commit: Cell::new(false),
             fail_take_main: Cell::new(false),
             merge_main: RefCell::new(MergeMain::UpToDate),
+            conflict_probe_error: RefCell::new(None),
             merge_main_after: Cell::new(0),
             main_merges: RefCell::new(HashMap::new()),
             renumber: RefCell::new(Vec::new()),
@@ -365,6 +374,9 @@ impl FakeGit {
             main_unreadable: Cell::new(false),
             branch_dirs: RefCell::new(HashMap::new()),
             commit_dirs: RefCell::new(HashMap::new()),
+            ancestry_error: RefCell::new(None),
+            fail_ancestry: Cell::new(0),
+            unread_trees: RefCell::new(Vec::new()),
             moves_on_ancestor: RefCell::new(None),
             moves_on_changed: RefCell::new(None),
             merging: RefCell::new(None),
@@ -894,6 +906,11 @@ impl FakeGit {
     /// How many times `renumber_migrations` was called.
     pub fn renumber_calls(&self) -> u32 {
         self.renumber_calls.get()
+    }
+
+    /// Fail the next conflict probe without changing the worktree.
+    pub fn fail_next_conflict_probe(&self, error: PortError) {
+        *self.conflict_probe_error.borrow_mut() = Some(error);
     }
 
     pub fn set_merge_main(&self, result: MergeMain) {
@@ -1871,6 +1888,20 @@ impl Git for FakeGit {
         Ok(EmptyPush::Pushed(commit))
     }
 
+    fn conflicts_with_main(
+        &self,
+        _worktree: &Worktree,
+        _commit: &CommitSha,
+    ) -> Result<bool, PortError> {
+        if let Some(error) = self.conflict_probe_error.borrow_mut().take() {
+            return Err(error);
+        }
+        let result = self.merge_main.borrow();
+        Ok(self.merge_main_after.get() == 0
+            && !self.holds_main(&result)
+            && matches!(*result, MergeMain::Conflict { .. }))
+    }
+
     /// A `Merged` commit already at the head is `UpToDate`: main is in it.
     fn merge_main(&self, _worktree: &Worktree) -> Result<MergeMain, PortError> {
         if self.fail_merge.replace(false) {
@@ -2031,6 +2062,12 @@ impl Git for FakeGit {
     }
 
     fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {
+        if self.unread_trees.borrow().contains(commit) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "tree read failed".into(),
+            });
+        }
         self.read_on(worktree)?;
         let trees = self.trees.borrow();
         Ok(trees
@@ -2113,6 +2150,16 @@ impl Git for FakeGit {
         ancestor: &CommitSha,
         descendant: &CommitSha,
     ) -> Result<bool, PortError> {
+        if let Some(error) = self.ancestry_error.borrow().as_ref() {
+            return Err(error.clone());
+        }
+        if self.fail_ancestry.get() > 0 {
+            self.fail_ancestry.set(self.fail_ancestry.get() - 1);
+            return Err(PortError::Failed {
+                port: "git",
+                message: "ancestry read failed".into(),
+            });
+        }
         // A `locate_next` that is not `Here` says the recorded worktree is
         // not on this host: git cannot run in it.
         if matches!(
