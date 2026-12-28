@@ -32,9 +32,12 @@
 //!
 //! `signed_answer.rs` uses the same kit for a start-to-finish test with no
 //! restart: a parked question waits for the owner's signed answer (t-2594).
+//! `app_rig.rs` serves one ticket on the same kit to the app's journey test.
 //!
 //! Edit it for: a case for a state a restart must survive.
 
+#[path = "restarts/app_rig.rs"]
+mod app_rig;
 #[path = "restarts/deploy.rs"]
 mod deploy;
 #[path = "restarts/deploy_ends.rs"]

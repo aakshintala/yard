@@ -34,6 +34,8 @@ use crate::ui::channel::Place;
 use crate::ui::{self, Screen, State, home};
 use crate::ui_tests::{MAC, PHONE, device, has, headless, home_settled, inbox, kept, texts, until};
 
+mod journey;
+
 /// `yardd`, `yard` and the example: this process's own, built once for its tests.
 struct Built {
     yardd: PathBuf,
@@ -331,16 +333,21 @@ impl Live {
 
     /// The app on this `yardd`, at `size`, laid out as on iPhone when `phone`.
     pub(crate) fn app_on(&self, size: (f32, f32), phone: bool) -> Runtime<State> {
-        let mut device = device(size, Profile::None);
-        device.now = now;
-        device.phone = phone;
-        let fetch: Arc<dyn Fetch> = self.http.clone();
-        let mut rt = headless(ui::app(fetch, kept(&self.origin), device), size);
-        rt.frame(0.0);
-        rt.update(|st, _| home::refresh(st));
-        until(&mut rt, home_settled);
-        rt
+        app_at(self.http.clone(), &self.origin, size, phone)
     }
+}
+
+/// The app reading `origin` through `http`, once Home has landed.
+fn app_at(http: Arc<Http>, origin: &str, size: (f32, f32), phone: bool) -> Runtime<State> {
+    let mut device = device(size, Profile::None);
+    device.now = now;
+    device.phone = phone;
+    let fetch: Arc<dyn Fetch> = http;
+    let mut rt = headless(ui::app(fetch, kept(origin), device), size);
+    rt.frame(0.0);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    rt
 }
 
 fn now() -> i64 {

@@ -24,6 +24,16 @@ def build(target):
         [cargo, "build", "--locked", "--bins", "--example", "app_store"],
         cwd=app / "../yard", env=env, check=True,
     )
+    # The journey test runs one test of yard's suite as a program. The last
+    # line written is where it is.
+    built = subprocess.run(
+        [cargo, "test", "--locked", "--test", "suite", "--no-run", "--message-format", "json"],
+        cwd=app / "../yard", env=env, check=True, stdout=subprocess.PIPE,
+    )
+    for line in built.stdout.splitlines():
+        message = json.loads(line)
+        if message.get("executable") and message["target"]["name"] == "suite":
+            print(message["executable"])
 
 
 if len(sys.argv) == 3 and sys.argv[1] == "--locked-target":

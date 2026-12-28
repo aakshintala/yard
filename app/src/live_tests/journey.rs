@@ -1,0 +1,107 @@
+//! One ticket to its merge, as the app shows it (journeys.md lines 8 and 9): a real `yardd`, worker
+//! and jobs, with the fake GitHub and stand-in model of yard's pass kit, which
+//! `yard/tests/restarts/app_rig.rs` serves. Edit it for: that path, start to finish.
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdout};
+
+use super::*;
+
+/// The running rig. Its stdin closing ends it and what it started.
+struct Rig {
+    child: Child,
+    out: BufReader<ChildStdout>,
+    /// The lock of `yard-live`: the rig starts programs from there, so no test rebuilds them
+    /// while it runs.
+    _lock: File,
+}
+
+impl Rig {
+    fn start() -> Rig {
+        let target = target();
+        let lock = lock(&target);
+        let built = build_command(&target).output().unwrap();
+        assert!(
+            built.status.success(),
+            "yard did not build:\n{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let out = String::from_utf8(built.stdout).unwrap();
+        let suite = out.lines().last().expect("where yard's suite is");
+        let mut command = Command::new(suite);
+        command
+            .args([
+                "restarts::app_rig::serve_one_ticket_to_the_app",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        if let Some(tmp) = std::env::var_os("TMPDIR") {
+            command.env("TMPDIR", tmp);
+        }
+        let mut child = command.spawn().unwrap();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        Rig {
+            child,
+            out,
+            _lock: lock,
+        }
+    }
+
+    /// The words of the rig's next line; its failure is on stderr.
+    fn line(&mut self) -> Vec<String> {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert!(
+                self.out.read_line(&mut line).unwrap() > 0,
+                "the rig ended early"
+            );
+            if let Some(words) = line.strip_prefix("RIG ") {
+                return words.split_whitespace().map(str::to_owned).collect();
+            }
+        }
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        drop(self.child.stdin.take());
+        // Read to the end, so the rig never blocks on a full pipe as it stops.
+        let _ = std::io::copy(&mut self.out, &mut std::io::sink());
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn a_ticket_followed_to_its_merge_shows_its_state_and_the_stores_cost() {
+    let mut rig = Rig::start();
+    let [origin, session, ticket] = <[String; 3]>::try_from(rig.line()).unwrap();
+    let http = Arc::new(Http::new());
+    http.set_token(&origin, Some(session.into()));
+    let mut app = app_at(http, &origin, PHONE, true);
+    app.update(|st, _| ui::ticket::open_runs(st, ticket.clone()));
+
+    // The build is held: the ticket runs, and only the questions job has a cost.
+    redrawn(&mut app, "the running ticket", |rt| {
+        shows(rt, "Building on lane-host") && shows(rt, "$0.25 so far")
+    });
+    assert!(!shows(&app, "Merged"), "{:?}", texts(&app));
+
+    rig.child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"go\n")
+        .unwrap();
+    let [standing, cost] = <[String; 2]>::try_from(rig.line()).unwrap();
+    // Four model jobs at 0.25 each: questions, build, review and the behaviour review.
+    assert_eq!((standing.as_str(), cost.as_str()), ("merged", "1.00"));
+    redrawn(&mut app, "the merged ticket", |rt| {
+        shows(rt, "after 1 review round.") && shows(rt, &format!("${cost} in all"))
+    });
+}

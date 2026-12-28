@@ -156,7 +156,7 @@ else
   end done '{built}'
   fi
 fi
-printf '%s\n' "{{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\"result\":\"Done.\"}}"
+printf '%s\n' "{{\"type\":\"result\",\"is_error\":false,\"model_usage_since_last_result\":{{\"model\":{{\"costUSD\":0.25}}}},\"session_id\":\"s-$$\",\"result\":\"Done.\"}}"
 "#,
         yard = env!("CARGO_BIN_EXE_yard"),
         fix = at(Held::Fix),
