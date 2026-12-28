@@ -506,6 +506,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         | Event::MemberParked { .. }
         | Event::CheckSuperseded { .. }
         | Event::CiFailedSeen { .. }
+        | Event::CiHistoryRead { .. }
         | Event::Unknown => return None,
     })
 }

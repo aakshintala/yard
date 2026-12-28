@@ -17,20 +17,20 @@ use serde_json::json;
 use super::{Store, StoreError};
 
 /// The `audit` action of a reload.
-pub const CONFIG_RELOADED: &str = "config.reloaded";
+pub(crate) const CONFIG_RELOADED: &str = "config.reloaded";
 
 /// The `audit` action of `yard role add` (`docs/design/roles.md`,
 /// Amendment 2026-12-09): {`name`, `by`}.
-pub const ROLE_ADDED: &str = "role.added";
+pub(crate) const ROLE_ADDED: &str = "role.added";
 
 /// The `audit` action of `yard role remove`: {`name`, `by`,
 /// `tokens_revoked`, `topics_closed`}.
-pub const ROLE_REMOVED: &str = "role.removed";
+pub(crate) const ROLE_REMOVED: &str = "role.removed";
 
 impl Store {
     /// Append `config.reloaded` for a reload `by` ran that changed the keys
     /// `changed` and left `roles` as the configured roles.
-    pub fn record_config_reloaded(
+    pub(crate) fn record_config_reloaded(
         &self,
         by: &str,
         changed: &[String],
@@ -44,18 +44,19 @@ impl Store {
     }
 
     /// Every `config.reloaded`, oldest first, as its payload.
-    pub fn config_reloads(&self) -> Result<Vec<serde_json::Value>, StoreError> {
+    #[cfg(test)]
+    pub(crate) fn config_reloads(&self) -> Result<Vec<serde_json::Value>, StoreError> {
         self.audit_payloads(CONFIG_RELOADED)
     }
 
     /// Append `role.added` for `name`, added by `by`.
-    pub fn record_role_added(&self, name: &str, by: &str) -> Result<(), StoreError> {
+    pub(crate) fn record_role_added(&self, name: &str, by: &str) -> Result<(), StoreError> {
         self.record(by, ROLE_ADDED, &json!({ "name": name, "by": by }))
     }
 
     /// Append `role.removed` for `name`, removed by `by`, with the ids of
     /// the tokens it revoked and the roots of the topics it closed.
-    pub fn record_role_removed(
+    pub(crate) fn record_role_removed(
         &self,
         name: &str,
         by: &str,
@@ -73,7 +74,7 @@ impl Store {
 
     /// Every `role.added` and `role.removed`, oldest first, each as its
     /// action and payload.
-    pub fn role_changes(&self) -> Result<Vec<(String, serde_json::Value)>, StoreError> {
+    pub(crate) fn role_changes(&self) -> Result<Vec<(String, serde_json::Value)>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT action, subject FROM audit WHERE action IN (?1, ?2) ORDER BY seq")?;
@@ -90,7 +91,7 @@ impl Store {
 
     /// Whether `name`'s latest role change is `role.removed`: it was a role
     /// and `yard role remove` took it away.
-    pub fn role_was_removed(&self, name: &str) -> Result<bool, StoreError> {
+    pub(crate) fn role_was_removed(&self, name: &str) -> Result<bool, StoreError> {
         let last = self
             .role_changes()?
             .into_iter()

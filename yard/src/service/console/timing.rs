@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 /// A read slower than this is logged with its parts.
-pub const SLOW: Duration = Duration::from_secs(1);
+pub(crate) const SLOW: Duration = Duration::from_secs(1);
 
 struct Timer {
     start: Instant,
@@ -20,7 +20,7 @@ thread_local! {
 }
 
 /// Starts timing this thread's request, dropping any earlier one.
-pub fn start() {
+pub(crate) fn start() {
     let now = Instant::now();
     TIMER.with(|timer| {
         *timer.borrow_mut() = Some(Timer {
@@ -33,7 +33,7 @@ pub fn start() {
 
 /// The part named `part` ended now: it ran since the last mark. Does nothing
 /// on a thread that is timing no request.
-pub fn mark(part: &'static str) {
+pub(crate) fn mark(part: &'static str) {
     let now = Instant::now();
     TIMER.with(|timer| {
         if let Some(timer) = timer.borrow_mut().as_mut() {
@@ -46,7 +46,7 @@ pub fn mark(part: &'static str) {
 /// Ends the request: the line to log, when it took longer than `slow`, as
 /// `console GET /api/system took 2.41 s: request 0.00 s, store open 0.10 s,
 /// ...`, the time since the last mark as `rest`.
-pub fn finish(what: &str, slow: Duration) -> Option<String> {
+pub(crate) fn finish(what: &str, slow: Duration) -> Option<String> {
     let timer = TIMER.with(|timer| timer.borrow_mut().take())?;
     line(timer, Instant::now(), what, slow)
 }
@@ -72,7 +72,7 @@ fn line(timer: Timer, now: Instant, what: &str, slow: Duration) -> Option<String
 
 /// The names of the parts marked on this thread so far, for a test.
 #[cfg(test)]
-pub fn marked() -> Vec<&'static str> {
+pub(crate) fn marked() -> Vec<&'static str> {
     TIMER.with(|timer| {
         timer
             .borrow()

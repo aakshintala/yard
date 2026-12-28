@@ -18,7 +18,8 @@ use super::*;
 /// have room is taken before one with no reading, each in list order. Where
 /// that entry has neighbours marked `equal`, the pace of their subscriptions
 /// may move the pick to one of them ([`by_pace`]).
-pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
+#[cfg(test)]
+pub(crate) fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
     pick_with_fallback(list, spec, list.last().map(Model::name).as_deref())
 }
 
@@ -254,7 +255,7 @@ fn shown_pace(pace: i64) -> String {
 }
 
 /// The model id of an entry's name, `<model>[:<effort>]`, effort left out.
-pub fn model_id(name: &str) -> &str {
+pub(crate) fn model_id(name: &str) -> &str {
     match name.rsplit_once(':') {
         Some((id, "low" | "medium" | "high" | "xhigh" | "max")) => id,
         _ => name,
@@ -263,13 +264,13 @@ pub fn model_id(name: &str) -> &str {
 
 /// Why an entry of a family that wrote the change may not run a review,
 /// behaviour or verify job.
-pub fn family_why(family: &str) -> String {
+pub(crate) fn family_why(family: &str) -> String {
     format!("family {family} wrote the change")
 }
 
 /// What a pick says of an entry passed over for its harness, before the
 /// harness's name.
-pub const MARKED_OFF: &str = "the ticket is marked not-harness:";
+pub(crate) const MARKED_OFF: &str = "the ticket is marked not-harness:";
 
 /// Whether the ticket's `not-harness:` marks pass `entry` over.
 pub(super) fn marked_off(entry: &Model, spec: &JobSpec) -> bool {
@@ -283,7 +284,7 @@ pub(super) fn marked_off(entry: &Model, spec: &JobSpec) -> bool {
 /// names for an entry: such an entry is passed over, with that reason, and
 /// the pick is a harness gap when no entry is chosen and the ticket's
 /// `not-harness` marks pass over each entry the host leaves (D-164-1).
-pub fn pick_refused(
+pub(crate) fn pick_refused(
     list: &[Model],
     spec: &JobSpec,
     refuses: impl Fn(&Model) -> Option<String>,
@@ -294,7 +295,7 @@ pub fn pick_refused(
 
 /// [`pick_refused`] with the list's fallback named: the last entry of the
 /// list as configured, which a role's pin (a one-entry `list`) does not move.
-pub fn pick_refused_with(
+pub(crate) fn pick_refused_with(
     list: &[Model],
     spec: &JobSpec,
     fallback: Option<String>,
@@ -346,7 +347,7 @@ pub fn pick_refused_with(
 
 /// Why no entry of a step's list may run: each entry and the rule that
 /// passed over it.
-pub fn unusable(kind: JobKind, tier: Tier, skipped: &[(String, String)]) -> String {
+pub(crate) fn unusable(kind: JobKind, tier: Tier, skipped: &[(String, String)]) -> String {
     let entries: Vec<String> = skipped
         .iter()
         .map(|(model, why)| format!("{model} ({why})"))

@@ -27,7 +27,7 @@ use crate::client::topics::{NewThread, To};
 
 /// What a pick names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Named {
+pub(crate) enum Named {
     /// A role tagged: `@<name>`.
     Tag(String),
     /// A role copied in: `cc @<name>`.
@@ -76,18 +76,18 @@ impl Pick {
 
 /// An open panel: the `@` or `#` that opened it, where it stands, and the row marked.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Panel {
-    pub sign: char,
-    pub at: usize,
-    pub marked: Mark,
+pub(crate) struct Panel {
+    pub(crate) sign: char,
+    pub(crate) at: usize,
+    pub(crate) marked: Mark,
     /// Something was pasted after the sign: a name written so is plain text, not a pick.
-    pub pasted: bool,
+    pub(crate) pasted: bool,
 }
 
 /// A draft as it is kept between visits and launches: its text and what was picked in it, with
 /// where each name stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Saved {
+pub(crate) struct Saved {
     text: String,
     picks: Vec<Pick>,
     /// The Mac box's Markdown, with its marks; `text` is its plain text, which the picks index.
@@ -97,19 +97,19 @@ pub struct Saved {
 
 /// One row of a panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Choice {
-    pub named: Named,
+pub(crate) struct Choice {
+    pub(crate) named: Named,
     /// What the row reads.
-    pub shown: String,
+    pub(crate) shown: String,
 }
 
 /// The name that names every role. `yardd` expands it when the post is written (console-api.md,
 /// Tags), so a box sends it as it sends a role's id.
-pub const ALL: &str = "all";
+pub(crate) const ALL: &str = "all";
 
 /// `roles` with "all" after them, for a box that offers it: every box but a Direct one. It stands
 /// with no role too: the nav may be out of date, and `yardd` knows the roles.
-pub fn with_all(mut roles: Vec<String>) -> Vec<String> {
+pub(crate) fn with_all(mut roles: Vec<String>) -> Vec<String> {
     if !roles.iter().any(|r| r == ALL) {
         roles.push(ALL.into());
     }
@@ -120,7 +120,7 @@ pub fn with_all(mut roles: Vec<String>) -> Vec<String> {
 /// exactly "all" marks the "all" row instead, until the mark is moved from it (app.md, The box on
 /// the Mac).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Mark {
+pub(crate) struct Mark {
     row: usize,
     /// Moved while the typed name was "all".
     on_all: bool,
@@ -130,7 +130,7 @@ pub struct Mark {
 
 impl Mark {
     /// The marked one of `n` rows, where `all` is the row of "all".
-    pub fn row(self, query: &str, all: Option<usize>, n: usize) -> usize {
+    pub(crate) fn row(self, query: &str, all: Option<usize>, n: usize) -> usize {
         match all {
             Some(i) if !self.on_all && query.trim_end().eq_ignore_ascii_case(ALL) => i,
             _ => self.row.min(n.saturating_sub(1)),
@@ -138,7 +138,7 @@ impl Mark {
     }
 
     /// The mark one row down, or up, round the ends.
-    pub fn step(self, down: bool, query: &str, all: Option<usize>, n: usize) -> Mark {
+    pub(crate) fn step(self, down: bool, query: &str, all: Option<usize>, n: usize) -> Mark {
         let by = if down { 1 } else { n.saturating_sub(1) };
         Mark {
             row: (self.row(query, all, n) + by) % n.max(1),
@@ -150,18 +150,18 @@ impl Mark {
 
 /// The roles and channels the panels list, from the nav.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Names {
-    pub roles: Vec<String>,
+pub(crate) struct Names {
+    pub(crate) roles: Vec<String>,
     /// The roles' display names.
-    pub display: Display,
+    pub(crate) display: Display,
     /// Current channels in the nav's order, each `(slug, name)`.
-    pub channels: Vec<(String, String)>,
+    pub(crate) channels: Vec<(String, String)>,
     /// Hidden channels and finished pieces of work, listed only once letters are typed.
-    pub hidden: Vec<(String, String)>,
+    pub(crate) hidden: Vec<(String, String)>,
 }
 
 impl Names {
-    pub fn of(nav: &Nav) -> Names {
+    pub(crate) fn of(nav: &Nav) -> Names {
         let mut roles: Vec<String> = nav.direct.iter().map(|d| d.role.clone()).collect();
         for role in nav.roles.keys() {
             if !roles.contains(role) {
@@ -192,12 +192,12 @@ fn word(c: char) -> bool {
 }
 
 #[derive(Clone)]
-pub struct Draft {
-    pub edit: TextEdit,
+pub(crate) struct Draft {
+    pub(crate) edit: TextEdit,
     /// The text after the last edit the box followed.
     last: String,
     picks: Vec<Pick>,
-    pub panel: Option<Panel>,
+    pub(crate) panel: Option<Panel>,
     /// Where the box stands, and so where its message goes when the text names nowhere else:
     /// a channel, or a role's page. It is never written into the text.
     start: Option<Named>,
@@ -207,7 +207,7 @@ pub struct Draft {
 
 impl Draft {
     /// An empty box.
-    pub fn new() -> Draft {
+    pub(crate) fn new() -> Draft {
         Draft {
             edit: TextEdit::new(String::new()),
             last: String::new(),
@@ -220,25 +220,25 @@ impl Draft {
 
     /// An empty box in a place: a channel, or a role's page. Its message goes there unless the
     /// text names elsewhere, and its empty text says where.
-    pub fn at(start: Named) -> Draft {
+    pub(crate) fn at(start: Named) -> Draft {
         Draft::new().placed(start)
     }
 
     /// This draft in a place, as `at` starts one.
-    pub fn placed(mut self, start: Named) -> Draft {
+    pub(crate) fn placed(mut self, start: Named) -> Draft {
         self.start = Some(start);
         self
     }
 
     /// This draft with no place: its empty text is "New thread" and a message with no pick goes
     /// to General.
-    pub fn unplaced(mut self) -> Draft {
+    pub(crate) fn unplaced(mut self) -> Draft {
         self.start = None;
         self
     }
 
     /// The box's empty text: where its message goes (console-api.md, the composer).
-    pub fn empty_text(&self) -> String {
+    pub(crate) fn empty_text(&self) -> String {
         match &self.start {
             None => "New thread".into(),
             Some(Named::Channel(None)) => "New thread in General".into(),
@@ -250,12 +250,12 @@ impl Draft {
     }
 
     /// The box's placeholder: its empty text while it holds nothing, else none.
-    pub fn placeholder(&self, files: &[Attached]) -> String {
+    pub(crate) fn placeholder(&self, files: &[Attached]) -> String {
         placeholder(&self.edit, !files.is_empty(), self.empty_text())
     }
 
     /// What the draft keeps: its text and the picks whose names are whole in it.
-    pub fn saved(&self) -> Saved {
+    pub(crate) fn saved(&self) -> Saved {
         Saved {
             text: self.edit.text.clone(),
             picks: self.live().into_iter().cloned().collect(),
@@ -265,7 +265,7 @@ impl Draft {
 
     /// A box holding `saved`, the caret at its end. A pick whose name is no longer whole where
     /// it was kept is dropped.
-    pub fn restored(saved: Saved) -> Draft {
+    pub(crate) fn restored(saved: Saved) -> Draft {
         let mut d = Draft::new();
         d.edit = saved
             .markdown
@@ -307,12 +307,12 @@ impl Draft {
         d
     }
 
-    pub fn text(&self) -> &str {
+    pub(crate) fn text(&self) -> &str {
         &self.edit.text
     }
 
     /// Adds `words` at the end, the caret after them, as if typed.
-    pub fn append(&mut self, words: &str) {
+    pub(crate) fn append(&mut self, words: &str) {
         self.edit.text.push_str(words);
         self.edit.anchor = self.edit.text.len();
         self.edit.focus = self.edit.text.len();
@@ -320,7 +320,7 @@ impl Draft {
     }
 
     /// Puts `quote` (a `> ` line and a blank one) before the text, unless the text starts with it.
-    pub fn quote(&mut self, quote: &str) {
+    pub(crate) fn quote(&mut self, quote: &str) {
         if !self.edit.text.starts_with(quote) {
             self.edit.text.insert_str(0, quote);
             for p in &mut self.picks {
@@ -334,7 +334,7 @@ impl Draft {
 
     /// Makes the text lead with `reference` (such as `t-38:`), keeping the rest: right after a
     /// leading `@role` mention, else at the start. Left alone when it already leads with it.
-    pub fn lead_with(&mut self, reference: &str) {
+    pub(crate) fn lead_with(&mut self, reference: &str) {
         let t = &self.edit.text;
         let start = t.len() - t.trim_start().len();
         let mut at = start;
@@ -367,7 +367,7 @@ impl Draft {
     }
 
     /// Nothing is written but the names picked: Send has no message to send.
-    pub fn blank(&self) -> bool {
+    pub(crate) fn blank(&self) -> bool {
         let mut t = self.edit.text.clone();
         let mut spans: Vec<Range<usize>> = self
             .live()
@@ -419,14 +419,14 @@ impl Draft {
     }
 
     /// What the picks name, in order.
-    pub fn named(&self) -> Vec<Named> {
+    pub(crate) fn named(&self) -> Vec<Named> {
         self.live().into_iter().map(|p| p.named.clone()).collect()
     }
 
     /// Follows an edit of the text: moves the picks and the panel with the text around them,
     /// drops what the edit touched, and opens, narrows, picks from or closes the panel.
     /// `new_thread` lets `#` open the channels.
-    pub fn changed(&mut self, names: &Names, new_thread: bool) {
+    pub(crate) fn changed(&mut self, names: &Names, new_thread: bool) {
         if self.edit.is_rich() {
             // Typed Markdown becomes marks; `@role` stays this box's own pick.
             rich::typed(&mut self.edit, &self.last, &[], &Default::default(), None);
@@ -438,7 +438,7 @@ impl Draft {
     /// `changed` for text put in as it stands (a paste): nothing in it is read as typed. A paste,
     /// even of one character, closes an open list and opens none, so a name part pasted and the
     /// rest typed is text, and a pasted `@` starts no name.
-    pub fn pasted(&mut self, names: &Names, new_thread: bool) {
+    pub(crate) fn pasted(&mut self, names: &Names, new_thread: bool) {
         self.panel = None;
         self.names = names.clone();
         self.follow_text(new_thread, false);
@@ -717,7 +717,7 @@ impl Draft {
 
     /// The panel's rows: roles for `@`; for `#`, current channels then General, and once letters
     /// are typed the hidden ones after them. Letters narrow it.
-    pub fn choices(&self, names: &Names) -> Vec<Choice> {
+    pub(crate) fn choices(&self, names: &Names) -> Vec<Choice> {
         let (Some(panel), Some(query)) = (&self.panel, self.query()) else {
             return Vec::new();
         };
@@ -764,7 +764,7 @@ impl Draft {
 
     /// Picks `named` from the open panel: writes it over the sign and what was typed after it,
     /// and closes the panel.
-    pub fn pick(&mut self, named: Named) {
+    pub(crate) fn pick(&mut self, named: Named) {
         let Some(panel) = self.panel.take() else {
             return;
         };
@@ -774,7 +774,7 @@ impl Draft {
 
     /// A key while the panel is open: Escape closes it, Enter and Tab pick the marked row, Up and Down
     /// move the mark. Returns whether the key was the panel's.
-    pub fn key(&mut self, names: &Names, ev: &KeyEvent) -> bool {
+    pub(crate) fn key(&mut self, names: &Names, ev: &KeyEvent) -> bool {
         self.names = names.clone();
         let rows = self.choices(names);
         let query = self.query().unwrap_or_default().to_owned();
@@ -807,14 +807,14 @@ impl Draft {
     }
 
     /// Picks a name still waiting for its end, as Send does.
-    pub fn finish(&mut self, names: &Names) {
+    pub(crate) fn finish(&mut self, names: &Names) {
         self.names = names.clone();
         self.settle();
     }
 
     /// The new thread as it is sent, with the nav's names of now: a name still waiting for its
     /// end is picked, and the plain box's display names are written as ids.
-    pub fn sending(&self, names: &Names) -> NewThread {
+    pub(crate) fn sending(&self, names: &Names) -> NewThread {
         let mut d = self.clone();
         d.finish(names);
         if !d.edit.is_rich() {
@@ -851,7 +851,7 @@ impl Draft {
     }
 
     /// The new thread the text and its picks give ("Where a new thread goes").
-    pub fn new_thread(&self) -> NewThread {
+    pub(crate) fn new_thread(&self) -> NewThread {
         let mut channel = None;
         let mut tags: Vec<String> = Vec::new();
         let mut cc: Vec<String> = Vec::new();
@@ -948,7 +948,7 @@ fn all_row(rows: &[Choice]) -> Option<usize> {
 
 /// The panel above the box: one row per choice, the marked one shaded. A role's row ends in
 /// "Copy", which copies the role in.
-pub fn panel<S: 'static>(
+pub(crate) fn panel<S: 'static>(
     draft: &Draft,
     names: &Names,
     pick: fn(&mut S, Named),
@@ -1029,21 +1029,21 @@ pub fn panel<S: 'static>(
 }
 
 /// What the box does: each edit, key, send and paste, and the buttons that attach files.
-pub struct Hooks<S> {
+pub(crate) struct Hooks<S> {
     /// The box's text, or `None` once its screen has gone: Rune may call it late, as a leaving
     /// screen slides off, and then drops the event (t-1255).
-    pub edit: fn(&mut S) -> Option<&mut TextEdit>,
-    pub changed: fn(&mut S),
-    pub key: fn(&mut S, &KeyEvent, &mut Tx) -> bool,
-    pub send: fn(&mut S),
+    pub(crate) edit: fn(&mut S) -> Option<&mut TextEdit>,
+    pub(crate) changed: fn(&mut S),
+    pub(crate) key: fn(&mut S, &KeyEvent, &mut Tx) -> bool,
+    pub(crate) send: fn(&mut S),
     /// A paste the box hands over first: it returns whether it took it.
-    pub paste: fn(&mut S, &ClipboardContent, &mut Tx) -> bool,
+    pub(crate) paste: fn(&mut S, &ClipboardContent, &mut Tx) -> bool,
 }
 
 /// What a box draws as its placeholder: `words` while it holds nothing, and nothing once it holds
 /// text, a file, or a list, quote or code block mark started with no text yet. Rune draws the
 /// placeholder whenever the edit's text is empty, and a mark is not text (t-1001).
-pub fn placeholder(edit: &TextEdit, files: bool, words: String) -> String {
+pub(crate) fn placeholder(edit: &TextEdit, files: bool, words: String) -> String {
     match edit.text.is_empty() && edit.active_block() == Block::Paragraph && !files {
         true => words,
         false => String::new(),
@@ -1051,7 +1051,7 @@ pub fn placeholder(edit: &TextEdit, files: bool, words: String) -> String {
 }
 
 /// The text box, named "New thread", with `placeholder` while empty; the caller sizes it.
-pub fn area<S: 'static>(
+pub(crate) fn area<S: 'static>(
     draft: &Draft,
     sending: bool,
     placeholder: &str,

@@ -672,7 +672,6 @@ fn status_activation_token_is_held_to_its_note_by_the_server() {
             Activating {
                 wake_on: Vec::new(),
                 max_parallel: 4,
-                max_minutes: 60,
                 max_tokens_per_day: None,
                 improve_every_hours: 0,
                 always_max_bytes: 8000,

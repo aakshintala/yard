@@ -40,14 +40,14 @@ use send::{Check, Proof, Unsure, prove};
 
 /// Where the screen is: a channel, or the threads between the owner and a role.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Place {
+pub(crate) enum Place {
     /// A channel, and the name it is shown by.
     Channel(topics::Channel, String),
     Role(String),
 }
 
 impl Place {
-    pub fn title(&self) -> String {
+    pub(crate) fn title(&self) -> String {
         match self {
             Place::Channel(_, name) => name.clone(),
             Place::Role(role) => home::name(role),
@@ -97,17 +97,17 @@ fn names_of(place: &Place, nav: Option<&Nav>) -> Names {
     names
 }
 
-pub enum Read {
+pub(crate) enum Read {
     Loading,
     Ready,
     Failed,
 }
 
-pub struct Channel {
-    pub place: Place,
-    pub read: Read,
+pub(crate) struct Channel {
+    pub(crate) place: Place,
+    pub(crate) read: Read,
     /// The threads, oldest first.
-    pub rows: Vec<Row>,
+    pub(crate) rows: Vec<Row>,
     /// The page of older threads to read on reaching the top; none on the last.
     next_before: Option<i64>,
     /// Every unread thread in the channel, loaded or not: the console's count at the last read,
@@ -133,15 +133,15 @@ pub struct Channel {
     /// The nav Home last read: the marks, and the names the box's panels list.
     pub(super) nav: Option<Nav>,
     names: Names,
-    pub draft: Draft,
+    pub(crate) draft: Draft,
     /// The box was opened from Home, Inbox or System, so its empty text is "New thread" and not
     /// the place's; its message still goes to the place.
     bare: bool,
     /// The files attached to the draft.
-    pub files: Vec<Attached>,
-    pub sending: bool,
+    pub(crate) files: Vec<Attached>,
+    pub(crate) sending: bool,
     /// Why the last send failed.
-    pub line: Option<String>,
+    pub(crate) line: Option<String>,
     /// A Hide or Show of this channel is out, or its answer is being checked (`hide.rs`).
     pub(super) hiding: bool,
     /// Its shelf is on top: the Shelf glyph shows pressed (`shelf::sync`).
@@ -187,11 +187,11 @@ pub struct Channel {
     /// On a role's page, its standing topic with the owner, whose row is not in `rows`.
     pub(in crate::ui) standing: Option<u64>,
     /// The standing topic's posts after its root, oldest first: the conversation's messages.
-    pub messages: Vec<Post>,
+    pub(crate) messages: Vec<Post>,
     /// The threads rooted at those messages, from the Direct read (D-998-1).
-    pub threads: Vec<crate::client::topics::DmThread>,
+    pub(crate) threads: Vec<crate::client::topics::DmThread>,
     /// The messages that hold the owner's unread mark, from the Direct read.
-    pub unread_marks: Vec<u64>,
+    pub(crate) unread_marks: Vec<u64>,
     /// The newest standing post `yardd` was told the owner has seen.
     marked: u64,
     /// A tell of the newest standing post is out.
@@ -204,7 +204,7 @@ pub struct Channel {
 }
 
 impl Channel {
-    pub fn new(place: Place, nav: Option<Nav>, saved: Option<Saved>) -> Channel {
+    pub(crate) fn new(place: Place, nav: Option<Nav>, saved: Option<Saved>) -> Channel {
         let names = names_of(&place, nav.as_ref());
         let draft = match saved {
             Some(saved) => Draft::restored(saved).placed(place.start()),
@@ -410,12 +410,12 @@ pub(super) fn uncovered(st: &mut State, list: Covered, tx: &mut Tx) -> (Option<C
 }
 
 /// Opens `place` from Home, and reads its threads.
-pub fn open(st: &mut State, place: Place) {
+pub(crate) fn open(st: &mut State, place: Place) {
     open_as(st, place, false);
 }
 
 /// Opens `place` and, once its messages are drawn, scrolls to the message `post`.
-pub fn open_at(st: &mut State, place: Place, post: u64) {
+pub(crate) fn open_at(st: &mut State, place: Place, post: u64) {
     open_as(st, place, false);
     if let Some(c) = find(st) {
         c.goto = Some(post);
@@ -424,7 +424,7 @@ pub fn open_at(st: &mut State, place: Place, post: u64) {
 
 /// Opens `place` for a new thread asked from Home, Inbox or System: the box reads "New thread"
 /// and its message goes to the place without a name in it.
-pub fn open_bare(st: &mut State, place: Place) {
+pub(crate) fn open_bare(st: &mut State, place: Place) {
     open_as(st, place, true);
 }
 
@@ -506,7 +506,9 @@ pub(super) fn uncover(st: &mut State) -> bool {
         c.clear_seek();
         return false;
     }
-    if !c.covered || c.fresh.is_some() { return false; }
+    if !c.covered || c.fresh.is_some() {
+        return false;
+    }
     c.covered = false;
     load(st, None);
     true
@@ -758,7 +760,13 @@ fn landed(
             c.older = false;
             if c.seek.is_some() {
                 c.seek_fails = c.seek_fails.saturating_add(1);
-                c.seek_due = Some(now + match c.seek_fails { 1 => 1.0, 2 => 2.0, _ => 10.0 });
+                c.seek_due = Some(
+                    now + match c.seek_fails {
+                        1 => 1.0,
+                        2 => 2.0,
+                        _ => 10.0,
+                    },
+                );
                 c.seek_reach = reach;
             }
         }
@@ -882,10 +890,12 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
                     if let Some(c) = find(st) {
                         c.laid = c.laid.saturating_add(1);
                     }
-                    if shown && find(st).is_some_and(|c| {
-                        c.seek_scrolled();
-                        c.seek_due.is_none()
-                    }) {
+                    if shown
+                        && find(st).is_some_and(|c| {
+                            c.seek_scrolled();
+                            c.seek_due.is_none()
+                        })
+                    {
                         top_shown(st);
                     }
                 },
@@ -1070,7 +1080,7 @@ fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
         .child(mac_box::view(parts, device, k).key("compose"))
 }
 
-pub fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
     col()
         .key("channel")
         .w_full()

@@ -12,7 +12,11 @@ use crate::ui_tests::{KEPT, MAC, PHONE, has, home_settled, kept, read, runtime, 
 fn direct_row_shows_unread_count_when_nothing_needs_the_owner() {
     let mut rt = opened(kept(KEPT), MAC);
     rt.update(|st, _| {
-        let Some(Home { read: Read::Ready(l), .. }) = find(st) else {
+        let Some(Home {
+            read: Read::Ready(l),
+            ..
+        }) = find(st)
+        else {
             panic!("read")
         };
         for role in &mut l.nav.direct {
@@ -24,7 +28,10 @@ fn direct_row_shows_unread_count_when_nothing_needs_the_owner() {
     });
     rt.frame(1.0 / 60.0);
     let texts = crate::ui_tests::texts(&rt);
-    assert!(texts.iter().any(|text| text == "27"), "unread count missing: {texts:?}");
+    assert!(
+        texts.iter().any(|text| text == "27"),
+        "unread count missing: {texts:?}"
+    );
 }
 
 /// Sets every Direct role's unread and needs-you counts, then the first role's to `unread` and
@@ -33,7 +40,11 @@ fn direct_row_shows_unread_count_when_nothing_needs_the_owner() {
 fn direct_counts(rt: &mut Runtime<State>, unread: u32, needs_you: u32) -> String {
     let mut role_name = String::new();
     rt.update(|st, _| {
-        let Some(Home { read: Read::Ready(l), .. }) = find(st) else {
+        let Some(Home {
+            read: Read::Ready(l),
+            ..
+        }) = find(st)
+        else {
             panic!("read")
         };
         for role in &mut l.nav.direct {
@@ -66,7 +77,11 @@ fn row_label(rt: &Runtime<State>, key: &str) -> String {
 fn a_channel_row_draws_its_unread_count_and_says_it_to_voiceover() {
     let mut rt = opened(kept(KEPT), MAC);
     rt.update(|st, _| {
-        let Some(Home { read: Read::Ready(l), .. }) = find(st) else {
+        let Some(Home {
+            read: Read::Ready(l),
+            ..
+        }) = find(st)
+        else {
             panic!("read")
         };
         l.nav.general.unread = 2;
@@ -74,12 +89,22 @@ fn a_channel_row_draws_its_unread_count_and_says_it_to_voiceover() {
     });
     rt.frame(1.0 / 60.0);
     let texts = crate::ui_tests::texts(&rt);
-    assert!(texts.iter().any(|text| text == "2"), "channel count missing: {texts:?}");
+    assert!(
+        texts.iter().any(|text| text == "2"),
+        "channel count missing: {texts:?}"
+    );
     let label = row_label(&rt, "channel-general");
-    assert!(label.ends_with(", 2 unread"), "VoiceOver says the count: {label}");
+    assert!(
+        label.ends_with(", 2 unread"),
+        "VoiceOver says the count: {label}"
+    );
 
     rt.update(|st, _| {
-        let Some(Home { read: Read::Ready(l), .. }) = find(st) else {
+        let Some(Home {
+            read: Read::Ready(l),
+            ..
+        }) = find(st)
+        else {
             panic!("read")
         };
         l.nav.general.unread = 0;
@@ -96,7 +121,10 @@ fn direct_row_with_unread_and_nothing_needing_the_owner_counts_the_unread() {
     let texts = crate::ui_tests::texts(&rt);
     assert!(texts.iter().any(|text| text == "2"), "{texts:?}");
     let label = direct_label(&rt, &role);
-    assert!(label.ends_with(", 2 unread"), "VoiceOver says the count: {label}");
+    assert!(
+        label.ends_with(", 2 unread"),
+        "VoiceOver says the count: {label}"
+    );
 }
 
 #[test]
@@ -104,7 +132,10 @@ fn direct_row_that_needs_the_owner_with_nothing_unread_has_no_count() {
     let mut rt = opened(kept(KEPT), MAC);
     let role = direct_counts(&mut rt, 0, 41);
     let texts = crate::ui_tests::texts(&rt);
-    assert!(!texts.iter().any(|text| text == "41"), "needs-you drawn on the row: {texts:?}");
+    assert!(
+        !texts.iter().any(|text| text == "41"),
+        "needs-you drawn on the row: {texts:?}"
+    );
     let label = direct_label(&rt, &role);
     assert!(!label.contains("unread"), "no unread words: {label}");
 }
@@ -116,7 +147,10 @@ fn direct_row_count_goes_once_its_threads_are_read() {
     assert!(crate::ui_tests::texts(&rt).iter().any(|text| text == "27"));
     direct_counts(&mut rt, 0, 0);
     let texts = crate::ui_tests::texts(&rt);
-    assert!(!texts.iter().any(|text| text == "27"), "count left after read: {texts:?}");
+    assert!(
+        !texts.iter().any(|text| text == "27"),
+        "count left after read: {texts:?}"
+    );
     let label = direct_label(&rt, &role);
     assert!(!label.contains("unread"), "{label}");
 }
@@ -174,7 +208,10 @@ fn pull_while_loading_blocked_before_first_frame_reproduces_spinner_race() {
     }
     let spinner = has(&rt, "pull-spinner");
     fake.release_reads();
-    assert!(spinner, "the spinner is missing when the read blocks before the first frame");
+    assert!(
+        spinner,
+        "the spinner is missing when the read blocks before the first frame"
+    );
 }
 
 #[test]
@@ -421,7 +458,9 @@ fn the_mac_relaunches_recent_and_keeps_its_place() {
     let mut prefs = kept(KEPT);
     prefs.set(PLACE, "recent").unwrap();
     let mut rt = opened(prefs, MAC);
-    until(&mut rt, |st| matches!(super::super::layout::main_screen(st), Screen::Recent(_)));
+    until(&mut rt, |st| {
+        matches!(super::super::layout::main_screen(st), Screen::Recent(_))
+    });
     assert_eq!(kept_place(&mut rt).as_deref(), Some("recent"));
 }
 
@@ -522,8 +561,10 @@ fn pull_remains_busy_until_held_parts_land() {
             until(&mut rt, home_settled);
             fake.hold_reads(path);
             rt.update(|st, _| assert!(begin_pull(st, inbox)));
-            until(&mut rt, |st| matches!(st.top(), Screen::Home(h)
-                if h.reading.is_none() && (h.needs_pending || h.unread_pending)));
+            until(&mut rt, |st| {
+                matches!(st.top(), Screen::Home(h)
+                if h.reading.is_none() && (h.needs_pending || h.unread_pending))
+            });
             assert!(read(&mut rt, |st| matches!(st.top(), Screen::Home(h)
                 if if inbox { h.inbox_busy } else { h.busy })));
             rt.update(|st, _| assert!(!begin_pull(st, inbox)));
@@ -782,7 +823,10 @@ fn five_sign_in_answers_do_not_show_down() {
         until(&mut rt, |st| !reading(st));
     }
     assert_ne!(read(&mut rt, health), Some(Health::Down));
-    assert!(read(&mut rt, |st| st.signin.open), "the sign-in sheet is not open");
+    assert!(
+        read(&mut rt, |st| st.signin.open),
+        "the sign-in sheet is not open"
+    );
 }
 
 /// A 401 `sign_in` between failed reads is an answer: it clears the failed count, so Down shows
@@ -804,7 +848,10 @@ fn a_sign_in_answer_between_failed_reads_is_not_down() {
     rt.update(|st, _| st.due = Some(st.clock));
     until_never_down(&mut rt, |st| fails(st) == 0 && !reading(st));
     let wait = read(&mut rt, |st| st.due.unwrap() - st.clock);
-    assert!((3.0..=4.0).contains(&wait), "the retry after sign-in waits {wait} s");
+    assert!(
+        (3.0..=4.0).contains(&wait),
+        "the retry after sign-in waits {wait} s"
+    );
     fake.require_session("reader-token");
     rt.update(|st, _| st.due = Some(st.clock));
     until_never_down(&mut rt, |st| fails(st) == 1 && !reading(st));
@@ -827,7 +874,10 @@ fn a_sign_in_answer_clears_the_failed_view_when_no_list_has_landed() {
     fake.fail_reads("/api/nav", Some(500));
     rt.update(|st, _| refresh(st));
     until(&mut rt, |st| health(st) == Some(Health::Down));
-    assert!(has(&rt, "home-error"), "the failed view is not drawn at Down");
+    assert!(
+        has(&rt, "home-error"),
+        "the failed view is not drawn at Down"
+    );
     fake.fail_reads("/api/nav", None);
     fake.require_session("expired");
     // A pull keeps the failed view while its read is out, which is where the view can outlive

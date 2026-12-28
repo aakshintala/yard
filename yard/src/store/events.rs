@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::{Held, NewPost, Store, StoreError};
 use crate::memory::PASS_HISTORY_LIMIT_BYTES;
-use crate::types::{TicketId, Timestamp};
+use crate::types::{RunId, TicketId, Timestamp};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EventRow {
@@ -147,7 +147,7 @@ impl Store {
     /// and appends nothing, when the holder has no live claim. Every append
     /// the conductor makes goes through here or through a call that says it
     /// writes under the claim.
-    pub fn append_held(
+    pub(crate) fn append_held(
         &self,
         held: Held<'_>,
         name: &str,
@@ -157,7 +157,7 @@ impl Store {
     }
 
     /// [`Store::append_held`] for several events, in one transaction.
-    pub fn append_held_all(
+    pub(crate) fn append_held_all(
         &self,
         held: Held<'_>,
         events: &[(String, Value)],
@@ -173,7 +173,7 @@ impl Store {
     /// [`Store::append_held_all`] with `yardd`'s notice `notice` written in
     /// the same transaction ([`Store::yardd_notice`]): both land or neither
     /// does.
-    pub fn append_held_all_noticing(
+    pub(crate) fn append_held_all_noticing(
         &self,
         held: Held<'_>,
         events: &[(String, Value)],
@@ -193,7 +193,7 @@ impl Store {
     /// and the event to append, or `None` to append nothing. An edit of the
     /// ticket commits wholly before it, and `start` reads the new text, or
     /// wholly after.
-    pub fn append_held_at_start<T>(
+    pub(crate) fn append_held_at_start<T>(
         &self,
         held: Held<'_>,
         start: impl FnOnce(
@@ -217,7 +217,7 @@ impl Store {
     /// either way. An event another connection commits before the transaction
     /// starts is among the events `decide` reads; one it commits after waits
     /// for the write lock and lands after this append.
-    pub fn append_held_if(
+    pub(crate) fn append_held_if(
         &self,
         held: Held<'_>,
         decide: impl FnOnce(&[EventRow]) -> Result<Option<(String, Value)>, StoreError>,
@@ -227,7 +227,7 @@ impl Store {
 
     /// [`Store::append_held_if`], and `then` with the event appended, in
     /// the same transaction.
-    pub fn append_held_if_then(
+    pub(crate) fn append_held_if_then(
         &self,
         held: Held<'_>,
         decide: impl FnOnce(&[EventRow]) -> Result<Option<(String, Value)>, StoreError>,
@@ -246,7 +246,7 @@ impl Store {
     /// reads the record inside it. When `check` refuses, nothing is written
     /// and the call fails with [`StoreError::Refused`]. For a role's write
     /// that depends on the record, made without the claim (`yard adopt`).
-    pub fn append_events_if(
+    pub(crate) fn append_events_if(
         &self,
         ticket: TicketId,
         check: impl FnOnce(&[EventRow]) -> Result<(), String>,
@@ -392,7 +392,7 @@ impl Store {
 
     /// The `seq` of `ticket`'s latest park, unpark, close or reopening, 0
     /// for none: its place in the build-slot order ends when this changes.
-    pub fn last_stop_change(&self, ticket: TicketId) -> Result<i64, StoreError> {
+    pub(crate) fn last_stop_change(&self, ticket: TicketId) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
             "SELECT COALESCE(MAX(seq), 0) FROM events WHERE ticket_id = ?1
              AND name IN ('parked', ?2, 'close.requested', 'ticket.closed', 'ticket.reopened')",
@@ -406,7 +406,7 @@ impl Store {
     /// `after_merge.worktree_removed` has come since. Read from the partial
     /// index `events_worktrees` alone, never from the events themselves, so
     /// the dispatcher can ask on every tick (t-1748).
-    pub fn tickets_with_worktrees(&self) -> Result<Vec<TicketId>, StoreError> {
+    pub(crate) fn tickets_with_worktrees(&self) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT ticket_id FROM events INDEXED BY events_worktrees
              WHERE name IN ('placed', 'claim.done', 'worktree.rerooted',
@@ -470,6 +470,28 @@ impl Store {
                 })
             })
             .collect()
+    }
+
+    /// The pass currently running for the ticket.
+    pub fn latest_pass(&self, ticket: TicketId) -> Result<RunId, StoreError> {
+        Ok(RunId(self.conn.query_row(
+            "SELECT id FROM runs WHERE ticket_id = ?1 ORDER BY id DESC LIMIT 1",
+            params![ticket.0],
+            |row| row.get(0),
+        )?))
+    }
+
+    /// Whether `before` is the immediately preceding pass of `ticket`.
+    pub fn consecutive_passes(
+        &self,
+        ticket: TicketId,
+        before: RunId,
+        current: RunId,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE id = ?2 AND ticket_id = ?1) AND NOT EXISTS(SELECT 1 FROM runs WHERE ticket_id = ?1 AND id > ?2 AND id < ?3)",
+            params![ticket.0, before.0, current.0], |row| row.get(0),
+        )?)
     }
 
     /// Every ticket's events from `since` on, oldest first.

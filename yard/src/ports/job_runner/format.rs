@@ -27,17 +27,17 @@ use super::live::CHECK_ID;
 
 /// The file in a job dir holding the one line a failed format run left,
 /// which the job's log ends with.
-pub const FORMAT_NOTE: &str = "format";
+pub(crate) const FORMAT_NOTE: &str = "format";
 
 /// How long the format command may run before it is killed.
-pub const FORMAT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+pub(crate) const FORMAT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// How long one git command here may run before it is killed.
 const GIT_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
 /// The worktree's head now, if git can tell. Read before the model's
 /// session starts, so [`run`] knows whether the job made a commit.
-pub fn head(worktree: &Path) -> Option<String> {
+pub(crate) fn head(worktree: &Path) -> Option<String> {
     let output = git(worktree, &["rev-parse", "--verify", "HEAD"]).ok()?;
     output
         .status
@@ -51,7 +51,7 @@ pub fn head(worktree: &Path) -> Option<String> {
 /// [`CHECK_ID`], so what it starts is ended with the job (t-1959); `None`
 /// leaves it unset. `None` as the result when all went well; otherwise the
 /// one line the job's log ends with.
-pub fn run(
+pub(crate) fn run(
     command: &str,
     worktree: &Path,
     started: Option<&str>,
@@ -82,12 +82,12 @@ pub fn run(
 }
 
 /// Write `line` to the job dir's [`FORMAT_NOTE`].
-pub fn keep_note(dir: &Path, line: &str) -> io::Result<()> {
+pub(crate) fn keep_note(dir: &Path, line: &str) -> io::Result<()> {
     super::supervise::write_atomic(&dir.join(FORMAT_NOTE), &format!("{line}\n"))
 }
 
 /// The job dir's [`FORMAT_NOTE`], if a format run left one.
-pub fn read_note(dir: &Path) -> Option<String> {
+pub(crate) fn read_note(dir: &Path) -> Option<String> {
     fs::read_to_string(dir.join(FORMAT_NOTE))
         .ok()
         .map(|line| line.trim_end().to_string())

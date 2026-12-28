@@ -181,12 +181,19 @@ pub enum CheckCommand {
 #[derive(Debug, Clone, clap::Args, Serialize, Deserialize)]
 pub struct CardArgs {
     #[command(subcommand)]
-    pub command: CardCommand,
+    pub(crate) command: CardCommand,
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum CardCommand {
+pub enum PageCommand {
+    /// Validate a page and print its text form without running queries.
+    Check { file: PathBuf },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CardCommand {
     /// Run the checks `yard post --card` runs on a card file, posting
     /// nothing, and print the card's text form.
     Check {
@@ -243,7 +250,7 @@ pub enum PipelineCommand {
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ExportCommand {
+pub(crate) enum ExportCommand {
     /// For each open ticket of the repo: push its saved head to its branch,
     /// write its blockers, park, decisions and notes as one comment on its
     /// issue, and put back a process label the old tools read. Refuses, and
