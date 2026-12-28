@@ -813,6 +813,10 @@ fn shown(config: &Config, key: &Key) -> String {
                     repo.deep_paths.iter().cloned().map(Into::into).collect(),
                 ))
                 .unwrap_or_default(),
+                "open_pr_limit" => repo
+                    .open_pr_limit
+                    .map(|n| n.to_string())
+                    .unwrap_or_default(),
                 "split_lines" => repo.split_lines.to_string(),
                 "merge_method" => written(&toml::Value::String(
                     match repo.merge_method {
