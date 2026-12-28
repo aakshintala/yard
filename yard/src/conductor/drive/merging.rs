@@ -608,13 +608,8 @@ impl Conductor<'_> {
             None => Resolution::default(),
         };
         let measured = measure(&resolution, &follow_up.files, &self.settings().merge());
-        let skip = after_clean_repeat
-            && self.settings().merge_skip_repeat()
-            && measured.full_after_clean_repeat.is_none();
-        let (full, skipped) = match skip {
-            true => (None, measured.full),
-            false => (measured.full, None),
-        };
+        let (full, skipped) =
+            measured.after_repeat(after_clean_repeat && self.settings().merge_skip_repeat());
         Ok(Some(Event::MergeResolved {
             commit: head.clone(),
             conflicted: resolution.conflicted,

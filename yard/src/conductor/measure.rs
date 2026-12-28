@@ -50,6 +50,20 @@ pub struct Measured {
     pub(crate) full_after_clean_repeat: Option<Full>,
 }
 
+impl Measured {
+    /// `merge.resolved`'s `full` and `skipped`, `skip` when this is a
+    /// conflict repair after a clean repeat in a repo that sets
+    /// `merge_skip_repeat`. What stays full then does so even where the
+    /// repo's own limit is higher.
+    pub(crate) fn after_repeat(&self, skip: bool) -> (Option<Full>, Option<Full>) {
+        match (skip, self.full_after_clean_repeat) {
+            (false, _) => (self.full, None),
+            (true, Some(still)) => (self.full.or(Some(still)), None),
+            (true, None) => (None, self.full),
+        }
+    }
+}
+
 /// The added lines past which a conflict repair is read in full even after
 /// a clean repeat review.
 const REPEAT_ADDED_LINES: u32 = 100;
@@ -225,6 +239,18 @@ mod tests {
             assert!(measured.full.is_some());
             assert_eq!(measured.full_after_clean_repeat, full);
         }
+    }
+
+    #[test]
+    fn after_a_clean_repeat_over_100_added_lines_is_full_under_a_higher_limit() {
+        let config = MergeMeasure {
+            limit: 200,
+            ..MergeMeasure::default()
+        };
+        let repair = resolution(vec![file("a", true, 101, 0)], &[]);
+        let measured = measure(&repair, &[], &config);
+        assert_eq!(measured.after_repeat(true), (Some(Full::Added), None));
+        assert_eq!(measured.after_repeat(false), (None, None));
     }
 
     /// The job's commits after its merge count their lines under the same
