@@ -288,6 +288,25 @@ fn reminding(h: &Harness) -> (i64, [i64; 2]) {
 }
 
 #[test]
+fn a_failed_handed_up_reminder_batch_restarts() {
+    let h = cheap();
+    h.jobs.resumable();
+    let (id, both) = reminding(&h);
+    h.store.hand_up_activation(id, "A ruling.").unwrap();
+    for reminder in both {
+        h.store
+            .close_commitment(reminder, CommitmentState::Done, None)
+            .unwrap();
+    }
+    end(&h, id, true);
+    let (normal, _) = following(&h);
+    end(&h, normal, false);
+    let [restart] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(restart).retry_of, Some(normal));
+    assert_eq!(h.jobs.resumed().len(), 1);
+}
+
+#[test]
 fn a_hand_up_from_a_batch_with_nothing_left_open_still_runs() {
     // Closed before the run ends, and after its end queued the next one.
     for before_the_end in [true, false] {
