@@ -144,6 +144,7 @@ One table per moved role, in `roles.d` (below, "Where a role's table lives"). A 
 | `compaction_hooks` | `true` | Whether the role's harness runs the two compaction hooks of section 10. `false` applies the rule there for a harness that cannot |
 | `wake_cache` | none | `[roles.<name>.wake_cache]` sets `5m` or `1h` by `reminder`, `alert`, `status`, `post`, `topic`, `wake_on`, or `park.<reason>`; an omitted key uses `prompt_cache`, never `post` for `topic`. Unknown keys, park reasons and values fail config load. The key is this run's wake, independent of its model (section 6) |
 | `prompt_cache` | unset, which is `"1h"` | `"5m"` or `"1h"`: the lifetime of the prompt cache a role's Claude Code activations write. `"5m"` sets `FORCE_PROMPT_CACHING_5M=1` on each of them, fresh and resumed; unset or `"1h"` sets nothing, so the harness keeps its one-hour cache (section 6, "The cache lifetime"). Refused at config load when the value is another, or when no model in the role's `model` step runs on `[harness.claude]`. Each activation's row records the lifetime it ran with (section 6, "Recorded per activation"), and a resume is judged by it: `5m` is 5 minutes, `1h` the harness's `cache_ttl_minutes` (pipeline.md section 4) |
+| `keep_cache_warm_minutes` | unset, which is off | How long after the role's last session `yardd` keeps its fixed part cached (section 6, "Keeping the fixed part cached"). `0` is refused at config load |
 | `restore_posts_max_bytes` | `12000` | Budget for the newest posts of the session's subject put back after a compaction (section 10) |
 | `headlines_max_bytes` | `3000` | Budget for headlines of what the role's other sessions wrote (section 10) |
 | `journal_max_bytes` | `4000` | Budget for the role's newest journal lines in a brief (section 10) |
@@ -398,6 +399,8 @@ A `repo` decision's state is derived from the store, not stored:
 | `replaced` | A later decision that stands names it in `replaces`: a minor one, or a major one once ratified | No |
 
 A live decision is in brief part 7 of every activation on the repo (section 3), on the role sheet (below, "What the owner sees") and in the self-improvement run's inputs (section 4). A `lapsed` decision stays live: its rule is in no document yet, so dropping it would lose it. It leaves only when a new decision replaces it with a new document ticket.
+
+A split closes its ticket, but the rule that ticket was to write is still coming. So in the transaction that files the slices, `yardd` moves the `doc_ticket` of each live `repo` decision naming the parent to one slice: the first whose body names the decision's post id (`P-<id>`), else the first whose body names its document, as the path from the repo root, else the last in build order. The slice's own body is read, not the parent's problem copied under it. The decision's text and ratification stay, and it is recorded when that slice merges. A decision that is not live at the split, such as one awaiting its ratifier, keeps the parent.
 
 ### Minor and major decisions
 
@@ -675,9 +678,9 @@ trigger's ticket.
 
 Commitments open before this followed the new rules without being added again.
 
-### The shared sweep (t-2202 and t-2203, slices 1 and 2 of t-2194; P-14338)
+### The shared sweep (t-2202, t-2203 and t-2204; t-2194; P-14338)
 
-One session handles the stopped tickets, reminders and alerts that wait for a
+One session handles the stopped tickets, role asks, reminders and alerts that wait for a
 role, so ten small matters do not cost ten starts. Two keys of `[roles]` set it:
 
 | Key | Default | Meaning |
@@ -685,14 +688,21 @@ role, so ten small matters do not cost ten starts. Two keys of `[roles]` set it:
 | `sweep_minutes` | `0`; the shipped config sets `15` | Minutes between boundaries, on the clock (:00, :15, :30, :45). `0` turns the shared sweep off: alerts and timed reminders keep their own 10-minute sweeps (above), an event reminder starts when it fires, and a stopped ticket when it stops |
 | `sweep_max_members` | `10` | Members of one session at most |
 
-The app and `yard status` do not yet show that a stop waits for the sweep, or
-its time (point 5 of P-14338): slice 3, t-2204, builds that (not built).
+The app's ticket page and `yard status` show an eligible stop as waiting for the
+sweep, when it began waiting, and the boundary due. A frozen member waiting to
+launch keeps its boundary, even when overdue. A lifted or closed stop, a stop
+whose run started, and one that exhausted its two clean runs show no sweep wait.
+With the shared sweep off, no stop shows a sweep wait.
 
 **What waits.** Timed reminders, event reminders (each match of a repeating one
 is a member of its own), the alerts that Alert sweeps batches, and stopped
 tickets (parks) whose taker is the role, from the stop or from the move that gave
 it to the role. A ticket waits once: a newer stop takes the older one's place and
-keeps the time it began waiting.
+keeps the time it began waiting. A role's `post` or `alert` that
+asks another role for an answer waits too: the existing concern, subscription,
+`--fyi`, budget and attached-session rules still decide who owes it an answer.
+Each recipient has its own membership. A matching `wake_on` does not bypass the
+sweep for that recipient's ask; unrelated matches keep their own starts.
 
 **What starts at once.** The owner's posts, answers and decisions, and a reminder
 one of them fires; a decision to ratify; a reminder added with `--on-time`; the
@@ -702,7 +712,8 @@ role's second review, with its reminder. Of stops: one of an urgent ticket, one
 with the reason `denied`, one that an owner's post brings, and one whose `--until`
 can no longer fire. A ticket made urgent while its stop waits, for a boundary or
 in a part not yet started, starts that stop's own run then, and the stop leaves
-the sweep. Posts from roles, `wake_on` matches, status notes and `improve` start as they did.
+the sweep. Answers and decisions, including a decision to ratify, stay immediate.
+Other `wake_on` matches, status notes and `improve` start as they did.
 
 **A boundary.** `yardd` freezes what began waiting at or before it, the longest
 waiting first, in parts of at most `sweep_max_members`, and queues one `due`
@@ -724,7 +735,7 @@ Reminder sweeps leaves what does not fit to the next boundary; here that would
 be 15 minutes more for each full brief.
 
 **The run** treats each member on its own: a reminder is closed with `done` or
-`drop`, an alert is answered with `--reply-to`, a stopped ticket is unparked,
+`drop`, an alert or role ask is answered in its own thread with `--reply-to`, a stopped ticket is unparked,
 answered, moved or closed, or left with the reason written on it, and what it decides about a
 ticket is written on that ticket. A session is never resumed or restarted. After
 a compaction the part is put back whole.
@@ -735,7 +746,10 @@ second clean run that leaves it starts nothing more. An alert then stays open an
 follows its own time to the owner; a reminder stays `fired`, for the 24-hour
 missed rule; a stopped ticket stays parked and follows the stale and 24-hour rules
 (parks.md section 4). The two runs are counted for each stop event and role, so a
-new stop, or a move to another role, waits for a sweep again. A repeating reminder's fire is delivered by the first clean run.
+new stop, or a move to another role, waits for a sweep again. A role ask is
+no longer open for a recipient after its reply to that post, after the thread
+is settled, or after its ticket closes; otherwise two clean runs leave it on
+the board without another start. A repeating reminder's fire is delivered by the first clean run.
 
 **One member that needs `model`.** `yard activation hand-up --only <item> --why
 <line>` (`C-<n>`, `P-<n>` or `t-<n>`, repeatable) moves the named members of a cheaper run
@@ -748,15 +762,15 @@ is a plain hand-up.
 **The record.** `role_batches` keeps each part's role, boundary, number, whether
 it is for `model`, its member count at launch and how it ended;
 `role_batch_members` its members and which of them a run was launched with; `fire_waits` the matches
-waiting and `stop_waits` the stopped tickets waiting. The cost of a
+waiting, `post_waits` the asks waiting per recipient, and `stop_waits` the stopped tickets waiting. The cost of a
 part is the sum of its runs' `activations.cost_usd`, and `yard activation show`
 prints it with the member count. A run's tokens count in equal shares to the
 budgets of the members it was launched with; one that left before the launch
-takes none. The run's `wake_reason` is `reminder`, `alert` or `park.<reason>` when
+takes none. The run's `wake_reason` is `reminder`, `alert`, `post` or `park.<reason>` when
 all its members have that one key and `sweep` when they are mixed; `sweep` has no `wake_cache`
 key and uses `prompt_cache`.
 
-Turning the sweep off starts each waiting match and stop at once and gives the waiting
+Turning the sweep off starts each waiting ask, match and stop at once and gives the waiting
 reminders and alerts to their own sweeps. Parts already queued still run.
 
 A post from `owner` wakes the role (spec 4.8), and it is how the owner asks for a change to the role's lessons or commitments (section 2, "What the owner sees").
@@ -829,6 +843,8 @@ Resuming is the rule since section 10. What the evidence measured, 116k to 167k 
 
 It does not post status that restates what the console shows: ticket states, parks, merges, CI results, which lanes run. `yard guide channel` says: "Post only when you add something. Do not acknowledge, and do not restate agreement or which side you are on: a post that says only that you agree is not posted." Next to it, it names `yard activation end --settled` (section 3, How an activation ends) as the way to end settled on a post the role has nothing to add to. Every subscriber but the writer gets each post, and a post that names a role to act starts it (console-api.md, Who gets a post): it asks one question whose answer changes what the writer does next, or makes one request the reader can act on. "Agreed?", "anything else?", "let me know" and "OK to proceed?" on something the role may already do are not questions: it acts. A reply that gives what the other asked for adds something, since the asker waits on it: a ruling, a ratification, a fix someone waits on, or "done" or "blocked" on work it was handed. A reply to the owner answers its first line and stops once answered: 3 sentences or 400 characters for a question or remark. It runs longer only when the owner asks for detail, options or discussion, or a decision needs its choices argued. It leaves out how a thing was found, what was ruled out and other open work; one closing line may name that work, and the owner asks (`briefs/guides.md`, Posting). Roots stamped with an activation and with no `reply_to` are counted per day (section 9).
 
+When the owner is waiting and an answer needs a job, a build or anything over about two minutes, the role first posts one short reply with what is already known and what is being measured, then does the work. This reply is an exception to the ban on acknowledgements: it tells the waiting owner what to expect, not merely that the role agrees.
+
 A role that names a role on a plain post says which it means (t-1466): `--ask <role>` when it must act or answer, `--fyi <role>` when it only needs to know, since a status update sent as a request starts a paid run that has nothing to do. `--to <role>` is refused there, and so is a reply that names nobody and would reach nobody, except in a thread whose root `yardd` wrote, where the reply is the record of what the role did (D-1466-1; console-api.md, Who gets a post).
 
 ### How an activation ends
@@ -898,7 +914,7 @@ The facts pack. `yardd` assembles it from the store when the brief is built, so 
 | Merge holds | Each held ticket, who held it, since when and why |
 | Parked (taken by a role) | Each other parked ticket with its park line: reason, taker, since when, cause; marked "stopped by the owner" when it is a `stopped` park whose stop the owner or admin made, not a role or `yardd`; and, when an owner's decision on its ticket was recorded after the park began, with that decision's first line, or, for a record for another recorder only, its id and recorder and none of its words (D-1452-1) |
 | Open milestone gates | Each open gate ticket an import made, with the count of open tickets behind it |
-| Stopped or failed the same way twice or more (7 days) | An open ticket that parked with one reason, wrote one `*.failed` or `ci.tests_failed` event, or stopped on spend, two or more times in 7 days, with the count and the reason of each of its newest 3 stops or failures, or "no reason recorded"; a repeated park or spend stop carries the marks of a parked ticket's line, read at its newest park of that reason |
+| Stopped or failed the same way twice or more (7 days) | An open ticket that parked with one reason, wrote one `*.failed` or `ci.tests_failed` event, or stopped on spend, two or more times in 7 days, with the count and the reason of each of its newest 3 stops or failures, or "no reason recorded"; a repeated park or spend stop carries the marks of a parked ticket's line, read at its newest park of that reason. A `wip.failed` whose error is GitHub's refusal of a workflow change (`refused_for_workflows`) is left out of the count and the reasons, since the ticket goes on with it (parks.md section 3); any other `wip.failed` gives git's cause, the text after its first ` failed: `, not the push command |
 | Cost | "As expected: leave cost out of the note.", with no figures, unless cost is news (below). Then, for the last 24 hours and as a daily average of the 7 days before: spend, tickets merged, spend per merged ticket and fix rounds per merged ticket, then spend by kind of job and by model for both periods, the largest increase first; a period with no merges says nothing merged |
 | Merged since the last note | Each ticket of the repo merged since the last settled note (or the last 7 days, for the first), with its summary, or its title when it has none; the `visible` ones are marked and come first. Yard keeps no deploy record, so merged-not-deployed is read as merged since the owner last saw a note |
 | Running now | Each running ticket with its title, step, time in that step and count of failed rounds, and each round's step and reason: the failed tests or checks (for a local check that names no test, the compiler errors, format diffs, lints and scans its log names), or the first line of each of that round's findings, or "no reason recorded" |
@@ -1139,6 +1155,13 @@ The cache lifetime for a Claude Code activation is 1 hour by default, and a role
 Cheaper models by wake. A role may name a cheaper model for wakes that need less, such as a reminder that only checks whether something merged (`wake_models`, section 1; which model a run takes, section 10, "The model of a session"). A session that moves up to the role's `model` starts fresh, so it pays one full brief's cache write.
 
 The cost of the choice. A 5-minute cache write costs 1.25 times the input price and a 1-hour write 2 times, so `"5m"` is cheaper for every write it covers. It costs more only when a session is resumed 5 to 60 minutes after it last ran, or when no run of the role has touched the fixed part for 5 minutes: then the 5-minute write is paid again where the 1-hour entry would have been read. Measured on the coordinator over 48 hours to 12-23: cache writes were about 60% of its cost on Opus 5.6, runs averaged 1.2 minutes, and replaying the period with those misses counted gave an estimated net saving of $7. Checked by hand on Claude Code 2.1.356 with a subscription login: with `FORCE_PROMPT_CACHING_5M=1` set, all cache writes are reported as `ephemeral_5m_input_tokens`, and the harness's own cost figure uses the lower rate.
+
+Keeping the fixed part cached (t-2267). A role with `keep_cache_warm_minutes` has its 5-minute entry read again before it lapses, which costs a cache read in place of the next session's write. At each tick, for each role and model with a session in the window, `yardd` sends one request when nothing has used the entry for four and a half minutes. A use is a session's model request, read from its session log, or an earlier request of this kind; a running session that asks its model nothing, as during a long command, uses nothing. A session whose log holds no request yet counts from its end, or from its start while it runs. The request runs as a session of the role does (model, tools, settings, fixed part as the system prompt), with the one message `Reply with OK.`, one turn, no saved session, no token or activation id, and a `PreToolUse` hook that refuses every tool. The tools stay defined, since removing them would change the cached prefix.
+
+- Only a model the role's `model`, `wake_models` or `owner_threads` entries still name, whose sessions in the window include one that ran with `prompt_cache = "5m"`, is warmed: a 1-hour entry needs no help.
+- Nothing is sent while activations are held, or while the model's quota is one an activation may not launch on (models.md, sections 2 and 3).
+- It is no activation: it has no row among them, and counts in no activation limit, session count or board. `yard activation cost` prints a `<role> <day> cache warm-ups <n> failed <n> cost $<x>` line of its own.
+- A request that fails, or runs past a minute, is recorded as failed and logged. It raises no alert and does not count towards the startup-failure hold.
 
 The cached block. On Claude Code the fixed part (parts 1 to 3 and the authority file) is not in the first prompt: it is the session's appended system prompt, so a breakpoint falls at its end and the next activation of the role, on any subject, reads it from the cache. The first prompt is the rest of the brief. Measured on a lane: with the fixed part in the prompt, every activation wrote about 9,100 tokens of it to the cache again; in the system prompt, a second subject wrote 2,732 tokens in all. A resume keeps the system prompt its session started with. Another harness gets the fixed part first in its prompt, as before. The launch, the material it leaves out, and why the default cache lifetime is 1 hour are in harness.md, "An activation's launch".
 
@@ -1586,7 +1609,7 @@ Whatever is not in a session's context can be looked up, and the brief says wher
 
 - `yard search <words> [--kind post|decision|journal|lesson|commitment] [--role <r>] [--ticket <id>] [--since <n>h|d]`: full-text search (SQLite FTS5) over the text of those records, newest first, 50 rows unless `--limit`.
 - `yard ticket show <ticket> --short` prints the ticket line and revision, blockers, holds and current wait, the last stop, last ticket edit and up to three recent event names and times, without its body. It points to the full ticket. The JSON value remains the full ticket, with or without `--short`.
-- `yard query "<select>"`: one read-only `SELECT` over the tables `yard query --schema` lists: `posts`, `topics`, `decisions`, `events`, `tickets`, `commitments`, `lessons`, `journal`, `activations`, `sessions`, `misses`, and `jobs`, whose `reason` says why a job failed (pipeline.md, Why a job failed) and whose `review_nonce` reads as NULL. It runs on a read-only connection whose authorizer refuses every other statement and table; `tokens` and the identity tables are never listed. At most 500 rows and 5 seconds. Only a role's or the owner's token may run it; a lane's is refused. An authorizer allows or refuses a table and cannot filter rows, so a role's query reads the journal only through the view `journal_own`, which `yardd` defines on that connection as the caller's rows; a read of `journal` that does not come through the view is refused. `yard search` filters journal lines the same way. A role's `decisions` is also a view, of the same name, which holds none of the words of a record for another recorder only (identities.md section 4a); `main.decisions` is refused. A query that fails to prepare on an unknown column is retried with query-only aliases: posts `text` (body), `ticket_id` (ticket), `created_at` (at), `author` and `from_role` (sender), `recipient` (addressee), `topic_id` (topic); events `id` (seq), `ticket` (ticket_id), `kind` and `type` (name), `data` (payload), `ts` and `created_at` (at); jobs `ticket` and `ticket_id` (the integer ticket number in its key, or NULL), `status` (state), `finished_at` (ended_at); tickets `status` (state), `issue` (github_issue); decisions `ticket` (ticket_id), `body` (text); findings `text` (body), `status` (state); reviews `ticket` (ticket_id); journal_own `ticket_id` (ticket). The first attempt preserves existing queries, including `SELECT *` and joins; both attempts share the deadline and the same access rules. The schema and unknown-column errors show aliases beside their stored names. A retry that needs an alias refuses a quoted whole ticket ID such as `'t-1815'`, asking for the integer instead; a pattern such as `'t-1815-%'` is not an ID. Stored columns do not change. A query that fails on an unknown column prints, after the error, the columns of each listed table its text names, in the form `--schema` prints; one that names no listed table, that fails on an unknown table, or that reads a table that is not listed (`sqlite_master`) prints one line with the names of the tables. The names are the ones `--schema` shows that caller, so a wrong guess costs one retry and no identity table is ever named there; the refusal of an identity table, and every other refusal and error, adds none (t-1798).
+- `yard query "<select>"`: one read-only `SELECT` over the tables `yard query --schema` lists: `posts`, `topics`, `decisions`, `events`, `tickets`, `commitments`, `lessons`, `journal`, `activations`, `sessions`, `misses`, and `jobs`, whose `reason` says why a job failed (pipeline.md, Why a job failed) and whose `review_nonce` reads as NULL. It runs on a read-only connection whose authorizer refuses every other statement and table; `tokens` and the identity tables are never listed. At most 500 rows and 5 seconds. Only a role's or the owner's token may run it; a lane's is refused. An authorizer allows or refuses a table and cannot filter rows, so a role's query reads the journal only through the view `journal_own`, which `yardd` defines on that connection as the caller's rows; a read of `journal` that does not come through the view is refused. `yard search` filters journal lines the same way. A role's `decisions` is also a view, of the same name, which holds none of the words of a record for another recorder only (identities.md section 4a); a role's query reads `main.decisions` only where it names no column of it, so `main.decisions` with any column named is refused, while a count or a join on no column is allowed (the view holds every row, so the count tells nothing new). `journal`, `session_runs` and `session_events` are refused outside their views whether or not a column is named. A query that fails to prepare on an unknown column is retried with query-only aliases: posts `text` (body), `ticket_id` (ticket), `created_at` (at), `author` and `from_role` (sender), `recipient` (addressee), `topic_id` (topic); events `id` (seq), `ticket` (ticket_id), `kind` and `type` (name), `data` (payload), `ts` and `created_at` (at); jobs `ticket` and `ticket_id` (the integer ticket number in its key, or NULL), `status` (state), `finished_at` (ended_at); tickets `status` (state), `issue` (github_issue); decisions `ticket` (ticket_id), `body` (text); findings `text` (body), `status` (state); reviews `ticket` (ticket_id); journal_own `ticket_id` (ticket). The first attempt preserves existing queries, including `SELECT *` and joins; both attempts share the deadline and the same access rules. The schema and unknown-column errors show aliases beside their stored names. A retry that needs an alias refuses a quoted whole ticket ID such as `'t-1815'`, asking for the integer instead; a pattern such as `'t-1815-%'` is not an ID. Stored columns do not change. A query that fails on an unknown column prints, after the error, the columns of each listed table its text names, in the form `--schema` prints; one that names no listed table, that fails on an unknown table, or that reads a table that is not listed (`sqlite_master`) prints one line with the names of the tables. The names are the ones `--schema` shows that caller, so a wrong guess costs one retry and no identity table is ever named there; the refusal of an identity table, and every other refusal and error, adds none (t-1798).
 - `yard find "<question>" [--ticket <id>] [--repo <r>]` (t-2099): one question, answered by a cheap model, `claude-haiku-5-5`, so the asking session pays only for the answer. It runs in the caller's `yard` command: the model works in a fresh clone at `origin/<base_branch>` of the repository the command is run in (else yardd's clone of `--repo`, or of its only repo, both of which yardd names to a caller with no config; with none, the records alone). Run in a clone of a repository no config names, the find is refused. With neither `origin/<base_branch>` nor a local `<base_branch>` there, the find is refused: nothing else is read for it. The model has no user or project settings, tools that read files of that clone, and of the shell only `yard ticket show`, `read`, `search` and `query`, under `YARD_DELEGATED=1` and with the caller's config, if it has one. It has 180 seconds. The answer is at most 1,500 characters: what was found, each line it rests on as `<path>:<line>`, `t-<n>`, `post:<id>` or `decision:<id>` with the line quoted, and the commit read. `yard` checks each file quote against the clone, puts its line number right and drops one the file does not hold; quotes of records are not checked. With no line left it says "not found". An answer is a pointer, not a source: before a ruling the session reads the quoted lines itself. Who may ask is who may `yard query`; a lane is refused. Its cost is on its own record and does not count against the role's day.
 - Each find is recorded with its question, answer, sources, cost, time and size. `yard find --uses` lists the last 50, newest first, a role its own (an answer may quote its journal) and the owner all, each with whether the session then read a source anyway: a tool call after the find, in the log of the asking harness session or activation, that opens the file (a read tool, a grep of it, or `cat`, `sed`, `head`, `tail`, `nl`, `awk`, `less`, `more`, `bat`, `grep`, `rg` or `git show` naming it), or the ticket, post or decision (`yard ticket show` or `yard read`, a ticket as `7` or `t-7`). A path that is only printed or searched for does not count. A session with no log yet says so. The trial is one day of use and 30 answers compared with their sources; more than 2 wrong and the command is removed.
 

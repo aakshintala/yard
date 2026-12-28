@@ -1362,13 +1362,13 @@ CREATE TABLE role_alerts (
     closed_by TEXT
 , away TEXT, reminded_at INTEGER) STRICT;
 
-CREATE TABLE "role_batch_members" (
-    batch         INTEGER NOT NULL REFERENCES role_batches(id),
-    kind          TEXT NOT NULL CHECK (kind IN ('reminder', 'fire', 'alert', 'stop')),
-    item          INTEGER NOT NULL,
+CREATE TABLE role_batch_members (
+    batch INTEGER NOT NULL REFERENCES role_batches(id),
+    kind TEXT NOT NULL CHECK (kind IN ('reminder', 'fire', 'alert')),
+    item INTEGER NOT NULL,
     waiting_since INTEGER NOT NULL,
-    handed        INTEGER NOT NULL DEFAULT 0 CHECK (handed IN (0, 1)),
-    launched      INTEGER NOT NULL DEFAULT 0 CHECK (launched IN (0, 1)),
+    handed INTEGER NOT NULL DEFAULT 0 CHECK (handed IN (0, 1)),
+    launched INTEGER NOT NULL DEFAULT 0 CHECK (launched IN (0, 1)),
     PRIMARY KEY (batch, kind, item)
 ) STRICT;
 
@@ -1676,13 +1676,6 @@ CREATE TABLE status_preps (
     by    TEXT    NOT NULL,
     at    INTEGER NOT NULL,
     note  INTEGER REFERENCES status_notes (id)
-) STRICT;
-
-CREATE TABLE stop_waits (
-    ticket        INTEGER PRIMARY KEY REFERENCES tickets(id),
-    stop          INTEGER NOT NULL,
-    role          TEXT NOT NULL,
-    waiting_since INTEGER NOT NULL
 ) STRICT;
 
 CREATE TABLE subscriptions (

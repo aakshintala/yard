@@ -33,6 +33,8 @@ pub(crate) enum Measure {
     /// Rows of event content read into Rust: at most 20% more, so a history
     /// loaded whole and filtered there shows.
     EventRows,
+    /// A GET must not prepare any store write, even an empty DELETE.
+    Writes,
 }
 
 /// One case known to break the bound, and the open ticket that fixes it.
@@ -45,6 +47,8 @@ pub(crate) struct Exception {
     pub ticket: &'static str,
     /// The reads that grow.
     pub reads: &'static str,
+    /// A write exception permits only this table, never arbitrary store writes.
+    pub write_table: Option<&'static str>,
 }
 
 impl fmt::Display for Exception {
@@ -57,36 +61,453 @@ impl fmt::Display for Exception {
     }
 }
 
+macro_rules! exception {
+    ($operation:expr, $axis:ident, $measure:ident, $ticket:literal, $reads:literal $(, $table:literal)?) => {
+        Exception {
+            operation: $operation,
+            axis: Axis::$axis,
+            measure: Measure::$measure,
+            ticket: $ticket,
+            reads: $reads,
+            write_table: exception!(@table $($table)?),
+        }
+    };
+    (@table) => { None };
+    (@table $table:literal) => { Some($table) };
+}
+
 /// Every known failure, for the dispatcher and the console alike.
 pub(crate) const EXCEPTIONS: &[Exception] = &[
-    Exception {
-        operation: TICK,
-        axis: Axis::ClosedTickets,
-        measure: Measure::Steps,
-        ticket: "t-2434",
-        reads: "`list_tickets` reads every ticket, closed too, many times a tick",
-    },
-    Exception {
-        operation: TICK,
-        axis: Axis::TicketEvents,
-        measure: Measure::Steps,
-        ticket: "t-2435",
-        reads: "`Store::events` loads one ticket's whole history each tick",
-    },
-    Exception {
-        operation: TICK,
-        axis: Axis::TicketEvents,
-        measure: Measure::EventRows,
-        ticket: "t-2435",
-        reads: "`Store::events` loads one ticket's whole history each tick",
-    },
-    Exception {
-        operation: TICK,
-        axis: Axis::EndedJobs,
-        measure: Measure::Steps,
-        ticket: "t-2436",
-        reads: "five statements each scan every job",
-    },
+    exception!(
+        TICK,
+        TicketEvents,
+        Steps,
+        "t-2435",
+        "`Store::events` loads one ticket's whole history each tick"
+    ),
+    exception!(
+        TICK,
+        TicketEvents,
+        EventRows,
+        "t-2435",
+        "`Store::events` loads one ticket's whole history each tick"
+    ),
+    exception!(
+        TICK,
+        EndedJobs,
+        Steps,
+        "t-2436",
+        "five statements each scan every job"
+    ),
+    exception!(
+        "/api/system",
+        TicketEvents,
+        Steps,
+        "t-2613",
+        "lane/running/merging reads load full ticket events through standing and tickets::read"
+    ),
+    exception!(
+        "/api/system",
+        TicketEvents,
+        EventRows,
+        "t-2613",
+        "lane/running/merging reads load full ticket events through standing and tickets::read"
+    ),
+    exception!(
+        "/api/status",
+        TicketEvents,
+        Steps,
+        "t-2613",
+        "host_lanes calls standing twice, loading full ticket events"
+    ),
+    exception!(
+        "/api/status",
+        TicketEvents,
+        EventRows,
+        "t-2613",
+        "host_lanes calls standing twice, loading full ticket events"
+    ),
+    exception!(
+        "/api/tickets",
+        TicketEvents,
+        Steps,
+        "t-2613",
+        "tickets::read_open calls read, loading full ticket events"
+    ),
+    exception!(
+        "/api/tickets",
+        TicketEvents,
+        EventRows,
+        "t-2613",
+        "tickets::read_open calls read, loading full ticket events"
+    ),
+    exception!(
+        "/api/tickets/{id}",
+        TicketEvents,
+        Steps,
+        "t-2613",
+        "tickets::read and detail history rendering each load full ticket events"
+    ),
+    exception!(
+        "/api/tickets/{id}",
+        TicketEvents,
+        EventRows,
+        "t-2613",
+        "tickets::read and detail history rendering each load full ticket events"
+    ),
+    exception!(
+        "/api/topics/{id}",
+        TicketEvents,
+        Steps,
+        "t-2613",
+        "refs ticket state calls tickets::read, loading full ticket events"
+    ),
+    exception!(
+        "/api/topics/{id}",
+        TicketEvents,
+        EventRows,
+        "t-2613",
+        "refs ticket state calls tickets::read, loading full ticket events"
+    ),
+    exception!(
+        "/api/activity",
+        ClosedTickets,
+        Steps,
+        "t-2614",
+        "events_since loads all names/payloads before activity filters names in Rust"
+    ),
+    exception!(
+        "/api/activity",
+        ClosedTickets,
+        EventRows,
+        "t-2614",
+        "events_since loads all names/payloads before activity filters names in Rust"
+    ),
+    exception!(
+        "/api/activity",
+        TicketEvents,
+        Steps,
+        "t-2614",
+        "events_since loads all names/payloads before activity filters names in Rust"
+    ),
+    exception!(
+        "/api/activity",
+        TicketEvents,
+        EventRows,
+        "t-2614",
+        "events_since loads all names/payloads before activity filters names in Rust"
+    ),
+    exception!(
+        "/api/activity?all=1",
+        ClosedTickets,
+        Steps,
+        "t-2614",
+        "events_since loads all names/payloads before activity filters names in Rust"
+    ),
+    exception!(
+        "/api/activity?all=1",
+        ClosedTickets,
+        EventRows,
+        "t-2614",
+        "events_since loads all names/payloads before activity filters names in Rust"
+    ),
+    exception!(
+        "/api/activity?all=1",
+        TicketEvents,
+        Steps,
+        "t-2614",
+        "events_since loads all names/payloads before activity filters names in Rust"
+    ),
+    exception!(
+        "/api/activity?all=1",
+        TicketEvents,
+        EventRows,
+        "t-2614",
+        "events_since loads all names/payloads before activity filters names in Rust"
+    ),
+    exception!(
+        "/api/rounds",
+        ClosedTickets,
+        Steps,
+        "t-2615",
+        "rounds statistics, including parks_since/unassisted/round_models, scan events by name/time"
+    ),
+    exception!(
+        "/api/rounds",
+        TicketEvents,
+        Steps,
+        "t-2615",
+        "rounds statistics, including parks_since/unassisted/round_models, scan events by name/time"
+    ),
+    exception!(
+        "/api/reports",
+        ClosedTickets,
+        Steps,
+        "t-2615",
+        "report_figures reads filed dates, merge figures and parks_since across history"
+    ),
+    exception!(
+        "/api/reports",
+        TicketEvents,
+        Steps,
+        "t-2615",
+        "report_figures reads merge figures and parks_since across event history"
+    ),
+    exception!(
+        "/api/reports",
+        EndedJobs,
+        Steps,
+        "t-2615",
+        "report_figures reads ended jobs joined to runs/tickets/activations"
+    ),
+    exception!(
+        "/api/roles/{name}/activations",
+        ClosedTickets,
+        Steps,
+        "t-2615",
+        "cost_days park-answer statistics scan unrelated unparked-event candidates"
+    ),
+    exception!(
+        "/api/roles/{name}/activations",
+        TicketEvents,
+        Steps,
+        "t-2615",
+        "cost_days park-answer statistics scan unrelated unparked-event candidates"
+    ),
+    exception!(
+        "/api/roles/{name}/activations",
+        EndedJobs,
+        Steps,
+        "t-2615",
+        "cost_days standalone-helper aggregates scan non-helper jobs too"
+    ),
+    exception!(
+        "/api/system",
+        ClosedTickets,
+        Steps,
+        "t-2616",
+        "models queries in store/quota.rs scan events by name"
+    ),
+    exception!(
+        "/api/topics/{id}",
+        ClosedTickets,
+        Steps,
+        "t-2616",
+        "refs::of calls tickets_filed_from, joining tickets to activations"
+    ),
+    exception!(
+        "/api/status",
+        EndedJobs,
+        Steps,
+        "t-2616",
+        "jobs_without_cost/jobs_at_zero scan historical jobs"
+    ),
+    exception!(
+        "/api/sessions/{run}/events",
+        SessionEvents,
+        Steps,
+        "t-2089",
+        "show_session_run loads the whole run before applying after"
+    ),
+    exception!(
+        "/api/sessions/{run}/events",
+        SessionEvents,
+        EventRows,
+        "t-2089",
+        "show_session_run loads the whole run before applying after"
+    ),
+    exception!(
+        "/api/inbox",
+        ClosedTickets,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/inbox",
+        TicketEvents,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/inbox",
+        SessionEvents,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/inbox",
+        EndedJobs,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/direct/{role}",
+        ClosedTickets,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/direct/{role}",
+        TicketEvents,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/direct/{role}",
+        SessionEvents,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/direct/{role}",
+        EndedJobs,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/topics",
+        ClosedTickets,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/topics",
+        TicketEvents,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/topics",
+        SessionEvents,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/topics",
+        EndedJobs,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/topics?state=closed",
+        ClosedTickets,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/topics?state=closed",
+        TicketEvents,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/topics?state=closed",
+        SessionEvents,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/topics?state=closed",
+        EndedJobs,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/topics?state=any",
+        ClosedTickets,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/topics?state=any",
+        TicketEvents,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/topics?state=any",
+        SessionEvents,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/topics?state=any",
+        EndedJobs,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/topics?role=flywheel",
+        ClosedTickets,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/topics?role=flywheel",
+        TicketEvents,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/topics?role=flywheel",
+        SessionEvents,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
+    exception!(
+        "/api/topics?role=flywheel",
+        EndedJobs,
+        Writes,
+        "t-2088",
+        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
+        "live_roots"
+    ),
 ];
 
 /// Hold `operation` to the bound on `axis`: `small` is its work at 1x that
@@ -98,7 +519,7 @@ pub(crate) fn hold(operation: &str, axis: Axis, small: &Taken, large: &Taken) {
     }
 }
 
-fn compare(
+pub(crate) fn compare(
     listed: &[Exception],
     operation: &str,
     axis: Axis,
@@ -107,17 +528,38 @@ fn compare(
 ) -> Result<(), String> {
     let within_a_fifth = |small: usize, large: usize| large * 5 <= small * 6;
     let mut wrong = Vec::new();
-    for (measure, passes) in [
+    let mut measures = vec![
         (Measure::Statements, large.selects <= small.selects),
         (Measure::Steps, within_a_fifth(small.steps, large.steps)),
         (
             Measure::EventRows,
             within_a_fifth(small.event_rows, large.event_rows),
         ),
-    ] {
+    ];
+    if operation != TICK {
+        measures.push((Measure::Writes, small.writes == 0 && large.writes == 0));
+    }
+    for (measure, passes) in measures {
         let entry = listed
             .iter()
             .find(|e| e.operation == operation && e.axis == axis && e.measure == measure);
+        if measure == Measure::Writes
+            && let Some(entry) = entry
+        {
+            for taken in [small, large] {
+                let allowed = entry
+                    .write_table
+                    .and_then(|table| taken.write_tables.get(table))
+                    .copied()
+                    .unwrap_or(0);
+                if allowed != taken.writes {
+                    wrong.push(format!(
+                        "{operation}: Writes outside {:?}: {:?}",
+                        entry.write_table, taken.write_tables
+                    ));
+                }
+            }
+        }
         match (passes, entry) {
             (true, Some(entry)) => wrong.push(format!(
                 "this case passes now, so take it off the exception list: {entry}"
@@ -154,6 +596,7 @@ mod tests {
             measure,
             ticket: "t-1",
             reads: "a read",
+            write_table: None,
         }
     }
 
@@ -176,6 +619,69 @@ mod tests {
         // The first event row loaded is growth too.
         let none = taken(10, 1_000, 0);
         compare(&[], TICK, Axis::EndedJobs, &none, &taken(10, 1_000, 1)).unwrap_err();
+        // GET writes are forbidden even with no growth, including writes in
+        // just the baseline. A tracked write must still occur after its fix.
+        let clean = Taken::default();
+        let write = Taken {
+            writes: 1,
+            write_tables: [("live_roots".into(), 1)].into(),
+            ..Taken::default()
+        };
+        let listed = Exception {
+            operation: "/api/nav",
+            measure: Measure::Writes,
+            write_table: Some("live_roots"),
+            ..entry(Measure::Writes)
+        };
+        for (small, large) in [(&clean, &write), (&write, &clean), (&write, &write)] {
+            assert!(
+                compare(&[], "/api/nav", Axis::EndedJobs, small, large)
+                    .unwrap_err()
+                    .contains("Writes")
+            );
+            compare(
+                std::slice::from_ref(&listed),
+                "/api/nav",
+                Axis::EndedJobs,
+                small,
+                large,
+            )
+            .unwrap();
+        }
+        // A known live_roots defect must never hide another store write,
+        // whether that write replaces it or accompanies it, at either size.
+        for extra in [
+            Taken {
+                writes: 1,
+                write_tables: [("tickets".into(), 1)].into(),
+                ..Taken::default()
+            },
+            Taken {
+                writes: 2,
+                write_tables: [("live_roots".into(), 1), ("tickets".into(), 1)].into(),
+                ..Taken::default()
+            },
+        ] {
+            for (small, large) in [(&extra, &write), (&write, &extra)] {
+                let why = compare(
+                    std::slice::from_ref(&listed),
+                    "/api/nav",
+                    Axis::EndedJobs,
+                    small,
+                    large,
+                )
+                .unwrap_err();
+                assert!(
+                    why.contains("Writes outside") && why.contains("tickets"),
+                    "{why}"
+                );
+            }
+        }
+        assert!(
+            compare(&[listed], "/api/nav", Axis::EndedJobs, &clean, &clean)
+                .unwrap_err()
+                .contains("take it off")
+        );
     }
 
     #[test]
@@ -208,10 +714,20 @@ mod tests {
     #[test]
     fn every_entry_names_a_held_operation_and_a_ticket_once() {
         for (n, entry) in EXCEPTIONS.iter().enumerate() {
-            assert_eq!(entry.operation, TICK, "{entry}");
+            assert!(
+                entry.operation == TICK
+                    || crate::service::console::history_cost_operations()
+                        .contains(&entry.operation.split('?').next().unwrap()),
+                "{entry}"
+            );
             let id = entry.ticket.strip_prefix("t-").unwrap_or_default();
             assert!(id.parse::<u32>().is_ok(), "{entry}");
             assert!(!entry.reads.is_empty(), "{entry}");
+            assert_eq!(
+                entry.write_table.is_some(),
+                entry.measure == Measure::Writes,
+                "{entry}"
+            );
             assert!(
                 !EXCEPTIONS[..n]
                     .iter()

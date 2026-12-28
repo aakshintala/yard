@@ -7,6 +7,7 @@
 //! - https://developers.openai.com/api/docs/models/gpt-6.1-sol
 //! - https://opencode.ai/inference/go/v1/models
 //! - https://platform.claude.com/docs/en/about-claude/pricing
+//! - https://aistudio.google.com/docs/pricing
 //!
 //! Cache writes use the short retention rate. Usage totals lack the per-call
 //! context, time and retention needed for variable rates, so these are estimates.
@@ -133,6 +134,37 @@ const PRICES: &[(&str, Price)] = &[
             cache_write: 12.5,
         },
     ),
+    // Google charges no extra for cache writes today, so these are 0.0 and
+    // a nonzero write is rejected in `cost`. From 12 January 2027 Google
+    // charges 1.25 times the input price for writes on Gemini 4 models; that
+    // rate is not used here. Antigravity reports no cache writes.
+    (
+        "gemini-4-neon",
+        Price {
+            input: 3.0,
+            output: 15.0,
+            cache_read: 0.15,
+            cache_write: 0.0,
+        },
+    ),
+    (
+        "gemini-helium",
+        Price {
+            input: 1.5,
+            output: 7.5,
+            cache_read: 0.075,
+            cache_write: 0.0,
+        },
+    ),
+];
+
+/// Antigravity's effort-suffixed model IDs, with the suffixes each accepts.
+/// Each takes the rate of its base model in `PRICES`.
+const ANTIGRAVITY_EFFORTS: &[(&str, &[&str])] = &[
+    ("claude-opus-5-5", &["-low", "-medium", "-high"]),
+    ("claude-sonnet-5-5", &["-low", "-medium", "-high"]),
+    ("gemini-4-neon", &["-low", "-medium", "-high", "-xhigh"]),
+    ("gemini-helium", &["-low", "-medium", "-high", "-xhigh"]),
 ];
 
 /// The price of a model by its exact name. None for a model with no price.
@@ -140,14 +172,13 @@ pub fn price(model: &str) -> Option<Price> {
     let model = model.split(':').next().unwrap_or(model);
     let model = model.strip_prefix("fiber/").unwrap_or(model);
     let model = model.strip_prefix("codex/").unwrap_or(model);
-    // Antigravity's effort-suffixed Claude IDs use the same published model
-    // rates; Gemini IDs with no published rate remain unknown.
-    for base in ["claude-opus-5-5", "claude-sonnet-5-5"] {
+    // Antigravity's effort-suffixed IDs use the same published model rates.
+    for (base, efforts) in ANTIGRAVITY_EFFORTS {
         if model
             .strip_prefix(base)
-            .is_some_and(|suffix| matches!(suffix, "-low" | "-medium" | "-high"))
+            .is_some_and(|suffix| efforts.contains(&suffix))
         {
-            return PRICES.iter().find(|(m, _)| *m == base).map(|(_, p)| *p);
+            return PRICES.iter().find(|(m, _)| *m == *base).map(|(_, p)| *p);
         }
     }
     PRICES.iter().find(|(m, _)| *m == model).map(|(_, p)| *p)
@@ -179,14 +210,52 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_claude_effort_models_are_priced_and_unknown_gemini_is_not() {
+    fn antigravity_effort_models_are_priced_and_unknown_suffixes_are_not() {
         assert_eq!(price("claude-opus-5-5-high"), price("claude-opus-5-5"));
         assert_eq!(
             price("claude-sonnet-5-5-medium"),
             price("claude-sonnet-5-5")
         );
-        assert_eq!(price("gemini-4-neon-high"), None);
+        for suffix in ["-low", "-medium", "-high", "-xhigh"] {
+            for base in ["gemini-4-neon", "gemini-helium"] {
+                assert_eq!(
+                    price(&format!("{base}{suffix}")),
+                    price(base),
+                    "{base}{suffix}"
+                );
+            }
+        }
         assert_eq!(price("claude-opus-5-5-unknown"), None);
+        assert_eq!(price("gemini-4-neon-unknown"), None);
+    }
+
+    #[test]
+    fn antigravity_gemini_models_are_priced_per_million() {
+        // Rates from the ticket's price table, per million tokens.
+        assert_eq!(
+            cost("gemini-4-neon-low", &million(|u| &mut u.input)),
+            Some(3.0)
+        );
+        assert_eq!(
+            cost("gemini-4-neon-low", &million(|u| &mut u.output)),
+            Some(15.0)
+        );
+        assert_eq!(
+            cost("gemini-4-neon-low", &million(|u| &mut u.cache_read)),
+            Some(0.15)
+        );
+        assert_eq!(
+            cost("gemini-helium-xhigh", &million(|u| &mut u.input)),
+            Some(1.5)
+        );
+        assert_eq!(
+            cost("gemini-helium-xhigh", &million(|u| &mut u.output)),
+            Some(7.5)
+        );
+        assert_eq!(
+            cost("gemini-helium-xhigh", &million(|u| &mut u.cache_read)),
+            Some(0.075)
+        );
     }
 
     #[test]

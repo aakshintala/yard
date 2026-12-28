@@ -223,6 +223,9 @@ pub struct Dispatcher {
     last_span_delete: Option<Duration>,
     /// When the output retention sweep last succeeded.
     last_output_delete: Option<Duration>,
+    /// The last successful saved-ref cutoff and deletions to retry.
+    saves_before: Option<Timestamp>,
+    saves_failed: BTreeSet<TicketId>,
     /// When the watch last read, on the same clock (`watch`).
     last_watch: Option<Duration>,
     /// For each job log stored from this host, the next line to store and the
@@ -316,6 +319,8 @@ impl Dispatcher {
             next_backup: None,
             last_span_delete: None,
             last_output_delete: None,
+            saves_before: None,
+            saves_failed: BTreeSet::new(),
             last_watch: None,
             log_read: Default::default(),
             last_pr_refresh: None,
@@ -461,7 +466,7 @@ impl Dispatcher {
     /// and finished ones are stored at once, whatever the tick's length.
     ///
     /// The wait is `tick_secs`, unless the wake signal is raised, before or
-    /// during it: then it ends once `wake_floor_secs` have passed since it
+    /// during it: then it ends once two seconds have passed since it
     /// began. The wake is taken as the wait ends, so any number of raises
     /// make one tick, and a raise during that tick makes the next. `sleep`
     /// waits a step; `early` says it may end the step when a wake is raised.
@@ -469,7 +474,7 @@ impl Dispatcher {
     fn pause(&mut self, mut sleep: impl FnMut(Duration, bool)) -> bool {
         let service = self.live.get().service.clone();
         let tick = Duration::from_secs(service.tick_secs);
-        let floor = Duration::from_secs(service.wake_floor_secs).min(tick);
+        let floor = Duration::from_secs(2).min(tick);
         let shared = self.shared.clone();
         let start = self.clock.monotonic();
         loop {
@@ -624,8 +629,6 @@ impl Dispatcher {
         self.store.set_runner_up(true); // Activations use yardd's local runner, not a lane worker.
         progress.step("removing old check worktrees");
         self.sweep_check_worktrees();
-        progress.step("running the console's summary jobs");
-        self.summarise();
         progress.step("closing tickets whose repo left the config");
         self.close_without_repos();
         progress.step("reading the wait conditions");

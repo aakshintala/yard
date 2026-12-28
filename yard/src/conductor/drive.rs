@@ -23,6 +23,7 @@ use super::position::{
     REPAIRED_MERGE_FAILED, Repaired, Shape, environment_seen, failed_checks, next_step, place,
     spec_gap_seen, stuck_seen,
 };
+use super::position::{GroupPark, group_parks, one_park};
 use super::review_gate::{self, Act, ReviewGate};
 use super::settings::Settings;
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
@@ -31,8 +32,8 @@ use crate::dispatcher::{PLACED, UNPARKED, placed};
 use crate::ports::PortError;
 use crate::ports::git::{FollowUp, Git, Located, MergeMain, Resolution, Start, Worktree};
 use crate::ports::github::{
-    BaseCi, Check, CheckState, FailedLog, GitHub, IssueClose, Mergeable, OpenPr, PrRead,
-    PrSnapshot, PrState, PrWait, Rerun, Reruns, ReviewStatus, Squash,
+    BaseCi, Check, CheckState, FailedLog, FinishedMainRun, GitHub, IssueClose, Mergeable, OpenPr,
+    PrRead, PrSnapshot, PrState, PrWait, Rerun, Reruns, ReviewStatus, Squash,
 };
 use crate::ports::job_runner::live::unusable as no_entry;
 use crate::ports::job_runner::{
@@ -58,6 +59,11 @@ use serde_json::json;
 /// The current build's baseline, bounded by a new revision, placement, a
 /// completed build, or a nothing-built park (whose release starts a new build).
 fn build_baseline(events: &[EventRow]) -> Option<CommitSha> {
+    build_start_head(events, "build.baseline")
+}
+
+/// Read a head recorded within the current build's scope.
+fn build_start_head(events: &[EventRow], name: &str) -> Option<CommitSha> {
     for row in events.iter().rev() {
         if matches!(
             row.name.as_str(),
@@ -70,7 +76,7 @@ fn build_baseline(events: &[EventRow]) -> Option<CommitSha> {
         {
             return None;
         }
-        if row.name == "build.baseline" {
+        if row.name == name {
             return row.payload["head"]
                 .as_str()
                 .map(|head| CommitSha(head.to_string()));
@@ -81,6 +87,7 @@ fn build_baseline(events: &[EventRow]) -> Option<CommitSha> {
 
 mod merge_readback;
 mod model_pin;
+mod move_head;
 mod notes;
 mod overlap;
 pub(crate) use model_pin::{ParkedJob, parked_job};
@@ -111,6 +118,7 @@ mod gave_up;
 use gave_up::GAVE_UP;
 mod generated;
 mod group_check;
+mod group_run;
 mod host_checks;
 mod lost_hub;
 mod mac_only;
@@ -135,6 +143,7 @@ use filing::*;
 pub use fix_ci::FIX_CI_BRIEF;
 use forms::*;
 pub use forms::{ends_by_form, ends_only_through_tool, is_reviewer, leaves_no_work};
+use group_run::{Member, Running};
 pub use host_checks::OtherHosts;
 use plan_steps::with_plan;
 
@@ -371,8 +380,16 @@ enum Halt {
     Parked(ParkReport),
     /// Wait at this step on this.
     Wait(Step, Wait),
+    /// A placement ended the step's check: the pass reads the record again.
+    Superseded,
     Error(ConductorError),
+    /// The job of a group's member runs: its step is called again once the
+    /// job has ended (`group_run.rs`). No other step ends so.
+    Running,
 }
+
+/// A step not run for a group's member ended as one does.
+const NO_MEMBER: ConductorError = ConductorError::Missing("a group whose member runs");
 
 impl<E: Into<ConductorError>> From<E> for Halt {
     fn from(error: E) -> Halt {
@@ -557,8 +574,8 @@ pub fn checks_queued(rows: &[EventRow]) -> bool {
 }
 
 /// The records that begin a wait on a head's checks: a push, an adopted
-/// head, the PR opening or being marked ready, a rerun, a merge of main, a finished review, fix
-/// or verify, a settle, a repaired check or an unpark. The checks of the
+/// head, a head moved past an unanswered merge, the PR opening or being
+/// marked ready, a rerun, a merge of main, a finished review, fix or verify, a settle, a repaired check or an unpark. The checks of the
 /// head start or start again at each; a note, a tier, a mark, a queue
 /// sighting or a spend stop starts nothing.
 fn begins_checks_wait(name: &str) -> bool {
@@ -566,6 +583,7 @@ fn begins_checks_wait(name: &str) -> bool {
         name,
         "push.done"
             | "head.adopted"
+            | "merge.head_moved"
             | "open_pr.done"
             | "pr.ready"
             | "wait_ci.rerun"
@@ -627,6 +645,8 @@ struct StepRun<'a> {
     facts: &'a Facts,
     pr: Option<&'a PrRead>,
     authors: &'a [String],
+    /// The group's member the step is run for, beside the others.
+    member: Option<&'a Member>,
 }
 
 impl Drop for PassLock {
@@ -749,6 +769,7 @@ impl Conductor<'_> {
                     match self.relocate(&mut located, step, ticket, &facts) {
                         Ok(true) => continue,
                         Ok(false) => {}
+                        Err(Halt::Superseded) => continue,
                         Err(Halt::Park(mut report)) => {
                             if !self.append_park(ticket, &mut report, &facts, None)? {
                                 continue;
@@ -771,6 +792,7 @@ impl Conductor<'_> {
                             });
                         }
                         Err(Halt::Error(error)) => return Err(error),
+                        Err(Halt::Running) => return Err(NO_MEMBER),
                     }
                     Some(self.judge_stale(&facts, worktree, read)?)
                 }
@@ -852,6 +874,12 @@ impl Conductor<'_> {
                 },
                 _ => position,
             };
+            // A head move begun is finished before anything is waited on: the
+            // PR may read open at the empty commit, which the record lacks.
+            let position = match position {
+                Position::Wait { step, .. } if facts.head_moving => Position::Run(step),
+                position => position,
+            };
             // A PR waiting on CI is looked at again: another PR may have
             // landed its change since the push (t-1125).
             if self.closed_on_main_while_waiting(ticket.id, &position, &facts)? {
@@ -888,10 +916,19 @@ impl Conductor<'_> {
                             });
                         }
                         Err(Halt::Wait(step, on)) => Outcome::Wait { step, on },
+                        Err(Halt::Superseded) => continue,
                         Err(Halt::Error(error)) => return Err(error),
+                        Err(Halt::Running) => return Err(NO_MEMBER),
                     }
                 }
                 Position::Wait { step, on } => Outcome::Wait { step, on },
+                // Members of a group parked, on jobs or on findings.
+                Position::Park(report)
+                    if let parks = group_parks(self.shape(ticket), &facts)
+                        && one_park(&parks).as_ref() == Some(&report) =>
+                {
+                    Outcome::Park(self.group_park(ticket, &facts, parks)?)
+                }
                 Position::Park(report) if report.reason == ParkReason::FindingStuck => {
                     Outcome::Park(ParkReport {
                         seen: self.stuck_seen(ticket, &facts)?,
@@ -916,17 +953,25 @@ impl Conductor<'_> {
                 }
                 Position::Park(report) => Outcome::Park(report),
                 Position::Run(step) => match self
+                    // A blocked ticket's pass reads the job under way and
+                    // takes no step after it. A close goes past blockers.
+                    .blocked_start(ticket.id, None)?
+                    .filter(|_| facts.close_reason.is_none())
+                    .map_or(Ok(()), |on| Err(Halt::Wait(step, on)))
                     // Before a relocation, a tier raise or a PR body write
                     // changes the record the stop must leave as it is.
-                    .needs_yardd(step, ticket)
-                    .and_then(|()| self.takes_lane_back())
-                    .map_err(Halt::Error)
+                    .and_then(|()| Ok(self.needs_yardd(step, ticket)?))
+                    .and_then(|()| Ok(self.takes_lane_back()?))
                     .and_then(|()| self.relocate(&mut located, step, ticket, &facts))
                     .and_then(|moved| match moved {
                         true => Ok(()),
-                        false => self.step(step, ticket, run, &facts, pr.as_ref()),
+                        // Nothing adds to a branch whose merge may still land.
+                        false if move_head::due(step, &facts) => {
+                            self.move_head(step, ticket, &facts)
+                        }
+                        false => self.step_or_group(step, ticket, run, &facts, pr.as_ref()),
                     }) {
-                    Ok(()) => continue,
+                    Ok(()) | Err(Halt::Superseded) => continue,
                     Err(Halt::Park(report)) => Outcome::Park(report),
                     Err(Halt::Parked(report)) => {
                         return Ok(Report {
@@ -973,6 +1018,7 @@ impl Conductor<'_> {
                         logs: Vec::new(),
                     }),
                     Err(Halt::Error(error)) => return Err(error),
+                    Err(Halt::Running) => return Err(NO_MEMBER),
                 },
             };
             let mut outcome = outcome;
@@ -1098,6 +1144,10 @@ const QUEUED_GONE: &str = "ci.queued_gone";
 /// (move.md section 4), in the briefs dir; `{{pr}}` is ` (PR #<n>)` for an
 /// open PR, else empty.
 pub const EXISTING_WORK_BRIEF: &str = "existing-work.md";
+
+/// The section a model job's brief gets when a build slot is kept for it
+/// (worker.md section 6), in the briefs dir.
+pub const SLOT_KEPT_BRIEF: &str = "slot-kept.md";
 
 /// The retry rule for a build that ended its turn with no `yard job end`.
 const NO_RESULT: &str = "no_result";
