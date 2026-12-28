@@ -208,7 +208,7 @@ mod tests {
         // The same label for a fix passing a hold.
         (
             "service/console/activity.rs",
-            "HOLD_PASSED => \"main\"",
+            "(HOLD_PASSED, \"main\", false)",
             "label",
         ),
         // The first word of the `main:<owner>/<name>:green:<sha>` trigger;

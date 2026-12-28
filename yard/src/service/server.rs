@@ -708,6 +708,12 @@ impl Server {
             crate::conductor::check_main_green_add(&config, when, |repo, shas, counted| {
                 Ok::<_, CliError>(self.lanes.main_since(repo, shas, counted)?)
             })?;
+            // A hold refuses a run wait itself, without reading GitHub.
+            if matches!(request.command, Command::Commitment { .. }) {
+                crate::conductor::check_run_ended_add(&config, when, |repo, run| {
+                    Ok::<_, CliError>(self.lanes.workflow_run(repo, run)?)
+                })?;
+            }
         }
         match &request.command {
             Command::Token { command } => {
@@ -955,6 +961,20 @@ impl Server {
                     to.as_deref(),
                     why,
                     named(by)?,
+                )
+            }
+            Command::Job {
+                command: JobCommand::Log { job, offset, .. },
+            } => {
+                let config = self.config.get();
+                let store = Store::open_configured(&config, self.clock.clone())?;
+                super::job_log::log(
+                    &config,
+                    &store,
+                    &self.shared.workers,
+                    &caller.actor,
+                    *job,
+                    *offset,
                 )
             }
             Command::Job {
@@ -1243,6 +1263,8 @@ mod bound_token_tests;
 mod deploy_start_tests;
 #[cfg(test)]
 mod deploy_tests;
+#[cfg(test)]
+mod job_log_tests;
 #[cfg(test)]
 mod kept_tests;
 #[cfg(test)]

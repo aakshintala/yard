@@ -210,12 +210,8 @@ pub(super) fn missing_parts_note(
     ))
 }
 
-/// A build's brief: the ticket's, then the confirmed cause's file, line and
-/// reproduction, which the build must make pass, then the diagnosis report's
-/// text, read here, so a build on another host does not need this host's
-/// files (review-rounds.md, section 2a). With `ask_test`, the build of a
-/// `bug` ticket whose diagnosis wrote no test is told what commit holds the
-/// failing test (section 2e).
+/// A build's brief, including the diagnosis when present and the request
+/// for a separate failing-test commit when needed (review-rounds.md, 2e).
 pub(super) fn with_diagnosis(
     brief: String,
     facts: &Facts,
@@ -223,7 +219,13 @@ pub(super) fn with_diagnosis(
     ask_test: bool,
 ) -> String {
     let Some(path) = &facts.diagnosis else {
-        return brief;
+        return match ask_test {
+            true => format!(
+                "{brief}\n\n## Failing test first\n\n{}",
+                ASK_TEST.replace("{seen}", "")
+            ),
+            false => brief,
+        };
     };
     let cause = match &facts.verdict {
         Some(Diagnosis::Confirmed {
@@ -280,14 +282,23 @@ pub(super) fn with_diagnosis(
     format!("{brief}{cause}\n\n## Diagnosis report\n\n{report}")
 }
 
-/// What a build is told when a bug's diagnosis wrote no test
+/// Whether the ticket is a bug, by kind or repo label. A test-only task
+/// without either is not asked for a red commit.
+pub(super) fn bug_ticket(ticket: &Ticket) -> bool {
+    ticket.kind == TicketKind::Bug || ticket.labels.iter().any(|label| label == "bug")
+}
+
+/// What either author job is told when no diagnosis test shows the bug
 /// (review-rounds.md, section 2e); `{seen}` is how to see the bug.
 const ASK_TEST: &str = "The diagnosis wrote no test.{seen} Before any fix, write a test that \
     fails because of the bug, run it and see it fail, then commit it alone with `git commit`: \
-    this one commit is yours to make, and the rest of your change stays uncommitted. If no test \
-    can show the bug, make no test commit and say why, in one or two sentences, on one line of \
-    your form's `left_out` that starts `Why no test:`. Never make an empty commit, or one of a \
-    test that does not fail without the fix, to fill the place.";
+    this one commit is yours to make, and the rest of your change stays uncommitted. This \
+    overrides the build or fix brief's instruction to leave changes uncommitted for that one \
+    commit only. Include only the failing test and any seam it needs, never the fix. If an \
+    existing test already reproduces the bug, make no test-only commit and make that test pass. \
+    If no test can show the bug, make no test commit and say why, in one or two sentences, on \
+    one line of your form's `left_out` that starts `Why no test:`. Never make an empty commit, \
+    or one of a test that does not fail without the fix, to fill the place.";
 
 /// The node of the author's job `spec` starts, whose form it ends with
 /// through `yard job end`: `repair` for a check repair and `merge` for a

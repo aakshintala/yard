@@ -105,6 +105,7 @@ mod ci_verdict;
 pub use ci_ended::{check_ci_ended_add, end_unwaited_ci};
 pub(crate) use ci_verdict::{Decider, Posted};
 pub use main_green::{MainSince, check_main_green_add, main_since};
+pub use run_ended::{check_run_ended_add, run_end_line, run_unreadable_line};
 mod close;
 mod conditions;
 mod context_full;
@@ -131,6 +132,7 @@ mod quarantine;
 mod questions;
 mod red_main_brief;
 mod repair;
+mod run_ended;
 mod run_job;
 mod slot_wait;
 mod steps;
@@ -197,6 +199,9 @@ pub struct Conductor<'a> {
     /// refuses, and a second call does nothing. `None` where no lanes are
     /// counted (a direct run, most tests).
     pub retake: Option<&'a dyn Fn() -> Result<(), StoreError>>,
+    /// Set when a job starting now is told that main is red; false as a
+    /// conductor is built.
+    pub told_main_red: std::sync::atomic::AtomicBool,
 }
 
 impl Conductor<'_> {

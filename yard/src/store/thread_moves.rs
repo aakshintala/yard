@@ -39,9 +39,13 @@ impl Store {
     /// post is in no thread.
     pub fn owner_thread_root(&self, id: i64) -> Result<Option<i64>, StoreError> {
         let post = self.post(id)?;
-        // A decision is its own topic: the thread is the one it replies in.
+        // A decision is its own topic: the thread is the one it replies in,
+        // as for any post in no topic that is no root. A root that replies
+        // to the thread it continues is its own thread.
         let of = match (post.topic, post.reply_to) {
-            (None, Some(replied)) => replied,
+            (None, Some(replied)) if post.kind == PostKind::Decision || !self.is_root(&post)? => {
+                replied
+            }
             _ => post.id,
         };
         let root = match self.topic_root(of) {

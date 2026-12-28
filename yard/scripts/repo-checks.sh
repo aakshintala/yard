@@ -582,6 +582,11 @@ check_deploy() {
 [Service];;lacks;;token
 
 = yard/deploy/INSTALL.md
+# The check machine's two scripts and the root-owned Fiber binary they install
+# are named where section 14 says what they do.
+## 14. Check machine;;has;;setup-check-machine.sh
+## 14. Check machine;;has;;prepare-check.sh
+## 14. Check machine;;has;;/opt/yard-check/fiber
 # An upgrade that only replaced the binaries would leave the installed unit
 # without the settings the new one ships.
 ## Upgrade;;has;;deploy/systemd/yardd.service /etc/systemd/system/
@@ -724,18 +729,15 @@ check_briefs() {
 upto:## How to end;;words<;;150
 *;;has;;`yard slot run --
 
-# Both question briefs carry the description check of
-# docs/design/descriptions.md section 3 word for word, and the brief asks for
-# it in the form's `description`.
+# The question brief carries the description check of
+# docs/design/descriptions.md section 3 word for word, and asks for it in the
+# form's `description`. The task supplement is sent with it, not a second copy.
 = yard/docs/design/descriptions.md
 *;;has;;> Does the ticket say
 
 = yard/briefs/questions.md
 *;;carries;;yard/docs/design/descriptions.md;;> Does the ticket say
 *;;has;;`description`: `ok`, `problem`, `after` or `problem,after`
-
-= yard/briefs/questions-task.md
-*;;carries;;yard/docs/design/descriptions.md;;> Does the ticket say
 
 # When to post: the activation preamble says it short and `yard guide
 # channel` in full: post only when you add something; `--ask` is for a role

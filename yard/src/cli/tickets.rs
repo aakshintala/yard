@@ -702,6 +702,7 @@ pub(super) fn run_pass(
         kinds: crate::dispatcher::host_kinds(env.config, None),
     };
     let conductor = Conductor {
+        told_main_red: Default::default(),
         fresh: None,
         hosts: Some(&hosts),
         others: None,
@@ -1173,6 +1174,25 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
             }
         }
     }
+    // When the ticket's build-slot wait began (worker.md section 6b): it
+    // holds across a change of reason, and is none for a parked, held or
+    // closed ticket.
+    let slot_wait = match store.slot_wait(id)?.and_then(|wait| wait.since_ms) {
+        Some(since)
+            if holds.is_empty()
+                && store.open_park(id)?.is_none()
+                && ticket.state != crate::store::TicketState::Closed =>
+        {
+            Some(since)
+        }
+        _ => None,
+    };
+    if let Some(since) = slot_wait {
+        text += &format!(
+            "\nbuild-slot wait since {}; the reason above can change without losing its place",
+            crate::store::shown_at(Timestamp(since))
+        );
+    }
     let jobs = store.jobs(id)?;
     let spent = Spent::of(&jobs);
     if spent.jobs > 0 {
@@ -1238,6 +1258,7 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     value["priority_effective"] = json!(priority.level);
     value["priority_from"] = json!(priority.from);
     value["waiting"] = waiting.map_or(Value::Null, |waiting| waiting.json());
+    value["slot_wait_since"] = json!(slot_wait);
     // Left out when there is none, so the record reads as it did.
     if !on_author.is_empty() {
         value["author_family_jobs"] = on_author

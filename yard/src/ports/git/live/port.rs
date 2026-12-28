@@ -22,6 +22,20 @@ impl Git for LiveGit {
         self.keep_parked(repo, commit, branch)
     }
 
+    fn keep_refused_save(
+        &self,
+        _repo: &str,
+        _ticket: TicketId,
+        worktree: &Worktree,
+    ) -> Result<CommitSha, PortError> {
+        // A lane on yardd's own host shares the objects of yardd's clone.
+        let commit = self.wip_commit(worktree)?;
+        let _clone = self.lock_clone_of(worktree)?;
+        let name = kept_ref(&worktree.branch);
+        self.git(&worktree.path, &["update-ref", &name, &commit.0])?;
+        Ok(commit)
+    }
+
     fn delete_parked(
         &self,
         repo: &str,
@@ -206,8 +220,20 @@ impl Git for LiveGit {
         // A save the start is not built on, kept for the next job all the same.
         let mut aside = None;
         let from = match start {
-            Start::Wip => {
-                let saved = fetch(&wip, wip.clone())?;
+            Start::Wip | Start::Kept(_) => {
+                let saved = match start {
+                    // Refused by the remote, so the wip ref there is older.
+                    Start::Kept(commit) => {
+                        if !self.exists(&clone, &commit.0)? {
+                            return Err(failed(format!(
+                                "{repo}: the kept save {} is not on this host",
+                                commit.0
+                            )));
+                        }
+                        Some(commit.0.clone())
+                    }
+                    _ => fetch(&wip, wip.clone())?,
+                };
                 match (pushed, saved) {
                     (None, None) => None,
                     (Some(start), None) | (None, Some(start)) => Some(start),
@@ -272,7 +298,7 @@ impl Git for LiveGit {
         // and the branch starts at the start the move named.
         // `update-ref`, not `branch --force`, which refuses a branch that a
         // worktree of this clone, left at the old root, still has checked out.
-        if *start != Start::Wip
+        if !matches!(start, Start::Wip | Start::Kept(_))
             || !self.exists(&clone, &local)?
             || !self.contains(&clone, &from, &local)?
         {
