@@ -660,6 +660,13 @@ fn a_merge_held_ticket_is_not_a_stall() {
         Wait::Blockers("waiting for t-1".into()),
         Wait::Overlap("t-1 is ahead".into()),
         Wait::SecondReview("surveyor has not approved".into()),
+        Wait::Held(
+            Duration::from_secs(20),
+            crate::ports::HeldBy::MergeLock {
+                repo: "example/widgets".into(),
+                holder: TicketId(99),
+            },
+        ),
     ];
     for (at, wait) in waits.iter().enumerate() {
         let (mut watched, _dir) = Watched::new(&format!("watch-held-{at}"));

@@ -277,16 +277,17 @@ pub(super) fn supervisor_gone(dir: &std::path::Path) -> bool {
 }
 
 /// Whether a ticket's open `wait` is a deliberate wait at its merge (t-1227):
-/// reason `merge`, caused by a merge hold, an overlapping ticket ahead or a
-/// second review's approval. A merge hold set on a ticket still before its
+/// reason `merge_lock`, or reason `merge` caused by a merge hold, an overlapping
+/// ticket ahead or a second review's approval. A merge hold set on a ticket still before its
 /// merge, at CI or review, does not count: that wait is not the hold's.
 pub(super) fn merge_held(wait: Option<&OpenWait>) -> bool {
     wait.is_some_and(|wait| {
-        wait.reason == "merge"
-            && matches!(
-                wait.cause.as_deref(),
-                Some("merge_hold" | waits::OVERLAP | "second_review" | "blocker")
-            )
+        wait.reason == "merge_lock"
+            || (wait.reason == "merge"
+                && matches!(
+                    wait.cause.as_deref(),
+                    Some("merge_hold" | waits::OVERLAP | "second_review" | "blocker")
+                ))
     })
 }
 
