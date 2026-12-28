@@ -1115,6 +1115,25 @@ fn a_check_that_exited_75_or_a_signal_killed_is_lost_and_runs_again_with_no_repa
 }
 
 #[test]
+fn a_disk_refusal_is_quoted_in_the_check_stop() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let refusal = "not started: not enough free disk";
+    for _ in 0..3 {
+        world.jobs.script_text(
+            JobKind::Check,
+            JobState::Failed,
+            check_ended("exit 75"),
+            refusal,
+        );
+    }
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert!(report.seen.contains(refusal), "{}", report.seen);
+}
+
+#[test]
 fn three_lost_checks_in_a_row_of_any_kind_park_environment() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
