@@ -10,7 +10,7 @@ use serde::{Deserialize, Deserializer};
 /// How long a park keeps its build output: `park_clean_after`, read as
 /// `<n>h` or `<n>d` and never zero. Default 24 hours.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ParkCleanAfter(pub Duration);
+pub(crate) struct ParkCleanAfter(pub Duration);
 
 impl Default for ParkCleanAfter {
     fn default() -> Self {
@@ -26,14 +26,14 @@ impl<'de> Deserialize<'de> for ParkCleanAfter {
 }
 
 /// `text` as a `park_clean_after`, with the key named in the refusal.
-pub fn parse_after(text: &str) -> Result<ParkCleanAfter, String> {
+pub(crate) fn parse_after(text: &str) -> Result<ParkCleanAfter, String> {
     let ms = crate::cli::parse_since(text).map_err(|error| format!("park_clean_after: {error}"))?;
     Ok(ParkCleanAfter(Duration::from_millis(ms as u64)))
 }
 
 /// Refuses a `park_clean` entry that is not a plain path under the
 /// worktree: absolute, empty, or with a `..` or `.` part.
-pub fn check_park_clean(paths: &[String]) -> Result<(), String> {
+pub(crate) fn check_park_clean(paths: &[String]) -> Result<(), String> {
     for path in paths {
         let parts: Vec<Component> = Path::new(path).components().collect();
         let plain = !parts.is_empty()

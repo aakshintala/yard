@@ -125,6 +125,7 @@ impl Conductor<'_> {
             let mut ran = None;
             let reached = others.on_host(&check.host, &check.name, &mut |git, jobs| {
                 let there = Conductor {
+                    told_main_red: Default::default(),
                     store: self.store,
                     code_host: self.code_host,
                     jobs,
@@ -463,11 +464,14 @@ impl Conductor<'_> {
                 "" => "no exit recorded",
                 exit => exit,
             };
+            let refusal = super::checks::refusal_line(exit, &result.log)
+                .map(|line| format!("\n{line}"))
+                .unwrap_or_default();
             return Ok(Halt::Park(ParkReport {
                 step,
                 reason: ParkReason::JobFailed,
                 seen: format!(
-                    "the host check {name} on {host} did not run to a result on {short}: {exit}"
+                    "the host check {name} on {host} did not run to a result on {short}: {exit}{refusal}"
                 ),
                 logs: vec![result.log],
             }));

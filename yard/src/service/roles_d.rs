@@ -21,12 +21,12 @@ use crate::config::{Live, Model, ROLES_DIR};
 use crate::store::{CommitmentState, Revoke, Store, YARDD};
 
 /// The longest name `yard role add` takes, in bytes.
-pub const NAME_MAX_BYTES: usize = 32;
+pub(crate) const NAME_MAX_BYTES: usize = 32;
 
 /// Names `yard role add` refuses whatever the config holds: the owner,
 /// `yardd`'s own, the addressee of all, and the kinds of identity that are
 /// not roles.
-pub const REFUSED_NAMES: [&str; 7] = [
+pub(crate) const REFUSED_NAMES: [&str; 7] = [
     crate::store::OWNER,
     "admin",
     "yardd",
@@ -36,24 +36,24 @@ pub const REFUSED_NAMES: [&str; 7] = [
     "review",
 ];
 
-pub use crate::config::authority::{MAY_DECIDE, has_may_decide};
+pub(crate) use crate::config::authority::{MAY_DECIDE, has_may_decide};
 
 /// The directory under `roles.d` a removed role's files move to.
-pub const REMOVED_DIR: &str = "removed";
+pub(crate) const REMOVED_DIR: &str = "removed";
 
 /// What `yard role add` was given.
 #[derive(Debug, Clone)]
-pub struct NewRole<'a> {
-    pub name: &'a str,
+pub(crate) struct NewRole<'a> {
+    pub(crate) name: &'a str,
     /// The charter's text, sent by the client.
-    pub charter: &'a str,
-    pub model: &'a str,
-    pub max_tokens_per_day: u64,
+    pub(crate) charter: &'a str,
+    pub(crate) model: &'a str,
+    pub(crate) max_tokens_per_day: u64,
 }
 
 /// Why `name` cannot be a new role's, or `None` when it can, under the
 /// roles `taken` already names.
-pub fn name_refusal(name: &str, taken: &[&str]) -> Option<String> {
+pub(crate) fn name_refusal(name: &str, taken: &[&str]) -> Option<String> {
     let charset = name
         .bytes()
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
@@ -149,7 +149,7 @@ fn create_with(
 /// them and put it in force as `yard config reload` does, then append
 /// `role.added`. Refused, leaving no file, for a name, charter, model or
 /// config that does not hold. Issues no token.
-pub fn add(
+pub(crate) fn add(
     live: &Live,
     store: &Store,
     shared: &Shared,
@@ -270,7 +270,7 @@ fn move_back(moves: &[(PathBuf, PathBuf)]) {
 /// `role.removed`. Refused, changing nothing, for a role whose table is in
 /// the config file, one that runs, takes or holds work, and a config that
 /// names it elsewhere.
-pub fn remove(
+pub(crate) fn remove(
     live: &Live,
     store: &Store,
     shared: &Shared,

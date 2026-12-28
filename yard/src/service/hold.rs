@@ -15,7 +15,7 @@ use crate::types::{CommitSha, IssueNumber, LockWatch, PrNumber, TicketId, Timest
 
 /// What a repo's release run reads (order.md, Amendment 2026-12-09).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Release {
+pub(crate) enum Release {
     /// No read has succeeded since `yardd` started: merges wait, but a
     /// marked ticket's.
     Unread,
@@ -27,14 +27,14 @@ pub enum Release {
 
 /// The red run that holds a repo's merges.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RedRun {
-    pub run: i64,
+pub(crate) struct RedRun {
+    pub(crate) run: i64,
     /// Its page, which the alert links.
-    pub url: String,
+    pub(crate) url: String,
     /// The names of its failed jobs.
-    pub failed: Vec<String>,
+    pub(crate) failed: Vec<String>,
     /// When the hold started: kept while a later red run decides.
-    pub since: Timestamp,
+    pub(crate) since: Timestamp,
 }
 
 /// A GitHub port that refuses to merge into a repo whose main is red. The
@@ -45,17 +45,17 @@ pub struct RedRun {
 /// The merge of `pass`'s ticket goes through when the ticket is marked as
 /// the fix for its repo's red main and no ticket marked before it is open,
 /// and is recorded, first, with [`Store::record_hold_passed`] (`docs/design/order.md`, section 4).
-pub struct HoldMerges<'a> {
-    pub code_host: &'a dyn GitHub,
-    pub shared: &'a Shared,
-    pub wait: Duration,
+pub(crate) struct HoldMerges<'a> {
+    pub(crate) code_host: &'a dyn GitHub,
+    pub(crate) shared: &'a Shared,
+    pub(crate) wait: Duration,
     /// The store and the ticket of the pass this port serves.
-    pub pass: Option<(&'a Store, TicketId)>,
+    pub(crate) pass: Option<(&'a Store, TicketId)>,
     /// Whether a repo's red main holds its merges: its
     /// `red_main_holds_merges` in the config in force at the merge
     /// (order.md, Amendment 2026-12-12). When it does not, a red main
     /// passes every merge, and a marked ticket's merge passes no hold.
-    pub red_main_holds: &'a dyn Fn(&str) -> bool,
+    pub(crate) red_main_holds: &'a dyn Fn(&str) -> bool,
 }
 
 impl HoldMerges<'_> {
@@ -185,6 +185,20 @@ impl HoldMerges<'_> {
 }
 
 impl GitHub for HoldMerges<'_> {
+    fn main_state_cache(
+        &self,
+    ) -> Option<(
+        &crate::ports::github::main_state_cache::MainStateCache,
+        &str,
+    )> {
+        self.code_host.main_state_cache()
+    }
+    fn base_reading(
+        &self,
+        repo: &str,
+    ) -> Result<crate::ports::github::main_state_cache::BaseReading, PortError> {
+        self.code_host.base_reading(repo)
+    }
     fn main_run_cache(&self) -> Option<&crate::ports::github::main_run_cache::MainRunCache> {
         self.code_host.main_run_cache()
     }
@@ -221,6 +235,10 @@ impl GitHub for HoldMerges<'_> {
         status: ReviewStatus,
     ) -> Result<(), PortError> {
         self.code_host.post_status(repo, commit, status)
+    }
+
+    fn pr_body(&self, repo: &str, pr: PrNumber) -> Result<Option<String>, PortError> {
+        self.code_host.pr_body(repo, pr)
     }
 
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
@@ -304,6 +322,14 @@ impl GitHub for HoldMerges<'_> {
 
     fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
         self.code_host.past_reruns(repo, commit)
+    }
+
+    fn job_failures(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+    ) -> Result<Vec<crate::ports::github::JobFailure>, PortError> {
+        self.code_host.job_failures(repo, commit)
     }
 
     fn failed_runs(
@@ -401,6 +427,14 @@ impl GitHub for HoldMerges<'_> {
         self.code_host.base_runs_since(repo, since)
     }
 
+    fn set_milestones_closed(
+        &self,
+        repo: &str,
+        closed: &std::collections::BTreeMap<String, bool>,
+    ) -> Result<std::collections::BTreeSet<String>, PortError> {
+        self.code_host.set_milestones_closed(repo, closed)
+    }
+
     fn upsert_comment(
         &self,
         repo: &str,
@@ -491,6 +525,14 @@ impl GitHub for HoldMerges<'_> {
         branch: &str,
     ) -> Result<Vec<crate::ports::github::WorkflowRun>, PortError> {
         self.code_host.workflow_runs(repo, workflow, branch)
+    }
+
+    fn workflow_run(
+        &self,
+        repo: &str,
+        run: i64,
+    ) -> Result<Option<crate::ports::github::WorkflowRun>, PortError> {
+        self.code_host.workflow_run(repo, run)
     }
 
     fn run_jobs(

@@ -4,8 +4,10 @@
 pub mod fake;
 pub mod live;
 pub mod main_run_cache;
+pub mod main_state_cache;
 pub mod redact;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -15,7 +17,7 @@ use crate::types::{CommitSha, IssueNumber, LockWatch, PrNumber, TicketId, Timest
 
 /// What every GitHub call of a `yardd` with no `[github]` answers, and what
 /// a command that needs GitHub says (`docs/design/setup.md`, section 8).
-pub const NOT_CONNECTED: &str = "GitHub is not connected";
+pub(crate) const NOT_CONNECTED: &str = "GitHub is not connected";
 
 /// A request to open a PR for a pushed branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,7 +60,7 @@ pub enum MergeMethod {
 
 impl MergeMethod {
     /// The name GitHub's merge call and the config use.
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Squash => "squash",
             Self::Merge => "merge",
@@ -115,12 +117,15 @@ pub enum CommitCi {
 
 /// The most runs of a release workflow [`GitHub::workflow_runs`] lists, and
 /// so the most the release hold goes back through.
-pub const WORKFLOW_RUNS: usize = 20;
+pub(crate) const WORKFLOW_RUNS: usize = 20;
 
 /// The checks that decide whether main is red (`docs/design/repos.md`,
 /// section 4): the repo's `main_checks`, or its `required_checks` when that
 /// is empty. Empty: every check counts.
-pub fn main_counted<'a>(main_checks: &'a [String], required_checks: &'a [String]) -> &'a [String] {
+pub(crate) fn main_counted<'a>(
+    main_checks: &'a [String],
+    required_checks: &'a [String],
+) -> &'a [String] {
     match main_checks.is_empty() {
         true => required_checks,
         false => main_checks,
@@ -206,6 +211,22 @@ pub struct CommitRun {
     pub conclusion: Option<String>,
 }
 
+/// A cancel request received a definite 4xx refusal from the code host.
+const CANCEL_REFUSED: &str = "cancel refused: ";
+
+/// Construct the definite-refusal result of `GitHub::cancel_run`.
+pub fn cancel_refused(message: &str) -> PortError {
+    PortError::Failed {
+        port: "github",
+        message: format!("{CANCEL_REFUSED}{message}"),
+    }
+}
+
+/// Whether a cancel was definitely refused, rather than left uncertain.
+pub fn is_cancel_refused(error: &PortError) -> bool {
+    matches!(error, PortError::Failed { port: "github", message } if message.starts_with(CANCEL_REFUSED))
+}
+
 /// One open PR against a base branch, as [`GitHub::open_prs`] lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenPull {
@@ -221,16 +242,16 @@ pub struct OpenPull {
 
 /// The files of one artifact, by name, as [`GitHub::run_artifact`] reads
 /// them: only the text files a verdict reads.
-pub type ArtifactFiles = std::collections::BTreeMap<String, String>;
+pub(crate) type ArtifactFiles = std::collections::BTreeMap<String, String>;
 
 /// One job of one attempt of a run, as [`GitHub::run_jobs`] lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunJob {
-    pub name: String,
+    pub(crate) name: String,
     /// How it ended: `success`, `failure`, `skipped`... `None` while it runs.
-    pub conclusion: Option<String>,
+    pub(crate) conclusion: Option<String>,
     /// How long it ran, in seconds: `0` when GitHub gave no start or end.
-    pub seconds: u64,
+    pub(crate) seconds: u64,
 }
 
 /// One reading of main for colour, failure details and outside-main alerts.
@@ -238,20 +259,20 @@ pub struct RunJob {
 #[derive(Debug, Clone)]
 pub struct MainReading {
     /// The pinned head, when the adapter provides a shared snapshot.
-    pub head: Result<Option<CommitSha>, PortError>,
-    pub ci: Result<BaseCi, PortError>,
-    pub failed: Result<Vec<Check>, PortError>,
-    pub finished: Result<Vec<FinishedMainRun>, PortError>,
+    pub(crate) head: Result<Option<CommitSha>, PortError>,
+    pub(crate) ci: Result<BaseCi, PortError>,
+    pub(crate) failed: Result<Vec<Check>, PortError>,
+    pub(crate) finished: Result<Vec<FinishedMainRun>, PortError>,
 }
 
 /// A finished push run and its failed checks, or unassociated failures on
 /// the finished head, for outside-main alerts.
 #[derive(Debug, Clone)]
 pub struct FinishedMainRun {
-    pub commit: CommitSha,
+    pub(crate) commit: CommitSha,
     /// None for head checks without a known Actions run.
-    pub run: Option<i64>,
-    pub failed: Vec<Check>,
+    pub(crate) run: Option<i64>,
+    pub(crate) failed: Vec<Check>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -280,7 +301,7 @@ pub struct Check {
 impl Check {
     /// The check as an alert names it: its name, and its Actions run and
     /// the platform it runs on when they are known.
-    pub fn named(&self) -> String {
+    pub(crate) fn named(&self) -> String {
         match (self.run, &self.platform) {
             (Some(run), Some(platform)) => {
                 format!("{} (run {} on {platform})", self.name, run.run)
@@ -332,7 +353,7 @@ pub enum Mergeable {
 
 impl Mergeable {
     /// The word GitHub's GraphQL API uses for it.
-    pub fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Mergeable::Mergeable => "MERGEABLE",
             Mergeable::Conflicting => "CONFLICTING",
@@ -344,14 +365,14 @@ impl Mergeable {
 impl PrSnapshot {
     /// GitHub reports the PR as conflicting with its base. False while
     /// GitHub is still working that out.
-    pub fn conflicting(&self) -> bool {
+    pub(crate) fn conflicting(&self) -> bool {
         self.mergeable == Mergeable::Conflicting
     }
 
     /// Count each of `required` that GitHub lists no check for as pending.
     /// GitHub creates a check only when its job is queued, so a read can show
     /// some of a head's checks all green before a later one exists.
-    pub fn expect(&mut self, required: &[String]) {
+    pub(crate) fn expect(&mut self, required: &[String]) {
         for name in required {
             if !self.checks.iter().any(|check| &check.name == name) {
                 self.checks.push(Check {
@@ -401,7 +422,7 @@ impl PrRead {
     /// and a wait would hide it for good. So is a PR at the pushed head that
     /// conflicts with its base: GitHub runs no checks on it, so a wait for
     /// them would never end.
-    pub fn judge(snapshot: PrSnapshot, pushed: &CommitSha) -> PrRead {
+    pub(crate) fn judge(snapshot: PrSnapshot, pushed: &CommitSha) -> PrRead {
         if snapshot.state != PrState::Open {
             PrRead::Ready(snapshot)
         } else if snapshot.head != *pushed {
@@ -451,23 +472,34 @@ pub enum FailedRuns {
 pub struct Reruns {
     /// The Actions runs on a later attempt than the first, each at its
     /// latest attempt. Empty when nothing was rerun.
-    pub runs: Vec<RunAttempt>,
+    pub(crate) runs: Vec<RunAttempt>,
     /// The failed tests the logs of those runs' first attempts name.
-    pub tests: Vec<String>,
+    pub(crate) tests: Vec<String>,
+}
+
+/// One failed job of one attempt of a CI run, for the flake policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobFailure {
+    /// `<workflow>/<job>`, the name after `job:`.
+    pub job: String,
+    /// The failed tests its log names, or `job:<workflow>/<job>`.
+    pub names: Vec<String>,
+    /// That attempt of the run was cancelled.
+    pub cancelled: bool,
 }
 
 /// A failed CI job and its log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedLog {
     /// The Actions run the job belongs to; `0` when the adapter has none.
-    pub run: i64,
+    pub(crate) run: i64,
     /// The workflow the job is in; empty when the adapter has none.
-    pub workflow: String,
-    pub job: String,
+    pub(crate) workflow: String,
+    pub(crate) job: String,
     /// Empty when GitHub no longer has it, or does not give it yet.
-    pub log: String,
+    pub(crate) log: String,
     /// The job has finished and its run has not.
-    pub run_unfinished: bool,
+    pub(crate) run_unfinished: bool,
 }
 
 /// The review status yard posts on a commit. The ruleset on `main` requires it
@@ -489,13 +521,13 @@ pub enum IssueClose {
 /// An issue as the import reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
-    pub number: IssueNumber,
-    pub title: String,
-    pub body: String,
-    pub labels: Vec<String>,
-    pub milestone: Option<String>,
+    pub(crate) number: IssueNumber,
+    pub(crate) title: String,
+    pub(crate) body: String,
+    pub(crate) labels: Vec<String>,
+    pub(crate) milestone: Option<String>,
     /// The author's login.
-    pub author: String,
+    pub(crate) author: String,
 }
 
 /// What an external hold knows of an issue or pull request.
@@ -538,11 +570,11 @@ pub struct ExternalIssue {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueComment {
     /// The author's login.
-    pub author: String,
-    pub body: String,
-    pub url: String,
+    pub(crate) author: String,
+    pub(crate) body: String,
+    pub(crate) url: String,
     /// When it was posted.
-    pub created_at: Timestamp,
+    pub(crate) created_at: Timestamp,
 }
 
 /// Whether an issue is open. A deleted issue (410) reads as closed: there is
@@ -559,40 +591,40 @@ pub enum IssueState {
 /// reads, whether it is open, and when it last changed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PolledIssue {
-    pub issue: Issue,
-    pub state: IssueState,
+    pub(crate) issue: Issue,
+    pub(crate) state: IssueState,
     /// The login that closed it, when GitHub names one.
-    pub closed_by: Option<String>,
+    pub(crate) closed_by: Option<String>,
     /// GitHub's `updated_at`. Yard uses it to advance the repo's cursor,
     /// capped at the start of the listing, after processing the issue.
-    pub updated_at: String,
+    pub(crate) updated_at: String,
 }
 
 /// An issue yard files for a ticket made in yard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewIssue {
-    pub repo: String,
-    pub title: String,
-    pub body: String,
-    pub labels: Vec<String>,
-    pub milestone: Option<String>,
+    pub(crate) repo: String,
+    pub(crate) title: String,
+    pub(crate) body: String,
+    pub(crate) labels: Vec<String>,
+    pub(crate) milestone: Option<String>,
 }
 
 /// What yard changes on an issue. A field left `None` and an empty label
 /// list change nothing: a label yard does not name is left as it is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IssueWrite {
-    pub title: Option<String>,
-    pub body: Option<String>,
-    pub add_labels: Vec<String>,
-    pub remove_labels: Vec<String>,
+    pub(crate) title: Option<String>,
+    pub(crate) body: Option<String>,
+    pub(crate) add_labels: Vec<String>,
+    pub(crate) remove_labels: Vec<String>,
     /// `Some(None)` takes the milestone off.
-    pub milestone: Option<Option<String>>,
+    pub(crate) milestone: Option<Option<String>>,
 }
 
 impl IssueWrite {
     /// Whether the write changes nothing.
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         *self == IssueWrite::default()
     }
 }
@@ -624,8 +656,8 @@ fn reads_no_issues() -> PortError {
 /// A pull request's title and body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrText {
-    pub title: String,
-    pub body: String,
+    pub(crate) title: String,
+    pub(crate) body: String,
 }
 
 pub trait GitHub {
@@ -678,6 +710,12 @@ pub trait GitHub {
         commit: &CommitSha,
         status: ReviewStatus,
     ) -> Result<(), PortError>;
+
+    /// The PR's body as GitHub shows it now. `None` when the adapter cannot
+    /// read one.
+    fn pr_body(&self, _repo: &str, _pr: PrNumber) -> Result<Option<String>, PortError> {
+        Ok(None)
+    }
 
     /// Set the PR's body to `body`. Idempotent: the same body twice leaves the
     /// PR as once.
@@ -783,6 +821,13 @@ pub trait GitHub {
             port: "github",
             operation: "failed_runs",
         })
+    }
+
+    /// Every failed job of every attempt of each Actions run on `commit`,
+    /// with what it names and whether that attempt was cancelled. Only a
+    /// read. A host that cannot say answers none.
+    fn job_failures(&self, _repo: &str, _commit: &CommitSha) -> Result<Vec<JobFailure>, PortError> {
+        Ok(Vec::new())
     }
 
     /// Rerun the failed jobs of each of `runs` on `commit` at whatever
@@ -954,6 +999,18 @@ pub trait GitHub {
         Err(reads_no_issues())
     }
 
+    /// Close or open each of the repo's milestones named in `closed` (title
+    /// to whether it is to be closed) that is not so already. A title the
+    /// repo has no milestone of is passed over: none is made. Answers the
+    /// titles the repo does have, each now as `closed` says.
+    fn set_milestones_closed(
+        &self,
+        _repo: &str,
+        _closed: &BTreeMap<String, bool>,
+    ) -> Result<BTreeSet<String>, PortError> {
+        Err(reads_no_issues())
+    }
+
     /// Make the agents App's comment on the issue whose first line is
     /// `marker` read `marker`, a blank line, then `body`: posted when there
     /// is none, edited in place when its text differs, left alone when it
@@ -1072,6 +1129,16 @@ pub trait GitHub {
         })
     }
 
+    /// The run with id `run`, of any workflow and branch, at its newest
+    /// attempt; `None` when GitHub has no such run, as after it was deleted.
+    /// An adapter that cannot read it fails.
+    fn workflow_run(&self, _repo: &str, _run: i64) -> Result<Option<WorkflowRun>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "workflow_run",
+        })
+    }
+
     /// The runs of pull requests in progress on runners, with their
     /// workflows' median times. An adapter that cannot say lists none.
     fn active_runs(&self, _repo: &str) -> Result<Vec<ActiveRun>, PortError> {
@@ -1080,7 +1147,8 @@ pub trait GitHub {
 
     /// Cancel `run`, to free its runners for a red main's fix. Answers the
     /// attempt it cancelled: the run's current one, which is not `run`'s when
-    /// the run was rerun after it was listed.
+    /// the run was rerun after it was listed. A definite 4xx refusal is
+    /// returned by [`cancel_refused`]; any other error leaves its result uncertain.
     fn cancel_run(&self, _repo: &str, _run: RunAttempt) -> Result<RunAttempt, PortError> {
         Err(PortError::NotImplemented {
             port: "github",
@@ -1186,6 +1254,24 @@ pub trait GitHub {
         })
     }
 
+    /// The shared readings of main ([`main_state_cache`]) and the base
+    /// branch they are of, when this adapter supplies them. The adapter
+    /// drops a repo's on its own merge and rerun.
+    fn main_state_cache(&self) -> Option<(&main_state_cache::MainStateCache, &str)> {
+        None
+    }
+
+    /// Main of `repo` for [`main_state_cache`]: its CI, and unless that is
+    /// green its failed checks and head.
+    fn base_reading(&self, repo: &str) -> Result<main_state_cache::BaseReading, PortError> {
+        let ci = self.base_ci(repo)?;
+        let (failed, head) = match ci {
+            BaseCi::Green => (Vec::new(), None),
+            _ => (self.base_failed(repo)?, self.base_head(repo)?),
+        };
+        Ok(main_state_cache::BaseReading { ci, failed, head })
+    }
+
     /// Shared cache for main's run lists, when this adapter supplies one.
     fn main_run_cache(&self) -> Option<&main_run_cache::MainRunCache> {
         None
@@ -1265,7 +1351,7 @@ pub trait GitHub {
 
 impl dyn GitHub + '_ {
     /// This port with every call tagged with `ticket` in the call log.
-    pub fn for_ticket(&self, ticket: TicketId) -> ForTicket<'_> {
+    pub(crate) fn for_ticket(&self, ticket: TicketId) -> ForTicket<'_> {
         ForTicket {
             code_host: self,
             ticket,
@@ -1274,7 +1360,7 @@ impl dyn GitHub + '_ {
 }
 
 /// A [`GitHub`] whose calls are made for one ticket.
-pub struct ForTicket<'a> {
+pub(crate) struct ForTicket<'a> {
     code_host: &'a dyn GitHub,
     ticket: TicketId,
 }
@@ -1326,6 +1412,10 @@ impl GitHub for ForTicket<'_> {
         status: ReviewStatus,
     ) -> Result<(), PortError> {
         self.scoped(|github| github.post_status(repo, commit, status))
+    }
+
+    fn pr_body(&self, repo: &str, pr: PrNumber) -> Result<Option<String>, PortError> {
+        self.scoped(|github| github.pr_body(repo, pr))
     }
 
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
@@ -1400,6 +1490,10 @@ impl GitHub for ForTicket<'_> {
 
     fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
         self.scoped(|github| github.past_reruns(repo, commit))
+    }
+
+    fn job_failures(&self, repo: &str, commit: &CommitSha) -> Result<Vec<JobFailure>, PortError> {
+        self.scoped(|github| github.job_failures(repo, commit))
     }
 
     fn failed_runs(&self, repo: &str, commit: &CommitSha) -> Result<FailedRuns, PortError> {
@@ -1514,6 +1608,14 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.write_issue(repo, issue, write))
     }
 
+    fn set_milestones_closed(
+        &self,
+        repo: &str,
+        closed: &BTreeMap<String, bool>,
+    ) -> Result<BTreeSet<String>, PortError> {
+        self.scoped(|github| github.set_milestones_closed(repo, closed))
+    }
+
     fn upsert_comment(
         &self,
         repo: &str,
@@ -1596,8 +1698,20 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.workflow_runs(repo, workflow, branch))
     }
 
+    fn workflow_run(&self, repo: &str, run: i64) -> Result<Option<WorkflowRun>, PortError> {
+        self.scoped(|github| github.workflow_run(repo, run))
+    }
+
     fn run_jobs(&self, repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
         self.scoped(|github| github.run_jobs(repo, run))
+    }
+
+    fn main_state_cache(&self) -> Option<(&main_state_cache::MainStateCache, &str)> {
+        self.code_host.main_state_cache()
+    }
+
+    fn base_reading(&self, repo: &str) -> Result<main_state_cache::BaseReading, PortError> {
+        self.scoped(|github| github.base_reading(repo))
     }
 
     fn main_run_cache(&self) -> Option<&main_run_cache::MainRunCache> {
@@ -1679,7 +1793,7 @@ impl GitHub for ForTicket<'_> {
 /// a timestamp before each line; a pattern is matched against the line
 /// without it. Colour codes (SGR, `ESC [ … m`) are removed from each line
 /// first, as a runner under `CARGO_TERM_COLOR=always` puts them inside names.
-pub fn log_failed_tests(pattern: Option<&FailedTestPattern>, log: &str) -> Vec<String> {
+pub(crate) fn log_failed_tests(pattern: Option<&FailedTestPattern>, log: &str) -> Vec<String> {
     let Some(pattern) = pattern else {
         let plain: Vec<String> = log.lines().map(without_colour).collect();
         return failed_tests(&plain.join("\n"));
@@ -1739,7 +1853,7 @@ fn is_log_timestamp(word: &str) -> bool {
 /// The tests a test log says failed, in the order it names them, each once.
 /// Reads the libtest line `test <name> ... FAILED`, with or without the
 /// timestamp prefix GitHub puts on each line of a job log.
-pub fn failed_tests(log: &str) -> Vec<String> {
+pub(crate) fn failed_tests(log: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for line in log.lines() {
         let Some(start) = line.find("test ") else {
@@ -1775,7 +1889,7 @@ pub enum TestPatterns {
 
 impl TestPatterns {
     /// The regexes, in the order given.
-    pub fn list(&self) -> &[String] {
+    pub(crate) fn list(&self) -> &[String] {
         match self {
             TestPatterns::One(one) => std::slice::from_ref(one),
             TestPatterns::Many(many) => many,
@@ -1784,12 +1898,12 @@ impl TestPatterns {
 
     /// The patterns compiled, refused as [`FailedTestPattern::new`] refuses
     /// one, and refused when the list is empty.
-    pub fn compile(&self) -> Result<FailedTestPattern, String> {
+    pub(crate) fn compile(&self) -> Result<FailedTestPattern, String> {
         FailedTestPattern::all(self.list())
     }
 
     /// As [`TestPatterns::compile`], with config key `key` named in an error.
-    pub fn compile_for(&self, key: &str) -> Result<FailedTestPattern, String> {
+    pub(crate) fn compile_for(&self, key: &str) -> Result<FailedTestPattern, String> {
         FailedTestPattern::keyed(key, self.list())
     }
 }
@@ -1798,27 +1912,28 @@ impl TestPatterns {
 /// first group is a test's name, each matched against each line of a check's
 /// log.
 #[derive(Debug, Clone)]
-pub struct FailedTestPattern(Vec<regex::Regex>);
+pub(crate) struct FailedTestPattern(Vec<regex::Regex>);
 
 /// The default `running_test_pattern`: libtest's line for a test still
 /// running after 60 seconds.
-pub const RUNNING_TEST_PATTERN: &str = r"test (\S+) has been running for over 60 seconds";
+pub(crate) const RUNNING_TEST_PATTERN: &str = r"test (\S+) has been running for over 60 seconds";
 
 impl FailedTestPattern {
     /// The pattern, refused when it does not compile or has no group.
-    pub fn new(pattern: &str) -> Result<FailedTestPattern, String> {
+    #[cfg(test)]
+    pub(crate) fn new(pattern: &str) -> Result<FailedTestPattern, String> {
         FailedTestPattern::for_key("failed_test_pattern", pattern)
     }
 
     /// The pattern of config key `key`, refused as [`FailedTestPattern::new`]
     /// refuses one, with `key` named in the error.
-    pub fn for_key(key: &str, pattern: &str) -> Result<FailedTestPattern, String> {
+    pub(crate) fn for_key(key: &str, pattern: &str) -> Result<FailedTestPattern, String> {
         FailedTestPattern::keyed(key, std::slice::from_ref(&pattern.to_string()))
     }
 
     /// Every pattern of `patterns`, each refused as [`FailedTestPattern::new`]
     /// refuses one; an empty list is refused too.
-    pub fn all(patterns: &[String]) -> Result<FailedTestPattern, String> {
+    pub(crate) fn all(patterns: &[String]) -> Result<FailedTestPattern, String> {
         FailedTestPattern::keyed("failed_test_pattern", patterns)
     }
 
@@ -1839,7 +1954,7 @@ impl FailedTestPattern {
 
     /// The tests `log` names as failed, in order, each once. A line is read
     /// by the first pattern that matches it.
-    pub fn failed_tests(&self, log: &str) -> Vec<String> {
+    pub(crate) fn failed_tests(&self, log: &str) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
         for line in log.lines() {
             let found = self

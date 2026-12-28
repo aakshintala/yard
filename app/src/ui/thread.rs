@@ -37,9 +37,9 @@ pub(crate) mod tick;
 mod unsure;
 
 pub(super) use post_link::fade;
-pub use post_link::open_at;
+pub(crate) use post_link::open_at;
 
-pub use finder::Find;
+pub(crate) use finder::Find;
 pub(super) use finder::open as find_in;
 use unsure::{Check, Unsure, draft_key, notes_key, unsure_key};
 
@@ -52,7 +52,7 @@ use crate::client::picture::WriteError;
 use crate::client::thread::{self as client, Post};
 
 /// Posts shown at once, and revealed per reach of the top (D-299-1).
-pub const WINDOW: usize = 100;
+pub(crate) const WINDOW: usize = 100;
 /// Posts by one writer this close together show the mark and name once (Amendment (7)).
 const GROUP_MS: i64 = 5 * 60 * 1000;
 /// A body longer than this shows its first part and "Show more" (Amendment (2)).
@@ -60,17 +60,17 @@ const LONG: usize = 2000;
 /// How far above the bottom the view must stand to count as reading back.
 const AWAY: f32 = 80.0;
 /// Seconds between reads of a thread that is open (console-api.md, Refresh).
-pub const EVERY: f64 = 5.0;
+pub(crate) const EVERY: f64 = 5.0;
 
-pub struct Thread {
-    pub origin: String,
-    pub id: u64,
+pub(crate) struct Thread {
+    pub(crate) origin: String,
+    pub(crate) id: u64,
     /// Tells this screen from another of the same thread, opened before or after it: an answer
     /// to a request of another one changes nothing.
     uid: u64,
     /// The title the row that opened it gave, until the read lands.
     pub(super) title: String,
-    pub read: Read,
+    pub(crate) read: Read,
     /// The marks, pictures and roles of `@`: Home's nav when the thread opened, and each nav
     /// Home reads after ([`nav_landed`]), so a thread opened before Home's nav landed still gets
     /// one (t-1155).
@@ -84,19 +84,19 @@ pub struct Thread {
     /// old match holds [`WINDOW`] posts from it, so it never draws every post since. "Newer
     /// posts" and "Newest" go on.
     last: Option<u64>,
-    pub draft: TextEdit,
+    pub(crate) draft: TextEdit,
     /// The draft's text as the last change left it, which typed Markdown is read against.
     before: String,
     /// The files attached to the draft.
-    pub files: Vec<Attached>,
-    pub sending: bool,
+    pub(crate) files: Vec<Attached>,
+    pub(crate) sending: bool,
     /// Why the last reply, or Move (`bar/moving.rs`), was not done.
     error: Option<String>,
     /// A reply that got no answer, until a read says whether it went through.
     unsure: Option<Unsure>,
     /// Bumped by each read of this thread; an older answer changes nothing.
     seq: u64,
-    pub reading: bool,
+    pub(crate) reading: bool,
     /// Another screen has been drawn over it since it was last on top: it reads nothing while
     /// covered, and reads once when it is on top again ([`uncover`]).
     covered: bool,
@@ -119,6 +119,11 @@ pub struct Thread {
     away: bool,
     /// The newest post seen at the foot: a newer one while away shows "New messages".
     seen: u64,
+    /// The tops of the posts' view and of the posts in it, as last laid out, in window points.
+    top: f32,
+    start: f32,
+    /// The blank over a short thread's posts, held once a post is opened (`toggle`).
+    blank: Option<f32>,
     /// Long posts opened with "Show more".
     more: HashSet<u64>,
     /// In a stand-up, "What the roles wrote" is open.
@@ -156,7 +161,7 @@ pub struct Thread {
     pub(super) owner: super::owner_cards::Owner,
 }
 
-pub enum Read {
+pub(crate) enum Read {
     Loading,
     Ready(Box<client::Thread>),
     Failed,
@@ -174,13 +179,14 @@ impl Thread {
 
     /// Why the last reply was not sent.
     #[cfg(test)]
-    pub fn error(&self) -> Option<&str> {
+    pub(crate) fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 
     /// Nothing is out for this thread: its read, and the tell of what the owner has seen. A
     /// read that lands starts the tell in the same step, so there is no gap between them.
-    pub fn idle(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn idle(&self) -> bool {
         !self.reading && self.marking.is_none()
     }
 
@@ -291,14 +297,29 @@ pub(super) fn find_uid(st: &mut State, id: u64, uid: u64) -> Option<&mut Thread>
     find(st, id).filter(|t| t.uid == uid)
 }
 
+/// Reconciles a kept screen with a reply that completed while it was off the stack.
+pub(super) fn reconcile_kept_send(st: &State, t: &mut Thread) {
+    if !t.sending || t.unsure.is_none() || st.going.contains_key(&(t.origin.clone(), t.id)) {
+        return;
+    }
+    let key = draft_key(&t.origin, t.id);
+    let kept = crate::prefs::get::<String>(&st.prefs, &key).unwrap_or_default();
+    t.draft = mac_box::restore(st, &key, &kept, st.device.phone);
+    t.before = t.draft.text.clone();
+    t.picked = mention::Picks::kept(st, &key, &t.draft.text);
+    t.files = attach::restored(st, &key);
+    t.unsure = crate::prefs::get::<Unsure>(&st.prefs, &unsure_key(&t.origin, t.id));
+    t.sending = false;
+}
+
 /// Opens thread `id` of the console at `origin`, named `title` until its read lands, with the
 /// draft it was left with.
-pub fn open(st: &mut State, origin: String, id: u64, title: String) {
+pub(crate) fn open(st: &mut State, origin: String, id: u64, title: String) {
     open_with(st, origin, id, title, None, None);
 }
 
 /// Opens thread `id` from search: at the first post that holds `words`, with them marked.
-pub fn open_found(st: &mut State, origin: String, id: u64, title: String, words: &str) {
+pub(crate) fn open_found(st: &mut State, origin: String, id: u64, title: String, words: &str) {
     open_with(st, origin, id, title, Some(Find::new(words)), None);
 }
 
@@ -379,6 +400,9 @@ fn open_with(
         armed: true,
         away: false,
         seen: 0,
+        top: 0.0,
+        start: 0.0,
+        blank: None,
         more: HashSet::new(),
         roles_open: false,
         detail: HashSet::new(),
@@ -532,7 +556,7 @@ pub(super) fn pulled(st: &mut State) -> bool {
 }
 
 /// Reads the thread again. What is drawn stays until the answer lands.
-pub fn refresh(st: &mut State, id: u64) {
+pub(crate) fn refresh(st: &mut State, id: u64) {
     let Some(t) = find(st, id) else {
         return;
     };
@@ -985,7 +1009,7 @@ fn newest(st: &mut State, id: u64, tx: &mut Tx) {
 ///
 /// The send is kept, by thread, before the request goes out (D-475-1): whichever screen of the
 /// thread is open when the answer comes, or none, the answer settles it.
-pub fn send(st: &mut State, id: u64) {
+pub(crate) fn send(st: &mut State, id: u64) {
     if edit::active(st, id) {
         return edit::save(st, id, false);
     }
@@ -1005,7 +1029,7 @@ enum Sending {
 
 /// The question card's Send answer: the option picked on it, the card's own note, and the
 /// files attached in the box; the box's draft stays (t-1166). Nothing goes with no option picked.
-pub fn send_answer(st: &mut State, id: u64, tx: &mut Tx) {
+pub(crate) fn send_answer(st: &mut State, id: u64, tx: &mut Tx) {
     if edit::blocked(st, id, tx) {
         return;
     }
@@ -1014,7 +1038,7 @@ pub fn send_answer(st: &mut State, id: u64, tx: &mut Tx) {
 
 /// A card's Close with note: the card's own note and the files attached in the box, choosing
 /// nothing; the box's draft stays, as for [`send_answer`].
-pub fn send_close(st: &mut State, id: u64, post: u64, tx: &mut Tx) {
+pub(crate) fn send_close(st: &mut State, id: u64, post: u64, tx: &mut Tx) {
     if edit::blocked(st, id, tx) {
         return;
     }
@@ -1489,8 +1513,38 @@ fn toggle(
     }
 }
 
+/// [`toggle`] for the rest of a long post or a card's detail, which grows downwards: once opened,
+/// the posts stop following their foot, the post holds its place, and a short thread keeps the
+/// blank over its posts (console-api.md, "Text cut short"). On close the "Show more" keyed `back`
+/// is brought into view by the least scroll and takes focus.
+fn unfold(
+    set: fn(&mut Thread) -> &mut HashSet<u64>,
+    id: u64,
+    post: u64,
+    back: Option<String>,
+) -> impl Fn(&mut State, &mut Tx) + 'static {
+    move |st: &mut State, tx: &mut Tx| {
+        toggle(set, id, post)(st);
+        let Some(t) = find(st, id) else { return };
+        if set(t).contains(&post) {
+            t.blank.get_or_insert((t.start - t.top).max(0.0));
+            tx.release_stick_bottom("thread-posts");
+            tx.keep_on_screen(format!("post-{post}"));
+        } else {
+            if t.more.is_empty() && t.detail.is_empty() {
+                t.blank = None;
+            }
+            if let Some(more) = &back {
+                // The pressed button keeps focus, so asking for focus alone scrolls nothing.
+                tx.focus_when_shown(more.clone(), true);
+                tx.scroll_into_view(more.clone());
+            }
+        }
+    }
+}
+
 /// The words of a query, as search splits them: punctuation separates words.
-pub fn words(query: &str) -> Vec<&str> {
+pub(crate) fn words(query: &str) -> Vec<&str> {
     query
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -1568,7 +1622,12 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
             row().child(
                 Button::new(if open { "Show less" } else { "Show more" })
                     .variant(ButtonVariant::Ghost)
-                    .on_press(toggle(|t| &mut t.more, t.id, p.id))
+                    .on_press(unfold(
+                        |t| &mut t.more,
+                        t.id,
+                        p.id,
+                        Some(format!("more-{}", p.id)),
+                    ))
                     .build(k)
                     .key(format!("more-{}", p.id)),
             ),
@@ -1587,10 +1646,11 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
                     .to_owned(),
                     k,
                     |b| {
-                        b.variant(ButtonVariant::Ghost).on_press(toggle(
+                        b.variant(ButtonVariant::Ghost).on_press(unfold(
                             |t| &mut t.detail,
                             t.id,
                             p.id,
+                            None,
                         ))
                     },
                 )
@@ -1640,7 +1700,7 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
         true => out.child(side),
         false => {
             let nav = t.nav.as_ref();
-            let picture = nav.and_then(|n| n.picture(&p.sender));
+            let picture = nav.and_then(|n| n.drawn(&p.sender));
             let drawn = mark::view(
                 nav.and_then(|n| n.mark(&p.sender)),
                 picture,
@@ -1940,18 +2000,25 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
     out.child(mac_box::view(parts, device, k))
 }
 
-pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
     let id = t.id;
     let ready = match &t.read {
         Read::Ready(thread) => Some(&**thread),
         _ => None,
     };
-    let mut content = col()
-        .w_full()
-        .grow(1.0)
-        .justify_end()
-        .px(16.0)
-        .pb(12.0)
+    let mut content = col().w_full().grow(1.0).px(16.0).pb(12.0);
+    content = match t.blank {
+        Some(blank) => content.pt(blank),
+        None => content.justify_end(),
+    };
+    content = content
+        .child(el().key("posts-start").w_full().h(0.0).on_layout(
+            move |st: &mut State, [_, y, _, _]: [f32; 4]| {
+                if let Some(t) = find(st, id) {
+                    t.start = y;
+                }
+            },
+        ))
         .children(t.pull_busy.then(|| {
             row().w_full().justify_center().py(8.0).child(
                 rune_kit::Spinner::new()
@@ -2008,6 +2075,11 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         .always_bounce_y(true)
         .keyboard_dismiss_mode(rune::KeyboardDismissMode::OnDrag)
         .scroll_anchor()
+        .on_layout(move |st: &mut State, [_, y, _, _]: [f32; 4]| {
+            if let Some(t) = find(st, id) {
+                t.top = y;
+            }
+        })
         .on_scroll_offset(move |at: ScrollPos| scroll.set((at, laid)))
         .on_scroll_tail_gap(AWAY, move |st: &mut State, far| away(st, id, far))
         .child(content);

@@ -279,8 +279,13 @@ impl Rig {
     pub fn start_runner(&mut self) {
         assert!(self.runner.is_none(), "the runner already runs");
         self.write_url();
-        self.runner = Some(self.spawn("runner"));
         let socket = self.socket();
+        match fs::remove_file(&socket) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("cannot remove stale runner socket: {error}"),
+        }
+        self.runner = Some(self.spawn("runner"));
         let deadline = Instant::now() + Duration::from_secs(30);
         while !std::path::Path::new(&socket).exists() {
             assert!(
@@ -329,7 +334,9 @@ impl Rig {
             .map(|line| format!("{line}\n"))
             .collect();
         kept.push_str(&format!("url = \"http://{}\"\n", self.yard.listen()));
-        fs::write(&self.config, kept).unwrap();
+        let temporary = self.config.with_extension("toml.tmp");
+        fs::write(&temporary, kept).unwrap();
+        fs::rename(temporary, &self.config).unwrap();
     }
 
     /// Kill the worker with SIGKILL and reap it.

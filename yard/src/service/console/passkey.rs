@@ -34,18 +34,18 @@ use crate::types::Timestamp;
 
 /// The request header that carries a write's assertion: the browser's
 /// `PublicKeyCredential` as JSON, in standard base64.
-pub const ASSERTION_HEADER: &str = "x-yard-assertion";
+pub(crate) const ASSERTION_HEADER: &str = "x-yard-assertion";
 
 /// The request header that carries a one-use write's challenge id when
 /// `[console] signed_writes` is off.
-pub const CHALLENGE_HEADER: &str = "x-yard-challenge";
+pub(crate) const CHALLENGE_HEADER: &str = "x-yard-challenge";
 
 /// The cookie that names a session. Its value is 32 random bytes; the store
 /// keeps only their SHA-256.
-pub const SESSION_COOKIE: &str = "yard_session";
+pub(crate) const SESSION_COOKIE: &str = "yard_session";
 
 /// How long a challenge waits for its assertion.
-pub const CHALLENGE_LIFE: Duration = Duration::from_secs(120);
+pub(crate) const CHALLENGE_LIFE: Duration = Duration::from_secs(120);
 
 /// The action a sign-in challenge is issued for: no request hashes to it.
 const SIGN_IN: &str = "sign-in";
@@ -56,7 +56,7 @@ const OWNER: Uuid = Uuid::from_u128(0x7961_7264_6f77_6e65_7200_0000_0000_0001);
 /// The relying party the config names: `None` without `rp_id`. `origin`
 /// must be `https`, or `http` on `localhost`, the two places a browser offers
 /// WebAuthn, and `rp_id` must be its host or a parent domain of it.
-pub fn relying_party(console: &config::Console) -> Result<Option<Webauthn>, String> {
+pub(crate) fn relying_party(console: &config::Console) -> Result<Option<Webauthn>, String> {
     let (rp_id, origin) = match (&console.rp_id, &console.origin) {
         (None, _) => return Ok(None),
         (Some(rp_id), Some(origin)) => (rp_id, origin),
@@ -87,7 +87,7 @@ pub fn relying_party(console: &config::Console) -> Result<Option<Webauthn>, Stri
 /// the origin Apple's platform writes for an app tied to the domain
 /// (`docs/design/app.md`, Sign-in). `None` while `[console] app_ids` is
 /// unset, so only the app's sign-in, and only once it is named, takes it.
-pub fn app_relying_party(console: &config::Console) -> Option<Webauthn> {
+pub(crate) fn app_relying_party(console: &config::Console) -> Option<Webauthn> {
     if console.app_ids.is_empty() {
         return None;
     }
@@ -103,7 +103,7 @@ pub fn app_relying_party(console: &config::Console) -> Option<Webauthn> {
 /// it reported at enrolment: `built_in` when they include `internal`,
 /// `separate` for any others (a phone over `hybrid` included), `unknown`
 /// when none are stored.
-pub fn kind(passkey: &str) -> &'static str {
+pub(crate) fn kind(passkey: &str) -> &'static str {
     let passkey: Value = serde_json::from_str(passkey).unwrap_or(Value::Null);
     match passkey["cred"]["transports"].as_array() {
         Some(transports) if transports.iter().any(|t| t == "internal") => "built_in",
@@ -114,7 +114,7 @@ pub fn kind(passkey: &str) -> &'static str {
 
 /// SHA-256, as hex, of the request an assertion is for: its method, its
 /// target and its body, byte for byte.
-pub fn action_hash(method: &str, target: &str, body: &[u8]) -> String {
+pub(crate) fn action_hash(method: &str, target: &str, body: &[u8]) -> String {
     let mut action = format!("{method}\n{target}\n").into_bytes();
     action.extend_from_slice(body);
     sha256_hex(&action)
@@ -214,7 +214,7 @@ enum OneUse {
 /// A write let past the tiers: the passkey it is recorded under, and for a
 /// one-use write what to consume in the write's transaction.
 pub(super) struct Admitted {
-    pub label: String,
+    pub(crate) label: String,
     /// The hash of the session the write came in, checked again in the
     /// write's transaction.
     session_hash: String,
@@ -222,7 +222,7 @@ pub(super) struct Admitted {
 }
 
 impl Admitted {
-    pub fn signed(&self) -> bool {
+    pub(crate) fn signed(&self) -> bool {
         matches!(self.one_use, Some(OneUse::Signed(_)))
     }
 
@@ -232,7 +232,7 @@ impl Admitted {
     /// revocation that commits after [`Console::admit`] stops the write.
     /// Only the request whose delete returned the challenge runs the write;
     /// anything refused rolls all of it back.
-    pub fn run(
+    pub(crate) fn run(
         &self,
         store: &Store,
         write: impl FnOnce() -> Result<(Value, Option<i64>), Refusal>,
@@ -343,6 +343,8 @@ impl Console {
                 | Target::Close(_)
                 | Target::Edit(_)
                 | Target::Note(_)
+                // A comment is talk on a ticket and approves nothing.
+                | Target::Comment(_)
                 | Target::Retract(_)
                 | Target::End(_)
                 | Target::Open
@@ -367,6 +369,7 @@ impl Console {
                 // Mark all read: many `seen` writes at once.
                 | Target::SeenIn(_)
                 | Target::Title(_)
+                | Target::Model(_)
                 | Target::Picture
                 | Target::Files
                 | Target::File(_)

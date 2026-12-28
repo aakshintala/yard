@@ -60,6 +60,11 @@ impl JobRunner for LiveJobRunner {
                 .ok()
                 .is_some_and(|exit| exit.is_none())
             && !super::process::alive(lock)
+            // The supervisor may have written its exit after the first read
+            // and before the liveness check observed it had ended.
+            && read(&dir.join("exit"))
+                .ok()
+                .is_some_and(|exit| exit.is_none())
     }
 
     fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
@@ -496,17 +501,30 @@ impl JobRunner for LiveJobRunner {
         fs::write(&temp, &kept).map_err(io_failed(&temp))?;
         let log = dir.join("text");
         fs::rename(&temp, &log).map_err(io_failed(&log))?;
-        let output = match record_state(kind, record) {
-            // Read here, on the host that ran the verify, as for a blocked
-            // job: the `environment` park it leads to shows it. Its findings
-            // are in its form, which yardd holds, so any verify that ended
-            // well takes the reading.
-            JobState::Succeeded if timed_out.is_none() && kind == JobKind::Verify => {
-                Some(JobOutput::Reading {
-                    reading: host_reading(&self.config.worktrees),
-                })
-            }
-            _ => None,
+        let output = match record
+            .and_then(|r| r.pointer("/yard/deniedEnding"))
+            .and_then(|v| serde_json::from_value::<(String, String)>(v.clone()).ok())
+        {
+            Some((command, reason)) => Some(JobOutput::DeniedEnding {
+                command,
+                reason,
+                reading: (timed_out.is_none()
+                    && kind == JobKind::Verify
+                    && record_state(kind, record) == JobState::Succeeded)
+                    .then(|| host_reading(&self.config.worktrees)),
+            }),
+            None => match record_state(kind, record) {
+                // Read here, on the host that ran the verify, as for a blocked
+                // job: the `environment` park it leads to shows it. Its findings
+                // are in its form, which yardd holds, so any verify that ended
+                // well takes the reading.
+                JobState::Succeeded if timed_out.is_none() && kind == JobKind::Verify => {
+                    Some(JobOutput::Reading {
+                        reading: host_reading(&self.config.worktrees),
+                    })
+                }
+                _ => None,
+            },
         };
         // The supervisor ended clean, yet its harness may not have: a
         // timeout, a cut, an idle kill, a limit or a harness's exit code.

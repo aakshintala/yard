@@ -1,5 +1,7 @@
 # The Yard app: Mac and iPhone
 
+Not planned since 2026-12-25: yard is built only for its owner. Unbuilt plans for the web version and Linux app are kept for reference; what is built stays true.
+
 `console-api.md` is the console's contract and stands. This page adds a client of it: a native app for the Mac and the iPhone, in one Rust codebase. The page in the browser takes no new work and is deleted once the app covers it, except three break-glass pages (console-api.md, The page's end).
 
 This replaces two lines of `console-cards.md`: that the app waits until the screens are settled, and that its toolkit is not chosen.
@@ -97,6 +99,7 @@ What a post's text links to. `console-api.md` gives `#<post id>` and `t-<n>` (Th
 | In the text | Opens |
 |---|---|
 | `#<n>`, digits only, not after a letter, digit, `/`, `#`, `@`, `.` or `-` | The thread holding post `<n>`, scrolled to it, with the post marked for 2 seconds. `GET /api/topics/{id}` takes any post of a thread and names the root. A 404 opens a page reading "No post #<n>" with Back |
+| `P-<n>`, capital `P`, digits only, not after a letter, digit, `_` or `/`, not followed by a letter, digit, `_` or `-`; a number too large for a post id stays text | The same as `#<n>`: the thread holding post `<n>`, scrolled to it, with the 404 page "No post #<n>". The words stay as written |
 | `PR #<n>`, `pull request #<n>`, `issue #<n>`, `<owner>/<repo>#<n>` | GitHub in the system browser, not a post: `https://github.com/<repo>/pull/<n>`, or `/issues/<n>` for an issue. `<repo>` is the one written, else the thread's ticket's repo, else the post's `repo`. With none of those the text stays text |
 | `t-<n>` | That ticket's page, as `console-api.md` gives, with its "No ticket t-<n>" page for a 404 |
 | `D-<t>-<n>` | Ticket `t-<t>`'s page at its Decisions tab, scrolled to that decision. A decision the page does not list opens the tab at its top |
@@ -242,6 +245,7 @@ This changes tables only. A code block that scrolls sideways, with its lines who
 - Every screen has a test that renders it with no window from the console's fixtures and compares the result. A test that presses, types or scrolls replays that input with no window too. These run on any lane host, Mac or Linux, and in CI, and they are the whole of what a lane must pass.
 - No done-when line needs a real window from a lane: a lane's shell may have no screen to open one on. A real window is looked at in an owner step, or by a role in its own session.
 - The repository's check command covers `app/` as well as `yard/`, so a lane's gate compiles and tests the app. The CI job for `app/` runs on every pull request and is a required check; it ends early only when nothing under `app/`, `yard/`, or its workflow changed, since its tests build the server from `yard/`.
+- App CI caches the dependencies of both workspaces, with a separate target-only cache for the live tests' `app/target/yard-live` target; it never cleans the app's Cargo downloads. Only main saves the caches. Before saving the live target, CI removes the workspace's own build products and keeps third-party dependencies. The nextest setup builds under the live target's lock, and each live test checks the server's freshness under that lock before taking its own copy; a cache hit does not skip that check. CI reports the nextest duration and live target size so its cost can be compared with the 10 GB cache limit.
 - Nothing can press a control on an iPhone or in its simulator from a script. Each ticket that needs a hand on the phone names an owner step, and parks for it.
 
 ## Platforms
@@ -266,6 +270,8 @@ Untested on a real Linux desktop: opening a file or picture, saving a picture, d
 ### The web
 
 **Today (t-1782).** The app builds for the web and opens straight on Home, on sample data: the console's made-up fixtures (`yard/console/fixtures/`), with no address or sign-in screen. Reads are answered from those fixtures. A read with none, and every write, upload and sign-in call, is refused as "not available yet". Nothing reaches a Yard. The app keeps no setting across a reload. By default, `app/build-web.sh` makes the release bundle with Rune's `jspi` off. CI builds a quick bundle on pull requests; PRs changing the build script, app Cargo manifest or lockfile, or app workflow build the release bundle instead, as do pushes to main. Main also builds a quick bundle to warm its dependency cache. CI opens whichever bundle it selected in headless Chrome and waits for Home (`app/web-test.mjs`). Release-only faults in other changes can therefore reach main. Safari, Firefox and a real GPU have not run this bundle.
+
+**Showcase preparation (t-2553).** `app/showcase/` holds an invented garden-journal day as individual reads, with no pictures or files. A test-only reader shifts the fixed timestamps together so the latest is two minutes before its supplied clock; it checks the linked screen reads and rejects real-world identifiers. It is not served to web visitors yet: the web build continues to use the console fixtures and its existing refusals. The later web showcase change adopts these reads and changes the refusals.
 
 The rest of this section is the trial. The unchanged app did not build for `wasm32-unknown-unknown`: `getrandom` 0.2 and 0.4 have no browser backend selected, and `aws-lc-sys`, which `ureq` brings in, is C that does not compile there. The app's own code was never reached.
 
@@ -307,6 +313,8 @@ A web app needs no build per person if the user's own `yardd` serves it: its pag
 Read in code only; neither was built or run. Android: Rune's host loads a `cdylib` that exports `rune::android_main!`, and the app's library is neither; it has no passkey or notification code for Android (M for the entry point; passkey and notifications L each). Windows: the Apple parts are gated out, but the tests would not compile, as `live_tests.rs` imports `std::os::unix` (S); it has no passkey, notifications or installer (L, L, M).
 
 ## Budget
+
+A session-only store for channel and Direct page content has one shared 16 MiB budget on every device. It counts the heap of kept rows and messages, including their text and lists, but not pictures; the page on screen is not counted. It evicts the least recently visited whole page first, and trims the oldest rows of a page too large to fit, retaining a cursor from which older rows can be read without a gap. It can be cleared on sign-out, session end or an address change and writes nothing to disk. The store is independent of navigation until t-2634 connects it; this slice does not restore a page on screen.
 
 The Mac app's memory and idle CPU, measured as `app-footprint.md` says, stay within these. A screen or change that crosses a line is fixed, or the line is raised here with the reason, in the same PR. The numbers come from the first measurement (`app-footprint.md`, 2026-12-13): 121 MB at rest, three quarters of it the window's drawing surfaces.
 
@@ -616,7 +624,7 @@ An iPhone app that ends with no system crash report leaves nothing to diagnose, 
   - Removed or missing: the sentence "<file name> was removed" or "<file name> is missing" in the row, as wide as its words need and at most the row's width, wrapping inside it. It does nothing on press.
 - An open thread, and everything on a role's Direct page (messages, messages with a thread, and threads split out of the conversation), draw images at the size above, as do the shelf's rows and files that are not images, which are unchanged.
 - From 900 points the bottom bar is never drawn over a full-size image: the picture, and its zoom buttons, take the height the bar would keep clear. Under 900 points the bar shows as on every other screen there. The rule follows the window's width, so resizing across 900 points with an image open adds or removes the bar and the image keeps its place (console-api.md, The bar; t-1371).
-- A role's picture opens at full size on the same screen (t-1579, D-1579-1, `app/src/ui/image/face.rs`), from three places: a message, the role list under Direct, and the head of the role's sheet. Everywhere else (Inbox and Needs you rows, reply marks, search results) a press does what its row does. The viewer shows the full stored picture, up to 1024 pixels a side, with the role's display name as its title, and Share and save work as for a post's picture, the file named after the title. Until the full picture is read the small one shows enlarged; a failed read keeps the small one and says so with Retry, as the post viewer does. A role with no picture opens nothing: a press on its letter does what the row does. In the role list only the picture opens the viewer, its press area no larger than the picture; the rest of the row, its name and its badge open the conversation. For VoiceOver the picture is a button named "<display name>, picture"; in the role list the row stays one stop that opens the conversation, with "View picture" as an extra action. A retired role's picture opens the same way where it is still drawn.
+- A role's picture opens at full size on the same screen (t-1579, D-1579-1, `app/src/ui/image/face.rs`). Where it is drawn small the app draws the role's close-up, when nav gives one (`small`, t-2741), and the picture otherwise; the close-up is all it loads until the picture is opened, and what opens, shares and saves is always the full picture. It opens from three places: a message, the role list under Direct, and the head of the role's sheet. Everywhere else (Inbox and Needs you rows, reply marks, search results) a press does what its row does. The viewer shows the full stored picture, up to 1024 pixels a side, with the role's display name as its title, and Share and save work as for a post's picture, the file named after the title. Until the full picture is read the small one (the close-up, when there is one) shows enlarged; a failed read keeps the small one and says so with Retry, as the post viewer does. A role with no picture opens nothing: a press on its letter does what the row does. In the role list only the picture opens the viewer, its press area no larger than the picture; the rest of the row, its name and its badge open the conversation. For VoiceOver the picture is a button named "<display name>, picture"; in the role list the row stays one stop that opens the conversation, with "View picture" as an extra action. A retired role's picture opens the same way where it is still drawn.
 - Another kind draws as a row. A press on a Markdown, plain text, CSV or JSON file of at most 1 MB (1,000,000 bytes), in a post, on the shelf or in the thread rail, opens a screen of its own (t-1393):
   - The bar holds Back, the file's name and "Open in browser", which opens the viewer's address in the system's browser and goes under the name where both do not fit. The file is read as text (`GET /api/files/{id}/text`; console-api.md, Read as text).
   - Markdown is drawn as a post is, with its links, so raw HTML in it shows as text. JSON is drawn as a code block, as written. CSV and plain text are drawn in the fixed-width font, not wrapped, and scroll sideways and down.
@@ -682,6 +690,18 @@ The box is one rounded rectangle (radius 22, padding 2, hairline border, the she
 - Underline, colour, headings, tables, images inline and slash commands are not offered: Markdown posts have no underline, and yard's commands are the CLI's.
 - Every control has a VoiceOver label, its tooltip text, and is reachable by Tab and Shift-Tab from the field. Dictation and the system's text input work in the field as in any Mac text field.
 - Files attach as in Files on a post in the app: by +, paste and drop. Their chips show above the text row, an image's as its thumbnail.
+
+## Role machines
+
+Decided, not built (t-2809): [role-machines.md](role-machines.md), section 9,
+lists every placement surface for Mac and iPhone: role sheets/settings,
+thread/Direct details, activation/session history, System running members,
+activity and delivery errors. Show selected machine separately from actual
+session machine, with waiting, unreachable and stop-pending states. Owner/admin
+placement and move controls must show the fresh-session/no-file-transfer warning
+and cannot imply an unreachable process has stopped. The placement-controls
+ticket supplies API fields, fixtures and view changes before remote placement
+is enabled. Current local sessions and screens are unchanged by this design.
 
 ## Role names
 
@@ -781,7 +801,7 @@ The dark theme's text/surface pairs must meet the highest WCAG contrast step rea
 | Floating controls on the phone | Built for the bottom bar, the box, Inbox's select bar, Home's "+" and the Yard pill: rounded panels set 12 points in, a 0 4 16 shadow at 15%, the page's colour at 80% over a 16-point blur, solid when the device asks for reduced transparency. A channel's and a thread's top controls are left out and stay a header row: floating them needs every list under them (a channel, a role's page, a thread) to scroll beneath and clear them, which is each screen's own scroll work |
 | The bar | Built (t-572) |
 | Home on the phone, its rows, Settings | Built (t-786) |
-| Home's channels | Built here: "+" beside the heading (New channel); channels that need the owner or hold an unread post first, then by latest activity; six shown, then "More channels", which reads "Fewer channels" once open |
+| Home's channels | Built here: "+" beside the heading (New channel); General, then every channel in the order the nav's `works` gives them, with no sort by activity; six shown, then "More channels", which reads "Fewer channels" once open |
 | A new thread on Home | Built (t-943): the round "+" opens the menu of places; it is a floating panel (Floating controls) |
 | A channel's top and a thread's top on the phone | Built as header rows (t-786); see Floating controls |
 | A channel and a role's page: the timeline, entries, the reply line, needs you, New replies, Mark all read | Built (t-787, Console 63) |
@@ -810,6 +830,7 @@ The app opens a channel as the console's New channel does, through `POST /api/wo
 - A "+" named "New channel" sits beside the Channels heading, in the Mac's left column and at the top of the phone's channel list. On the Mac it is drawn while the heading or a channel row is hovered or it has focus, as the console's is (console-api.md); the iPhone has no hover, so it always shows there. A Mac window under 900 points keeps the hover rule. The sheet, a screen pushed over Home as the app's other sheets are (the ticket sheet, Settings' controls), holds Name and Scope (one line saying what belongs in it). It holds no keeper.
 - An empty name, a name of more than one line or of more than 140 UTF-8 bytes is refused in the sheet before anything is sent ("Give it a name of one line"), and so is an empty scope, or a scope of more than one line or 140 bytes ("Say in one line what belongs in it"), with the console's words.
 - The write is a session write with no passkey. It sends `name` and `scope` only, with no `keeper`.
+- The app reads neither `works[].keeper` nor `works[].kind` from the nav. A server that still sends them, or stops, draws the same: every channel has one mark. The sidebar and the phone's list show the channels in the nav's order, General first, with hidden ones left out. Search ranks its channels as console-api.md (Search, On screen) says: a name equal to the query first, then the rest by latest activity, hidden ones included. Forward and the box's `#` panel include hidden channels too, as before this change; the `#` panel types them after the others.
 - A refusal from the server (a slug taken) shows the server's message in the sheet, and the sheet stays open with what was typed. On success the sheet closes, the new channel joins the list and is selected.
 
 ## A channel's Settings

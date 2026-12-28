@@ -58,7 +58,7 @@ pub enum ReceiptAnswer {
 }
 
 impl ReceiptAnswer {
-    pub fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             ReceiptAnswer::Started => "started",
             ReceiptAnswer::Find => "find",
@@ -79,14 +79,14 @@ pub struct ReviewAnswer {
 /// A job's receipt, as `review_receipts` holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Receipt {
-    pub job: JobId,
-    pub key: String,
-    pub ticket: TicketId,
-    pub repo: String,
-    pub head: CommitSha,
-    pub connection: String,
-    pub answer: String,
-    pub at: Timestamp,
+    pub(crate) job: JobId,
+    pub(crate) key: String,
+    pub(crate) ticket: TicketId,
+    pub(crate) repo: String,
+    pub(crate) head: CommitSha,
+    pub(crate) connection: String,
+    pub(crate) answer: String,
+    pub(crate) at: Timestamp,
 }
 
 /// 16 random bytes, in hex: the nonce of one launch to the review worker.
@@ -107,7 +107,7 @@ fn new_nonce() -> Result<String, StoreError> {
 pub const REVIEW_WORKER: &str = "worker:review";
 
 /// The records only the review worker writes once trust is on.
-pub const REVIEW_RECORDS: [&str; 2] = ["review.done", "verify.done"];
+pub(crate) const REVIEW_RECORDS: [&str; 2] = ["review.done", "verify.done"];
 
 /// Whether `name` is a review record: `review.done` or `verify.done`.
 pub fn is_review_record(name: &str) -> bool {
@@ -136,8 +136,8 @@ pub fn may_write_review_record(by: Option<&str>) -> Result<(), String> {
 /// When review trust was turned on, and by whom.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trust {
-    pub at: Timestamp,
-    pub by: String,
+    pub(crate) at: Timestamp,
+    pub(crate) by: String,
 }
 
 impl Store {
@@ -147,7 +147,7 @@ impl Store {
     }
 
     /// When and by whom review trust was turned on; `None` before.
-    pub fn review_trust(&self) -> Result<Option<Trust>, StoreError> {
+    pub(crate) fn review_trust(&self) -> Result<Option<Trust>, StoreError> {
         Ok(self
             .conn
             .query_row("SELECT at, by FROM review_trust WHERE id = 1", [], |row| {
@@ -163,7 +163,7 @@ impl Store {
     /// token, live or not, with its identity, or any event whose actor it
     /// is. `None` when there is none. None can be genuine before trust, so
     /// one means the store was written while jobs were admin.
-    pub fn review_worker_traces(&self) -> Result<Option<String>, StoreError> {
+    pub(crate) fn review_worker_traces(&self) -> Result<Option<String>, StoreError> {
         let token: Option<i64> = self
             .conn
             .query_row(
@@ -229,7 +229,7 @@ impl Store {
     /// Whether the job under `key` was ordered from the review worker: its
     /// row carries a launch's nonce. Where the job runs, for routing its
     /// calls; never a grant.
-    pub fn to_review_worker(&self, key: &str) -> Result<bool, StoreError> {
+    pub(crate) fn to_review_worker(&self, key: &str) -> Result<bool, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -244,7 +244,11 @@ impl Store {
     /// The nonce and head of the newest order of the job under `key` to the
     /// review worker, as its row keeps them; `None` when it was never
     /// ordered there. What an answer is matched against; never a grant.
-    pub fn review_order_of(&self, key: &str) -> Result<Option<(String, String)>, StoreError> {
+    #[cfg(test)]
+    pub(crate) fn review_order_of(
+        &self,
+        key: &str,
+    ) -> Result<Option<(String, String)>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -327,7 +331,7 @@ impl Store {
     /// Record that a `started` from the review worker for the job under
     /// `key`, answering call `call`, wrote no receipt, and `why`: as
     /// [`REVIEW_RECEIPT_REFUSED`] on the key's ticket when there is one.
-    pub fn refuse_receipt(&self, key: &str, call: u64, why: &str) -> Result<(), StoreError> {
+    pub(crate) fn refuse_receipt(&self, key: &str, call: u64, why: &str) -> Result<(), StoreError> {
         let ticket = crate::worker::key_ticket(key)
             .and_then(|ticket| ticket.parse::<TicketId>().ok())
             .filter(|ticket| self.ticket(*ticket).is_ok());
@@ -423,7 +427,7 @@ impl Store {
     }
 
     /// The receipt of the job under `key`, if one was written.
-    pub fn review_receipt_of(&self, key: &str) -> Result<Option<Receipt>, StoreError> {
+    pub(crate) fn review_receipt_of(&self, key: &str) -> Result<Option<Receipt>, StoreError> {
         self.receipt_where("key = ?1", key)
     }
 
@@ -498,7 +502,7 @@ impl Store {
     /// receipt's, and no [`REVIEW_ASKED_AGAIN`] on that head follows it. One
     /// left out is kept in the store with its real actor; the head it judged
     /// is reviewed again (D-63-1, item 3).
-    pub fn counting(&self, rows: Vec<EventRow>) -> Result<Vec<EventRow>, StoreError> {
+    pub(crate) fn counting(&self, rows: Vec<EventRow>) -> Result<Vec<EventRow>, StoreError> {
         if !self.review_trusted()? {
             return Ok(rows);
         }
@@ -542,7 +546,7 @@ impl Store {
     /// Record that `yardd` is posting `yard/review` on `head` of `ticket`'s
     /// repo under the counter `epoch`. Written before the call goes out, so
     /// a post is never on GitHub without its record.
-    pub fn record_review_post(
+    pub(crate) fn record_review_post(
         &self,
         ticket: TicketId,
         repo: &str,
@@ -561,7 +565,7 @@ impl Store {
     /// counter last rose, and holds no review of it by the review worker
     /// since: a head that may carry a `yard/review` status posted before any
     /// post was recorded with a counter, and that has not been reviewed again.
-    pub fn head_older_than_trust(
+    pub(crate) fn head_older_than_trust(
         &self,
         ticket: TicketId,
         head: &CommitSha,
@@ -582,7 +586,7 @@ impl Store {
 
     /// The counter the newest `yard/review` post on `head` of `ticket` was
     /// recorded under; `None` when none was recorded.
-    pub fn review_post_epoch(
+    pub(crate) fn review_post_epoch(
         &self,
         ticket: TicketId,
         head: &CommitSha,

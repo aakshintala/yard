@@ -126,6 +126,7 @@ impl World {
                 config
             }),
             retake: None,
+            told_main_red: Default::default(),
         };
         conductor.run(ticket).unwrap()
     }
@@ -630,4 +631,105 @@ fn a_pr_opened_by_hand_gets_the_conductors_body_when_the_ticket_has_no_decision(
     assert!(!body.contains("An old description."), "{body}");
     assert!(body.starts_with("Closes #7\n"), "{body}");
     assert!(body.contains("`cargo test widget_full`"), "{body}");
+}
+
+/// A person rewrites "What changed" on the PR.
+fn edit_changed(world: &World) {
+    let edited = world.body().replace(CHANGED, "- Corrected by hand.");
+    world.code_host.set_pr_body(REPO, PR, &edited).unwrap();
+}
+
+/// A ticket whose PR waits on CI, with "What changed" edited on it.
+fn edited_while_waiting(world: &World) -> TicketId {
+    let ticket = world.ticket(TICKET, None);
+    world.build_says(ticket, CHANGED, CHECK);
+    world.code_host.open_with(CheckState::Pending);
+    world.run(ticket);
+    edit_changed(world);
+    ticket
+}
+
+#[test]
+fn an_edited_what_changed_stays_in_the_body_and_the_squash_message() {
+    let world = World::new("handedit");
+    let ticket = edited_while_waiting(&world);
+
+    let passed = FakeCodeHost::snapshot(&CommitSha("c1".to_string()), CheckState::Passed);
+    world.code_host.set_pr(PR, passed).unwrap();
+    world.run(ticket);
+
+    let squashed = world.code_host.squashes()[0].1.message.clone();
+    for text in [world.body(), squashed] {
+        assert!(text.contains("- Corrected by hand."), "{text}");
+        assert!(!text.contains("with an error"), "{text}");
+        assert!(text.contains("widget_full"), "{text}");
+    }
+}
+
+#[test]
+fn a_later_done_handoff_with_new_text_replaces_the_edit() {
+    let world = World::new("handreplaced");
+    let ticket = edited_while_waiting(&world);
+
+    // CI fails, fails again on its rerun, and a fix job answers.
+    let new = form("- A fourth item is never stored.", CHECK);
+    world.hands(JobKind::Fix, ticket, new);
+    let c1 = CommitSha("c1".to_string());
+    for attempt in [1, 2] {
+        let failed = FakeCodeHost::snapshot_at(&c1, CheckState::Failed, attempt);
+        world.code_host.set_pr(PR, failed).unwrap();
+        world.run(ticket);
+    }
+
+    let body = world.body();
+    assert!(body.contains("- A fourth item is never stored."), "{body}");
+    assert!(!body.contains("Corrected by hand."), "{body}");
+}
+
+#[test]
+fn a_section_emptied_on_the_pr_stays_empty() {
+    let world = World::new("handemptied");
+    let ticket = world.ticket(TICKET, None);
+    world.build_says(ticket, CHANGED, CHECK);
+    world.code_host.open_with(CheckState::Pending);
+    world.run(ticket);
+    let emptied = world.body().replace(CHANGED, "");
+    world.code_host.set_pr_body(REPO, PR, &emptied).unwrap();
+
+    let passed = FakeCodeHost::snapshot(&CommitSha("c1".to_string()), CheckState::Passed);
+    world.code_host.set_pr(PR, passed).unwrap();
+    world.run(ticket);
+
+    let body = world.body();
+    assert!(body.contains("## What changed"), "{body}");
+    let squashed = world.code_host.squashes()[0].1.message.clone();
+    assert!(!squashed.contains("## What changed"), "{squashed}");
+    assert!(squashed.contains("widget_full"), "{squashed}");
+    for text in [body, squashed] {
+        assert!(!text.contains("with an error"), "{text}");
+    }
+}
+
+#[test]
+fn a_fenced_heading_is_part_of_the_edited_section() {
+    let template = PrTemplate::default();
+    let edit = "Run:\n\n```text\n## Expected output\nok\n```\n\nThen look.";
+    let body = format!("## How to check\n\n{edit}\n\n## Left out\n\nNothing.");
+    assert_eq!(template.section_in(&body, "check").as_deref(), Some(edit));
+}
+
+#[test]
+fn an_edit_on_a_pr_with_no_record_of_what_was_written_stays() {
+    let world = World::new("handunrecorded");
+    let ticket = edited_while_waiting(&world);
+    // As an upgrade finds it: the PR is open and nothing was kept for it.
+    let db = rusqlite::Connection::open(world.passes.join("yard.db")).unwrap();
+    db.execute("DELETE FROM pr_written", []).unwrap();
+
+    let passed = FakeCodeHost::snapshot(&CommitSha("c1".to_string()), CheckState::Passed);
+    world.code_host.set_pr(PR, passed).unwrap();
+    world.run(ticket);
+
+    let squashed = world.code_host.squashes()[0].1.message.clone();
+    assert!(squashed.contains("- Corrected by hand."), "{squashed}");
 }

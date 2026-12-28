@@ -85,14 +85,18 @@ fn every_model_sessions_order_carries_the_foreground_rule() {
 #[test]
 fn a_cache_warm_up_gets_no_section_and_no_token() {
     let setup = Setup::new("every-job-warm-up");
-    let mut spec = activation(&setup);
-    spec.activation.as_mut().unwrap().warm_up = true;
-    let order = runner(&setup, true).prepare(&spec).unwrap();
-    assert!(order.warm_up);
-    assert_eq!(order.every_job, None);
-    let names: Vec<&str> = order.env.iter().map(|(name, _)| name.as_str()).collect();
-    assert!(!names.contains(&"YARD_TOKEN"), "{names:?}");
-    assert!(!names.contains(&"YARD_ACTIVATION"), "{names:?}");
+    for token in [None, Some(LaneToken("warm-up-lane-token".to_string()))] {
+        let mut spec = activation(&setup);
+        spec.activation.as_mut().unwrap().warm_up = true;
+        spec.token = token;
+        let order = runner(&setup, true).prepare(&spec).unwrap();
+        assert!(order.warm_up);
+        assert_eq!(order.every_job, None);
+        assert!(order.token.is_none());
+        let names: Vec<&str> = order.env.iter().map(|(name, _)| name.as_str()).collect();
+        assert!(!names.contains(&"YARD_TOKEN"), "{names:?}");
+        assert!(!names.contains(&"YARD_ACTIVATION"), "{names:?}");
+    }
 }
 
 /// What the harness is sent as its prompt: the stand-in keeps its first
@@ -277,6 +281,10 @@ fn worktree_permission_only_reaches_ticket_authors() {
 fn the_section_forbids_loading_the_hosts_cpu() {
     let setup = Setup::new("every-job-cpu");
     let section = section(&setup, false).replace('\n', " ");
+    assert!(
+        section.contains("unless your ticket, your brief or the repo's own docs ask for one"),
+        "{section}"
+    );
     for rule in [
         "Never load its CPU on purpose: no busy loop, no stress tool, and no spawning one process per core",
         "run the test inside `yard slot run` with a higher `RUST_TEST_THREADS` or run it repeatedly there",

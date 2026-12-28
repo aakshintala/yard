@@ -14,7 +14,7 @@ impl Facts {
     /// takes), and no approval of the head by the role the due head names is
     /// recorded: an approval by a role the repo no longer names does not
     /// count, so the review runs.
-    pub fn second_review_runs(&self) -> bool {
+    pub(crate) fn second_review_runs(&self) -> bool {
         self.second_review.as_ref().is_some_and(|due| {
             Some(&due.head) == self.head.as_ref()
                 && due.check.is_empty()
@@ -26,12 +26,12 @@ impl Facts {
 
     /// The effective review tier: the set tier, or the conductor's raise when
     /// that is higher. A raise never lowers the tier.
-    pub fn tier(&self, set: Tier) -> Tier {
+    pub(crate) fn tier(&self, set: Tier) -> Tier {
         self.raised.map_or(set, |raised| raised.max(set))
     }
 
     /// The tier used by a model job, including the special repeated diagnosis.
-    pub fn job_tier(&self, set: Tier, kind: JobKind) -> Tier {
+    pub(crate) fn job_tier(&self, set: Tier, kind: JobKind) -> Tier {
         match kind {
             JobKind::Review | JobKind::Behaviour | JobKind::Verify => self.tier(set),
             JobKind::Diagnose if self.diagnose_deep => Tier::Deep,
@@ -41,7 +41,7 @@ impl Facts {
 
     /// Whether an answer sent the ticket back to the job node `node`, which
     /// has not ended done since (`yard answer --then`).
-    pub fn rerunning(&self, node: &str) -> bool {
+    pub(crate) fn rerunning(&self, node: &str) -> bool {
         self.sent_back.as_deref() == Some(node)
     }
 
@@ -82,7 +82,7 @@ impl Facts {
 
     /// Whether the failure `check_failed` holds is on the head and is the
     /// check's (`node` `None`) or that `command` node's.
-    pub fn failed_here(&self, node: Option<&str>) -> bool {
+    pub(crate) fn failed_here(&self, node: Option<&str>) -> bool {
         self.check_failed
             .as_ref()
             .is_some_and(|failed| Some(&failed.commit) == self.head.as_ref())
@@ -92,7 +92,7 @@ impl Facts {
     /// What the last diagnosis ruled out, when it found no cause and no
     /// role has ruled on it or run it again since: the ticket parks with
     /// `cause_not_found` (review-rounds.md, section 2b).
-    pub fn cause_not_found(&self) -> Option<&[String]> {
+    pub(crate) fn cause_not_found(&self) -> Option<&[String]> {
         match &self.verdict {
             Some(Diagnosis::NotFound { ruled_out }) if !self.cause_ruled => Some(ruled_out),
             _ => None,
@@ -101,18 +101,18 @@ impl Facts {
 
     /// The fix needs a CI job's proof and none is named: the ticket parks
     /// with `no_ci_job` at `diagnose` (review-rounds.md, section 2c).
-    pub fn no_ci_job(&self) -> bool {
+    pub(crate) fn no_ci_job(&self) -> bool {
         self.proof_needed && self.ci_job.is_none()
     }
 
     /// The CI job whose `success` on the head proves the fix, when one must.
-    pub fn proof_job(&self) -> Option<&str> {
+    pub(crate) fn proof_job(&self) -> Option<&str> {
         self.ci_job.as_deref().filter(|_| self.proof_needed)
     }
 
     /// The open findings whose cause is `spec_gap` that no ruling has
     /// answered: the fix waits on a ruling (review-rounds.md, section 1d).
-    pub fn spec_gaps(&self) -> Vec<FindingId> {
+    pub(crate) fn spec_gaps(&self) -> Vec<FindingId> {
         self.open_findings
             .iter()
             .copied()
@@ -129,7 +129,7 @@ impl Facts {
     /// failed, not the change. No fix is sent them; the ticket parks for the
     /// tooling role, and its unpark runs the verify again (review-rounds.md,
     /// section 1d).
-    pub fn environment_findings(&self) -> Vec<FindingId> {
+    pub(crate) fn environment_findings(&self) -> Vec<FindingId> {
         self.open_findings
             .iter()
             .copied()
@@ -181,8 +181,16 @@ impl Facts {
         }
     }
 
+    /// The park member `node` of a group recorded on the head.
+    pub fn member_park(&self, node: &str) -> Option<&crate::conductor::step::ParkReport> {
+        self.member_parks
+            .iter()
+            .find(|parked| parked.node == node && Some(&parked.head) == self.head.as_ref())
+            .map(|parked| &parked.park)
+    }
+
     /// The open findings [`STUCK`] verifies in a row have left open.
-    pub fn stuck(&self) -> Vec<FindingId> {
+    pub(crate) fn stuck(&self) -> Vec<FindingId> {
         self.left_open
             .iter()
             .filter(|(id, count)| *count >= STUCK && self.open_findings.contains(id))
@@ -251,10 +259,11 @@ impl Facts {
                 // and so would the end a job records through `yard job end`.
                 // A clear of the build output is yardd's, not the ticket's.
                 // The review worker's receipts and the fence's notes are
-                // yardd's too.
+                // yardd's too. A lane capacity record is dispatch bookkeeping.
                 Event::Other { name, .. }
                     if crate::store::is_wip(name)
                         || name == crate::store::BUILD_CLEARED
+                        || name == crate::dispatcher::LANE_OVER_CAP
                         || crate::store::is_review_note(name)
                         || super::super::is_fix_first_note(name) => {}
                 Event::JobEnded { .. } => {}
@@ -268,6 +277,7 @@ impl Facts {
                 | Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
                 | Event::CheckStarted { .. }
+                | Event::MemberParked { .. }
                 | Event::CheckSuperseded { .. } => {
                     if matches!(event, Event::Parked(_)) {
                         facts.stop_pending = None;
@@ -293,6 +303,7 @@ impl Facts {
                 },
             }
             match event {
+                Event::CiHistoryRead { .. } => {}
                 Event::Checked { commit, .. } | Event::CheckFailed { commit, .. } => {
                     match &mut same_head {
                         Some((last, count)) if *last == commit => *count += 1,
@@ -302,6 +313,7 @@ impl Facts {
                 Event::Other { name, .. }
                     if crate::store::is_wip(name)
                         || name == crate::store::BUILD_CLEARED
+                        || name == crate::dispatcher::LANE_OVER_CAP
                         || crate::store::is_review_note(name)
                         || super::super::is_fix_first_note(name) => {}
                 Event::JobEnded { .. }
@@ -309,6 +321,7 @@ impl Facts {
                 | Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
                 | Event::CheckStarted { .. }
+                | Event::MemberParked { .. }
                 | Event::CheckSuperseded { .. } => {}
                 _ => same_head = None,
             }
@@ -327,6 +340,9 @@ impl Facts {
                 facts.sent_back = None;
             }
             match event {
+                Event::CiHistoryRead { commit, count, run } => {
+                    facts.ci_history_failures = (*count > 0).then(|| (commit.clone(), *count, *run));
+                }
                 Event::Claimed { worktree, .. } => facts.worktree = Some(worktree.clone()),
                 Event::WorktreeRerooted { worktree, .. } => {
                     facts.worktree = Some(worktree.clone());
@@ -622,12 +638,21 @@ impl Facts {
  compared: None,
 });
                 }
+                Event::MemberParked { member, head, park } => {
+                    facts.member_parks.retain(|parked| parked.node != *member);
+                    facts.member_parks.push(MemberPark {
+                        node: member.clone(),
+                        head: head.clone(),
+                        park: park.clone(),
+                    });
+                }
                 Event::TicketPlaced {
                     node,
                     decision,
                     after_job,
                     ..
                 } => {
+                    facts.member_parks.clear();
                     // A newer placement supersedes an earlier answer's send-back.
                     facts.sent_back = None;
                     facts.placed_after = *after_job;
@@ -702,24 +727,37 @@ impl Facts {
                 // A repair that left the head as it was: the check runs
                 // again on it, and a failure parks with no second repair.
                 // The ruling, if one started it, was the repair's.
-                Event::CheckUnchanged { .. } => {
+                Event::CheckUnchanged { job, .. } => {
                     facts.answering = None;
                     facts.settle_owed();
                     facts.repair_unchanged = Some(facts.head_job.unwrap_or(JobKind::Fix));
                     facts.rerun_failure = facts.check_failed.take();
                     facts.repaired = true;
-                    facts.placed_repaired = true;
+                    if facts.placed_after.is_none_or(|after| *job > after) {
+                        // A placed repair on a passed or unchecked head has no
+                        // failure; its name need not be `repair`. A command
+                        // repair retains its failed command and check result.
+                        if facts.placed.is_some()
+                            && !facts.placed_repaired
+                            && facts.rerun_failure.is_none()
+                        {
+                            facts.checked = None;
+                        }
+                        facts.placed_repaired = true;
+                    }
                 }
                 // A repair of a repaired merge's check is that merge's one
                 // grant: a failure after it parks as the merge's (D-241-1).
-                Event::CheckRepaired { commit, .. } => {
+                Event::CheckRepaired { job, commit, .. } => {
                     facts.answering = None;
                     facts.settle_owed();
                     facts.rerun_unchanged = false;
                     facts.repair_unchanged = None;
                     facts.head = Some(commit.clone());
                     facts.repaired = true;
-                    facts.placed_repaired = true;
+                    if facts.placed_after.is_none_or(|after| *job > after) {
+                        facts.placed_repaired = true;
+                    }
                     facts.check_failed = None;
                     // A repair after the findings were judged (on a merge
                     // of main before a rerun) is code no review read, so
@@ -828,7 +866,10 @@ impl Facts {
                         facts.fix_owed = None;
                     }
                 }
-                Event::MainMerged { commit } => {
+                Event::MainMerged { commit, carried } => {
+                    if *carried && facts.checked == facts.head {
+                        facts.checked = Some(commit.clone());
+                    }
                     facts.main_merged_head = Some(commit.clone());
                     facts.answering = None;
                     facts.settle_owed();
@@ -947,7 +988,11 @@ impl Facts {
                     commit,
                     failed,
                     check_failed,
+                    carried,
                 } => {
+                    if *carried && facts.checked == facts.head {
+                        facts.checked = Some(commit.clone());
+                    }
                     facts.ci_merged_failure = match (&facts.pushed, failed.is_empty()) {
                         (Some(pushed), false) => Some((pushed.clone(), failed.clone())),
                         _ => None,
@@ -1070,6 +1115,9 @@ impl Facts {
                         }
                     }
                     facts.raise(node, findings);
+                    if facts.fix_unverified {
+                        facts.beside.extend(findings.iter().copied());
+                    }
                     facts.supersede(*kind, node, commit, findings);
                     facts.open_findings.extend(findings.iter().copied());
                 }
@@ -1193,6 +1241,7 @@ impl Facts {
                     // A group's failed check went to this fix too, unless
                     // main has all of it.
                     facts.fix_of_check(commit, false);
+                    facts.beside.retain(|id| !findings.contains(id));
                     let before = facts.head.replace(commit.clone());
                     if !facts.fix_unverified {
                         facts.ci_fix_verify = None;
@@ -1336,7 +1385,10 @@ impl Facts {
                         .open_findings
                         .iter()
                         .copied()
-                        .filter(|id| !unquoted.contains(id) && !refused.contains(id) && !unsent.contains(id))
+                        .filter(|id| {
+                            !unquoted.contains(id) && !refused.contains(id) && !unsent.contains(id)
+                        })
+                        .filter(|id| !facts.beside.contains(id))
                         .collect();
                     facts.left_open = facts
                         .open_findings
@@ -1352,6 +1404,11 @@ impl Facts {
                         .collect();
                     facts.verify_counted = counted;
                     facts.fix_unverified = !unquoted.is_empty();
+                    // Once that verify has ended, they are open findings like
+                    // any other.
+                    if !facts.fix_unverified {
+                        facts.beside.clear();
+                    }
                     facts.unquoted = unquoted;
                 }
                 // A deferred finding is closed for good, as a settled one
@@ -1484,6 +1541,8 @@ impl Facts {
                 } => {
                     // A plain reason is no decision the repair answers.
                     let ruling = &ruling.clone().filter(|r| crate::conductor::names_decision(r));
+                    facts.member_parks.clear();
+                    facts.ci_history_failures = None;
                     facts.lost.clear();
                     facts.token_lost.clear();
                     facts.ci_fix = None;
@@ -1665,6 +1724,7 @@ impl Facts {
                     {
                         facts.check_failed = Some(failure.ruled());
                         facts.command_failed = command;
+                        facts.answering = ruling.clone();
                     }
                     let brakes = [
                         ParkReason::FindingStuck,

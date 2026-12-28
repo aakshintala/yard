@@ -473,11 +473,12 @@ fn a_red_main_refuses_no_start() {
     assert!(store.open_conditions().unwrap().is_empty());
 }
 
-/// Main's first read panics, the second is green; later reads block, so
-/// the dispatcher stops ticking once the test has what it needs.
+/// Processing main's first red read panics, the second succeeds; later
+/// calls block, so the dispatcher stops ticking once the test has what it needs.
 struct PanicsOnce {
     reads: std::sync::atomic::AtomicUsize,
     second: Mutex<std::sync::mpsc::Sender<()>>,
+    clock: Arc<crate::ports::clock::fake::FakeClock>,
 }
 
 impl Lanes for PanicsOnce {
@@ -486,11 +487,23 @@ impl Lanes for PanicsOnce {
     }
 
     fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        Ok(BaseCi::Red)
+    }
+
+    fn main_run(
+        &self,
+        _: &str,
+        _: &[String],
+        _: &crate::dispatcher::Filed<'_>,
+    ) -> Result<Option<MainRun>, ConductorError> {
         match self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
-            0 => panic!("main's first read panics"),
+            0 => {
+                self.clock.advance(Duration::from_secs(60));
+                panic!("filing main's first read panics")
+            }
             1 => {
                 self.second.lock().unwrap().send(()).unwrap();
-                Ok(BaseCi::Green)
+                Ok(None)
             }
             _ => loop {
                 std::thread::park();
@@ -513,12 +526,13 @@ impl Lanes for PanicsOnce {
 fn a_tick_that_panics_does_not_end_the_dispatcher() {
     let (mut config, _dir) = config("tick-panics");
     config.service.tick_secs = 0;
-    let clock: Arc<dyn Clock> =
-        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
     let (second, read_again) = std::sync::mpsc::channel();
     let lanes = Arc::new(PanicsOnce {
         reads: 0.into(),
         second: Mutex::new(second),
+        clock: fake,
     });
     let shared = Arc::new(Shared::new(1));
     let dispatcher = Dispatcher::new(config, clock, lanes, shared).unwrap();

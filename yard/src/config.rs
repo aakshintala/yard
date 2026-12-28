@@ -13,23 +13,23 @@ use serde::{Deserialize, Serialize};
 use crate::ports::job_runner::JobKind;
 use crate::types::Tier;
 
-pub mod authority;
-pub mod auto_mode;
+pub(crate) mod authority;
+pub(crate) mod auto_mode;
 mod console;
-pub mod diff;
-pub mod glob;
+pub(crate) mod diff;
+pub(crate) mod glob;
 mod host_checks;
 mod hosts;
-pub mod limits;
-pub mod live;
+pub(crate) mod limits;
+pub(crate) mod live;
 mod load;
-pub mod park_clean;
+pub(crate) mod park_clean;
 mod repo;
 mod role;
-pub mod route_check;
-pub mod routes;
+pub(crate) mod route_check;
+pub(crate) mod routes;
 mod sections;
-pub mod sweep;
+pub(crate) mod sweep;
 
 pub use console::*;
 pub use glob::Glob;
@@ -37,12 +37,19 @@ pub use host_checks::HostCheck;
 pub use hosts::*;
 pub use limits::{DEFAULT_STUCK_MINUTES, Limits};
 pub use live::Live;
-pub use load::*;
+pub(crate) use load::*;
 pub use repo::*;
-pub use role::*;
+pub(crate) use role::*;
 pub use routes::{Alerts, Questions, RepoOf, RoleList};
-pub use sections::*;
-pub use sweep::Sweep;
+pub(crate) use sections::*;
+pub(crate) use sweep::Sweep;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedCharter {
+    pub members: Vec<String>,
+    pub charter: PathBuf,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,19 +59,19 @@ pub struct Config {
     /// How long a conductor's claim lasts without renewal. It is renewed at
     /// every step, so it must outlast the longest job.
     #[serde(default = "default_lease_secs")]
-    pub lease_secs: u64,
+    pub(crate) lease_secs: u64,
     /// The claim's lease in place of `lease_secs`, which counts whole
     /// seconds. Not a key of the file: `None` but in tests, which shorten
     /// the lease to milliseconds.
     #[serde(skip)]
-    pub lease_override: Option<Duration>,
+    pub(crate) lease_override: Option<Duration>,
     /// How long a repo's merge lock lasts without renewal (contracts.md,
     /// the merge step; t-473). Its holder renews it at a third of this, so
     /// a dead holder frees the repo within one lease. From 60 to 600: a merge
     /// request, bounded at 30 seconds, must end inside the lease left when
     /// the keeper first fails (`MIN_MERGE_LOCK_LEASE_SECS`).
     #[serde(default = "default_merge_lock_lease_secs")]
-    pub merge_lock_lease_secs: u64,
+    pub(crate) merge_lock_lease_secs: u64,
     /// The merge lock's lease in place of `merge_lock_lease_secs`. Not a
     /// key of the file: `None` but in tests, which shorten it to
     /// milliseconds.
@@ -83,34 +90,34 @@ pub struct Config {
     /// The repos yard serves, by `owner/name`.
     pub repos: BTreeMap<String, Repo>,
     /// The hosts lanes run on, by name.
-    pub hosts: BTreeMap<String, Host>,
+    pub(crate) hosts: BTreeMap<String, Host>,
     /// The `[hosts.<name>]` names in the order the file gives them: ties in
     /// placement go to the earlier.
     #[serde(skip)]
-    pub host_order: Vec<String>,
+    pub(crate) host_order: Vec<String>,
     /// `[github]`: absent until GitHub is connected, which it may be only
     /// while `[repos]` is empty (`docs/design/setup.md`, section 8).
-    pub github: Option<GitHub>,
+    pub(crate) github: Option<GitHub>,
     pub jobs: Jobs,
     pub models: Models,
     /// The programs model jobs run in, by harness name
     /// (`docs/design/harness.md`, section 1). Every model of every list is
     /// served by exactly one.
     #[serde(default)]
-    pub harness: BTreeMap<String, Harness>,
+    pub(crate) harness: BTreeMap<String, Harness>,
     pub service: Service,
     #[serde(default)]
-    pub identity: Identity,
+    pub(crate) identity: Identity,
     #[serde(default)]
-    pub client: Client,
+    pub(crate) client: Client,
     /// Optional: the console over HTTP. Absent, `yardd` opens no TCP port.
     #[serde(default)]
-    pub console: Option<Console>,
+    pub(crate) console: Option<Console>,
     /// Optional: the tools' repo, whose versions each worker installs and
     /// each job is pinned to (`docs/design/worker.md`, section 9). Absent,
     /// jobs start unpinned.
     #[serde(default)]
-    pub tools: Option<Tools>,
+    pub(crate) tools: Option<Tools>,
     /// How long a wait lasts before the owner hears of it.
     #[serde(default)]
     pub waits: Waits,
@@ -118,13 +125,13 @@ pub struct Config {
     /// (`docs/design/identities.md`, section 4a). Kept settings: read from
     /// this file only.
     #[serde(default)]
-    pub owner: OwnerSettings,
+    pub(crate) owner: OwnerSettings,
     /// How long the store keeps what it records.
     #[serde(default)]
-    pub store: StoreSettings,
+    pub(crate) store: StoreSettings,
     /// `[limits]`: what parks a ticket, and the spend brake's multiple.
     #[serde(default)]
-    pub limits: Limits,
+    pub(crate) limits: Limits,
     /// What a job's output shows of a provider's limit, and how long a
     /// provider that refused a job stays out (`docs/design/models.md`,
     /// section 2).
@@ -132,51 +139,54 @@ pub struct Config {
     pub quota: Quota,
     /// When a park nobody acts on reaches the owner.
     #[serde(default)]
-    pub parks: Parks,
+    pub(crate) parks: Parks,
     /// `[status]`: how often each repo's role writes its status note
     /// (`docs/design/roles.md`, section 3, "The status note").
     #[serde(default)]
-    pub status: StatusNotes,
+    pub(crate) status: StatusNotes,
     /// What the session log removes, cuts and keeps
     /// (`docs/design/harness.md`, section 3).
     #[serde(default)]
-    pub session_log: SessionLog,
+    pub(crate) session_log: SessionLog,
     /// Which role gets each alert a role acts on, and when the owner gets
     /// it instead (console-api.md Amendment 15).
     #[serde(default)]
-    pub alerts: Alerts,
+    pub(crate) alerts: Alerts,
     /// The role each question kind parks for (pipeline.md section 2).
     #[serde(default)]
-    pub questions: Questions,
+    pub(crate) questions: Questions,
     /// Required, but read as absent here so the error names the key: an
     /// empty `unknown_filer` fails the load below.
     #[serde(default)]
-    pub tickets: Tickets,
+    pub(crate) tickets: Tickets,
     /// Per-role settings, by role name. The roles are its keys, and no
     /// other name is one.
     #[serde(default)]
-    pub roles: Option<BTreeMap<String, Role>>,
+    pub(crate) roles: Option<BTreeMap<String, Role>>,
+    /// Groups of roles whose activation system prompt shares a charter.
+    #[serde(default)]
+    pub(crate) shared_charters: BTreeMap<String, SharedCharter>,
     /// The names of `[roles]` in the order the file gives them: the order
     /// a park looks for a grant holder in (`docs/design/parks.md`, section 2).
     #[serde(skip)]
-    pub role_order: Vec<String>,
+    pub(crate) role_order: Vec<String>,
     /// `[roles] standup_chair` and `standup_wait_minutes`: the two keys of
     /// `[roles]` that are not a role's table (`docs/design/roles.md`,
     /// section 4, "The stand-up").
     #[serde(skip)]
-    pub standup: Standup,
+    pub(crate) standup: Standup,
     /// `[roles] sweep_minutes` and `sweep_max_members` (roles.md, section 3).
     #[serde(skip)]
-    pub sweep: Sweep,
+    pub(crate) sweep: Sweep,
     /// `[roles] authority` and `authority_max_bytes` (roles.md, section 1).
     #[serde(skip)]
-    pub authority: authority::Authority,
+    pub(crate) authority: authority::Authority,
     /// `[pipeline.<name>]` and `[forms.<name>]`: read from the text by
     /// `conductor::pipeline_load` into `pipelines`, so taken here as is.
     #[serde(default, rename = "pipeline", deserialize_with = "taken")]
-    pub pipeline_tables: (),
+    pub(crate) pipeline_tables: (),
     #[serde(default, rename = "forms", deserialize_with = "taken")]
-    pub forms_tables: (),
+    pub(crate) forms_tables: (),
     /// The pipelines and forms config gives, checked by every load rule of
     /// `docs/design/pipeline.md`, section 1.
     #[serde(skip)]
@@ -185,7 +195,7 @@ pub struct Config {
     /// text. A lane's credential helper is given it, so it finds this
     /// config from a check's clean environment.
     #[serde(skip)]
-    pub source: Option<PathBuf>,
+    pub(crate) source: Option<PathBuf>,
     /// The ticket and PR templates (descriptions.md, section 7), read by
     /// [`Config::load`]; the shipped ones when parsed from text.
     #[serde(skip)]
@@ -195,18 +205,18 @@ pub struct Config {
     /// (`docs/design/settings.md`).
     /// One pointer, so a config held by value stays its old size.
     #[serde(skip)]
-    pub file: std::sync::Arc<(String, PathBuf)>,
+    pub(crate) file: std::sync::Arc<(String, PathBuf)>,
     /// The roles whose table is a file in [`ROLES_DIR`] beside the config
     /// file, each with that file (`docs/design/roles.md`, Amendment
     /// 2026-12-09). Empty when parsed from text.
     #[serde(skip)]
-    pub role_files: BTreeMap<String, PathBuf>,
+    pub(crate) role_files: BTreeMap<String, PathBuf>,
 }
 
 /// The directory beside the config file that holds one file per role's
 /// table, `<name>.toml`, and its charter, `<name>.md`
 /// (`docs/design/roles.md`, Amendment 2026-12-09).
-pub const ROLES_DIR: &str = "roles.d";
+pub(crate) const ROLES_DIR: &str = "roles.d";
 
 /// The `.toml` files of `dir`, by role name in name order: none when `dir`
 /// does not exist. Subdirectories (`removed/`) are not read, nor are
@@ -234,7 +244,7 @@ fn role_files(dir: &Path) -> std::io::Result<BTreeMap<String, PathBuf>> {
 
 /// `value` as TOML writes it inline: a table as `{ k = v }`, so a nested
 /// table stays on its key's line.
-pub fn inline(value: &toml::Value) -> String {
+pub(crate) fn inline(value: &toml::Value) -> String {
     match value {
         toml::Value::String(text) => {
             let mut out = String::from("\"");
@@ -369,6 +379,64 @@ pub(crate) mod testing {
             1,
         )
     }
+
+    /// [`full`], its repo on the pipeline `grouped`, whose check and two
+    /// reviews are one group.
+    pub(crate) fn grouped(database: &str) -> String {
+        let header = "[repos.\"example/widgets\"]\n";
+        let text = full(database);
+        assert!(text.contains(header), "the sample repo table moved");
+        text.replacen(header, &format!("{header}pipeline = \"grouped\"\n"), 1) + GROUPED
+    }
+
+    const GROUPED: &str = r#"
+[pipeline.grouped]
+rounds_node = "fix"
+
+[pipeline.grouped.questions]
+type = "job"
+brief = "questions"
+done = "build"
+
+[pipeline.grouped.build]
+type = "job"
+brief = "build"
+done = "verdicts"
+
+[pipeline.grouped.verdicts]
+type = "group"
+members = ["check", "code_review", "behaviour_review"]
+pass = "publish"
+fail = "fix"
+
+[pipeline.grouped.check]
+type = "check"
+
+[pipeline.grouped.code_review]
+type = "review"
+kind = "code"
+
+[pipeline.grouped.behaviour_review]
+type = "review"
+kind = "behaviour"
+
+[pipeline.grouped.fix]
+type = "job"
+brief = "fix"
+limit = { alert = 4, park = 6, reason = "round_limit" }
+done = "verdicts"
+
+[pipeline.grouped.publish]
+type = "publish"
+done = "wait_ci"
+
+[pipeline.grouped.wait_ci]
+type = "wait_ci"
+pass = "merge"
+
+[pipeline.grouped.merge]
+type = "merge"
+"#;
 
     /// `text` as a new install has it: no repo and no `[github]`.
     pub(crate) fn unconnected(text: &str) -> String {

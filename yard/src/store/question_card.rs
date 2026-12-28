@@ -6,19 +6,19 @@
 use serde_json::{Map, Value, json};
 
 /// The card format's version, stored as `v`.
-pub const CARD_VERSION: u64 = 1;
+pub(crate) const CARD_VERSION: u64 = 1;
 /// The most a card file may hold, in bytes.
-pub const CARD_MAX_BYTES: usize = 16 * 1024;
+pub(crate) const CARD_MAX_BYTES: usize = 16 * 1024;
 /// The most a `text` field's value may hold, in bytes.
-pub const TEXT_MAX_BYTES: usize = 8 * 1024;
+pub(crate) const TEXT_MAX_BYTES: usize = 8 * 1024;
 /// The most an answer's request body may hold as sent, in bytes: a
 /// `keep_list` answer sends it again as a JSON string inside the challenge
 /// request, where escaping can at most double it, under the 64 KiB limit.
-pub const ANSWER_MAX_BYTES: usize = 24 * 1024;
+pub(crate) const ANSWER_MAX_BYTES: usize = 24 * 1024;
 
 /// A card, checked.
 #[derive(Debug, Clone, PartialEq)]
-pub struct QuestionCard {
+pub(crate) struct QuestionCard {
     fields: Vec<Field>,
     buttons: Vec<Button>,
     values: Map<String, Value>,
@@ -65,19 +65,19 @@ struct Button {
 /// The owner's answer to a card, checked: what `posts.card_answer` holds
 /// but `signed`, and the answer's text.
 #[derive(Debug, Clone, PartialEq)]
-pub struct CardAnswer {
-    pub source: String,
-    pub values: Map<String, Value>,
+pub(crate) struct CardAnswer {
+    pub(crate) source: String,
+    pub(crate) values: Map<String, Value>,
     /// The keys whose value differs from its starting value, in the card's
     /// order.
-    pub changed: Vec<String>,
+    pub(crate) changed: Vec<String>,
     /// The button's `says`, then a line per changed field.
-    pub text: String,
+    pub(crate) text: String,
 }
 
 impl CardAnswer {
     /// `posts.card_answer`.
-    pub fn stored(&self, signed: bool) -> Value {
+    pub(crate) fn stored(&self, signed: bool) -> Value {
         json!({
             "source": self.source,
             "values": self.values,
@@ -456,7 +456,7 @@ impl Field {
 
 impl QuestionCard {
     /// The card file a role wrote, checked: its three keys and nothing else.
-    pub fn parse_file(text: &str) -> Result<QuestionCard, String> {
+    pub(crate) fn parse_file(text: &str) -> Result<QuestionCard, String> {
         if text.len() > CARD_MAX_BYTES {
             return Err(format!(
                 "the card is {} bytes, more than {CARD_MAX_BYTES}",
@@ -469,7 +469,7 @@ impl QuestionCard {
     }
 
     /// A stored card, `v` included.
-    pub fn parse_stored(value: &Value) -> Result<QuestionCard, String> {
+    pub(crate) fn parse_stored(value: &Value) -> Result<QuestionCard, String> {
         Self::parse(value, true)
     }
 
@@ -570,7 +570,7 @@ impl QuestionCard {
     }
 
     /// The card as `posts.card` holds it: the file's keys with `v`.
-    pub fn stored(&self, file: &Value) -> Value {
+    pub(crate) fn stored(&self, file: &Value) -> Value {
         let mut value = file.clone();
         if let Value::Object(map) = &mut value {
             map.insert("v".to_string(), json!(CARD_VERSION));
@@ -580,7 +580,7 @@ impl QuestionCard {
 
     /// The text form: a note is its text, a field its label with its
     /// options and starting value, the buttons their labels in brackets.
-    pub fn text_form(&self) -> String {
+    pub(crate) fn text_form(&self) -> String {
         let mut lines: Vec<String> = self
             .fields
             .iter()
@@ -618,7 +618,11 @@ impl QuestionCard {
     }
 
     /// The owner's press of button `source` with `values`, checked.
-    pub fn answer(&self, source: &str, values: &Map<String, Value>) -> Result<CardAnswer, String> {
+    pub(crate) fn answer(
+        &self,
+        source: &str,
+        values: &Map<String, Value>,
+    ) -> Result<CardAnswer, String> {
         let button = self
             .buttons
             .iter()
