@@ -197,10 +197,14 @@ pub fn take_run(
     };
     match host_slots.take_refreshing_marked(&key, bound, &need, &|_| {}, gone, fix_now, marks) {
         Ok(slot) if gone() => {
-            host_slots.free_key_reason(&key, "caller gone");
+            let freed = host_slots.free_unclaimed(&key);
             Ok(output(
                 json!({ "held": "gone", "why": "the caller left" }),
-                format!("slot {slot} given back: the caller left"),
+                if freed {
+                    format!("slot {slot} given back: the caller left")
+                } else {
+                    format!("slot {slot} remains claimed: the caller left")
+                },
             ))
         }
         Ok(slot) => {
@@ -968,6 +972,53 @@ mod tests {
     /// Every ask of one `yard slot run` uses one key, so it keeps one place
     /// in the order (t-1509); a name that is not digits and dashes is named
     /// by yardd.
+    #[test]
+    fn a_disconnected_retry_does_not_free_a_claimed_slot() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let shared = Shared::new(1);
+        let (id, job) = lane(&store, &config.service.host);
+        let first = take_run(
+            &config,
+            &store,
+            &shared,
+            id,
+            &job,
+            Some("1-1"),
+            Duration::ZERO,
+            &mut never(),
+        )
+        .unwrap();
+        let key = first.value["key"].as_str().unwrap();
+        claim(&config, &store, &shared, id, key, None).unwrap();
+        let gone = take_run(
+            &config,
+            &store,
+            &shared,
+            id,
+            &job,
+            Some("1-1"),
+            Duration::ZERO,
+            &mut || true,
+        )
+        .unwrap();
+        assert_eq!(gone.value["held"], "gone");
+        let other = take_run(
+            &config,
+            &store,
+            &shared,
+            id,
+            &job,
+            Some("1-2"),
+            Duration::ZERO,
+            &mut never(),
+        )
+        .unwrap();
+        assert_eq!(other.value["held"], "full");
+        free(&config, &store, &shared, id, key, None).unwrap();
+    }
+
+    /// All asks of one run use one key.
     #[test]
     fn all_asks_of_one_run_use_one_key() {
         let config = config(Path::new("/tmp/yard-none"));
