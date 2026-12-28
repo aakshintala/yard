@@ -41,7 +41,7 @@
 //!
 //! [`supervise`]: super::supervise
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -667,6 +667,10 @@ pub struct Order {
     /// other job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
+    /// A cache warm-up ([`super::ActivationJob::warm_up`]): no every-job
+    /// brief, and the session takes one turn and is not kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub warm_up: bool,
     /// An activation's Claude Code settings, JSON: the owner's auto-mode
     /// rules and the authority file ([`super::ActivationJob::auto_mode_settings`]).
     /// On Claude Code the supervisor writes them to `settings.json` in the
@@ -893,8 +897,17 @@ pub const ORDER: &str = "order.json";
 /// An empty file in the job dir of a job launched with a lane token.
 const TOKENED: &str = "tokened";
 
+/// Remove the file at `path`, if it is there.
+fn remove_if_present(path: &Path) -> Result<(), PortError> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(io_failed(path)(error)),
+        _ => Ok(()),
+    }
+}
+
 /// An empty file in a check's job dir: the check ran with a lane token this
-/// runner lost in a restart, so it got no base run (D-497-1).
+/// runner lost in a restart, and its rerun or base run waits for a new one
+/// ([`JobRunner::give_token`], t-2330).
 const TOKEN_LOST: &str = "token-lost";
 
 /// A base run's start on its own thread: git may wait on the clone lock, so
@@ -1020,13 +1033,16 @@ static SETUPS: LazyLock<Mutex<HashMap<PathBuf, Arc<Setup>>>> =
 /// waits on the check again.
 pub const BASE_WAIT: &str = "base-wait";
 
+#[derive(Clone)]
 pub struct LiveJobRunner {
-    config: LiveConfig,
+    config: Arc<LiveConfig>,
+    test_threads: u32,
     /// Adds and removes the base run's worktrees under the clone's lock.
     git: LiveGit,
     /// The lane token each launched check was given, by key, so its base run
     /// gets the same one. Held in memory only: never written to the job dir.
     tokens: Tokens,
+    base_runs: BaseRuns,
     /// Original output directories, shared by this worker's live runners.
     output_roots: OutputRoots,
     /// Whether the jobs it starts can run `yard job end`: set for `yardd`,
@@ -1053,6 +1069,9 @@ pub struct LiveJobRunner {
 
 /// Lane tokens in memory, by job key.
 pub type Tokens = Arc<Mutex<HashMap<String, LaneToken>>>;
+/// The job dirs of the base runs this process started, in memory only: one
+/// under way that is not here was started before a restart.
+pub type BaseRuns = Arc<Mutex<HashSet<PathBuf>>>;
 /// Output policy and identities are never persisted in job-writable state.
 /// A present `None` records a helper that did not opt in.
 pub type OutputRoots = Arc<Mutex<HashMap<PathBuf, Option<((u64, u64), super::OutputLimits)>>>>;

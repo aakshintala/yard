@@ -12,7 +12,9 @@
 //!
 //! Edit it for: A key joining the list, a bound.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use serde_json::{Value, json};
 
@@ -811,6 +813,40 @@ fn merged(file: &Config, rows: &[&SettingRow]) -> Result<Config, (Option<String>
     Ok(config)
 }
 
+/// A merged config and what it was built from: the file and the stored rows.
+type Built = (Arc<Config>, Vec<SettingRow>, Arc<Config>);
+
+/// The merged configs built in this process, by database, newest last, for
+/// every store to share (settings.md). More than one is kept for a database
+/// so a pass still on the file from before a reload does not rebuild at
+/// each turn with the dispatcher.
+static BUILT: LazyLock<Mutex<HashMap<PathBuf, Vec<Built>>>> = LazyLock::new(Mutex::default);
+
+/// How many merged configs are kept for one database.
+const KEPT: usize = 4;
+
+/// [`merged`] over the rows in use, built once for a given `file` and `rows`.
+/// A merge that fails is not kept.
+fn built(file: &Arc<Config>, rows: Vec<SettingRow>) -> Result<Arc<Config>, String> {
+    // Held over the build, so two stores asking at once share one.
+    let mut all = BUILT.lock().unwrap_or_else(PoisonError::into_inner);
+    let kept = all.entry(file.database.clone()).or_default();
+    if let Some((.., config)) = kept
+        .iter()
+        .find(|(was, read, _)| *read == rows && (Arc::ptr_eq(was, file) || **was == **file))
+    {
+        return Ok(config.clone());
+    }
+    let used: Vec<&SettingRow> = rows.iter().filter(|row| row.ignored.is_none()).collect();
+    crate::dispatcher::counts::config_built();
+    let config = Arc::new(merged(file, &used).map_err(|(_, why)| why)?);
+    if kept.len() == KEPT {
+        kept.remove(0);
+    }
+    kept.push((file.clone(), rows, config.clone()));
+    Ok(config)
+}
+
 /// The config in force: `file` with every stored value start did not
 /// ignore. A read of the stored values that fails keeps the config of the
 /// last read that succeeded and says so on stderr; with none yet, the error
@@ -819,6 +855,24 @@ fn merged(file: &Config, rows: &[&SettingRow]) -> Result<Config, (Option<String>
 /// or the file's, is used.
 #[inline(never)]
 pub fn in_force(file: &Config, store: &Store) -> Result<Config, StoreError> {
+    let file = Arc::new(file.clone());
+    read_in_force(&file, store, || file.clone()).map(Arc::unwrap_or_clone)
+}
+
+/// [`in_force`] with no copy of the config, for a caller that only reads it.
+pub(crate) fn in_force_shared(
+    file: &Arc<Config>,
+    store: &Store,
+) -> Result<Arc<Config>, StoreError> {
+    read_in_force(file, store, || file.clone())
+}
+
+/// `own` is `file` as the caller shares it, used when no value applies.
+fn read_in_force(
+    file: &Arc<Config>,
+    store: &Store,
+    own: impl Fn() -> Arc<Config>,
+) -> Result<Arc<Config>, StoreError> {
     let rows = match store.settings() {
         Ok(rows) => rows,
         Err(error) => {
@@ -827,24 +881,20 @@ pub fn in_force(file: &Config, store: &Store) -> Result<Config, StoreError> {
                     eprintln!(
                         "yardd: reading the set values: {error}; the last read's are in force"
                     );
-                    Ok(*last)
+                    Ok(last)
                 }
                 None => Err(error),
             };
         }
     };
-    let used: Vec<&SettingRow> = rows.iter().filter(|row| row.ignored.is_none()).collect();
-    let config = match used.is_empty() {
-        true => file.clone(),
-        false => match merged(file, &used) {
-            Ok(config) => config,
-            Err((_, why)) => {
-                eprintln!("yardd: the set values do not apply: {why}; the file's are in force");
-                file.clone()
-            }
-        },
+    let config = match rows.iter().all(|row| row.ignored.is_some()) {
+        true => own(),
+        false => built(file, rows).unwrap_or_else(|why| {
+            eprintln!("yardd: the set values do not apply: {why}; the file's are in force");
+            own()
+        }),
     };
-    remember(store, &config);
+    *store.last_settings.borrow_mut() = Some(config.clone());
     Ok(config)
 }
 
@@ -858,11 +908,6 @@ pub fn file_limits(file: &Config, store: &Store) -> crate::store::FileLimits {
             file.file_limits()
         }
     }
-}
-
-#[inline(never)]
-fn remember(store: &Store, config: &Config) {
-    *store.last_settings.borrow_mut() = Some(Box::new(config.clone()));
 }
 
 /// What a launch is handed: a callback given the runner to use.
@@ -2214,6 +2259,32 @@ mod tests {
         jobs.start("fix-2", &fix_spec()).unwrap();
         let want = ("model-a-large".to_string(), 7200);
         assert_eq!(*launched.borrow(), [want.clone(), want]);
+    }
+
+    #[test]
+    fn two_stores_on_one_database_share_one_build_of_the_merged_config() {
+        use crate::dispatcher::counts;
+        let dir = crate::testing::TempDir::new("settings", "shared-build");
+        let mut file = file(POOL);
+        file.database = dir.path().join("yard.db");
+        let clock = Arc::new(crate::ports::clock::SystemClock);
+        let one = Store::open(&file.database, clock.clone()).unwrap();
+        let two = Store::open(&file.database, clock).unwrap();
+        set(
+            &file,
+            &one,
+            "jobs.job_timeout_secs",
+            Some("7200"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+
+        let before = counts::now().configs_built;
+        for store in [&one, &two] {
+            assert_eq!(in_force(&file, store).unwrap().jobs.job_timeout_secs, 7200);
+        }
+        assert_eq!(counts::now().configs_built - before, 1);
     }
 
     #[test]

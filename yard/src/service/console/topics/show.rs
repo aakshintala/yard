@@ -1,7 +1,7 @@
 //! Turning a post, a question or a thread into the console API's JSON
 //! (`docs/design/console-api.md`): the thread summary the lists share, the
-//! posts and pointers of one thread, and its `summary` and `ci_failed`
-//! fields. Edit this file to change how one of them reads. Which threads a
+//! posts and pointers of one thread, and its `ci_failed`
+//! field. Edit this file to change how one of them reads. Which threads a
 //! list shows, and `one`'s assembly of a whole thread, are in `topics.rs`.
 
 use std::collections::HashMap;
@@ -270,19 +270,6 @@ pub(super) fn answers(topic: &Topic) -> Vec<(i64, i64)> {
 pub(super) fn pointer(store: &Store, root: i64) -> Result<Value, StoreError> {
     let topic = store.topic(root)?;
     Ok(json!({ "id": topic.root.id, "title": topic.shown_title() }))
-}
-
-/// A thread's `summary`: the stored row's `text`, `upto` and `at` (each
-/// null with none), `pending` while a job is queued or running, and the
-/// newest job's `error` when it failed.
-pub fn summary_json(view: &crate::store::SummaryView) -> Value {
-    json!({
-        "text": view.text,
-        "upto": view.upto,
-        "at": view.at.map(|at| at.0),
-        "pending": view.pending.is_some(),
-        "error": view.error,
-    })
 }
 
 /// `{pr, pr_url}` of the topic's ticket while its last record is a

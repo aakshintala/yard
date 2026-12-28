@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::conductor::ConductorError;
-use crate::config::Config;
+use crate::config::{Config, HostKind, own_os};
 use crate::ports::PortError;
 use crate::ports::clock::fake::FakeClock;
 use crate::ports::git::fake::FakeGit;
@@ -15,8 +15,10 @@ use crate::service::MovePorts;
 use crate::store::{Caps, DeployStep, NewToken, REVIEW_WORKER, Revoke};
 use crate::types::{CommitSha, Timestamp};
 use crate::update_helper::Helper;
+use crate::worker::protocol::Message;
 use std::net::{TcpListener, TcpStream};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 mod rollback;
 
@@ -37,6 +39,8 @@ struct Repo {
     differ: Mutex<Vec<String>>,
     /// The two commits last compared, and the paths.
     compared: Mutex<Vec<String>>,
+    /// Whether no Mac has passed [`GREEN`].
+    no_mac_pass: AtomicBool,
 }
 
 impl Lanes for Repo {
@@ -70,6 +74,9 @@ impl Lanes for Repo {
             (CommitSha(RUNNING.into()), CommitCi::Green),
             (CommitSha(OLDER.into()), ended),
         ]);
+        if self.no_mac_pass.load(Ordering::Relaxed) {
+            github.set_check_unpassed(GREEN, "check-macos");
+        }
         Ok((Box::new(FakeGit::new()), Box::new(github)))
     }
     fn paths_between(
@@ -365,6 +372,65 @@ fn start_refuses_a_host_it_cannot_leave_out_or_reach() {
     let started = down.deploy(&["start", "--without", "lane-b"]).unwrap();
     assert_eq!(started.value["without"], serde_json::json!(["lane-b"]));
     assert_eq!(down.store.deploy().unwrap().unwrap().without, ["lane-b"]);
+}
+
+/// `lane-b` is a Mac: a commit goes on it only once `check-macos` passed
+/// there, and a deploy that leaves it out does not wait. On a Mac yardd's own
+/// host is one too, and cannot be left out.
+#[test]
+fn start_puts_on_a_mac_only_a_commit_a_mac_has_tested() {
+    let mut world = unconnected("mac-tested");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    world.links.push(listener.accept().unwrap().0);
+    let mac = Arc::new(Connection::new("lane-b", near));
+    mac.receive(Message::Capacity {
+        lanes: Some(1),
+        builds: Some(1),
+        jobs: None,
+        repos: vec!["example/widgets".to_string()],
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+        test_threads: None,
+        os: Some("mac".to_string()),
+        split: false,
+    });
+    assert!(world.server.shared.workers.insert(mac));
+    world.repo.no_mac_pass.store(true, Ordering::Relaxed);
+    let gh = "gh workflow run yard-macos.yml --repo example/widgets --ref main";
+    if HostKind::of(own_os()) == Some(HostKind::Mac) {
+        let said = [
+            "check-macos has not passed",
+            "does not go on lane-b, lane-host",
+            gh,
+        ];
+        world.refuses(&["start"], &said);
+        world.refuses(&["start", GREEN], &said);
+        let error = world.deploy(&["start"]).unwrap_err();
+        assert!(!error.contains("--without"), "{error}");
+        // Leaving out lane-b leaves yardd's own Mac, which has not passed.
+        let error = world.deploy(&["start", "--without", "lane-b"]).unwrap_err();
+        assert!(error.contains("does not go on lane-host"), "{error}");
+        assert!(!error.contains("lane-b"), "{error}");
+        assert!(world.store.newest_deploy().unwrap().is_none());
+    } else {
+        let said = [
+            "check-macos has not passed",
+            "does not go on lane-b",
+            gh,
+            "--without lane-b",
+        ];
+        world.refuses(&["start"], &said);
+        world.refuses(&["start", GREEN], &said);
+        world.deploy(&["start", "--without", "lane-b"]).unwrap();
+        let first = world.store.deploy().unwrap().unwrap();
+        assert!(world.store.end_deploy(first.id, "stopped").unwrap());
+    }
+
+    world.repo.no_mac_pass.store(false, Ordering::Relaxed);
+    let started = world.deploy(&["start"]).unwrap();
+    assert_eq!(started.value["without"], serde_json::json!([]));
 }
 
 #[test]

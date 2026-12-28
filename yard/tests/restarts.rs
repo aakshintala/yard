@@ -30,6 +30,9 @@
 //! job in that time, and then keeps the build or restores the store (t-1389);
 //! in two cases a stand-in yardd refuses the job's end until then (t-2411).
 //!
+//! `signed_answer.rs` uses the same kit for a start-to-finish test with no
+//! restart: a parked question waits for the owner's signed answer (t-2594).
+//!
 //! Edit it for: a case for a state a restart must survive.
 
 #[path = "restarts/deploy.rs"]
@@ -42,12 +45,21 @@ mod github;
 #[path = "restarts/harness.rs"]
 pub(crate) mod harness;
 use crate::hermetic;
+#[path = "restarts/job_refused.rs"]
+mod job_refused;
+#[path = "restarts/journeys.rs"]
+mod journeys;
 #[path = "restarts/pass.rs"]
 mod pass;
 #[path = "restarts/pass_ends.rs"]
 mod pass_ends;
 #[path = "restarts/passes.rs"]
 mod passes;
+#[path = "restarts/signed_answer.rs"]
+mod signed_answer;
+#[cfg(debug_assertions)]
+#[path = "restarts/stopping.rs"]
+mod stopping;
 #[path = "restarts/worker.rs"]
 pub(crate) mod worker;
 #[path = "restarts/worker_cases.rs"]

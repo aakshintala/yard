@@ -329,7 +329,9 @@ pub enum Event {
     /// before it, so the check runs next (t-1463). At a `review` node or a
     /// group, that review (the group's reviews) and each code or behaviour
     /// review after it have not read the head until they end again (t-1773).
-    /// Never written while the merge call is under way.
+    /// Never written while the merge call is under way. A placement at a step
+    /// that writes code also writes [`Event::CheckSuperseded`] for each check
+    /// that has not ended.
     ///
     /// `after_job`: the ticket's newest job when it was placed. A job up to it
     /// is never taken for the repair (t-1534) or the review (t-1773) the
@@ -350,9 +352,10 @@ pub enum Event {
     /// the next loss parks with `environment`.
     ///
     /// `token_lost`: the check failed, but ran with a lane token its runner
-    /// lost in a restart, so it had no base run. It runs again once as a new
-    /// job with a fresh token, and does not count toward [`LOST_CHECKS`]; a
-    /// second such loss in a row on the head parks with `job_failed` (D-497-1).
+    /// lost in a restart, and could be given no new one, so it had no base
+    /// run (t-2330). It runs again once as a new job with a fresh token, and
+    /// does not count toward [`LOST_CHECKS`]; a second such loss in a row on
+    /// the head parks with `job_failed` (D-497-1).
     ///
     /// [`LOST_CHECKS`]: super::position::LOST_CHECKS
     #[serde(rename = "check.lost")]
@@ -397,6 +400,14 @@ pub enum Event {
         job: JobId,
         commit: CommitSha,
         what: String,
+        /// The tests the failed check named: what the ticket waits for main
+        /// to pass where a red main holds no merge.
+        #[serde(default)]
+        tests: Vec<String>,
+        /// The checks main's finished runs failed those tests in, or all
+        /// they failed when no log named one. Empty where the head decides.
+        #[serde(default)]
+        checks: Vec<String>,
     },
     /// A build's preflight records the clean merge, or its starting head
     /// before a conflicted merge repair. This is not a build result.
@@ -1036,6 +1047,36 @@ pub enum Event {
     /// The PR `pr` merged; `commit` is the merge commit.
     #[serde(rename = "merge.done")]
     Merged { pr: PrNumber, commit: CommitSha },
+    /// Yard is about to ask GitHub to merge `pr` at `head`: recorded before
+    /// every send, so whoever holds the ticket next knows a request is out.
+    /// It is unresolved until its own answer is recorded (`merge.done`, or
+    /// `merge.answered`), the PR reads merged or closed, or a new head is
+    /// recorded (`merge.head_moved`, `head.adopted`). An open PR at `head`
+    /// and a later request's answer leave it unresolved (code-hosts.md
+    /// section 1, "An answer that never comes"; t-1847).
+    #[serde(rename = "merge.sent")]
+    MergeSent { pr: PrNumber, head: CommitSha },
+    /// The newest `merge.sent` for `pr` at `head` did not merge, and cannot:
+    /// GitHub refused it, or it was never sent. Settles that one request and
+    /// no earlier one. A refusal's own event (`merge.refused`, a park)
+    /// follows it.
+    #[serde(rename = "merge.answered")]
+    MergeAnswered { pr: PrNumber, head: CommitSha },
+    /// Work that can add commits is due while a merge at `head` is
+    /// unresolved: yard pushes an empty commit onto `head` before anything
+    /// else. Recorded before the push, so a pass that dies or gets no answer
+    /// is finished by the next.
+    #[serde(rename = "merge.head_moving")]
+    MergeHeadMoving { pr: PrNumber, head: CommitSha },
+    /// `pr` read open at `commit`, the empty commit pushed onto `from`: no
+    /// merge sent at `from` can land. `commit` is the pushed head now, not
+    /// checked and not reviewed.
+    #[serde(rename = "merge.head_moved")]
+    MergeHeadMoved {
+        pr: PrNumber,
+        from: CommitSha,
+        commit: CommitSha,
+    },
     /// GitHub refused to merge the PR at `commit` as it stands (405), saying
     /// `message`. The pass ends as a wait at the merge step and the next reads
     /// the PR again. When that read says the branch is behind its base
@@ -1264,6 +1305,26 @@ pub enum Event {
     /// run.
     #[serde(rename = "check.started")]
     CheckStarted { job: JobId, slot: u32 },
+    /// Member `member` of a `group` node parked on `head`, the park being `park`
+    /// (its fields are the payload's own, as `parked` has them). The ticket is
+    /// not parked by it: the other members run on, and the `parked` written
+    /// once all have ended names every member parked. It holds while `head`
+    /// is the head, until an unpark or a placement (parks.md section 1b). It
+    /// neither joins nor breaks a no-progress run.
+    #[serde(rename = "member.parked")]
+    MemberParked {
+        member: String,
+        head: CommitSha,
+        #[serde(flatten)]
+        park: ParkReport,
+    },
+    /// The check job `job` had not ended when the ticket was placed at a step
+    /// that writes code (`build`, `fix`, `repair`), so its commit is about to
+    /// be replaced (t-1964). Written in the placement's transaction. The job
+    /// takes no build slot, is stopped if it runs, and its end is not read:
+    /// it parks nothing, spends no retry and is no failed check.
+    #[serde(rename = "check.superseded")]
+    CheckSuperseded { job: JobId },
     /// The entry (`model`, `provider`) the model job `job` starts on, picked
     /// from its step's list at the ticket's tier when it starts, and in
     /// `skipped` each entry passed over before it with `why`
@@ -1375,10 +1436,12 @@ pub enum Event {
     /// `Store::end_job_with_form`, while the job runs, not by the conductor. It
     /// refuses, writing nothing, a token minted for another job or for none
     /// (the token's scope names its job's key), a job of another lane's ticket,
-    /// a job that has ended or already recorded a handoff, and a form with a
-    /// fault, one line per fault naming its field. Only the lane running the
-    /// job, or a review or verify by the reviewer job's token minted for it,
-    /// may run it.
+    /// a job that has ended without a recorded handoff, and a form with a
+    /// fault, one line per fault naming its field. An identical repeat for the
+    /// same job, outcome and leak-scanned JSON form returns the recorded
+    /// handoff without appending an event; a different outcome or form is
+    /// refused. Only the lane running the job, or a review or verify by the
+    /// reviewer job's token minted for it, may run it.
     ///
     /// The `--form` file must sit outside the job's worktree (yard sets
     /// `YARD_WORKTREE` in a model job's environment), normally under `$TMPDIR`
@@ -1393,8 +1456,8 @@ pub enum Event {
     /// `open` or `closed`, with optional `new` (each a text, or `{text,
     /// blocks_main}` on a red main's fix), `surveyor`, `preexisting`, `causes`,
     /// `elsewhere`, `quotes` and `titles` (the title of each ticket filed, by
-    /// finding id or `elsewhere:<index>`; one missing, empty or over `[tickets]
-    /// title_max` falls back to a title cut from the finding's text, and a key
+    /// finding id or `elsewhere:<index>`; one missing, empty or over 80
+    /// characters falls back to a title cut from the finding's text, and a key
     /// naming no pre-existing finding or `elsewhere` string is ignored and
     /// recorded as `warning` on `verify.done`, `docs/design/descriptions.md`
     /// section 6); each ends `approved` when it leaves nothing open and

@@ -9,9 +9,10 @@ permissions:
   contents: read
 
 # After the light-gate trial (owner, 12-14): a PR runs the full Linux suite,
-# split over several jobs; macOS runs on main only, after merge. Every step
-# after the toolchain runs even when an earlier one failed, so one failure never
-# hides another, and the suite runs under cargo-nextest without fail-fast. Tests in
+# split over several jobs. macOS tests are not here: yard-macos.yml runs them on
+# main on a timer. Every step after the toolchain runs even when an earlier one
+# failed, so one failure never hides another, and the suite runs under
+# cargo-nextest without fail-fast. Tests in
 # yard/scripts/quarantine/yard/ are skipped.
 # On a PR a new push cancels the old run. On main a run is never cancelled: one
 # runs and the newest push waits, so main is tested in batches, back to back.
@@ -384,6 +385,11 @@ jobs:
           }
           echo "LIB_TEST=$(built yard --lib)" >> "$GITHUB_ENV"
           echo "LANE_UID_TEST=$(built lane_uid --test lane_uid)" >> "$GITHUB_ENV"
+      # The test binary must not build `yard` again: sudo drops the flag the
+      # nextest step sets, and a plain YARD_TEST_BINARY path is ignored
+      # (hermetic.rs, handed_by), so each run would compile all of yard as
+      # root. YARD_TEST_BINARY_BUILT=1 says it is built, beside the test binary
+      # (target/debug/yard): by `cargo test --no-run` above, or in the archive.
       - &as_root
         if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
         run: |
@@ -391,7 +397,7 @@ jobs:
           skips=(); while IFS= read -r arg; do skips+=("$arg"); done < <(bash scripts/quarantine-skips.sh yard)
           status=0
           sudo env "PATH=$PATH" "CARGO_MANIFEST_DIR=$PWD" CARGO_PKG_NAME=yard \
-            "YARD_TEST_BINARY=$PWD/target/debug/yard" \
+            YARD_TEST_BINARY_BUILT=1 \
             "$LIB_TEST" cli::doctor:: ports::job_runner::live:: "${skips[@]}" || status=$?
           sudo chown -R "$me" target
           exit "$status"
@@ -430,7 +436,7 @@ jobs:
             YARD_TEST_SOCKET_GROUP=yard-test-clients \
             "$LANE_UID_TEST" --nocapture 2>&1 | tee -a "$log" || status=$?
           sudo -u "$me" env "PATH=$PATH" "CARGO_MANIFEST_DIR=$PWD" CARGO_PKG_NAME=yard \
-            "YARD_TEST_BINARY=$PWD/target/debug/yard" \
+            YARD_TEST_BINARY_BUILT=1 \
             YARD_TEST_LANE_USER=yard-test-lane \
             "$LIB_TEST" --exact --nocapture \
             worker::tests::confined::a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or_environment \
@@ -453,124 +459,6 @@ jobs:
       # Past 80% of the limit, the warning again with the job's whole time.
       - &warn
         if: ${{ always() }}
-        shell: bash
-        run: python3 scripts/slow-job-warning.py
-
-  # Lanes run their local check on macOS; this catches a test that passes on
-  # Linux and fails there. Formatting and the console check do not depend on
-  # the platform, so `check` alone runs them.
-  check-macos:
-    # macOS runs on main only, after merge (owner, 12-14); main fixes forward.
-    if: github.event_name == 'push'
-    runs-on: macos-latest
-    # 12-17: 4 of 7 main runs hit 20m; passes take 16-18m. 12-23: the suite now
-    # takes 27-35m on main, and 35m cancelled two of the last six runs with
-    # 7131 of 7148 tests passing (t-1538). A cancelled run gives no verdict.
-    timeout-minutes: 50
-    # As in `check`: SQLite's memory statistics off, for CI's builds only.
-    env:
-      LIBSQLITE3_FLAGS: -DSQLITE_DEFAULT_MEMSTATUS=0
-      JOB_LIMIT_MINUTES: "50"  # this job's timeout-minutes, for the warning
-    # Each step's script runs under slow-job-warning.py (t-1530), which warns
-    # with the ten slowest tests the moment the job passes 80% of its limit,
-    # inside whatever step is running. Its path is relative to the step's
-    # directory, so a step elsewhere, or before the checkout, names its shell.
-    # An action (`uses:`) has no shell to warn from. Each has a time limit
-    # shorter than the last 20% of the job's, so one that hangs across the mark
-    # ends, failed, while the script step after it can still warn.
-    defaults:
-      run:
-        working-directory: yard
-        shell: python3 scripts/slow-job-warning.py --run {0}
-    steps:
-      # For the slow-job warning.
-      - working-directory: .
-        shell: bash
-        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
-        with:
-          persist-credentials: false
-          # The PR's merge commit and its first parent, the base it merges into.
-          fetch-depth: 2
-      # A PR whose every changed file is documentation skips the Rust steps: the
-      # job still runs and reports, so the required check is never missing.
-      # Documentation: Markdown at the repo root, docs/ (its images), LICENSE, any
-      # AGENTS.md or CLAUDE.md, and yard/docs/. A file a yard test or build reads
-      # is never documentation here, so a PR that changes it runs the suite.
-      # console/fixtures/ is outside docs: cargo test compares served fields with it.
-      - id: scope
-        working-directory: .
-        shell: python3 yard/scripts/slow-job-warning.py --run {0}
-        env:
-          EVENT: ${{ github.event_name }}
-        run: |
-          docs='^([^/]+\.md|LICENSE|docs/.+|yard/docs/.+|(.+/)?(AGENTS|CLAUDE)\.md)$'
-          # Documentation that a test or build reads, so never skipped: settings.md
-          # (include_str! in yard/src/settings.rs, its test). A new reader adds its path.
-          read_by_build='^yard/docs/design/settings\.md$'
-          docs_only=false
-          # --no-renames lists a moved file under its old path too: moving a file the
-          # build reads out of yard/briefs/ into docs/ then runs the suite (t-1445).
-          if [ "$EVENT" = pull_request ] && files=$(git diff --no-renames --name-only HEAD^1 HEAD) && [ -n "$files" ] \
-            && ! grep -qvE "$docs" <<< "$files" \
-            && ! grep -qE "$read_by_build" <<< "$files"; then
-            docs_only=true
-          fi
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          printf 'changed:\n%s\ndocs only: %s\n' "$files" "$docs_only"
-      - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
-        run: rustup toolchain install && cargo --version
-      - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        timeout-minutes: 5
-        with:
-          workspaces: yard
-          save-if: ${{ github.event_name == 'push' }}
-      - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
-        run: cargo clippy --all-targets -- -D warnings
-      # The viewer's browser test runs in full Chrome, which the runner image
-      # has, and in chrome-headless-shell, fetched here from Chrome for
-      # Testing; YARD_REQUIRE_BROWSERS=1 below fails the test if either is missing.
-      - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
-        run: |
-          case "$RUNNER_OS-$RUNNER_ARCH" in
-            Linux-X64) platform=linux64 ;;
-            macOS-ARM64) platform=mac-arm64 ;;
-            macOS-X64) platform=mac-x64 ;;
-            *) echo "no chrome-headless-shell for $RUNNER_OS-$RUNNER_ARCH" >&2; exit 1 ;;
-          esac
-          url=$(curl -fsSL https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json \
-            | jq -r --arg p "$platform" '.channels.Stable.downloads["chrome-headless-shell"][] | select(.platform == $p) | .url')
-          curl -fsSL -o "$RUNNER_TEMP/shell.zip" "$url"
-          unzip -q "$RUNNER_TEMP/shell.zip" -d "$RUNNER_TEMP"
-          echo "CHROME_HEADLESS_SHELL=$RUNNER_TEMP/chrome-headless-shell-$platform/chrome-headless-shell" >> "$GITHUB_ENV"
-      - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
-        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
-        timeout-minutes: 5
-        with:
-          tool: cargo-nextest@0.9.152
-      # As in `check`: cargo-nextest with the `ci` profile, and its JUnit report.
-      - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
-        env:
-          YARD_REQUIRE_BROWSERS: "1"
-          YARD_TEST_BINARY_BUILT: "1"
-        run: cargo nextest run --profile ci -E "$(bash scripts/quarantine-skips.sh yard --nextest)"
-      # binaries.json beside junit.xml: nextest's full test list, so the yard/ci verdict
-      # knows which binaries had a test to run and can map a JUnit case to its binary
-      # (t-858, D-858-1, t-950). Same profile and filter as the run above.
-      - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
-        run: cargo nextest list --profile ci -E "$(bash scripts/quarantine-skips.sh yard --nextest)" --message-format json > target/nextest/ci/binaries.json
-      - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        timeout-minutes: 5
-        with:
-          name: yard-junit-macos
-          path: |
-            yard/target/nextest/ci/junit.xml
-            yard/target/nextest/ci/binaries.json
-      # Past 80% of the limit, the warning again with the job's whole time.
-      - if: ${{ always() }}
         shell: bash
         run: python3 scripts/slow-job-warning.py
 
