@@ -111,6 +111,30 @@ fn an_exited_harness_finishes_despite_a_noisy_descendant() {
 }
 
 #[test]
+fn claude_does_not_inherit_unrelated_parent_environment() {
+    const MARKER: &str = "YARD_TEST_PARENT_ONLY_2733";
+    if std::env::var_os(MARKER).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "run::claude_does_not_inherit_unrelated_parent_environment", "--nocapture"])
+            .env(MARKER, "synthetic")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let _serial = serial();
+    let dir = fake();
+    std::fs::write(dir.join("1.stdout"), stream("clean-end")).unwrap();
+    std::fs::write(dir.join("1.sh"), "printf '%s|%s' \"${YARD_TEST_PARENT_ONLY_2733:-}\" \"${ANTHROPIC_API_KEY:-}\" > \"$d/observed\"\n").unwrap();
+    let mut s = spec(&dir);
+    s.env.push(("ANTHROPIC_API_KEY".into(), "synthetic-sign-in".into()));
+    harness::run(&s, &Handle::default(), &mut |_| {});
+    let observed = std::fs::read_to_string(dir.join("observed")).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(observed, "|synthetic-sign-in");
+}
+
+#[test]
 fn a_clean_run_reports_the_harness_cost_and_carries_the_env() {
     let _serial = serial();
     let dir = fake();
