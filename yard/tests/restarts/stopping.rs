@@ -8,10 +8,7 @@ use yard::ports::job_runner::{JobKind, JobState};
 
 use super::hermetic;
 use super::pass::{Held, Model, Pass};
-#[allow(dead_code)]
-#[path = "../support/test_clock.rs"]
-mod test_clock;
-use test_clock::TestClock;
+use crate::test_clock::TestClock;
 
 struct ChildCleanup(i32);
 
