@@ -229,7 +229,7 @@ pub struct State {
     #[serde(skip)]
     pub(crate) paused_repos: BTreeMap<String, crate::store::Pause>,
     /// Repos whose main is red: nothing new launches there and merges wait.
-    pub(crate) red: BTreeSet<String>,
+    pub red: BTreeSet<String>,
     /// What the release run of each repo with a `release_hold` reads
     /// (order.md, Amendment 2026-12-09): rebuilt from GitHub, memory only. A
     /// repo `yardd` has not read yet since it started is `Unread`.
@@ -317,12 +317,7 @@ pub struct State {
 impl State {
     /// Pause launching for `by`, holding `reason`. `paused_since` is kept
     /// from the first pause while it lasts.
-    pub(crate) fn pause(
-        &mut self,
-        by: String,
-        reason: Option<String>,
-        now: crate::types::Timestamp,
-    ) {
+    pub fn pause(&mut self, by: String, reason: Option<String>, now: crate::types::Timestamp) {
         if !self.paused {
             self.paused_since = Some(now);
         }
@@ -392,7 +387,7 @@ impl State {
     }
 
     /// Resume launching, forgetting who paused, why and when.
-    pub(crate) fn resume(&mut self) {
+    pub fn resume(&mut self) {
         self.paused = false;
         self.pause_reason = None;
         self.paused_by = None;
