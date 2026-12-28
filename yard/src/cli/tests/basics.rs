@@ -384,6 +384,36 @@ fn ticket_show_gives_no_slot_wait_for_a_parked_ticket() {
     );
 }
 
+/// worker.md 6b: a held or closed ticket shows no build-slot wait, and
+/// the line returns when its hold clears, though its slot wait has not ended.
+#[test]
+fn ticket_show_gives_no_slot_wait_for_a_held_or_closed_ticket() {
+    let world = World::new("show-slot-held");
+    let id = a_ticket_in_a_build_slot_wait(&world);
+    let shown_slot_wait = |world: &World| {
+        let shown = world
+            .yard(&["ticket", "show", &id.to_string()])
+            .unwrap()
+            .text;
+        let value = world.value(&["ticket", "show", &id.to_string(), "--json"]);
+        (
+            shown.contains("build-slot wait since "),
+            value["slot_wait_since"].clone(),
+        )
+    };
+    assert_eq!(shown_slot_wait(&world), (true, json!(1_000)));
+
+    // A hold is refused while a claim is live, so the claim goes first.
+    world.store.release_claim(id, "job-runner").unwrap();
+    world.store.hold(id, &crate::store::Hold::Sighting).unwrap();
+    assert_eq!(shown_slot_wait(&world), (false, Value::Null));
+    world.store.clear_hold(id, None).unwrap();
+    assert_eq!(shown_slot_wait(&world), (true, json!(1_000)));
+
+    world.store.close_ticket(id).unwrap();
+    assert_eq!(shown_slot_wait(&world), (false, Value::Null));
+}
+
 /// `yard waits`: each reason and host's time, the time not recorded,
 /// and since when it counts when the window is longer than the record.
 #[test]
