@@ -382,11 +382,44 @@ fn deleting_the_remote_branch_removes_it_and_one_already_gone_is_success() {
         "yard/t-7"
     );
     assert_eq!(sandbox.run(&remote, &["branch", "--list", "yard/t-7"]), "");
-    // Deleted already: the second call succeeds, as does one never pushed.
-    sandbox.git.delete_branch(REPO, TICKET, None).unwrap();
+    // A never-created branch is already gone.
     assert_eq!(
         sandbox.git.delete_branch(REPO, TicketId(8), None).unwrap(),
         "yard/t-8"
+    );
+    // A reopened ticket can push new work and close again.
+    sandbox.write(&worktree.path, "work", "new work\n");
+    sandbox.git.commit(&worktree, "t-7: new work").unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
+    sandbox.git.delete_branch(REPO, TICKET, None).unwrap();
+    assert_eq!(sandbox.run(&remote, &["branch", "--list", "yard/t-7"]), "");
+    // A retry after deletion succeeds too.
+    sandbox.git.delete_branch(REPO, TICKET, None).unwrap();
+}
+
+#[test]
+fn interrupted_guard_write_does_not_block_the_next_close() {
+    use std::io::Write;
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
+    let dir = sandbox.git.clones.join(".yard-deletes").join(REPO);
+    fs::create_dir_all(&dir).unwrap();
+    let guard = dir.join("t-7-branch");
+    let error = super::super::port::publish_delete_guard(&dir, &guard, |file| {
+        file.write_all(b"partial")?;
+        Err(std::io::Error::other("interrupted write"))
+    })
+    .unwrap_err();
+    assert_eq!(error.to_string(), "interrupted write");
+    assert!(!guard.exists());
+    sandbox.git.delete_branch(REPO, TICKET, None).unwrap();
+    assert_eq!(
+        sandbox.run(
+            &sandbox.root.join("remote.git"),
+            &["branch", "--list", "yard/t-7"]
+        ),
+        ""
     );
 }
 
@@ -496,6 +529,38 @@ fn saved_refs_advanced_after_inspection_survive_cleanup_and_retry() {
 }
 
 #[test]
+fn recreated_saved_refs_can_be_deleted_after_a_prior_cleanup() {
+    for (reference, closed) in [
+        ("refs/yard/wip/yard/t-7", false),
+        ("refs/yard/closed/t-7", true),
+    ] {
+        let sandbox = Sandbox::new();
+        let remote = sandbox.root.join("remote.git");
+        let old = sandbox.remote_head("main");
+        sandbox.run(&remote, &["update-ref", reference, &old]);
+        let delete = || {
+            if closed {
+                sandbox.git.delete_closed(REPO, TICKET)
+            } else {
+                sandbox.git.delete_branch(REPO, TICKET, None).map(|_| ())
+            }
+        };
+        delete().unwrap();
+        sandbox.push_to_main("other", "new", "new work\n");
+        let new = sandbox.remote_head("main");
+        sandbox.run(&remote, &["update-ref", reference, &new]);
+        delete().unwrap();
+        assert!(
+            !sandbox
+                .git
+                .run(&remote, &["rev-parse", "--verify", "--quiet", reference])
+                .unwrap()
+                .success
+        );
+    }
+}
+
+#[test]
 fn an_imported_branch_is_deleted_though_no_worktree_was_ever_made() {
     let sandbox = Sandbox::new();
     let other = sandbox.checkout("other");
@@ -540,6 +605,21 @@ fn a_branch_another_actor_deletes_between_the_look_and_the_push_is_still_deleted
         sandbox.git.delete_branch(REPO, TICKET, None).unwrap(),
         "yard/t-7"
     );
+    assert_eq!(sandbox.run(&remote, &["branch", "--list", "yard/t-7"]), "");
+    // The rejected push lost its answer after the remote removed the ref.
+    // The guard is cleared, so a recreated branch can be closed again.
+    assert!(
+        !sandbox
+            .git
+            .clones
+            .join(".yard-deletes")
+            .join(REPO)
+            .join("t-7-branch")
+            .exists()
+    );
+    fs::remove_file(hook).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
+    sandbox.git.delete_branch(REPO, TICKET, None).unwrap();
     assert_eq!(sandbox.run(&remote, &["branch", "--list", "yard/t-7"]), "");
 }
 

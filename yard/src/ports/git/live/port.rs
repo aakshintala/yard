@@ -2,6 +2,37 @@
 
 use super::*;
 
+/// Publish only a complete, synced guard, without replacing another caller's.
+pub(super) fn publish_delete_guard(
+    dir: &Path,
+    guard: &Path,
+    write: impl FnOnce(&mut File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let (temp, mut file) = loop {
+        let temp = dir.join(format!(
+            ".guard-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        match OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(file) => break (temp, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    let result =
+        write(&mut file)
+            .and_then(|()| file.sync_all())
+            .and_then(|()| match fs::hard_link(&temp, guard) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+                Err(error) => Err(error),
+            });
+    let _ = fs::remove_file(&temp);
+    result
+}
+
 impl LiveGit {
     /// Keep the first inspected tip across retries, including a lost reply.
     /// A later tip must never become the implicit target of another delete.
@@ -25,25 +56,23 @@ impl LiveGit {
                 .find(|(_, name)| *name == reference)
                 .map(|(sha, _)| sha.to_string()))
         };
-        let Some(current) = read_remote()? else {
+        let clear_guard = || -> Result<(), PortError> {
             match fs::remove_file(&guard) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(io_error(error)),
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(io_error(error)),
             }
-            return Ok(());
+        };
+        let Some(current) = read_remote()? else {
+            return clear_guard();
         };
         fs::create_dir_all(&dir).map_err(io_error)?;
         let record = format!("{reference}\n{current}\n");
-        match OpenOptions::new().write(true).create_new(true).open(&guard) {
-            Ok(mut file) => {
-                use std::io::Write;
-                file.write_all(record.as_bytes()).map_err(io_error)?;
-                file.sync_all().map_err(io_error)?;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(io_error(error)),
-        }
+        publish_delete_guard(&dir, &guard, |file| {
+            use std::io::Write;
+            file.write_all(record.as_bytes())
+        })
+        .map_err(io_error)?;
         let recorded = fs::read_to_string(&guard).map_err(io_error)?;
         let mut lines = recorded.lines();
         let (Some(old_ref), Some(old)) = (lines.next(), lines.next()) else {
@@ -63,15 +92,12 @@ impl LiveGit {
         let refspec = format!(":{reference}");
         if let Err(error) = self.git(clone, &["push", "--quiet", &lease, REMOTE, &refspec]) {
             return match read_remote()? {
-                None => {
-                    fs::remove_file(&guard).map_err(io_error)?;
-                    Ok(())
-                }
+                None => clear_guard(),
                 Some(now) if now != old => Err(moved(&now)),
                 Some(_) => Err(error),
             };
         }
-        Ok(())
+        clear_guard()
     }
 }
 
