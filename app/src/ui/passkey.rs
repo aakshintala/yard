@@ -103,6 +103,8 @@ pub(crate) fn view(p: &Passkey, k: &Kit, back: bool, device: &Device) -> El {
         );
     if p.only {
         body = body.child(note("Your only passkey cannot be removed", k));
+    } else {
+        body = body.child(note("Other devices may need Yard opened once to get notifications again.", k));
     }
     let mut out = col()
         .key("passkey")
