@@ -16,21 +16,21 @@ use crate::ports::PortError;
 /// The activations' runner, `home`, with the runners of the hosts helper
 /// jobs were placed on, by key. Read once when it is made: a helper placed
 /// later is reached through a router made later.
-pub struct PlacedRouter {
-    pub home: Box<dyn JobRunner>,
-    pub placed: Vec<(String, Box<dyn JobRunner>)>,
+pub(crate) struct PlacedRouter {
+    pub(crate) home: Box<dyn JobRunner>,
+    pub(crate) placed: Vec<(String, Box<dyn JobRunner>)>,
     /// Where edit jobs run, when not at home. Asked at each call, so it
     /// reaches the start of a job recorded after the router was made.
-    pub edits: Option<EditRoute>,
+    pub(crate) edits: Option<EditRoute>,
 }
 
 /// Whether a job key is an edit job's.
-pub type IsEdit = Box<dyn Fn(&str) -> Result<bool, PortError>>;
+pub(crate) type IsEdit = Box<dyn Fn(&str) -> Result<bool, PortError>>;
 
 /// The runner of edit jobs, and whether a key is an edit job's.
-pub struct EditRoute {
-    pub is_edit: IsEdit,
-    pub runner: Box<dyn JobRunner>,
+pub(crate) struct EditRoute {
+    pub(crate) is_edit: IsEdit,
+    pub(crate) runner: Box<dyn JobRunner>,
 }
 
 impl PlacedRouter {
@@ -48,6 +48,10 @@ impl PlacedRouter {
 }
 
 impl JobRunner for PlacedRouter {
+    fn await_stop(&self, ticket: crate::types::TicketId) {
+        self.home.await_stop(ticket);
+    }
+
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         self.home.pick(spec)
     }

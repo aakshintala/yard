@@ -9,7 +9,7 @@ impl Store {
     /// Write `body` as an alert from `yardd` to `owner` unless an earlier
     /// one's body holds `key`, so a condition alerts once across restarts.
     /// Returns whether it wrote.
-    pub fn alert_owner_once(
+    pub(crate) fn alert_owner_once(
         &self,
         ticket: Option<TicketId>,
         key: &str,
@@ -20,7 +20,7 @@ impl Store {
 
     /// Write `body` as an alert from `yardd` to `addressee` unless an
     /// earlier one to it holds `key` in its body. Returns whether it wrote.
-    pub fn alert_once(
+    pub(crate) fn alert_once(
         &self,
         addressee: &str,
         ticket: Option<TicketId>,
@@ -58,7 +58,7 @@ impl Store {
     /// `yardd`'s notice `new` to one name, like a stop's: it opens no
     /// thread, and a role it is to is woken on it (console-api.md, What
     /// `yardd` posts). For the caller's transaction or its own.
-    pub fn yardd_notice(&self, new: &NewPost) -> Result<Post, StoreError> {
+    pub(crate) fn yardd_notice(&self, new: &NewPost) -> Result<Post, StoreError> {
         let Some(to) = new.addressee.clone() else {
             return Err(StoreError::Board("a notice is to one name".to_string()));
         };
@@ -128,7 +128,12 @@ impl Store {
 
     /// [`Store::new_post`], with tags: [`Store::new_post_with`] with no
     /// reach.
-    pub fn new_post_tagged(&self, new: &NewPost, tags: &[String]) -> Result<Post, StoreError> {
+    #[cfg(test)]
+    pub(crate) fn new_post_tagged(
+        &self,
+        new: &NewPost,
+        tags: &[String],
+    ) -> Result<Post, StoreError> {
         self.new_post_with(new, tags, (None, None), None)
     }
 
@@ -138,7 +143,7 @@ impl Store {
     /// writing nothing, when `work` names no row or the post is no topic
     /// root, on a `key` without a stream, and on a `key` the stream holds
     /// an open thread with already.
-    pub fn new_post_placed(
+    pub(crate) fn new_post_placed(
         &self,
         new: &NewPost,
         tags: &[String],
@@ -151,7 +156,7 @@ impl Store {
     /// [`Store::new_post_tagged`] for `yardd`'s templates: the body written
     /// is `headline` fitted as its first line, then the body
     /// ([`headed`]; console-api.md, Headlines).
-    pub fn new_post_headed(
+    pub(crate) fn new_post_headed(
         &self,
         new: &NewPost,
         tags: &[String],
@@ -193,7 +198,7 @@ impl Store {
     /// the rules refuse (contracts.md, Board), a `work` or `key`
     /// [`Store::new_post_placed`] refuses, and a reach the rules refuse. An
     /// `event` is written by `yardd` only.
-    pub fn new_post_with(
+    pub(crate) fn new_post_with(
         &self,
         new: &NewPost,
         tags: &[String],
@@ -208,7 +213,7 @@ impl Store {
     /// and `seen` checked as [`Store::write_post_seen`] does. A post that
     /// carries files may have a blank body, as a reply of a screenshot alone
     /// does (D-319-1, 1); without files a blank body is refused as ever.
-    pub fn new_post_files(
+    pub(crate) fn new_post_files(
         &self,
         new: &NewPost,
         tags: &[String],
@@ -232,7 +237,7 @@ impl Store {
     /// is taken when `files` is not empty, as the caller puts them on the
     /// post.
     #[allow(clippy::too_many_arguments)]
-    pub fn write_post_seen(
+    pub(crate) fn write_post_seen(
         &self,
         new: &NewPost,
         tags: &[String],
@@ -250,7 +255,7 @@ impl Store {
     /// nothing, on a name that is no configured role, one the post is also
     /// to, and on a post that is neither a topic root nor a reply.
     #[allow(clippy::too_many_arguments)]
-    pub fn write_post_fyi(
+    pub(crate) fn write_post_fyi(
         &self,
         new: &NewPost,
         tags: &[String],

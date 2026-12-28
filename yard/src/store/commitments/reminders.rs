@@ -81,7 +81,7 @@ pub(super) fn check_no_event(
 impl Store {
     /// Run `add` of a commitment and keep `no_event` with it: what a timed
     /// reminder waits for that no event tells.
-    pub fn add_commitment_standing_in(
+    pub(crate) fn add_commitment_standing_in(
         &self,
         no_event: &str,
         add: impl FnOnce() -> Result<Commitment, StoreError>,
@@ -97,7 +97,7 @@ impl Store {
     }
 
     /// Run `add` of a commitment and mark it as needing the normal model.
-    pub fn add_commitment_on_normal_model(
+    pub(crate) fn add_commitment_on_normal_model(
         &self,
         add: impl FnOnce() -> Result<Commitment, StoreError>,
     ) -> Result<Commitment, StoreError> {
@@ -111,7 +111,7 @@ impl Store {
     /// it is about, in place of the adding run's (`--ticket`, D-1477-1).
     /// Refused, storing nothing, for a trigger that is not timed or a ticket
     /// that does not exist. A closed one is taken.
-    pub fn add_commitment_about(
+    pub(crate) fn add_commitment_about(
         &self,
         ticket: TicketId,
         trigger: &str,
@@ -186,7 +186,7 @@ impl Store {
     /// reminders waiting since it or before go to one batch and one run per
     /// role, the longest waiting first. A boundary with a batch takes no more
     /// members.
-    pub fn sweep_reminders(&self) -> Result<(), StoreError> {
+    pub(crate) fn sweep_reminders(&self) -> Result<(), StoreError> {
         let boundary = self.now().0.div_euclid(600_000) * 600_000;
         self.joined(|| {
             let mut statement = self.conn.prepare(
@@ -251,7 +251,7 @@ impl Store {
 
     /// The members of reminder batch `batch` that are still open or fired:
     /// what its run is about.
-    pub fn current_reminders(&self, batch: i64) -> Result<Vec<Commitment>, StoreError> {
+    pub(crate) fn current_reminders(&self, batch: i64) -> Result<Vec<Commitment>, StoreError> {
         let mut current = Vec::new();
         for id in self.reminder_members(batch)? {
             let commitment = self.commitment(id)?;
@@ -269,7 +269,11 @@ impl Store {
     /// room for them: they wait for the next sweep with the wait they came
     /// with, so ahead of all that began waiting later however long this batch
     /// was queued, and this run is not counted as theirs.
-    pub fn leave_to_next_sweep(&self, batch: i64, reminders: &[i64]) -> Result<(), StoreError> {
+    pub(crate) fn leave_to_next_sweep(
+        &self,
+        batch: i64,
+        reminders: &[i64],
+    ) -> Result<(), StoreError> {
         self.joined(|| {
             for id in reminders {
                 self.conn.execute(

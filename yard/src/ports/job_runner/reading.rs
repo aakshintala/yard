@@ -5,7 +5,7 @@ use std::path::Path;
 /// Available memory, free swap and free disk on the filesystem of `path`,
 /// read on this host now: the one that ran the job. A part that cannot be read
 /// says so.
-pub fn host_reading(path: &Path) -> String {
+pub(crate) fn host_reading(path: &Path) -> String {
     let run = |program: &str, args: &[&str]| {
         std::process::Command::new(program)
             .args(args)

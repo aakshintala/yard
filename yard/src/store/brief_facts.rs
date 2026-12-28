@@ -15,18 +15,18 @@ use crate::types::{TicketId, Timestamp};
 
 /// An ended activation on the same subject or ticket.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EarlierActivation {
-    pub id: i64,
-    pub subject: String,
+pub(crate) struct EarlierActivation {
+    pub(crate) id: i64,
+    pub(crate) subject: String,
     /// The ticket the activation was about, if any.
-    pub ticket: Option<TicketId>,
-    pub end_reason: String,
-    pub ended_at: Timestamp,
-    pub final_text: String,
+    pub(crate) ticket: Option<TicketId>,
+    pub(crate) end_reason: String,
+    pub(crate) ended_at: Timestamp,
+    pub(crate) final_text: String,
     /// For the newest, when it was a resume that failed: the activation it
     /// resumed and that one's final text, which the failed resume's own
     /// does not stand for.
-    pub resumed_text: Option<(i64, String)>,
+    pub(crate) resumed_text: Option<(i64, String)>,
 }
 
 impl Store {
@@ -37,7 +37,7 @@ impl Store {
     /// role's newest. The newest carries its final text, read
     /// from its log (the brief shows only that one's); the others, and one
     /// whose log cannot be read, carry none.
-    pub fn earlier_activations(
+    pub(crate) fn earlier_activations(
         &self,
         role: &str,
         subject: Option<&str>,
@@ -118,7 +118,7 @@ impl Store {
     }
 
     /// The ticket of the event `seq`, if there is one.
-    pub fn event_ticket(&self, seq: i64) -> Result<Option<i64>, StoreError> {
+    pub(crate) fn event_ticket(&self, seq: i64) -> Result<Option<i64>, StoreError> {
         use rusqlite::OptionalExtension;
         Ok(self
             .conn
@@ -132,7 +132,7 @@ impl Store {
 
     /// The tickets joined to `ticket` by a blocker edge in either
     /// direction, by id.
-    pub fn joined_tickets(&self, ticket: TicketId) -> Result<Vec<TicketId>, StoreError> {
+    pub(crate) fn joined_tickets(&self, ticket: TicketId) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT blocked_by FROM deps WHERE ticket_id = ?1
              UNION SELECT ticket_id FROM deps WHERE blocked_by = ?1 ORDER BY 1",
@@ -143,7 +143,7 @@ impl Store {
 
     /// When each of `ticket`'s decisions was recorded, by number, with its
     /// row id: the order of writing across every ticket.
-    pub fn decision_times(
+    pub(crate) fn decision_times(
         &self,
         ticket: TicketId,
     ) -> Result<BTreeMap<i64, (Timestamp, i64)>, StoreError> {
@@ -158,7 +158,7 @@ impl Store {
 
     /// The step the position fold places `ticket` at, with the kind of its
     /// unfinished job if it has one.
-    pub fn step_words(&self, ticket: TicketId) -> Result<String, StoreError> {
+    pub(crate) fn step_words(&self, ticket: TicketId) -> Result<String, StoreError> {
         use crate::conductor::{Facts, Position, Shape, Step, place};
         use rusqlite::OptionalExtension;
         // An unreadable event is logged, counted and skipped, as a park

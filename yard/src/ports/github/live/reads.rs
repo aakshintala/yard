@@ -11,7 +11,7 @@ struct Milestone {
 }
 
 impl LiveGitHub {
-    pub fn new(config: LiveConfig, clock: Arc<dyn Clock>, log: CallLog) -> LiveGitHub {
+    pub(crate) fn new(config: LiveConfig, clock: Arc<dyn Clock>, log: CallLog) -> LiveGitHub {
         let http = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .timeout_global(Some(REQUEST_TIMEOUT))
@@ -46,7 +46,7 @@ impl LiveGitHub {
 
     /// Read the failed jobs' logs of each repo of `patterns` with its
     /// `failed_test_pattern`, as its local check is read.
-    pub fn with_failed_test_patterns(
+    pub(crate) fn with_failed_test_patterns(
         mut self,
         patterns: HashMap<String, FailedTestPattern>,
     ) -> LiveGitHub {
@@ -55,7 +55,7 @@ impl LiveGitHub {
     }
 
     /// Keep installations and tokens in `cache`, which other instances share.
-    pub fn with_cache(mut self, cache: TokenCache) -> LiveGitHub {
+    pub(crate) fn with_cache(mut self, cache: TokenCache) -> LiveGitHub {
         self.cache = cache;
         self
     }
@@ -70,19 +70,21 @@ impl LiveGitHub {
     }
 
     /// Replace how a rate-limit wait is slept, so a test need not wait.
-    pub fn with_sleep(mut self, sleep: Box<dyn Fn(Duration)>) -> LiveGitHub {
+    #[cfg(test)]
+    pub(crate) fn with_sleep(mut self, sleep: Box<dyn Fn(Duration)>) -> LiveGitHub {
         self.sleep = sleep;
         self
     }
 
     /// Log every call as made for `actor`: the caller of `yard gh-token`.
-    pub fn with_actor(mut self, actor: String) -> LiveGitHub {
+    pub(crate) fn with_actor(mut self, actor: String) -> LiveGitHub {
         self.actor = Some(actor);
         self
     }
 
     /// Replace where the call-log warning goes, so a test can read it.
-    pub fn with_warn(mut self, warn: Box<dyn Fn(&str)>) -> LiveGitHub {
+    #[cfg(test)]
+    pub(crate) fn with_warn(mut self, warn: Box<dyn Fn(&str)>) -> LiveGitHub {
         self.warn = warn;
         self
     }
@@ -468,7 +470,11 @@ impl LiveGitHub {
 
     /// The head of `branch` on the remote, read with the agents App's own
     /// token: `None` when the branch is not there.
-    pub fn branch_head(&self, repo: &str, branch: &str) -> Result<Option<CommitSha>, PortError> {
+    pub(crate) fn branch_head(
+        &self,
+        repo: &str,
+        branch: &str,
+    ) -> Result<Option<CommitSha>, PortError> {
         #[derive(Deserialize)]
         struct Object {
             sha: String,
@@ -869,9 +875,6 @@ impl LiveGitHub {
     /// The login `app`'s own comments carry on `repo`. Known once a call as
     /// `app` on `repo` has made its token.
     pub(super) fn login(&self, app: App, repo: &str) -> Result<String, PortError> {
-        if let (App::Agents, TokenSource::GhToken { login, .. }) = (app, &self.config.agents) {
-            return Ok(login.clone());
-        }
         let found = self
             .caches()
             .installations

@@ -226,13 +226,13 @@ impl Stream for Parser {
 
 /// How the watched process ended.
 pub(crate) struct Watched {
-    pub ended: Ended,
+    pub(crate) ended: Ended,
     pub in_flight: Option<crate::InFlight>,
-    pub clean: bool,
+    pub(crate) clean: bool,
     /// Its exit code; `None` when a signal ended it.
-    pub code: Option<i32>,
+    pub(crate) code: Option<i32>,
     /// The tail of its stderr.
-    pub stderr: String,
+    pub(crate) stderr: String,
 }
 
 /// Standard input held open as a channel to the session.
