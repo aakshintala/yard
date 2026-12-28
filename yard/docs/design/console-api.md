@@ -523,6 +523,14 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 
 ### GET /api/roles
 
+Decided, not built (t-2809): [role-machines.md](role-machines.md), section 9,
+specifies placement reads and owner/admin controls across role sheets, topics,
+Direct threads, activations, sessions, System and activity. Selected and actual
+machine must be separate, including unreachable, waiting-for-machine and
+stop-pending states. The placement-controls build ticket will add wire fields
+and fixtures here before enabling remote placement; the current fields below
+remain unchanged until then.
+
 Fixture: `fixtures/roles.json`.
 
 | Field | Type | Meaning | Source |
