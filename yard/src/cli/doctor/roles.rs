@@ -190,11 +190,22 @@ mod tests {
 
         // No runner, then an installed socket whose listener has stopped.
         for down in [false, true] {
-            if down {
-                drop(UnixListener::bind(&socket).unwrap());
-            }
+            let held = if down {
+                let listener = UnixListener::bind(&socket).unwrap();
+                let clone = listener.try_clone().unwrap();
+                let held = thread::spawn(move || {
+                    let _ = clone.accept();
+                });
+                drop(listener);
+                Some(held)
+            } else {
+                None
+            };
             let server = answer(&daemon, "{\"build\":\"123456789abc\"}\n");
             let found = checks(&config, &helper);
+            if let Some(held) = held {
+                held.join().unwrap();
+            }
             server.join().unwrap();
             std::fs::remove_file(&daemon).unwrap();
             let failure = super::super::failures(&found).unwrap();
