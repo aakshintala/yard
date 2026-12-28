@@ -806,6 +806,27 @@ fn cancel_run_7(stub: &Stub, test: &str) -> Result<RunAttempt, PortError> {
 }
 
 #[test]
+fn a_cancel_4xx_is_a_definite_refusal_but_a_5xx_is_not() {
+    for status in [422, 500] {
+        let stub = Stub::start(vec![
+            installation(),
+            token(1),
+            reply(
+                "POST /repos/example/widgets/actions/runs/7/cancel",
+                status,
+                "{}",
+            ),
+        ]);
+        let error = cancel_run_7(&stub, "cancel-refusal").unwrap_err();
+        assert_eq!(
+            crate::ports::github::is_cancel_refused(&error),
+            status == 422,
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
 fn a_cancel_answers_the_attempt_the_run_reports_after_it() {
     let stub = Stub::start(vec![
         installation(),
@@ -837,7 +858,7 @@ fn a_cancel_whose_attempt_cannot_be_read_back_is_unconfirmed() {
     ]);
     let error = cancel_run_7(&stub, "cancel-unread").unwrap_err();
     assert!(
-        crate::ports::github::live::is_cancel_unconfirmed(&error),
+        matches!(&error, PortError::Failed { message, .. } if message.contains("cancel unconfirmed")),
         "{error:?}"
     );
 }
