@@ -267,33 +267,6 @@ fn a_roles_activation_starts_with_the_job_cap_full_and_takes_no_slot() {
     assert_eq!(slots.in_use(), 0);
 }
 
-/// D-340-1: the console's summary is outside the job cap, as a role's
-/// activation is. It starts with the cap full and takes no slot of any
-/// kind, and the ticket jobs' count does not move.
-#[test]
-fn a_summarise_job_starts_with_the_job_cap_full_and_takes_no_slot() {
-    let jobs = Held::default();
-    let slots = BuildSlots::new(1);
-    slots.set_job_caps(Some(1), Some(1));
-    slots.reserve_job("x", None, other_job());
-    let (store, ids) = claimed(1);
-    let gate = gate(&jobs, &slots, &store, FOREVER);
-    let summary = JobSpec {
-        models: None,
-        ticket: ids[0],
-        ..spec(JobKind::Summarise)
-    };
-    gate.start("s1", &summary).unwrap();
-    assert_eq!(jobs.running.load(Ordering::SeqCst), 1);
-    assert_eq!(slots.jobs_in_use(), 1, "the one held by x, unchanged");
-    assert_eq!(slots.in_use(), 0);
-    // And it is not held behind a ticket's job that waits for the slot.
-    assert!(!try_job(&gate, ids[0]));
-    gate.start("s2", &summary).unwrap();
-    assert_eq!(jobs.running.load(Ordering::SeqCst), 2);
-    assert_eq!(slots.jobs_in_use(), 1);
-}
-
 /// A launch whose call failed with the connection may have reached the
 /// worker. It keeps its job slot until the host registers again: listed,
 /// it is a job and keeps the slot; not listed, it never started and the
@@ -739,6 +712,28 @@ fn a_check_keeps_no_job_slot_from_a_lower_ticket() {
     gate.start("r2", &review).unwrap();
 }
 
+/// A blocked waiter cannot launch and must not hold a free slot.
+#[test]
+fn a_blocked_waiter_keeps_no_free_job_slot() {
+    let jobs = Held::default();
+    let slots = BuildSlots::new(9);
+    slots.set_job_caps(Some(1), Some(1));
+    let (store, ids) = claimed(3);
+    let [first, second, blocker] = [ids[0], ids[1], ids[2]];
+    let gate = gate(&jobs, &slots, &store, FOREVER);
+    slots.reserve_job("x", None, other_job());
+    assert!(!try_job(&gate, first));
+    assert!(!try_job(&gate, second));
+    slots.end_pass(first);
+    slots.end_pass(second);
+    store.block(first, blocker).unwrap();
+    slots.free_key("x");
+    assert!(try_job(&gate, second), "blocked waiter held a free slot");
+    slots.free_key(&format!("b{}", second.0));
+    store.close_ticket(blocker).unwrap();
+    assert!(try_job(&gate, first), "unblocked ticket can ask again");
+}
+
 /// A waiter whose ticket was stopped does not keep a free slot from a
 /// ticket that may take it, for the interval it would otherwise stay.
 #[test]
@@ -993,6 +988,7 @@ fn every_hold_of_a_build_names_its_cause() {
         | HeldBack::TestsFull { .. }
         | HeldBack::Test { .. }
         | HeldBack::MainFix { .. }
+        | HeldBack::Urgent { .. }
         | HeldBack::Queued { .. }
         | HeldBack::Marked { .. }
         | HeldBack::Stopped => held.cause(),
@@ -1252,10 +1248,10 @@ fn a_marked_build_or_check_goes_before_an_unmarked_check_for_a_slot() {
 /// with the mark, so a level that changes follows the same path.
 #[test]
 fn a_mark_or_level_changed_while_a_build_waits_orders_the_next_slot() {
-    use crate::types::Priority::Normal;
+    use crate::types::Priority::{Normal, Urgent};
     type State = (bool, crate::types::Priority);
     // (state of ticket 1 and 2 at first, and as the slot frees, the winner)
-    let cases: [([State; 2], [State; 2], i64); 2] = [
+    let cases: [([State; 2], [State; 2], i64); 3] = [
         (
             [(false, Normal), (false, Normal)],
             [(false, Normal), (true, Normal)],
@@ -1264,6 +1260,11 @@ fn a_mark_or_level_changed_while_a_build_waits_orders_the_next_slot() {
         (
             [(true, Normal), (false, Normal)],
             [(false, Normal), (true, Normal)],
+            2,
+        ),
+        (
+            [(false, Normal), (false, Normal)],
+            [(false, Normal), (false, Urgent)],
             2,
         ),
     ];

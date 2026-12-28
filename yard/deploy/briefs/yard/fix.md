@@ -7,7 +7,7 @@ For each finding below, either fix it with a test that fails without the fix, or
 <!-- t-507: remove this paragraph when the harness raises its own open-file limit. -->
 On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && yard slot run -- <test command>`. A failure that says 'too many open files' is the host's limit, not the change: raise the limit and run it again before reporting it.
 
-Run only the tests for the code you changed, as evidence it works: for example `cargo test <module>`, `cargo test --test suite <file>::` (a test file in `yard/tests/`), one named test, or the one browser test that covers the change in place of all of `console/check.sh`. When you change a test file, run every test in that file, not a filtered subset. Do not run the whole suite. New behaviour gets a new or changed test. The exception is when an existing test already fails without it; name that test in `check`. If a test for your change also fails on main, say so in `check` and do not try to fix it.
+Run only the tests for the code you changed, as evidence it works: for example `cargo test <module>`, `cargo test --test suite <file>::` (a test file in `yard/tests/`), one named test, or the one browser test that covers the change in place of all of `console/check.sh`. When you change a test file, run every test in that file, not a filtered subset. Do not run the whole suite. New behaviour gets a new or changed test. The exception is when its failure would only be annoying or look slightly off; something untrue shown is never in that group. If no test is needed, say so in `check`. An existing test that already fails without the behaviour also suffices; name that test in `check`. If a test for your change also fails on main, say so in `check` and do not try to fix it.
 
 The ticket ends with its amendments, which override its text.
 
@@ -22,7 +22,7 @@ End the job with `yard job end <outcome> --form <file>`, where the file holds a 
 `done`, when every finding is fixed, refuted or proposed and the tests pass, or fail only in a test that also fails on main, named in `check`. Each text field is plain words a reader who has not seen the code follows, for the branch as it now stands (they replace the build's):
 
 - `changed`: at most 5 lines, one change per line: what a user of it sees or can do now.
-- `check`: at most 5 lines, each a command with the result to expect (`cargo test widget` passes 3 tests), or a thing to look at with what it should show. "Run the tests" is not one. It names each test you ran, with its command and result, and the test for any new behaviour; a test that also fails on main is named with that said.
+- `check`: at most 5 lines, each a command with the result to expect (`cargo test widget` passes 3 tests), or a thing to look at with what it should show. "Run the tests" is not one. It names each test you ran, with its command and result, and the test for any new behaviour that needs one, or why none is needed; a test that also fails on main is named with that said.
 - `left_out`: what the ticket asks for that the branch does not do, and why; `""` when nothing.
 - `weakened`: each test the branch deleted, skipped or made assert less, and why; `"none"` when none.
 - `claims`: one entry per finding, keyed `F-<id>`, each `{"claim": ..., "line": ...}` with `claim` one of:
@@ -30,7 +30,7 @@ End the job with `yard job end <outcome> --form <file>`, where the file holds a 
   - `not_a_defect`, for a refutation; `line` gives its evidence in one line.
   - `cannot`, for a finding you could not fix; `line` says why.
 - `evidence`: for each finding that asks for a measurement or an explanation and not a change (a cause, a count of runs), keyed `F-<id>`: what you ran or read and what it showed, at most 20 lines. yard records it on its finding, shows it to the verify beside the finding and lists it in the PR's description, whether or not you changed a file. It is your claim, not a verdict: the verify checks it.
-- Optional: `approach` (how the change works, at most 20 lines), `rejected` (approaches you tried or weighed and dropped, and why), `traps` (what misled you, for the next job), `state` (anything left half done).
+- Optional, each one string, never a list: `approach` (how the change works, at most 20 lines), `rejected` (approaches you tried or weighed and dropped, and why), `traps` (what misled you, for the next job), `state` (anything left half done).
 
 Before you claim `fixed`, read the finding again and check the code at the line you name: it must show the finding closed. A finding with no claim, or a claim other than `fixed`, is shown to the verify first.
 

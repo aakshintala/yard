@@ -633,6 +633,7 @@ fn a_rotate_leaves_a_running_job_and_a_waiting_push_whole() {
                 id,
                 ticket: TicketId(1),
                 base_branch: "main".to_string(),
+                reopens: 0,
                 call,
                 token: None,
             })
@@ -696,6 +697,7 @@ fn a_rotate_leaves_a_running_job_and_a_waiting_push_whole() {
                 id,
                 ticket: TicketId(1),
                 base_branch: "main".to_string(),
+                reopens: 0,
                 call: GitCall::Push {
                     worktree,
                     own_last_push: None,

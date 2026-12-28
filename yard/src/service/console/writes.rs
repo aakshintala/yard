@@ -7,14 +7,15 @@
 //! 4a). The one post here that is not the owner's is the app's report, which
 //! is `yardd`'s.
 
+use super::picks::Pick;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::store::OWNER;
 use crate::store::{
-    ANSWER_MAX_BYTES, DecisionKind, NewPost, NewWork, Post, PostKind, Pressed, QuestionBody,
-    QuestionCard, ShelfPlace, Store, StoreError, SummaryLimits, WorkEdit, check_title,
+    ANSWER_MAX_BYTES, DecisionKind, NewPost, NewWork, Post, PostKind, QuestionBody, QuestionCard,
+    ShelfPlace, Store, StoreError, WorkEdit, check_title,
 };
 use crate::types::TicketId;
 
@@ -49,6 +50,8 @@ pub enum Target {
     /// `POST /api/topics/{id}/title`: rename the thread.
     Title(String),
     Reply(String),
+    /// `POST /api/topics/{id}/model`: the thread's model and effort pick.
+    Model(String),
     /// `POST /api/posts/{id}/edit`: revision-checked author text edit.
     Edit(String),
     Answer(String),
@@ -59,8 +62,6 @@ pub enum Target {
     ParkMove(String),
     /// `POST /api/decisions/{id}/retract`: `id` is the decision's name.
     Retract(String),
-    /// `POST /api/topics/{id}/summary`: Summarise.
-    Summary(String),
     /// `POST /api/decisions/{id}/confirm`: the owner confirms a pending
     /// record; `id` is the decision's name. Signed, as an answer to a
     /// keep-list question is.
@@ -147,7 +148,7 @@ impl Target {
             ("topics", "seen") => Some(Target::Seen(id)),
             ("topics", "unread") => Some(Target::Unread(id)),
             ("topics", "title") => Some(Target::Title(id)),
-            ("topics", "summary") => Some(Target::Summary(id)),
+            ("topics", "model") => Some(Target::Model(id)),
             ("questions", "answer") => Some(Target::Answer(id)),
             ("questions", "close") => Some(Target::Close(id)),
             ("roles", "notes") => Some(Target::Note(id)),
@@ -346,6 +347,11 @@ struct Reply {
     /// (t-1147); in another thread a name here is refused.
     #[serde(default)]
     to: Option<String>,
+    /// The thread's model and effort pick; left out, unchanged.
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
 }
 
 /// The body of `POST /api/questions/{id}/close`.
@@ -391,6 +397,11 @@ struct Open {
     /// Uploads to put on the root.
     #[serde(default)]
     files: Vec<i64>,
+    /// The thread's model and effort pick; left out, unchanged.
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
 }
 
 /// `to` of `POST /api/topics`: one role, or a list of roles.
@@ -509,11 +520,6 @@ fn hidden_write(store: &Store, slug: &str, body: &[u8]) -> Result<(Value, Option
         None,
     ))
 }
-
-/// `POST /api/topics/{id}/summary` takes an empty object.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Summarise {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -718,20 +724,20 @@ fn current_park(store: &Store, ticket: TicketId, topic: Option<i64>) -> Result<(
     }
 }
 
-fn ticket_id(id: &str) -> Result<TicketId, Refusal> {
+pub(super) fn ticket_id(id: &str) -> Result<TicketId, Refusal> {
     id.parse()
         .map_err(|_| Refusal::new(404, format!("ticket {id} does not exist")))
 }
 
 /// A refusal of the store's park checks: the ticket is not parked.
-fn not_parked(error: StoreError) -> Refusal {
+pub(super) fn not_parked(error: StoreError) -> Refusal {
     match error {
         StoreError::Refused { reason, .. } => Refusal::new(409, reason),
         error => error.into(),
     }
 }
 
-fn post_id(id: &str) -> Result<i64, Refusal> {
+pub(super) fn post_id(id: &str) -> Result<i64, Refusal> {
     id.parse()
         .map_err(|_| Refusal::new(404, format!("post {id} does not exist")))
 }
@@ -757,7 +763,6 @@ pub fn run(
     target: &Target,
     body: &[u8],
     by: By<'_>,
-    limits: SummaryLimits,
 ) -> Result<(Value, Option<i64>), Refusal> {
     match target {
         Target::Picture => Err(Refusal::new(
@@ -771,40 +776,6 @@ pub fn run(
         Target::AppReport => app_report_write(store, body),
         Target::Works => works_write(store, roles, body),
         Target::Place(id) => place_write(store, id, body),
-        Target::Summary(id) => {
-            let Summarise {} = parse(body)?;
-            let id = post_id(id)?;
-            let pressed = store
-                .press_summary(id, limits)
-                .map_err(|error| match error {
-                    StoreError::NoPost(_) | StoreError::NotInTopic(_) => {
-                        Refusal::new(404, format!("topic {id} does not exist"))
-                    }
-                    error => error.into(),
-                })?;
-            let (view, text) = match pressed {
-                Pressed::Current(view) => (view, "The summary is current"),
-                Pressed::Started(view) => (view, "Summarising"),
-                Pressed::Joined(view) => (view, "Already summarising"),
-                Pressed::Capped { used, per_day, .. } => {
-                    return Err(Refusal::coded(
-                        429,
-                        "summary_cap",
-                        &format!(
-                            "summaries may use {per_day} tokens a day and {used} are taken; \
-                             the day ends at midnight"
-                        ),
-                    ));
-                }
-            };
-            let reply = json!({
-                "ok": true,
-                "text": text,
-                "job": view.pending,
-                "summary": super::topics::summary_json(&view),
-            });
-            Ok((reply, None))
-        }
         Target::Title(id) => {
             let Title { title } = parse(body)?;
             check_title(&title).map_err(|reason| Refusal::coded(400, "title", &reason))?;
@@ -930,6 +901,7 @@ pub fn run(
             let text = format!("Marked {marked} threads read");
             Ok((json!({ "ok": true, "text": text, "marked": marked }), None))
         }
+        Target::Model(id) => super::picks::write(store, id, body),
         Target::Reply(id) => reply_write(store, roles, id, body, by),
         Target::Answer(id) => answer_write(store, id, body, by.signed),
         Target::Close(id) => close_write(store, id, body),
@@ -1099,7 +1071,11 @@ fn open_write(
         tags,
         continues,
         files,
+        model,
+        effort,
     } = parse(body)?;
+    let pick = Pick { model, effort };
+    pick.check()?;
     let mut tags = every_role(tags, roles);
     if to.is_some() && work.is_some() {
         return Err(Refusal::new(
@@ -1188,7 +1164,8 @@ fn open_write(
             store.note_continued(from, post.id)?;
         }
         store.attach_files(post.id, &files, OWNER)?;
-        Ok::<_, StoreError>(post)
+        pick.set(store, post.id)?;
+        Ok::<_, Refusal>(post)
     })?;
     let reply = json!({
         "ok": true,
@@ -1319,7 +1296,11 @@ fn reply_write(
         seen,
         files,
         to,
+        model,
+        effort,
     } = parse(body)?;
+    let pick = Pick { model, effort };
+    pick.check()?;
     let tags = every_role(tags, roles);
     let id = post_id(id)?;
     // `reply_to` is named only after the Reply control, so it is the post the
@@ -1384,6 +1365,7 @@ fn reply_write(
         if let Some(quoted) = quote {
             store.quote_post(&post, quoted)?;
         }
+        pick.set(store, post.id)?;
         let Some(typed) = typed else {
             return Ok((post, None));
         };

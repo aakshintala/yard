@@ -50,7 +50,7 @@ impl Store {
     pub fn settings(&self) -> Result<Vec<SettingRow>, StoreError> {
         let mut statement = self
             .conn
-            .prepare("SELECT key, value, by, why, at, ignored FROM settings ORDER BY key")?;
+            .prepare_cached("SELECT key, value, by, why, at, ignored FROM settings ORDER BY key")?;
         let rows = statement
             .query_map([], |row| {
                 Ok(SettingRow {
@@ -171,7 +171,8 @@ impl Store {
         };
         if !holds(by)
             && let Some(locked) = rows.iter().find(|row| {
-                (holds(&row.by) || chief == Some(row.by.as_str())) && overlaps(&row.key)
+                (holds(&row.by) || (chief == Some(row.by.as_str()) && chief != Some(by)))
+                    && overlaps(&row.key)
             })
         {
             let when = super::cards::when_words(locked.at, self.now());

@@ -2,6 +2,13 @@
 //! `GET /api/tickets/{id}` (`docs/design/console-api.md`). Everything comes
 //! from the store and `position()` over the events; GitHub is not read, so
 //! the position is the one a pass would derive before it reads the PR.
+//! Ticket body parsing lives in `tickets/body.rs`; edit this module for the
+//! remaining ticket reads.
+
+mod body;
+
+use body::other_sections;
+pub use body::{done_when, heading, intro, section};
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -9,13 +16,15 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use super::phases::{Tail, phases};
-use crate::conductor::{Event, Facts, ParkReason, ParkReport, Position, Shape, Step, place};
+use crate::conductor::{
+    Event, Facts, ParkReason, ParkReport, Position, Shape, Step, members_at, place,
+};
 use crate::config::Models;
 use crate::dispatcher::{SPEND_STOPPED, STOPS};
 use crate::ports::job_runner::JobKind;
 use crate::store::{
-    Cause, DecisionKind, Effective, EventRow, FindingState, Hold, OWNER, PostFilter, PostKind,
-    Spent, Store, StoreError, Ticket, TicketKind, TicketState, UNKNOWN_FILER,
+    Cause, DecisionKind, Effective, EventRow, ExternalHold, FindingState, Hold, OWNER, PostFilter,
+    PostKind, Spent, Store, StoreError, Ticket, TicketKind, TicketState, UNKNOWN_FILER,
 };
 use crate::types::{FindingId, TicketId, Timestamp};
 
@@ -51,6 +60,8 @@ impl Group {
 /// One ticket read from the store: what both endpoints need.
 struct Read {
     ticket: Ticket,
+    /// Its shape on its repo's pipeline.
+    shape: Shape,
     rows: Vec<EventRow>,
     events: Vec<Event>,
     facts: Facts,
@@ -65,6 +76,9 @@ struct Read {
     /// For a ticket in flight: the host whose `host:<name>:harness` wait it
     /// holds (D-164-1).
     harness_wait: Option<String>,
+    /// For an open ticket on a pipeline with a `group` node: its started
+    /// jobs, which name the members that run.
+    running: Vec<(JobKind, Option<String>)>,
 }
 
 fn read(store: &Store, ticket: Ticket, ready: &[TicketId]) -> Result<Read, StoreError> {
@@ -114,7 +128,14 @@ fn read(store: &Store, ticket: Ticket, ready: &[TicketId]) -> Result<Read, Store
             .find_map(|name| crate::store::harness_host(name).map(String::from)),
         _ => None,
     };
+    let shape = store.shape(&ticket);
+    let running = match shape.pipeline.has_group() && ticket.state != TicketState::Closed {
+        true => store.started_jobs(ticket.id)?,
+        false => Vec::new(),
+    };
     Ok(Read {
+        shape,
+        running,
         ticket,
         rows,
         events,
@@ -224,6 +245,7 @@ pub fn list(store: &Store, filter: Filter) -> Result<Option<Value>, StoreError> 
         } else {
             Vec::new()
         };
+        let held = !holds.is_empty() || !external(store, ticket)?.is_empty();
         let hold_until = holds.iter().find_map(|hold| match hold {
             Hold::Date { until } => Some(until.0),
             _ => None,
@@ -241,7 +263,7 @@ pub fn list(store: &Store, filter: Filter) -> Result<Option<Value>, StoreError> 
             .get(&ticket.id)
             .filter(|_| read.group == Some(Group::Parked));
         let fields = json!({
-            "state": state(&read, !holds.is_empty()),
+            "state": state(&read, held),
             "created_at": ticket.created_at.0,
             "host": host,
             "park": park.map(|park| json!({
@@ -254,6 +276,7 @@ pub fn list(store: &Store, filter: Filter) -> Result<Option<Value>, StoreError> 
             "kind": if ticket.kind == TicketKind::Bug { "bug" } else { "task" },
             "pr": read.facts.pr.filter(|_| open).map(|pr| pr.0),
             "hold_until": hold_until,
+            "external": external(store, ticket)?,
             "blocked_by": read.blockers.iter().map(ToString::to_string).collect::<Vec<_>>(),
             "updated_at": read.rows.last().map_or(ticket.created_at.0, |row| row.at.0),
             "milestone_rank": rank,
@@ -285,6 +308,14 @@ fn state(read: &Read, held: bool) -> &'static str {
     }
 }
 
+/// The external holds a ticket waits on: a closed one waits on nothing.
+fn external(store: &Store, ticket: &Ticket) -> Result<Vec<ExternalHold>, StoreError> {
+    match ticket.state {
+        TicketState::Closed => Ok(Vec::new()),
+        _ => store.external_holds(ticket.id),
+    }
+}
+
 /// A request-local, lazily read ready list shared by ticket cards.
 #[derive(Default)]
 pub(super) struct ReadyList(Option<Vec<TicketId>>);
@@ -311,7 +342,8 @@ pub(super) fn state_with_ready(
     ready: &mut ReadyList,
 ) -> Result<&'static str, StoreError> {
     let ready = ready.get(store)?;
-    let held = ticket.state != TicketState::Closed && !store.holds(ticket.id)?.is_empty();
+    let held = ticket.state != TicketState::Closed
+        && (!store.holds(ticket.id)?.is_empty() || !external(store, &ticket)?.is_empty());
     Ok(state(&read(store, ticket, ready)?, held))
 }
 
@@ -336,7 +368,7 @@ pub fn merging(store: &Store) -> Result<Value, StoreError> {
             Some(Step::WaitCi) => {
                 let mut facts = read.facts.clone();
                 facts.ci_passed = facts.head.clone();
-                let passed = place(Shape::from(&read.ticket), &facts, None).position;
+                let passed = place(read.shape, &facts, None).position;
                 if running_step(passed) == Some(Step::Merge) {
                     waiting += 1;
                 }
@@ -653,6 +685,7 @@ fn detail(
             .iter()
             .filter(|job| job.kind == JobKind::Check)
             .count(),
+        "external": external(store, ticket)?,
         // Its merge hold (move.md, section 3), or null.
         "merge_hold": store.merge_hold(ticket.id)?,
         // Why it waits now (worker.md section 6b), or null.
@@ -834,158 +867,6 @@ fn rounds(store: &Store, read: &Read) -> Result<(Value, Value), StoreError> {
     Ok((Value::Array(findings), Value::Array(round_causes)))
 }
 
-/// The body's text before its `## Done when` heading, all of it without
-/// one; `None` when that is blank. The page shows it when the body has
-/// no Problem, After this or Done when heading.
-pub fn intro(body: &str) -> Option<String> {
-    let text: Vec<&str> = body
-        .lines()
-        .take_while(|line| {
-            !line
-                .trim()
-                .strip_prefix("## ")
-                .is_some_and(|title| title.trim().eq_ignore_ascii_case("done when"))
-        })
-        .collect();
-    let text = text.join("\n").trim().to_string();
-    (!text.is_empty()).then_some(text)
-}
-
-/// The text under the body's `## <name>` heading, up to the next heading of
-/// its level or above; `None` when the body has no such heading.
-pub fn section(body: &str, name: &str) -> Option<String> {
-    let mut lines = body.lines();
-    lines.by_ref().find(|line| {
-        line.trim()
-            .strip_prefix("## ")
-            .is_some_and(|title| title.trim().eq_ignore_ascii_case(name))
-    })?;
-    let text: Vec<&str> = lines.take_while(|line| heading(line).is_none()).collect();
-    Some(text.join("\n").trim().to_string())
-}
-
-/// The line from its `#` on when it is a first or second level heading, which
-/// Markdown lets stand behind up to three spaces.
-pub fn heading(line: &str) -> Option<&str> {
-    let text = line.trim_start_matches(' ');
-    let opens = text.starts_with("# ") || text.starts_with("## ");
-    (opens && line.len() - text.len() <= 3).then_some(text)
-}
-
-/// An open code fence: its character, how many of them opened it, and how
-/// far the line was indented.
-struct Fence {
-    mark: char,
-    length: usize,
-    indent: usize,
-}
-
-impl Fence {
-    /// The fence `line` opens: three or more backticks or tildes. After
-    /// backticks, another backtick makes the line inline code, not a fence.
-    fn opened_by(line: &str) -> Option<Self> {
-        let text = line.trim_start();
-        let mark = text.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-        let info = text.trim_start_matches(mark);
-        let length = text.len() - info.len();
-        (length >= 3 && !(mark == '`' && info.contains('`'))).then_some(Self {
-            mark,
-            length,
-            indent: line.len() - text.len(),
-        })
-    }
-
-    /// Whether `line` closes it: the same character, at least as many of
-    /// them, nothing after, and not indented four or more past the opening.
-    fn closed_by(&self, line: &str) -> bool {
-        let text = line.trim_start();
-        let rest = text.trim_start_matches(self.mark);
-        text.len() - rest.len() >= self.length
-            && rest.trim().is_empty()
-            && line.len() - text.len() < self.indent + 4
-    }
-}
-
-/// The body's `## ` sections the read gives no field of its own, in the
-/// body's order, as `{title, text}`: all but Problem, After this and Done
-/// when. A line inside a code fence is text, whatever it starts with.
-fn other_sections(body: &str) -> Vec<Value> {
-    let mut sections: Vec<(&str, Vec<&str>)> = Vec::new();
-    // Whether the lines read now belong to the last section.
-    let mut open = false;
-    let mut fence: Option<Fence> = None;
-    for line in body.lines() {
-        match (&fence, Fence::opened_by(line)) {
-            (Some(within), _) => {
-                if within.closed_by(line) {
-                    fence = None;
-                }
-            }
-            (None, Some(opened)) => fence = Some(opened),
-            (None, None) if heading(line).is_some_and(|text| text.starts_with("## ")) => {
-                let title = line.trim_start()[3..].trim();
-                open = !["problem", "after this", "done when"]
-                    .iter()
-                    .any(|own| title.eq_ignore_ascii_case(own));
-                if open {
-                    sections.push((title, Vec::new()));
-                }
-                continue;
-            }
-            (None, None) if heading(line).is_some() => open = false,
-            _ => {}
-        }
-        if let (true, Some((_, text))) = (open, sections.last_mut()) {
-            text.push(line);
-        }
-    }
-    sections
-        .into_iter()
-        .map(|(title, text)| json!({ "title": title, "text": text.join("\n").trim() }))
-        .collect()
-}
-
-/// The items of the body's `## Done when` list, checkboxes dropped. The list
-/// ends at the first line that is neither a bullet, a blank line between
-/// bullets nor an indented continuation, so a later list is not read.
-pub fn done_when(body: &str) -> Vec<String> {
-    let mut lines = body.lines();
-    if !lines.by_ref().any(|line| {
-        line.trim()
-            .strip_prefix("## ")
-            .is_some_and(|title| title.trim().eq_ignore_ascii_case("done when"))
-    }) {
-        return Vec::new();
-    }
-    let mut items = Vec::new();
-    for raw in lines {
-        let line = raw.trim();
-        let bullet = line
-            .strip_prefix("- ")
-            .or_else(|| line.strip_prefix("* "))
-            .map(str::trim_start);
-        match bullet {
-            Some(item) => {
-                let item = ["[ ] ", "[x] ", "[X] "]
-                    .iter()
-                    .find_map(|box_| item.strip_prefix(box_))
-                    .unwrap_or(item)
-                    .trim();
-                if !item.is_empty() {
-                    items.push(item.to_string());
-                }
-            }
-            None if line.is_empty() => {}
-            None if line.starts_with('#') => break,
-            // The list has not started: an intro line. Once it has, an
-            // unindented line is a paragraph and the list is over.
-            None if items.is_empty() || raw.starts_with([' ', '\t']) => {}
-            None => break,
-        }
-    }
-    items
-}
-
 /// The last park or spend stop, when it is the last record.
 fn stop(read: &Read) -> Option<&Event> {
     match read.group {
@@ -1091,7 +972,7 @@ fn merged_pr(events: &[Event]) -> Option<i64> {
 
 /// Where a ticket in flight is, from `position()` with no PR read.
 fn derived(read: &Read) -> Position {
-    place(Shape::from(&read.ticket), &read.facts, None).position
+    place(read.shape, &read.facts, None).position
 }
 
 /// The step a ticket in flight is at.
@@ -1113,12 +994,25 @@ pub(crate) fn step_of(shape: Shape, facts: &Facts) -> Step {
 }
 
 /// The words for where a record puts its ticket in flight.
-pub(crate) fn doing_of(shape: Shape, facts: &Facts) -> String {
+pub(crate) fn doing_of(
+    shape: Shape,
+    facts: &Facts,
+    running: &[(JobKind, Option<String>)],
+) -> String {
     let position = place(shape, facts, None).position;
     if let Position::Park(report) = &position {
         return format!("parking: {}", park_reason(report.reason));
     }
-    match step_in(&position) {
+    let step = step_in(&position);
+    if let Position::Run(_) = position
+        && let Some(members) = members_at(shape, facts, step, running)
+    {
+        if members.is_empty() {
+            return "waiting to start".to_string();
+        }
+        return members;
+    }
+    match step {
         Step::Claim => "claiming".to_string(),
         Step::Questions => "question pass".to_string(),
         Step::Diagnose => "diagnosing".to_string(),
@@ -1145,7 +1039,7 @@ pub(crate) fn doing_of(shape: Shape, facts: &Facts) -> String {
 }
 
 fn doing(read: &Read) -> String {
-    doing_of(Shape::from(&read.ticket), &read.facts)
+    doing_of(read.shape, &read.facts, &read.running)
 }
 
 fn plural(n: usize, noun: &str) -> String {
@@ -1344,6 +1238,12 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
             format!("Findings' cause set to {cause} by {by}")
         }
         Event::Merged { .. } => "Merged".to_string(),
+        Event::MergeSent { .. } => "Merge sent".to_string(),
+        Event::MergeAnswered { .. } => "The merge sent did not merge".to_string(),
+        Event::MergeHeadMoving { .. } => {
+            "Moving the branch past a merge with no answer".to_string()
+        }
+        Event::MergeHeadMoved { .. } => "Branch moved past a merge with no answer".to_string(),
         Event::MergeRefused { count, .. } => format!("GitHub refused the merge ({count})"),
         Event::MergeCheckFailed { .. } => "Merge check failed".to_string(),
         Event::MigrationRenumbered { from, to, .. } => {
@@ -1452,6 +1352,8 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }
         | Event::CheckStarted { .. }
+        | Event::MemberParked { .. }
+        | Event::CheckSuperseded { .. }
         | Event::CiFailedSeen { .. }
         | Event::Unknown => return None,
     })
@@ -1479,6 +1381,21 @@ fn tail(store: &Store, read: &Read) -> Result<Tail, StoreError> {
             ("now", Some(waits))
         }
         _ => ("now", Some(capitalised(&position))),
+    };
+    let names: Vec<String> = external(store, &read.ticket)?
+        .into_iter()
+        .map(|hold| hold.name)
+        .collect();
+    let outcome = match (names.is_empty(), outcome) {
+        (true, outcome) => outcome,
+        (false, outcome) => {
+            let waits = format!("waiting on {}", names.join(", "));
+            // "Held" alone says no more than what it waits on.
+            Some(match outcome.filter(|said| said != "Held") {
+                Some(said) => format!("{said}; {waits}"),
+                None => capitalised(&waits),
+            })
+        }
     };
     let running =
         (read.group == Some(Group::Flight)).then(|| (current(read), capitalised(&doing(read))));
@@ -1549,6 +1466,7 @@ fn park(store: &Store, read: &Read) -> Result<Value, StoreError> {
     };
     // Null but on a park a `yard job stop --until` holds.
     if park.is_object() {
+        park["sweep_wait"] = json!(store.stop_sweep_wait(read.ticket.id)?);
         let until = store.pending_until(read.ticket.id)?;
         park["unparks"] = json!(until.map(|trigger| format!("unparks when {trigger}")));
     }

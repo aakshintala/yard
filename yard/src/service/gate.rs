@@ -37,10 +37,7 @@ pub fn takes_a_slot(kind: JobKind) -> bool {
 /// is outside the cap too (D-340-1): the owner waits for it, it is short,
 /// and its own daily cap bounds what it spends.
 pub fn takes_a_job(kind: JobKind) -> bool {
-    !matches!(
-        kind,
-        JobKind::Check | JobKind::Activation | JobKind::Helper | JobKind::Summarise
-    )
+    !matches!(kind, JobKind::Check | JobKind::Activation | JobKind::Helper)
 }
 
 /// Where `ticket` stands for a job slot of `host` and what it asks, given
@@ -201,6 +198,9 @@ pub struct Need {
     /// How long after a check's wait ran out its pass asks again, in
     /// seconds: `[service] wait_secs`.
     pub retry_secs: u64,
+    /// The waiting job takes a job slot of the pool these build slots count:
+    /// while that has no room, no freed slot is held for it.
+    pub takes_job: bool,
 }
 
 impl Need {
@@ -222,6 +222,7 @@ impl Need {
             marked: false,
             level: crate::types::Priority::Normal,
             retry_secs: config.service.wait_secs,
+            takes_job: false,
         }
     }
 
@@ -375,6 +376,8 @@ pub enum HeldBack {
     /// A red main's fix that fits the host waits for a slot, and takes it
     /// first (order.md, Amendment 2026-12-12).
     MainFix { ticket: Option<TicketId> },
+    /// An urgent ticket's fitting build takes the next slot first.
+    Urgent { ticket: Option<TicketId> },
     /// The free slot is kept for a build ahead of this one that the host
     /// fits: an equal one that has waited longer, or a check of a higher
     /// rank between two of its asks (worker.md section 6, Slot order).
@@ -424,6 +427,7 @@ impl HeldBack {
             HeldBack::Memory { .. } => "memory",
             HeldBack::Disk { .. } => "disk",
             HeldBack::MainFix { .. } => "main_fix",
+            HeldBack::Urgent { .. } => "urgent",
             HeldBack::Marked { .. } => "marked",
             HeldBack::Queued { .. } => "queued",
             HeldBack::Spacing { .. } => "spacing",
@@ -466,6 +470,12 @@ impl std::fmt::Display for HeldBack {
             }
             HeldBack::MainFix { ticket: None } => {
                 write!(f, "a free slot goes first to the fix for red main")
+            }
+            HeldBack::Urgent {
+                ticket: Some(ticket),
+            } => write!(f, "a free slot goes first to {ticket}, an urgent ticket"),
+            HeldBack::Urgent { ticket: None } => {
+                write!(f, "a free slot goes first to an urgent ticket")
             }
             HeldBack::Queued {
                 ticket: Some(ticket),

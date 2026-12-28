@@ -1,6 +1,8 @@
 # Design: how yard uses a rented machine
 
-Status: design. Nothing here is built. Written against `cae4c95de964`. The two services were checked by reading their public documentation on 2026-12-24; nothing was run on either, and no account was opened.
+Status: design. Nothing here is built. Written against `cae4c95de964`. The services were checked against their public documentation on 2026-12-24. A boat.dev trial ran on 2026-12-24 and ended early on 2026-12-25, when rented machines were dropped.
+
+Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The rented machines design is not planned.
 
 Someone with only a laptop can rent a machine from a service such as boat.dev and have yard use it as a lane host. This document says what yard asks of such a service, how a rented machine joins, sleeps, wakes and leaves, and what it may cost.
 
@@ -360,6 +362,20 @@ Before any code, by hand, once the owner has an account. Questions 1, 2 and 9 co
 9. Does `GET /limits` give the scoped key `overagePrices.vmHourDollars`, on the plan the person bought and before any overage, and is it the pricing page's figure? Does a `small` machine run for an hour report a multiplier of 0.5, 1800 seconds and half the `default` dollars? How late is the cost figure, and are start charges in it?
 10. Which plan is needed for a deadline over 2 hours, and which key scopes do the calls of section 1 need, `cost` included?
 11. Is the disk still there on day 13, and does a short wake restart the 14 days?
+
+Trial findings (2026-12-24 to 2026-12-25):
+
+1. Yes: a real network interface, and plain TCP worked.
+2. Yes after 71 minutes stopped, with no key, the same device and address; 10 days was not tested.
+3. Only the one allowed test port answered; blocked ports tried on three devices stayed blocked. A blocked port may say “no route” or time out where a closed one says “refused”.
+4. Yes for users, homes, file modes, a worktree, a small build cache and an enabled unit.
+5. A secret sent as standard input showed nowhere, with recording on or off; the text of a command is kept when recording is on.
+6. A stop took 23 seconds with little data and 14 minutes 15 seconds with 30 GB; starts took 10 to 18 seconds. The first full read of 250,000 small files (3.9 GB) took 191 seconds.
+7. A second start answers 200 with the same id; a second delete answers 202 with the same operation.
+8. Yes: work ends at the deadline with a command running and a connection open. “Stopped” showed 3 minutes 6 seconds later, once the 30 GB disk was saved; that time was not billed.
+9. The price reads as 0.036 on the trial plan. A `small` machine up for 3609 seconds was billed 1801 seconds, $0.01801. The figure is live and did not change over the next 19 hours.
+10. Not tested.
+11. Not tested.
 
 ## 7. The tickets
 

@@ -49,8 +49,12 @@ pub struct Home {
     /// found that read still out, to give it up after [`OUT_LIMIT`](reads::OUT_LIMIT) of
     /// them.
     skipped: u32,
-    /// Failed or given-up reads since the last one that landed.
+    /// Failed or given-up reads since the last one that landed: Down shows at [`TRIES`].
     fails: u32,
+    /// Reads since the last one that landed that failed, were given up or were answered 401
+    /// `sign_in`: the retry waits as [`backoff`] of this. A sign-in answer clears `fails` but
+    /// not this, so Home never reads more often for being signed out.
+    misses: u32,
     /// The list's scroll offset, set as it scrolls: below zero is a pull past the top.
     pub(super) pull: Rc<Cell<f32>>,
     /// The Mac Home Inbox pane's independent scroll offset.
@@ -123,6 +127,7 @@ impl Home {
             since: 0.0,
             skipped: 0,
             fails: 0,
+            misses: 0,
             pull: Rc::default(),
             inbox_pull: Rc::default(),
             pill: false,
@@ -250,13 +255,7 @@ pub(super) fn role_names(st: &mut State) -> Vec<String> {
 
 /// Puts the channel `slug` just opened into the nav Home has, with the values it was made with,
 /// until the next read gives it.
-pub(super) fn add_work(
-    st: &mut State,
-    slug: &str,
-    name: &str,
-    scope: &str,
-    keeper: Option<&str>,
-) {
+pub(super) fn add_work(st: &mut State, slug: &str, name: &str, scope: &str) {
     if let Some(Home {
         read: Read::Ready(lists),
         ..
@@ -267,9 +266,6 @@ pub(super) fn add_work(
             slug: slug.to_owned(),
             name: name.to_owned(),
             scope: scope.to_owned(),
-            keeper: keeper.map(str::to_owned),
-            // The nav calls a channel with a keeper a stream (console-api.md, The nav read).
-            kind: if keeper.is_some() { "stream" } else { "work" }.to_owned(),
             open: 0,
             needs_you: 0,
             unread: 0,
@@ -703,9 +699,10 @@ fn with_unread(label: String, unread: u32) -> String {
     }
 }
 
-/// What stands before a channel's name, by its `kind`: `work` or `stream`.
-pub(super) fn sign(kind: &str) -> &'static rune::Icon {
-    if kind == "work" { &super::icons::DIAMOND } else { &super::icons::WAVES }
+/// What stands before a channel's name: one mark for every channel, since the app reads no `kind`
+/// to tell a piece of work from a stream.
+pub(super) fn channel_sign() -> &'static rune::Icon {
+    &super::icons::DIAMOND
 }
 
 /// A channel's mark in its column, `width` points wide, before the name.
@@ -717,11 +714,11 @@ pub(super) fn sign_column(sign: &'static rune::Icon, width: f32, k: &Kit) -> El 
         .child(super::icons::mark(sign, k.ty.ui.size, k.c.text_faint))
 }
 
-/// General, then pieces of work, then streams, each by latest post; hidden ones are left out. On the
-/// phone (`more` is `Some`) those that need the owner or hold an unread post come first, then the
-/// rest by latest post, and six are shown before "More channels" (console-api.md, The phone).
+/// General, then every channel in the order the nav gives them; hidden ones are left out. On the
+/// phone (`more` is `Some`) six are shown before "More channels" (console-api.md, The phone).
 fn channels(nav: &Nav, more: Option<bool>, k: &Kit, hover: bool) -> El {
     let g = &nav.general;
+    let sign = channel_sign();
     let mut rows = vec![(
         "general",
         Channel::General,
@@ -729,32 +726,18 @@ fn channels(nav: &Nav, more: Option<bool>, k: &Kit, hover: bool) -> El {
         "General".to_string(),
         g.unread,
         g.needs_you,
-        g.last_at,
     )];
-    for kind in ["work", "stream"] {
-        let mut works: Vec<_> = nav
-            .works
-            .iter()
-            .filter(|w| w.kind == kind && !w.hidden)
-            .collect();
-        works.sort_by_key(|w| std::cmp::Reverse(w.last_at));
-        let sign = sign(kind);
-        rows.extend(works.into_iter().map(|w| {
-            let channel = Channel::Work(w.slug.clone());
-            (
-                w.slug.as_str(),
-                channel,
-                sign,
-                w.name.clone(),
-                w.unread,
-                w.needs_you,
-                w.last_at,
-            )
-        }));
-    }
-    if more.is_some() {
-        rows.sort_by_key(|r| (r.4 == 0 && r.5 == 0, std::cmp::Reverse(r.6)));
-    }
+    rows.extend(nav.works.iter().filter(|w| !w.hidden).map(|w| {
+        let channel = Channel::Work(w.slug.clone());
+        (
+            w.slug.as_str(),
+            channel,
+            sign,
+            w.name.clone(),
+            w.unread,
+            w.needs_you,
+        )
+    }));
     let (long, n) = (
         rows.len() > 6,
         if more == Some(false) { 6 } else { usize::MAX },
@@ -781,7 +764,7 @@ fn channels(nav: &Nav, more: Option<bool>, k: &Kit, hover: bool) -> El {
     if hover {
         out = out.hover_group();
     }
-    for (slug, channel, sign, shown, unread, _, _) in rows {
+    for (slug, channel, sign, shown, unread, _) in rows {
         let place = Place::Channel(channel, shown.clone());
         let open = move |st: &mut State| channel::open(st, place.clone());
         let label = with_unread(shown.clone(), unread);

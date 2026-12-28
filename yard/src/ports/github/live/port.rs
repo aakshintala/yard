@@ -65,7 +65,44 @@ impl LiveGitHub {
     }
 }
 
+/// A workflow run as GitHub lists or reads it.
+#[derive(Deserialize)]
+struct ListedRun {
+    id: i64,
+    #[serde(default)]
+    run_attempt: Option<u32>,
+    #[serde(default)]
+    event: String,
+    #[serde(default)]
+    head_branch: Option<String>,
+    status: String,
+    conclusion: Option<String>,
+    created_at: String,
+    #[serde(default)]
+    html_url: String,
+}
+
+impl ListedRun {
+    fn read(self, what: &str) -> Result<super::super::WorkflowRun, PortError> {
+        let created_at = crate::store::parse_stamp(&self.created_at)
+            .ok_or_else(|| failed(format!("{what}: run {} has no creation time", self.id)))?;
+        Ok(super::super::WorkflowRun {
+            id: self.id,
+            attempt: self.run_attempt.unwrap_or(1),
+            event: self.event,
+            branch: self.head_branch.unwrap_or_default(),
+            status: self.status,
+            conclusion: self.conclusion,
+            created_at,
+            url: self.html_url,
+        })
+    }
+}
+
 impl GitHub for LiveGitHub {
+    fn main_run_cache(&self) -> Option<&crate::ports::github::main_run_cache::MainRunCache> {
+        Some(&self.cache.0.main_verdict_runs)
+    }
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
         if let Some(pr) = self.find_open_pr(request)? {
             self.update_pr(request, pr)?;
@@ -318,6 +355,8 @@ impl GitHub for LiveGitHub {
     /// Merge by `squash.method` only if the head is still `head`. GitHub answers 409 when
     /// the head moved and 405 when the PR cannot be merged, and 403 naming a
     /// workflow when the PR changes one and the App lacks `workflows` (t-909).
+    /// A request that went and got no answer, a 5xx or an unreadable one is
+    /// [`PortError::Unknown`], and is not sent again.
     fn merge(
         &self,
         repo: &str,
@@ -334,7 +373,7 @@ impl GitHub for LiveGitHub {
                 App::Agents,
                 repo,
                 "PUT",
-                "/repos/{owner}/{repo}/pulls/{pull_number}/merge",
+                super::request::MERGE_ROUTE,
                 &format!("/repos/{repo}/pulls/{pr}/merge"),
                 Some(&json!({
                     "merge_method": squash.method.as_str(),
@@ -360,7 +399,11 @@ impl GitHub for LiveGitHub {
             }),
             _ => {
                 let what = format!("merge #{pr}");
-                let merged: Merged = answer.expect_ok(&what)?.json(&what)?;
+                // A success that cannot be read says nothing of the merge.
+                let merged: Merged = answer
+                    .expect_ok(&what)?
+                    .json(&what)
+                    .map_err(|error| unknown(error.to_string()))?;
                 Ok(CommitSha(merged.sha))
             }
         }
@@ -579,6 +622,10 @@ impl GitHub for LiveGitHub {
         Ok(found)
     }
 
+    fn job_failures(&self, repo: &str, commit: &CommitSha) -> Result<Vec<JobFailure>, PortError> {
+        self.every_job_failure(repo, commit)
+    }
+
     /// Lists the Actions runs on `commit`, every page. While a run that has
     /// not completed has a failed job at its latest attempt, answers
     /// [`FailedRuns::NotDone`]; otherwise each failed run at its latest
@@ -711,6 +758,16 @@ impl GitHub for LiveGitHub {
         self.job_logs(repo, commit, true)
     }
 
+    fn finished_run_logs(
+        &self,
+        repo: &str,
+        _commit: &CommitSha,
+        run: i64,
+        attempt: u32,
+    ) -> Result<Vec<FailedLog>, PortError> {
+        self.read_run_logs(repo, run, attempt)
+    }
+
     fn ended_failed_logs(
         &self,
         repo: &str,
@@ -728,7 +785,9 @@ impl GitHub for LiveGitHub {
     }
 
     fn issues_since(&self, repo: &str, since: Option<&str>) -> Result<Vec<PolledIssue>, PortError> {
-        let mut pairs = vec![("state", "all"), ("sort", "updated"), ("direction", "asc")];
+        let mut pairs = vec![("state", "all"), ("sort", "created"), ("direction", "asc")];
+        // Creation order does not move an issue when it is updated between
+        // pages. The poll sorts the collected issues by update time.
         // GitHub's times have whole seconds, and its `since` may leave out
         // an issue changed in the second it names: ask from one second
         // earlier. The poll takes an issue it has seen again as no change.
@@ -860,6 +919,62 @@ impl GitHub for LiveGitHub {
         Ok(listed.into_iter().map(ListedComment::comment).collect())
     }
 
+    /// Read with `as_repo`'s token, which reads public repos. A 410 reads as
+    /// closed and a 404 is an error, as in `issue_state`.
+    fn external_issue(
+        &self,
+        as_repo: &str,
+        repo: &str,
+        number: IssueNumber,
+    ) -> Result<ExternalIssue, PortError> {
+        #[derive(Deserialize)]
+        struct Pull {
+            merged_at: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Read {
+            state: String,
+            pull_request: Option<Pull>,
+        }
+        let what = format!("read {repo}#{number}");
+        let answer = self.call(
+            App::Agents,
+            as_repo,
+            "GET",
+            "/repos/{owner}/{repo}/issues/{issue_number}",
+            &format!("/repos/{repo}/issues/{number}"),
+            None,
+        )?;
+        if answer.status == 410 {
+            return Ok(ExternalIssue {
+                state: ExternalState::Closed,
+                newest_comment: None,
+            });
+        }
+        let read: Read = answer.expect_ok(&what)?.json(&what)?;
+        let state = match read.state.as_str() {
+            "open" => ExternalState::Open,
+            _ if read.pull_request.is_some_and(|pr| pr.merged_at.is_some()) => {
+                ExternalState::Merged
+            }
+            _ => ExternalState::Closed,
+        };
+        let listed: Vec<ListedComment> = self.every_page(
+            as_repo,
+            "/repos/{owner}/{repo}/issues/{issue_number}/comments",
+            &format!("/repos/{repo}/issues/{number}/comments"),
+            &format!("read the comments on {repo}#{number}"),
+            |page: Vec<ListedComment>| page,
+        )?;
+        Ok(ExternalIssue {
+            state,
+            newest_comment: listed
+                .into_iter()
+                .map(ListedComment::comment)
+                .max_by_key(|comment| comment.created_at),
+        })
+    }
+
     fn repo_comments(
         &self,
         repo: &str,
@@ -975,6 +1090,13 @@ impl GitHub for LiveGitHub {
         self.read_base_finished_run(repo)
     }
 
+    fn last_finished_run(
+        &self,
+        repo: &str,
+    ) -> Result<Option<Vec<crate::ports::github::FinishedMainRun>>, PortError> {
+        Ok(self.read_last_finished_run(repo))
+    }
+
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
         self.read_base_failed(repo)
     }
@@ -1002,6 +1124,10 @@ impl GitHub for LiveGitHub {
         counted: &[String],
     ) -> Result<BaseCi, PortError> {
         self.read_commit_main_state(repo, commit, counted)
+    }
+
+    fn commit_check_passed(&self, repo: &str, commit: &str, name: &str) -> Result<bool, PortError> {
+        self.read_commit_check_passed(repo, commit, name)
     }
 
     fn commit_passed(
@@ -1146,23 +1272,8 @@ impl GitHub for LiveGitHub {
         branch: &str,
     ) -> Result<Vec<super::super::WorkflowRun>, PortError> {
         #[derive(Deserialize)]
-        struct Listed {
-            id: i64,
-            #[serde(default)]
-            run_attempt: Option<u32>,
-            #[serde(default)]
-            event: String,
-            #[serde(default)]
-            head_branch: Option<String>,
-            status: String,
-            conclusion: Option<String>,
-            created_at: String,
-            #[serde(default)]
-            html_url: String,
-        }
-        #[derive(Deserialize)]
         struct Runs {
-            workflow_runs: Vec<Listed>,
+            workflow_runs: Vec<ListedRun>,
         }
         let what = format!("list the runs of {workflow} on {branch}");
         // One page: the hold goes back at most `WORKFLOW_RUNS` runs.
@@ -1186,22 +1297,29 @@ impl GitHub for LiveGitHub {
             .json(&what)?;
         runs.workflow_runs
             .into_iter()
-            .map(|run| {
-                let created_at = crate::store::parse_stamp(&run.created_at).ok_or_else(|| {
-                    failed(format!("{what}: run {} has no creation time", run.id))
-                })?;
-                Ok(super::super::WorkflowRun {
-                    id: run.id,
-                    attempt: run.run_attempt.unwrap_or(1),
-                    event: run.event,
-                    branch: run.head_branch.unwrap_or_default(),
-                    status: run.status,
-                    conclusion: run.conclusion,
-                    created_at,
-                    url: run.html_url,
-                })
-            })
+            .map(|run| run.read(&what))
             .collect()
+    }
+
+    fn workflow_run(
+        &self,
+        repo: &str,
+        run: i64,
+    ) -> Result<Option<super::super::WorkflowRun>, PortError> {
+        let what = format!("read run {run}");
+        let answer = self.call(
+            App::Agents,
+            repo,
+            "GET",
+            "/repos/{owner}/{repo}/actions/runs/{run_id}",
+            &format!("/repos/{repo}/actions/runs/{run}"),
+            None,
+        )?;
+        if answer.status == 404 {
+            return Ok(None);
+        }
+        let listed: ListedRun = answer.expect_ok(&what)?.json(&what)?;
+        listed.read(&what).map(Some)
     }
 
     fn run_jobs(

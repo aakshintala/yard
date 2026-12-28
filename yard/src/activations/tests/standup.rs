@@ -1547,11 +1547,11 @@ fn a_standup_turn_past_the_cache_ttl_starts_fresh() {
 }
 
 /// The cache TTL is the harness's: a claude session is warm for an hour, so
-/// 40 minutes after the improve run it resumes; a Fiber or Muse one for
+/// 40 minutes after the improve run it resumes; a Fiber one for
 /// half an hour, so it starts fresh.
 #[test]
 fn a_standup_turn_40_minutes_after_resumes_on_claude_and_starts_fresh_elsewhere() {
-    for (harness, resumes) in [("claude", true), ("fiber", false), ("muse", false)] {
+    for (harness, resumes) in [("claude", true), ("fiber", false)] {
         let mut h = two("");
         for (name, entry) in h.config.harness.iter_mut() {
             entry.models.retain(|model| model != "model-a");

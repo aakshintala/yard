@@ -48,6 +48,10 @@ impl Store {
                 {
                     return Err(refused(format!("it waits for the merge of {id} it holds")));
                 }
+                // A run that failed must never clear a hold.
+                if matches!(trigger, Trigger::RunEnded { .. }) {
+                    return Err(refused("only a commitment waits for a run".to_string()));
+                }
                 self.check_fact_trigger(trigger)?;
             }
             let (seq, post) = self.conn.query_row(

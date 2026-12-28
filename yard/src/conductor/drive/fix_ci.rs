@@ -231,11 +231,18 @@ impl Conductor<'_> {
         runs: &[RunAttempt],
     ) -> Result<(), Halt> {
         let github = self.code_host.for_ticket(ticket.id);
+        if let Some(cache) = github.main_run_cache() {
+            cache.forget(&ticket.repo, &commit.0);
+        }
         let mut taken = Vec::new();
         let mut named: Vec<String> = Vec::new();
         let mut stop: Option<Rerun> = None;
         for run in runs {
-            match github.rerun_failed_jobs(&ticket.repo, commit, std::slice::from_ref(run))? {
+            let answer = github.rerun_failed_jobs(&ticket.repo, commit, std::slice::from_ref(run));
+            if let Some(cache) = github.main_run_cache() {
+                cache.forget(&ticket.repo, &commit.0);
+            }
+            match answer? {
                 Rerun::Requested { runs, tests } => {
                     taken.extend(runs);
                     for test in tests {
