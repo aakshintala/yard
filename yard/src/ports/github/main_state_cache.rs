@@ -21,16 +21,17 @@ pub struct BaseReading {
     pub head: Option<CommitSha>,
 }
 
-/// One branch's reading and when it was made.
-type Branch = Arc<Mutex<Option<(Duration, BaseReading)>>>;
+/// One branch's reading, with the repo's drop count and the time it was made.
+type Branch = Arc<Mutex<Option<(u64, Duration, BaseReading)>>>;
 
-/// One repo's readings. `drops` counts [`MainStateCache::forget`], so a read
-/// that was in flight across one is made again.
+/// One repo's readings. `drops` counts [`MainStateCache::forget`]: a reading
+/// made under an earlier count, or in flight across one, is made again.
 #[derive(Default)]
 struct Repo {
     drops: u64,
     /// Held while its branch is read, so callers that need it at once make
-    /// one request set.
+    /// one request set. Never removed, so a drop does not give a later caller
+    /// a second lock to read under.
     branches: HashMap<String, Branch>,
 }
 
@@ -64,15 +65,16 @@ impl MainStateCache {
         let mut entry = entry.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             let now = clock();
-            if let Some((at, reading)) = entry.as_ref()
+            let drops = self.drops(repo);
+            if let Some((under, at, reading)) = entry.as_ref()
+                && *under == drops
                 && now.checked_sub(*at).is_some_and(|age| age < MAX_AGE)
             {
                 return Ok(reading.clone());
             }
-            let drops = self.drops(repo);
             let reading = fetch()?;
             if drops == self.drops(repo) {
-                *entry = Some((now, reading.clone()));
+                *entry = Some((drops, now, reading.clone()));
                 return Ok(reading);
             }
         }
@@ -84,7 +86,6 @@ impl MainStateCache {
         let mut repos = self.repos();
         for repo in repos.values_mut() {
             repo.drops = repo.drops.wrapping_add(1);
-            repo.branches.clear();
         }
     }
 
@@ -98,8 +99,6 @@ impl MainStateCache {
         let mut repos = self.repos();
         let repo = repos.entry(repo.to_string()).or_default();
         repo.drops = repo.drops.wrapping_add(1);
-        // A reader still holding its old entry reads again on the count above.
-        repo.branches.clear();
     }
 }
 
@@ -170,6 +169,73 @@ mod tests {
         read("a", "main").unwrap();
         read("b", "main").unwrap();
         assert_eq!(reads.get(), 6);
+    }
+
+    fn green() -> Result<BaseReading, PortError> {
+        Ok(BaseReading {
+            ci: BaseCi::Green,
+            failed: Vec::new(),
+            head: None,
+        })
+    }
+
+    #[test]
+    fn a_drop_reaches_a_caller_already_waiting_for_the_reading() {
+        let cache = MainStateCache::default();
+        let reads = Cell::new(0);
+        let fetch = || {
+            reads.set(reads.get() + 1);
+            green()
+        };
+        cache
+            .read_with("a", "main", &|| Duration::ZERO, fetch)
+            .unwrap();
+        // The clock is asked once the caller holds the entry: a merge lands
+        // between its asking and its being answered.
+        let merged = || {
+            cache.forget("a");
+            Duration::ZERO
+        };
+        cache.read_with("a", "main", &merged, fetch).unwrap();
+        assert_eq!(reads.get(), 2);
+    }
+
+    #[test]
+    fn a_caller_arriving_after_a_drop_waits_for_the_read_in_flight() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::mpsc;
+
+        let cache = MainStateCache::default();
+        let reads = AtomicU32::new(0);
+        let (second_read, second_reads) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let zero = || Duration::ZERO;
+            cache
+                .read_with("a", "main", &zero, || {
+                    if reads.fetch_add(1, Ordering::SeqCst) == 0 {
+                        cache.forget("a");
+                        let second_read = second_read.clone();
+                        let (cache, reads) = (&cache, &reads);
+                        scope.spawn(move || {
+                            cache.read_with("a", "main", &|| Duration::ZERO, || {
+                                reads.fetch_add(1, Ordering::SeqCst);
+                                second_read.send(()).unwrap();
+                                green()
+                            })
+                        });
+                        // A request of its own would arrive at once.
+                        assert!(
+                            second_reads
+                                .recv_timeout(Duration::from_millis(200))
+                                .is_err(),
+                            "the second caller read while the first was reading"
+                        );
+                    }
+                    green()
+                })
+                .unwrap();
+        });
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
     }
 
     #[test]

@@ -39,6 +39,9 @@ pub struct FakeCodeHost {
     /// `"write"` for each PR title or body set and `"base"` for each base
     /// read, in call order.
     order: RefCell<Vec<&'static str>>,
+    /// The name of each read a brief's texts can be written from, in call
+    /// order.
+    brief_reads: RefCell<Vec<&'static str>>,
     prs: RefCell<Vec<PrSnapshot>>,
     pr_created: RefCell<Vec<Option<Timestamp>>>,
     statuses: RefCell<Vec<(CommitSha, ReviewStatus)>>,
@@ -194,6 +197,7 @@ impl FakeCodeHost {
             titles: RefCell::new(Vec::new()),
             squashes: RefCell::new(Vec::new()),
             order: RefCell::new(Vec::new()),
+            brief_reads: Default::default(),
             prs: RefCell::new(Vec::new()),
             pr_created: RefCell::new(Vec::new()),
             statuses: RefCell::new(Vec::new()),
@@ -790,6 +794,12 @@ impl FakeCodeHost {
         self.read_limits.borrow().clone()
     }
 
+    /// Every call so far that looks up or reads a PR, or asks for main's
+    /// head, checks or finished runs, by method name.
+    pub fn brief_reads(&self) -> Vec<&'static str> {
+        self.brief_reads.borrow().clone()
+    }
+
     /// How many PR reads were asked so far, answered or not.
     pub fn pr_reads(&self) -> u32 {
         self.pr_reads.get()
@@ -1134,6 +1144,7 @@ impl GitHub for FakeCodeHost {
         branch: &str,
         created_since: Option<Timestamp>,
     ) -> Result<Option<PrNumber>, PortError> {
+        self.brief_reads.borrow_mut().push("find_pr");
         let opened = self.opened.borrow();
         let prs = self.prs.borrow();
         let created = self.pr_created.borrow();
@@ -1178,6 +1189,7 @@ impl GitHub for FakeCodeHost {
     }
 
     fn fetch_pr(&self, _repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
+        self.brief_reads.borrow_mut().push("fetch_pr");
         self.pr_reads.set(self.pr_reads.get() + 1);
         if let Some(act) = self.on_read.borrow_mut().as_mut() {
             act();
@@ -1805,6 +1817,7 @@ impl GitHub for FakeCodeHost {
     }
 
     fn base_ci(&self, _repo: &str) -> Result<BaseCi, PortError> {
+        self.brief_reads.borrow_mut().push("base_ci");
         Ok(self.base.get())
     }
 
@@ -1897,11 +1910,13 @@ impl GitHub for FakeCodeHost {
     }
 
     fn last_finished_run(&self, _repo: &str) -> Result<Option<Vec<FinishedMainRun>>, PortError> {
+        self.brief_reads.borrow_mut().push("last_finished_run");
         Ok(self.last_finished.borrow().clone())
     }
 
     /// The failed checks [`FakeCodeHost::set_main_red`] gave.
     fn base_failed(&self, _repo: &str) -> Result<Vec<Check>, PortError> {
+        self.brief_reads.borrow_mut().push("base_failed");
         Ok(self.base_failed.borrow().1.clone())
     }
 
@@ -1915,6 +1930,7 @@ impl GitHub for FakeCodeHost {
 
     /// The head [`FakeCodeHost::set_main_red`] gave.
     fn base_head(&self, _repo: &str) -> Result<Option<CommitSha>, PortError> {
+        self.brief_reads.borrow_mut().push("base_head");
         self.order.borrow_mut().push("base");
         if let Some(head) = self.base_heads.borrow_mut().pop_front() {
             return Ok(head);
