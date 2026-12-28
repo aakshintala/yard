@@ -54,6 +54,15 @@ fn click(rt: &mut Runtime<State>, button: usize) {
     frames(rt, 3);
 }
 
+/// The pixels of button `n`, with the pointer away from it.
+fn icon(rt: &mut Runtime<State>, n: usize) -> Vec<u8> {
+    rt.pointer_move(0.0, 0.0);
+    frames(rt, 10);
+    let key = format!("copy-{n}");
+    let drawn = rt.capture_subtree_pixels(&key).expect("a button");
+    drawn.to_rgba().expect("its pixels").2
+}
+
 fn copied(rt: &mut Runtime<State>) -> Vec<String> {
     read(rt, |st| st.acts.copied.clone())
 }
@@ -62,7 +71,7 @@ fn copied(rt: &mut Runtime<State>) -> Vec<String> {
 fn each_block_copies_its_source_as_written() {
     let text = "Run `this`:\n\n```sh\nyard t-12 status\n```\n\n```rust\nfn main() {\n    go();\n}\n\n\n```\n\n\
         ```\nsame\n```\n\n```\nsame\n```\n\n- step\n\n  ```\n  in a list\n  ```\n\n> quoted\n>\n>     indented\n\n\
-        ```diff\n-old\n+new\n```\n\n```\n```\n\n| a |\n|---|\n| 1 |";
+        ```DIFF\n-old\n+new\n```\n\n```\n```\n\n| a |\n|---|\n| 1 |";
     let mut rt = thread(text, (WIDE.0, 2000.0));
     let want = [
         "yard t-12 status",
@@ -95,15 +104,21 @@ fn the_pressed_block_alone_shows_a_check_for_two_seconds() {
             let [bx, _, bw, _] = rect(&rt, "body-602");
             assert!(b.rect[0] + b.rect[2] <= bx + bw + 0.5, "{:?}", b.rect);
         }
-        let checked =
-            |rt: &mut Runtime<State>| read(rt, |st| st.code_copied.as_ref().map(|c| c.block.index));
+        let [copy, other] = [icon(&mut rt, 0), icon(&mut rt, 1)];
         click(&mut rt, 1);
-        assert_eq!(checked(&mut rt), Some(1));
         assert!(rt.accessibility_json().to_string().contains("Copied"));
+        let check = icon(&mut rt, 1);
+        assert!(check != other);
+        assert!(icon(&mut rt, 0) == copy);
+        frames(&mut rt, 30);
+        click(&mut rt, 0);
+        assert!(icon(&mut rt, 0) != copy);
+        assert!(icon(&mut rt, 1) == check);
+        frames(&mut rt, 50);
+        assert!(icon(&mut rt, 0) != copy);
+        assert!(icon(&mut rt, 1) == other);
         frames(&mut rt, 60);
-        assert_eq!(checked(&mut rt), Some(1));
-        frames(&mut rt, 90);
-        assert_eq!(checked(&mut rt), None);
+        assert!(icon(&mut rt, 0) == copy);
     }
 }
 
@@ -133,10 +148,10 @@ fn a_block_the_threads_own_cut_falls_in_is_copied_whole() {
 }
 
 #[test]
-fn a_table_still_fits_a_phone_beside_a_code_block() {
+fn a_long_line_scrolls_beside_the_button_and_a_table_still_fits_a_phone() {
     let table = "| administration | authentication | configuration |\n|---|---|---|\n| a | b | c |";
     let long = "x".repeat(200);
-    let rt = thread(&format!("```\n{long}\n```\n\n{table}"), PHONE);
+    let mut rt = thread(&format!("```\n{long}\n```\n\n{table}"), PHONE);
     let [bx, _, bw, _] = rect(&rt, "body-602");
     let table = rt
         .elements()
@@ -148,8 +163,24 @@ fn a_table_still_fits_a_phone_beside_a_code_block() {
         "{:?}",
         table.rect
     );
-    let [x, _, w, _] = buttons(&rt)[0].rect;
-    assert!(x >= bx && x + w <= bx + bw + 0.5, "{x} {w}");
+    let button = buttons(&rt)[0].rect;
+    assert!(button[0] >= bx && button[0] + button[2] <= bx + bw + 0.5);
+
+    let code = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.scroll_axes[0] && e.rect[1] < button[1] + button[3])
+        .filter(|e| e.rect[1] + e.rect[3] > button[1])
+        .expect("the code scrolls sideways");
+    let [x, y, w, h] = code.rect;
+    assert!(x + w <= button[0] + 0.5, "{:?} {button:?}", code.rect);
+    let key = code.key.unwrap();
+    let end = rt.scroll_max_f64(&key).unwrap().0;
+    assert!(end > 0.0);
+    rt.wheel_xy(x + w / 2.0, y + h / 2.0, -10_000.0, 0.0);
+    frames(&mut rt, 120);
+    assert!((rt.scroll_offset_f64(&key).unwrap().0 - end).abs() < 0.5);
+    assert_eq!(buttons(&rt)[0].rect, button);
 }
 
 /// The eval channel holding thread 500, its root cut inside a code block.

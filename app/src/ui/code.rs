@@ -65,7 +65,7 @@ struct Block {
     index: usize,
 }
 
-/// The block the check is on, until the frame clock reaches `until`.
+/// A block that shows the check, until the frame clock reaches `until`.
 pub(super) struct Copied {
     doc: String,
     block: Block,
@@ -73,44 +73,55 @@ pub(super) struct Copied {
 }
 
 thread_local! {
-    static COPIED: RefCell<Option<(String, Block)>> = const { RefCell::new(None) };
+    static COPIED: RefCell<Vec<(String, Block)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Keeps which block shows the check, for this frame's views, which get no state.
+/// Keeps which blocks show the check, for this frame's views, which get no state.
 pub(super) fn show(st: &State) {
-    let on = st.code_copied.as_ref().map(|c| (c.doc.clone(), c.block));
-    COPIED.set(on);
+    let on = st.code_copied.iter().map(|c| (c.doc.clone(), c.block));
+    COPIED.set(on.collect());
 }
 
 /// `md`, the Markdown of `source`, with the button on each of its code and diff blocks.
 pub(super) fn framed(md: Markdown, source: &str, doc: Doc, k: &Kit) -> Markdown {
     let phone = post_actions::phone();
-    let on = COPIED.with_borrow(|c| {
-        c.as_ref()
-            .filter(|(id, _)| *id == doc.id)
-            .map(|(_, block)| *block)
+    let on: Vec<Block> = COPIED.with_borrow(|c| {
+        let its = c.iter().filter(|(id, _)| *id == doc.id);
+        its.map(|(_, block)| *block).collect()
     });
     // All the frame holds beyond the block itself, so that the library may keep its drawing.
     let mut key = DefaultHasher::new();
-    (&doc.id, on, phone, k.dark, k.ty.body.size.to_bits()).hash(&mut key);
+    (&doc.id, &on, phone, k.dark, k.ty.body.size.to_bits()).hash(&mut key);
     match &doc.whole {
         Whole::Drawn => 0.hash(&mut key),
         Whole::Text(text) => (1, text).hash(&mut key),
         Whole::Read(at) => (2, at.thread, at.post).hash(&mut key),
     }
-    let (kit, its) = (k.clone(), doc.clone());
+    let (kit, its, shown) = (k.clone(), doc.clone(), on.clone());
     let md = md
         .code_frame(move |card, f| {
             let block = Block {
                 diff: false,
                 index: f.index,
             };
-            with_button(card, f.source, &its, block, on == Some(block), phone, &kit)
+            with_button(
+                card,
+                f.source,
+                &its,
+                block,
+                shown.contains(&block),
+                phone,
+                &kit,
+            )
         })
         .code_frame_key(key.finish());
     // A diff frame stops the library keeping the document, so only one that may hold a diff
     // has it.
-    if !source.contains("diff") && !source.contains("patch") {
+    let holds = |word: &str| {
+        let mut at = source.as_bytes().windows(word.len());
+        at.any(|w| w.eq_ignore_ascii_case(word.as_bytes()))
+    };
+    if !holds("diff") && !holds("patch") {
         return md;
     }
     let kit = k.clone();
@@ -119,7 +130,15 @@ pub(super) fn framed(md: Markdown, source: &str, doc: Doc, k: &Kit) -> Markdown 
             diff: true,
             index: f.index,
         };
-        with_button(card, f.source, &doc, block, on == Some(block), phone, &kit)
+        with_button(
+            card,
+            f.source,
+            &doc,
+            block,
+            on.contains(&block),
+            phone,
+            &kit,
+        )
     })
 }
 
@@ -190,7 +209,9 @@ fn from_whole(st: &mut State, id: String, block: Block, text: &str, tx: &mut Tx)
 fn copy(st: &mut State, doc: String, block: Block, words: String, tx: &mut Tx) {
     post_actions::copy(st, words, tx);
     let until = st.clock + SHOWN_SECS;
-    st.code_copied = Some(Copied { doc, block, until });
+    st.code_copied
+        .retain(|c| (c.doc.as_str(), c.block) != (doc.as_str(), block));
+    st.code_copied.push(Copied { doc, block, until });
     tx.wake_at(until);
     tx.announce("Copied", LiveRegion::Polite);
 }
