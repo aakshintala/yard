@@ -846,6 +846,22 @@ mod tests {
     use crate::store::testing::{store, ticket};
 
     #[test]
+    fn waiter_joining_after_claim_expires_does_not_block_a_live_lane() {
+        let (store, clock) = store();
+        let holder = ticket(&store, "holder", &[]).id;
+        let lapsed = ticket(&store, "lapsed", &[]).id;
+        let next = ticket(&store, "next", &[]).id;
+        let repo = "example/widgets";
+        store.claim(lapsed, "old", Duration::from_secs(1)).unwrap();
+        assert_eq!(store.take_merge_lock(repo, holder, "holder", LEASE).unwrap(), None);
+        clock.advance(Duration::from_secs(2));
+        assert_eq!(store.take_merge_lock(repo, lapsed, "old", LEASE).unwrap(), Some(holder));
+        store.claim(next, "next", LEASE).unwrap();
+        store.release_merge_lock(repo, holder, "holder").unwrap();
+        assert_eq!(store.take_merge_lock(repo, next, "next", LEASE).unwrap(), None);
+    }
+
+    #[test]
     fn longest_merge_lock_waiter_goes_before_a_later_caller() {
         let (store, clock) = store();
         let holder = ticket(&store, "holder", &[]).id;
