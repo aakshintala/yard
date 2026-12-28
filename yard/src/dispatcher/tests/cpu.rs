@@ -193,6 +193,131 @@ fn repo_disk_shortage_opens_and_closes_without_blocking_other_placement() {
     );
 }
 
+/// Timed-out asks stay visible across their retry gap, without retaining
+/// unrelated holders of an earlier host-floor outage.
+#[test]
+fn disk_condition_survives_retry_and_forgets_recovered_floor_holders() {
+    use crate::gauges::{DiskGauge, Limit};
+    use crate::service::gate::{HeldBack, Need};
+    let (config, _dir) = config("disk-retry-condition");
+    let host = config.service.host.clone();
+    let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let shared = Arc::new(Shared::new(2));
+    let dispatcher =
+        Dispatcher::new(config, clock.clone(), Arc::new(Failing), shared.clone()).unwrap();
+    let shortage = ticket(&store, "shortage", &[]).id;
+    let floor = ticket(&store, "floor only", &[]).id;
+    for id in [shortage, floor] {
+        store
+            .append_event(id, "placed", &json!({"host": host}))
+            .unwrap();
+    }
+    let slots = shared.slots(&host);
+    slots.set_clock(clock.clone());
+    let reading = |free_gb| Gauges {
+        disks: vec![DiskGauge {
+            path: "lanes".into(),
+            free_gb,
+            min_free_gb: 20,
+            lanes: true,
+            unreadable: false,
+        }],
+        ..Default::default()
+    };
+    slots.set_gauges(Some(reading(10)));
+    slots.note_guarded(Limit::Disk, Some(floor));
+    dispatcher.read_guards();
+    let initial = store
+        .open_conditions()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.name == format!("host:{host}:disk"))
+        .unwrap();
+    assert_eq!(initial.tickets, [floor]);
+    slots.set_gauges(Some(reading(50)));
+    let need = Need {
+        ticket: Some(shortage),
+        repo: "example/widgets".into(),
+        disk_gb: 40,
+        retry_secs: 60,
+        ..Need::default()
+    };
+    assert!(matches!(
+        slots.take("check", Duration::ZERO, &need),
+        Err(HeldBack::Disk { .. })
+    ));
+    clock.advance(Duration::from_secs(60));
+    dispatcher.read_guards();
+    let open = store
+        .open_conditions()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.name == format!("host:{host}:disk"))
+        .unwrap();
+    assert_eq!(
+        open.since, initial.since,
+        "retry must not restart the alert clock"
+    );
+    assert_eq!(
+        open.tickets,
+        [shortage],
+        "the recovered floor's holder is not held by this repo"
+    );
+    assert!(matches!(
+        slots.take("check", Duration::ZERO, &need),
+        Err(HeldBack::Disk { .. })
+    ));
+    slots.set_gauges(Some(reading(60)));
+    dispatcher.read_guards();
+    assert!(
+        store
+            .open_conditions()
+            .unwrap()
+            .iter()
+            .all(|c| c.name != format!("host:{host}:disk")),
+        "room ends a retained wait"
+    );
+    slots.set_gauges(Some(reading(50)));
+    dispatcher.read_guards();
+    assert!(
+        store
+            .open_conditions()
+            .unwrap()
+            .iter()
+            .all(|c| c.name != format!("host:{host}:disk")),
+        "an old wait does not reopen without another ask"
+    );
+    assert!(matches!(
+        slots.take("check", Duration::ZERO, &need),
+        Err(HeldBack::Disk { .. })
+    ));
+    clock.advance(Duration::from_secs(91));
+    dispatcher.read_guards();
+    assert!(
+        store
+            .open_conditions()
+            .unwrap()
+            .iter()
+            .all(|c| c.name != format!("host:{host}:disk")),
+        "an abandoned retry must expire"
+    );
+    assert!(matches!(
+        slots.take("check", Duration::ZERO, &need),
+        Err(HeldBack::Disk { .. })
+    ));
+    slots.withdraw("check");
+    dispatcher.read_guards();
+    assert!(
+        store
+            .open_conditions()
+            .unwrap()
+            .iter()
+            .all(|c| c.name != format!("host:{host}:disk")),
+        "withdrawal ends the wait"
+    );
+}
+
 /// Space reserved for another build is not an actual disk shortage.
 #[test]
 fn disk_promises_alone_open_no_disk_condition() {

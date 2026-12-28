@@ -71,8 +71,8 @@ pub(super) struct Taken {
     /// Every take waiting for a slot, by key, with its need: read again
     /// when a slot is free, to see which are a red main's fix as of then.
     pub(super) waiting: HashMap<String, Need>,
-    /// Active builds whose current admission cause is a disk shortage.
-    disk_waiting: HashSet<String>,
+    /// Disk-held builds, retained briefly after a timed-out ask for its retry.
+    disk_waiting: HashMap<String, (Need, Option<Duration>)>,
     /// Each take's place in the order (`slots/order.rs`), kept across the
     /// takes that ran out of their bound, until the key gets its slot: the
     /// wait recorded for a build is all of it (repos.md section 6). In memory
@@ -165,6 +165,18 @@ struct Waiter {
 }
 
 impl Taken {
+    /// Forget disk waits which expired or whose actual shortage ended.
+    fn prune_disk_waits(&mut self) {
+        let now = self.monotonic();
+        let disk = self.gauges.as_ref().and_then(Gauges::lanes_disk);
+        self.disk_waiting.retain(|_, (need, until)| {
+            until.is_none_or(|until| now < until)
+                && disk.is_none_or(|disk| {
+                    need.disk_gb > 0 && disk.free_gb < need.disk_gb.saturating_add(disk.min_free_gb)
+                })
+        });
+    }
+
     /// Now on the spacing clock's monotonic time.
     fn monotonic(&self) -> Duration {
         match &self.clock {
@@ -834,6 +846,7 @@ impl BuildSlots {
             taken.unread = false;
         }
         taken.gauges = gauges;
+        taken.prune_disk_waits();
         taken.freed_bytes = 0;
         drop(taken);
         self.changed.notify_all();
@@ -852,6 +865,7 @@ impl BuildSlots {
         if let Some(gauges) = taken.gauges.as_mut() {
             gauges.freed_gb(whole);
         }
+        taken.prune_disk_waits();
         drop(taken);
         self.changed.notify_all();
     }
@@ -942,21 +956,24 @@ impl BuildSlots {
         self.lock().guarded.remove(&limit);
     }
 
-    /// Active build waits caused by actual free space, without subtracting
-    /// promises. This is separate from the host-wide disk guard.
+    /// Build waits caused by actual free space, including a bounded retry gap.
+    /// Promises are not subtracted; this is not a host-wide guard.
     pub fn disk_shortages(&self) -> Vec<(Option<TicketId>, String, u64, u64)> {
-        let taken = self.lock();
+        let mut taken = self.lock();
+        taken.prune_disk_waits();
         let Some(disk) = taken.gauges.as_ref().and_then(Gauges::lanes_disk) else {
             return Vec::new();
         };
         let mut shortages: Vec<_> = taken
             .disk_waiting
-            .iter()
-            .filter_map(|key| {
-                let need = taken.waiting.get(key)?;
-                let required = need.disk_gb.saturating_add(disk.min_free_gb);
-                (need.disk_gb > 0 && disk.free_gb < required)
-                    .then(|| (need.ticket, need.repo.clone(), disk.free_gb, required))
+            .values()
+            .map(|(need, _)| {
+                (
+                    need.ticket,
+                    need.repo.clone(),
+                    disk.free_gb,
+                    need.disk_gb.saturating_add(disk.min_free_gb),
+                )
             })
             .collect();
         shortages.sort();
@@ -1115,6 +1132,7 @@ impl BuildSlots {
         }
         self.changed.notify_all();
         let mut cause = None;
+        let mut timed_out = false;
         let granted = loop {
             // Who is a fix is read again when a slot is free for this build
             // (and about once a second), not only as of when each began to
@@ -1236,7 +1254,9 @@ impl BuildSlots {
                 }
             };
             if matches!(why, HeldBack::Disk { .. }) {
-                taken.disk_waiting.insert(key.to_string());
+                taken
+                    .disk_waiting
+                    .insert(key.to_string(), (need.clone(), None));
             } else {
                 taken.disk_waiting.remove(key);
             }
@@ -1251,7 +1271,11 @@ impl BuildSlots {
                 continue;
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() || gone() {
+            if left.is_zero() {
+                timed_out = true;
+                break Err(why);
+            }
+            if gone() {
                 break Err(why);
             }
             // A wait wakes at least this often, to see a caller gone and a
@@ -1268,7 +1292,15 @@ impl BuildSlots {
             taken.refresh_started = None;
         }
         taken.waiting.remove(key);
-        taken.disk_waiting.remove(key);
+        if timed_out && matches!(granted, Err(HeldBack::Disk { .. })) {
+            let grace = Duration::from_secs(need.retry_secs.max(30)) + order::AWAY_PAST;
+            let until = taken.monotonic().saturating_add(grace);
+            taken
+                .disk_waiting
+                .insert(key.to_string(), (need.clone(), Some(until)));
+        } else {
+            taken.disk_waiting.remove(key);
+        }
         taken.fixes.remove(key);
         if granted.is_err() {
             let now = taken.monotonic();
@@ -1488,6 +1520,7 @@ impl BuildSlots {
     /// either, or one was kept for its job.
     fn give_back_key(&self, taken: &mut Taken, key: &str, reason: &str) -> bool {
         taken.handles.retain(|_, held| held != key);
+        taken.disk_waiting.remove(key);
         taken.ambiguous.remove(key);
         let now = taken.monotonic();
         taken.ended(key, now);

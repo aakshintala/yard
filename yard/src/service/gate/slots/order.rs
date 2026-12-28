@@ -98,6 +98,7 @@ impl BuildSlots {
     pub fn withdraw(&self, key: &str) {
         let mut taken = self.lock();
         taken.withdrawn.insert(key.to_string());
+        taken.disk_waiting.remove(key);
         taken.places.remove(key);
         self.changed.notify_all();
     }

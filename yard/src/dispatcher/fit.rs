@@ -433,6 +433,9 @@ impl Dispatcher {
                     Vec::new()
                 };
                 let passed = slots.passed(limit);
+                if passed.is_none() {
+                    slots.clear_guarded(limit);
+                }
                 let kept = if !shortages.is_empty() {
                     let mut held = slots.guarded(limit).unwrap_or_default();
                     held.extend(shortages.iter().filter_map(|(ticket, _, _, _)| *ticket));
@@ -450,10 +453,7 @@ impl Dispatcher {
                     })
                 } else {
                     match passed {
-                        None => {
-                            slots.clear_guarded(limit);
-                            self.store.condition_close(&condition).map(drop)
-                        }
+                        None => self.store.condition_close(&condition).map(drop),
                         Some(why) => match slots.guarded(limit) {
                             None => Ok(()),
                             Some(held) => self.waiting_on(name, &held).and_then(|tickets| {
