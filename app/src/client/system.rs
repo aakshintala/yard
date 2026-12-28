@@ -42,6 +42,9 @@ pub(crate) struct System {
     pub(crate) stuck: u32,
     #[serde(default)]
     pub(crate) waiting: Vec<Waiting>,
+    /// Unplaced tickets ready for any lane, counted once across machines.
+    #[serde(default)]
+    pub(crate) ready_any_lane: usize,
     #[serde(default)]
     pub(crate) conditions: Vec<Condition>,
     #[serde(default)]

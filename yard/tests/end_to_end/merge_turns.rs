@@ -119,6 +119,167 @@ fn a_temporary_merge_check_is_collected_without_remerging_unless_the_base_moved(
     }
 }
 
+/// A full build slot on one host must not hold another host's merge turn.
+#[test]
+fn a_merge_check_waiting_for_a_build_slot_yields_to_another_host() {
+    use yard::conductor::OtherHosts;
+    use yard::ports::job_runner::{Fill, Pick};
+    use yard::service::gate::{BuildSlots, Gated, Starts};
+
+    struct Nonblocking<'a> {
+        inner: &'a dyn JobRunner,
+        asked: Cell<bool>,
+    }
+    impl JobRunner for Nonblocking<'_> {
+        fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+            self.inner.pick(spec)
+        }
+        fn check_command(&self) -> Option<Vec<String>> {
+            self.inner.check_command()
+        }
+        fn reads_result(&self, kind: JobKind) -> bool {
+            self.inner.reads_result(kind)
+        }
+        fn start(&self, _key: &str, _spec: &JobSpec) -> Result<JobHandle, PortError> {
+            panic!("merge checks must supply a nonblocking slot bound")
+        }
+        fn start_filled(
+            &self,
+            key: &str,
+            spec: &JobSpec,
+            bound: Option<Duration>,
+            fill: &Fill,
+        ) -> Result<JobHandle, PortError> {
+            assert_eq!(bound, Some(Duration::ZERO));
+            self.asked.set(true);
+            self.inner.start_filled(key, spec, bound, fill)
+        }
+        fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+            self.inner.find(key)
+        }
+        fn stop(&self, key: &str) -> Result<(), PortError> {
+            self.inner.stop(key)
+        }
+        fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+            self.inner.wait(job)
+        }
+        fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+            self.inner.result(job)
+        }
+        fn slot(&self, key: &str) -> Option<u32> {
+            self.inner.slot(key)
+        }
+        fn keep_slot(&self, host: &str, spec: &JobSpec) -> Option<bool> {
+            self.inner.keep_slot(host, spec)
+        }
+    }
+
+    struct Host<'a> {
+        git: &'a dyn Git,
+        jobs: &'a dyn JobRunner,
+    }
+    impl OtherHosts for Host<'_> {
+        fn on_host(
+            &self,
+            _host: &str,
+            _check: &str,
+            run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
+        ) -> Result<(), PortError> {
+            run(self.git, self.jobs);
+            Ok(())
+        }
+    }
+
+    for host_check in [false, true] {
+        let world = World::new();
+        let blocker = world.ticket(TicketKind::Task, &[]);
+        let first = world.ticket(TicketKind::Task, &[]);
+        let second = world.ticket(TicketKind::Task, &[]);
+        let repo = repo_of(&world, first);
+        world
+            .store
+            .take_merge_lock(&repo, blocker, "blocker", MERGE_LOCK)
+            .unwrap();
+        for id in [first, second] {
+            let outcome = merge_checked(&world).run(id).unwrap().outcome;
+            assert!(waits_on_merge_lock(&outcome, &repo, blocker), "{outcome:?}");
+        }
+        world
+            .store
+            .release_merge_lock(&repo, blocker, "blocker")
+            .unwrap();
+        let slots = BuildSlots::new(1);
+        slots.reserve("another-build", None);
+        let starts = Starts::default();
+        let jobs = Gated {
+            jobs: &world.jobs,
+            slots: &slots,
+            review_slots: None,
+            starts: &starts,
+            apply_caps: &|| Ok(()),
+            clear: &|| {},
+            need: &|_| Default::default(),
+            store: &world.store,
+            holder: "lane-a",
+            lease: LEASE,
+            queue: Duration::from_secs(30),
+            retry: LEASE,
+            spend_factor: yard::config::Limits::DEFAULT.spend_factor,
+            host_check: host_check.then_some(("platform", "check-host")),
+            paused: &|| None,
+        };
+        checkout(&world, first);
+        let host_git = FakeGit::new();
+        let nonblocking = Nonblocking {
+            inner: &jobs,
+            asked: Cell::new(false),
+        };
+        let host = Host {
+            git: &host_git,
+            jobs: &nonblocking,
+        };
+        let mut conductor = merge_checked(&world);
+        if host_check {
+            world.git.set_changed_paths(&["platform/code"]);
+            conductor.repo_mut().host_checks = vec![yard::config::HostCheck {
+                name: "platform".into(),
+                host: "check-host".into(),
+                paths: vec![Glob::parse("platform/**").unwrap()],
+                command: "check-platform".into(),
+            }];
+            conductor.others = Some(&host);
+        } else {
+            conductor.jobs = &nonblocking;
+        }
+        let outcome = conductor.run(first).unwrap().outcome;
+        assert!(nonblocking.asked.get());
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Wait {
+                    step: Step::Merge,
+                    on: _
+                }
+            ),
+            "{outcome:?}"
+        );
+        let reserved = world
+            .store
+            .unfinished_job(first, JobKind::Check)
+            .unwrap()
+            .unwrap();
+        assert!(reserved.handle.is_none());
+        checkout(&world, second);
+        let mut other = merge_checked(&world);
+        other.host = "other-host".to_string();
+        assert_eq!(other.run(second).unwrap().outcome, Outcome::Done);
+        assert_eq!(slots.in_use(), 1);
+        slots.free_key("another-build");
+        checkout(&world, first);
+        assert_eq!(conductor.run(first).unwrap().outcome, Outcome::Done);
+    }
+}
+
 // FakeGit has one checkout; restore each lane's head when switching tickets.
 fn checkout(world: &World, id: TicketId) {
     let events = world.store.events(id).unwrap();

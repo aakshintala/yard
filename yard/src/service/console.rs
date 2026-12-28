@@ -925,6 +925,7 @@ fn one_segment(name: &str) -> bool {
 mod actions;
 mod activity;
 mod builds;
+mod comments;
 mod files;
 mod fuel;
 mod get;

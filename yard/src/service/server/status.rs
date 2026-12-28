@@ -70,6 +70,7 @@ pub(super) fn record_gh_token(
         ticket: None,
         actor: Some(actor.name()),
         outcome: Some(outcome.to_string()),
+        caller: None,
     })?;
     Ok(())
 }
@@ -289,7 +290,8 @@ fn serving(
 }
 
 /// The `yard status` payload and its text: launching, red mains, running
-/// tickets, `parked` (the ids this host holds that are stopped; the text
+/// tickets, per-host `lane_cap_waiting` (open waits for a lane on that host,
+/// also shown as `waiting for a lane` in text), `parked` (the ids this host holds that are stopped; the text
 /// line `parked, claim kept here: <ids>`, left out when there are
 /// none), `parks` (every parked ticket with its reason, taker and since
 /// when, and `unparks`, the trigger a stop's `--until` left, or null; the
@@ -385,6 +387,10 @@ pub(crate) fn status(
         let taking = here.taking;
         let in_use = taking.len();
         let waiting_here = waiting(&taking, &host_slots);
+        let lane_cap_waiting = open_waits
+            .iter()
+            .filter(|wait| wait.reason == "lane_cap" && wait.host.as_deref() == Some(name.as_str()))
+            .count();
         // The lanes held for a repo here, each with the lanes its tickets
         // take now (repos.md section 5, "Lanes held for a repo").
         let reserve = dispatcher::reserve_use(&store, config, name, &taking)?;
@@ -436,6 +442,7 @@ pub(crate) fn status(
                 "in_use": in_use, "cap": caps.lanes, "waiting": waiting_here,
                 "released": released,
             },
+            "lane_cap_waiting": lane_cap_waiting,
             "reserve": reserve.iter().map(|hold| json!({
                 "repo": hold.repo, "held": hold.held, "used": hold.used,
             })).collect::<Vec<_>>(),
@@ -476,6 +483,7 @@ pub(crate) fn status(
             test_threads.map_or("unknown".to_string(), |n| n.to_string()),
             past.concat()
         ));
+        host_lines.push(format!("; waiting for a lane {lane_cap_waiting}"));
         host_lines.push(format!("; on checks without a lane {released}"));
         if !reserve.is_empty() {
             let holds: Vec<String> = reserve
