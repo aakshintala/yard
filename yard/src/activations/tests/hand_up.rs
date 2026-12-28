@@ -364,6 +364,38 @@ fn a_hand_up_from_a_single_reminder_closed_since_still_runs() {
 }
 
 #[test]
+fn a_failed_handed_up_alert_batch_restarts_without_alerts_about_alerts() {
+    for timeout in [false, true] {
+        let h = cheap();
+        h.jobs.resumable();
+        let alert = h.post("yardd", ROLE, PostKind::Alert, None);
+        let ms = 600_000 - h.store.now().0.rem_euclid(600_000);
+        h.clock.advance(Duration::from_millis(ms as u64));
+        let [id] = h.tick().try_into().unwrap();
+        h.post(ROLE, "", PostKind::Post, Some(alert));
+        h.store.hand_up_activation(id, "A ruling.").unwrap();
+        end(&h, id, true);
+        let (normal, _) = following(&h);
+        let exit = if timeout {
+            Exit::Timeout
+        } else {
+            Exit::Job { succeeded: false }
+        };
+        h.store
+            .end_activation(normal, exit, &Ended::default())
+            .unwrap();
+        let [restart] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(restart).retry_of, Some(normal));
+        assert_eq!(h.jobs.resumed().len(), 1);
+        h.store
+            .end_activation(restart, Exit::Timeout, &Ended::default())
+            .unwrap();
+        assert!(h.tick().is_empty());
+        assert!(h.alerts().is_empty());
+    }
+}
+
+#[test]
 fn a_hand_up_from_an_alert_batch_takes_only_the_open_alerts() {
     for answered in [1, 2] {
         let h = cheap();
