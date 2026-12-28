@@ -346,6 +346,22 @@ fn a_renumber_with_an_added_version_that_is_no_date_is_left_undone() {
     renumber_is_left_undone(&sandbox, &worktree, &merged);
 }
 
+/// An interrupted rewrite is recovered without taking unrelated work.
+#[test]
+fn interrupted_renumber_is_retried_without_losing_other_work() {
+    let (sandbox, worktree, _, merged) = two_branches_at_one_version();
+    let path = &worktree.path;
+    let marker = path.join(sandbox.run(path, &["rev-parse", "--git-path", "yard-renumber-stop"]));
+    fs::write(&marker, "stop").unwrap();
+    assert!(sandbox.git.renumber_migrations(&worktree, &migrations_rule(), &merged).is_err());
+    fs::remove_file(marker).unwrap();
+    sandbox.write(path, "README", "unrelated work\n");
+    let result = sandbox.git.renumber_migrations(&worktree, &migrations_rule(), &merged).unwrap();
+    assert!(result.is_some(), "interrupted renumber was declined");
+    assert!(path.join(MIGRATIONS).join("202612111101_second.sql").exists());
+    assert_eq!(fs::read_to_string(path.join("README")).unwrap(), "unrelated work\n");
+}
+
 /// A step that fails part way puts the merge back as git made it.
 #[test]
 fn a_renumber_that_fails_part_way_is_rolled_back() {

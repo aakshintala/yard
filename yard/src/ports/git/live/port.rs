@@ -754,6 +754,10 @@ impl Git for LiveGit {
             for (file, text, _) in &rewrites {
                 fs::write(path.join(file), text)
                     .map_err(|error| failed(format!("write {file}: {error}")))?;
+                #[cfg(test)]
+                if path.join(self.git(path, &["rev-parse", "--git-path", "yard-renumber-stop"])?).exists() {
+                    return Err(failed("test interruption".to_string()));
+                }
                 self.git(path, &["add", "--", file])?;
             }
             for (from, to) in &renames {
@@ -767,6 +771,10 @@ impl Git for LiveGit {
             Ok(())
         };
         if let Err(error) = apply() {
+            #[cfg(test)]
+            if path.join(self.git(path, &["rev-parse", "--git-path", "yard-renumber-stop"])?).exists() {
+                return Err(error);
+            }
             // The worktree was clean: put the merge back as git made it, so
             // the clash takes today's path and a retry sees no half-made
             // renumber.
