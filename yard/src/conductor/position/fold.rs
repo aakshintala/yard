@@ -80,6 +80,24 @@ impl Facts {
         self.check_before_fix = true;
     }
 
+    /// The check's pass on `commit`: what a failure or a ruling left is over.
+    fn check_passed(&mut self, commit: &CommitSha) {
+        self.answering = None;
+        if self.merge_owed {
+            self.ruled_check = Some(commit.clone());
+        }
+        self.settle_owed();
+        self.rerun_unchanged = false;
+        self.recheck = false;
+        self.repair_unchanged = None;
+        self.checked = Some(commit.clone());
+        self.check_fixes = 0;
+        self.check_before_fix = false;
+        self.check_failed = None;
+        self.failed_last.clear();
+        self.unnamed_checks = 0;
+    }
+
     /// Whether the failure `check_failed` holds is on the head and is the
     /// check's (`node` `None`) or that `command` node's.
     pub fn failed_here(&self, node: Option<&str>) -> bool {
@@ -276,6 +294,8 @@ impl Facts {
                 | Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
                 | Event::CheckStarted { .. }
+                | Event::CheckDirect { .. }
+                | Event::CheckToFix { .. }
                 | Event::MemberParked { .. }
                 | Event::CheckSuperseded { .. } => {
                     if matches!(event, Event::Parked(_)) {
@@ -318,6 +338,8 @@ impl Facts {
                 | Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
                 | Event::CheckStarted { .. }
+                | Event::CheckDirect { .. }
+                | Event::CheckToFix { .. }
                 | Event::MemberParked { .. }
                 | Event::CheckSuperseded { .. } => {}
                 _ => same_head = None,
@@ -511,21 +533,12 @@ impl Facts {
                     facts.repair_unchanged = None;
                     facts.check_failed = None;
                 }
-                Event::Checked { commit, .. } => {
-                    facts.answering = None;
-                    if facts.merge_owed {
-                        facts.ruled_check = Some(commit.clone());
-                    }
-                    facts.settle_owed();
-                    facts.rerun_unchanged = false;
-                    facts.recheck = false;
-                    facts.repair_unchanged = None;
-                    facts.checked = Some(commit.clone());
-                    facts.check_fixes = 0;
-                    facts.check_before_fix = false;
-                    facts.check_failed = None;
-                    facts.failed_last.clear();
-                    facts.unnamed_checks = 0;
+                Event::Checked { commit, .. } => facts.check_passed(commit),
+                Event::CheckDirect { job } => facts.check_direct = Some(*job),
+                Event::CheckToFix { job } => facts.check_to_fix = Some(*job),
+                Event::CheckRerunPassed { commit, .. } => {
+                    facts.check_passed(commit);
+                    facts.placed_repaired = true;
                 }
                 Event::CheckMergeRepairGranted { commit } => {
                     if facts.head.as_ref() == Some(commit) && facts.main_merged_head.as_ref() == Some(commit) {
@@ -1004,7 +1017,13 @@ impl Facts {
                         _ => JobKind::Fix,
                     });
                     facts.repaired = false;
-                    facts.check_failed = None;
+                    let kept = facts.check_failed.take().filter(|failure| {
+                        !check_failed.is_empty() && facts.check_to_fix == Some(failure.job)
+                    });
+                    facts.check_failed = kept.map(|failure| CheckFailed {
+                        commit: commit.clone(),
+                        ..failure
+                    });
                 }
                 Event::RerunRequested {
                     commit,
@@ -1791,6 +1810,7 @@ impl Facts {
                 || matches!(
                     event,
                     Event::Checked { .. }
+                        | Event::CheckRerunPassed { .. }
                         | Event::CheckFailed { .. }
                         | Event::CheckMainRed { .. }
                         | Event::CommandPassed { .. }
@@ -1806,7 +1826,9 @@ impl Facts {
                 facts.check_results.clear();
             }
             match &event {
-                Event::Checked { commit, .. } if Some(commit) == facts.head.as_ref() => {
+                Event::Checked { commit, .. } | Event::CheckRerunPassed { commit, .. }
+                    if Some(commit) == facts.head.as_ref() =>
+                {
                     facts.check_results.push(true);
                 }
                 Event::CheckFailed { commit, .. } if Some(commit) == facts.head.as_ref() => {

@@ -195,6 +195,11 @@ impl<'a> Settings<'a> {
             .is_some_and(|repo| repo.skip_check_after_ci_failed)
     }
 
+    /// The repo's `fix_before_full_check`.
+    pub fn fix_before_full_check(&self) -> bool {
+        self.repo().is_some_and(|repo| repo.fix_before_full_check)
+    }
+
     /// The repo's `merge_method`: how the merge step merges the PR.
     pub fn merge_method(&self) -> MergeMethod {
         self.repo()

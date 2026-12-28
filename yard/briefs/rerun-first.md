@@ -1,0 +1,3 @@
+## Run what failed first
+
+Main is already merged in. Before changing anything, run again only what failed: the named tests, or the lint, compile or scan step the log shows. If it passes, change nothing and end done: yard runs no full check for a fix that changes nothing when CI covers the rest. If it fails, fix it.

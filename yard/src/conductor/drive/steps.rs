@@ -1552,6 +1552,10 @@ impl Conductor<'_> {
             Some(section) => format!("{brief}\n\n{section}"),
             None => brief,
         };
+        let brief = match check_only {
+            Some(failure) => self.with_rerun_first(facts, failure, brief)?,
+            None => brief,
+        };
         let round = facts.fixes + 1;
         let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
         let workflow = facts.fix_owed == Some(ParkReason::WorkflowEdit);
@@ -1655,6 +1659,14 @@ impl Conductor<'_> {
                 node,
             },
         });
+        if let Some(failure) = check_only
+            && let Some(Event::CheckFixed { commit, .. }) = events.last()
+            && *commit == failure.commit
+            && self.passes_unchanged(facts, failure)
+        {
+            let commit = commit.clone();
+            events.push(Event::CheckRerunPassed { job, commit });
+        }
         // Yardd's own CI fix round whose job says the failure is not the
         // change's parks as a fix that failed CI does (D-847-1). The park is
         // written with `fix.done`, so a pass that dies between them cannot

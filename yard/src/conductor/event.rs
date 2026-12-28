@@ -388,6 +388,22 @@ pub enum Event {
     /// `job_failed` with no second repair (parks.md section 3a).
     #[serde(rename = "check.unchanged")]
     CheckUnchanged { job: JobId, commit: CommitSha },
+    /// The check job `job` started with the repo's `fix_before_full_check`
+    /// on: that rule judges its failure, whatever the switch says by then. A
+    /// check with none finishes under the old rule.
+    #[serde(rename = "check.direct")]
+    CheckDirect { job: JobId },
+    /// The check job `job`, marked `check.direct`, failed with a failure that
+    /// is this branch's: a merge of main made for it keeps the failure, moved
+    /// to the merge commit, so the fix job starts with no full check first.
+    #[serde(rename = "check.to_fix")]
+    CheckToFix { job: JobId },
+    /// The fix job `job`, sent such a failure, changed nothing: what failed
+    /// passed when it ran it again, the log named it, and CI covers the whole
+    /// check on this host. It stands as the check's pass on `commit`; no full
+    /// check runs.
+    #[serde(rename = "check.rerun_passed")]
+    CheckRerunPassed { job: JobId, commit: CommitSha },
     /// The job sent back to repair the failed local check on `commit`, started
     /// while main was red, ended `blocked` with kind `main_red` and `details`
     /// `what` (`STATUS: BLOCKED main_red: <what>`): the failure is main's. It
@@ -1737,7 +1753,7 @@ impl Event {
                     "findings"
                 },
             ),
-            Event::Checked { .. } => mark("check", "pass"),
+            Event::Checked { .. } | Event::CheckRerunPassed { .. } => mark("check", "pass"),
             Event::CheckFailed { .. } => mark("check", "fail"),
             Event::Pushed { .. } | Event::PrOpened { .. } => mark("publish", "done"),
             Event::CiPassed { .. } => mark("wait_ci", "pass"),

@@ -21,7 +21,7 @@ impl Conductor<'_> {
     /// The ticket's facts, boxed and folded apart from `run_job`, whose
     /// frame they would grow past the stack limit.
     #[inline(never)]
-    fn folded(&self, ticket: TicketId) -> Result<Box<Facts>, ConductorError> {
+    pub(super) fn folded(&self, ticket: TicketId) -> Result<Box<Facts>, ConductorError> {
         Ok(Box::new(Facts::fold(&self.events(ticket)?)))
     }
 
@@ -429,6 +429,17 @@ impl Conductor<'_> {
                     // section 3), so a restart keeps it on that slot.
                     if let Some(slot) = self.jobs.slot(&job.key) {
                         let (name, payload) = Event::CheckStarted { job: job.id, slot }
+                            .to_row()
+                            .map_err(StoreError::Json)?;
+                        self.store
+                            .append_held(self.held(spec.ticket), &name, &payload)?;
+                    }
+                    // The rule the check started under judges its failure.
+                    if step == Step::Check
+                        && spec.kind == JobKind::Check
+                        && self.settings().fix_before_full_check()
+                    {
+                        let (name, payload) = Event::CheckDirect { job: job.id }
                             .to_row()
                             .map_err(StoreError::Json)?;
                         self.store
