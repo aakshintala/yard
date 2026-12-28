@@ -194,6 +194,34 @@ fn nodes_done(world: &World, ticket: TicketId) -> Vec<String> {
 /// repair it, as a failed check does, and the repaired head runs it again
 /// before the check.
 #[test]
+fn a_refused_command_stops_without_retry_or_repair() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let line = "scripts/check: FAIL (exit 75): not started: no room";
+    world.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        check_ended("exit 75"),
+        &format!("{line}\ncp: failed\n"),
+    );
+    let Outcome::Park(report) = drive_on(&world, ticket, format_pipelines(false), &|_| {}) else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::Environment);
+    assert!(report.seen.contains(line), "{}", report.seen);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 0);
+    assert_eq!(
+        world
+            .record(ticket)
+            .iter()
+            .filter(|event| *event == "check.lost")
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn command_slot_timeouts_wait_without_lost_checks() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);

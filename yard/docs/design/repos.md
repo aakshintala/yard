@@ -288,7 +288,7 @@ Nothing is stopped for a hold: a lane lent out stays with the ticket that took i
 
 `yard caps --host <h> --lanes <n> --builds <n> --jobs <n>` changes a host's caps while the service runs (#184, D25); any role or admin raises or lowers them. A cap never takes effect above the host's ceiling: its worker's `capacity`, or for a host that runs in process its `[hosts.<name>] lanes`, `builds` and `jobs` (for jobs, `capacity.jobs`, else `capacity.lanes`; in process, `jobs`, else `lanes`: worker.md section 6a). `yard caps` prints the effective cap beside the one asked for when they differ.
 
-Guards stop a full host from taking more work. The worker reports the numbers in each heartbeat:
+Guards stop a full host from taking more work. The worker reports the numbers in each heartbeat. To keep room for a repo's check before it starts, set the host's `min_free_gb` and `clear_below_gb` and the repo's `build_free_gb` for its needs. If the check nevertheless refuses to start, its own refusal stops the ticket rather than waiting for room (pipeline.md, A check that could not run): the refusal supplies no room figure yard can wait on.
 
 | Guard | Config, in `worker.toml` | Effect past the limit |
 |---|---|---|
