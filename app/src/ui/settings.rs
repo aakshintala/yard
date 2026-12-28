@@ -326,10 +326,15 @@ fn line_inked(key: String, label: &str, detail: Option<String>, red: bool, bad: 
 /// The most a column of Settings is wide, in points at 100% text.
 const COLUMN: f32 = 680.0;
 
+/// [`COLUMN`] at the size `k` draws its text.
+fn column_max(k: &Kit) -> f32 {
+    COLUMN * super::text_size::grown(k)
+}
+
 /// The width `column` gives its content on `device`.
 fn column_width(k: &Kit, device: &Device) -> f32 {
     match super::card::on(device) {
-        true => device.pane[0].min(k.text_size(COLUMN)),
+        true => device.pane[0].min(column_max(k)),
         false => device.pane[0],
     }
 }
@@ -344,7 +349,7 @@ pub(super) fn column(content: El, k: &Kit, device: &Device) -> El {
         .w_full()
         .shrink_by(0.0)
         .justify_center()
-        .child(content.max_w(k.text_size(COLUMN)))
+        .child(content.max_w(column_max(k)))
 }
 
 fn hairline(k: &Kit) -> El {
@@ -528,11 +533,10 @@ fn foot(system: Option<&System>, origin: &str, device: &Device, k: &Kit) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(
-                    Button::new(format!("Yard {}", device.info.version))
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(open_about)
-                        .build(k)
-                        .key("settings-version"),
+                    super::wrapping(format!("Yard {}", device.info.version), k, |b| {
+                        b.variant(ButtonVariant::Ghost).on_press(open_about)
+                    })
+                    .key("settings-version"),
                 )
                 .child(
                     text(yardd)
@@ -609,7 +613,17 @@ pub fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
                 .child(column(list, k, device)),
             device,
         ))
-        .child(foot(system, &p.origin, device, k))
+        .child(
+            // At the very largest text the foot takes more than the screen: it keeps at most a
+            // third of the height and scrolls, so the rows above it keep theirs.
+            col()
+                .key("settings-foot-hold")
+                .w_full()
+                .shrink_by(0.0)
+                .max_h(device.pane[1] / 3.0)
+                .scroll(ScrollSpec::default())
+                .child(foot(system, &p.origin, device, k)),
+        )
 }
 
 #[cfg(test)]
@@ -891,6 +905,23 @@ pub(super) mod tests {
         }
     }
 
+    /// The column grows with the text as drawn: the system's largest size at the app's 200%
+    /// is six times the theme's, twice where the kit's own scale stops.
+    #[test]
+    fn the_column_grows_with_the_text_past_the_kits_largest_scale() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, (4500.0, 900.0));
+        rt.update(open_from_menu);
+        until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
+        rt.update(|st, _| st.text_size = 200);
+        rt.set_system_text_scale(3.0);
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        // Six times 680, less the section's padding.
+        let width = rect(&rt, "settings-hidden")[2];
+        assert!((width - 4048.0).abs() < 1.5, "{width}");
+    }
+
     #[test]
     fn the_sections_are_in_order_and_what_you_see_stays_where_it_is_when_the_reads_land() {
         for size in [MAC, PHONE] {
@@ -928,6 +959,9 @@ pub(super) mod tests {
         // An iPhone, not a Mac's narrow window: no extra draw at the Mac's first step.
         rt.update(|st, _| st.device.phone = true);
         crate::access_tests::check(&mut rt, "settings-narrow");
+        // And at the app's own largest step on top of it.
+        rt.update(|st, _| st.text_size = 200);
+        crate::access_tests::check(&mut rt, "settings-narrow-200");
     }
 
     #[test]

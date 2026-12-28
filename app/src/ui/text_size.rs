@@ -80,6 +80,18 @@ pub(super) fn kit(dark: bool, device: f32, step: u32) -> Kit {
     k
 }
 
+/// How many times the theme's own size `k` draws text, past the kit's top too, where
+/// `Kit::text_scale` stops.
+pub(super) fn grown(k: &Kit) -> f32 {
+    k.ty.ui.size / super::theme::kit(false).ty.ui.size
+}
+
+/// `t`, one of `k`'s styles, held to the kit's top scale: for chrome that would otherwise take
+/// the screen at the app's steps on top of the system's largest size.
+pub(super) fn held(t: TextStyle, k: &Kit) -> TextStyle {
+    scale_style(t, (KIT_RANGE.1 / grown(k)).min(1.0))
+}
+
 /// `t` with its size, line height and tracking multiplied by `by`.
 fn scale_style(t: TextStyle, by: f32) -> TextStyle {
     TextStyle {

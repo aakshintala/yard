@@ -299,6 +299,10 @@ fn choices(theme: ColorScheme, k: &Kit, room: f32) -> El {
             group = group.item(
                 RadioItem::new(label, to == theme)
                     .key(format!("theme-{word}"))
+                    // A word wider than the pane, at the largest text, breaks.
+                    .label_with(move |font, ink| {
+                        text(label).font(font).color(ink).wrap_anywhere().min_w(0.0)
+                    })
                     .on_select_tx(move |st: &mut State, tx| set(st, to, tx)),
             );
         }
