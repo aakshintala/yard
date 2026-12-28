@@ -1408,6 +1408,37 @@ impl BuildSlots {
 
     /// Free the build slot `key` holds and leave its job slot, for a start
     /// that failed after taking both: the job slot's own rule decides it.
+    /// Whether `key` holds a build slot.
+    pub(in crate::service) fn holds_build(&self, key: &str) -> bool {
+        self.lock().keys.contains_key(key)
+    }
+
+    /// Free the build slot of the check under `key` once `jobs` has seen it
+    /// end, with no pass waiting on it: its result stays unread, for the
+    /// ticket's next pass. The wait is the runner's own, so a failed check's
+    /// rerun and base run come first, under the same slot.
+    pub(in crate::service) fn free_ended_check(
+        &self,
+        jobs: &dyn JobRunner,
+        key: &str,
+        handle: &JobHandle,
+    ) -> Result<(), PortError> {
+        let Some(state) = jobs.wait_for(handle, Duration::ZERO)? else {
+            return Ok(());
+        };
+        // One that lost its lane token has not ended: a pass gives it a new
+        // one and it goes on, in this slot.
+        if state == JobState::Failed && jobs.needs_token(handle) {
+            return Ok(());
+        }
+        self.free_build(key);
+        // A split check whose build passed still has its tests to start.
+        if !(state == JobState::Succeeded && jobs.awaits_test(handle)) {
+            self.end_split(handle);
+        }
+        Ok(())
+    }
+
     pub(super) fn free_build(&self, key: &str) {
         let mut taken = self.lock();
         if let Some(number) = taken.numbers.remove(key) {

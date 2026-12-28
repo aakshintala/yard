@@ -106,6 +106,12 @@ impl JobRunner for Held {
         self.changed.notify_all();
         Ok(JobState::Succeeded)
     }
+    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        if timeout.is_zero() && !self.ended.lock().unwrap().contains(&job.0) {
+            return Ok(None);
+        }
+        self.wait(job).map(Some)
+    }
     fn result(&self, _: &JobHandle) -> Result<JobResult, PortError> {
         Ok(JobResult {
             log: String::new(),

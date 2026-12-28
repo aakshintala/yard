@@ -879,6 +879,14 @@ pub trait Lanes: Send + Sync {
         Ok(())
     }
 
+    /// Free the build slot of each check that has ended with no pass of its
+    /// ticket running to read it (contracts.md, the merge step). Lanes that
+    /// start no job of their own have none. Called by the dispatcher's tick,
+    /// so no pass starts meanwhile.
+    fn free_ended_checks(&self, _shared: &Shared) -> Result<(), ServiceError> {
+        Ok(())
+    }
+
     /// Stop the ticket's unfinished jobs on this host through [`stop_jobs`],
     /// after yardd stopped the ticket, or only those under `keys`. Lanes
     /// that start no job of their own have none to stop.

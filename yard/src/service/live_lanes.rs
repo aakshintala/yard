@@ -15,9 +15,9 @@ use crate::ports::git::remote::RemoteGit;
 use crate::ports::github::live::TokenCache;
 use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::github::{BaseCi, Check, GitHub};
-use crate::ports::job_runner::JobRunner;
 use crate::ports::job_runner::live::LiveJobRunner;
 use crate::ports::job_runner::remote::{LaneToken, RemoteJobRunner, ReviewRouter, Workers};
+use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
 use crate::store::{EventRow, Store, StoreError};
 use crate::types::TicketId;
 
@@ -51,6 +51,46 @@ impl Lanes for LiveLanes {
         // again, and a job already running keeps what it started with
         // (`docs/design/settings.md`).
         self.pass_through(ticket, shared, None, &|jobs| Box::new(jobs))
+    }
+
+    fn free_ended_checks(&self, shared: &Shared) -> Result<(), ServiceError> {
+        let config = self.config.get();
+        let held = |host: &&String| !shared.slots(host).numbers().is_empty();
+        let hosts: Vec<&String> = config.hosts.keys().filter(held).collect();
+        if hosts.is_empty() {
+            return Ok(());
+        }
+        let store = Store::open(&config.database, Arc::new(SystemClock))?;
+        let running = shared.lock().running.clone();
+        for host in hosts {
+            let slots = shared.slots(host);
+            for job in store.unfinished_jobs_on(host)? {
+                let Some(handle) = job.handle.map(JobHandle) else {
+                    continue;
+                };
+                if job.kind != JobKind::Check
+                    || running.contains(&job.ticket)
+                    || !slots.holds_build(&job.key)
+                {
+                    continue;
+                }
+                let repo = store.ticket(job.ticket)?.repo;
+                if !config.repos.contains_key(&repo) {
+                    continue;
+                }
+                let freed = live_ports(&config, &self.yard, Some(&repo), &self.tokens)
+                    .map_err(ConductorError::from)
+                    .and_then(|live| {
+                        let jobs = self.jobs(host, live.jobs)?;
+                        Ok(slots.free_ended_check(&*jobs, &job.key, &handle)?)
+                    });
+                // One host or check that cannot be read holds back no other.
+                if let Err(error) = freed {
+                    eprintln!("yardd: reading whether check {} ended: {error}", job.key);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn stop_jobs(
