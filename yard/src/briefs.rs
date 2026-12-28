@@ -334,6 +334,36 @@ mod tests {
         assert!(built.is_ok(), "{:?}", built.err().map(|e| e.to_string()));
     }
 
+    #[test]
+    fn an_improve_brief_with_six_role_names_fits_the_fixed_budget() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        // Fill the installed cards path without requiring a system-wide install.
+        let preamble = fill(
+            &shared(&shipped, crate::improve::PREAMBLE_FILE).unwrap(),
+            &[("cards", "/usr/local/share/yard/briefs/cards.md")],
+        );
+        let (store, _) = crate::store::testing::store();
+        let names: Vec<_> = (1..=6)
+            .map(|n| (format!("role-{n}"), format!("Signal Box {n}")))
+            .collect();
+        let pairs: Vec<_> = names
+            .iter()
+            .map(|(id, name)| (id.as_str(), name.as_str()))
+            .collect();
+        for names in [&[][..], pairs.as_slice()] {
+            let preamble = with_role_names(&shipped, names, &preamble).unwrap();
+            let built = crate::improve::build(
+                &store,
+                "role-1",
+                &crate::config::Role::default(),
+                &preamble,
+                "",
+                "# Role\n",
+            );
+            assert!(built.is_ok(), "{} names: {:?}", names.len(), built.err());
+        }
+    }
+
     /// An improve activation's brief carries the Cards section with the
     /// worked cards' path, within the part-1 budget.
     #[test]

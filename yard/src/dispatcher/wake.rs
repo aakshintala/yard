@@ -1,7 +1,6 @@
 //! The dispatcher's wake signal (pipeline.md, "Tick cadence"): raised by a
 //! job's end, a pass's end, a socket command that changes what a tick acts
-//! on, and a config reload, so the next tick runs once `[service]
-//! wake_floor_secs` has passed instead of waiting out `tick_secs`.
+//! on, and a config reload, so the next tick runs once the two-second floor has passed instead of waiting out `tick_secs`.
 //!
 //! Holds: The wake flag and the wait on it.
 //!
