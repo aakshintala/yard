@@ -323,10 +323,10 @@ fn structural_parts(parts: &[serde_json::Value], path: &str, out: &mut Vec<Refus
                 }
             }
         }
-        if out.len() == before {
-            if let Err(e) = serde_json::from_value::<Part>(part.clone()) {
-                out.push(refusal(&loc, &format!("invalid part: {e}")));
-            }
+        if out.len() == before
+            && let Err(e) = serde_json::from_value::<Part>(part.clone())
+        {
+            out.push(refusal(&loc, &format!("invalid part: {e}")));
         }
     }
 }
@@ -541,10 +541,10 @@ fn validate_parts(
                         }
                     }
                 }
-                if let Some(g) = group {
-                    if !names.contains(g.as_str()) {
-                        out.push(refusal(&format!("{p}.group"), "unknown column"));
-                    }
+                if let Some(g) = group
+                    && !names.contains(g.as_str())
+                {
+                    out.push(refusal(&format!("{p}.group"), "unknown column"));
                 }
             }
             Part::Timeline { items, from } => {
