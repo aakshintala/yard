@@ -1843,3 +1843,58 @@ fn a_job_found_gone_after_its_macs_loss_counts_once() {
     mac_registers_without_its_job(&path, &mac, ticket);
     parks_as_lost_twice(&conductor, ticket);
 }
+
+/// An unpark with a ruling starts the count again: the next failure is fixed
+/// on the ticket's own host once more, and only the one after it marks.
+#[test]
+fn a_ruling_allows_one_more_fix_before_the_move_to_the_mac() {
+    let world = World::new();
+    let mac = failing_mac();
+    // The check of the fixed head gives no result, which parks.
+    mac.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        JobOutput::None,
+        "no result",
+    );
+    for _ in 0..2 {
+        mac.jobs.script(
+            JobKind::Check,
+            JobState::Failed,
+            local_failure(&["app::opens_the_board"], &[]),
+        );
+    }
+    world.git.set_changed_paths(&["Cargo.lock"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let facts = mac_facts(None);
+    let read = || facts.clone();
+    let mut conductor = checked_on(&world, &mac, "test-host");
+    conductor.hosts = Some(&read);
+    let parked = drive_with(&world, &conductor, ticket);
+    assert!(matches!(parked, Outcome::Park(_)), "{parked:?}");
+    world
+        .store
+        .unpark_with_ruling(
+            ticket,
+            yard::store::DecisionKind::Role,
+            "coordinator",
+            "run it again",
+            None,
+            None,
+            false,
+            None,
+            || Ok(()),
+        )
+        .unwrap();
+
+    let outcome = drive_with(&world, &conductor, ticket);
+
+    assert_eq!(mac.checks().len(), 4, "{:?}", world.record(ticket));
+    assert_eq!(
+        outcome,
+        Outcome::Wait {
+            step: Step::Build,
+            on: Wait::Marked("mac".to_string()),
+        }
+    );
+}
