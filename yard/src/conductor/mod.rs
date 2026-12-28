@@ -33,8 +33,9 @@ pub use adopt::adopt;
 pub(crate) use drive::wait_since;
 pub use drive::{
     Conductor, ConductorError, EXISTING_WORK_BRIEF, FIX_CI_BRIEF, HostFacts, MainSince, OtherHosts,
-    Report, check_ci_ended_add, check_main_green_add, checks_queued, end_unwaited_ci, ends_by_form,
-    ends_only_through_tool, is_reviewer, log_failures, main_since, run_outcome,
+    Report, SLOT_KEPT_BRIEF, check_ci_ended_add, check_main_green_add, check_run_ended_add,
+    checks_queued, end_unwaited_ci, ends_by_form, ends_only_through_tool, is_reviewer,
+    log_failures, main_since, run_end_line, run_outcome, run_unreadable_line,
 };
 pub(crate) use drive::{ParkedJob, amendment_items, decision_amendment, overlap_open, parked_job};
 pub use event::{
@@ -44,7 +45,7 @@ pub use event::{
 pub use hand_verdict::{HandVerdict, hand_verdicts};
 pub use measure::{Full, Measured, measure};
 pub use pipeline::Pipeline;
-pub use position::{Derived, Facts, MergeRepair, Position, Shape, place, position};
+pub use position::{Derived, Facts, MergeRepair, Position, Shape, members_at, place, position};
 pub use rounds::{ALERT_AT, Limit, Rounds, STOP_AT};
 pub use step::{Outcome, ParkReason, ParkReport, Step, Wait};
 pub use supersede::LastReview;

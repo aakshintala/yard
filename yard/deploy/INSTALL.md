@@ -7,6 +7,25 @@ build and installs, confirms or undoes it when a request file asks. The manual
 steps here work with or without it. One command installs it, under "The update
 helper" below.
 
+## Checking the role accounts
+
+Run `check-role-accounts.py` on the empty test machine, as root, after two roles have their accounts, runners and charters and before any role moves to its account on a machine that holds real work ([identities.md section 3](../docs/design/identities.md#3-unix-users-and-what-protects-what)). Run it again after a change to the accounts, their runners or those files' owners.
+
+```sh
+sudo python3 deploy/check-role-accounts.py [flags] <role> <other role>
+```
+
+It prints one `ok` or `FAIL` line per check and exits 1 on any `FAIL`. A forbidden action that succeeds is a `FAIL`, and so is a probe that could not run. It creates no account, login or long-lived token: it says what is missing and stops. Without flags it starts throwaway role sessions, posts throwaway messages to the board, restarts `yardd`, and stops the sessions it started. It refuses a store that holds any ticket.
+
+| Flag | What it does |
+| --- | --- |
+| `--read-only` | Only the account, file and socket checks. Starts nothing and may run beside real tickets; a file that does not exist yet, such as the session settings of a role that never ran, is a `FAIL`. Takes no other flag. |
+| `--deploy` | Also deploys and rolls back under a running session. |
+| `--moved-conversation` | Also tells a session of `yardd`'s user a random word, copies its conversation with `copy-role-conversations.py`, and resumes it as the first role. |
+| `--lost-conversation` | Also deletes a throwaway conversation of the first role and prints the answers from before and from a fresh session side by side. |
+
+Logins, by flag. Without `--read-only`, both role accounts need a harness login, since every session runs in its role's account; the script checks them before it posts or starts anything, names each missing one and stops with exit 1. `--moved-conversation` also needs one in `yardd`'s account (`yard`), the user it tells the word to. `--read-only` needs no login in any account, and `--lost-conversation` needs none in `yardd`'s account. Logging in on the test machine needs the owner's yes first. yard's role runs these two checks and files a ticket for any lost knowledge that matters.
+
 ## Before you start
 
 You need a user with `sudo` on the host (the commands were written for Ubuntu 24.04), admin rights on each GitHub repo yard will serve, and logins for models of two families (section 7). Install `git`, a C compiler and `curl`, then Rust for yourself, the person building, and check out this repository:
@@ -28,13 +47,22 @@ Each successful main push of the `yard` workflow keeps `yard-release-linux` (Lin
 
 Build a commit a full run has passed, never main's head as it stands (`docs/design/worker.md`, section 9a).
 
-On a first install there is no `yard` user, config or `yardd` yet, so pick the newest commit of main whose `yard` workflow run on GitHub finished with `success`, then build and install it. Paste the whole block, parentheses included: it stops at the first command that fails, so a refused or unreadable answer from GitHub (its limit on anonymous requests, for one) or a failed checkout builds and installs nothing.
+**A Mac takes only a commit a Mac has tested.** The macOS tests, `check-macos`, are not in the push run: the `yard-macos` workflow runs them on main's newest commit every three hours, unless they already passed on it. `check-macos` has passed on a commit when a run of it there ended `success` and none failed; each workflow run counts by its newest attempt that ran the tests, so a later timed run that skipped them changes nothing. Unfinished, skipped or never run is not passed: the commit may still go on Linux hosts, and not on a Mac. A failed or cancelled `check-macos` keeps the commit off every host, Linux too; re-running that failed run in Actions replaces its result. `scripts/mac_check.py` checks a commit for the host it runs on, and the blocks below run it before they build. To start the tests (a hand start tests main's newest commit, so build that one):
+
+```sh
+gh workflow run yard-macos.yml --repo <owner/name> --ref main
+```
+
+`yard deploy start` refuses a deploy with a Mac in it until then, and names that command; `--without <mac>` leaves the Mac out. The update helper checks the same before it fetches.
+
+On a first install there is no `yard` user, config or `yardd` yet, so pick the newest commit of main whose `yard` workflow run on GitHub finished with `success` and that `check-macos` allows on this host (above), then build and install it. Paste the whole block, parentheses included: it stops at the first command that fails, so a refused or unreadable answer from GitHub (its limit on anonymous requests, for one) or a failed checkout builds and installs nothing.
 
 ```sh
 (
   set -euo pipefail
-  answer=$(curl -fsSL 'https://api.github.com/repos/aakshintala/yard/actions/workflows/yard.yml/runs?branch=main&event=push&status=success&per_page=1')
-  commit=$(grep -m1 '"head_sha"' <<<"$answer" | cut -d'"' -f4)
+  answer=$(curl -fsSL 'https://api.github.com/repos/aakshintala/yard/actions/workflows/yard.yml/runs?branch=main&event=push&status=success&per_page=30')
+  commits=$(grep '"head_sha"' <<<"$answer" | cut -d'"' -f4)
+  commit=$(python3 scripts/mac_check.py aakshintala/yard $commits)
   [[ $commit =~ ^[0-9a-f]{40}$ ]]
   git checkout --detach "$commit"
   cargo build --release
@@ -52,6 +80,10 @@ On a host that already runs `yardd` (the Upgrade section), build the commit `yar
 pick=$(sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard deploy pick --repo <owner/name>)
 printf '%s\n' "$pick"
 commit=$(printf '%s\n' "$pick" | head -n 1)
+# From main: the checkout may be from before the script.
+git fetch origin main
+mac_check=$(git show origin/main:yard/scripts/mac_check.py)
+python3 -c "$mac_check" <owner/name> "$commit"
 git checkout --detach "$commit"
 cargo build --release
 sudo install -m 755 target/release/yard target/release/yardd /usr/local/bin/
@@ -586,6 +618,10 @@ This table is what the steps above make, and what `yard check-perms` checks. A p
 | `/run/yard-runner/runner.send`: a job's send socket, one a job | `runner` in `worker.toml`, extension `send` | `yard-lane`, group `yard-worker` | 0750, sockets 0660 |
 | `/var/lib/yard-worker/bare`: the worker's bare repositories | `bare` in `worker.toml` | `yard-worker` | 0700 |
 | A role's token file | the role's `[client] token_file` | `yard-role-<name>` | 0600 |
+| A role account's home | account database for `[roles.<name>] account` | the role account | 0700 |
+| A role's runner socket | `[roles.<name>] runner`, or the account's default socket | the role account and its own group | 0660 |
+
+For each configured role account, `yard check-perms` also checks that its only groups are its own and `yard-clients`, and that it is not in `yard` or `yard-worker`.
 
 `yard check-perms` does not check the lane user's home; section 9's `stat -f` and `ls` checks do it by hand. `yardd` makes the store 0600, and the socket and `/run/yard` (0711 with `socket_group`, else 0750) at each start. `/etc/yard/credentials` is checked when an App has `key_credential`.
 
@@ -696,7 +732,6 @@ The owner does these steps by hand. They are not the team's (the keep list): sud
    | `grok` | Unsupported on the Mac until its login is shown to live in a file. On a box, the owner runs `grok login --device-auth` as `yard-lane`; do not set `XAI_API_KEY`, which may bill at API prices |
    | codex, where a harness runs it | Its auth file, `~/.codex/auth.json` under `yard-lane`'s home, with `cli_auth_credentials_store = "file"` in `~/.codex/config.toml` there: `sudo -u yard-lane -H codex login --device-auth` |
    | `fiber` | Supported as `yard-lane`: `sudo -u yard-lane -H /var/lib/yard-lane/.local/bin/fiber login codex --device` stores its credential under `~/.fiber/credentials/codex/`, not in the Keychain. Its hub runs as a LaunchDaemon (step 9) |
-   | `muse` | Unsupported on the Mac until its login is shown to live in a file: no file credential is known. Runs on the boxes |
 
    List the unsupported ones in `refuse_harness` (step 7), so `yardd` offers the Mac no job on them. Write the lane user's harness settings now too, with tool paths under `/var/lib/yard-lane/jobs/*/tools/bin/` where a harness allows tools by path (section 9).
 
@@ -728,7 +763,7 @@ The owner does these steps by hand. They are not the team's (the keep list): sud
    lease = "/var/lib/yard-worker/lease"
    bare = "/var/lib/yard-worker/bare"
    only_marked = false
-   refuse_harness = ["muse"]
+   refuse_harness = []
    ```
 
    `yardd` is yardd's host's `worker_listen`, and `url` its network API (`[client] url`). `path` is the `PATH` of every job and check on the Mac: name the directories of `cargo`, `git` and each harness's program. Set no `socket`.
@@ -745,7 +780,7 @@ The owner does these steps by hand. They are not the team's (the keep list): sud
          clone https://github.com/owner/name.git /var/lib/yard-lane/clones/owner/name'
    ```
 
-9. The daemons. The plists are the launchd form of the systemd units: `UserName` and `GroupName` in place of `User=` and `Group=`, `AbandonProcessGroup` in place of `KillMode=process` (a model job outlives a runner restart), and the same open-file limits. The runner's reads `harness.env`, so no secret is in a plist, which every user can read. Each daemon logs to `log` in its own home.
+9. The daemons. The plists are the launchd form of the systemd units: `UserName` and `GroupName` in place of `User=` and `Group=`, `AbandonProcessGroup` in place of `KillMode=process` (a job outlives a runner restart), and the same open-file limits. The runner's reads `harness.env`, so no secret is in a plist, which every user can read. Each daemon logs to `log` in its own home.
 
    Yard's Fiber driver starts no hub: it connects to `/var/lib/yard-lane/.fiber/run/hub`. Install `dev.yard.fiber-hub.plist` to keep that hub running as `yard-lane`, with `FIBER_HOME=/var/lib/yard-lane/.fiber`. It runs `fiber hub serve --installed`: `serve` is named in Fiber 1.0.0's [invocation reference, “The hub”](https://github.com/aakshintala/fiber/blob/v1.0.0/docs/invocation.md#the-hub), linked from its `docs/user/hub-clients.md`. Fiber's [service template](https://github.com/aakshintala/fiber/blob/v1.0.0/crates/cli/src/hub_unit.rs) adds `--installed` to disable idle exit and wait for an existing hub's run lock. Do not use `fiber hub install` here: its macOS service targets `gui/<uid>`, not the hidden account's `user/<uid>` domain. No login or auto-login is needed for this system daemon. `fiber ask` alone does not test this socket.
 
@@ -849,6 +884,8 @@ It adds both services to the helper's `services` and puts the gate on them, so a
 
 ## A role's own runner
 
+**Before upgrading a host already using `enforce = "on"`:** every role with activations on must have its own distinct `account`, different from yardd's user and every other activated role's account. Set up each account and runner below and check its home is 0700 and its groups are its own and `yard-clients`, never `yard` or `yard-worker`. Run `sudo yard check-perms` with the new build before switching; if the accounts are not ready, turn enforcement down before upgrading (the new build cannot load the old config with enforcement on). To remove an account later, turn enforcement down first. The chief's own session is not counted.
+
 **Every step here needs the owner's yes:** it makes an account and a group, adds `yard` to the group and installs a unit that keeps running. No session uses the runner until the role's `account` is set, the last step below (`docs/design/identities.md`, section 3, A Unix user per role).
 
 Once per role, on yardd's host, with `<name>` the role's name. The account and its group:
@@ -893,7 +930,7 @@ sudo systemctl enable --now yard-role-runner@<name>
 sudo -u yard ls -l /run/yard-role-<name>/runner.sock    # srw-rw---- yard-role-<name> yard-role-<name>
 ```
 
-It refuses to start, naming what it found, while it can read the store, a key or a token file. Where the host has the update helper ("The update helper", below), add `yard-role-runner@<name>.service` to `services` in `/etc/yard-update.json` and run its installer again, so a deploy moves this runner to the new build and gates it.
+It refuses to start, naming what it found, while it can read the store, a key or a token file. Where the host has the update helper ("The update helper", below), run its installer again after enabling the runner. It adds the enabled instance to `services` and installs its gate. Deploy and rollback restart the runner without ending its running role sessions; an unfinished install keeps it down at the gate. `yard doctor` fails, naming the runner, if it is missing, down, on another build from `yardd`, or absent from the helper's `services`. It says when it cannot check; in particular the root-only helper config needs read access for the services check. Before returning to a build that does not know the role `account` setting, remove that setting first.
 
 ### Copying a role's conversations
 
@@ -1094,6 +1131,64 @@ pattern = '(?i)owner (decision|answer)'
 then = { park = "owner" }
 ```
 
+## 14. Check machine
+
+A machine that runs Fiber's check needs more than an empty Ubuntu gives it. Two scripts in `yard/deploy/` do that work. Neither holds a secret, and neither rents, sleeps or deletes a machine (`docs/design/machines.md`, section 5a).
+
+### Setting up the machine
+
+Run as root on the machine, from a checkout of the repo (`~/...` is the checkout's place):
+
+```sh
+sudo bash ~/yard/yard/deploy/setup-check-machine.sh <repo-url> <fiber-commit-sha>
+```
+
+The script runs these steps in order, and prints `<step> exit <code>` for each one (`(already done)` when it skipped it). It stops at the first step that fails, with that step's exit code:
+
+| Step | Does |
+|---|---|
+| `apt` | Installs the system packages the check needs (build tools, `clang`, `mold`, `git`, `jq`, `zsh`, `fish`, `gdb`, `bubblewrap`, `python3` and others) |
+| `shellcheck` | Installs shellcheck 0.11.0 to `/usr/local/bin`, from its GitHub release |
+| `lane-user` | Creates the user `lane`, with no admin rights. All of the repo's code runs as `lane` |
+| `rustup` | Installs rustup for `lane`, with no default toolchain |
+| `nextest` | Installs cargo-nextest 0.9.152 for `lane` |
+| `checkout` | Clones the repo for `lane` |
+| `toolchain` | Installs the toolchain the repo pins, in that clone |
+| `fetch` | Runs `cargo fetch --locked` in that clone, once for each `Cargo.lock` |
+| `fiber` | Builds the older Fiber binary at the commit given in a temporary worktree, with its own build directory under `lane`'s home. It copies the binary to `/opt/yard-check/fiber`, owned by root, then removes the worktree and that build directory, and writes the commit beside the binary last. A run that fails in the removal is not "already done" and builds again |
+
+Pins and their sources:
+
+- shellcheck 0.11.0 and cargo-nextest 0.9.152 are pinned by version, and each archive's sha256 is checked before it is unpacked. The hashes come from our own download of each archive on 2026-12-28. Neither publisher provides a checksum file, so these are not checked against a published value.
+- rustup's installer is pinned to 1.29.4, and its sha256 is the publisher's own `rustup-init.sha256` for that version, checked before it runs.
+
+Environment variables named `YARD_CHECK_*` change the pins and the root path. They exist for the tests and are not for a real machine.
+
+When every step passes, the last line the script prints is a version marker, `# yard-check-machine 1`, so yard can tell a machine set up by an older script. A run that stops at a failed step prints no marker.
+
+### Preparing one check
+
+Before each check, as `lane` (not root), on a checkout that the setup step made:
+
+```sh
+bash ~/yard/yard/deploy/prepare-check.sh <repo-url> refs/yard/wip/<ticket> <sha> <base-sha> <need-free-gb>
+```
+
+The script does these things, in this order:
+
+1. Fetches the saved commit from its `refs/yard/wip/` ref on the repo's origin, and refuses unless that commit is the sha given. Nothing is removed before this check.
+2. Ends every process that `lane` runs, except itself and its parents.
+3. Makes the checkout afresh, detached and clean, and sets `refs/remotes/origin/main` to the base sha given.
+4. Empties `lane`'s temp directory and the rest of its home. It keeps `~/.rustup`, `~/build`, and cargo's `bin`, `registry` and `git` directories.
+5. Runs `cargo clean -p` for each package the workspace has, so dependencies stay in `~/build`.
+6. Checks the free space against `<need-free-gb>`. When short, it removes `~/build`, then cargo's `registry` and `git` directories if still short, and prints what it removed and the space left. It exits 75 if still short.
+
+Fiber's check needs about 31.4 GB free at its start. The empty machine has about 53 GB free.
+
+The kept trees are writable by `lane`: rustup's toolchains, cargo's `bin` and downloads, and the build directory. Code from an earlier ticket can change them, and a later check trusts them. Only the older Fiber binary is root-owned.
+
+The check-machine table's setting for the setup script names it: a copy of `setup-check-machine.sh` beside `yard.toml`. That setting is t-2689's and is not built yet, so until it is, the setup script is run by hand. No setting names `prepare-check.sh`: how yard sends and runs it is t-2685's. Both scripts are run by hand until then.
+
 ## Logs
 
 - yardd: `journalctl -u yardd`.
@@ -1110,7 +1205,7 @@ yard deploy status    # the step, what it waits on, each host's build
 yard deploy rollback  # back to the build before, on every host or none
 ```
 
-yardd then upgrades every host, or puts every host back, and posts the result to the chief. `yard deploy stop` ends it before any host has changed. `docs/design/worker.md`, section 9a, has the steps. It needs the update helper on every host ("The update helper", below). When `start` refuses because a unit, a plist, the helper or its installer changed, install the new ones on each host first: the units as below or in section 11, the helper by running its script again from the new commit. A helper from before `yard deploy start` needs that script run again on yardd's host too: it makes the fetched builds readable for `yardd`, which checks `yard.toml` with the new build. Then add `--units-by-hand`. `rollback` refuses in the same way when the older build's differ: install that build's first. `--without <host>`, for both, leaves out a lane host that is off: it takes no jobs until it connects and gets the build. A review worker (section 12) is one of the deploy's hosts while it has a live token and review trust is on; `--without worker:review` leaves it out. Where it runs on a lane host left out, name both.
+yardd then upgrades every host, or puts every host back, and posts the result to the chief. `yard deploy stop` ends it before any host has changed. `docs/design/worker.md`, section 9a, has the steps. Install the update helper on every host before the deploy starts ("The update helper", below). When `start` refuses because a unit, a plist, the helper or its installer changed, install the new ones on each host first: the units as below or in section 11, the helper by running its script again from the new commit. On the Mac, the chief can install a newer helper with `sudo -n /usr/local/sbin/yard-admin helper <full commit>`; without `yard-admin`, run the script by hand with the admin's password. A changed plist or any other admin step on the Mac is still the owner's. A helper from before `yard deploy start` needs that script run again on yardd's host too: it makes the fetched builds readable for `yardd`, which checks `yard.toml` with the new build. Then add `--units-by-hand`. `rollback` refuses in the same way when the older build's differ: install that build's first. `--without <host>`, for both, leaves out a lane host that is off: it takes no jobs until it connects and gets the build. A review worker (section 12) is one of the deploy's hosts while it has a live token and review trust is on; `--without worker:review` leaves it out. Where it runs on a lane host left out, name both.
 
 `rollback` also refuses when a migration ran since the last deploy, and names the store's copy from before it. Going back then takes the hand steps below with the older commit and that copy, and loses every record made since the copy.
 
@@ -1126,7 +1221,7 @@ Before `rollback` to a build from before the key, take the key out and reload. W
 
 An install from before lanes left `yardd`'s user (no `yard-clients` group) does not take the steps below, which stop at one `yardd` restart: it takes "Moving an install off `yardd`'s user" at the end of this section, which stops every lane, orders the group, the users and the units before any start, and revokes every old credential before work resumes. Anything else:
 
-Build the commit `yard deploy pick` prints (section 1; a refusal exits 1 and names the last green commit, and a line `this is a rollback from <sha>` says the pick is older than the running build), then:
+Build the commit `yard deploy pick` prints (section 1; a refusal exits 1 and names the last green commit, and a line `this is a rollback from <sha>` says the pick is older than the running build) after section 1's Upgrade block has checked (its `mac_check.py` lines), checked out and built it, then:
 
 ```sh
 sudo systemctl stop yardd

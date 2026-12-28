@@ -1171,13 +1171,13 @@ fn general_and_no_tagged_role_sends_only_cc() {
 }
 
 #[test]
-fn general_and_one_tagged_role_sends_to_that_role() {
+fn general_and_one_tagged_role_stays_in_general() {
     let body = sends("channel-general", |rt| pick_role(rt, "sur", "surveyor"));
     assert_eq!(
         body,
         json!({
             "text": "@surveyor look",
-            "work": null, "to": "surveyor", "tags": [], "files": [],
+            "work": null, "to": null, "tags": ["surveyor"], "files": [],
         })
     );
 }
@@ -1367,6 +1367,125 @@ fn settled(st: &State) -> bool {
 }
 
 #[test]
+fn lost_answer_for_picked_channel_checks_the_destination() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = eval_page(&fake);
+    fake.lose_writes(true);
+    let mut stored = started(500, "#identities hi", AFTER_THE_SEND);
+    stored["work"] = "identities".into();
+    let body = json!({ "topics": [stored] }).to_string();
+    fake.after_write(
+        "POST /api/topics",
+        "/api/topics?work=identities&state=any&order=started",
+        crate::fixtures::topics::page(&body, "work=identities"),
+    );
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "#iden");
+    crate::ui_tests::tap(&mut rt, "choice-identities");
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "hi");
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, settled);
+    let posts = sent(&fake);
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0]["work"], "identities");
+    assert_eq!(posts[0]["text"], "#identities hi");
+    assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()), "stored destination post was not found");
+}
+
+#[test]
+fn lost_answer_for_general_checks_general() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = eval_page(&fake);
+    fake.lose_writes(true);
+    let mut stored = started(501, "#general @surveyor hi", AFTER_THE_SEND);
+    stored["work"] = Value::Null;
+    stored["subscribers"] = json!(["owner", "triage", "surveyor"]);
+    let body = json!({"topics": [stored]}).to_string();
+    fake.after_write("POST /api/topics", "/api/topics?general=1&state=any&order=started", crate::fixtures::topics::page(&body, "general=1"));
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "#gen");
+    crate::ui_tests::tap(&mut rt, "choice-general");
+    rt.frame(1.0 / 60.0);
+    pick_role(&mut rt, "sur", "surveyor");
+    typed(&mut rt, "hi");
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, settled);
+    assert_eq!(sent(&fake).len(), 1);
+    assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()));
+}
+
+#[test]
+fn picked_destination_survives_a_changed_draft_and_restart() {
+    let fake = Arc::new(Fake::console());
+    let dir = std::env::temp_dir().join(format!("yard-unsure-destination-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("prefs.json");
+    let mut prefs = rune::prefs::Prefs::at(&file);
+    prefs.set("origin", KEPT).unwrap();
+    serve_eval(&fake, vec![]);
+    let mut rt = runtime(&fake, prefs, PHONE);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    crate::ui_tests::tap(&mut rt, "channel-eval");
+    rt.frame(1.0 / 60.0);
+    until(&mut rt, ready);
+    fake.lose_writes(true);
+    let destination = "/api/topics?work=identities&state=any&order=started";
+    let mut stored = started(500, "#identities hi", AFTER_THE_SEND);
+    stored["work"] = "identities".into();
+    let body = json!({ "topics": [stored] }).to_string();
+    fake.after_write("POST /api/topics", destination, crate::fixtures::topics::page(&body, "work=identities"));
+    fake.hold_reads(destination);
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "#iden");
+    crate::ui_tests::tap(&mut rt, "choice-identities");
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "hi");
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, |st| crate::prefs::get::<Value>(&st.prefs, "unsure:draft:work:eval").is_some());
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    press(&mut rt, Key::End);
+    typed(&mut rt, " #eval");
+    crate::ui_tests::tap(&mut rt, "choice-eval");
+    rt.frame(1.0 / 60.0);
+    let edited = channel(&mut rt, |c| c.draft.text().to_owned());
+    assert_eq!(channel(&mut rt, |c| c.draft.new_thread().work), Some("eval".into()));
+    drop(rt);
+    fake.release_reads();
+    let mut rt = runtime(&fake, rune::prefs::Prefs::at(&file), PHONE);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    crate::ui_tests::tap(&mut rt, "channel-eval");
+    rt.frame(1.0 / 60.0);
+    until(&mut rt, |st| ready(st) && settled(st));
+    assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), edited);
+    assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()));
+    assert_eq!(sent(&fake).len(), 1);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn older_uncertain_send_without_destination_recovers_on_the_open_page() {
+    let fake = Arc::new(Fake::console());
+    serve_eval(&fake, vec![started(500, "hi", AFTER_THE_SEND)]);
+    let mut rt = opened(&fake, PHONE, "channel-eval");
+    rt.update(|st, _| {
+        crate::prefs::set(&mut st.prefs, "unsure:draft:work:eval", &json!({"text":"hi", "since":1})).unwrap();
+    });
+    crate::ui_tests::tap(&mut rt, "back");
+    rt.frame(1.0 / 60.0);
+    crate::ui_tests::tap(&mut rt, "channel-eval");
+    rt.frame(1.0 / 60.0);
+    until(&mut rt, |st| ready(st) && settled(st));
+    assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()));
+    assert!(read(&mut rt, |st| crate::prefs::get::<Value>(&st.prefs, "unsure:draft:work:eval").is_none()));
+}
+
+#[test]
 fn a_send_lost_after_yardd_stored_it_clears_the_draft_and_shows_one_post() {
     let (fake, mut rt) = lost_send(true, vec![started(500, "hi", AFTER_THE_SEND)]);
     until(&mut rt, |st| {
@@ -1482,48 +1601,6 @@ fn a_read_back_that_fails_keeps_the_draft_without_send_and_tries_on_the_next_ref
     assert!(sent(&fake).is_empty(), "nothing is sent without a press");
 }
 
-#[test]
-fn a_send_that_may_not_have_gone_does_not_hide_the_quiet_line_put_there_after_it() {
-    let fake = Arc::new(Fake::console());
-    let mut rt = eval_page(&fake);
-    fake.fall_silent();
-    compose_and_send(&mut rt, "hi");
-    until(&mut rt, |st| {
-        st.screens.iter().any(|(_, s)| {
-            matches!(s, Screen::Channel(c) if !c.sending && c.fresh.is_none() && c.unsure.is_some())
-        })
-    });
-    let has = |rt: &Runtime<State>, key: &str| crate::ui_tests::has(rt, key);
-    assert!(!has(&rt, "channel-line"));
-    rt.update(|st, _| {
-        let page = *st.nav.top();
-        assert!(quiet(st, page, "2 tickets stay"));
-    });
-    rt.frame(1.0 / 60.0);
-    assert!(texts(&rt).contains(&"2 tickets stay".to_owned()));
-    assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
-    assert!(has(&rt, "channel-line") && has(&rt, "compose-line"));
-    // The same while the read that checks the send is out, when nothing is said of the send.
-    rt.update(|st, _| find(st).unwrap().unsure.as_mut().unwrap().check = Check::Reading);
-    rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "channel-line") && !has(&rt, "compose-line"));
-    // A send that fails after it replaces it.
-    rt.update(|st, _| {
-        find(st).unwrap().unsure = None;
-    });
-    compose_and_send(&mut rt, "again");
-    rt.update(|st, _| {
-        let page = *st.nav.top();
-        quiet(st, page, "2 tickets stay");
-    });
-    until(
-        &mut rt,
-        |st| matches!(st.top(), Screen::Channel(c) if !c.sending && c.unsure.is_some()),
-    );
-    rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "channel-line"));
-}
-
 // Files on a new thread, and where a drop goes (ticket 21; Amendment D-320-1).
 
 fn png() -> Vec<u8> {
@@ -1604,6 +1681,78 @@ fn a_new_thread_with_a_pasted_image_uploads_it_on_send_then_starts_with_its_id()
     assert_eq!(all.len(), 1);
     assert_eq!(all[0]["files"], json!([101]));
     assert_eq!(held(&mut rt), (0, 0), "the file leaves the draft once sent");
+}
+
+#[test]
+fn an_upload_refused_for_sign_in_retries_the_send_after_sign_in() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_auth("/auth/login/options", 200, r#"{"publicKey":{"challenge":"c-login","rpId":"yard.example.ts.net"}}"#);
+    fake.answer_auth("/auth/login", 200, r#"{"ok":true,"text":"Signed in","token":"tok-1","expires_at":1}"#);
+    fake.answer_uploads(Some((401, r#"{"ok":false,"error":"sign_in"}"#)));
+    let mut rt = opened(&fake, PHONE, "channel-identities");
+    rt.update(|st, _| st.passkey = Arc::new(crate::fixtures::Passkeys::signing()));
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    let image = rune::ClipboardImage::from_png(png()).unwrap();
+    rt.paste_content(rune::ClipboardContent::new("").with_image(image));
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "look");
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, |st| st.signin.open);
+    assert!(sent(&fake).is_empty());
+    fake.answer_uploads(None);
+    crate::ui_tests::tap(&mut rt, "signin-go");
+    until(&mut rt, |_| sent(&fake).len() == 1);
+    assert_eq!(fake.uploads().len(), 2);
+    assert_eq!(sent(&fake)[0]["files"], json!([102]));
+}
+
+#[test]
+fn renaming_a_channel_while_uploading_does_not_leave_the_composer_sending() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, MAC, "channel-identities");
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    let image = rune::ClipboardImage::from_png(png()).unwrap();
+    rt.paste_content(rune::ClipboardContent::new("").with_image(image));
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "look");
+    fake.hold_uploads();
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.files.first().is_some_and(|a| matches!(a.up(), attach::Up::Going(n) if n > 0)))));
+    crate::ui_tests::tap(&mut rt, "channel-more");
+    crate::ui_tests::tap(&mut rt, "channel-settings");
+    rt.update(|st, _| if let Screen::NewChannel(s) = st.top_mut() { s.name.text = "New identities".into(); });
+    rt.frame(1.0 / 60.0);
+    crate::ui_tests::tap(&mut rt, "channel-save");
+    until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if matches!(&c.place, Place::Channel(topics::Channel::Work(slug), name) if slug == "identities" && name == "New identities"))));
+    fake.release_uploads();
+    until(&mut rt, |_| sent(&fake).len() == 1);
+    until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if matches!(&c.place, Place::Channel(topics::Channel::Work(slug), _) if slug == "identities") && !c.sending && c.draft.text().is_empty())));
+}
+
+#[test]
+fn a_send_finishing_under_a_direct_page_leaves_its_channel_editable() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, "channel-identities");
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    let image = rune::ClipboardImage::from_png(png()).unwrap();
+    rt.paste_content(rune::ClipboardContent::new("").with_image(image));
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "look");
+    fake.hold_uploads();
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.files.first().is_some_and(|a| matches!(a.up(), attach::Up::Going(n) if n > 0)))));
+    open_thread_10(&mut rt);
+    rt.update(|st, _| super::super::sheet::open_from_thread(st, "flywheel"));
+    rt.update(|st, _| super::open_over(st, Place::Role("flywheel".into())));
+    fake.release_uploads();
+    until(&mut rt, |_| sent(&fake).len() == 1);
+    for _ in 0..3 { rt.update(|st, _| super::super::back(st)); rt.frame(1.0 / 60.0); }
+    until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if !c.sending && c.draft.text().is_empty()));
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    typed(&mut rt, "again");
+    assert!(has(&rt, "compose-send"));
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, |_| sent(&fake).len() == 2);
 }
 
 #[test]

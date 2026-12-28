@@ -718,6 +718,50 @@ impl LiveGit {
         Err(push.failure(&args))
     }
 
+    /// [`Git::push_empty`]. The remote is asked for its head, never this
+    /// clone's last fetch, and the push holds a lease on what it said.
+    pub(super) fn push_empty_commit(
+        &self,
+        worktree: &Worktree,
+        on: &CommitSha,
+    ) -> Result<EmptyPush, PortError> {
+        let _clone = self.lock_clone_of(worktree)?;
+        let path = &worktree.path;
+        let target = self
+            .tracked(path, &worktree.branch)?
+            .unwrap_or_else(|| worktree.branch.clone());
+        let heads = format!("refs/heads/{target}");
+        let remote = self.git(path, &["ls-remote", "--heads", REMOTE, &heads])?;
+        let Some(remote) = remote.split_whitespace().next() else {
+            return Err(PortError::BranchMissing {
+                port: "git",
+                message: format!("the branch `{target}` is not on the remote"),
+            });
+        };
+        let tree = |rev: &str| self.git(path, &["rev-parse", &format!("{rev}^{{tree}}")]);
+        if remote != on.0 {
+            if !self.exists(path, remote)? {
+                self.git(path, &["fetch", "--quiet", REMOTE, &heads])?;
+            }
+            let line = self.git(path, &["rev-list", "--parents", "-n1", remote])?;
+            let parents: Vec<&str> = line.split_whitespace().skip(1).collect();
+            let commit = CommitSha(remote.to_string());
+            return Ok(
+                match parents == [on.0.as_str()] && tree(remote)? == tree(&on.0)? {
+                    true => EmptyPush::Pushed(commit),
+                    false => EmptyPush::Other(commit),
+                },
+            );
+        }
+        let message = "Move the head past a merge with no answer";
+        let tree = tree(&on.0)?;
+        let commit = self.git(path, &["commit-tree", &tree, "-p", &on.0, "-m", message])?;
+        let lease = format!("--force-with-lease={heads}:{}", on.0);
+        let refspec = format!("{commit}:{heads}");
+        self.git(path, &["push", "--quiet", &lease, REMOTE, &refspec])?;
+        Ok(EmptyPush::Pushed(CommitSha(commit)))
+    }
+
     /// When `commit` and `remote` have the same first parent (`commit`
     /// amends `remote`), one commit with the tree, message and author of
     /// `commit` and `remote` then `commit` as its parents, written as
@@ -1404,8 +1448,9 @@ impl LiveGit {
         made
     }
 
-    /// A name for a file kept beside `path`: `path` and `suffix`, then
-    /// `suffix.N`, the first that no tree in `at` and no name in `taken` uses.
+    /// A name for a kept file. Workflow sidecars live outside the workflows
+    /// directory, so saving them does not require workflow-write permission.
+    /// Numbered alternatives avoid files and directories already in use.
     pub(super) fn beside_name(
         &self,
         dir: &Path,
@@ -1416,11 +1461,29 @@ impl LiveGit {
     ) -> Result<String, PortError> {
         let mut n = 0;
         loop {
-            let name = match n {
-                0 => format!("{path}{suffix}"),
-                _ => format!("{path}{suffix}.{n}"),
+            let name = if let Some(workflow) = path.strip_prefix(".github/workflows/") {
+                let numbered = if n == 0 {
+                    String::new()
+                } else {
+                    format!(".{n}")
+                };
+                format!(".github/yard-saved-workflows{numbered}/{workflow}{suffix}")
+            } else {
+                match n {
+                    0 => format!("{path}{suffix}"),
+                    _ => format!("{path}{suffix}.{n}"),
+                }
             };
-            if !taken.iter().any(|(taken, _)| *taken == name) && !self.occupied(dir, at, &name)? {
+            if !taken.iter().any(|(taken, _)| {
+                *taken == name
+                    || taken
+                        .strip_prefix(&name)
+                        .is_some_and(|rest| rest.starts_with('/'))
+                    || name
+                        .strip_prefix(taken)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            }) && !self.occupied(dir, at, &name)?
+            {
                 return Ok(name);
             }
             n += 1;

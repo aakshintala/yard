@@ -171,30 +171,49 @@ fn a_step_that_starts_past_the_mark_warns() {
 fn an_action_cannot_run_from_the_mark_to_the_jobs_limit() {
     let path = Path::new(CRATE).join("../.github/workflows/yard.yml");
     let workflow = std::fs::read_to_string(path).unwrap();
-    let (_, jobs) = workflow.split_once("\n  check:\n").unwrap();
-    let (linux, macos) = jobs.split_once("\n  check-macos:\n").unwrap();
-    let minutes = |line: &str| -> Option<u64> {
-        let rest = line.trim().strip_prefix("timeout-minutes:")?;
-        rest.split_whitespace().next()?.parse().ok()
+    let path = Path::new(CRATE).join("../.github/workflows/yard-macos.yml");
+    let macos = std::fs::read_to_string(path).unwrap();
+    // Parsed, as a step may be an alias of another job's.
+    let parse = |text: &str| {
+        yaml_rust2::YamlLoader::load_from_str(text)
+            .unwrap()
+            .remove(0)
     };
-    for (job, actions) in [(linux, 4), (macos, 4)] {
-        let limit = job.lines().find_map(minutes).unwrap();
-        let steps: Vec<&str> = job.split("\n      - ").skip(1).collect();
-        // `- uses:` or, after another key, `uses:` on a line of its own.
-        let is_action = |step: &str| step.lines().any(|l| l.trim().starts_with("uses:"));
-        let warns = |step: &str| {
-            step.contains("slow-job-warning.py")
-                || !step.lines().any(|l| l.trim().starts_with("shell:"))
+    let (workflow, macos) = (parse(&workflow), parse(&macos));
+    let is_action = |step: &yaml_rust2::Yaml| step["uses"].as_str().is_some();
+    let warns = |step: &yaml_rust2::Yaml| {
+        let script = "slow-job-warning.py";
+        step["run"].as_str().is_some_and(|run| run.contains(script))
+            || step["shell"].as_str().is_none_or(|sh| sh.contains(script))
+    };
+    for (name, actions) in [
+        ("check", 5),
+        ("check-macos", 4),
+        ("build", 5),
+        ("tests", 4),
+        ("lint", 2),
+        ("root", 3),
+    ] {
+        let file = if name == "check-macos" {
+            &macos
+        } else {
+            &workflow
         };
+        let job = &file["jobs"][name];
+        let limit = job["timeout-minutes"].as_i64().unwrap();
+        let steps = job["steps"].as_vec().unwrap();
         let mut seen = 0;
         for (at, step) in steps.iter().enumerate().filter(|(_, s)| is_action(s)) {
-            let own = step.lines().find_map(minutes);
-            assert!(own.is_some_and(|own| own * 5 < limit), "{step}");
+            let own = step["timeout-minutes"].as_i64();
+            assert!(own.is_some_and(|own| own * 5 < limit), "{name}: {step:?}");
             let next = steps.get(at + 1).expect("a step after each action");
-            assert!(!is_action(next) && warns(next), "{step}\n{next}");
+            assert!(
+                !is_action(next) && warns(next),
+                "{name}: {step:?}\n{next:?}"
+            );
             seen += 1;
         }
-        assert_eq!(seen, actions);
+        assert_eq!(seen, actions, "{name}");
     }
 }
 
@@ -214,8 +233,11 @@ fn a_step_keeps_its_output_and_its_status() {
 /// repeats it: the two must agree. Its steps run under the script.
 #[test]
 fn each_job_that_warns_passes_its_own_time_limit() {
-    let path = Path::new(CRATE).join("../.github/workflows/yard.yml");
-    let workflow = std::fs::read_to_string(path).unwrap();
+    let workflow: String = ["yard.yml", "yard-macos.yml"]
+        .iter()
+        .map(|file| Path::new(CRATE).join("../.github/workflows").join(file))
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .collect();
     let after = |text: &str, key: &str| -> Option<u64> {
         let rest = &text[text.find(key)? + key.len()..];
         rest.split_whitespace().next()?.parse().ok()
@@ -244,5 +266,15 @@ fn each_job_that_warns_passes_its_own_time_limit() {
             warned.push(job.lines().next().unwrap().trim().to_string());
         }
     }
-    assert_eq!(warned, ["check:", "check-macos:"]);
+    assert_eq!(
+        warned,
+        [
+            "check:",
+            "build:",
+            "tests:",
+            "lint:",
+            "root:",
+            "check-macos:"
+        ]
+    );
 }

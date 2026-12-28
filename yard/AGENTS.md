@@ -20,7 +20,7 @@ From `yard/`:
 
 ```sh
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets -- -D warnings   # yard's local check runs this: a lane job does not
 cargo test <module>
 cargo test --test suite <file>::   # one file in tests/
 ```
@@ -36,3 +36,5 @@ sh yard/scripts/repo-checks.sh leak-scan deploy briefs fixtures hermetic
 Run the tests of the modules you touched; tests run in-process against the fakes for GitHub and the job runner. A console change also runs `bash console/check.sh`, which needs headless Chrome.
 
 Run `repo-checks.sh` last, before the job ends, and after any edit to `briefs/` too: its `briefs` scan checks that headings and phrases other code depends on are still there.
+
+If a guard refuses this command, do not retry, reword or split it. The local check runs it before the push, so the job does not need it: name it in `left_out` and end as you otherwise would.

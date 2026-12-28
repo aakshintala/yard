@@ -52,6 +52,16 @@ pub struct SightingHeld {
 }
 
 impl Store {
+    /// Count reopenings without loading the ticket's history.
+    pub fn reopen_count(&self, ticket: TicketId) -> Result<u64, StoreError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT count(*) FROM events WHERE ticket_id = ?1 AND name = ?2",
+            params![ticket.0, TICKET_REOPENED],
+            |row| row.get(0),
+        )?;
+        Ok(count as u64)
+    }
+
     /// The merged fix of this test's flake ticket, if applicable to its current run.
     pub fn merged_fix(
         &self,
@@ -275,6 +285,49 @@ impl Store {
         })
     }
 
+    /// Reopen a merge-closed ticket on a newly imported GitHub sighting.
+    /// The issue's reopening is the sighting producer's indication that its
+    /// failing head contains the fix.
+    pub fn reopen_merged_sighting(
+        &self,
+        ticket: TicketId,
+        at: Timestamp,
+    ) -> Result<bool, StoreError> {
+        self.joined(|| {
+            if self.ticket(ticket)?.state != TicketState::Closed {
+                return Ok(false);
+            }
+            let events = self.events(ticket)?;
+            let run = events
+                .rsplit(|event| event.name == TICKET_REOPENED)
+                .next()
+                .unwrap_or(&[]);
+            if !run
+                .iter()
+                .any(|event| event.name == "after_merge.issue_closed")
+            {
+                return Ok(false);
+            }
+            let Some((merge_position, merge)) = run
+                .iter()
+                .enumerate()
+                .find(|(_, event)| event.name == "merge.done")
+            else {
+                return Ok(false);
+            };
+            if at <= merge.at
+                || run
+                    .iter()
+                    .position(|event| event.name == "close.requested")
+                    .is_some_and(|close| close < merge_position)
+            {
+                return Ok(false);
+            }
+            self.reopen(ticket, &json!({ "by": super::commitments::YARDD }))?;
+            Ok(true)
+        })
+    }
+
     /// Open closed `ticket` again with `reopened` as its `ticket.reopened`:
     /// state `open`, no hold of any kind, in the caller's transaction.
     fn reopen(&self, ticket: TicketId, reopened: &Value) -> Result<(), StoreError> {
@@ -320,8 +373,7 @@ impl Store {
                 return Ok(false);
             }
             let events = self.events(ticket)?;
-            // Only the latest run counts: an earlier run's close and merge
-            // were undone by its own reopening.
+            // A hand close of a reopened ticket retains its earlier fix.
             let current = events
                 .iter()
                 .rposition(|event| event.name == TICKET_REOPENED)
@@ -335,6 +387,16 @@ impl Store {
                 .iter()
                 .rev()
                 .find(|event| event.name == "merge.done")
+                .or_else(|| {
+                    (reason != QUIET)
+                        .then(|| {
+                            events[..current]
+                                .iter()
+                                .rev()
+                                .find(|event| event.name == "merge.done")
+                        })
+                        .flatten()
+                })
                 .and_then(|event| event.payload.get("pr").and_then(Value::as_u64));
             let reopened = json!({
                 "by": by,

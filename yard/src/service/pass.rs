@@ -12,7 +12,8 @@ use crate::ports::git::Git;
 use crate::ports::github::GitHub;
 use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::job_runner::{
-    JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick, SessionStop, Usage,
+    JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick, SessionStop,
+    Usage,
 };
 use crate::store::{LOST_ON_REGISTER, NOT_STARTED, Store, StoreError, UnfinishedJob};
 use crate::types::TicketId;
@@ -181,6 +182,7 @@ pub fn run_pass_reaching(
     let fresh = || now.get();
     let retake = || crate::dispatcher::take_lane_back(ports.store, shared, ticket);
     let conductor = Conductor {
+        told_main_red: Default::default(),
         store: ports.store,
         code_host: &github,
         jobs: &jobs,
@@ -1095,6 +1097,12 @@ impl JobRunner for FreshJobs<'_> {
         threads: Option<u32>,
     ) -> Result<(), PortError> {
         self.held().start_test(job, slot, threads)
+    }
+    fn needs_token(&self, job: &JobHandle) -> bool {
+        self.held().needs_token(job)
+    }
+    fn give_token(&self, job: &JobHandle, token: LaneToken) -> Result<(), PortError> {
+        self.held().give_token(job, token)
     }
     fn ends_through_tool(&self, kind: JobKind) -> bool {
         self.held().ends_through_tool(kind)

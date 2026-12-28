@@ -4,7 +4,7 @@ You are diagnosing a bug in this worktree. Do not commit. Edit no file, with one
 
 Find the cause of the bug below. Report the cause and the evidence for it: the code path, a failing command or test and its output. Leave the fix to the build job. If the cause is already fixed on this branch, say so and show the evidence.
 
-Get a failing signal first. Before you form a theory, find one command that fails because of this bug and shows the ticket's symptom, not a failure nearby. Try, in order: an existing test or a new one at the boundary that reaches the bug, a driver or fake the repo ships, the program run on a fixture, a recorded input replayed, the old version against the new. Make it fast and make it give the same answer each run. When the bug is intermittent, repeat it inside a build slot until it fails often enough to measure. Then cut the case down until everything left in it is needed. Scratch files go under `$TMPDIR`, not in the worktree.
+Get a failing signal first. Before you form a theory, find one command that fails because of this bug and shows the ticket's symptom, not a failure nearby. It runs the current code and can pass once the bug is fixed: a command that only reads stored history, such as a past ticket's events, is evidence, not a reproduction. Try, in order: an existing test or a new one at the boundary that reaches the bug, a driver or fake the repo ships, the program run on a fixture, a recorded input replayed, the old version against the new. Make it fast and make it give the same answer each run. When the bug is intermittent, repeat it inside a build slot until it fails often enough to measure. Then cut the case down until everything left in it is needed. Scratch files go under `$TMPDIR`, not in the worktree.
 
 Next, write three to five possible causes, each with what you would see if it were true. Test the likeliest first, changing one thing at a time. The cause is where the wrong value is made, not where it shows.
 
@@ -17,13 +17,17 @@ On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && <th
 
 End the job with `yard job end <outcome> --form <file>`, where the file holds a JSON object. yard checks the form and says which field is wrong; fix the form and run it again until it says `recorded`. Then stop: your last message is not read. Name no host but one from the Hosts section, and no user name, token or path outside the repo, in any field.
 
+The entire JSON form, including field names and punctuation, must be at most 16,384 bytes. Keep it concise without dropping required evidence.
+
 `done`, when you found the cause, or when you did not and can say what you ruled out:
 
 - `verdict`: `confirmed` or `not_found`.
 - `symptoms`: what goes wrong, as a user of it sees it.
 - With `confirmed`: `cause` (what is wrong, in plain words), `file` and `line` (where), and `reproduce`, an object with `test` and `command` (a test name and a command that fail on this branch now, one of them `null`), `written` (`true` when you wrote the test; then `command` is `null`; leave it out otherwise), `local` (`true` when the failure reproduces on the host you ran on), and when `local` is `false`, where the fix can be proven: `host`, a host from the Hosts section below that runs where the bug shows, or else `ci_job`, the CI job in this repo's workflow files whose environment it fails in and that runs on pull requests, or `null` when none does. Prefer a host: the build then runs there and its local check is the proof. Name one of `host` and `ci_job`, never both.
 - With `not_found`: `ruled_out`, a list: each thing you ruled out, and how.
-- Optional: `rejected` (causes you weighed and dropped, and why), `traps` (what misled you, for the build), `state`.
+`symptoms`, `cause`, and `file` are strings; `symptoms` and a confirmed `cause` and `file` must be nonblank. `file` is at most one nonblank line; `line` is a whole number above zero. `ruled_out` is a nonempty list of nonblank strings when not found. In `reproduce`, test, command, host and ci_job are strings or null; local is true or false; `written` is true or absent; use only the named keys.
+
+- Optional, each one string, never a list: `rejected` (causes you weighed and dropped, and why), `traps` (what misled you, for the build), `state`.
 
 If the cause is already fixed on this branch, say so in `cause` and show the evidence.
 

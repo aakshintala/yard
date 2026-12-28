@@ -34,6 +34,11 @@ fn find(st: &mut State, uid: u64) -> Option<&mut Recent> {
     })
 }
 
+#[cfg(test)]
+pub(crate) fn loaded(st: &State) -> bool {
+    matches!(st.top(), Screen::Recent(r) if r.page.is_some())
+}
+
 pub fn open(st: &mut State) {
     let Some(origin) = st.kept() else { return };
     st.opened += 1;
@@ -421,7 +426,6 @@ mod tests {
         for key in [
             "thread-rename",
             "thread-move",
-            "thread-summarise",
             "thread-unsubscribe",
         ] {
             assert!(has(&rt, key), "{key}");
@@ -574,7 +578,6 @@ mod tests {
         for key in [
             "thread-rename",
             "thread-move",
-            "thread-summarise",
             "thread-unsubscribe",
         ] {
             assert!(!has(&rt, key), "{key}");
@@ -594,7 +597,6 @@ mod tests {
         for key in [
             "thread-rename",
             "thread-move",
-            "thread-summarise",
             "thread-unsubscribe",
         ] {
             assert!(has(&rt, key), "{key}");
@@ -613,7 +615,6 @@ mod tests {
             for key in [
                 "thread-rename",
                 "thread-move",
-                "thread-summarise",
                 "thread-unsubscribe",
             ] {
                 assert!(has(&rt, key), "{id}: {key}");

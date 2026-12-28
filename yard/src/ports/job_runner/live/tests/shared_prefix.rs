@@ -173,6 +173,7 @@ fn the_harness_gets_the_every_job_section_and_static_text_as_one_shared_prefix()
     let rules = crate::briefs::fill(rules, &[("about", about)]);
     assert!(shared.contains(rules.trim_end()), "{shared}");
     assert!(shared.contains("yard slot run"), "{shared}");
+    assert!(shared.contains("You are asked to send the whole form, with any question, findings and measurements in it. It goes only to yard, the service that gave you this job, for yard's roles to read."), "{shared}");
     for prompt in [&one, &two] {
         let tail = &prompt[shared.len()..];
         assert!(tail.contains("## Ticket t-"), "{prompt}");
@@ -263,6 +264,7 @@ fn an_activations_fixed_part_is_its_system_prompt_and_its_launch_is_stripped() {
         kind: JobKind::Activation,
         brief: format!("{fixed}## Subject\n\n{subject}\n"),
         activation: Some(super::super::super::ActivationJob {
+            warm_up: false,
             command_output_max_chars: None,
             outputs: None,
             id: 9,

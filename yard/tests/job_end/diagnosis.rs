@@ -13,7 +13,7 @@ use yard::conductor::{Event, Outcome, ParkReason, Report, Step};
 use yard::config::Questions;
 use yard::ports::git::{Git, Worktree};
 use yard::ports::job_runner::{Diagnosis, JobKind, JobOutput, JobState};
-use yard::store::{ParkRouting, TicketKind};
+use yard::store::{ParkRouting, Store, TicketKind};
 use yard::types::TicketId;
 
 use super::world::*;
@@ -346,6 +346,29 @@ fn a_diagnosis_that_found_no_cause_parks_cause_not_found() {
     };
     assert_eq!(park.reason, ParkReason::CauseNotFound);
     assert!(park.seen.contains("the parser"), "{}", park.seen);
+
+    // A ruling may send this diagnosis on to build. With no reproduction
+    // test, that author must save its new failing test before the fix too.
+    world
+        .store
+        .append_event(
+            ticket,
+            "unparked",
+            &json!({
+                "by": "surveyor", "ruling": "D-1-1"
+            }),
+        )
+        .unwrap();
+    world.reviews_approve(ticket);
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The fix."));
+    let report = world.run(ticket);
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let started = world.jobs.started();
+    let build = started
+        .iter()
+        .find(|spec| spec.kind == JobKind::Build)
+        .unwrap();
+    assert!(build.brief.contains("commit it alone"), "{}", build.brief);
 }
 
 /// P3: a question pass ends through the tool: its questions park
@@ -618,6 +641,127 @@ fn a_blocked_job_raises_todays_parks() {
     }
 }
 
+/// A bug-labelled task must tell its author to save a new failing test first,
+/// so the repository's red-commit check does not park an otherwise fixed bug.
+#[test]
+fn a_bug_labelled_task_asks_for_a_separate_failing_test_commit() {
+    let world = World::new("bug-label-red-commit");
+    let ticket = world.ticket();
+    world.store.label(ticket, "bug", false).unwrap();
+    world.reviews_approve(ticket);
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The fix."));
+    let report = world.run(ticket);
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let started = world.jobs.started();
+    let build = started
+        .iter()
+        .find(|spec| spec.kind == JobKind::Build)
+        .unwrap();
+    assert!(build.brief.contains("commit it alone"), "{}", build.brief);
+}
+
+/// A not-found diagnosis leaves the author to write the test. A role may
+/// send it to fix; only a branch still without its own commit can save it first.
+#[test]
+fn a_not_found_fix_is_asked_for_a_test_commit_only_on_an_empty_branch() {
+    for own_commit in [false, true] {
+        let world = World::new(&format!("not-found-fix-{own_commit}"));
+        let ticket = world.ticket_of(TicketKind::Bug);
+        world.no_questions(ticket);
+        world.ends_with(
+            JobKind::Diagnose,
+            ticket,
+            "done",
+            json!({
+                "verdict": "not_found",
+                "symptoms": "A full widget drops its fourth item.",
+                "ruled_out": ["the parser"],
+            })
+            .to_string(),
+        );
+        assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+        if own_commit {
+            world
+                .git
+                .set_head(yard::types::CommitSha("earlier-fix".into()));
+        }
+        // A role sends the undiagnosed bug to its author, without rewriting
+        // any history. The branch state is what determines the request.
+        world
+            .store
+            .append_event(
+                ticket,
+                "ticket.placed",
+                &json!({
+                    "node": "fix", "decision": "D-1-1", "by": "surveyor"
+                }),
+            )
+            .unwrap();
+        world
+            .store
+            .append_event(
+                ticket,
+                "unparked",
+                &json!({
+                    "by": "surveyor", "ruling": "D-1-1"
+                }),
+            )
+            .unwrap();
+        world.reviews_approve(ticket);
+        let mut fix: serde_json::Value = serde_json::from_str(&done_form("- The fix.")).unwrap();
+        fix["left_out"] = json!("Why no test: only a full disk shows it.");
+        world.ends_with(JobKind::Fix, ticket, "done", fix.to_string());
+        world.run(ticket);
+        let body = world.code_host.body(PR).expect("fix opens a PR");
+        assert!(
+            body.contains("## Why no test\n\nonly a full disk shows it."),
+            "{body}"
+        );
+        assert_eq!(body.matches("only a full disk").count(), 1, "{body}");
+        let started = world.jobs.started();
+        let fix = started
+            .iter()
+            .find(|spec| spec.kind == JobKind::Fix)
+            .expect("the role sent the ticket to fix");
+        assert_eq!(
+            fix.brief.contains("commit it alone"),
+            !own_commit,
+            "{}",
+            fix.brief
+        );
+        if !own_commit {
+            assert!(
+                fix.brief.contains("overrides the build or fix brief"),
+                "{}",
+                fix.brief
+            );
+            assert!(
+                fix.brief.contains("existing test already reproduces"),
+                "{}",
+                fix.brief
+            );
+            assert!(fix.brief.contains("`Why no test:`"), "{}", fix.brief);
+        }
+    }
+}
+
+/// A task that only adds tests is not a bug fix and needs no red commit.
+#[test]
+fn a_test_only_task_is_not_asked_for_a_red_commit() {
+    let world = World::new("test-only-no-red-commit");
+    let ticket = world.ticket();
+    world.store.label(ticket, "test-only", false).unwrap();
+    world.reviews_approve(ticket);
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- A test."));
+    world.run(ticket);
+    let started = world.jobs.started();
+    let build = started
+        .iter()
+        .find(|spec| spec.kind == JobKind::Build)
+        .unwrap();
+    assert!(!build.brief.contains("commit it alone"), "{}", build.brief);
+}
+
 /// t-1532: the diagnosis's test is committed by itself before the build, so
 /// a repo whose CI wants it failing without the fix finds it in the
 /// branch's first commit.
@@ -839,4 +983,48 @@ fn a_builds_reason_for_no_test_stays_in_the_pr_body_after_a_fix() {
         part(&built, "Left out").contains("The old widget keeps its cap."),
         "{built}"
     );
+}
+
+/// The reason for no test is part of `left_out`, so a configured build form
+/// that does not mark that field for `pr` keeps it out of the PR body.
+#[test]
+fn a_reason_for_no_test_stays_out_of_a_pr_its_form_does_not_give_left_out() {
+    let mut world = World::new("why-no-test-readers");
+    let mut config = yard::conductor::settings::testing::config_leased(
+        REPO,
+        std::time::Duration::from_secs(600),
+    );
+    let form = toml::from_str(
+        "[changed]\nreaders = [\"pr\"]\n[check]\nreaders = [\"pr\"]\n\
+         [left_out]\nreaders = [\"author\"]\n[weakened]\nreaders = [\"pr\"]\n",
+    )
+    .unwrap();
+    config.pipelines.forms.insert("mine".to_string(), form);
+    let path = world.dir.join("yard.db");
+    let mut store = Store::open(&path, world.clock.clone())
+        .unwrap()
+        .with_forms(&config);
+    store.set_routing(crate::team::team()).unwrap();
+    world.store = store;
+    let ticket = world.ticket();
+    world.reviews_approve(ticket);
+    let mut build: serde_json::Value = serde_json::from_str(&done_form("- The build's.")).unwrap();
+    build["left_out"] = json!("Why no test: internal-only explanation");
+    let (open, clock) = (path.clone(), world.clock.clone());
+    world.jobs.on_start(JobKind::Build, move |key| {
+        let store = Store::open(&open, clock.clone())
+            .unwrap()
+            .with_forms(&config);
+        let job = store.jobs(ticket).unwrap().last().unwrap().id;
+        store.set_job_node(job, "form:mine").unwrap();
+        store
+            .end_job_with_form(ticket, Some(key), key, "done", &build.to_string())
+            .unwrap();
+    });
+
+    world.run(ticket);
+
+    let body = world.code_host.body(PR).unwrap();
+    assert!(body.contains("- The build's."), "{body}");
+    assert!(!body.contains("internal-only explanation"), "{body}");
 }

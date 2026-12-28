@@ -139,6 +139,7 @@ fn spec(kind: JobKind, worktree: PathBuf) -> JobSpec {
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         docs: String::new(),
@@ -146,6 +147,7 @@ fn spec(kind: JobKind, worktree: PathBuf) -> JobSpec {
         lane: Default::default(),
         token_limit: None,
         activation: Some(ActivationJob {
+            warm_up: false,
             outputs: None,
             id: 1,
             model: "model-a".to_string(),

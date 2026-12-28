@@ -81,11 +81,7 @@ pub(super) fn reconcile_ticket_prs(
     mut read: impl FnMut(&str, crate::types::PrNumber) -> Option<crate::ports::github::PrState>,
 ) -> Result<(), StoreError> {
     use crate::ports::github::PrState;
-    for ticket in store
-        .list_tickets()?
-        .into_iter()
-        .filter(|t| t.state == TicketState::Open)
-    {
+    for ticket in store.open_tickets()? {
         let events = store.events(ticket.id)?;
         let Some(at) = events.iter().rposition(|e| e.name == "open_pr.done") else {
             continue;
@@ -176,6 +172,7 @@ impl Dispatcher {
         }
         self.end_unwaited_ci();
         self.fire_main_waits();
+        self.fire_run_waits();
     }
 }
 
@@ -280,16 +277,22 @@ pub(super) fn supervisor_gone(dir: &std::path::Path) -> bool {
 }
 
 /// Whether a ticket's open `wait` is a deliberate wait at its merge (t-1227):
-/// reason `merge`, caused by a merge hold, an overlapping ticket ahead or a
-/// second review's approval. A merge hold set on a ticket still before its
-/// merge, at CI or review, does not count: that wait is not the hold's.
+/// another ticket's `merge_lock`, or reason `merge` caused by a merge hold,
+/// an overlapping ticket ahead or a second review's approval. A self-lock
+/// wait has no ticket ahead to watch and must still be checked for a stall.
+/// A merge hold set before the merge, at CI or review, does not count.
 pub(super) fn merge_held(wait: Option<&OpenWait>) -> bool {
     wait.is_some_and(|wait| {
-        wait.reason == "merge"
-            && matches!(
-                wait.cause.as_deref(),
-                Some("merge_hold" | waits::OVERLAP | "second_review" | "blocker")
-            )
+        (wait.reason == "merge_lock"
+            && wait
+                .cause
+                .as_deref()
+                .is_some_and(|cause| cause != wait.ticket.to_string()))
+            || (wait.reason == "merge"
+                && matches!(
+                    wait.cause.as_deref(),
+                    Some("merge_hold" | waits::OVERLAP | "second_review" | "blocker")
+                ))
     })
 }
 
@@ -640,12 +643,7 @@ impl Dispatcher {
         // claim leaves one.
         let running = running_jobs(&self.config, &self.shared);
         let waits = self.store.open_waits()?;
-        let open: Vec<Ticket> = self
-            .store
-            .list_tickets()?
-            .into_iter()
-            .filter(|ticket| ticket.state == TicketState::Open)
-            .collect();
+        let open = self.store.open_tickets()?;
         for ticket in &open {
             let id = ticket.id;
             let events = self.store.history(id)?;

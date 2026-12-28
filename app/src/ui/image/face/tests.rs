@@ -364,3 +364,34 @@ fn the_share_name_ends_as_the_bytes_call_for() {
     assert_eq!(file_name("Design", b"RIFF....WEBP"), "Design.webp");
     assert_eq!(file_name("Design", b"\x89PNG\r\n\x1a\n"), "Design.png");
 }
+
+#[test]
+fn a_close_up_is_drawn_small_and_the_full_picture_is_read_only_when_opened() {
+    let full = crate::pictures::tests::picture(500, 500, false, ImageFormat::Png);
+    let close = crate::pictures::tests::picture(300, 300, false, ImageFormat::Png);
+    let (full_hash, close_hash) = (
+        crate::pictures::sha256_hex(&full),
+        crate::pictures::sha256_hex(&close),
+    );
+    for size in SIZES {
+        let fake = pictured();
+        let mut nav: serde_json::Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        nav["roles"][ROLE]["picture"] = full_hash.clone().into();
+        nav["roles"][ROLE]["small"] = close_hash.clone().into();
+        fake.picture(ROLE, &full_hash, &full);
+        fake.small_picture(ROLE, &close_hash, &close);
+        fake.serve("/api/nav", nav.to_string());
+        let mut rt = at_home(&fake, size, false);
+        until(&mut rt, |_| mark::landed(&close_hash));
+        frames(&mut rt);
+        assert!(element(&rt, "picture-coordinator").is_some());
+        let full_url = format!("/api/pictures/{ROLE}?v={full_hash}");
+        let asked = |url: &str| fake.asked().iter().any(|a| a.ends_with(url));
+        assert!(asked(&format!("{ROLE}?small=1&v={close_hash}")));
+        assert!(!asked(&full_url), "not before it is opened");
+        press(&mut rt, "face-coordinator");
+        until(&mut rt, loaded);
+        assert_eq!(full_size(&mut rt), Some((500, 500)));
+        assert!(asked(&full_url));
+    }
+}

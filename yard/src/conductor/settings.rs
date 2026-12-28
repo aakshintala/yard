@@ -102,6 +102,11 @@ impl<'a> Settings<'a> {
             .unwrap_or_default()
     }
 
+    /// The repo's `red_main_holds_merges`; a repo with no table holds.
+    pub fn red_main_holds_merges(&self) -> bool {
+        self.repo().is_none_or(|repo| repo.red_main_holds_merges)
+    }
+
     /// The repo's `main_checks`: the failed checks on a red main that a
     /// head may wait out (order.md section 4). Empty: all of them.
     pub fn main_checks(&self) -> Vec<String> {
@@ -253,10 +258,10 @@ impl<'a> Settings<'a> {
         self.config.briefs_for(self.repo)
     }
 
-    /// `[tickets] title_max`: the longest title yardd files, and past which
+    /// The fixed limit: the longest title yardd files, and past which
     /// the question pass's note names a ticket's title as too long.
     pub fn title_max(&self) -> usize {
-        self.config.tickets.title_max
+        crate::config::DEFAULT_TITLE_MAX
     }
 
     /// `dispatch_stop_after`: jobs of one step in a row that fail on this
@@ -322,6 +327,14 @@ impl<'a> Settings<'a> {
         self.repo().is_none_or(|repo| repo.file_flake_tickets)
     }
 
+    /// The repo's `gate_jobs`: the CI jobs no flake is sighted for. A repo
+    /// the config does not name has none.
+    pub fn gate_jobs(&self) -> Vec<String> {
+        self.repo()
+            .map(|repo| repo.gate_jobs.clone())
+            .unwrap_or_default()
+    }
+
     /// The repo's `ci_verdict` and `ci_test_jobs`: set, yardd decides the
     /// head's CI and posts it as `yard/ci` (ci-throughput.md section 1).
     pub fn ci_verdict(&self) -> Option<CiVerdictGate> {
@@ -358,7 +371,6 @@ pub mod testing {
         config.dispatch_stop_after = 5;
         config.jobs.check_timeout_secs = 1800;
         config.jobs.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
-        config.tickets.title_max = 80;
         config.waits = Default::default();
         config.quota = Default::default();
         config.models = Default::default();

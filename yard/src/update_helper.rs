@@ -42,9 +42,17 @@ pub enum Action {
     /// Download and check the build of `commit`; change nothing installed.
     Fetch { commit: String, token: LaneToken },
     /// Install a build fetched before.
-    Install { commit: String },
+    Install {
+        commit: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        review_left_out: bool,
+    },
     /// Put back the build before this one, which must be `commit`.
-    Previous { commit: String },
+    Previous {
+        commit: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        review_left_out: bool,
+    },
     /// End an install on yardd's host: the new build stays.
     Keep,
     /// End an install on yardd's host: the old build and store come back.
@@ -134,6 +142,9 @@ pub struct UpdateOrder {
     /// fallback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<LaneToken>,
+    /// The review worker was explicitly excluded from this deploy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_left_out: bool,
 }
 
 impl UpdateOrder {
@@ -163,6 +174,7 @@ impl UpdateOrder {
                 id,
                 Action::Install {
                     commit: self.commit.clone(),
+                    review_left_out: self.review_left_out,
                 },
             )))
         };
@@ -193,7 +205,13 @@ impl UpdateOrder {
         match self.action {
             OrderKind::Fetch => fetch(self.id.clone()),
             OrderKind::Install => install(self.id.clone()),
-            OrderKind::Previous => Ok(Some((self.id.clone(), Action::Previous { commit }))),
+            OrderKind::Previous => Ok(Some((
+                self.id.clone(),
+                Action::Previous {
+                    commit,
+                    review_left_out: self.review_left_out,
+                },
+            ))),
         }
     }
 

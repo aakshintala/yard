@@ -47,6 +47,31 @@ fn an_unreachable_yardd_is_asked_again_until_it_refuses() {
 }
 
 #[test]
+fn a_locked_store_is_retried_at_take_and_claim() {
+    let locked = || CliError::Service("sqlite: database is locked".into());
+    let (result, asks) = run_capped(|ask| match ask {
+        1..=2 => (NEARLY, locked()),
+        _ => (NEARLY, CliError::Service("unauthorized".into())),
+    });
+    assert!(matches!(result, Err(CliError::Service(why)) if why == "unauthorized"));
+    assert_eq!(asks, 3);
+    let (result, asks) = run_capped(|ask| match ask {
+        1 => (NEARLY, locked()),
+        _ => (Duration::from_secs(1), locked()),
+    });
+    assert_eq!(result.unwrap().code, 75);
+    assert_eq!(asks, 2);
+    assert_eq!(
+        claim(false, false, |n| if n < 3 { Err(locked()) } else { Ok(()) }),
+        (Claimed::Taken, 3)
+    );
+    assert_eq!(
+        claim(false, true, |_| Err(locked())),
+        (Claimed::OutOfTime, 1)
+    );
+}
+
+#[test]
 fn an_unreachable_yardd_at_the_cap_exits_75() {
     let (result, asks) = run_capped(|ask| match ask {
         1 => (NEARLY, down()),

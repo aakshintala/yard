@@ -5,7 +5,8 @@
 //! and processor time of its steps (`docs/design/pipeline.md`, section 7).
 //!
 //! Holds: The running tick's start, step and the time each step took, the
-//! line a slow tick logs, and when a tick counts as long.
+//! line a slow tick logs, the counts that line ends with ([`counts`]), and
+//! when a tick counts as long.
 //!
 //! Edit it for: How a tick's progress is noted, read or logged.
 
@@ -17,6 +18,12 @@ use crate::ports::clock::Clock;
 /// Minutes a tick runs before `yard status` says so: ten times the default
 /// `[service] tick_secs` (D-1694-1).
 pub const LONG_TICK_MINUTES: u64 = 5;
+
+/// Separately measured parts of the launch scan.
+pub(super) const FITTING: &str = "fitting tickets to hosts";
+pub(super) const QUOTA: &str = "checking quota";
+pub(super) const ADMISSION: &str = "admitting tickets";
+pub(super) const WAIT_ROWS: &str = "recording why tickets wait";
 
 /// A tick that runs longer than this logs one line when it ends. A constant,
 /// not a config key.
@@ -33,6 +40,51 @@ pub struct LongTick {
     pub ran: Duration,
     /// The step it is in, in plain words: "reading main's CI".
     pub step: &'static str,
+}
+
+/// What a slow tick's line counts, on the thread that did it: a tick's
+/// figures are the dispatcher thread's alone.
+pub(crate) mod counts {
+    use std::cell::Cell;
+
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub(crate) struct Counts {
+        pub(crate) picks: u64,
+        pub(crate) stores_opened: u64,
+        pub(crate) configs_built: u64,
+    }
+
+    thread_local! {
+        static COUNTS: Cell<Counts> = Cell::default();
+    }
+
+    fn add(one: impl FnOnce(&mut Counts)) {
+        COUNTS.with(|cell| {
+            let mut counts = cell.get();
+            one(&mut counts);
+            cell.set(counts);
+        });
+    }
+
+    /// A model pick was made.
+    pub(crate) fn picked() {
+        add(|counts| counts.picks += 1);
+    }
+
+    /// A connection to a store file was opened.
+    pub(crate) fn store_opened() {
+        add(|counts| counts.stores_opened += 1);
+    }
+
+    /// The merged config was built from the file and the stored values.
+    pub(crate) fn config_built() {
+        add(|counts| counts.configs_built += 1);
+    }
+
+    /// This thread's totals so far.
+    pub(crate) fn now() -> Counts {
+        COUNTS.with(Cell::get)
+    }
 }
 
 /// Where a tick's line goes.
@@ -59,6 +111,8 @@ struct Running {
     started: Duration,
     /// The thread's processor time as the tick began.
     cpu_started: Duration,
+    /// The thread's [`counts`] as the tick began.
+    counted: counts::Counts,
     /// The step the tick is in, and when and at what processor time it began.
     step: &'static str,
     step_started: Duration,
@@ -85,6 +139,7 @@ impl TickProgress {
         *self.running() = Some(Running {
             started: now,
             cpu_started: cpu,
+            counted: counts::now(),
             step: "starting",
             step_started: now,
             step_cpu: cpu,
@@ -146,7 +201,15 @@ impl Drop for TickRunning<'_> {
             running.close(now, cpu);
             let wall = now.saturating_sub(running.started);
             let cpu_all = cpu.saturating_sub(running.cpu_started);
-            timing_line(wall, cpu_all, &running.done)
+            let (was, is) = (running.counted, counts::now());
+            timing_line(wall, cpu_all, &running.done).map(|line| {
+                format!(
+                    "{line}; picks {}, stores opened {}, merged configs built {}",
+                    is.picks - was.picks,
+                    is.stores_opened - was.stores_opened,
+                    is.configs_built - was.configs_built,
+                )
+            })
         });
         if let Some(line) = line {
             (self
@@ -307,6 +370,56 @@ mod tests {
         let main_ci = line.find(", 2 times), reading main's CI 0.60 s (cpu ");
         assert!(launching.is_some() && main_ci > launching, "{line}");
         assert!(line.contains(", 3 short steps 0.05 s (cpu "), "{line}");
+    }
+
+    #[test]
+    fn a_slow_tick_names_each_part_of_the_launch_scan() {
+        let (fake, clock) = clock();
+        let progress = TickProgress::default();
+        let lines = logged(&progress);
+        {
+            let tick = progress.begin(clock);
+            for step in [FITTING, QUOTA, ADMISSION, FITTING, WAIT_ROWS] {
+                tick.step(step);
+                fake.advance(Duration::from_millis(300));
+            }
+        }
+        let lines = lines.lock().unwrap();
+        let line = &lines[0];
+        for name in [
+            "fitting tickets to hosts 0.60 s",
+            "checking quota 0.30 s",
+            "admitting tickets 0.30 s",
+            "recording why tickets wait 0.30 s",
+        ] {
+            assert!(line.contains(name), "{line}");
+        }
+        assert_eq!(line.matches("fitting tickets to hosts").count(), 1);
+        assert!(line.contains(", 2 times)"), "{line}");
+    }
+
+    #[test]
+    fn a_slow_ticks_line_ends_with_the_ticks_own_three_counts() {
+        let (fake, clock) = clock();
+        let progress = TickProgress::default();
+        let lines = logged(&progress);
+        counts::picked(); // Before the tick: not its own.
+        {
+            let _tick = progress.begin(clock);
+            for _ in 0..3 {
+                counts::picked();
+            }
+            counts::store_opened();
+            counts::store_opened();
+            counts::config_built();
+            std::thread::spawn(counts::picked).join().unwrap();
+            fake.advance(Duration::from_secs(2));
+        }
+        let lines = lines.lock().unwrap();
+        assert!(
+            lines[0].ends_with("; picks 3, stores opened 2, merged configs built 1"),
+            "{lines:?}"
+        );
     }
 
     #[test]

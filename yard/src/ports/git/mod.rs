@@ -57,6 +57,17 @@ pub enum PatchCommit {
     DoesNotApply(String),
 }
 
+/// What [`Git::push_empty`] found or left at the remote branch's head.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmptyPush {
+    /// The empty commit on top of the head named, pushed now or by an
+    /// earlier call.
+    Pushed(CommitSha),
+    /// The remote branch is at another commit: nothing was pushed.
+    Other(CommitSha),
+}
+
 /// What merging main into the branch did. Branches are never rebased.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -296,6 +307,10 @@ pub enum Start {
     /// The newer of the branch's head and the ticket's [`wip_ref`]; a local
     /// ticket branch that already holds it is kept.
     Wip,
+    /// As [`Start::Wip`], but the newest save is this commit, which the
+    /// remote refused for a workflow edit: it is kept under [`kept_ref`]
+    /// ([`Git::keep_refused_save`]) and stands in for the wip ref.
+    Kept(CommitSha),
     /// The branch's head: a move gave the saved work up (`--from-branch`).
     Branch,
     /// This commit, which a move recorded as the newest save while giving the
@@ -337,6 +352,13 @@ pub fn wip_ref(branch: &str) -> String {
 /// of the repo, never on the remote (parks.md section 3b, D-816-1).
 pub fn parked_ref(branch: &str) -> String {
     format!("refs/yard/parked/{branch}")
+}
+
+/// The ref a save the remote refused for a workflow edit is kept under in
+/// yardd's own clone of the repo, never on the remote (parks.md section 3);
+/// a lane host that starts from it is sent the commit under the same name.
+pub fn kept_ref(branch: &str) -> String {
+    format!("refs/yard/kept/{branch}")
 }
 
 /// The ref a closed ticket's work is kept under on the remote.
@@ -413,7 +435,8 @@ pub trait Git {
     /// used here, and if not, a worktree made for it under this host's root
     /// from what the remote holds: the ticket's remote branch (`branch`, the
     /// one a moved ticket's work is on, else its own) or its [`wip_ref`], as
-    /// `start` says. After a move that gave work up (`--from-branch`,
+    /// `start` says ([`Start::Kept`] takes the kept save for the wip ref).
+    /// After a move that gave work up (`--from-branch`,
     /// parks.md section 3) `start` is not [`Start::Wip`], and a local ticket
     /// branch this host kept from an earlier stay is reset to it, so the
     /// work given up does not come back. Never starts from main. A worktree
@@ -500,6 +523,15 @@ pub trait Git {
         from: &CommitSha,
         to: &CommitSha,
     ) -> Result<(), PortError>;
+
+    /// Push one empty commit, with the tree of `on` and `on` as its only
+    /// parent, over a remote branch that is at `on`, so a merge asked for at
+    /// `on` can no longer land. A remote branch already at such a commit is
+    /// left there and that commit returned, so a call whose answer was lost
+    /// is made again safely. The worktree's own branch does not move:
+    /// [`Git::move_branch`] does that. [`PortError::BranchMissing`] when the
+    /// branch is not on the remote; it is never made again.
+    fn push_empty(&self, worktree: &Worktree, on: &CommitSha) -> Result<EmptyPush, PortError>;
 
     /// Save the worktree's work to [`wip_ref`] of its branch on the remote,
     /// and return the commit pushed: the head when nothing is uncommitted,
@@ -1042,6 +1074,23 @@ pub trait Git {
         Err(PortError::Failed {
             port: "git",
             message: format!("this git adapter cannot keep {ticket}'s parked head"),
+        })
+    }
+
+    /// Keep the save of `worktree`, which the remote refused for a workflow
+    /// edit, in yardd's own clone of `repo` as [`kept_ref`] of its branch: a
+    /// move or a lost host starts from it ([`Start::Kept`]). A lane host's
+    /// worker sends it as a bundle; nothing is pushed anywhere. Returns the
+    /// commit kept.
+    fn keep_refused_save(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        _worktree: &Worktree,
+    ) -> Result<CommitSha, PortError> {
+        Err(PortError::Failed {
+            port: "git",
+            message: format!("this git adapter cannot keep {ticket}'s save"),
         })
     }
 

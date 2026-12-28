@@ -66,12 +66,11 @@ struct Setup {
     _dir: crate::testing::TempDir,
 }
 
-/// A dispatcher with one lane, `tick_secs = 30` and `wake_floor_secs = 2`,
+/// A dispatcher with one lane, `tick_secs = 30` and a two-second wake floor,
 /// whose passes are [`HeldJob`]'s, holding `held_name`'s pass.
 fn setup(name: &str, held_name: &str, raises: usize) -> Setup {
     let (mut config, dir) = config(name);
     config.service.tick_secs = 30;
-    config.service.wake_floor_secs = 2;
     let config = one_build_entry(config, 1);
     let fake = Arc::new(FakeClock::new(Timestamp(1_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -195,6 +194,7 @@ fn job_spec() -> JobSpec {
         builder: None,
         tier: Tier::Normal,
         repair: None,
+        check_log: None,
         conflict: None,
         merge_review: None,
         activation: None,
@@ -299,7 +299,6 @@ impl Lanes for EndingJob {
 fn an_in_process_job_end_wakes_a_paused_dispatcher_while_its_pass_runs() {
     let (mut config, dir) = config("wake-inproc");
     config.service.tick_secs = 30;
-    config.service.wake_floor_secs = 2;
     let config = one_build_entry(config, 2);
     let fake = Arc::new(FakeClock::new(Timestamp(1_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -476,7 +475,6 @@ impl Lanes for Chained {
 fn a_job_ending_through_the_runner_starts_the_same_tickets_next_step_within_the_floor() {
     let (mut config, _dir) = config("wake-chain");
     config.service.tick_secs = 30;
-    config.service.wake_floor_secs = 2;
     // The pass returns once its job has ended and the ticket's next pass is
     // due at once, so only the dispatcher's sleep can delay it.
     config.service.wait_secs = 0;

@@ -11,6 +11,19 @@ impl Conductor<'_> {
         facts: &Facts,
         pr: Option<&PrRead>,
     ) -> Result<(), Halt> {
+        self.step_as(step, ticket, run, facts, pr, None)
+    }
+
+    /// [`Self::step`], for `member` of a group when it is given.
+    pub(super) fn step_as(
+        &self,
+        step: Step,
+        ticket: &Ticket,
+        run: RunId,
+        facts: &Facts,
+        pr: Option<&PrRead>,
+        member: Option<&Member>,
+    ) -> Result<(), Halt> {
         // An approved unpark records `push.done` itself, so the push step
         // that drops the kept head never runs: the next step drops it.
         if step != Step::Push
@@ -30,6 +43,7 @@ impl Conductor<'_> {
             facts,
             pr,
             authors: &authors,
+            member,
         };
         // Only the jobs that write to the branch are told of the work on it:
         // build, diagnose and fix, the repairs of a failed check and of a
@@ -42,13 +56,12 @@ impl Conductor<'_> {
             Step::MergeMain => facts.merge_repair.is_some(),
             _ => false,
         };
-        let existing = match writes {
-            true => self.existing_work(ticket)?,
-            false => None,
-        };
-        let mut brief = self.brief(ticket, existing.as_deref())?;
+        // Both texts take GitHub reads, so they are slots here, filled when
+        // a job starts: a pass that starts none asks nothing for them.
+        let existing = (writes && ticket.branch.is_some()).then_some(pr::EXISTING_WORK_SLOT);
+        let mut brief = self.brief(ticket, existing)?;
         if writes {
-            brief.push_str(&known_failures_note(&self.known_failures(ticket)?));
+            brief.push_str(pr::KNOWN_FAILURES_SLOT);
         }
         // A placement at this job's node: the job answers its decision.
         let shape = self.shape(ticket);
@@ -148,8 +161,8 @@ impl Conductor<'_> {
                     return Ok(());
                 }
                 // No lane or conductor token may push a workflow edit: the
-                // push is held for a role with the `workflows` grant, and a
-                // `permissions:` change asks the owner too.
+                // push is held for a role with the `workflows` grant; heads
+                // not provably limited to contents read ask the owner too.
                 let edits = super::super::workflow_edits(&read.files);
                 if !edits.paths.is_empty() {
                     let branch = pr_branch(ticket, worktree);
@@ -348,7 +361,8 @@ impl Conductor<'_> {
                     // is a wait, and the next pass checks the merge with the
                     // new base. The sliver after the second read is GitHub's.
                     let before = github.base_head(&ticket.repo)?;
-                    if !self.merge_check(ticket, run, facts, head, command, step)? {
+                    let check = (command.as_str(), before.as_ref());
+                    if !self.merge_check(ticket, run, facts, head, check, step)? {
                         return Ok(());
                     }
                     checked_base = Some(before);
@@ -429,16 +443,10 @@ impl Conductor<'_> {
                 // nor with no more than a request's timeout left on the lease:
                 // the lock is dropped while it is still this ticket's, and
                 // the pass takes its turn again (D-473-3).
-                let merged = match &lock {
-                    Some(lock) => {
-                        github.merge_unless_lost(&ticket.repo, pr, head, &squash, &lock.watch())
-                    }
-                    None => github.merge(&ticket.repo, pr, head, &squash),
-                };
                 // Recorded before the lock goes (t-565), and before the merge
                 // record ends: a placement between the two would be passed by.
                 let recorded = self
-                    .merge_result(ticket, pr, head, facts, lock.as_ref(), merged)
+                    .send_merge(ticket, pr, head, &squash, facts, lock.as_ref())
                     .and_then(|commit| Ok(self.append(ticket.id, &Event::Merged { pr, commit })?));
                 if let Err(error) = self.store.end_merge(ticket.id) {
                     // The record is cleared by the ticket's next claim.
@@ -551,7 +559,10 @@ impl Conductor<'_> {
         on: Option<&CommitSha>,
     ) -> Result<(JobId, JobResult), Halt> {
         let spec = self.step_spec(at, kind, worktree, brief, findings)?;
-        self.job(at.step, at.run, &spec, on)
+        match self.job_read(at.step, at.run, &spec, on, None, at.member)? {
+            Some(done) => Ok(done),
+            None => Err(Halt::Error(ConductorError::Missing("a job to run"))),
+        }
     }
 
     /// The spec of the `kind` job [`Self::step_job`] runs.
@@ -590,6 +601,7 @@ impl Conductor<'_> {
             builder: None,
             tier: self.tier(ticket.id, step, kind)?,
             repair: None,
+            check_log: None,
             conflict: None,
             merge_review: None,
             activation: None,
@@ -654,7 +666,10 @@ impl Conductor<'_> {
         match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
                 self.append_new_merge(ticket.id, worktree, head, &commit, |commit| {
-                    Event::MainMerged { commit }
+                    Event::WorkflowCheckCarried {
+                        before: head.clone(),
+                        commit,
+                    }
                 })?;
                 Ok(true)
             }
