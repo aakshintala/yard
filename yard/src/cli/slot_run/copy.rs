@@ -24,11 +24,11 @@ use std::process::{Command, Stdio};
 
 /// The environment entry every command in the copy runs with: git in the
 /// copy reads the worktree's index and must never rewrite it.
-pub const NO_GIT_LOCKS: &str = "GIT_OPTIONAL_LOCKS=0";
+pub(crate) const NO_GIT_LOCKS: &str = "GIT_OPTIONAL_LOCKS=0";
 
 /// A slot's copy, made ready for one command.
 #[derive(Debug)]
-pub struct SlotCopy {
+pub(crate) struct SlotCopy {
     worktree: PathBuf,
     copy: PathBuf,
     /// Each file of the copy git sees, as it was when the command started.
@@ -61,7 +61,11 @@ impl SlotCopy {
     /// Make `{slot_dir}/src` equal to the git worktree whose top is
     /// `worktree` and point its `.git` at the worktree's git directory.
     /// `copy_back`: whether [`SlotCopy::copy_back`] writes the worktree.
-    pub fn prepare(worktree: &Path, slot_dir: &Path, copy_back: bool) -> io::Result<SlotCopy> {
+    pub(crate) fn prepare(
+        worktree: &Path,
+        slot_dir: &Path,
+        copy_back: bool,
+    ) -> io::Result<SlotCopy> {
         let copy = slot_dir.join("src");
         fs::create_dir_all(&copy)?;
         let git_dir = git(worktree, &["rev-parse", "--absolute-git-dir"])?;
@@ -108,7 +112,7 @@ impl SlotCopy {
 
     /// Where a caller in `cwd` runs the command: the same place below the
     /// copy; the copy's top when `cwd` is not below the worktree.
-    pub fn dir_for(&self, cwd: &Path) -> PathBuf {
+    pub(crate) fn dir_for(&self, cwd: &Path) -> PathBuf {
         let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
         let top = self
             .worktree
@@ -122,7 +126,7 @@ impl SlotCopy {
 
     /// Copy what the command changed in the copy back to the worktree, and
     /// remove there what it removed. A reviewer's copy writes nothing.
-    pub fn copy_back(&self) -> io::Result<()> {
+    pub(crate) fn copy_back(&self) -> io::Result<()> {
         self.copy_back_with(|| {})
     }
 
@@ -176,24 +180,24 @@ impl SlotCopy {
 /// The slot's copy as the guard holds it: made in the environment step, run
 /// in, and copied back when the slot is freed.
 #[derive(Default)]
-pub struct Hold {
+pub(crate) struct Hold {
     copy: RefCell<Option<SlotCopy>>,
     failed: Cell<bool>,
 }
 
 impl Hold {
-    pub fn set(&self, copy: Option<SlotCopy>) {
+    pub(crate) fn set(&self, copy: Option<SlotCopy>) {
         self.copy.replace(copy);
     }
 
     /// Where the command runs for a caller in `cwd`; `None` with no copy.
-    pub fn dir(&self, cwd: &Path) -> Option<PathBuf> {
+    pub(crate) fn dir(&self, cwd: &Path) -> Option<PathBuf> {
         self.copy.borrow().as_ref().map(|copy| copy.dir_for(cwd))
     }
 
     /// Whether the slot's copy is written back to the worktree when the slot
     /// is freed.
-    pub fn copies_back(&self) -> bool {
+    pub(crate) fn copies_back(&self) -> bool {
         self.copy
             .borrow()
             .as_ref()
@@ -205,7 +209,7 @@ impl Hold {
     /// done: it says whether the slot is still this build's, and keeps
     /// the slot's next build and its expiry out meanwhile. An `Err` is a slot
     /// that is not: nothing is copied, and the failure is kept.
-    pub fn copy_back<H>(&self, enter: impl FnOnce() -> Result<H, String>) {
+    pub(crate) fn copy_back<H>(&self, enter: impl FnOnce() -> Result<H, String>) {
         let Some(copy) = self.copy.take() else {
             return;
         };
@@ -225,7 +229,7 @@ impl Hold {
 
     /// The command's exit code, or 1 when its changes were not all copied
     /// back: the caller must not take a formatter's success as saved.
-    pub fn code(&self, code: i32) -> i32 {
+    pub(crate) fn code(&self, code: i32) -> i32 {
         if self.failed.get() && code == 0 {
             1
         } else {

@@ -11,7 +11,7 @@ use rune::{Block, Key, KeyEvent, Mods, TextEdit};
 /// The block a mark typed at a line's start makes of a line in `current`, `None` when it makes
 /// none and the mark stays text. `- `, `* ` and `1. ` start an item, keeping a list's level; `> `
 /// starts a quote; three backticks a code block, from a plain line only.
-pub fn typed_mark(current: Block, line: &str) -> Option<Block> {
+pub(crate) fn typed_mark(current: Block, line: &str) -> Option<Block> {
     let typed = match line {
         "- " | "* " => Block::Bullet(0),
         "1. " => Block::Numbered(0),
@@ -30,7 +30,7 @@ pub fn typed_mark(current: Block, line: &str) -> Option<Block> {
 
 /// Makes the caret's line its own line, not a continuation of the one above, so an item or a
 /// quote set on it draws its mark and starts its own item.
-pub fn own_line(edit: &mut TextEdit) {
+pub(crate) fn own_line(edit: &mut TextEdit) {
     let line = edit.line_of_byte(edit.range().0) as u32;
     if edit.soft_breaks().contains(&line) {
         let kept = edit.soft_breaks().iter().copied().filter(|&l| l != line);
@@ -41,7 +41,7 @@ pub fn own_line(edit: &mut TextEdit) {
 /// The new-line key (Shift-Return on the Mac), with the key's own `mods`. On a list item or a
 /// quote line it continues the list or quote; on an empty one it ends it, a nested item going
 /// out one level first. Elsewhere it is the field's own new line.
-pub fn new_line(edit: &mut TextEdit, mods: Mods) {
+pub(crate) fn new_line(edit: &mut TextEdit, mods: Mods) {
     let (a, b) = edit.range();
     let block = edit.active_block();
     let marked = edit.selection_in_list() || block == Block::Quote;
@@ -68,7 +68,7 @@ pub fn new_line(edit: &mut TextEdit, mods: Mods) {
 /// Backspace with the caret right after an item's or a quote line's mark: removes the mark and
 /// keeps the text, a nested item going out one level. False when it is not there, for the field's
 /// own Backspace.
-pub fn backspace(edit: &mut TextEdit) -> bool {
+pub(crate) fn backspace(edit: &mut TextEdit) -> bool {
     let (a, b) = edit.range();
     let line = edit.line_of_byte(a);
     if a != b || edit.line_range(line).start != a || edit.soft_breaks().contains(&(line as u32)) {
@@ -115,7 +115,7 @@ fn replace(edit: &mut TextEdit, range: std::ops::Range<usize>, with: &str, caret
 /// The new-line key on the iPhone, where the keyboard's Return makes it: on a marked line with
 /// text it continues the mark, on an empty one it ends the list or quote (a nested item going out
 /// two spaces first). False off a marked line, for the field's own new line.
-pub fn plain_new_line(edit: &mut TextEdit) -> bool {
+pub(crate) fn plain_new_line(edit: &mut TextEdit) -> bool {
     let (a, b) = edit.range();
     let range = edit.line_range(edit.line_of_byte(a));
     let line = edit.text[range.clone()].to_string();
@@ -142,7 +142,7 @@ pub fn plain_new_line(edit: &mut TextEdit) -> bool {
 
 /// Backspace on the iPhone with the caret right after a line's mark: removes the mark and keeps
 /// the text, a nested item going out two spaces. False elsewhere.
-pub fn plain_backspace(edit: &mut TextEdit) -> bool {
+pub(crate) fn plain_backspace(edit: &mut TextEdit) -> bool {
     let (a, b) = edit.range();
     let range = edit.line_range(edit.line_of_byte(a));
     let line = edit.text[range.clone()].to_string();

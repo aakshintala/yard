@@ -29,18 +29,18 @@ fn failed(message: String) -> PortError {
 }
 
 /// [`Git`] over a host's worker connection.
-pub struct RemoteGit {
-    pub workers: Arc<Workers>,
-    pub host: String,
+pub(crate) struct RemoteGit {
+    pub(crate) workers: Arc<Workers>,
+    pub(crate) host: String,
     /// The repo's default branch, merged into every lane.
-    pub main: String,
+    pub(crate) main: String,
     /// The token each call carries, for the git command's `YARD_TOKEN`.
-    pub lane_token: LaneToken,
+    pub(crate) lane_token: LaneToken,
     /// Read the ticket's reopen count at each send.
     pub reopens: Arc<dyn Fn(TicketId) -> Result<u64, PortError> + Send + Sync>,
     /// yardd's own git, in this process: where a `workflow_edit` park's
     /// head is kept (parks.md section 3b, D-816-1).
-    pub home: LiveGit,
+    pub(crate) home: LiveGit,
 }
 
 /// The lock that serializes whole park-bundle transfers of one ticket on one host.
@@ -345,6 +345,18 @@ impl Git for RemoteGit {
 
     fn save_wip(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::SaveWip { worktree })
+    }
+
+    fn conflicts_with_main(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<bool, PortError> {
+        let commit = commit.clone();
+        self.in_worktree(worktree, |worktree| GitCall::ConflictsWithMain {
+            worktree,
+            commit,
+        })
     }
 
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError> {
