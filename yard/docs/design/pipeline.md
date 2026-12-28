@@ -596,6 +596,12 @@ A tick that has run for 5 minutes, ten times the default `tick_secs`, shows in `
 
 A tick that runs for more than 1 s writes one log line when it ends, also when it ends in an error or a panic. The line gives the tick's wall time and the CPU time of its thread, so a wait on GitHub is not read as work. Then it gives the wall and CPU time of each step that took 50 ms or more, longest first. A step that runs more than once in the tick is one entry, with its count. The steps under 50 ms are one sum. The line ends with three counts for that tick, of the dispatcher's thread only: model picks made, stores opened and merged configs built (settings.md). A tick of 1 s or less writes nothing. The limits are constants, not config keys. Nothing alerts, and `yard status` and D-1694-1 are as above.
 
+### Launch scan work
+
+The slow-pass line measures `fitting tickets to hosts` (placement and the explanation of why no host fits), `checking quota` (`out_of_quota`), `admitting tickets` (`admission`), and `recording why tickets wait` separately. Fitting time is not the cost of a model pick: it includes placement and explanation work. Repeated steps remain one entry with their count.
+
+Picks of a repo share a built runner policy while the config in force is the same `Arc<Config>`; a set, clear or reload is visible to the next pick. Host refusals, connections and lane tokens are still read on each pick, and ticket marks and host marks are read on the next tick. Successful stop targets, including no target, are worked out once per ticket per tick across hosts. Failed reads are not cached: they remain unread fits, and malformed events still fail their own ticket before the shared fit cache is touched. The three log counts keep their existing meanings.
+
 ## 8. The watch
 
 Some faults raise no event: a job that died on a host leaves its ticket silent, a loop of parks or main merges goes round without a new kind of event, and a free lane stays free while tickets wait. Each tick, at most once a minute, `yardd` reads these itself, with no model session, and opens a wait condition for each that holds (D-1148-1; `src/dispatcher/watch.rs`). Its alert goes to the role `[alerts]` names for its key. Unset, `stall` and `churn` go to the role of the ticket's repo, and `idle` to the chief of staff, or with no chief to the role `[tickets] unknown_filer` names (D-1598-1, D-1708-1; roles.md section 9, "The coordinator's watch duties").
