@@ -26,7 +26,7 @@ ALLOWED = (
     ("config/routes.rs", '"main" => return Some(of_repo(&self.main,', "config key"),
     ("service/console/activity.rs", 'yardd(change.at, "main"', "activity label"),
     ("service/console/activity.rs", '(HOLD_PASSED, "main", false)', "activity label"),
-    ("store/commitments.rs", '(Some("main"), (Some("green")', "trigger word"),
+    ("store/commitments/trigger.rs", '(Some("main"), (Some("green")', "trigger word"),
 )
 
 

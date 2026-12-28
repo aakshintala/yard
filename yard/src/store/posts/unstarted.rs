@@ -106,7 +106,7 @@ impl Store {
     /// that prompt is built, is left to the next one. A status note's and a
     /// self-improvement run's sessions carry no such list, so their cursors
     /// say nothing about it (D-1464-1).
-    pub fn unshown_fyi(&self, role: &str, read_at: i64) -> Result<Vec<Post>, StoreError> {
+    pub(crate) fn unshown_fyi(&self, role: &str, read_at: i64) -> Result<Vec<Post>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT post FROM (
                  SELECT u.post, (SELECT MIN(w.seq) FROM writes w

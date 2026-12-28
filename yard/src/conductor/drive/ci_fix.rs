@@ -124,9 +124,49 @@ impl Conductor<'_> {
         // With no test name there is nothing to compare (D-847-1). With a
         // match of `fix_first_pattern` the branch needs a change whatever
         // else failed, so nothing parks as shared (t-1770).
-        let (shared, elsewhere) = match fix_first.is_empty() {
-            true => self.shared_failures(ticket, facts, &tests)?,
-            false => Default::default(),
+        let comparison = match fix_first.is_empty() {
+            true => self.shared_failures(ticket, facts, &tests),
+            false => Ok(Default::default()),
+        };
+        let (shared, elsewhere) = match comparison {
+            Ok(result) => {
+                if facts.ci_history_failures.is_some() {
+                    self.append(
+                        ticket.id,
+                        &Event::CiHistoryRead {
+                            commit: commit.clone(),
+                            count: 0,
+                            run: self.store.latest_pass(ticket.id)?,
+                        },
+                    )?;
+                }
+                result
+            }
+            Err(ConductorError::Port(error @ PortError::Failed { port: "git", .. })) => {
+                let run = self.store.latest_pass(ticket.id)?;
+                let count = match facts.ci_history_failures.as_ref() {
+                    Some((head, count, previous))
+                        if head == &commit
+                            && self.store.consecutive_passes(ticket.id, *previous, run)? =>
+                    {
+                        count + 1
+                    }
+                    _ => 1,
+                };
+                self.append(
+                    ticket.id,
+                    &Event::CiHistoryRead {
+                        commit: commit.clone(),
+                        count,
+                        run,
+                    },
+                )?;
+                if count >= 3 {
+                    return park_noting(format!("CI failure history read failed: {error}"));
+                }
+                return Err(Halt::Wait(step, Wait::CiHistoryRead));
+            }
+            Err(error) => return Err(error.into()),
         };
         if !elsewhere.is_empty() {
             let elsewhere: Vec<String> = elsewhere.iter().map(TicketId::to_string).collect();
@@ -202,7 +242,7 @@ impl Conductor<'_> {
     /// A branch whose own commits are known (every commit of its history
     /// that main lacks) shares when any of them is in the other head's history, so a
     /// branch that diverged after a common first commit is related. A git
-    /// read that fails counts as not shared.
+    /// read that fails leaves the relationship unknown.
     fn shared_failures(
         &self,
         ticket: &Ticket,
@@ -218,11 +258,8 @@ impl Conductor<'_> {
         let worktree = facts.worktree.as_ref();
         let first = facts.pushed_all.first();
         let head = facts.pushed.as_ref();
-        // The branch's own commits: every commit of its history that main lacks,
-        // down to main. `None` when main cannot be read here.
-        let mine = worktree
-            .zip(head)
-            .and_then(|(worktree, head)| self.branch_commits(worktree, &ticket.repo, head));
+        // Read branch history only if a same-repo failure needs comparing.
+        let mut mine = None;
         for row in self.store.events_since(since)? {
             if row.ticket == ticket.id {
                 continue;
@@ -234,30 +271,46 @@ impl Conductor<'_> {
                 _ => continue,
             };
             let both: Vec<&String> = tests.iter().filter(|test| theirs.contains(test)).collect();
-            if both.is_empty() {
+            if both.is_empty() || self.store.ticket(row.ticket)?.repo != ticket.repo {
                 continue;
+            }
+            if facts.pushed_all.contains(&commit) {
+                continue;
+            }
+            if mine.is_none() {
+                mine = Some(match worktree.zip(head) {
+                    Some((worktree, head)) => self.branch_commits(worktree, &ticket.repo, head)?,
+                    None => None,
+                });
             }
             let related = match worktree {
                 Some(worktree) => {
                     facts.pushed_all.contains(&commit)
-                        || match &mine {
-                            Some(mine) => mine.iter().any(|ours| {
-                                ours == &commit
-                                    || self
-                                        .git
-                                        .is_ancestor(worktree, ours, &commit)
-                                        .unwrap_or(false)
-                            }),
+                        || match mine.as_ref().and_then(Option::as_ref) {
+                            Some(mine) => {
+                                let mut related = false;
+                                for ours in mine {
+                                    if ours == &commit
+                                        || self.git.is_ancestor(worktree, ours, &commit)?
+                                    {
+                                        related = true;
+                                        break;
+                                    }
+                                }
+                                related
+                            }
                             None => {
-                                head.is_some_and(|head| {
-                                    self.git
-                                        .is_ancestor(worktree, &commit, head)
-                                        .unwrap_or(false)
-                                }) || first.is_some_and(|first| {
-                                    self.git
-                                        .is_ancestor(worktree, first, &commit)
-                                        .unwrap_or(false)
-                                })
+                                let at_head = match head {
+                                    Some(head) => self.git.is_ancestor(worktree, &commit, head)?,
+                                    None => false,
+                                };
+                                at_head
+                                    || match first {
+                                        Some(first) => {
+                                            self.git.is_ancestor(worktree, first, &commit)?
+                                        }
+                                        None => false,
+                                    }
                             }
                         }
                 }
@@ -279,31 +332,30 @@ impl Conductor<'_> {
         Ok((shared, elsewhere))
     }
 
-    /// Every commit in `head`'s history that is not on main: what this
-    /// branch holds that main does not, through every parent, so a ticket
-    /// branch merged in as a second parent counts. `None` when the port
-    /// cannot say what is on main, or there are over 500.
+    /// Every commit in `head`'s history that main lacks, through every
+    /// parent, or `None` when there are over 500. A failed read
+    /// is returned as an error rather than treated as the capped fallback.
     fn branch_commits(
         &self,
         worktree: &Worktree,
         repo: &str,
         head: &CommitSha,
-    ) -> Option<Vec<CommitSha>> {
+    ) -> Result<Option<Vec<CommitSha>>, crate::ports::PortError> {
         let mut found: Vec<CommitSha> = Vec::new();
         let mut open = vec![head.clone()];
         while let Some(at) = open.pop() {
             if found.contains(&at) {
                 continue;
             }
-            if self.git.commit_on_base(repo, &at.0).ok()? {
+            if self.git.commit_on_base(repo, &at.0)? {
                 continue;
             }
             if found.len() >= 500 {
-                return None;
+                return Ok(None);
             }
-            open.extend(self.git.parents(worktree, &at).ok()?);
+            open.extend(self.git.parents(worktree, &at)?);
             found.push(at);
         }
-        Some(found)
+        Ok(Some(found))
     }
 }

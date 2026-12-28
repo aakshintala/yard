@@ -7,88 +7,88 @@ use serde::Deserialize;
 use super::{Fetch, ReadError};
 
 /// `GET <origin>/api/rounds`: the default window, 7 days.
-pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<Rounds, ReadError> {
+pub(crate) fn get(fetch: &dyn Fetch, origin: &str) -> Result<Rounds, ReadError> {
     super::read(fetch, &format!("{origin}/api/rounds"))
 }
 
 /// The fields System draws.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Rounds {
+pub(crate) struct Rounds {
     /// Tickets merged in the window.
-    pub tickets: u32,
-    pub per_ticket: Vec<Bucket>,
-    pub by_cause: Vec<Cause>,
-    pub parks: Vec<Park>,
-    pub waits: Vec<Wait>,
-    pub waits_from: i64,
-    pub held: Vec<Held>,
-    pub held_from: i64,
-    pub unseen_secs: u64,
-    pub blocked: Vec<Blocked>,
-    pub blocked_from: i64,
-    pub unassisted: Unassisted,
+    pub(crate) tickets: u32,
+    pub(crate) per_ticket: Vec<Bucket>,
+    pub(crate) by_cause: Vec<Cause>,
+    pub(crate) parks: Vec<Park>,
+    pub(crate) waits: Vec<Wait>,
+    pub(crate) waits_from: i64,
+    pub(crate) held: Vec<Held>,
+    pub(crate) held_from: i64,
+    pub(crate) unseen_secs: u64,
+    pub(crate) blocked: Vec<Blocked>,
+    pub(crate) blocked_from: i64,
+    pub(crate) unassisted: Unassisted,
 }
 
 /// Tickets with `rounds` fix rounds: `0`, `1`, `2`, `3` or `4+`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Bucket {
-    pub rounds: String,
-    pub tickets: u32,
+pub(crate) struct Bucket {
+    pub(crate) rounds: String,
+    pub(crate) tickets: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Cause {
-    pub cause: String,
+pub(crate) struct Cause {
+    pub(crate) cause: String,
     /// One decimal place.
-    pub rounds: f64,
+    pub(crate) rounds: f64,
     /// Whole percent of every fix round in the window.
-    pub share: u32,
+    pub(crate) share: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Park {
-    pub reason: String,
-    pub count: u32,
-    pub median_secs: u64,
-    pub p90_secs: u64,
-    pub repeat_share: u32,
+pub(crate) struct Park {
+    pub(crate) reason: String,
+    pub(crate) count: u32,
+    pub(crate) median_secs: u64,
+    pub(crate) p90_secs: u64,
+    pub(crate) repeat_share: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Wait {
-    pub condition: String,
-    pub opened: u32,
-    pub open_secs: u64,
-    pub peak_tickets: u32,
+pub(crate) struct Wait {
+    pub(crate) condition: String,
+    pub(crate) opened: u32,
+    pub(crate) open_secs: u64,
+    pub(crate) peak_tickets: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Held {
-    pub reason: String,
+pub(crate) struct Held {
+    pub(crate) reason: String,
     #[serde(default)]
-    pub host: Option<String>,
-    pub tickets: u32,
-    pub total_secs: u64,
-    pub median_secs: u64,
-    pub p90_secs: u64,
-    pub peak_tickets: u32,
-    pub lane_secs: u64,
+    pub(crate) host: Option<String>,
+    pub(crate) tickets: u32,
+    pub(crate) total_secs: u64,
+    pub(crate) median_secs: u64,
+    pub(crate) p90_secs: u64,
+    pub(crate) peak_tickets: u32,
+    pub(crate) lane_secs: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Blocked {
-    pub ticket: String,
-    pub title: String,
-    pub state: String,
-    pub tickets: u32,
-    pub total_secs: u64,
-    pub sole_secs: u64,
+pub(crate) struct Blocked {
+    pub(crate) ticket: String,
+    pub(crate) title: String,
+    pub(crate) state: String,
+    pub(crate) tickets: u32,
+    pub(crate) total_secs: u64,
+    pub(crate) sole_secs: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-pub struct Unassisted {
-    pub count: u32,
-    pub total: u32,
+pub(crate) struct Unassisted {
+    pub(crate) count: u32,
+    pub(crate) total: u32,
 }
 
 #[cfg(test)]

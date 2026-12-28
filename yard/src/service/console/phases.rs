@@ -19,12 +19,12 @@ use crate::types::{FindingId, JobId, TicketId, Timestamp};
 pub(super) struct Tail {
     /// The last phase's state unless it is Merged: `now` for an open
     /// ticket, `parked` or `done`.
-    pub state: &'static str,
+    pub(crate) state: &'static str,
     /// The last phase's outcome while it is `now` or `parked`.
-    pub outcome: Option<String>,
+    pub(crate) outcome: Option<String>,
     /// For a ticket in flight: the step it is at and what it is doing, drawn
     /// as a `running` step.
-    pub running: Option<(Step, String)>,
+    pub(crate) running: Option<(Step, String)>,
 }
 
 struct Phase {

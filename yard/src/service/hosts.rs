@@ -18,7 +18,7 @@ use super::{Shared, holder};
 
 /// How long past a host's lease `yard host forget` waits: longer than the
 /// supervisors' 10 s check, so every job there has stopped.
-pub const FORGET_GRACE_MS: i64 = 60_000;
+pub(crate) const FORGET_GRACE_MS: i64 = 60_000;
 
 /// The open tickets whose record matches `which`, in id order.
 fn open_where(
@@ -35,13 +35,13 @@ fn open_where(
 }
 
 /// The open tickets placed on `host`.
-pub fn placed_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
+pub(crate) fn placed_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
     open_where(store, |events| dispatcher::placed(events) == Some(host))
 }
 
 /// Every ticket that waits on `host`, placed there or not, as `ticket_waits`
 /// has it: a host check's ticket is placed elsewhere.
-pub fn waiting_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
+pub(crate) fn waiting_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
     let reason = Reason::Host.name();
     let waits = store.open_waits()?.into_iter();
     Ok(waits
@@ -59,7 +59,7 @@ fn held_up_by(store: &Store, host: &str) -> Result<BTreeSet<TicketId>, StoreErro
 }
 
 /// Every ticket, open or closed, that `yard host forget` took from `host`.
-pub fn forgotten_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
+pub(crate) fn forgotten_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
     store.forgotten_on(host)
 }
 
@@ -75,7 +75,7 @@ pub fn moved_from(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError
 /// each once, ahead of any other call: those [`forgotten_on`] it, those
 /// [`moved_from`] it, and those [`check_worktrees_left_on`] it, which come
 /// back apart too, as [`note_removed`] takes them.
-pub fn left_on(
+pub(crate) fn left_on(
     store: &Store,
     config: &Config,
     host: &str,
@@ -92,7 +92,7 @@ pub fn left_on(
 
 /// Record `ticket`'s check worktrees on `host` removed when it is one of
 /// `checked`, the second list [`left_on`] gave, once its removal is done.
-pub fn note_removed(
+pub(crate) fn note_removed(
     store: &Store,
     checked: &[TicketId],
     ticket: TicketId,
@@ -114,7 +114,7 @@ pub fn note_removed(
 /// reach, what a return left, or what was closed before closes removed them.
 /// A returned ticket keeps its own worktree where it is placed
 /// ([`keeps_worktree_on`]), so only its scratch checkout is taken there.
-pub fn check_worktrees_left_on(
+pub(crate) fn check_worktrees_left_on(
     store: &Store,
     config: &Config,
     host: &str,
@@ -144,7 +144,11 @@ pub fn check_worktrees_left_on(
 
 /// Whether `ticket` was returned and is placed on `host`: it keeps its own
 /// worktree there, so only its scratch checkout is removed from that host.
-pub fn keeps_worktree_on(store: &Store, ticket: TicketId, host: &str) -> Result<bool, StoreError> {
+pub(crate) fn keeps_worktree_on(
+    store: &Store,
+    ticket: TicketId,
+    host: &str,
+) -> Result<bool, StoreError> {
     let events = store.events(ticket)?;
     let returned = events
         .iter()
@@ -153,10 +157,10 @@ pub fn keeps_worktree_on(store: &Store, ticket: TicketId, host: &str) -> Result<
 }
 
 /// The event that records a ticket's worktrees on a host check's host gone.
-pub const CHECK_WORKTREE_REMOVED: &str = "after_merge.check_worktree_removed";
+pub(crate) const CHECK_WORKTREE_REMOVED: &str = "after_merge.check_worktree_removed";
 
 /// Record that `ticket`'s worktrees on `host` are gone, as its close would.
-pub fn check_worktree_removed(
+pub(crate) fn check_worktree_removed(
     store: &Store,
     ticket: TicketId,
     host: &str,
@@ -175,7 +179,7 @@ pub fn check_worktree_removed(
 /// started counts as down from that start when its worker was refused or a
 /// ticket is placed on it or waits on it, and shows `None` otherwise
 /// (D-59-1, D-1471-1).
-pub fn down_since(
+pub(crate) fn down_since(
     store: &Store,
     config: &Config,
     shared: &Shared,
@@ -198,7 +202,7 @@ pub fn down_since(
 /// When the review worker went down, as [`down_since`] for a host: `None`
 /// before `yard review trust-on` or while it is connected, and from
 /// `yardd`'s start while it has not connected since (D-63-1, item 2).
-pub fn review_down_since(store: &Store, shared: &Shared) -> Result<Option<i64>, StoreError> {
+pub(crate) fn review_down_since(store: &Store, shared: &Shared) -> Result<Option<i64>, StoreError> {
     if !store.review_trusted()? || shared.workers.get(REVIEW_WORKER).is_some() {
         return Ok(None);
     }
@@ -230,7 +234,7 @@ pub fn lease_end(config: &Config, shared: &Shared, host: &str) -> i64 {
 /// user (`split` false, D-1254-1), sent none with the field, or sent none in
 /// this run. There a job is the worker's user and can write the lease file
 /// its supervisor reads (worker.md section 7), so it may outlive the lease.
-pub fn stop_while_down(
+pub(crate) fn stop_while_down(
     config: &Config,
     shared: &Shared,
     host: &str,
@@ -258,7 +262,7 @@ pub fn stop_while_down(
 /// A job stop's outcome `stopped`, with a host whose worker is not
 /// connected judged by [`stop_while_down`] at `now`; its refusal is the
 /// runner's error.
-pub fn stop_or_lease(
+pub(crate) fn stop_or_lease(
     stopped: Result<crate::cli::JobStop, ConductorError>,
     config: &Config,
     shared: &Shared,
@@ -280,7 +284,7 @@ pub fn stop_or_lease(
 }
 
 /// Whether `host` has been down past `host_alert_secs` at `now`.
-pub fn alerting(config: &Config, down_since: Option<i64>, now: i64) -> bool {
+pub(crate) fn alerting(config: &Config, down_since: Option<i64>, now: i64) -> bool {
     down_since.is_some_and(|at| now - at >= config.service.host_alert_secs as i64 * 1000)
 }
 
@@ -433,7 +437,7 @@ fn tell_refused(
 /// every open ticket placed on `host` parks with `host_lost`, its claim by
 /// `host`'s passes is released, and every job `yardd` holds unfinished there
 /// ends. Returns the tickets it parked.
-pub fn forget(
+pub(crate) fn forget(
     store: &Store,
     config: &Config,
     shared: &Shared,

@@ -111,13 +111,13 @@ impl ParkRouting {
     /// The role that triages `repo`'s imported issues, as
     /// `Config::repo_triage` resolved it; `triage` for a repo the config
     /// does not name (D-741-1).
-    pub fn repo_triage(&self, repo: &str) -> &str {
+    pub(crate) fn repo_triage(&self, repo: &str) -> &str {
         self.repo_triage.get(repo).unwrap_or(&self.triage)
     }
 
     /// The role that owns `repo`: its `[repos.<name>] role`, else the role
     /// that triages it.
-    pub fn repo_role(&self, repo: &str) -> &str {
+    pub(crate) fn repo_role(&self, repo: &str) -> &str {
         match self.repo_roles.get(repo) {
             Some(role) => role,
             None => self.repo_triage(repo),
@@ -173,7 +173,7 @@ impl ParkRouting {
     /// `kind`, then the same rule as any park (`docs/design/pipeline.md`,
     /// section 2). The one routing [`Store::park_taker`](super::super::Store::park_taker) and
     /// `yard config check` share.
-    pub fn taker(
+    pub(crate) fn taker(
         &self,
         reason: &str,
         filed_by: Option<&str>,

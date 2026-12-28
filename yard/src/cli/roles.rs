@@ -12,7 +12,7 @@ mod charter;
 
 /// The `role` commands `execute_store_on` leaves to this file: a role is
 /// added or removed by the service, and a charter edit is applied here.
-pub fn role_rest(
+pub(crate) fn role_rest(
     command: &RoleCommand,
     store: &Store,
     config: &Config,
@@ -31,7 +31,7 @@ pub fn role_rest(
 
 impl RoleCommand {
     /// The name a `role` command claims with `--by`, held to the caller's.
-    pub fn claimed(&self) -> Option<&str> {
+    pub(crate) fn claimed(&self) -> Option<&str> {
         match self {
             Self::Mark { by, .. }
             | Self::Picture { by, .. }
@@ -46,7 +46,7 @@ impl RoleCommand {
 /// The `by` of a command whose record carries one: `ack`, `unpark`,
 /// `adopt`, `answer`, `settle`, `ticket close`, `ticket tier`, `ticket edit`,
 /// `ticket priority`, `miss` and `session record`.
-pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
+pub(crate) fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     match command {
         Command::Edit(PostEditArgs { by, .. })
         | Command::Miss(MissArgs { by, .. })
