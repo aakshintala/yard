@@ -215,6 +215,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Shelf { .. }
         | Command::Search(crate::cli::SearchArgs { .. })
         | Command::Query(_)
+        | Command::Page { .. }
         | Command::Find(_)
         | Command::Activation { .. }
         | Command::Improve { .. }

@@ -186,6 +186,13 @@ pub struct CardArgs {
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum PageCommand {
+    /// Validate a page and print its text form without running queries.
+    Check { file: PathBuf },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CardCommand {
     /// Run the checks `yard post --card` runs on a card file, posting
     /// nothing, and print the card's text form.

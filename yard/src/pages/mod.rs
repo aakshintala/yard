@@ -224,6 +224,55 @@ pub struct Refusal {
     pub reason: String,
 }
 
+/// Render the validated page without executing or printing its SQL.
+pub fn plain_text(page: &Page) -> String {
+    fn render(value: &serde_json::Value, lines: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                if let Some(query) = map.get("query").and_then(|v| v.as_str()) {
+                    lines.push(format!("Filled by query: {query}"));
+                }
+                for (key, value) in map {
+                    if key == "query" || key == "type" {
+                        continue;
+                    }
+                    if value.is_object() || value.is_array() {
+                        render(value, lines);
+                    } else if !value.is_null() {
+                        let text = value
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| value.to_string());
+                        lines.push(format!("{key}: {text}"));
+                    }
+                }
+            }
+            serde_json::Value::Array(values) => {
+                for value in values {
+                    render(value, lines);
+                }
+            }
+            _ => lines.push(
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| value.to_string()),
+            ),
+        }
+    }
+    let mut lines = vec![page.title.clone()];
+    if let Some(note) = &page.note {
+        lines.push(note.clone());
+    }
+    for part in &page.parts {
+        render(
+            &serde_json::to_value(part).expect("page parts serialize"),
+            &mut lines,
+        );
+    }
+    lines.join("\n")
+}
+
 /// Parse and validate a page without evaluating its queries.
 pub fn parse(input: &[u8]) -> Result<Page, Vec<Refusal>> {
     if input.len() > 512 * 1024 {
@@ -593,6 +642,22 @@ fn validate_parts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn text_form_includes_written_figures_and_query_names() {
+        let input = br#"{"v":1,"title":"Spending","queries":{"cost":"SELECT 1"},"parts":[{"type":"text","text":"Report"},{"type":"stats","items":[{"label":"Total","value":{"query":"cost","column":"amount"}}]},{"type":"bar_chart","id":"written","bars":[{"name":"A","value":12}]}]}"#;
+        let text = plain_text(&parse(input).unwrap());
+        for expected in [
+            "Spending",
+            "Report",
+            "Total",
+            "Filled by query: cost",
+            "A",
+            "12",
+        ] {
+            assert!(text.contains(expected), "{text}");
+        }
+        assert!(!text.contains("SELECT"));
+    }
     #[test]
     fn shared_examples() {
         let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages");
