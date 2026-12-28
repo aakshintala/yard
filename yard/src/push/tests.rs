@@ -259,6 +259,71 @@ fn a_question_to_the_owner_sends_the_role_the_title_and_the_thread_to_every_devi
     assert_eq!(device.last_sent_at, Some(bench.clock.now()));
 }
 
+#[test]
+fn revoking_a_passkey_stops_sending_to_its_device() {
+    let mut bench = bench("revoked-passkey");
+    let enroll = |code: &str, label: &str| {
+        bench
+            .store
+            .new_enrolment(code, label, Timestamp(2_000_000), OWNER)
+            .unwrap();
+        bench
+            .store
+            .finish_enrolment(code, code, "{}", 0)
+            .unwrap()
+            .unwrap()
+    };
+    let phone_key = enroll("phone", "phone");
+    let laptop_key = enroll("laptop", "laptop");
+    let phone = bench.device(1);
+    let laptop = bench.device(2);
+    bench
+        .store
+        .bind_push_device(phone.id, phone_key.id)
+        .unwrap();
+    bench
+        .store
+        .bind_push_device(laptop.id, laptop_key.id)
+        .unwrap();
+    let legacy = bench.device(3);
+    assert!(
+        bench
+            .store
+            .revoke_owner_credential(phone_key.id, OWNER)
+            .unwrap()
+    );
+    assert!(bench.store.push_device(legacy.id).unwrap().is_none());
+    let removals = bench
+        .store
+        .audit_rows()
+        .unwrap()
+        .into_iter()
+        .filter(|(_, action, _)| action == "push.removed")
+        .count();
+    assert_eq!(removals, 2);
+    let later_legacy = bench.device(4);
+    assert!(
+        !bench
+            .store
+            .revoke_owner_credential(phone_key.id, OWNER)
+            .unwrap()
+    );
+    assert!(bench.store.push_device(later_legacy.id).unwrap().is_some());
+    bench
+        .store
+        .remove_push_device(later_legacy.id, OWNER, "test")
+        .unwrap();
+    bench.post("surveyor", OWNER, PostKind::Question, None, "A question");
+    let got = bench.tick();
+    let endpoints: Vec<_> = got.iter().map(|send| send.endpoint.as_str()).collect();
+    assert_eq!(
+        endpoints,
+        vec![laptop.endpoint.as_str()],
+        "revoked device {} must not receive a push",
+        phone.endpoint
+    );
+}
+
 /// A long title is cut at 120 bytes, at a character's edge.
 #[test]
 fn a_title_is_cut_at_120_bytes() {

@@ -579,6 +579,21 @@ impl Git for LiveGit {
         self.push_empty_commit(worktree, on)
     }
 
+    fn conflicts_with_main(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<bool, PortError> {
+        let path = &worktree.path;
+        let _clone = self.lock_clone_of(worktree)?;
+        self.git(path, &["fetch", "--quiet", REMOTE, &self.main])?;
+        let main = CommitSha(format!("refs/remotes/{REMOTE}/{}", self.main));
+        Ok(!self
+            .merge_tree(worktree, commit, &main)?
+            .conflicted
+            .is_empty())
+    }
+
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError> {
         let path = &worktree.path;
         {
