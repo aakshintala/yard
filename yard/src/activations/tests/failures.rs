@@ -498,6 +498,26 @@ fn a_post_answered_before_the_failure_raises_no_alert_and_restarts_nothing() {
     assert_eq!(h.rows().len(), 1);
 }
 
+#[test]
+fn an_answered_post_timeout_restarts() {
+    let control = harness("");
+    control.post("surveyor", ROLE, PostKind::Post, None);
+    control.jobs.hold(true);
+    let [first] = control.tick().try_into().unwrap();
+    control.store.end_activation(first, Exit::Timeout, &Ended::default()).unwrap();
+    assert_eq!(control.rows().iter().filter(|row| row.retry_of == Some(first)).count(), 1);
+
+    let h = harness("");
+    let root = h.post("surveyor", ROLE, PostKind::Post, None);
+    h.jobs.hold(true);
+    let [first] = h.tick().try_into().unwrap();
+    h.post(ROLE, "", PostKind::Post, Some(root));
+    h.store.end_activation(first, Exit::Timeout, &Ended::default()).unwrap();
+    assert_eq!(h.row(first).end_reason, Some(EndReason::Timeout));
+    let retries: Vec<_> = h.rows().into_iter().filter(|row| row.retry_of == Some(first)).collect();
+    assert_eq!(retries.len(), 1, "answered post timeout should restart");
+}
+
 /// D-1075-1: a ticket closed while the first activation runs gets no
 /// restart when it fails.
 #[test]
