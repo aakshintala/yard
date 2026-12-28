@@ -2,6 +2,8 @@
 
 Status: draft 3, 2026-12-02. Makes spec 4.6 ("the owner signs in with a passkey; each role and each lane gets its own token; lanes run as their own Unix user") buildable. Items marked UNVERIFIED are claims nobody has checked.
 
+Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The unbuilt plans for a Mac as yard’s only home, browser and QR sign-in, and one GitHub App per install are not planned. Role accounts are still being built.
+
 ## 0. The one rule
 
 `yardd` decides who is asking, from a credential, never from an argument. Every request resolves to one actor before it runs. The actor is written into every record the request makes. A socket anyone in its group can open, with `--by`, `--holder` and `--from` as text the caller types, would let any process act as anyone.

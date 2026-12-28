@@ -2,6 +2,8 @@
 
 Status: proposal, 2026-12-02. Makes spec 4.9 real.
 
+Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The unbuilt plan for updating from public releases (section 9a) is not planned.
+
 ## The problem
 
 `yardd` runs every conductor pass on `[service] host`. A pass calls four ports. Two of them touch the lane's disk: `Git` (worktree, commit, push, merge main) and `JobRunner` (each job runs `yard supervise` in the worktree). Today both are in-process adapters, so a lane can only run on yardd's host. `yard run --host` with `--direct` can run a pass elsewhere, but that needs the database file, which breaks the single-writer rule.
