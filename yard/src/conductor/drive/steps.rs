@@ -603,11 +603,18 @@ impl Conductor<'_> {
             .filter(|failure| !build_failed.contains(failure))
             .cloned()
             .collect();
-        let lacks = self.lacks_fix(
+        let mut lacks = self.lacks_fix(
             ticket,
             need(&facts.pushed, "a pushed commit")?,
             &flake_failures,
         )?;
+        // A gate's failure or a cancelled run's is no sighting here either
+        // (D-2569-1).
+        if !lacks.is_empty() {
+            let pushed = need(&facts.pushed, "a pushed commit")?;
+            let sightable = self.sightable(ticket, pushed, &flake_failures)?;
+            lacks = self.lacks_fix(ticket, pushed, &sightable)?;
+        }
         if !lacks.is_empty() {
             self.store.reopen_failed_flakes_with_lacks(
                 ticket.id,

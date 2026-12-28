@@ -1099,11 +1099,9 @@ fn failed_again_after_merge(world: &World, failed_on_m1: &str) -> TicketId {
     ticket
 }
 
-/// A fix merged after this head was made cannot have caused its CI failure.
-#[test]
-fn a_failure_on_a_head_older_than_the_merged_flake_fix_does_not_reopen_it() {
-    let world = World::new();
-    let ticket = failed_again_after_merge(&world, "widgets::count");
+/// A closed flake ticket for `widgets::count` whose fix merged as
+/// `fix-commit`.
+fn closed_flake_with_fix(world: &World) -> TicketId {
     let flake = NewTicket {
         github_issue: None,
         repo: REPO.to_string(),
@@ -1127,6 +1125,16 @@ fn a_failure_on_a_head_older_than_the_merged_flake_fix_does_not_reopen_it() {
         .unwrap();
     world.store.close_ticket(flake).unwrap();
 
+    flake
+}
+
+/// A fix merged after this head was made cannot have caused its CI failure.
+#[test]
+fn a_failure_on_a_head_older_than_the_merged_flake_fix_does_not_reopen_it() {
+    let world = World::new();
+    let ticket = failed_again_after_merge(&world, "widgets::count");
+    let flake = closed_flake_with_fix(&world);
+
     world.run(ticket);
 
     assert_eq!(
@@ -1145,32 +1153,34 @@ fn a_failure_on_a_head_older_than_the_merged_flake_fix_does_not_reopen_it() {
     );
 }
 
+/// A cancelled run's failure is no sighting of the flake whose fix the
+/// head lacks, so the repeat goes to the fix (D-2569-1).
+#[test]
+fn a_cancelled_failure_on_a_head_lacking_the_flake_fix_is_no_sighting() {
+    let world = World::new();
+    let ticket = failed_again_after_merge(&world, "widgets::count");
+    world
+        .code_host
+        .add_job_failure(&sha("m1"), "CI/test", &["widgets::count"], true);
+    let flake = closed_flake_with_fix(&world);
+
+    world.run(ticket);
+
+    assert!(payloads(&world, flake, "flake.sighted").is_empty());
+    assert_eq!(
+        payloads(&world, ticket, "wait_ci.merged_main_before_rerun").len(),
+        1
+    );
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+}
+
 #[test]
 fn a_failure_on_a_head_containing_the_flake_fix_reopens_it() {
     let world = World::new();
     let ticket = failed_again_after_merge(&world, "widgets::count");
     // The failed head is a later descendant, not the fix commit itself.
     world.git.add_commit("m1", "fix-commit");
-    let flake = NewTicket {
-        github_issue: None,
-        repo: REPO.to_string(),
-        title: "Flaky test: widgets::count".to_string(),
-        body: String::new(),
-        kind: TicketKind::Bug,
-        internal: false,
-        blocked_by: Vec::new(),
-        tier: Tier::Normal,
-    };
-    let flake = world.store.new_ticket(&flake).unwrap().id;
-    world
-        .store
-        .append_event(
-            flake,
-            "merge.done",
-            &serde_json::json!({"pr": 42, "commit": "fix-commit"}),
-        )
-        .unwrap();
-    world.store.close_ticket(flake).unwrap();
+    let flake = closed_flake_with_fix(&world);
     world.run(ticket);
     assert_eq!(world.store.ticket(flake).unwrap().state, TicketState::Open);
     assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
