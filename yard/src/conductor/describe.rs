@@ -54,13 +54,25 @@ pub struct Parts<'a> {
 impl Parts<'_> {
     /// The `CHANGED:` block as shown: the edit, else the handoff's.
     fn changed_block(&self) -> String {
-        (self.changed_edit.clone()).unwrap_or_else(|| block(&self.changed))
+        edited(&self.changed_edit).unwrap_or_else(|| block(&self.changed))
     }
 
     fn check_block(&self) -> String {
-        (self.check_edit.clone()).unwrap_or_else(|| block(&self.check))
+        edited(&self.check_edit).unwrap_or_else(|| block(&self.check))
     }
 }
+
+/// An edit as the body shows it: an emptied section holds [`EMPTIED`], so
+/// its heading stays for the next write to read.
+fn edited(edit: &Option<String>) -> Option<String> {
+    edit.as_ref().map(|text| match text.is_empty() {
+        true => EMPTIED.to_string(),
+        false => text.clone(),
+    })
+}
+
+/// What stands, unseen, in a section emptied on the pull request.
+const EMPTIED: &str = "<!-- emptied on the pull request -->";
 
 /// A handoff's block as the body shows it; "" with none.
 pub fn block(lines: &Option<Vec<String>>) -> String {
@@ -161,8 +173,12 @@ pub fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
 /// as in the body, so only the link line closes an issue, and no branch
 /// commit's message reaches main's log.
 pub fn squash_message(template: &PrTemplate, parts: &Parts<'_>) -> String {
+    // An emptied section has nothing for main's log.
     let text = |text: String| Part {
-        text,
+        text: match text == EMPTIED {
+            true => String::new(),
+            false => text,
+        },
         headless: false,
     };
     template.keeping(&["link", "changed", "check"]).fill(

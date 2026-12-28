@@ -167,7 +167,8 @@ impl PrTemplate {
     /// What `body` holds now under the heading this template puts over
     /// `{name}`, up to the next heading of that level or above. `None` when
     /// the template does not give the part a section of its own, or `body`
-    /// has no such heading or nothing under it.
+    /// has no such heading; "" when nothing is under it. A heading inside a
+    /// fenced code block is code, not a heading.
     pub fn section_in(&self, body: &str, name: &str) -> Option<String> {
         let blank = |line: &&Vec<Piece>| {
             line.iter()
@@ -186,17 +187,20 @@ impl PrTemplate {
             heading(next)?;
         }
         let level = |line: &str| line.len() - line.trim_start_matches('#').len();
-        let mut lines = body.lines().map(str::trim_end);
-        lines.find(|line| *line == title)?;
-        let section: Vec<&str> = lines
-            .take_while(|line| {
-                let found = level(line);
-                !(found > 0 && found <= level(&title) && line[found..].starts_with(' '))
+        let lines: Vec<&str> = body.lines().map(str::trim_end).collect();
+        let code = fenced(&lines);
+        let from = (0..lines.len()).find(|&at| !code[at] && lines[at] == title)? + 1;
+        let to = (from..lines.len())
+            .find(|&at| {
+                let found = level(lines[at]);
+                !code[at]
+                    && found > 0
+                    && found <= level(&title)
+                    && lines[at][found..].starts_with(' ')
             })
-            .collect();
-        let section = section.join("\n");
-        let section = section.trim_start_matches('\n').trim_end();
-        (!section.is_empty()).then(|| section.to_string())
+            .unwrap_or(lines.len());
+        let section = lines[from..to].join("\n");
+        Some(section.trim_start_matches('\n').trim_end().to_string())
     }
 
     /// The body, each placeholder given its part's text by `part`. A line
@@ -297,6 +301,41 @@ impl PrTemplate {
         }
         out.join("\n")
     }
+}
+
+/// A line's fence: its character, its length and what follows it.
+fn fence(line: &str) -> Option<(char, usize, &str)> {
+    let text = line.trim_start_matches(' ');
+    let mark = text.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let rest = text.trim_start_matches(mark);
+    let length = text.len() - rest.len();
+    (line.len() - text.len() <= 3 && length >= 3).then_some((mark, length, rest))
+}
+
+/// Which of `lines` are part of a fenced code block, its fences included.
+/// A fence that nothing closes opens none, so a stray one cannot carry a
+/// section on over the rest of the body.
+fn fenced(lines: &[&str]) -> Vec<bool> {
+    let mut code = vec![false; lines.len()];
+    let mut at = 0;
+    while at < lines.len() {
+        // A backtick after backticks makes the line inline code.
+        let open = fence(lines[at]).filter(|(mark, _, rest)| !(*mark == '`' && rest.contains('`')));
+        let close = open.and_then(|(mark, length, _)| {
+            (at + 1..lines.len()).find(|&end| {
+                fence(lines[end])
+                    .is_some_and(|(m, l, rest)| m == mark && l >= length && rest.is_empty())
+            })
+        });
+        match close {
+            Some(end) => {
+                code[at..=end].fill(true);
+                at = end + 1;
+            }
+            None => at += 1,
+        }
+    }
+    code
 }
 
 fn text_of(index: usize, text: &str, unlink: &impl Fn(&str) -> String) -> String {

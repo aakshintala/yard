@@ -731,12 +731,7 @@ impl Conductor<'_> {
                 return None;
             }
             let text: &str = newest.as_ref().map_or("", |handoff| handoff.text(field));
-            let lines: Vec<String> = text
-                .lines()
-                .filter(|line| !line.trim().is_empty())
-                .map(str::to_string)
-                .collect();
-            (!lines.is_empty()).then_some(lines)
+            block_lines(text)
         };
         let weakened = lines("weakened")
             .filter(|lines| !(lines.len() == 1 && lines[0].trim().eq_ignore_ascii_case("none")));
@@ -805,20 +800,36 @@ impl Conductor<'_> {
         let (mut changed_edit, mut check_edit) = (None, None);
         // A PR that cannot be read is written as if nobody had edited it.
         if let Some(pr) = open
-            && let Some(last) = self.store.pr_written(ticket.id)?
             && let Ok(Some(body)) = self
                 .code_host
                 .for_ticket(ticket.id)
                 .pr_body(&ticket.repo, pr)
         {
             let template = self.started().pr_template();
-            let kept = |name: &str, new: &str, last: &str| {
-                (new == last)
-                    .then(|| template.section_in(&body, name))
-                    .flatten()
+            let last = self.store.pr_written(ticket.id)?;
+            // A PR written before yardd kept what it wrote: a section that
+            // is no handoff's was edited.
+            let earlier = match last {
+                Some(_) => Vec::new(),
+                None => self.store.author_handoffs(ticket.id)?,
             };
-            changed_edit = kept("changed", &written.changed, &last.changed);
-            check_edit = kept("check", &written.check, &last.check);
+            let kept = |name: &str, new: &str, last: Option<&String>| {
+                let section = template.section_in(&body, name)?;
+                let stands = match last {
+                    Some(last) => new == last,
+                    None => !earlier.iter().any(|handoff| {
+                        let block = describe::block(&block_lines(handoff.text(name)));
+                        !block.is_empty() && section == describe::unlink_closing(&block).trim_end()
+                    }),
+                };
+                stands.then_some(section)
+            };
+            changed_edit = kept(
+                "changed",
+                &written.changed,
+                last.as_ref().map(|l| &l.changed),
+            );
+            check_edit = kept("check", &written.check, last.as_ref().map(|l| &l.check));
         }
         Ok(make(
             ticket,
@@ -1168,4 +1179,14 @@ fn kept_save(events: &[EventRow]) -> Option<CommitSha> {
     let saved = events.iter().rev().find(|event| event.name == WIP_SAVED)?;
     let commit = saved.payload["commit"].as_str()?;
     (saved.payload["kept"] == true).then(|| CommitSha(commit.into()))
+}
+
+/// A handoff field's lines that say something.
+fn block_lines(text: &str) -> Option<Vec<String>> {
+    let lines: Vec<String> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(str::to_string)
+        .collect();
+    (!lines.is_empty()).then_some(lines)
 }

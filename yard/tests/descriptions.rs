@@ -685,3 +685,51 @@ fn a_later_done_handoff_with_new_text_replaces_the_edit() {
     assert!(body.contains("- A fourth item is never stored."), "{body}");
     assert!(!body.contains("Corrected by hand."), "{body}");
 }
+
+#[test]
+fn a_section_emptied_on_the_pr_stays_empty() {
+    let world = World::new("handemptied");
+    let ticket = world.ticket(TICKET, None);
+    world.build_says(ticket, CHANGED, CHECK);
+    world.code_host.open_with(CheckState::Pending);
+    world.run(ticket);
+    let emptied = world.body().replace(CHANGED, "");
+    world.code_host.set_pr_body(REPO, PR, &emptied).unwrap();
+
+    let passed = FakeCodeHost::snapshot(&CommitSha("c1".to_string()), CheckState::Passed);
+    world.code_host.set_pr(PR, passed).unwrap();
+    world.run(ticket);
+
+    let body = world.body();
+    assert!(body.contains("## What changed"), "{body}");
+    let squashed = world.code_host.squashes()[0].1.message.clone();
+    assert!(!squashed.contains("## What changed"), "{squashed}");
+    assert!(squashed.contains("widget_full"), "{squashed}");
+    for text in [body, squashed] {
+        assert!(!text.contains("with an error"), "{text}");
+    }
+}
+
+#[test]
+fn a_fenced_heading_is_part_of_the_edited_section() {
+    let template = PrTemplate::default();
+    let edit = "Run:\n\n```text\n## Expected output\nok\n```\n\nThen look.";
+    let body = format!("## How to check\n\n{edit}\n\n## Left out\n\nNothing.");
+    assert_eq!(template.section_in(&body, "check").as_deref(), Some(edit));
+}
+
+#[test]
+fn an_edit_on_a_pr_with_no_record_of_what_was_written_stays() {
+    let world = World::new("handunrecorded");
+    let ticket = edited_while_waiting(&world);
+    // As an upgrade finds it: the PR is open and nothing was kept for it.
+    let db = rusqlite::Connection::open(world.passes.join("yard.db")).unwrap();
+    db.execute("DELETE FROM pr_written", []).unwrap();
+
+    let passed = FakeCodeHost::snapshot(&CommitSha("c1".to_string()), CheckState::Passed);
+    world.code_host.set_pr(PR, passed).unwrap();
+    world.run(ticket);
+
+    let squashed = world.code_host.squashes()[0].1.message.clone();
+    assert!(squashed.contains("- Corrected by hand."), "{squashed}");
+}
