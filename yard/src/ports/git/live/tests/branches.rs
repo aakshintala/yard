@@ -391,6 +391,48 @@ fn deleting_the_remote_branch_removes_it_and_one_already_gone_is_success() {
 }
 
 #[test]
+fn a_branch_advanced_after_inspection_is_kept() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
+    let other = sandbox.checkout("other");
+    sandbox.run(&other, &["switch", "--quiet", "yard/t-7"]);
+    sandbox.write(&other, "new", "new work\n");
+    sandbox.run(&other, &["add", "new"]);
+    sandbox.run(&other, &["commit", "--quiet", "-m", "new work"]);
+    sandbox.run(
+        &other,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/new-work"],
+    );
+    let remote = sandbox.root.join("remote.git");
+    let new_head = sandbox.run(&remote, &["rev-parse", "refs/heads/new-work"]);
+    // Serve the inspected old head, then advance it before ls-remote returns.
+    let upload = sandbox.root.join("upload-pack");
+    let marker = sandbox.root.join("advance-once");
+    fs::write(&marker, "").unwrap();
+    fs::write(&upload, format!("#!/bin/sh\ngit-upload-pack \"$@\"\nif test -f '{}'; then rm '{}'; git --git-dir='{}' update-ref refs/heads/yard/t-7 {}; fi\n", marker.display(), marker.display(), remote.display(), new_head)).unwrap();
+    fs::set_permissions(&upload, fs::Permissions::from_mode(0o755)).unwrap();
+    let clone = sandbox.git.clones.join(REPO);
+    sandbox.run(
+        &clone,
+        &[
+            "config",
+            "remote.origin.uploadpack",
+            upload.to_str().unwrap(),
+        ],
+    );
+
+    let result = sandbox.git.delete_branch(REPO, TICKET, None);
+    let remaining = sandbox.run(&remote, &["branch", "--list", "yard/t-7"]);
+    assert_eq!(
+        remaining, "yard/t-7",
+        "new head {new_head} was deleted; result: {result:?}"
+    );
+    assert!(result.is_err(), "close unexpectedly succeeded: {result:?}");
+    assert_eq!(sandbox.remote_head("yard/t-7"), new_head);
+}
+
+#[test]
 fn an_imported_branch_is_deleted_though_no_worktree_was_ever_made() {
     let sandbox = Sandbox::new();
     let other = sandbox.checkout("other");
