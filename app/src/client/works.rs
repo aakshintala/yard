@@ -13,16 +13,16 @@ use super::{Fetch, Method, NoAnswer};
 
 /// A channel the console opened: its slug, and the console's own words.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Opened {
-    pub slug: String,
-    pub text: String,
+pub(crate) struct Opened {
+    pub(crate) slug: String,
+    pub(crate) text: String,
     /// An earlier send had already made it, with what that one sent ([`open`]).
-    pub found: bool,
+    pub(crate) found: bool,
 }
 
 /// The slug the console makes from `name`: lower case, runs of other characters to `-`. Used only
 /// when an answer leaves its `slug` out.
-pub fn slug_of(name: &str) -> String {
+pub(crate) fn slug_of(name: &str) -> String {
     let mut slug = String::new();
     for c in name.trim().chars().flat_map(char::to_lowercase) {
         if c.is_ascii_lowercase() || c.is_ascii_digit() {
@@ -37,7 +37,7 @@ pub fn slug_of(name: &str) -> String {
 /// Opens the channel `name` holding `scope`. `again` marks a send made after one that got no
 /// answer: a 409 slug conflict then means the first send made the channel, so it is an `Opened`
 /// with the console's slug, not a refusal (D-309-1).
-pub fn open(
+pub(crate) fn open(
     fetch: &dyn Fetch,
     origin: &str,
     name: &str,
@@ -75,9 +75,9 @@ pub fn open(
 
 /// What an edit changes: a field left `None` stays as it is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Change {
-    pub name: Option<String>,
-    pub scope: Option<String>,
+pub(crate) struct Change {
+    pub(crate) name: Option<String>,
+    pub(crate) scope: Option<String>,
 }
 
 impl Change {
@@ -93,7 +93,7 @@ impl Change {
     }
 
     /// Writes the change into the nav's row of the channel.
-    pub fn apply(&self, work: &mut nav::Work) {
+    pub(crate) fn apply(&self, work: &mut nav::Work) {
         if let Some(name) = &self.name {
             work.name.clone_from(name);
         }
@@ -103,14 +103,14 @@ impl Change {
     }
 
     /// Whether the channel the nav gives already holds all of the change.
-    pub fn is_in(&self, work: &nav::Work) -> bool {
+    pub(crate) fn is_in(&self, work: &nav::Work) -> bool {
         self.name.as_ref().is_none_or(|n| *n == work.name)
             && self.scope.as_ref().is_none_or(|s| *s == work.scope)
     }
 }
 
 /// Changes the channel `slug` (`POST /api/works/{slug}`), a session write.
-pub fn edit(
+pub(crate) fn edit(
     fetch: &dyn Fetch,
     origin: &str,
     slug: &str,

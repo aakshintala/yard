@@ -48,11 +48,16 @@ fn a_new_request_needs_a_new_reply_before_failure_is_settled() {
                 // A later writer is follow-up, not the initiating cutoff.
                 h.clock.advance(Duration::from_secs(1));
                 h.post("owner", ROLE, PostKind::Post, Some(root));
-                h.store
-                    .end_activation(run, exit, &Default::default())
-                    .unwrap();
-                assert!(!h.rows().iter().any(|row| row.retry_of == Some(run)));
-                assert!(h.alerts().is_empty());
+                if matches!(exit, crate::store::Exit::Timeout) {
+                    // A reply is not a settled declaration on a timeout.
+                    fail_twice(&h, run, exit);
+                } else {
+                    h.store
+                        .end_activation(run, exit, &Default::default())
+                        .unwrap();
+                    assert!(!h.rows().iter().any(|row| row.retry_of == Some(run)));
+                    assert!(h.alerts().is_empty());
+                }
             } else {
                 fail_twice(&h, run, exit);
             }

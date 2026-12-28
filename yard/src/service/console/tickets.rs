@@ -13,7 +13,7 @@ use words::{capitalised, current, derived, doing, park_words, position, stop};
 pub(crate) use words::{doing_of, step_of, step_text};
 
 use body::other_sections;
-pub use body::{done_when, heading, intro, section};
+pub(crate) use body::{done_when, heading, intro, section};
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -37,7 +37,7 @@ const CLOSES: [&str; 2] = ["after_merge.done", "close.requested"];
 
 /// Midnight, in the owner's time zone (that of the store's clock), of the day
 /// the store's `now` is in: "today" starts here.
-pub fn start_of_day(store: &Store) -> Timestamp {
+pub(crate) fn start_of_day(store: &Store) -> Timestamp {
     store.today().start
 }
 
@@ -151,13 +151,13 @@ fn read(store: &Store, ticket: Ticket, ready: &[TicketId]) -> Result<Read, Store
 }
 
 /// The closed tickets one `GET /api/tickets?state=closed` page holds.
-pub const CLOSED_PAGE: usize = 50;
+pub(crate) const CLOSED_PAGE: usize = 50;
 
 /// What `GET /api/tickets` lists: the open tickets, or one page of the
 /// closed ones newest closed first, from after `before` (D-1189-1), of
 /// every repository or of `repo` (`owner/name`) alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Filter {
+pub(crate) enum Filter {
     Open,
     Closed {
         before: Option<TicketId>,
@@ -169,7 +169,7 @@ impl Filter {
     /// The filter of a query string: none, `state=open`, or `state=closed`
     /// with an optional `before=t-<n>` and `repo=<owner/name>`. `None` for
     /// any other key or value.
-    pub fn parse(query: &str) -> Option<Filter> {
+    pub(crate) fn parse(query: &str) -> Option<Filter> {
         let (mut state, mut before, mut repo) = (None, None, None);
         for pair in query.split('&').filter(|pair| !pair.is_empty()) {
             match pair.split_once('=')? {
@@ -210,7 +210,7 @@ fn read_open(store: &Store) -> Result<Vec<Read>, StoreError> {
 /// with the fields the Tickets place draws, filters and sorts by (D-713-1,
 /// D-1189-1). A closed page carries `next_before`, the cursor of the page
 /// after it, null on the last. `None` when `before` names no closed ticket.
-pub fn list(store: &Store, filter: Filter) -> Result<Option<Value>, StoreError> {
+pub(crate) fn list(store: &Store, filter: Filter) -> Result<Option<Value>, StoreError> {
     let (reads, next_before) = match filter {
         Filter::Open => (read_open(store)?, None),
         Filter::Closed { before, ref repo } => {
@@ -358,7 +358,7 @@ fn state_of(store: &Store, ticket: Ticket) -> Result<&'static str, StoreError> {
 /// `merging` on `GET /api/system`: the tickets in flight at the merge step
 /// (`now`), and those at the CI wait that would go to it once CI passes on
 /// their head (`waiting`): every review approves, as after a merge of main.
-pub fn merging(store: &Store) -> Result<Value, StoreError> {
+pub(crate) fn merging(store: &Store) -> Result<Value, StoreError> {
     let (mut now, mut waiting) = (0, 0);
     // Open tickets only: a closed one is never in flight, and reading every
     // closed ticket's history was most of `GET /api/system` (t-1189).
@@ -410,7 +410,7 @@ type Row<'a> = (
 /// Amendment 23, D-489-1). A parked row also carries `park`, `{reason,
 /// cause}`: the reason in words and the park alert's Cause (D-304-3); the
 /// others carry null.
-pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
+pub(crate) fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
     let mut rows: Vec<Row<'_>> = Vec::new();
     let mut parked = std::collections::BTreeSet::new();
     // The kind of a wait on the owner is the decision kind's word, not the
@@ -486,7 +486,7 @@ pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
 /// group"): the name of its piece of work when it has one; else the words of
 /// its title before its number, when the title reads `<words> <n>: <rest>`;
 /// else its repo's name.
-pub fn group(store: &Store, ticket: &Ticket) -> Result<String, StoreError> {
+pub(crate) fn group(store: &Store, ticket: &Ticket) -> Result<String, StoreError> {
     if let Some(work) = store.ticket_work(ticket.id)? {
         return Ok(work.name);
     }
@@ -511,7 +511,7 @@ fn title_group(title: &str) -> Option<&str> {
 /// running or a lane held and not parked. `step` is where it is in words;
 /// `since` is when its newest job still running started, else its newest
 /// run, else its last record.
-pub fn running(
+pub(crate) fn running(
     store: &Store,
     ticket: TicketId,
     host: &str,
@@ -545,7 +545,11 @@ pub fn running(
 
 /// `GET /api/tickets/{id}`; `None` for a ticket the store does not have. Any
 /// ticket it has is shown, listed or not.
-pub fn one(store: &Store, models: &Models, id: TicketId) -> Result<Option<Value>, StoreError> {
+pub(crate) fn one(
+    store: &Store,
+    models: &Models,
+    id: TicketId,
+) -> Result<Option<Value>, StoreError> {
     let ticket = match store.ticket(id) {
         Ok(ticket) => ticket,
         Err(StoreError::NoTicket(_)) => return Ok(None),
@@ -733,7 +737,7 @@ pub(super) fn threads(store: &Store, ticket: TicketId) -> Result<Vec<Value>, Sto
 }
 
 /// `owner/name` → `name`.
-pub fn repo_name(repo: &str) -> &str {
+pub(crate) fn repo_name(repo: &str) -> &str {
     repo.rsplit('/').next().unwrap_or(repo)
 }
 

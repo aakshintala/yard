@@ -11,7 +11,7 @@ use rune::prefs::Prefs;
 
 /// A state `--measure-state` puts the window in, once the first reads land.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Measure {
+pub(crate) enum Measure {
     /// The window is hidden.
     Hidden,
     /// The window is minimised.
@@ -21,7 +21,7 @@ pub enum Measure {
 }
 
 impl Measure {
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Measure::Hidden => "hidden",
             Measure::Minimised => "minimised",
@@ -34,8 +34,8 @@ impl Measure {
 pub struct Flags {
     /// Where prefs, pictures and attached files go in place of the default directory. With it
     /// the app writes no credential: a copy run this way leaves the owner's copy alone.
-    pub data_dir: Option<PathBuf>,
-    pub measure: Option<Measure>,
+    pub(crate) data_dir: Option<PathBuf>,
+    pub(crate) measure: Option<Measure>,
 }
 
 /// A flag's value: the next argument, unless that is another flag. `--data-dir --measure-state

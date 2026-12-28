@@ -47,6 +47,7 @@ The API, the fixtures and `contract.sh` stay: the app's tests read the fixtures.
 - Every response is one JSON object. Every field in the tables below is always present; an empty value is `null` or `[]`, never a missing key. `yard/console/contract.sh` (run by `console/check.sh`, and alone by PR CI and the lane check when this page, `app.md` or the fixtures change) holds the fixtures to this.
 - A table row whose Meaning or Source says "not built (t-<n>)" names a field ahead of its code: `contract.sh` skips it, so neither the fixture nor the response has it yet, and ticket t-<n> removes the mark and adds the field to the fixture.
 - Times are Unix milliseconds, as in the store (`Timestamp`). The page shows them as "Times" under "Screens" says.
+- The app's separate invented showcase reads in `app/showcase/` are checked against the screen types and linked reads in tests (t-2553). They are not console responses and do not change this API; the current web build still answers from the console fixtures.
 - A ticket id is the string `t-<tickets.id>`. A topic id is the post id of its root (an integer). A decision id is `D-<ticket number>-<n>` from the `decisions` table.
 - `repo` in a response is the name part of `tickets.repo` (`owner/name` → `name`).
 - "Today" means since 00:00 on `yardd`'s clock.
@@ -2008,7 +2009,7 @@ A Direct thread is the owner and one role subscribed. A talk with several roles 
 | Item | Rule |
 |---|---|
 | Refused | A send `yardd` answered with anything but success is certain: the draft stays with the refusal's words |
-| No answer | A send with no reply (timeout, connection lost after the request left) is uncertain. The draft stays and Send is not offered at once. As soon as `yardd` answers, the page reads back: a reply reads the thread, a new thread reads the channel's list as the page reads it |
+| No answer | A send with no reply (timeout, connection lost after the request left) is uncertain. The draft stays and Send is not offered at once. As soon as `yardd` answers, the page reads back: a reply reads the thread; a new thread reads the list of the channel it was sent to, even if the draft's pick changes or the app restarts. Older saved uncertain sends without a destination read the open page as before |
 | Read-back | A post by the owner whose text equals the draft's, at or after the moment the send started, means the send happened: the draft is cleared and the page shows that post. Otherwise the draft stays under the line "This may not have sent." with Send again. If the read-back fails, the draft stays under that line, Send stays off, and the next refresh reads back again. Nothing is sent again without the owner pressing Send |
 
 ### Text cut short

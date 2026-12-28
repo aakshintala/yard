@@ -23,21 +23,21 @@ use crate::worker::protocol::{CacheCall, Message};
 
 /// How long one `slot take` waits for a slot before it answers that it is
 /// still held; `yard slot run` asks again.
-pub const TAKE_WAIT: Duration = Duration::from_secs(30);
+pub(crate) const TAKE_WAIT: Duration = Duration::from_secs(30);
 
 /// A take's wait: [`TAKE_WAIT`], or less when the caller names the time it has
 /// left (`yard slot run`'s cap, D-646-1).
-pub fn take_wait(wait_ms: Option<u64>) -> Duration {
+pub(crate) fn take_wait(wait_ms: Option<u64>) -> Duration {
     wait_ms.map_or(TAKE_WAIT, |ms| TAKE_WAIT.min(Duration::from_millis(ms)))
 }
 
 /// The marker between a job's key and a `slot run`'s own part in the key
 /// its slot is held under.
-pub const MARK: &str = ".slot.";
+pub(crate) const MARK: &str = ".slot.";
 
 /// Whose job a slot is taken for, by the caller's token ([`caller`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Holder {
+pub(crate) enum Holder {
     /// A lane's, or a reviewer job's, by its ticket.
     Lane(TicketId),
     /// A helper job started with `yard job run --slot`, by its key: it
@@ -88,7 +88,8 @@ fn running_job_repo(
 /// The slot is the caller's guard's to claim: one not claimed within
 /// [`CLAIM_WITHIN`], or taken for a caller that left, is given back. It is
 /// taken only once its hold is kept in the store, with that deadline.
-pub fn take(
+#[cfg(test)]
+pub(crate) fn take(
     config: &Config,
     store: &Store,
     shared: &Shared,
@@ -103,7 +104,7 @@ pub fn take(
 /// [`take`] for one `yard slot run`, named by `run`: all its asks use one
 /// key, which keeps its place in the order (worker.md section 6).
 #[allow(clippy::too_many_arguments)]
-pub fn take_run(
+pub(crate) fn take_run(
     config: &Config,
     store: &Store,
     shared: &Shared,
@@ -198,10 +199,14 @@ pub fn take_run(
     };
     match host_slots.take_refreshing_marked(&key, bound, &need, &|_| {}, gone, fix_now, marks) {
         Ok(slot) if gone() => {
-            host_slots.free_key_reason(&key, "caller gone");
+            let freed = host_slots.free_unclaimed(&key);
             Ok(output(
                 json!({ "held": "gone", "why": "the caller left" }),
-                format!("slot {slot} given back: the caller left"),
+                if freed {
+                    format!("slot {slot} given back: the caller left")
+                } else {
+                    format!("slot {slot} remains claimed: the caller left")
+                },
             ))
         }
         Ok(slot) => {
@@ -226,7 +231,12 @@ pub fn take_run(
 
 /// Record a slot-run timeout under the same running-own-job check as take.
 /// Helpers have no ticket to wait; their timeout needs no ticket record.
-pub fn waited(store: &Store, holder: Holder, job: &str, cause: &str) -> Result<Output, CliError> {
+pub(crate) fn waited(
+    store: &Store,
+    holder: Holder,
+    job: &str,
+    cause: &str,
+) -> Result<Output, CliError> {
     match holder {
         Holder::Lane(lane) => {
             running_job_repo(store, lane, job)?;
@@ -280,7 +290,7 @@ fn restored_within(
 /// one job its token was minted for ([`own_job`]). Refused for any other
 /// caller. A helper's take is refused too once its job is not running
 /// ([`take`]).
-pub fn caller(
+pub(crate) fn caller(
     name: &str,
     scope: Option<&serde_json::Value>,
     command: &SlotCommand,
@@ -307,7 +317,11 @@ pub fn caller(
 /// Whether `command`, sent under a reviewer job's token `name` minted for
 /// `token_job`, is for that job alone: a take names it, and a claim or free
 /// names a key held for it (`docs/design/pipeline.md`, section 2).
-pub fn own_job(name: &str, token_job: Option<&str>, command: &SlotCommand) -> Result<(), CliError> {
+pub(crate) fn own_job(
+    name: &str,
+    token_job: Option<&str>,
+    command: &SlotCommand,
+) -> Result<(), CliError> {
     let job = match command {
         SlotCommand::Take { job, .. } | SlotCommand::Waited { job, .. } => Some(job.as_str()),
         SlotCommand::Claim { key, .. } | SlotCommand::Free { key, .. } => {
@@ -365,7 +379,7 @@ fn hosts<'a>(config: &'a Config, recorded: &'a Option<String>) -> impl Iterator<
 /// `yard slot claim`: the guard of the slot `key`, running as `pid`, holds
 /// it, for one of `holder`'s jobs; refused when the slot was given back, so the
 /// guard runs nothing, or when the claim cannot be kept.
-pub fn claim(
+pub(crate) fn claim(
     config: &Config,
     store: &Store,
     shared: &Shared,
@@ -393,7 +407,7 @@ pub fn claim(
 /// `yard slot free`: free the slot `key` holds, for one of `holder`'s jobs, and
 /// keep the build's peak memory, `peak_mem_mb`, when its guard measured one.
 /// A key that holds none, given back already, is freed all the same.
-pub fn free(
+pub(crate) fn free(
     config: &Config,
     store: &Store,
     shared: &Shared,
@@ -420,7 +434,7 @@ pub fn free(
 /// while a build of the repo holds a slot there. On a host that runs through
 /// a worker the runner removes it, with no build of the repo taking a slot
 /// meanwhile.
-pub fn clear_cache(
+pub(crate) fn clear_cache(
     config: &Config,
     shared: &Shared,
     repo: &str,
@@ -499,7 +513,7 @@ pub use expire::{
 };
 
 mod sizes;
-pub use sizes::{SlotSizes, slot_dirs};
+pub(crate) use sizes::{SlotSizes, slot_dirs};
 
 #[cfg(test)]
 mod tests;

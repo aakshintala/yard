@@ -27,7 +27,7 @@ use crate::store::{
 use crate::types::{IssueNumber, TicketId, Timestamp};
 
 #[derive(Debug, thiserror::Error)]
-pub enum SyncError {
+pub(crate) enum SyncError {
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
@@ -45,17 +45,17 @@ impl From<SyncError> for crate::conductor::ConductorError {
 
 /// What one poll did, for its tests and its log.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct Polled {
+pub(crate) struct Polled {
     /// Tickets made from new issues.
-    pub made: Vec<TicketId>,
+    pub(crate) made: Vec<TicketId>,
     /// Topics opened with outside comments.
-    pub topics: Vec<i64>,
+    pub(crate) topics: Vec<i64>,
     /// Tickets asked to close `quiet`.
-    pub quiet: Vec<TicketId>,
+    pub(crate) quiet: Vec<TicketId>,
 }
 
 /// Text as it reads once it has gone through the redactor.
-pub type Clean<'a> = &'a dyn Fn(&str) -> String;
+pub(crate) type Clean<'a> = &'a dyn Fn(&str) -> String;
 
 /// Read `repo`'s issues changed since the last poll and bring each into
 /// the store; then end every `issue` hold of `repo` whose issue closed.
@@ -63,7 +63,7 @@ pub type Clean<'a> = &'a dyn Fn(&str) -> String;
 /// `go_on` is asked before each issue: once it answers no, as when launching
 /// is paused, the poll stops there with its place saved, and the next one
 /// goes on from it.
-pub fn poll(
+pub(crate) fn poll(
     store: &Store,
     config: &Config,
     github: &dyn GitHub,
@@ -303,7 +303,7 @@ fn poll_issue(
 /// met, at most once a day a ticket; when an ask fails nothing closes on
 /// this pass. A ticket with a close already asked for, and one whose issue
 /// is outside the fence or skipped, is left alone.
-pub fn quiet_close(
+pub(crate) fn quiet_close(
     store: &Store,
     settings: &Repo,
     github: &dyn GitHub,
@@ -989,7 +989,7 @@ fn write_back(
 /// ticket since yard last wrote it. Before it writes a title or body it
 /// reads the issue: text on GitHub that yard did not write is kept in the
 /// archive first, as the poll keeps it.
-pub fn publish(
+pub(crate) fn publish(
     store: &Store,
     config: &Config,
     github: &dyn GitHub,

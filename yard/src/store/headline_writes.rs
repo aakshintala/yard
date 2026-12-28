@@ -16,7 +16,7 @@ use crate::types::{TicketId, Timestamp};
 /// What kind of write a headline reports (section 10, Headlines).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum WriteKind {
+pub(crate) enum WriteKind {
     Decision,
     Journal,
     Commitment,
@@ -31,32 +31,32 @@ pub enum WriteKind {
 
 /// One write of a role, as a headline shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Write {
+pub(crate) struct Write {
     /// The `writes` sequence number; for an action, its sequence among
     /// ticket actions, which is apart from it.
-    pub seq: i64,
-    pub kind: WriteKind,
+    pub(crate) seq: i64,
+    pub(crate) kind: WriteKind,
     /// `P-<id>`, `D-<ticket>-<n>`, `J-<id>`, `C-<id>` or `L-<id>`; for an
     /// action, the action as noted: its event's name, or the edge it made.
-    pub name: String,
+    pub(crate) name: String,
     /// What happened: `decision`, `journal line`, `topic opened`, `reply`,
     /// `commitment added`, `done` or `dropped`, `lesson added`, `replaces
     /// L-<id>` or `retired`; for an action, its name in words.
-    pub what: String,
-    pub ticket: Option<TicketId>,
+    pub(crate) what: String,
+    pub(crate) ticket: Option<TicketId>,
     /// The topic it was written in, or opened.
-    pub topic: Option<i64>,
+    pub(crate) topic: Option<i64>,
     /// The ticket's repo, or a `repo` decision's.
-    pub repo: Option<String>,
-    pub activation: Option<i64>,
-    pub session_id: Option<i64>,
-    pub at: Timestamp,
+    pub(crate) repo: Option<String>,
+    pub(crate) activation: Option<i64>,
+    pub(crate) session_id: Option<i64>,
+    pub(crate) at: Timestamp,
     /// Empty for an action.
-    pub text: String,
+    pub(crate) text: String,
     /// The seq of the ticket event an action is. `None` for any other write,
     /// an action that is no event, and one noted before this was kept.
     #[serde(skip)]
-    pub event: Option<i64>,
+    pub(crate) event: Option<i64>,
 }
 
 /// The SQL that reads the writes a role made, with each one's ticket, topic,
@@ -226,7 +226,7 @@ impl Store {
     /// with no ticket and no topic, newest first: those after `after` when
     /// given, of sessions other than `session` when given. No replies and no
     /// actions.
-    pub fn role_writes(
+    pub(crate) fn role_writes(
         &self,
         role: &str,
         session: Option<i64>,
@@ -238,7 +238,7 @@ impl Store {
     /// The decisions, topics opened and replies of `role`'s activations,
     /// newest first: those after `after` when given, of sessions other than
     /// `session` when given.
-    pub fn role_posts(
+    pub(crate) fn role_posts(
         &self,
         role: &str,
         session: Option<i64>,
@@ -272,7 +272,7 @@ impl Store {
     /// The ticket actions of `role`'s activations a headline reports, newest
     /// first: of sessions other than `session`, on `ticket`, after the
     /// action `after` and at or after `since`, each when given.
-    pub fn role_actions(
+    pub(crate) fn role_actions(
         &self,
         role: &str,
         session: Option<i64>,
@@ -298,7 +298,7 @@ impl Store {
     /// of `role` a headline may report, at or after `since`, newest first.
     /// Journal lines are held to the caller's reach: a role reads only its
     /// own.
-    pub fn role_writes_since(
+    pub(crate) fn role_writes_since(
         &self,
         role: &str,
         since: Timestamp,

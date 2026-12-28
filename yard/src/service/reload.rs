@@ -18,7 +18,7 @@ use crate::store::Store;
 /// The keys that cannot change while `yardd` runs: what it opened or bound
 /// at start. `github` is the `[github]` table being there or not: a change
 /// inside it can be reloaded.
-pub const FIXED: [&str; 6] = [
+pub(crate) const FIXED: [&str; 6] = [
     "database",
     "service.socket",
     "service.worker_listen",
@@ -35,7 +35,8 @@ static RELOADING: Mutex<()> = Mutex::new(());
 /// keys that changed, as `by`. Returns those keys. Refused, changing
 /// nothing, when the file fails to load or to pass a start's checks, and
 /// when it changes a key of [`FIXED`].
-pub fn reload(
+#[cfg(test)]
+pub(crate) fn reload(
     live: &Live,
     store: &Store,
     shared: &Shared,
@@ -45,7 +46,7 @@ pub fn reload(
 }
 
 /// Reload and return the newly ignored set values as well as changed keys.
-pub fn reload_with_ignored(
+pub(crate) fn reload_with_ignored(
     live: &Live,
     store: &Store,
     shared: &Shared,
@@ -215,7 +216,7 @@ fn fixed_changed(old: &Config, new: &Config) -> Vec<&'static str> {
 
 /// What `yard config reload` prints: the file's changed keys, then each
 /// set value that still wins over one of them, with its setter.
-pub fn reloaded_text(changed: &[String], shadowed: &[(String, String)]) -> String {
+pub(crate) fn reloaded_text(changed: &[String], shadowed: &[(String, String)]) -> String {
     let mut text = match changed.is_empty() {
         true => "config reloaded: no key changed".to_string(),
         false => format!("config reloaded: {} changed", changed.join(", ")),

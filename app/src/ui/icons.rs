@@ -9,16 +9,16 @@ use rune::{El, Icon, icon};
 use rune_kit::{IconButton, IconButtonVariant};
 
 /// A glyph button's icon is this many points square.
-pub const GLYPH: f32 = 20.0;
+pub(crate) const GLYPH: f32 = 20.0;
 
 /// A glyph button's target is at least this many points square.
-pub const TARGET: f32 = 44.0;
+pub(crate) const TARGET: f32 = 44.0;
 
 macro_rules! icons {
     ($($(#[$doc:meta])* $name:ident = $key:literal, $body:literal;)*) => {
         $(
             $(#[$doc])*
-            pub static $name: Icon = Icon::svg(
+            pub(crate) static $name: Icon = Icon::svg(
                 $key,
                 concat!(
                     r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"#,
@@ -60,6 +60,7 @@ icons! {
     /// Close, remove and clear: ×.
     CLOSE = "close", r#"<path d="M18 6 6 18M6 6l12 12"/>"#;
     /// Share: a box with an arrow out of it.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     SHARE = "share", r#"<path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/>"#;
     /// Retry: a circular arrow.
     RETRY = "retry", r#"<path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/>"#;
@@ -110,18 +111,18 @@ icons! {
 }
 
 /// A fold's chevron, `size` points square: down while `open`, else right.
-pub fn fold(open: bool, size: f32, ink: rune::Color) -> El {
+pub(crate) fn fold(open: bool, size: f32, ink: rune::Color) -> El {
     mark(if open { &DOWN } else { &OPENS }, size, ink)
 }
 
 /// `svg` drawn `size` points square, out of the accessibility tree: a mark that is not a button,
 /// or one whose holder carries the name.
-pub fn mark(svg: &'static Icon, size: f32, ink: rune::Color) -> El {
+pub(crate) fn mark(svg: &'static Icon, size: f32, ink: rune::Color) -> El {
     icon(svg, size).color(ink).a11y_hidden()
 }
 
 /// A list's bullet: a dot one line of `font` high, so it stands beside the item's first line.
-pub fn bullet(font: rune::TextStyle, ink: rune::Color) -> El {
+pub(crate) fn bullet(font: rune::TextStyle, ink: rune::Color) -> El {
     rune::row()
         .h(font.line_height)
         .shrink_by(0.0)
@@ -130,7 +131,7 @@ pub fn bullet(font: rune::TextStyle, ink: rune::Color) -> El {
 }
 
 /// `words` as a list's item: a bullet before them.
-pub fn bulleted(words: El, font: rune::TextStyle, ink: rune::Color) -> El {
+pub(crate) fn bulleted(words: El, font: rune::TextStyle, ink: rune::Color) -> El {
     rune::row()
         .w_full()
         .gap(6.0)
@@ -140,15 +141,15 @@ pub fn bulleted(words: El, font: rune::TextStyle, ink: rune::Color) -> El {
 
 /// A glyph button: `svg` at `GLYPH` points in a `TARGET` point square, named `name` for a screen
 /// reader and shown as the tooltip while the pointer rests on it on the Mac.
-pub fn glyph(svg: &'static Icon, name: impl Into<String>) -> IconButton {
+pub(crate) fn glyph(svg: &'static Icon, name: impl Into<String>) -> IconButton {
     glyph_sized(svg, name, GLYPH)
 }
 
 /// The Settings gear's icon is this many points square, in the same `TARGET` point square.
-pub const GEAR_SIZE: f32 = 22.0;
+pub(crate) const GEAR_SIZE: f32 = 22.0;
 
 /// `glyph` with the icon drawn `size` points square.
-pub fn glyph_sized(svg: &'static Icon, name: impl Into<String>, size: f32) -> IconButton {
+pub(crate) fn glyph_sized(svg: &'static Icon, name: impl Into<String>, size: f32) -> IconButton {
     IconButton::from_el_with(move |ink| icon(svg, size).color(ink))
         .variant(IconButtonVariant::Ghost)
         .side(TARGET)
@@ -156,12 +157,12 @@ pub fn glyph_sized(svg: &'static Icon, name: impl Into<String>, size: f32) -> Ic
 }
 
 /// Send, filled in the ink: the thread's reply and the box at a channel's foot.
-pub fn send(name: impl Into<String>) -> IconButton {
+pub(crate) fn send(name: impl Into<String>) -> IconButton {
     glyph(&SEND, name).variant(IconButtonVariant::Contrast)
 }
 
 /// Back: the left chevron, keyed `back`, that returns to the screen under this one.
-pub fn back(k: &rune_kit::Kit) -> El {
+pub(crate) fn back(k: &rune_kit::Kit) -> El {
     glyph(&BACK, "Back")
         .mirror_in_rtl(true)
         .on_press(super::back)

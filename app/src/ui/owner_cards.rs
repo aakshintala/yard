@@ -29,14 +29,14 @@ const DISMISSED: &str = "You dismissed this alert";
 
 /// A thread's owner-card controls: what the last write came to, and its header's Dismiss.
 #[derive(Default)]
-pub struct Owner {
-    pub line: Option<String>,
-    pub dismiss: Header,
+pub(crate) struct Owner {
+    pub(crate) line: Option<String>,
+    pub(crate) dismiss: Header,
 }
 
 /// What an alert's Dismiss in its header reads (D-843-1 (3)).
 #[derive(Default, Clone, PartialEq, Debug)]
-pub enum Header {
+pub(crate) enum Header {
     /// "Dismiss".
     #[default]
     Ready,

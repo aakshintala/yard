@@ -64,7 +64,7 @@ pub enum FileKind {
 }
 
 impl FileKind {
-    pub const ALL: [FileKind; 11] = [
+    pub(crate) const ALL: [FileKind; 11] = [
         FileKind::Png,
         FileKind::Jpeg,
         FileKind::Webp,
@@ -79,7 +79,7 @@ impl FileKind {
     ];
 
     /// The word `[console] file_kinds` and the reads use.
-    pub fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             FileKind::Png => "png",
             FileKind::Jpeg => "jpeg",
@@ -96,7 +96,7 @@ impl FileKind {
         }
     }
 
-    pub fn from_word(word: &str) -> Option<FileKind> {
+    pub(crate) fn from_word(word: &str) -> Option<FileKind> {
         FileKind::ALL
             .into_iter()
             .chain([FileKind::Other])
@@ -104,7 +104,7 @@ impl FileKind {
     }
 
     /// The media type it is served with (Amendment D-318-1, part 3).
-    pub fn mime(self) -> &'static str {
+    pub(crate) fn mime(self) -> &'static str {
         match self {
             FileKind::Png => "image/png",
             FileKind::Jpeg => "image/jpeg",
@@ -121,7 +121,7 @@ impl FileKind {
     }
 
     /// An image served `inline`: never an SVG, which is a text kind.
-    pub fn is_image(self) -> bool {
+    pub(crate) fn is_image(self) -> bool {
         matches!(
             self,
             FileKind::Png | FileKind::Jpeg | FileKind::Webp | FileKind::Gif
@@ -129,7 +129,7 @@ impl FileKind {
     }
 
     /// A text kind: served only in the viewer's frame.
-    pub fn is_text(self) -> bool {
+    pub(crate) fn is_text(self) -> bool {
         !self.is_image() && !matches!(self, FileKind::Pdf | FileKind::Other)
     }
 }
@@ -145,14 +145,14 @@ impl Serialize for FileKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileLimits {
     /// The largest file, in bytes.
-    pub max_bytes: u64,
+    pub(crate) max_bytes: u64,
     /// The most `files/` may hold, in bytes.
-    pub max_total: u64,
+    pub(crate) max_total: u64,
     /// The kinds taken.
-    pub kinds: BTreeSet<FileKind>,
+    pub(crate) kinds: BTreeSet<FileKind>,
     /// The free bytes the disk keeps: an upload that would leave less is
     /// refused.
-    pub floor_bytes: u64,
+    pub(crate) floor_bytes: u64,
 }
 
 impl Default for FileLimits {
@@ -169,50 +169,50 @@ impl Default for FileLimits {
 /// A file as the reads show it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FileRow {
-    pub id: i64,
+    pub(crate) id: i64,
     /// The post it is on; none while it waits for one.
     #[serde(skip)]
-    pub post: Option<i64>,
-    pub name: String,
-    pub kind: FileKind,
+    pub(crate) post: Option<i64>,
+    pub(crate) name: String,
+    pub(crate) kind: FileKind,
     pub size: u64,
-    pub width: Option<u32>,
-    pub height: Option<u32>,
-    pub removed: bool,
+    pub(crate) width: Option<u32>,
+    pub(crate) height: Option<u32>,
+    pub(crate) removed: bool,
     /// Its bytes are not in `files/`.
-    pub missing: bool,
+    pub(crate) missing: bool,
     /// Its sender gave no name: `name` is one the client or `yardd` made.
     #[serde(skip)]
-    pub unnamed: bool,
+    pub(crate) unnamed: bool,
     #[serde(skip)]
-    pub hash: String,
+    pub(crate) hash: String,
     /// Who uploaded it.
     #[serde(skip)]
-    pub by: String,
+    pub(crate) by: String,
     #[serde(skip)]
-    pub at: i64,
+    pub(crate) at: i64,
 }
 
 /// One unused hash in `files/` and its size in bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PurgeHash {
-    pub hash: String,
-    pub bytes: u64,
+    pub(crate) hash: String,
+    pub(crate) bytes: u64,
 }
 
 /// What `yard file purge` found, and whether it deleted it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Purge {
-    pub hashes: Vec<PurgeHash>,
-    pub bytes: u64,
-    pub deleted: bool,
+    pub(crate) hashes: Vec<PurgeHash>,
+    pub(crate) bytes: u64,
+    pub(crate) deleted: bool,
 }
 
 /// A part of a file, read by offset and length.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilePart {
-    pub file: FileRow,
-    pub bytes: Vec<u8>,
+    pub(crate) file: FileRow,
+    pub(crate) bytes: Vec<u8>,
 }
 
 fn refused(code: &'static str, reason: impl Into<String>) -> StoreError {
@@ -509,7 +509,7 @@ impl Store {
     }
 
     /// Drop each upload and each waiting row left more than an hour.
-    pub fn sweep_uploads(&self) -> Result<(), StoreError> {
+    pub(crate) fn sweep_uploads(&self) -> Result<(), StoreError> {
         let before = self.now().0 - UPLOAD_WAIT_MS;
         let old: Vec<i64> = {
             let mut statement = self
@@ -532,7 +532,7 @@ impl Store {
 
     /// The bytes `files/` holds now: the figure [`Store::check_room`] counts against the total,
     /// and what the console's Settings reads as "space used" (console-api.md, Amendment 13).
-    pub fn files_used_bytes(&self) -> Result<u64, StoreError> {
+    pub(crate) fn files_used_bytes(&self) -> Result<u64, StoreError> {
         Ok(stored(&self.files_dir()?)?.values().sum())
     }
 
@@ -609,7 +609,7 @@ impl Store {
 
     /// [`Store::add_file`], for a file its sender gave no name, such as a
     /// pasted image: `name` is the client's, kept for show.
-    pub fn add_unnamed_file(
+    pub(crate) fn add_unnamed_file(
         &self,
         name: &str,
         bytes: &[u8],
@@ -688,7 +688,7 @@ impl Store {
     /// [`FILES_PER_POST`], an id that is not `by`'s waiting upload, or one
     /// named twice. Call it inside the post's transaction, so a refusal
     /// stores no post.
-    pub fn attach_files(&self, post: i64, ids: &[i64], by: &str) -> Result<(), StoreError> {
+    pub(crate) fn attach_files(&self, post: i64, ids: &[i64], by: &str) -> Result<(), StoreError> {
         if ids.is_empty() {
             return Ok(());
         }
@@ -739,7 +739,7 @@ impl Store {
     /// Drop the waiting uploads `ids` of `by`'s refused post (t-606): their
     /// rows, and the bytes of each no other row uses. An id that is on a
     /// post, removed, or another's upload is left as it is.
-    pub fn discard_uploads(&self, ids: &[i64], by: &str) -> Result<(), StoreError> {
+    pub(crate) fn discard_uploads(&self, ids: &[i64], by: &str) -> Result<(), StoreError> {
         if ids.is_empty() {
             return Ok(());
         }
@@ -814,12 +814,15 @@ impl Store {
     }
 
     /// The file `id`, removed or not; `None` when no row has it.
-    pub fn file(&self, id: i64) -> Result<Option<FileRow>, StoreError> {
+    pub(crate) fn file(&self, id: i64) -> Result<Option<FileRow>, StoreError> {
         Ok(self.file_rows("WHERE id = ?1", &[&id])?.pop())
     }
 
     /// The files on each of `posts`, in the order they were added.
-    pub fn post_files(&self, posts: &[i64]) -> Result<BTreeMap<i64, Vec<FileRow>>, StoreError> {
+    pub(crate) fn post_files(
+        &self,
+        posts: &[i64],
+    ) -> Result<BTreeMap<i64, Vec<FileRow>>, StoreError> {
         let mut files: BTreeMap<i64, Vec<FileRow>> = BTreeMap::new();
         if posts.is_empty() {
             return Ok(files);
@@ -840,7 +843,7 @@ impl Store {
     /// The file `id` for `by` to read: one on a post and not removed, or
     /// `by`'s own upload still within its hour. Refused for anything else,
     /// and when its bytes are gone.
-    pub fn readable_file(&self, id: i64, by: &str) -> Result<FileRow, StoreError> {
+    pub(crate) fn readable_file(&self, id: i64, by: &str) -> Result<FileRow, StoreError> {
         let unknown = || refused("missing", format!("no file {id}"));
         let row = self.file(id)?.ok_or_else(unknown)?;
         if row.removed || (row.post.is_none() && row.by != by && !owns_all(by)) {
@@ -858,7 +861,7 @@ impl Store {
     }
 
     /// The bytes of a file [`Store::readable_file`] gives.
-    pub fn file_bytes(&self, row: &FileRow) -> Result<Vec<u8>, StoreError> {
+    pub(crate) fn file_bytes(&self, row: &FileRow) -> Result<Vec<u8>, StoreError> {
         let path = self.files_dir()?.join(&row.hash);
         std::fs::read(&path).map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound => {
@@ -870,7 +873,7 @@ impl Store {
 
     /// `length` bytes of file `id` from `offset`, for `by`, as
     /// [`Store::readable_file`] allows; fewer at its end.
-    pub fn read_file_part(
+    pub(crate) fn read_file_part(
         &self,
         id: i64,
         by: &str,
@@ -893,7 +896,7 @@ impl Store {
     /// Remove file `id`, as `by`: the owner may remove any, a role one on
     /// its own post or its own upload. The row stays, marked; the bytes
     /// stay. Writes `file.removed`.
-    pub fn remove_file(&self, id: i64, by: &str) -> Result<FileRow, StoreError> {
+    pub(crate) fn remove_file(&self, id: i64, by: &str) -> Result<FileRow, StoreError> {
         self.joined(|| {
             let row = self
                 .file(id)?
@@ -925,7 +928,7 @@ impl Store {
 
     /// The hashes in `files/` that no row uses: a removed row does not
     /// count, a waiting upload does.
-    pub fn unused_hashes(&self) -> Result<BTreeMap<String, u64>, StoreError> {
+    pub(crate) fn unused_hashes(&self) -> Result<BTreeMap<String, u64>, StoreError> {
         self.sweep_uploads()?;
         let used: BTreeSet<String> = {
             let mut statement = self
@@ -940,7 +943,7 @@ impl Store {
     }
 
     /// The hashes a row that is not removed uses whose bytes are gone.
-    pub fn missing_hashes(&self) -> Result<Vec<String>, StoreError> {
+    pub(crate) fn missing_hashes(&self) -> Result<Vec<String>, StoreError> {
         let rows = self.file_rows("WHERE removed = 0", &[])?;
         let missing: BTreeSet<String> = rows
             .into_iter()
@@ -955,7 +958,7 @@ impl Store {
     /// The scan and the deletes are one transaction, so an upload that
     /// reuses a hash waits for the purge and then stores it again, or got
     /// its row in first and keeps the bytes.
-    pub fn purge_files(&self, yes: bool) -> Result<Purge, StoreError> {
+    pub(crate) fn purge_files(&self, yes: bool) -> Result<Purge, StoreError> {
         self.joined(|| {
             let unused = self.unused_hashes()?;
             #[cfg(test)]
@@ -979,7 +982,7 @@ impl Store {
 
     /// Record that file `file`'s policy blocked a load from `host`: at most
     /// one `file.blocked` a minute for a file. Whether one was written.
-    pub fn file_blocked(&self, file: i64, host: &str) -> Result<bool, StoreError> {
+    pub(crate) fn file_blocked(&self, file: i64, host: &str) -> Result<bool, StoreError> {
         self.joined(|| {
             if self.file(file)?.is_none() {
                 return Ok(false);
@@ -1004,7 +1007,7 @@ impl Store {
     }
 
     /// Begin a role's upload of `size` bytes named `name`, as `by`: its id.
-    pub fn begin_upload(
+    pub(crate) fn begin_upload(
         &self,
         name: &str,
         size: u64,
@@ -1055,7 +1058,7 @@ impl Store {
     /// Add `bytes` at `offset` to upload `id`, as `by`. Chunks come in
     /// order, each at most [`CHUNK_MAX_BYTES`], never past the size begun,
     /// and only while `limits` still has room for it.
-    pub fn upload_chunk(
+    pub(crate) fn upload_chunk(
         &self,
         id: i64,
         by: &str,
@@ -1097,7 +1100,7 @@ impl Store {
 
     /// End upload `id`, as `by`, whose bytes hash to `hash`: check it as
     /// [`Store::add_file`] does and store it, waiting for its post.
-    pub fn end_upload(
+    pub(crate) fn end_upload(
         &self,
         id: i64,
         by: &str,
