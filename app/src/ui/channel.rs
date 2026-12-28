@@ -30,6 +30,7 @@ mod entry;
 mod head;
 mod send;
 mod unread;
+pub(super) mod visit;
 pub(in crate::ui) use direct::add_quote;
 pub(in crate::ui) use entry::mark_of;
 pub(super) use head::head;
@@ -180,6 +181,13 @@ pub struct Channel {
     /// Where the list is and how far it can scroll, `[offset, max]`, as the last layout since its
     /// rows changed reported it.
     reach: Rc<Cell<Option<[f32; 2]>>>,
+    /// As `reach`, but not forgotten when the rows change: says on leaving whether the reader was
+    /// scrolled up.
+    last: Rc<Cell<Option<[f32; 2]>>>,
+    /// Where a kept page's list is yet to be put (`visit.rs`).
+    restore: Option<visit::Scroll>,
+    /// The page has been kept since it left the stack.
+    stored: bool,
     pull_armed: bool,
     pull_busy: bool,
     /// The console its rows were read from: the root's images are read from there.
@@ -250,6 +258,9 @@ impl Channel {
             goto: None,
             laid: 0,
             reach: Rc::default(),
+            last: Rc::default(),
+            restore: None,
+            stored: false,
             pull_armed: true,
             pull_busy: false,
             origin: String::new(),
@@ -429,14 +440,17 @@ pub fn open_bare(st: &mut State, place: Place) {
 }
 
 fn open_as(st: &mut State, place: Place, bare: bool) {
-    let c = build(st, place, bare);
+    let mut c = build(st, place, bare);
+    visit::restore(st, &mut c);
     super::open_place(st, Screen::Channel(c));
+    visit::again(st);
     load(st, None);
 }
 
 /// Opens `place` over the screens there, on a narrow window: Back returns to the one on top.
 pub(super) fn open_over(st: &mut State, place: Place) {
-    let c = build(st, place, false);
+    let mut c = build(st, place, false);
+    visit::restore(st, &mut c);
     super::push(st, Screen::Channel(c));
     load(st, None);
 }
@@ -686,12 +700,18 @@ fn landed(
                 c.messages.clear();
                 moved = true;
             }
-            // Older threads already read stay, below the newest page.
+            // Older threads already read stay, below the newest page, when the page still meets
+            // them; else more than a page has arrived between, and they are read again.
             let oldest = page.topics.first().map(|r| r.id);
+            let meets = page.next_before.is_none()
+                || oldest.is_some_and(|a| c.rows.iter().any(|o| o.id >= a));
+            let reader = (!meets && !c.rows.is_empty())
+                .then(|| visit::reader(c))
+                .flatten();
             let mut rows: Vec<Row> = c
                 .rows
                 .iter()
-                .filter(|o| oldest.is_some_and(|a| o.id < a))
+                .filter(|o| meets && oldest.is_some_and(|a| o.id < a))
                 .filter(|o| page.topics.iter().all(|r| r.id != o.id))
                 .cloned()
                 .collect();
@@ -700,7 +720,21 @@ fn landed(
             } else {
                 c.next_before
             };
+            // What the console says is read is read here, on the older rows too.
+            if let Some(u) = &told {
+                let first = u.oldest.unwrap_or(u64::MAX);
+                for r in rows.iter_mut().filter(|r| r.id < first) {
+                    (r.unread, r.marked) = (false, false);
+                }
+            }
             rows.extend(page.topics);
+            // The reader's thread went with the older rows: the list opens at its foot.
+            if let Some(id) = reader
+                && rows.iter().all(|r| r.id != id)
+                && c.messages.iter().all(|m| m.id != id)
+            {
+                c.restore = Some(visit::Scroll::Foot);
+            }
             // The console counts the whole channel; with no word from it, the rows are all there is.
             (c.count, c.oldest) = match told {
                 Some(u) => (u.count, u.oldest),
@@ -721,6 +755,8 @@ fn landed(
             }
             c.read = Read::Ready;
         }
+        // The rows this page was to join were dropped since it was asked for.
+        (Ok(_), Some(before)) if c.next_before != Some(before) => c.older = false,
         (Ok(page), Some(_)) => {
             c.relaid();
             let mut rows = page.topics;
@@ -964,7 +1000,7 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
             }
         }
     }
-    let reach = Rc::clone(&c.reach);
+    let (reach, last) = (Rc::clone(&c.reach), Rc::clone(&c.last));
     card::follow(
         col()
             .key("channel-list")
@@ -974,7 +1010,10 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
             .items_center()
             .scroll(ScrollSpec::stick_bottom())
             .always_bounce_y(true)
-            .on_scroll_offset(move |at: ScrollPos| reach.set(Some([at.offset[1], at.max[1]])))
+            .on_scroll_offset(move |at: ScrollPos| {
+                reach.set(Some([at.offset[1], at.max[1]]));
+                last.set(reach.get());
+            })
             .keyboard_dismiss_mode(rune::KeyboardDismissMode::OnDrag)
             .on_layout(|st: &mut State, rect: [f32; 4]| {
                 if let Some(c) = find(st) {

@@ -118,7 +118,6 @@ mod nav;
 mod new_thread;
 mod notify;
 mod owner_cards;
-#[allow(dead_code)] // Store is connected to navigation in the next slice.
 mod page_cache;
 mod pause;
 mod phone_box;
@@ -349,6 +348,8 @@ pub struct State {
     pub(crate) keychain: Credentials,
     /// The sign-in sheet.
     pub(crate) signin: signin::SignIn,
+    /// The channel and Direct pages left, for the session.
+    pages: page_cache::Cache,
     pub(crate) enrol: enrol::Enrol,
     /// What a gesture lands in when its image has closed under it.
     spare_zoom: StageZoom,
@@ -459,6 +460,7 @@ impl State {
             passkey: platform::passkey(handle.as_ref()),
             keychain,
             signin: signin::SignIn::default(),
+            pages: page_cache::Cache::default(),
             enrol: enrol::Enrol::default(),
             pictures: crate::pictures::dir(prefs.path()),
             ended: crate::ended::dir(prefs.path()),
@@ -606,6 +608,12 @@ impl State {
             _ => None,
         };
         let entries = self.nav.entries().to_vec();
+        let ended = self.signin.ended();
+        for (i, screen) in &mut self.screens {
+            if let Screen::Channel(c) = screen {
+                channel::visit::left(&mut self.pages, c, entries.contains(i), ended);
+            }
+        }
         self.screens
             .retain(|(i, _)| entries.contains(i) || leaving == Some(*i));
         if !self
