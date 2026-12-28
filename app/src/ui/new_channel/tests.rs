@@ -124,6 +124,29 @@ fn settings_filled(rt: &mut Runtime<State>) -> (String, String, Option<String>) 
 }
 
 #[test]
+fn new_channel_fields_do_not_edit_settings_underneath() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_writes(200, r#"{"ok":true,"text":"Channel New work opened","slug":"new-work"}"#);
+    let mut rt = home(&fake, MAC);
+    click(&mut rt, "channel-flaky-tests");
+    let settings = settings_filled(&mut rt);
+    click(&mut rt, "channels-new");
+    for (key, value) in [("new-channel-name", "New work"), ("new-channel-scope", "A scope")] {
+        crate::ui_tests::tap(&mut rt, key);
+        for c in value.chars() {
+            crate::ui_tests::press(&mut rt, rune::Key::Text(c.to_string()));
+        }
+    }
+    let forms = read(&mut rt, |st| st.screens.iter().filter_map(|(_, screen)| match screen {
+        Screen::NewChannel(s) => Some((s.name.text.clone(), s.scope.text.clone(), s.keeper.clone())),
+        _ => None,
+    }).collect::<Vec<_>>());
+    assert_eq!(forms, [settings, ("New work".into(), "A scope".into(), None)]);
+    click(&mut rt, "new-channel-open");
+    assert_eq!(sent(&fake), [json!({"name": "New work", "scope": "A scope"})]);
+}
+
+#[test]
 fn settings_of_a_channel_just_made_is_filled_before_home_reads_again_and_can_remove_its_keeper() {
     let fake = Arc::new(Fake::console());
     fake.answer_writes(200, r#"{"ok":true,"text":"Channel Flakes opened","slug":"flakes"}"#);

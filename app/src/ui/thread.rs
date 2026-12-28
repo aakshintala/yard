@@ -291,6 +291,21 @@ pub(super) fn find_uid(st: &mut State, id: u64, uid: u64) -> Option<&mut Thread>
     find(st, id).filter(|t| t.uid == uid)
 }
 
+/// Reconciles a kept screen with a reply that completed while it was off the stack.
+pub(super) fn reconcile_kept_send(st: &State, t: &mut Thread) {
+    if !t.sending || t.unsure.is_none() || st.going.contains_key(&(t.origin.clone(), t.id)) {
+        return;
+    }
+    let key = draft_key(&t.origin, t.id);
+    let kept = crate::prefs::get::<String>(&st.prefs, &key).unwrap_or_default();
+    t.draft = mac_box::restore(st, &key, &kept, st.device.phone);
+    t.before = t.draft.text.clone();
+    t.picked = mention::Picks::kept(st, &key, &t.draft.text);
+    t.files = attach::restored(st, &key);
+    t.unsure = crate::prefs::get::<Unsure>(&st.prefs, &unsure_key(&t.origin, t.id));
+    t.sending = false;
+}
+
 /// Opens thread `id` of the console at `origin`, named `title` until its read lands, with the
 /// draft it was left with.
 pub fn open(st: &mut State, origin: String, id: u64, title: String) {
