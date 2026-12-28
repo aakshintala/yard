@@ -1971,7 +1971,7 @@ Settled in D-448-1:
 | What Quote does | Writes the selected text into the box as a Markdown quote, each line starting `> `, followed by an empty line, and puts the cursor after it. Text already in the box stays: the quote goes after it, with an empty line between, so several quotes build one reply. The box takes focus; the selection is cleared |
 | What the reply answers | The reply's `reply_to` is the post of the last part quoted. Reply on a whole post does the same and also keeps what is in the box |
 | Size | A quote as written into the box, its `> ` marks and any last line counted, is at most 2,000 bytes. A longer one is cut at the last line end that leaves room for a last line `> …`; where no line end does, it is cut at the last whole character that does. The cut never splits a character |
-| Where | In a thread and in Direct. A new thread has no posts to quote. In Direct, Quote is offered only on posts of the thread the box replies to; a post of another thread is quoted from that thread, opened |
+| Where | In a thread, on a channel entry and on a Direct message. On the last two, Quote opens the post's thread first, as Reply does. A new thread has no posts to quote |
 | A quoted post | One line above the reply, shown only when the writer chose to quote (console-cards.md, A quoted post) |
 
 ### The box
