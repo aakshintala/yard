@@ -470,11 +470,41 @@ fn an_option_answers_files_remain_visible_when_folded_and_shown() {
         ]);
     });
     let mut rt = opened(&fake, TALL, 30);
-    assert!(read(&mut rt, |st| matches!(&shown(st).unwrap().read, Read::Ready(t) if t.posts.iter().any(|p| p.id == 35 && p.files.len() == 2))), "both files were read on the answer");
+    assert!(
+        read(
+            &mut rt,
+            |st| matches!(&shown(st).unwrap().read, Read::Ready(t) if t.posts.iter().any(|p| p.id == 35 && p.files.len() == 2))
+        ),
+        "both files were read on the answer"
+    );
     let folded = (has(&rt, "file-7"), has(&rt, "file-8"));
+    if folded == (true, true) {
+        crate::ui_tests::tap(&mut rt, "file-8");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.take_url_requests(), [format!("{KEPT}/files/8")]);
+        crate::ui_tests::tap(&mut rt, "file-7");
+        assert!(
+            read(&mut rt, |st| matches!(st.top(), Screen::Image(_))),
+            "the folded answer's image opens"
+        );
+        rt.update(|st, _| crate::ui::nav::back(st));
+        until(&mut rt, settled);
+    }
     click(&mut rt, "unfold-34");
     let shown = (has(&rt, "file-7"), has(&rt, "file-8"));
-    assert_eq!((folded, shown), ((true, true), (true, true)), "answer attachments must remain visible before and after Show");
+    assert_eq!(
+        (folded, shown),
+        ((true, true), (true, true)),
+        "answer attachments must remain visible before and after Show"
+    );
+    crate::ui_tests::tap(&mut rt, "file-8");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.take_url_requests(), [format!("{KEPT}/files/8")]);
+    crate::ui_tests::tap(&mut rt, "file-7");
+    assert!(
+        read(&mut rt, |st| matches!(st.top(), Screen::Image(_))),
+        "the answer's image opens"
+    );
 }
 
 #[test]
