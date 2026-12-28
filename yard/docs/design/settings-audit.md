@@ -430,6 +430,7 @@ Only 3 keys qualify, so all are listed, not ten. A key stays in group 2 whenever
 | `repos.<name>.report.owner` | required in the table | cli/report.rs:68 | 2 | A project with a standing report. |
 | `repos.<name>.report.title` | required in the table | cli/report.rs:75 | 2 | A project with a standing report. |
 | `repos.<name>.file_flake_tickets` | true | conductor/drive/checks.rs:192 | 2 | A repo that does not want flake tickets; weakens a check. |
+| `repos.<name>.merge_skip_repeat` | false | conductor/drive/merging.rs | 2 | A repo whose repeat reviews after conflict repairs find nothing; loosens a check. |
 | `repos.<name>.failure_group_hours` | 24 | dispatcher/upkeep.rs:28 | 2 | A repo whose failures recur at another pace; an operating setting. |
 | `repos.<name>.ci_test_jobs.[].parts` | none | config/repo.rs:1344 | 2 | A repo that splits a test job into parts. |
 | `repos.<name>.rerun_failed_checks` | true | conductor/drive/steps.rs:664 | 2 | A repo where reruns cost too much; a check. |

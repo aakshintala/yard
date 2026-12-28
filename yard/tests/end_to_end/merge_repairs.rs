@@ -5,6 +5,11 @@ use super::*;
 /// A conductor whose jobs set PR 1 conflicting at its `head` when a review
 /// job starts, so the merge step after the reviews reads a conflict.
 fn conflicting_after_review(world: &World, ticket: TicketId) -> Report {
+    conflicting_after_review_skipping(world, ticket, false)
+}
+
+/// `conflicting_after_review` with the repo's `merge_skip_repeat` as `skip`.
+fn conflicting_after_review_skipping(world: &World, ticket: TicketId, skip: bool) -> Report {
     let head = world.git.current_head(&world.worktree(ticket)).unwrap();
     let green = FakeCodeHost::snapshot(&head, CheckState::Passed);
     world.code_host.set_pr(PrNumber(1), green.clone()).unwrap();
@@ -23,13 +28,14 @@ fn conflicting_after_review(world: &World, ticket: TicketId) -> Report {
         started: &started,
         wait: &|| Ok(()),
     };
-    let conductor = Conductor {
+    let mut conductor = Conductor {
         fresh: None,
         hosts: None,
         others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
+    conductor.repo_mut().merge_skip_repeat = skip;
     conductor.run(ticket).unwrap()
 }
 
@@ -336,6 +342,52 @@ fn the_merge_review_lists_what_the_resolution_undid_under_who_made_it() {
         )),
         "{section}"
     );
+}
+
+#[test]
+fn after_a_clean_repeat_a_large_repair_gets_the_merge_review_only_with_the_setting_on() {
+    for skip in [false, true] {
+        let world = World::publish_first();
+        world.git.set_remerge(vec![widget(0, 101)], &[], vec![]);
+        let conflict = MergeMain::Conflict {
+            main: sha("main1"),
+            paths: vec!["src/widget.rs".to_string()],
+        };
+        let (ticket, _) = conflicting_at_merge(&world, conflict);
+        // The first repeat is full and clean; the next repair is the case.
+        conflict_against(&world, 2);
+        conflicting_after_review_skipping(&world, ticket, skip);
+
+        assert_eq!(times(&world, ticket, "merge.repaired"), 2);
+        let events = world.store.events(ticket).unwrap();
+        let resolved: Vec<_> = events
+            .iter()
+            .filter(|e| e.name == "merge.resolved")
+            .map(|e| (e.payload["full"].clone(), e.payload["skipped"].clone()))
+            .collect();
+        let full = (serde_json::json!("dropped"), serde_json::Value::Null);
+        let skipped = (serde_json::Value::Null, serde_json::json!("dropped"));
+        let second = if skip { skipped } else { full.clone() };
+        assert_eq!(resolved, [full, second], "{skip}");
+        let (_, body) = world.code_host.bodies().pop().expect("a PR body");
+        assert_eq!(
+            body.contains("was skipped after a clean repeat"),
+            skip,
+            "{body}"
+        );
+        // The reviews of the second repair run on the next pass.
+        green_to_done(&world, ticket);
+        let reviews = if skip { (2, 2, 1) } else { (3, 3, 0) };
+        assert_eq!(reviews_run(&world), reviews, "{skip}");
+    }
+}
+
+/// CI green on the ticket's head, and the ticket run to done.
+fn green_to_done(world: &World, ticket: TicketId) {
+    let head = world.git.current_head(&world.worktree(ticket)).unwrap();
+    let green = FakeCodeHost::snapshot(&head, CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
+    assert_eq!(world.run(ticket), done());
 }
 
 #[test]

@@ -578,19 +578,22 @@ impl Conductor<'_> {
         worktree: &Worktree,
         commit: &CommitSha,
     ) -> Result<Option<Event>, ConductorError> {
-        self.merge_resolved_to(worktree, commit, commit)
+        self.merge_resolved_to(worktree, commit, commit, false)
     }
 
     /// [`Conductor::merge_resolved`] of `merge` with the job's commits after
     /// it up to `head` (t-802): their diff from the merge adds its lines to
     /// the counts, and the event names `head` with `merge` as its
     /// `merge_commit`. With `head` the merge itself, the same as
-    /// `merge_resolved`.
+    /// `merge_resolved`. With `after_clean_repeat`, a conflict repair of a
+    /// ticket whose latest reviews were a clean repeat, the repo's
+    /// `merge_skip_repeat` may leave it to the `merge` review.
     pub(super) fn merge_resolved_to(
         &self,
         worktree: &Worktree,
         merge: &CommitSha,
         head: &CommitSha,
+        after_clean_repeat: bool,
     ) -> Result<Option<Event>, ConductorError> {
         let resolution = self.git.resolution(worktree, merge)?;
         let follow_up = match head == merge {
@@ -605,13 +608,21 @@ impl Conductor<'_> {
             None => Resolution::default(),
         };
         let measured = measure(&resolution, &follow_up.files, &self.settings().merge());
+        let skip = after_clean_repeat
+            && self.settings().merge_skip_repeat()
+            && measured.full_after_clean_repeat.is_none();
+        let (full, skipped) = match skip {
+            true => (None, measured.full),
+            false => (measured.full, None),
+        };
         Ok(Some(Event::MergeResolved {
             commit: head.clone(),
             conflicted: resolution.conflicted,
             differs: resolution.differs,
             added: measured.added,
             dropped: measured.dropped,
-            full: measured.full,
+            full,
+            skipped,
             merge_commit: (head != merge).then(|| merge.clone()),
             follow_ups: follow_up.commits,
         }))

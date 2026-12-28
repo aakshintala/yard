@@ -50,8 +50,15 @@ pub(super) fn merge_note(repairs: &[Repaired]) -> String {
                 full.describe()
             ),
         };
+        let skipped = repair.skipped.map_or_else(String::new, |measure| {
+            format!(
+                " The full repeat of the code and behaviour reviews was skipped after a clean \
+                 repeat (`merge_skip_repeat`), though {}.",
+                measure.describe()
+            )
+        });
         note.push_str(&format!(
-            "\n\n- main {main}, conflicted in {}, repaired as {repaired}: {review}.",
+            "\n\n- main {main}, conflicted in {}, repaired as {repaired}: {review}.{skipped}",
             repair.files.join(", ")
         ));
     }

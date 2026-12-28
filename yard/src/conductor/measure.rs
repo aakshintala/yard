@@ -45,7 +45,14 @@ pub struct Measured {
     pub(crate) added: u32,
     pub(crate) dropped: u32,
     pub(crate) full: Option<Full>,
+    /// What still resets them after a clean repeat review: more than
+    /// [`REPEAT_ADDED_LINES`] added, a binary conflict or an always-full file.
+    pub(crate) full_after_clean_repeat: Option<Full>,
 }
+
+/// The added lines past which a conflict repair is read in full even after
+/// a clean repeat review.
+const REPEAT_ADDED_LINES: u32 = 100;
 
 /// `follow_up` is the diff from the merge commit to the head the job left,
 /// when the job committed after its merge: its lines count under the same
@@ -74,6 +81,15 @@ pub fn measure(resolution: &Resolution, follow_up: &[Remerged], config: &MergeMe
         Some(Full::Added)
     } else if measured.dropped > config.limit {
         Some(Full::Dropped)
+    } else if !resolution.binary.is_empty() {
+        Some(Full::Binary)
+    } else if always_full {
+        Some(Full::AlwaysFull)
+    } else {
+        None
+    };
+    measured.full_after_clean_repeat = if measured.added > REPEAT_ADDED_LINES {
+        Some(Full::Added)
     } else if !resolution.binary.is_empty() {
         Some(Full::Binary)
     } else if always_full {
@@ -178,6 +194,39 @@ mod tests {
         assert_eq!(measure(&kept, &[], &config).full, None);
     }
 
+    #[test]
+    fn after_a_clean_repeat_only_100_added_lines_binary_and_always_full_stay_full() {
+        let config = MergeMeasure {
+            always_full: globs(&["docs/*.md"]),
+            ..MergeMeasure::default()
+        };
+        let cases = [
+            // Past the repo's limit, dropped and unconflicted: no repeat.
+            (
+                resolution(vec![file("a", true, 100, 500), file("b", false, 0, 1)], &[]),
+                None,
+            ),
+            (
+                resolution(vec![file("a", true, 101, 0)], &[]),
+                Some(Full::Added),
+            ),
+            // Named past an earlier measure, which hides neither.
+            (
+                resolution(vec![file("a", true, 0, 500)], &["img.png"]),
+                Some(Full::Binary),
+            ),
+            (
+                resolution(vec![file("docs/a.md", false, 1, 0)], &[]),
+                Some(Full::AlwaysFull),
+            ),
+        ];
+        for (resolution, full) in cases {
+            let measured = measure(&resolution, &[], &config);
+            assert!(measured.full.is_some());
+            assert_eq!(measured.full_after_clean_repeat, full);
+        }
+    }
+
     /// The job's commits after its merge count their lines under the same
     /// rules, and a change there is not a change to an unconflicted file.
     #[test]
@@ -194,7 +243,8 @@ mod tests {
             Measured {
                 added: 13,
                 dropped: 5,
-                full: None
+                full: None,
+                full_after_clean_repeat: None,
             }
         );
         let large = [file("b", false, 21, 0)];

@@ -376,6 +376,7 @@ fn resolved(commit: &str, conflicted: &[&str], differs: &[&str]) -> Event {
         added: 0,
         dropped: 0,
         full: None,
+        skipped: None,
         merge_commit: None,
         follow_ups: Vec::new(),
     }
@@ -392,6 +393,7 @@ fn a_resolution_past_a_measure_runs_the_code_and_behaviour_reviews_again_and_no_
         added: 101,
         dropped: 0,
         full: Some(Full::Added),
+        skipped: None,
         merge_commit: None,
         follow_ups: Vec::new(),
     });
@@ -405,6 +407,58 @@ fn a_resolution_past_a_measure_runs_the_code_and_behaviour_reviews_again_and_no_
     events.push(review(ReviewKind::Code, &[]));
     events.push(review(ReviewKind::Behaviour, &[]));
     assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+}
+
+#[test]
+fn only_a_clean_repeat_after_a_conflict_repair_counts_as_one() {
+    let full_repair = |commit: &str| {
+        let mut events = repaired_merge(commit);
+        let mut full = resolved(commit, &["src/lib.rs"], &["src/lib.rs"]);
+        if let Event::MergeResolved { full, .. } = &mut full {
+            *full = Some(Full::Added);
+        }
+        events.push(full);
+        events
+    };
+    let after = |events: &[Event]| Facts::fold(events).after_clean_repeat();
+    let clean = |events: &mut Vec<Event>| {
+        events.push(review(ReviewKind::Code, &[]));
+        events.push(review(ReviewKind::Behaviour, &[]));
+    };
+    // The first reviews are no repeat, so the first repeat stays full.
+    let mut events = up_to_review(&[]);
+    clean(&mut events);
+    assert!(!after(&events));
+    events.extend(full_repair("r1"));
+    assert!(!after(&events));
+    clean(&mut events);
+    assert!(after(&events));
+    // A hand commit and an adopted head end it.
+    for by_hand in [
+        Event::WorktreeMoved { commit: sha("h1") },
+        Event::HeadAdopted {
+            from: sha("r1"),
+            commit: sha("h1"),
+            by: "flywheel".to_string(),
+            note: "by hand".to_string(),
+            rewritten: false,
+            abandoned: None,
+        },
+    ] {
+        let mut moved = events.clone();
+        moved.push(by_hand);
+        clean(&mut moved);
+        assert!(!after(&moved));
+    }
+    // A repeat that blocked something keeps the next one full, and the clean
+    // one after that counts again.
+    events.extend(full_repair("r2"));
+    events.push(review(ReviewKind::Code, &[1]));
+    events.push(review(ReviewKind::Behaviour, &[]));
+    assert!(!after(&events));
+    events.extend(full_repair("r3"));
+    clean(&mut events);
+    assert!(after(&events));
 }
 
 #[test]

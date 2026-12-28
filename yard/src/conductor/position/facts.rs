@@ -185,6 +185,12 @@ pub struct Facts {
     /// The kinds of review recorded: the first review is done once both the
     /// code (Standards and Spec) and the behaviour review are.
     pub reviewed: Vec<ReviewKind>,
+    /// A conflict repair reset the reviews, and the code and behaviour
+    /// reviews of its head are not both recorded yet.
+    pub(crate) repeat_due: bool,
+    /// Per review kind recorded since the reviews were last reset, whether
+    /// it was such a repeat and had no blocking finding.
+    pub(crate) clean_repeats: Vec<(ReviewKind, bool)>,
     /// The `review` nodes recorded as done, by name: one entry per review of
     /// a code or behaviour kind, the node it names or the default
     /// pipeline's of that kind.
@@ -751,6 +757,8 @@ pub(crate) struct Repaired {
     /// The measure that reset the reviews, from its `merge.resolved`; `None`
     /// when one `merge` review reads the resolution.
     pub(crate) full: Option<Full>,
+    /// The measure whose full repeat was skipped (`merge_skip_repeat`).
+    pub(crate) skipped: Option<Full>,
     /// The merge commit, from its `merge.resolved`, when the job committed
     /// after it (t-802); `None` when `commit` is the merge.
     pub(crate) merge_commit: Option<CommitSha>,
