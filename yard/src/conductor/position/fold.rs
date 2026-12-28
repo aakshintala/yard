@@ -681,7 +681,13 @@ impl Facts {
                     facts.rerun_failure = facts.check_failed.take();
                     facts.repaired = true;
                     if facts.placed_after.is_none_or(|after| *job > after) {
-                        if facts.placed.as_deref() == Some("repair") && !facts.placed_repaired {
+                        // A placed repair on a passed or unchecked head has no
+                        // failure; its name need not be `repair`. A command
+                        // repair retains its failed command and check result.
+                        if facts.placed.is_some()
+                            && !facts.placed_repaired
+                            && facts.rerun_failure.is_none()
+                        {
                             facts.checked = None;
                         }
                         facts.placed_repaired = true;

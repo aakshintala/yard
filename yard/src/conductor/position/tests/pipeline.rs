@@ -1235,13 +1235,26 @@ fn a_pushed_ticket_placed_at_repair_runs_the_repair_once() {
 
 #[test]
 fn an_unchanged_placed_repair_runs_a_fresh_check() {
-    let mut events = up_to_review(&[]);
-    events.push(placed_at("repair"));
-    events.push(Event::CheckUnchanged {
-        job: JobId(7),
-        commit: sha("c1"),
-    });
-    assert_eq!(walked(Pipeline::default_pipeline(), &events), Step::Check);
+    for repair in ["repair", "custom_repair"] {
+        let mut pipeline = Pipeline::default_pipeline().clone();
+        for node in &mut pipeline.nodes {
+            if node.name == "repair" {
+                node.name = repair.to_string();
+            }
+            for (_, target) in &mut node.edges {
+                if target == "repair" {
+                    *target = repair.to_string();
+                }
+            }
+        }
+        let mut events = up_to_review(&[]);
+        events.push(placed_at(repair));
+        events.push(Event::CheckUnchanged {
+            job: JobId(7),
+            commit: sha("c1"),
+        });
+        assert_eq!(walked(&pipeline, &events), Step::Check, "{repair}");
+    }
 }
 
 #[test]
