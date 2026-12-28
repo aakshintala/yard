@@ -23,6 +23,8 @@ The real-daemon memory test keeps its concurrent-read and backup memory limits a
 
 A dispatcher restart test waits for its background backup to finish before restarting and before removing its temporary directory, so the red-main record test checks the record rather than racing two backup writers.
 
+A worker registration test covers a supervisor finishing during the lost-job check, so completed work is not discarded and run again. The deploy-end restart cases retain their one-build, one-record assertions.
+
 ## The owner, in the app
 
 1. **Sign in, and stay signed in.** Thorough. If it broke: the owner is locked out, or someone else gets in.
