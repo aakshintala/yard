@@ -1102,6 +1102,42 @@ fn a_held_ticket_cannot_be_claimed_except_to_close_it_and_a_claimed_one_cannot_b
 }
 
 #[test]
+fn a_parked_claimed_ticket_can_be_held_only_after_its_job_ends() {
+    use crate::ports::job_runner::{JobKind, JobState};
+    let (store, _) = store();
+    let id = ticket(&store, "flake", &[]).id;
+    store.claim(id, "lane", Duration::from_secs(60)).unwrap();
+    let run = store.start_run(id, "worker").unwrap();
+    let job = store.new_job(run, id, JobKind::Build).unwrap();
+    store
+        .append_event(
+            id,
+            "parked",
+            &serde_json::json!({"step":"build", "reason":"job_failed", "seen":"failed", "logs":[]}),
+        )
+        .unwrap();
+    assert!(store.parked(id).unwrap());
+    assert!(store.hold(id, &Hold::Sighting).is_err());
+    assert!(store.parked(id).unwrap());
+    assert!(!store.is_held(id).unwrap());
+    store
+        .finish_job(job.id, JobState::Failed, "", None)
+        .unwrap();
+    store.hold(id, &Hold::Sighting).unwrap();
+    assert!(store.is_claimed(id).unwrap());
+    assert!(store.is_held(id).unwrap());
+    assert!(!store.parked(id).unwrap());
+    assert!(store.parks().unwrap().iter().all(|park| park.ticket != id));
+    store.release_claim(id, "lane").unwrap();
+    assert!(matches!(
+        store.claim(id, "lane", Duration::from_secs(60)),
+        Err(StoreError::Held(_))
+    ));
+    store.clear_hold(id, Some(&Hold::Sighting)).unwrap();
+    store.claim(id, "lane", Duration::from_secs(60)).unwrap();
+}
+
+#[test]
 fn labels_and_milestone_are_set_and_filter_the_list_by_exact_match() {
     let (store, _) = store();
     let moved = Moved {

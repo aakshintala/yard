@@ -189,6 +189,9 @@ impl Store {
         if self.ticket(park.ticket)?.state == TicketState::Closed {
             return Ok(Some("The ticket closed.".to_string()));
         }
+        if self.is_held(park.ticket)? {
+            return Ok(Some("The ticket is held.".to_string()));
+        }
         // `>=`: an alert is written only once the taker has been quiet for at
         // least a minute, so any action at the alert's own millisecond came
         // after it, and timestamps do not order two writes inside one
@@ -283,7 +286,10 @@ impl Store {
         stale_hours: u32,
         absent_minutes: u32,
     ) -> Result<Option<StaleParkStatus>, StoreError> {
-        if park.taker == OWNER || self.ticket(park.ticket)?.state == TicketState::Closed {
+        if park.taker == OWNER
+            || self.ticket(park.ticket)?.state == TicketState::Closed
+            || self.is_held(park.ticket)?
+        {
             return Ok(None);
         }
         // The clock waits for a stop's `--until` to end.
