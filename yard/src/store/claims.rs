@@ -763,7 +763,7 @@ impl Store {
 
     /// Give up `ticket`'s merge lock on `repo`. Does nothing when another
     /// ticket's lock replaced it.
-    pub(crate) fn release_merge_lock(
+    pub fn release_merge_lock(
         &self,
         repo: &str,
         ticket: TicketId,
