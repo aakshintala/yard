@@ -394,6 +394,7 @@ fn with_main_red_and_the_release_run_red_an_unmarked_ticket_merges_once_both_cle
     // Main is green; the release run is still red.
     world.lanes.green.store(true, Ordering::SeqCst);
     world.clock.advance(WAIT);
+    world.observe_main(false);
     world.tick();
     assert_eq!(world.last_event(a), "wait_ci.done");
     assert_eq!(

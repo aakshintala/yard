@@ -1,5 +1,164 @@
 use super::*;
+use std::cell::RefCell;
 
+#[test]
+fn adopting_running_build_does_not_read_main_for_a_discarded_brief() {
+    let world = World::new();
+    let ticket = on_a_branch(&world);
+    leave_a_build_running(&world, ticket);
+    past_questions(&world, ticket);
+    world.code_host.set_main_red("red", &["tests"]);
+    assert_adopting_reads_nothing_for_a_brief(&world, ticket, "build");
+}
+
+/// The same for a fix job and for the repair of a failed local check: only a job about to start has its brief's texts read.
+#[test]
+fn adopting_a_running_fix_or_check_repair_does_not_read_main_for_a_brief() {
+    for repair in [false, true] {
+        let world = World::new();
+        let ticket = on_a_branch(&world);
+        if repair {
+            let output = check_failures::local_failure(&["widgets::a"], &[]);
+            world.jobs.script(JobKind::Check, JobState::Failed, output);
+        } else {
+            let review = JobOutput::Review {
+                blocks_main: Vec::new(),
+                findings: vec![("a defect".to_string(), Cause::Implementation)],
+                notes: Vec::new(),
+            };
+            world
+                .jobs
+                .script(JobKind::Review, JobState::Succeeded, review);
+        }
+        let fixing = Cell::new(false);
+        let started = |kind| {
+            let repairs = world.jobs.started().pop().unwrap().repair.is_some();
+            fixing.set(if repair {
+                repairs
+            } else {
+                kind == JobKind::Fix
+            });
+            Ok(())
+        };
+        let wait = || match fixing.get() {
+            true => Err(died()),
+            false => Ok(()),
+        };
+        let jobs = Hooked {
+            inner: &world.jobs,
+            started: &started,
+            wait: &wait,
+        };
+        let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+        assert!(fixing.get(), "{:?}", world.record(ticket));
+
+        world.code_host.set_main_red("red", &["tests"]);
+        let what = if repair { "repair" } else { "fix" };
+        assert_adopting_reads_nothing_for_a_brief(&world, ticket, what);
+    }
+}
+
+/// Record the questions job as done, so that the next job of `ticket` writes to its branch.
+fn past_questions(world: &World, ticket: TicketId) {
+    world.append(
+        ticket,
+        &Event::QuestionsAsked {
+            job: JobId(999),
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+            node: None,
+        },
+    );
+}
+
+/// A ticket whose work is on a branch of its own, so that a brief for it looks up that branch's PR as well as main.
+fn on_a_branch(world: &World) -> TicketId {
+    world.moved(Moved {
+        branch: Some("fix/widget-count".to_string()),
+        ..Moved::default()
+    })
+}
+
+/// Several passes that each adopt the running job of `ticket` make no read a brief's texts come from.
+fn assert_adopting_reads_nothing_for_a_brief(world: &World, ticket: TicketId, what: &str) {
+    let before = world.code_host.brief_reads().len();
+    let started = world.jobs.started().len();
+    for _ in 0..3 {
+        let waited = Cell::new(false);
+        let wait = || {
+            waited.set(true);
+            Err(died())
+        };
+        let jobs = Hooked {
+            inner: &world.jobs,
+            started: &|_| Ok(()),
+            wait: &wait,
+        };
+        let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+        assert!(waited.get(), "{what}: the running job should be adopted");
+    }
+    assert_eq!(world.jobs.started().len(), started, "{what}");
+    let reads = world.code_host.brief_reads().split_off(before);
+    assert_eq!(reads, Vec::<&str>::new(), "{what}");
+}
+
+/// Passes refused a job slot read nothing for a brief; the one that starts the job reads each text once.
+#[test]
+fn passes_refused_a_slot_read_nothing_for_a_brief_until_the_job_starts() {
+    let world = World::new();
+    let ticket = on_a_branch(&world);
+    past_questions(&world, ticket);
+    world.code_host.set_main_red("red", &["tests"]);
+    let slots = yard::service::gate::BuildSlots::new(2);
+    slots.set_job_caps(Some(1), Some(1));
+    let other = yard::service::gate::JobAsk {
+        ticket: None,
+        repo: "example/other".to_string(),
+        fix: false,
+    };
+    slots.reserve_job("other-ticket-job", None, other);
+    let starts = yard::service::gate::Starts::default();
+    let at_start = RefCell::new(Vec::new());
+    let wait = || {
+        *at_start.borrow_mut() = world.code_host.brief_reads();
+        Err(died())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &|_| Ok(()),
+        wait: &wait,
+    };
+    let gate = yard::service::gate::Gated {
+        jobs: &jobs,
+        slots: &slots,
+        review_slots: None,
+        starts: &starts,
+        apply_caps: &|| Ok(()),
+        clear: &|| {},
+        store: &world.store,
+        holder: "lane-a",
+        lease: LEASE,
+        queue: Duration::ZERO,
+        retry: LEASE,
+        spend_factor: yard::config::Limits::DEFAULT.spend_factor,
+        paused: &|| None,
+        host_check: None,
+        need: &|_| yard::service::gate::Need::default(),
+    };
+    for _ in 0..3 {
+        let _ = world.conductor_over("lane-a", &gate).run(ticket);
+    }
+    assert_eq!(world.jobs.started(), []);
+    let refused = world.code_host.brief_reads();
+    slots.free_key("other-ticket-job");
+    let _ = world.conductor_over("lane-a", &gate).run(ticket);
+    let started: Vec<_> = world.jobs.started().iter().map(|job| job.kind).collect();
+    assert_eq!(started, [JobKind::Build]);
+    let made = at_start.borrow().clone().split_off(refused.len());
+    assert_eq!(refused, Vec::<&str>::new());
+    assert_eq!(made, ["find_pr", "base_ci", "base_failed", "base_head"]);
+}
 #[test]
 fn a_pr_merged_by_hand_makes_a_close_request_a_merged_ticket() {
     let world = World::new();
@@ -181,6 +340,11 @@ fn running_build_spec(world: &World, ticket: TicketId) -> JobSpec {
 /// A ticket whose lane got to its worktree and left a build job running.
 fn running_build(world: &World) -> (TicketId, String) {
     let ticket = world.ticket(TicketKind::Task, &[]);
+    (ticket, leave_a_build_running(world, ticket))
+}
+
+/// Claim `ticket` and leave its build job running; returns the job's key.
+fn leave_a_build_running(world: &World, ticket: TicketId) -> String {
     world.append(
         ticket,
         &Event::Claimed {
@@ -193,7 +357,7 @@ fn running_build(world: &World) -> (TicketId, String) {
     let spec = running_build_spec(world, ticket);
     let handle = world.jobs.start(&job.key, &spec).unwrap();
     world.store.set_job_handle(job.id, &handle.0).unwrap();
-    (ticket, job.key)
+    job.key
 }
 
 /// `yardd` stopped after the worker started a job and the pass recorded its

@@ -181,6 +181,15 @@ pub enum GitCall {
         #[serde(default)]
         start: Option<crate::ports::git::Start>,
     },
+    /// Before a `locate` from a kept save (parks.md section 3): take
+    /// `commit` into the lane's clone, from the remote's heads or from
+    /// `bundle`, a base64 bundle yardd made. Answers whether it is there.
+    Receive {
+        repo: String,
+        commit: CommitSha,
+        #[serde(default)]
+        bundle: Option<String>,
+    },
     WorktreeOn {
         repo: String,
         branch: String,
@@ -518,6 +527,7 @@ impl GitCall {
             GitCall::Worktree { .. }
             | GitCall::FreshWorktree { .. }
             | GitCall::Locate { .. }
+            | GitCall::Receive { .. }
             | GitCall::WorktreeOn { .. }
             | GitCall::RemoveWorktree { .. }
             | GitCall::ScratchCheckout { .. }
@@ -547,7 +557,7 @@ impl GitCall {
         )
     }
 
-    /// Whether the call makes the ticket's worktree: one the ticket takes
+    /// Whether the call makes the ticket's worktree, or readies one: one the ticket takes
     /// once it is placed on a host again after its worktree there was
     /// removed.
     pub fn makes_worktree(&self) -> bool {
@@ -556,6 +566,7 @@ impl GitCall {
             GitCall::Worktree { .. }
                 | GitCall::FreshWorktree { .. }
                 | GitCall::Locate { .. }
+                | GitCall::Receive { .. }
                 | GitCall::WorktreeOn { .. }
         )
     }

@@ -25,7 +25,13 @@ On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && yar
 
 End the job with `yard job end <outcome> --form -`, with the form, a JSON object, on stdin: `yard job end <outcome> --form - <<'EOF'`, the object, then `EOF`. This writes no file. yard checks the form and says which field is wrong; correct it and run the command again until it says `recorded`. Then stop: your last message is not read. Your token ends this job and takes build slots, nothing else.
 
-The form has one field, `findings`: one object per finding, with its `text`, its `cause` and its `severity`. End with `approved` when no finding is `blocks` (an empty list, or notes only), and with `findings` when one is. For example:
+The entire JSON form, including field names and punctuation, must be at most 16,384 bytes. Keep it concise without dropping required evidence.
+
+The form has one field, `findings`: one object per finding, with its `text`, its `cause` and its `severity`. End with `approved` when no finding is `blocks` (an empty list, or notes only), and with `findings` when one is.
+
+Only on a review of a fixes-main ticket while main is red, set `blocks_main` to true on a finding that shows the change does not fix the red main; otherwise omit it.
+
+For example:
 
 ```json
 {"findings": [{"text": "src/widget.rs:42: drops the base branch's retry on a timeout", "cause": "implementation", "severity": "blocks"}, {"text": "src/widget.rs:57: `n` would read better as `count`", "cause": "implementation", "severity": "note"}]}
