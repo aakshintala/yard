@@ -1,6 +1,6 @@
 # Settings audit: what is in use, what might change, what can be fixed
 
-Status: an audit of the keys the code accepted on 2026-12-27 (t-2358). It removes and changes no setting; the team chooses what to remove.
+Status: a historical audit of the keys accepted on 2026-12-27 (t-2358). Since the audit, t-2560 removed the three group 3 keys: ticket titles are fixed at 80 characters, the wake floor at 2 seconds capped at `tick_secs`, and the verification brief at `verify`. Those keys are now refused as unknown; the tables retain the audit-time counts and references.
 
 436 keys. Each row of the tables below is one line.
 

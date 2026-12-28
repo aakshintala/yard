@@ -1636,7 +1636,9 @@ fn live_repo(command: &Command, store: &Store) -> Result<Option<String>, CliErro
         // what main's history does.
         command => match awaited_trigger(command).map(Trigger::parse) {
             Some(Ok(Trigger::CiEnded(ticket))) => Some(store.ticket(ticket)?.repo),
-            Some(Ok(Trigger::MainGreen { repo, .. })) => Some(repo),
+            Some(Ok(Trigger::MainGreen { repo, .. } | Trigger::RunEnded { repo, .. })) => {
+                Some(repo)
+            }
             _ => None,
         },
     })
@@ -1680,6 +1682,16 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
                     .map_err(ConductorError::from)?,
             )
         })?;
+        // A hold refuses a run wait itself, without reading GitHub.
+        if matches!(command, Command::Commitment { .. }) {
+            conductor::check_run_ended_add(&config, when, |repo, run| {
+                Ok::<_, CliError>(
+                    env.code_host
+                        .workflow_run(repo, run)
+                        .map_err(ConductorError::from)?,
+                )
+            })?;
+        }
     }
     match command {
         Command::Run(RunArgs {

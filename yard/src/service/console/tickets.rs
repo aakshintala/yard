@@ -9,7 +9,9 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use super::phases::{Tail, phases};
-use crate::conductor::{Event, Facts, ParkReason, ParkReport, Position, Shape, Step, place};
+use crate::conductor::{
+    Event, Facts, ParkReason, ParkReport, Position, Shape, Step, members_at, place,
+};
 use crate::config::Models;
 use crate::dispatcher::{SPEND_STOPPED, STOPS};
 use crate::ports::job_runner::JobKind;
@@ -51,6 +53,8 @@ impl Group {
 /// One ticket read from the store: what both endpoints need.
 struct Read {
     ticket: Ticket,
+    /// Its shape on its repo's pipeline.
+    shape: Shape,
     rows: Vec<EventRow>,
     events: Vec<Event>,
     facts: Facts,
@@ -65,6 +69,9 @@ struct Read {
     /// For a ticket in flight: the host whose `host:<name>:harness` wait it
     /// holds (D-164-1).
     harness_wait: Option<String>,
+    /// For an open ticket on a pipeline with a `group` node: its started
+    /// jobs, which name the members that run.
+    running: Vec<(JobKind, Option<String>)>,
 }
 
 fn read(store: &Store, ticket: Ticket, ready: &[TicketId]) -> Result<Read, StoreError> {
@@ -114,7 +121,14 @@ fn read(store: &Store, ticket: Ticket, ready: &[TicketId]) -> Result<Read, Store
             .find_map(|name| crate::store::harness_host(name).map(String::from)),
         _ => None,
     };
+    let shape = store.shape(&ticket);
+    let running = match shape.pipeline.has_group() && ticket.state != TicketState::Closed {
+        true => store.started_jobs(ticket.id)?,
+        false => Vec::new(),
+    };
     Ok(Read {
+        shape,
+        running,
         ticket,
         rows,
         events,
@@ -347,7 +361,7 @@ pub fn merging(store: &Store) -> Result<Value, StoreError> {
             Some(Step::WaitCi) => {
                 let mut facts = read.facts.clone();
                 facts.ci_passed = facts.head.clone();
-                let passed = place(Shape::from(&read.ticket), &facts, None).position;
+                let passed = place(read.shape, &facts, None).position;
                 if running_step(passed) == Some(Step::Merge) {
                     waiting += 1;
                 }
@@ -1103,7 +1117,7 @@ fn merged_pr(events: &[Event]) -> Option<i64> {
 
 /// Where a ticket in flight is, from `position()` with no PR read.
 fn derived(read: &Read) -> Position {
-    place(Shape::from(&read.ticket), &read.facts, None).position
+    place(read.shape, &read.facts, None).position
 }
 
 /// The step a ticket in flight is at.
@@ -1125,12 +1139,25 @@ pub(crate) fn step_of(shape: Shape, facts: &Facts) -> Step {
 }
 
 /// The words for where a record puts its ticket in flight.
-pub(crate) fn doing_of(shape: Shape, facts: &Facts) -> String {
+pub(crate) fn doing_of(
+    shape: Shape,
+    facts: &Facts,
+    running: &[(JobKind, Option<String>)],
+) -> String {
     let position = place(shape, facts, None).position;
     if let Position::Park(report) = &position {
         return format!("parking: {}", park_reason(report.reason));
     }
-    match step_in(&position) {
+    let step = step_in(&position);
+    if let Position::Run(_) = position
+        && let Some(members) = members_at(shape, facts, step, running)
+    {
+        if members.is_empty() {
+            return "waiting to start".to_string();
+        }
+        return members;
+    }
+    match step {
         Step::Claim => "claiming".to_string(),
         Step::Questions => "question pass".to_string(),
         Step::Diagnose => "diagnosing".to_string(),
@@ -1157,7 +1184,7 @@ pub(crate) fn doing_of(shape: Shape, facts: &Facts) -> String {
 }
 
 fn doing(read: &Read) -> String {
-    doing_of(Shape::from(&read.ticket), &read.facts)
+    doing_of(read.shape, &read.facts, &read.running)
 }
 
 fn plural(n: usize, noun: &str) -> String {
@@ -1470,6 +1497,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }
         | Event::CheckStarted { .. }
+        | Event::MemberParked { .. }
         | Event::CheckSuperseded { .. }
         | Event::CiFailedSeen { .. }
         | Event::Unknown => return None,
