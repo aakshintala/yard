@@ -7,6 +7,7 @@
 //! 4a). The one post here that is not the owner's is the app's report, which
 //! is `yardd`'s.
 
+use super::picks::Pick;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -49,6 +50,8 @@ pub enum Target {
     /// `POST /api/topics/{id}/title`: rename the thread.
     Title(String),
     Reply(String),
+    /// `POST /api/topics/{id}/model`: the thread's model and effort pick.
+    Model(String),
     /// `POST /api/posts/{id}/edit`: revision-checked author text edit.
     Edit(String),
     Answer(String),
@@ -145,6 +148,7 @@ impl Target {
             ("topics", "seen") => Some(Target::Seen(id)),
             ("topics", "unread") => Some(Target::Unread(id)),
             ("topics", "title") => Some(Target::Title(id)),
+            ("topics", "model") => Some(Target::Model(id)),
             ("questions", "answer") => Some(Target::Answer(id)),
             ("questions", "close") => Some(Target::Close(id)),
             ("roles", "notes") => Some(Target::Note(id)),
@@ -343,6 +347,11 @@ struct Reply {
     /// (t-1147); in another thread a name here is refused.
     #[serde(default)]
     to: Option<String>,
+    /// The thread's model and effort pick; left out, unchanged.
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
 }
 
 /// The body of `POST /api/questions/{id}/close`.
@@ -388,6 +397,11 @@ struct Open {
     /// Uploads to put on the root.
     #[serde(default)]
     files: Vec<i64>,
+    /// The thread's model and effort pick; left out, unchanged.
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
 }
 
 /// `to` of `POST /api/topics`: one role, or a list of roles.
@@ -723,7 +737,7 @@ pub(super) fn not_parked(error: StoreError) -> Refusal {
     }
 }
 
-fn post_id(id: &str) -> Result<i64, Refusal> {
+pub(super) fn post_id(id: &str) -> Result<i64, Refusal> {
     id.parse()
         .map_err(|_| Refusal::new(404, format!("post {id} does not exist")))
 }
@@ -887,6 +901,7 @@ pub fn run(
             let text = format!("Marked {marked} threads read");
             Ok((json!({ "ok": true, "text": text, "marked": marked }), None))
         }
+        Target::Model(id) => super::picks::write(store, id, body),
         Target::Reply(id) => reply_write(store, roles, id, body, by),
         Target::Answer(id) => answer_write(store, id, body, by.signed),
         Target::Close(id) => close_write(store, id, body),
@@ -1056,7 +1071,11 @@ fn open_write(
         tags,
         continues,
         files,
+        model,
+        effort,
     } = parse(body)?;
+    let pick = Pick { model, effort };
+    pick.check()?;
     let mut tags = every_role(tags, roles);
     if to.is_some() && work.is_some() {
         return Err(Refusal::new(
@@ -1145,7 +1164,8 @@ fn open_write(
             store.note_continued(from, post.id)?;
         }
         store.attach_files(post.id, &files, OWNER)?;
-        Ok::<_, StoreError>(post)
+        pick.set(store, post.id)?;
+        Ok::<_, Refusal>(post)
     })?;
     let reply = json!({
         "ok": true,
@@ -1276,7 +1296,11 @@ fn reply_write(
         seen,
         files,
         to,
+        model,
+        effort,
     } = parse(body)?;
+    let pick = Pick { model, effort };
+    pick.check()?;
     let tags = every_role(tags, roles);
     let id = post_id(id)?;
     // `reply_to` is named only after the Reply control, so it is the post the
@@ -1341,6 +1365,7 @@ fn reply_write(
         if let Some(quoted) = quote {
             store.quote_post(&post, quoted)?;
         }
+        pick.set(store, post.id)?;
         let Some(typed) = typed else {
             return Ok((post, None));
         };
