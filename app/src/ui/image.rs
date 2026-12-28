@@ -20,35 +20,35 @@
 //!
 //! The owner removes a file from a sent post from the post's menu (`remove.rs`).
 
-pub mod face;
-pub mod remove;
-pub mod thumb;
+pub(crate) mod face;
+pub(crate) mod remove;
+pub(crate) mod thumb;
 
+#[cfg(not(target_os = "linux"))]
+use super::icons::SHARE;
+use super::icons::{RETRY, glyph};
 use crate::ui::Fit as _;
 use crate::ui::post_actions::At;
 use remove::Removing;
-use super::icons::{RETRY, glyph};
-#[cfg(not(target_os = "linux"))]
-use super::icons::SHARE;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-pub mod share;
+pub(crate) mod share;
 
 use rune::{
-    AppHandle, Color, Drag, El, Image as Picture, ImageCache, ImageError, ImageId, ImageLimits, Live, Phase,
-    KeyEvent, PointerPress, Spring, SurfaceFit, Tx, col, el, row, text,
+    AppHandle, Color, Drag, El, Image as Picture, ImageCache, ImageError, ImageId, ImageLimits,
+    KeyEvent, Live, Phase, PointerPress, Spring, SurfaceFit, Tx, col, el, row, text,
 };
-use rune_kit::{Kit, Stage, StageZoom};
 #[cfg(target_os = "linux")]
 use rune_kit::{Button, ButtonVariant};
+use rune_kit::{Kit, Stage, StageZoom};
 
 use super::{Device, Screen, State, attach, mark};
 use crate::client::files::{self, File};
 
 /// The tallest an image draws in a post.
-pub const TALL: f32 = 360.0;
+pub(crate) const TALL: f32 = 360.0;
 /// The longest side a tile in a post is decoded at: its width and [`TALL`] at three pixels to
 /// the point, which the screen shows no finer.
 const TILE_SIDE: u32 = 1200;
@@ -126,7 +126,7 @@ type Bytes = Arc<Mutex<Option<Arc<[u8]>>>>;
 
 /// Forgets every image, as a new state starts, and makes the cache that reads them, which wakes
 /// the window through `handle` as each lands. With no handle nothing is read.
-pub fn forget(handle: Option<&AppHandle<State>>) {
+pub(crate) fn forget(handle: Option<&AppHandle<State>>) {
     let cache = handle.map(|h| {
         let h = h.clone();
         // Each landing trims the tiles: an image still being read counts no bytes, so the budget
@@ -144,14 +144,14 @@ pub(super) fn with_cache<R>(f: impl FnOnce(&ImageCache) -> R) -> Option<R> {
 }
 
 /// Lets go of the full-size image, as its screen closes.
-pub fn drop_full() {
+pub(crate) fn drop_full() {
     FULL.with(|f| *f.borrow_mut() = None);
     face::drop_shown();
 }
 
 /// Lets go of the full-size image only when it is image `id` of `origin`: another image shown
 /// since, whose read is still in flight, keeps its handle.
-pub fn drop_full_of(origin: &str, id: u64) {
+pub(crate) fn drop_full_of(origin: &str, id: u64) {
     FULL.with(|f| {
         let mut f = f.borrow_mut();
         if matches!(&*f, Some((k, _, _)) if k.0 == origin && k.1 == id) {
@@ -176,7 +176,13 @@ fn image_id(at: &Key) -> ImageId {
 /// cache. A read that failed before is let go of first, so this one reads again.
 /// `bytes` is filled with the original bytes when the read lands; a cache hit reads nothing, so
 /// it stays as it was.
-fn fetch(st: &State, at: &Key, side: u32, failed: Option<&Picture>, bytes: &Bytes) -> Option<Picture> {
+fn fetch(
+    st: &State,
+    at: &Key,
+    side: u32,
+    failed: Option<&Picture>,
+    bytes: &Bytes,
+) -> Option<Picture> {
     let (origin, id) = at.clone();
     let get = Arc::clone(&st.fetch);
     let bytes = Arc::clone(bytes);
@@ -186,17 +192,19 @@ fn fetch(st: &State, at: &Key, side: u32, failed: Option<&Picture>, bytes: &Byte
         if let Some(old) = failed {
             cache.evict(old.id());
         }
-        Some(cache.fetch_keyed_scaled(image_id(at), side as f32, 1.0, move |_| {
-            files::get(&*get, &origin, id)
-                .map(|b| {
-                    let b: Arc<[u8]> = Arc::from(b);
-                    if let Ok(mut slot) = bytes.lock() {
-                        *slot = Some(Arc::clone(&b));
-                    }
-                    b
-                })
-                .map_err(|e| ImageError(format!("{e:?}")))
-        }))
+        Some(
+            cache.fetch_keyed_scaled(image_id(at), side as f32, 1.0, move |_| {
+                files::get(&*get, &origin, id)
+                    .map(|b| {
+                        let b: Arc<[u8]> = Arc::from(b);
+                        if let Ok(mut slot) = bytes.lock() {
+                            *slot = Some(Arc::clone(&b));
+                        }
+                        b
+                    })
+                    .map_err(|e| ImageError(format!("{e:?}")))
+            }),
+        )
     })
 }
 
@@ -210,60 +218,73 @@ fn pixels(origin: &str, id: u64) -> Option<rune::Pixels> {
 }
 
 /// Whether image `id` of `origin` is read and decoded for its post.
-pub fn loaded(origin: &str, id: u64) -> bool {
+#[cfg(test)]
+pub(crate) fn loaded(origin: &str, id: u64) -> bool {
     pixels(origin, id).is_some()
 }
 
 /// Whether image `id` of `origin` is read and decoded at full size.
-pub fn full_loaded(origin: &str, id: u64) -> bool {
+#[cfg(test)]
+pub(crate) fn full_loaded(origin: &str, id: u64) -> bool {
     full(origin, id).0.is_some()
 }
 
 /// Whether image `id` of `origin` is the full-size image held, read or not yet.
 #[cfg(test)]
-pub fn full_held(origin: &str, id: u64) -> bool {
+pub(crate) fn full_held(origin: &str, id: u64) -> bool {
     FULL.with(|f| matches!(&*f.borrow(), Some((k, _, _)) if k.0 == origin && k.1 == id))
 }
 
 /// Whether reading image `id` of `origin` at full size failed.
 #[cfg(test)]
-pub fn full_failed(origin: &str, id: u64) -> bool {
+pub(crate) fn full_failed(origin: &str, id: u64) -> bool {
     full(origin, id).1
 }
 
 /// Whether the tile of image `id` of `origin` has been asked for, read or not.
 #[cfg(test)]
-pub fn tile_asked(origin: &str, id: u64) -> bool {
+pub(crate) fn tile_asked(origin: &str, id: u64) -> bool {
     TILES.with(|t| t.borrow().get(&(origin.to_owned(), id)).is_some())
 }
 
 /// Whether reading the tile of image `id` of `origin` failed.
 #[cfg(test)]
-pub fn tile_failed(origin: &str, id: u64) -> bool {
-    TILES.with(|t| t.borrow().get(&(origin.to_owned(), id)).is_some_and(|i| i.error().is_some()))
+pub(crate) fn tile_failed(origin: &str, id: u64) -> bool {
+    TILES.with(|t| {
+        t.borrow()
+            .get(&(origin.to_owned(), id))
+            .is_some_and(|i| i.error().is_some())
+    })
 }
 
 /// How many tiles are held, and the bytes they have decoded.
 #[cfg(test)]
-pub fn held() -> (usize, usize) {
+pub(crate) fn held() -> (usize, usize) {
     TILES.with(|t| {
         let t = t.borrow();
-        (t.held.len(), t.held.iter().map(|(_, i)| i.decoded_bytes()).sum())
+        (
+            t.held.len(),
+            t.held.iter().map(|(_, i)| i.decoded_bytes()).sum(),
+        )
     })
 }
 
 /// How many held tiles are still being read: each holds no bytes yet, and its landing queues a
 /// trim on a later update.
 #[cfg(test)]
-pub fn reading() -> usize {
+pub(crate) fn reading() -> usize {
     TILES.with(|t| {
-        t.borrow().held.iter().filter(|(_, i)| i.size().is_none() && i.error().is_none()).count()
+        t.borrow()
+            .held
+            .iter()
+            .filter(|(_, i)| i.size().is_none() && i.error().is_none())
+            .count()
     })
 }
 
 /// The width and height the tile of image `id` of `origin` was decoded at.
 #[cfg(test)]
-pub fn tile_size(origin: &str, id: u64) -> Option<(u32, u32)> {
+pub(crate) fn tile_size(origin: &str, id: u64) -> Option<(u32, u32)> {
     TILES.with(|t| {
         let t = t.borrow();
         let image = t.get(&(origin.to_owned(), id))?;
@@ -273,11 +294,14 @@ pub fn tile_size(origin: &str, id: u64) -> Option<(u32, u32)> {
 
 /// The width and height the full-size image of `origin` and `id` was decoded at.
 #[cfg(test)]
-pub fn full_size(origin: &str, id: u64) -> Option<(u32, u32)> {
+pub(crate) fn full_size(origin: &str, id: u64) -> Option<(u32, u32)> {
     FULL.with(|f| {
         let f = f.borrow();
         let (k, image, _) = f.as_ref()?;
-        (k.0 == origin && k.1 == id).then(|| image.size()).flatten().map(|[w, h]| (w, h))
+        (k.0 == origin && k.1 == id)
+            .then(|| image.size())
+            .flatten()
+            .map(|[w, h]| (w, h))
     })
 }
 
@@ -309,7 +333,7 @@ fn trim() {
 
 /// Reads and decodes image `id` of `origin` for its post, off the UI thread, once. A failed read
 /// is tried again when the image next nears the screen.
-pub fn want(st: &mut State, origin: &str, id: u64) {
+pub(crate) fn want(st: &mut State, origin: &str, id: u64) {
     let at = (origin.to_owned(), id);
     let failed = TILES.with(|t| {
         t.borrow()
@@ -329,7 +353,7 @@ pub fn want(st: &mut State, origin: &str, id: u64) {
 
 /// Reads and decodes image `id` of `origin` with every pixel it has, for its own screen. A
 /// failure is shown there, with Retry, which asks again.
-pub fn want_full(st: &mut State, origin: &str, id: u64) {
+pub(crate) fn want_full(st: &mut State, origin: &str, id: u64) {
     let at = (origin.to_owned(), id);
     // The one shown is held until the new one is asked for, so the same image is not read twice:
     // one read or being read for this image is kept as it is.
@@ -348,7 +372,9 @@ pub fn want_full(st: &mut State, origin: &str, id: u64) {
 
 fn full(origin: &str, id: u64) -> (Option<rune::Pixels>, bool) {
     FULL.with(|f| match &*f.borrow() {
-        Some((k, image, _)) if k.0 == origin && k.1 == id => (ready(image), image.error().is_some()),
+        Some((k, image, _)) if k.0 == origin && k.1 == id => {
+            (ready(image), image.error().is_some())
+        }
         _ => (None, false),
     })
 }
@@ -365,14 +391,14 @@ pub(super) fn full_bytes(origin: &str, id: u64) -> Option<Arc<[u8]>> {
 }
 
 /// An image at full size, on a screen of its own.
-pub struct Image {
-    pub origin: String,
-    pub id: u64,
-    pub name: String,
+pub(crate) struct Image {
+    pub(crate) origin: String,
+    pub(crate) id: u64,
+    pub(crate) name: String,
     /// The role's picture shown in place of a file; `id` is then 0.
-    pub face: Option<face::Face>,
+    pub(crate) face: Option<face::Face>,
     natural: [f32; 2],
-    pub zoom: StageZoom,
+    pub(crate) zoom: StageZoom,
     dismiss: Dismiss,
     /// When the fade that closes the viewer under Reduce Motion ends, on the frame clock.
     closing: Option<f64>,
@@ -442,7 +468,9 @@ impl Dismiss {
 /// closes either way; a shorter one closes only on a flick the way it moved.
 pub(crate) fn closes(travel: f32, speed: f32) -> bool {
     travel.abs() > CLOSE_TRAVEL
-        || (travel.abs() >= CLOSE_FLICK_MIN && speed.abs() >= CLOSE_FLICK_SPEED && speed.signum() == travel.signum())
+        || (travel.abs() >= CLOSE_FLICK_MIN
+            && speed.abs() >= CLOSE_FLICK_SPEED
+            && speed.signum() == travel.signum())
 }
 
 /// Whether a zoomed image is panned as far down as it goes: its top edge shows.
@@ -478,10 +506,18 @@ fn drag(st: &mut State, d: &mut Drag, tx: &mut Tx, phone: bool, reduced: bool) {
         }
         Phase::Move => {
             if d.data == GRIP_EDGE && d.dy != 0.0 {
-                d.data = if d.dy > 0.0 && d.dy >= d.dx.abs() { GRIP_CLOSE } else { GRIP_PAN };
+                d.data = if d.dy > 0.0 && d.dy >= d.dx.abs() {
+                    GRIP_CLOSE
+                } else {
+                    GRIP_PAN
+                };
             }
             if d.data == GRIP_FIT && (d.dx != 0.0 || d.dy != 0.0) {
-                d.data = if d.dy.abs() >= d.dx.abs() { GRIP_CLOSE } else { GRIP_NONE };
+                d.data = if d.dy.abs() >= d.dx.abs() {
+                    GRIP_CLOSE
+                } else {
+                    GRIP_NONE
+                };
             }
             if d.data == GRIP_PAN {
                 let delta = [d.dx - d.data_xy[0], d.dy - d.data_xy[1]];
@@ -527,7 +563,7 @@ fn drag(st: &mut State, d: &mut Drag, tx: &mut Tx, phone: bool, reduced: bool) {
 }
 
 /// Closes the viewer when its fade under Reduce Motion is over, and asks for a frame at the end.
-pub fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
+pub(crate) fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     let Some(img) = shown(st) else {
         return false;
     };
@@ -547,11 +583,15 @@ pub fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
 
 /// How far a closing drag has carried the image: a zoomed one only downward, from its top edge.
 fn travel(d: &Drag, zoomed: bool) -> [f32; 2] {
-    if zoomed { [d.dx, d.dy.max(0.0)] } else { [d.dx, d.dy] }
+    if zoomed {
+        [d.dx, d.dy.max(0.0)]
+    } else {
+        [d.dx, d.dy]
+    }
 }
 
 /// Opens image `file` of `origin` at full size.
-pub fn open(st: &mut State, origin: String, file: &File) {
+pub(crate) fn open(st: &mut State, origin: String, file: &File) {
     let (w, h) = file.image().unwrap_or((1, 1));
     want_full(st, &origin, file.id);
     super::places::cover(st);
@@ -582,7 +622,11 @@ fn shown(st: &mut State) -> Option<&mut Image> {
 /// The zoom of the image drawn, or a spare when it has closed under a gesture.
 fn zoom(st: &mut State) -> &mut StageZoom {
     let top = *st.nav.top();
-    let State { screens, spare_zoom, .. } = st;
+    let State {
+        screens,
+        spare_zoom,
+        ..
+    } = st;
     screens
         .iter_mut()
         .find_map(|(i, s)| match s {
@@ -592,7 +636,7 @@ fn zoom(st: &mut State) -> &mut StageZoom {
         .unwrap_or(spare_zoom)
 }
 
-pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
     // Tall enough for Back at a large text size, which the kit grows with the text.
     let bar_h = BAR.max(k.text_size(24.0));
     let mut bar = row()
@@ -610,11 +654,13 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
         None => full(&i.origin, i.id),
     };
     // A role's picture shows the mark's small one, enlarged, until the full one is here.
-    let small = i.face.as_ref().filter(|_| pixels.is_none()).and_then(|f| mark::picture(&f.drawn));
+    let small = i
+        .face
+        .as_ref()
+        .filter(|_| pixels.is_none())
+        .and_then(|f| mark::picture(&f.drawn));
     if back {
-        bar = bar.child(
-            super::icons::back(k),
-        );
+        bar = bar.child(super::icons::back(k));
     }
     bar = bar.child(
         text(i.name.clone())
@@ -650,7 +696,11 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
     // The stage is what the stack leaves under the bar: under 900 points the bottom bar keeps its
     // room clear (`bar::CLEAR`) on this screen too, so the picture fits that height at every text
     // size. From 900 points the image has no bar (layout.rs, `narrow`), so it takes that height.
-    let clear = if device.pane[0] >= super::WIDE { 0.0 } else { super::bar::CLEAR };
+    let clear = if device.pane[0] >= super::WIDE {
+        0.0
+    } else {
+        super::bar::CLEAR
+    };
     let mut size = [
         device.pane[0],
         (device.pane[1] - bar_h - device.band - clear).max(0.0),
@@ -707,11 +757,17 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
                 .pixels_fit(&p, SurfaceFit::Fill)
                 .live_offset(i.dismiss.offset.smooth(SPRING_BACK))
                 .live_scale(i.dismiss.scale.smooth(SPRING_BACK))
-                .on_drag(move |st: &mut State, d: &mut Drag, tx: &mut Tx| drag(st, d, tx, phone, reduced));
+                .on_drag(move |st: &mut State, d: &mut Drag, tx: &mut Tx| {
+                    drag(st, d, tx, phone, reduced)
+                });
             if reduced {
                 pixels = pixels.live_opacity(i.dismiss.fade.smooth(SPRING_BACK));
             }
-            let image = el().key("image-full").role("image").label(i.name.clone()).child(pixels);
+            let image = el()
+                .key("image-full")
+                .role("image")
+                .label(i.name.clone())
+                .child(pixels);
             // The backdrop is drawn under the stage, so that it fades as a drag carries the image.
             let backdrop = el()
                 .fill(k.c.layer_01)
@@ -723,13 +779,27 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .child(backdrop)
-                .child(Stage::new(zoom, natural, image).backdrop_fill(Color::TRANSPARENT).build(&i.zoom, k, size));
+                .child(
+                    Stage::new(zoom, natural, image)
+                        .backdrop_fill(Color::TRANSPARENT)
+                        .build(&i.zoom, k, size),
+                );
             match under {
-                Some(under) => col().w_full().grow(1.0).min_h(0.0).child(stage).child(under),
+                Some(under) => col()
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .child(stage)
+                    .child(under),
                 None => stage,
             }
         }
-        None if failed => el().key("image-stage").w_full().grow(1.0).center().child(retry()),
+        None if failed => el()
+            .key("image-stage")
+            .w_full()
+            .grow(1.0)
+            .center()
+            .child(retry()),
         None => el().key("image-stage").w_full().grow(1.0).center().child(
             text("Loading")
                 .font(k.ty.ui)
@@ -742,7 +812,8 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
     let body = if device.phone {
         body
     } else {
-        body.label("Close image").on_background_press(|st: &mut State| super::back(st))
+        body.label("Close image")
+            .on_background_press(|st: &mut State| super::back(st))
     };
     // Esc, and VoiceOver's escape gesture, which reaches the app as Esc.
     col()
@@ -810,9 +881,13 @@ fn removable(out: El, origin: &str, at: At, f: &File) -> El {
         }
         false
     })
-    .a11y_action("remove-file", "Remove file", move |st: &mut State, _: &mut Tx| {
-        remove::ask(st, asked.clone());
-    })
+    .a11y_action(
+        "remove-file",
+        "Remove file",
+        move |st: &mut State, _: &mut Tx| {
+            remove::ask(st, asked.clone());
+        },
+    )
 }
 
 /// A file that is not drawn: its kind, its name and its size, opening the viewer; or the line
@@ -869,9 +944,13 @@ fn file_row(origin: &str, at: At, f: &File, k: &Kit) -> El {
             }
             false
         })
-        .a11y_action("remove-file", "Remove file", move |st: &mut State, _: &mut Tx| {
-            remove::ask(st, asked.clone());
-        })
+        .a11y_action(
+            "remove-file",
+            "Remove file",
+            move |st: &mut State, _: &mut Tx| {
+                remove::ask(st, asked.clone());
+            },
+        )
         .child(
             text(f.kind.to_uppercase())
                 .font(k.ty.text_xsmall)
@@ -898,12 +977,13 @@ fn file_row(origin: &str, at: At, f: &File, k: &Kit) -> El {
 }
 
 /// Whether the post draws an image tile: its text then ends above a block that is not text.
-pub fn has_tile(list: &[File]) -> bool {
-    list.iter().any(|f| f.image().is_some() && !f.removed && !f.missing)
+pub(crate) fn has_tile(list: &[File]) -> bool {
+    list.iter()
+        .any(|f| f.image().is_some() && !f.removed && !f.missing)
 }
 
 /// The files on a post: its images in a wrapping row, then a row for each other file.
-pub fn on_post(origin: &str, at: At, list: &[File], k: &Kit) -> Option<El> {
+pub(crate) fn on_post(origin: &str, at: At, list: &[File], k: &Kit) -> Option<El> {
     if list.is_empty() {
         return None;
     }
@@ -957,13 +1037,19 @@ mod tests {
     #[test]
     fn wide_image_has_no_bottom_bar() {
         let rt = open_on((900.0, 720.0));
-        assert!(!has(&rt, "home-bar"), "wide image must not show the phone bottom bar");
+        assert!(
+            !has(&rt, "home-bar"),
+            "wide image must not show the phone bottom bar"
+        );
     }
 
     #[test]
     fn under_900_points_a_full_size_image_keeps_the_bottom_bar() {
         let rt = open_on((899.0, 720.0));
-        assert!(has(&rt, "home-bar"), "under 900 the bar is drawn over the image's screen");
+        assert!(
+            has(&rt, "home-bar"),
+            "under 900 the bar is drawn over the image's screen"
+        );
     }
 
     #[test]
@@ -976,7 +1062,10 @@ mod tests {
             // A channel: a role's page, whose thread holds the image.
             let fake = Arc::new(Fake::console());
             crate::ui::channel::files_tests::serve_root_files(&fake, |_| {});
-            fake.file(5, &crate::pictures::tests::picture(600, 800, false, ::image::ImageFormat::Png));
+            fake.file(
+                5,
+                &crate::pictures::tests::picture(600, 800, false, ::image::ImageFormat::Png),
+            );
             let mut rt = crate::ui::channel::files_tests::coordinator(&fake, size);
             crate::ui_tests::tap(&mut rt, "file-5");
             until(&mut rt, |st| matches!(st.top(), Screen::Image(_)));
@@ -986,14 +1075,18 @@ mod tests {
             // The shelf, opened from a channel's header (a work channel, not a role page): an
             // image pushed over it.
             let fake = Arc::new(Fake::console());
-            fake.file(5, &crate::pictures::tests::picture(600, 800, false, ::image::ImageFormat::Png));
+            fake.file(
+                5,
+                &crate::pictures::tests::picture(600, 800, false, ::image::ImageFormat::Png),
+            );
             let mut rt =
                 crate::ui_tests::runtime(&fake, crate::ui_tests::kept(crate::ui_tests::KEPT), size);
             rt.update(|st, _| crate::ui::home::refresh(st));
             until(&mut rt, crate::ui_tests::home_settled);
             crate::ui_tests::tap(&mut rt, "channel-identities");
             until(&mut rt, |st| {
-                st.open().any(|s| matches!(s, Screen::Channel(c) if c.nav.is_some()))
+                st.open()
+                    .any(|s| matches!(s, Screen::Channel(c) if c.nav.is_some()))
             });
             crate::ui_tests::tap(&mut rt, "channel-shelf");
             rt.frame(1.0 / 60.0);
@@ -1017,7 +1110,10 @@ mod tests {
         frames(&mut rt, 30);
         assert!(!has(&rt, "home-bar"), "from 900 the bar goes");
         assert!(
-            read(&mut rt, |st| matches!(st.top(), Screen::Image(i) if i.id == 7)),
+            read(
+                &mut rt,
+                |st| matches!(st.top(), Screen::Image(i) if i.id == 7)
+            ),
             "the image is still the top screen"
         );
         assert!(
@@ -1027,7 +1123,10 @@ mod tests {
         rt.set_viewport((899.0, 720.0), 2.0);
         frames(&mut rt, 30);
         assert!(has(&rt, "home-bar"), "under 900 the bar is back");
-        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Image(i) if i.id == 7)));
+        assert!(read(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Image(i) if i.id == 7)
+        ));
     }
 
     fn frames(rt: &mut Runtime<State>, n: usize) {
@@ -1045,7 +1144,10 @@ mod tests {
     }
 
     fn zoomed(rt: &mut Runtime<State>) -> bool {
-        read(rt, |st| matches!(st.top(), Screen::Image(i) if i.zoom.zoomed()))
+        read(
+            rt,
+            |st| matches!(st.top(), Screen::Image(i) if i.zoom.zoomed()),
+        )
     }
 
     fn middle(rt: &Runtime<State>) -> (f32, f32) {
@@ -1055,7 +1157,9 @@ mod tests {
 
     /// Where the pixels draw, a closing drag's offset included.
     fn drawn(rt: &Runtime<State>) -> [f32; 4] {
-        element(rt, "image-pixels").expect("the pixels are drawn").visible
+        element(rt, "image-pixels")
+            .expect("the pixels are drawn")
+            .visible
     }
 
     /// A finger from `at` that moves `by` points in ten steps over `secs`, then lifts.
@@ -1065,7 +1169,13 @@ mod tests {
         rt.touch(1, TouchPhase::Started, x, y, 0.0);
         for i in 1..=10 {
             let f = i as f32 / 10.0;
-            rt.touch(1, TouchPhase::Moved, x + by.0 * f, y + by.1 * f, step * i as f64);
+            rt.touch(
+                1,
+                TouchPhase::Moved,
+                x + by.0 * f,
+                y + by.1 * f,
+                step * i as f64,
+            );
             rt.frame(step);
         }
         rt.touch(1, TouchPhase::Ended, x + by.0, y + by.1, secs + step);
@@ -1111,17 +1221,29 @@ mod tests {
         let rest = drawn(&rt);
         rt.touch(1, TouchPhase::Started, at.0, at.1, 0.0);
         for i in 1..=10 {
-            rt.touch(1, TouchPhase::Moved, at.0, at.1 + 6.0 * i as f32, 0.1 * i as f64);
+            rt.touch(
+                1,
+                TouchPhase::Moved,
+                at.0,
+                at.1 + 6.0 * i as f32,
+                0.1 * i as f64,
+            );
             rt.frame(0.1);
         }
         let held = drawn(&rt);
-        assert!(held[1] > rest[1] + 30.0, "the image follows the finger: {rest:?} to {held:?}");
+        assert!(
+            held[1] > rest[1] + 30.0,
+            "the image follows the finger: {rest:?} to {held:?}"
+        );
         assert!(held[2] < rest[2], "and shrinks: {rest:?} to {held:?}");
         rt.touch(1, TouchPhase::Ended, at.0, at.1 + 60.0, 1.1);
         frames(&mut rt, 60);
         assert!(open(&mut rt), "60 points springs back");
         let back = drawn(&rt);
-        assert!((back[1] - rest[1]).abs() < 0.5 && (back[2] - rest[2]).abs() < 0.5, "{rest:?} to {back:?}");
+        assert!(
+            (back[1] - rest[1]).abs() < 0.5 && (back[2] - rest[2]).abs() < 0.5,
+            "{rest:?} to {back:?}"
+        );
     }
 
     #[test]
@@ -1142,7 +1264,10 @@ mod tests {
         assert!(!zoomed(&mut rt), "a single tap does not zoom");
         assert!(open(&mut rt), "nor close");
         double_tap(&mut rt, at, 10.0);
-        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Image(i) if i.zoom.scale() == DOUBLE_TAP_ZOOM)));
+        assert!(read(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Image(i) if i.zoom.scale() == DOUBLE_TAP_ZOOM)
+        ));
         double_tap(&mut rt, at, 20.0);
         assert!(!zoomed(&mut rt), "a second double tap fits it");
     }
@@ -1157,7 +1282,10 @@ mod tests {
         let [x2, y2, w2, h2] = rect(&rt, "image-full");
         assert!((w2 / w - DOUBLE_TAP_ZOOM).abs() < 0.01, "{w} to {w2}");
         let (fx, fy) = ((tap.0 - x2) / w2, (tap.1 - y2) / h2);
-        assert!((fx - 0.8).abs() < 0.01 && (fy - 0.3).abs() < 0.01, "the tapped point moved to {fx}, {fy}");
+        assert!(
+            (fx - 0.8).abs() < 0.01 && (fy - 0.3).abs() < 0.01,
+            "the tapped point moved to {fx}, {fy}"
+        );
     }
 
     #[test]
@@ -1169,10 +1297,19 @@ mod tests {
         let before = rect(&rt, "image-full");
         swipe(&mut rt, at, 300.0, 1.0);
         frames(&mut rt, 30);
-        assert!(open(&mut rt), "a drag that starts below the top edge pans and never closes");
+        assert!(
+            open(&mut rt),
+            "a drag that starts below the top edge pans and never closes"
+        );
         let after = rect(&rt, "image-full");
-        assert!(after[1] > before[1] + 50.0, "it pans: {before:?} to {after:?}");
-        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Image(i) if at_top(&i.zoom))));
+        assert!(
+            after[1] > before[1] + 50.0,
+            "it pans: {before:?} to {after:?}"
+        );
+        assert!(read(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Image(i) if at_top(&i.zoom))
+        ));
         swipe(&mut rt, at, -60.0, 1.0);
         frames(&mut rt, 30);
         assert!(open(&mut rt), "from the top edge, up pans");
@@ -1190,7 +1327,10 @@ mod tests {
         let rest = drawn(&rt);
         drag_by(&mut rt, at, (300.0, 110.0), 1.0);
         frames(&mut rt, 60);
-        assert!(open(&mut rt), "110 points down, 300 across, is not a closing drag");
+        assert!(
+            open(&mut rt),
+            "110 points down, 300 across, is not a closing drag"
+        );
         assert_eq!(drawn(&rt), rest, "and it carries nothing");
         drag_by(&mut rt, at, (-300.0, -110.0), 1.0);
         frames(&mut rt, 60);
@@ -1209,7 +1349,13 @@ mod tests {
         assert!((element(&rt, "image-pixels").unwrap().opacity - 1.0).abs() < 0.01);
         rt.touch(1, TouchPhase::Started, at.0, at.1, 0.0);
         for i in 1..=10 {
-            rt.touch(1, TouchPhase::Moved, at.0, at.1 + 16.0 * i as f32, 0.1 * i as f64);
+            rt.touch(
+                1,
+                TouchPhase::Moved,
+                at.0,
+                at.1 + 16.0 * i as f32,
+                0.1 * i as f64,
+            );
             rt.frame(0.1);
         }
         assert_eq!(drawn(&rt), rest, "the image stays put");
@@ -1219,8 +1365,14 @@ mod tests {
         frames(&mut rt, 3);
         assert!(open(&mut rt), "the release fades before it closes");
         let fading = element(&rt, "image-pixels").unwrap().opacity;
-        assert!(fading < held, "the image goes on fading: {held} to {fading}");
-        assert!(element(&rt, "image-bar").unwrap().opacity < held, "and so does the bar");
+        assert!(
+            fading < held,
+            "the image goes on fading: {held} to {fading}"
+        );
+        assert!(
+            element(&rt, "image-bar").unwrap().opacity < held,
+            "and so does the bar"
+        );
         assert_eq!(drawn(&rt), rest, "in place");
         closed(&mut rt);
     }
@@ -1233,7 +1385,13 @@ mod tests {
         let at = middle(&rt);
         rt.touch(1, TouchPhase::Started, at.0, at.1, 0.0);
         for i in 1..=10 {
-            rt.touch(1, TouchPhase::Moved, at.0, at.1 + 6.0 * i as f32, 0.1 * i as f64);
+            rt.touch(
+                1,
+                TouchPhase::Moved,
+                at.0,
+                at.1 + 6.0 * i as f32,
+                0.1 * i as f64,
+            );
             rt.frame(0.1);
         }
         assert!(element(&rt, "image-pixels").unwrap().opacity < 0.95);
@@ -1246,7 +1404,10 @@ mod tests {
     #[test]
     fn on_the_mac_esc_closes_the_image() {
         let mut rt = open_on(WIDE);
-        rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Default::default(),
+        });
         closed(&mut rt);
     }
 
@@ -1282,7 +1443,14 @@ mod tests {
                 rt.update(|_, _| drop_full());
             }
             frames(&mut rt, 5);
-            assert!(has(&rt, if loading { "image-loading" } else { "image-failed" }));
+            assert!(has(
+                &rt,
+                if loading {
+                    "image-loading"
+                } else {
+                    "image-failed"
+                }
+            ));
             let [sx, sy, _, _] = rect(&rt, "image-stage");
             rt.pointer_down(sx + 8.0, sy + 4.0);
             rt.pointer_up(sx + 8.0, sy + 4.0);
@@ -1304,7 +1472,11 @@ mod tests {
         let side = 2048;
         let key = |id| ("https://yard.example".to_owned(), id);
         let tile = |id: u64| {
-            let image = cache.rgba(side, side, vec![id as u8; side as usize * side as usize * 4]);
+            let image = cache.rgba(
+                side,
+                side,
+                vec![id as u8; side as usize * side as usize * 4],
+            );
             image.wait().unwrap();
             image
         };
@@ -1330,8 +1502,12 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
         forget(None);
         let cache = ImageCache::new(Arc::new(|| {}));
-        let png: Arc<[u8]> =
-            Arc::from(crate::pictures::tests::picture(2048, 2048, false, ::image::ImageFormat::Png));
+        let png: Arc<[u8]> = Arc::from(crate::pictures::tests::picture(
+            2048,
+            2048,
+            false,
+            ::image::ImageFormat::Png,
+        ));
         // Every read waits on the gate, so each tile is kept while it holds no pixels.
         let gate = Arc::new(AtomicBool::new(false));
         let key = |id| ("https://yard.example".to_owned(), id);
@@ -1349,7 +1525,11 @@ mod tests {
                 image
             })
             .collect();
-        assert_eq!(TILES.with(|t| t.borrow().held.len()), n as usize, "none has bytes to count yet");
+        assert_eq!(
+            TILES.with(|t| t.borrow().held.len()),
+            n as usize,
+            "none has bytes to count yet"
+        );
         gate.store(true, Ordering::SeqCst);
         for t in &tiles {
             t.wait().unwrap();

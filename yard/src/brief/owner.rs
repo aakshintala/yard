@@ -29,30 +29,35 @@ const HELD: &str = "Given to you earlier in this session.";
 
 /// One owner post as the session is given it, frame included.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OwnerMessage {
-    pub post: i64,
-    pub revision: i64,
-    pub text: String,
+pub(crate) struct OwnerMessage {
+    pub(crate) post: i64,
+    pub(crate) revision: i64,
+    pub(crate) text: String,
 }
 
 /// How the owner's posts in one prompt are given.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Owners {
+pub(crate) struct Owners {
     /// Given as messages of their own after yard's text, oldest first.
-    pub below: Vec<OwnerMessage>,
+    pub(crate) below: Vec<OwnerMessage>,
     /// Given to the session before: not sent again.
     held: BTreeSet<i64>,
 }
 
 impl Owners {
     /// The owner posts a session that starts fresh is given for `subject`.
-    pub fn fresh(store: &Store, name: &str, subject: Subject) -> Result<Self, StoreError> {
+    pub(crate) fn fresh(store: &Store, name: &str, subject: Subject) -> Result<Self, StoreError> {
         Self::joining(store, name, posts_of(store, subject)?, BTreeSet::new())
     }
 
     /// Give each of `posts` as a message of its own too: one a run on a
     /// cheaper model left to this one.
-    pub fn also(&mut self, store: &Store, name: &str, posts: &[i64]) -> Result<(), StoreError> {
+    pub(crate) fn also(
+        &mut self,
+        store: &Store,
+        name: &str,
+        posts: &[i64],
+    ) -> Result<(), StoreError> {
         for &id in posts {
             if !self.is_below(id) {
                 self.below.push(message(store, name, &store.post(id)?)?);
@@ -121,7 +126,7 @@ impl Owners {
 
     /// Only those `session` was given and did not take: what a restart sent
     /// one line is given beside it.
-    pub fn unread(store: &Store, name: &str, session: i64) -> Result<Self, StoreError> {
+    pub(crate) fn unread(store: &Store, name: &str, session: i64) -> Result<Self, StoreError> {
         let below = store
             .posts_unread(session)?
             .into_iter()
@@ -182,13 +187,13 @@ impl Owners {
     }
 
     /// The messages' texts, in order.
-    pub fn texts(&self) -> Vec<String> {
+    pub(crate) fn texts(&self) -> Vec<String> {
         self.below.iter().map(|m| m.text.clone()).collect()
     }
 
     /// Revisions sent as separate messages. Older owner posts in yard's text
     /// are acknowledged only by the rendered-post parser, after budgeting.
-    pub fn revisions(&self) -> Vec<(i64, i64)> {
+    pub(crate) fn revisions(&self) -> Vec<(i64, i64)> {
         self.below
             .iter()
             .map(|message| (message.post, message.revision))
@@ -197,7 +202,7 @@ impl Owners {
 
     /// `text`, yard's own, ending on the line that says so and names the
     /// posts that follow it. Unchanged when none does.
-    pub fn close(&self, text: String) -> String {
+    pub(crate) fn close(&self, text: String) -> String {
         if self.below.is_empty() {
             return text;
         }

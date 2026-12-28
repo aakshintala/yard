@@ -5,7 +5,7 @@ use super::topics::Page;
 use super::{Fetch, ReadError};
 
 /// `GET <origin>/api/direct/<role>`, with `before` for the page of older threads.
-pub fn get(
+pub(crate) fn get(
     fetch: &dyn Fetch,
     origin: &str,
     role: &str,

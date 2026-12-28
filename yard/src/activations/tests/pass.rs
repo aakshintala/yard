@@ -79,6 +79,18 @@ fn two_passes_in_a_row_on_an_owner_note_settle_and_alert_nothing() {
             .pass_post(post.id, " surveyor owns this topic ")
             .unwrap();
         assert_eq!(pass.why, "surveyor owns this topic");
+        assert_eq!(pass.unsubscribe, Some(root));
+        let output = super::standup::yard(
+            &h,
+            &["topic", "pass", &post.id.to_string(), "--why", "not mine"],
+        );
+        assert!(
+            output
+                .text
+                .contains(&format!("yard topic unsubscribe {root}")),
+            "{}",
+            output.text
+        );
         h.writing(None);
         h.jobs.hold(false);
         h.tick();
@@ -87,17 +99,13 @@ fn two_passes_in_a_row_on_an_owner_note_settle_and_alert_nothing() {
         let declared = row.declared.clone().expect("a pass is a declaration");
         assert_eq!(
             (declared.end, declared.post, declared.why.as_str()),
-            (
-                EndReason::Settled,
-                Some(post.id),
-                "surveyor owns this topic"
-            )
+            (EndReason::Settled, Some(post.id), "not mine")
         );
         // The activations list shows the pass and why.
         let line = crate::cli::activation_line(&row);
         assert!(
             line.contains(&format!(
-                "declared: settled (passed post {}): surveyor owns this topic",
+                "declared: settled (passed post {}): not mine",
                 post.id
             )),
             "{line}"
@@ -252,6 +260,75 @@ fn a_pass_on_a_post_before_the_roles_own_reply_is_refused() {
     assert!(refused.contains("is not what"), "{refused}");
     h.store.pass_post(fresh.id, "x").unwrap();
     h.writing(None);
+}
+
+/// A past owner request or a thread the role started must not suggest leaving.
+#[test]
+fn a_pass_does_not_suggest_leaving_an_owned_or_owner_addressed_thread() {
+    for owner_addressed in [false, true] {
+        let mut h = super::standup::two("");
+        let root = if owner_addressed {
+            let root = note_to(&h, ROLE, None, None).id;
+            h.jobs.hold(true);
+            h.tick();
+            let initial = running(&h);
+            h.writing(Some(initial));
+            h.store
+                .new_post_placed(
+                    &NewPost {
+                        sender: ROLE.to_string(),
+                        addressee: None,
+                        kind: PostKind::Post,
+                        ticket: None,
+                        reply_to: Some(root),
+                        body: "answered".to_string(),
+                    },
+                    &[],
+                    None,
+                    None,
+                )
+                .unwrap();
+            h.writing(None);
+            h.jobs.hold(false);
+            h.tick();
+            root
+        } else {
+            h.post(ROLE, "all", PostKind::Post, None)
+        };
+        let fresh = h
+            .store
+            .new_post_placed(
+                &NewPost {
+                    sender: OTHER.to_string(),
+                    addressee: None,
+                    kind: PostKind::Post,
+                    ticket: None,
+                    reply_to: Some(root),
+                    body: "follow-up".to_string(),
+                },
+                &[ROLE.to_string()],
+                None,
+                None,
+            )
+            .unwrap();
+        h.jobs.hold(true);
+        h.tick();
+        let id = running(&h);
+        h.writing(Some(id));
+        let pass = h.store.pass_post(fresh.id, "nothing to add").unwrap();
+        assert_eq!(pass.unsubscribe, None);
+        let output = super::standup::yard(
+            &h,
+            &[
+                "topic",
+                "pass",
+                &fresh.id.to_string(),
+                "--why",
+                "nothing to add",
+            ],
+        );
+        assert!(!output.text.contains("unsubscribe"), "{}", output.text);
+    }
 }
 
 /// Runs one activation on an owner note to `OTHER`'s topic, with `calls`

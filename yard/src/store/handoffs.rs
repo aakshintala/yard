@@ -12,14 +12,14 @@ use crate::ports::job_runner::JobKind;
 use crate::types::{JobId, TicketId, Timestamp};
 
 /// The largest form `yard job end` takes, in bytes.
-pub const MAX_FORM_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_FORM_BYTES: usize = 16 * 1024;
 
 /// The event `yard job end` appends once a form is recorded.
-pub const JOB_ENDED: &str = "job.ended";
+pub(crate) const JOB_ENDED: &str = "job.ended";
 
 /// Who reads a field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reader {
+pub(crate) enum Reader {
     /// The PR's description.
     Pr,
     Reviewer,
@@ -70,14 +70,14 @@ enum Need {
 
 /// One field of a form.
 #[derive(Debug, Clone, Copy)]
-pub struct Field {
-    pub name: &'static str,
+pub(crate) struct Field {
+    pub(crate) name: &'static str,
     shape: Shape,
     need: Need,
     max_lines: Option<usize>,
     /// A configured form's limit in bytes.
     max_bytes: Option<usize>,
-    pub readers: &'static [Reader],
+    pub(crate) readers: &'static [Reader],
 }
 
 const fn text(
@@ -128,19 +128,19 @@ use Reader::{Author, Pr, Reviewer, Role};
 
 /// The kinds a `question` routes by, each to the role `[questions]` names
 /// for it (`docs/design/pipeline.md`, section 2).
-pub const QUESTION_KINDS: &[&str] = &["design", "process", "tools"];
+pub(crate) const QUESTION_KINDS: &[&str] = &["design", "process", "tools"];
 
 /// What a fix says of each finding it was sent.
-pub const CLAIMS: &[&str] = &["fixed", "not_a_defect", "cannot"];
+pub(crate) const CLAIMS: &[&str] = &["fixed", "not_a_defect", "cannot"];
 /// The most lines one finding's evidence holds (review-rounds.md, section 3).
-pub const EVIDENCE_LINES: usize = 20;
+pub(crate) const EVIDENCE_LINES: usize = 20;
 /// A diagnosis's verdicts.
-pub const VERDICTS: &[&str] = &["confirmed", "not_found"];
+pub(crate) const VERDICTS: &[&str] = &["confirmed", "not_found"];
 /// What a question pass says of the ticket's description
 /// (`docs/design/descriptions.md`, section 3).
-pub const DESCRIPTIONS: &[&str] = &["ok", "problem", "after", "problem,after"];
+pub(crate) const DESCRIPTIONS: &[&str] = &["ok", "problem", "after", "problem,after"];
 /// The kinds a `blocked` gives.
-pub const BLOCKED_KINDS: &[&str] = &["denied", "environment", "flake", "main_red", "other"];
+pub(crate) const BLOCKED_KINDS: &[&str] = &["denied", "environment", "flake", "main_red", "other"];
 
 /// The fields of the branch every `build`, `fix` and `repair` form gives:
 /// the PR's description is built from the newest of them.
@@ -182,14 +182,14 @@ const ENDS: [Field; 5] = [
 
 /// A node's form: the outcomes it may end with and its fields.
 #[derive(Debug, Clone)]
-pub struct Form {
-    pub name: &'static str,
-    pub outcomes: &'static [&'static str],
-    pub fields: Vec<Field>,
+pub(crate) struct Form {
+    pub(crate) name: &'static str,
+    pub(crate) outcomes: &'static [&'static str],
+    pub(crate) fields: Vec<Field>,
 }
 
 /// The prefix of the node a job records when its node names a `[forms.<name>]`.
-pub const CONFIGURED_FORM: &str = "form:";
+pub(crate) const CONFIGURED_FORM: &str = "form:";
 
 const AUTHOR: &[&str] = &["done", "question", "blocked"];
 /// Who reads a diagnosis's fields: the builder, reviewers and roles.
@@ -203,7 +203,7 @@ const PLAN: &[Reader] = &[Author, Reviewer, Role];
 
 /// The shipped form of `node` (section 3's table), or `None` for a node
 /// with none.
-pub fn form(node: &str) -> Option<Form> {
+pub(crate) fn form(node: &str) -> Option<Form> {
     let author = |name, own: &[Field]| Form {
         name,
         outcomes: AUTHOR,
@@ -322,7 +322,7 @@ pub fn form(node: &str) -> Option<Form> {
 
 /// The node a job of `kind` ran, for the form it ends with. A check and an
 /// activation run no node with a form.
-pub fn node_of(kind: JobKind) -> Option<&'static str> {
+pub(crate) fn node_of(kind: JobKind) -> Option<&'static str> {
     match kind {
         JobKind::Build => Some("build"),
         JobKind::Fix => Some("fix"),
@@ -352,7 +352,7 @@ fn needed(field: &Field, outcome: &str) -> Need {
 
 /// `form` checked against `node`'s form for `outcome`: the form as stored,
 /// or one line per fault, each naming its field.
-pub fn validate(node: &str, outcome: &str, form_text: &str) -> Result<Value, Vec<String>> {
+pub(crate) fn validate(node: &str, outcome: &str, form_text: &str) -> Result<Value, Vec<String>> {
     let Some(shape) = form(node) else {
         return Err(vec![format!("the {node} node has no form")]);
     };
@@ -362,7 +362,10 @@ pub fn validate(node: &str, outcome: &str, form_text: &str) -> Result<Value, Vec
 /// A `[forms.<name>]` of config as a form: its own fields, each text, and the
 /// fields a `question` or `blocked` end carries. A field that is `required`
 /// is filled with a `done`. Leaks its names: config loads once.
-pub fn configured_form(name: &str, spec: &crate::conductor::pipeline_load::FormSpec) -> Form {
+pub(crate) fn configured_form(
+    name: &str,
+    spec: &crate::conductor::pipeline_load::FormSpec,
+) -> Form {
     fn leak(text: &str) -> &'static str {
         Box::leak(text.to_string().into_boxed_str())
     }
@@ -404,7 +407,7 @@ pub fn configured_form(name: &str, spec: &crate::conductor::pipeline_load::FormS
 }
 
 /// [`validate`] against `shape`, the form of `node`.
-pub fn validate_against(
+pub(crate) fn validate_against(
     shape: Form,
     node: &str,
     outcome: &str,
@@ -555,7 +558,7 @@ fn plan_verify_faults(outcome: &str, given: &Map<String, Value>) -> Vec<String> 
 }
 
 /// The finding a claim or evidence key names: `F-<id>`.
-pub fn finding_key(key: &str) -> Option<i64> {
+pub(crate) fn finding_key(key: &str) -> Option<i64> {
     key.strip_prefix("F-")?.parse().ok().filter(|id| *id > 0)
 }
 
@@ -803,18 +806,18 @@ fn blocked_faults(value: &Value) -> Vec<String> {
 /// A stored handoff.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Handoff {
-    pub id: i64,
-    pub job: JobId,
-    pub ticket: TicketId,
+    pub(crate) id: i64,
+    pub(crate) job: JobId,
+    pub(crate) ticket: TicketId,
     pub node: String,
     pub outcome: String,
-    pub form: Value,
-    pub at: Timestamp,
+    pub(crate) form: Value,
+    pub(crate) at: Timestamp,
 }
 
 impl Handoff {
     /// A text field of the form; empty when it is absent or not text.
-    pub fn text(&self, field: &str) -> &str {
+    pub(crate) fn text(&self, field: &str) -> &str {
         self.form
             .get(field)
             .and_then(Value::as_str)
@@ -823,9 +826,9 @@ impl Handoff {
 }
 
 /// The fields of the newest author handoff a reviewer is sent.
-pub const REVIEWER_CLAIMS: [&str; 4] = ["changed", "check", "left_out", "weakened"];
+pub(crate) const REVIEWER_CLAIMS: [&str; 4] = ["changed", "check", "left_out", "weakened"];
 /// The fields of a bug's newest diagnosis a reviewer is sent.
-pub const DIAGNOSIS_CLAIMS: [&str; 3] = ["symptoms", "cause", "verdict"];
+pub(crate) const DIAGNOSIS_CLAIMS: [&str; 3] = ["symptoms", "cause", "verdict"];
 
 /// The author's claims, as a review's or a verify's brief carries them
 /// (`docs/design/pipeline.md`, section 3): `changed`, `check`, `left_out`
@@ -834,7 +837,7 @@ pub const DIAGNOSIS_CLAIMS: [&str; 3] = ["symptoms", "cause", "verdict"];
 /// read, and each only where its form gives the reviewer as a reader: what
 /// the author says of its own reasoning (`approach`, `rejected`, `traps`,
 /// `state`) is never sent.
-pub fn reviewer_claims(
+pub(crate) fn reviewer_claims(
     author: Option<&Handoff>,
     diagnosis: Option<&Handoff>,
     configured: &dyn Fn(&Handoff) -> Option<Vec<String>>,
@@ -887,7 +890,7 @@ pub fn reviewer_claims(
 /// The handoffs a new author session is sent (`docs/design/pipeline.md`,
 /// sections 3 and 4): the newest of each earlier author node, whole, as
 /// `handoffs` gives them. Empty when there is none.
-pub fn earlier_handoffs_section(handoffs: &[Handoff], why: &str) -> String {
+pub(crate) fn earlier_handoffs_section(handoffs: &[Handoff], why: &str) -> String {
     if handoffs.is_empty() {
         return String::new();
     }
@@ -922,11 +925,13 @@ pub fn earlier_handoffs_section(handoffs: &[Handoff], why: &str) -> String {
 
 /// The author nodes whose handoffs a new author session is sent, including
 /// the question pass's state for the build.
-pub const SESSION_NODES: &[&str] = &["questions", "diagnose", "build", "repair", "merge", "fix"];
+pub(crate) const SESSION_NODES: &[&str] =
+    &["questions", "diagnose", "build", "repair", "merge", "fix"];
 
 /// The nodes whose handoffs describe the branch: the PR's description reads
 /// the newest of them.
-pub const AUTHOR_NODES: &[&str] = &["build", "fix", "repair"];
+#[cfg(test)]
+pub(crate) const AUTHOR_NODES: &[&str] = &["build", "fix", "repair"];
 
 const HANDOFF_COLUMNS: &str = "id, job, ticket, node, outcome, form, at";
 
@@ -1120,7 +1125,7 @@ impl Store {
 
     /// Whether the job started under `key` exists and has not ended: what
     /// keeps a reviewer job's token alive.
-    pub fn job_running(&self, key: &str) -> Result<bool, StoreError> {
+    pub(crate) fn job_running(&self, key: &str) -> Result<bool, StoreError> {
         let state: Option<Option<String>> = self
             .conn
             .query_row("SELECT state FROM jobs WHERE key = ?1", [key], |row| {
@@ -1192,8 +1197,24 @@ impl Store {
             .optional()?)
     }
 
+    /// Every handoff [`Store::newest_author_handoff`] has chosen from, in
+    /// no particular order.
+    pub fn author_handoffs(&self, ticket: TicketId) -> Result<Vec<Handoff>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {HANDOFF_COLUMNS} FROM handoffs
+             WHERE ticket = ?1 AND outcome = 'done'
+               AND node IN ('build', 'fix', 'repair')
+               AND job NOT IN (SELECT id FROM jobs WHERE state = 'failed')"
+        ))?;
+        let rows = statement.query_map([ticket.0], handoff_from)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// The newest `done` handoff of a build whose job did not fail.
-    pub fn newest_build_handoff(&self, ticket: TicketId) -> Result<Option<Handoff>, StoreError> {
+    pub(crate) fn newest_build_handoff(
+        &self,
+        ticket: TicketId,
+    ) -> Result<Option<Handoff>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -1211,13 +1232,13 @@ impl Store {
 
     /// The fields a handoff's configured form marks for the reviewer, when
     /// its job's node named a `[forms.<name>]` that config still holds.
-    pub fn configured_reviewer_fields(&self, handoff: &Handoff) -> Option<Vec<String>> {
+    pub(crate) fn configured_reviewer_fields(&self, handoff: &Handoff) -> Option<Vec<String>> {
         self.configured_fields(handoff, "reviewer")
     }
 
     /// The fields a handoff's configured form marks for `reader`, when its
     /// job's node named a `[forms.<name>]` that config still holds.
-    pub fn configured_fields(&self, handoff: &Handoff, reader: &str) -> Option<Vec<String>> {
+    pub(crate) fn configured_fields(&self, handoff: &Handoff, reader: &str) -> Option<Vec<String>> {
         let recorded: Option<String> = self
             .conn
             .query_row(
@@ -1237,7 +1258,11 @@ impl Store {
     }
 
     /// The ticket's newest handoff from `node` that ended `done`.
-    pub fn newest_done(&self, ticket: TicketId, node: &str) -> Result<Option<Handoff>, StoreError> {
+    pub(crate) fn newest_done(
+        &self,
+        ticket: TicketId,
+        node: &str,
+    ) -> Result<Option<Handoff>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -1254,7 +1279,7 @@ impl Store {
 
     /// The ticket's newest handoff that ended `question`: the question a
     /// `question` park holds and is routed by.
-    pub fn newest_question(&self, ticket: TicketId) -> Result<Option<Handoff>, StoreError> {
+    pub(crate) fn newest_question(&self, ticket: TicketId) -> Result<Option<Handoff>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -1272,7 +1297,10 @@ impl Store {
     /// The ticket's newest handoff from a `node` node that ended `done`.
     /// The newest handoff of each of [`SESSION_NODES`] on `ticket`, whatever
     /// its outcome, oldest first.
-    pub fn newest_session_handoffs(&self, ticket: TicketId) -> Result<Vec<Handoff>, StoreError> {
+    pub(crate) fn newest_session_handoffs(
+        &self,
+        ticket: TicketId,
+    ) -> Result<Vec<Handoff>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {HANDOFF_COLUMNS} FROM handoffs
              WHERE id IN (SELECT MAX(id) FROM handoffs WHERE ticket = ?1 GROUP BY node)
@@ -1288,7 +1316,7 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    pub fn newest_handoff_of(
+    pub(crate) fn newest_handoff_of(
         &self,
         ticket: TicketId,
         node: &str,

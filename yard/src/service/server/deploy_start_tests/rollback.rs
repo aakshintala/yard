@@ -43,6 +43,26 @@ impl World {
         assert!(self.store.deploy().unwrap().is_none(), "{args:?}");
     }
 
+    /// A copy made at `stamp` of a store that has `migrations`, named as
+    /// yardd names it.
+    fn copy(&self, stamp: &str, migrations: &[&str]) -> String {
+        let dir = self.server.config.get().service.backup_dir.clone();
+        std::fs::create_dir_all(&dir).unwrap();
+        let last = migrations.iter().max().unwrap();
+        let name = format!("yard-before-{last}-{stamp}.db");
+        let partial = dir.join(format!("{name}.partial"));
+        let conn = rusqlite::Connection::open(&partial).unwrap();
+        conn.execute_batch("CREATE TABLE migrations (name TEXT PRIMARY KEY)")
+            .unwrap();
+        for migration in migrations {
+            conn.execute("INSERT INTO migrations VALUES (?1)", [migration])
+                .unwrap();
+        }
+        drop(conn);
+        let packed = crate::store::compress_copy(&partial).unwrap();
+        packed.file_name().unwrap().to_string_lossy().into_owned()
+    }
+
     /// A migration ran in this store since the deploy: it began with one less.
     fn migrate(&self) {
         let conn = rusqlite::Connection::open(self.dir.path().join("yard.db")).unwrap();
@@ -111,18 +131,10 @@ fn rollback_refuses_after_a_migration_and_names_the_stores_copy_and_its_age() {
     world.stays(&[], &["a migration ran since", "is not in", "INSTALL.md"]);
 
     // Copies from before the deploy, of it, and from after it was kept.
-    let dir = world.server.config.get().service.backup_dir.clone();
-    std::fs::create_dir_all(&dir).unwrap();
-    let name = |stamp: &str| format!("yard-before-202612230100_deploy_rollback-{stamp}.db.zst");
     // The deploy started at 2027-01-15T08:00:00Z and took a minute.
-    let of = name("20270115T080030Z");
-    for name in [
-        name("20270115T075900Z"),
-        of.clone(),
-        name("20270115T090000Z"),
-    ] {
-        std::fs::write(dir.join(name), "").unwrap();
-    }
+    world.copy("20270115T075900Z", &["0000_baseline"]);
+    let of = world.copy("20270115T080030Z", &["0000_baseline"]);
+    world.copy("20270115T090000Z", &["0000_baseline"]);
     world.clock.advance(Duration::from_secs(3 * 60 * 60));
     world.stays(&[], &[&of, "made 3 hours ago", "INSTALL.md"]);
     // The hand step for units does not stand in for the store.
@@ -134,23 +146,7 @@ fn rollback_names_the_copy_of_a_migration_that_ran_after_the_deploy_was_kept() {
     let world = deployed("rollback-migration-later");
     world.migrate();
     let dir = world.server.config.get().service.backup_dir.clone();
-    std::fs::create_dir_all(&dir).unwrap();
-    // A copy of a store that has `migrations`, named as yardd names it.
-    let write = |stamp: &str, migrations: &[&str]| {
-        let last = migrations.iter().max().unwrap();
-        let name = format!("yard-before-{last}-{stamp}.db");
-        let partial = dir.join(format!("{name}.partial"));
-        let conn = rusqlite::Connection::open(&partial).unwrap();
-        conn.execute_batch("CREATE TABLE migrations (name TEXT PRIMARY KEY)")
-            .unwrap();
-        for migration in migrations {
-            conn.execute("INSERT INTO migrations VALUES (?1)", [migration])
-                .unwrap();
-        }
-        drop(conn);
-        let packed = crate::store::compress_copy(&partial).unwrap();
-        packed.file_name().unwrap().to_string_lossy().into_owned()
-    };
+    let write = |stamp: &str, migrations: &[&str]| world.copy(stamp, migrations);
     // From before the deploy, which started at 2027-01-15T08:00:00Z, and two
     // that hold a migration made since. The second of them ran out of order,
     // so its copy is named like one without it.
@@ -189,6 +185,20 @@ fn rollback_names_the_copy_of_a_migration_that_ran_after_the_deploy_was_kept() {
             .into_iter()
             .all(|name| name.ends_with(".db.zst") || name.ends_with(".db.gz"))
     );
+}
+
+/// Retention keeps the newest three copies, so after retries only copies made
+/// once a migration had committed may be left from the deploy.
+#[test]
+fn rollback_names_no_migrated_copy_made_during_the_deploy() {
+    let world = deployed("rollback-pruned");
+    world.migrate();
+    let migrated = ["0000_baseline", "202612230100_deploy_rollback"];
+    for stamp in ["20270115T080020Z", "20270115T080030Z", "20270115T080040Z"] {
+        world.copy(stamp, &migrated);
+    }
+    world.clock.advance(Duration::from_secs(3 * 60 * 60));
+    world.stays(&[], &["is not in `[service] backup_dir`"]);
 }
 
 #[test]

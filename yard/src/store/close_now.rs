@@ -19,7 +19,7 @@ use crate::types::TicketId;
 /// with no merge (console-api.md, Kinds, `question`): "Withdrawn: t-<n>
 /// closed: <reason>", the reason's first non-empty line, or "Withdrawn: t-<n>
 /// closed" with no reason.
-pub fn withdrawn_line(ticket: TicketId, reason: Option<&str>) -> String {
+pub(crate) fn withdrawn_line(ticket: TicketId, reason: Option<&str>) -> String {
     let reason =
         reason.and_then(|reason| reason.lines().map(str::trim).find(|line| !line.is_empty()));
     match reason {
@@ -30,13 +30,10 @@ pub fn withdrawn_line(ticket: TicketId, reason: Option<&str>) -> String {
 
 /// What a close did.
 #[derive(Debug)]
-pub enum CloseDone {
+pub(crate) enum CloseDone {
     /// The ticket closed in the command's transaction: its `close.requested`
-    /// row, and the tickets this left with no open blocker.
-    Closed {
-        row: EventRow,
-        unblocked: Vec<TicketId>,
-    },
+    /// row.
+    Closed { row: EventRow },
     /// The close was asked for: the pass carries it out.
     Requested(EventRow),
 }
@@ -58,7 +55,7 @@ impl Store {
     ///
     /// With `into`, `id` closes as covered by that open ticket of its repo,
     /// recorded as the close's `into` ([`Store::close_into`]).
-    pub fn close_or_request(
+    pub(crate) fn close_or_request(
         &self,
         id: TicketId,
         into: Option<TicketId>,
@@ -115,7 +112,7 @@ impl Store {
         self.fire_on_close(id, false)?;
         self.reopen_if_sighted_in_close(id)?;
         tx.commit()?;
-        Ok(CloseDone::Closed { row, unblocked })
+        Ok(CloseDone::Closed { row })
     }
 
     /// Refuse `into` as the ticket `ticket` closes into unless it is

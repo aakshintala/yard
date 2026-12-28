@@ -7,19 +7,19 @@ use rune_kit::{Kit};
 
 use super::Device;
 
-pub struct Stub {
+pub(crate) struct Stub {
     /// The name of the screen it stands for.
-    pub name: String,
+    pub(crate) name: String,
 }
 
 impl Stub {
-    pub fn new(name: impl Into<String>) -> Stub {
+    pub(crate) fn new(name: impl Into<String>) -> Stub {
         Stub { name: name.into() }
     }
 }
 
 /// `back` is false at the bottom of the stack, where there is nothing to go back to.
-pub fn view(stub: &Stub, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(stub: &Stub, k: &Kit, back: bool, device: &Device) -> El {
     let mut bar = super::card::bar(device);
     if back {
         bar = bar.child(

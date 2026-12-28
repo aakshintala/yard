@@ -38,33 +38,34 @@ use crate::config::Config;
 use crate::types::Timestamp;
 
 /// Apple's push host for an app installed from a store-signed build.
-pub const PRODUCTION_HOST: &str = "api.push.apple.com";
+pub(crate) const PRODUCTION_HOST: &str = "api.push.apple.com";
 /// Apple's push host for an app signed for development.
-pub const SANDBOX_HOST: &str = "api.sandbox.push.apple.com";
+pub(crate) const SANDBOX_HOST: &str = "api.sandbox.push.apple.com";
 /// The words of every notification to the app but the test's (D-301-1).
-pub const NEEDS_YOU_LINE: &str = "needs you";
+pub(crate) const NEEDS_YOU_LINE: &str = "needs you";
 /// How long a signed token is used before a new one is made: inside the 20
 /// to 60 minutes Apple takes.
-pub const TOKEN_RENEW: Duration = Duration::from_secs(40 * 60);
+pub(crate) const TOKEN_RENEW: Duration = Duration::from_secs(40 * 60);
 /// The settings that must all be set, in the order the sheet names them.
-pub const SETTINGS: [&str; 4] = ["apns_key_file", "apns_key_id", "apns_team_id", "apns_topic"];
+pub(crate) const SETTINGS: [&str; 4] =
+    ["apns_key_file", "apns_key_id", "apns_team_id", "apns_topic"];
 /// The longest device token taken, in hex digits.
 const TOKEN_MAX_HEX: usize = 200;
 /// The most bytes Apple takes in a notification's payload.
-pub const PAYLOAD_MAX_BYTES: usize = 4096;
+pub(crate) const PAYLOAD_MAX_BYTES: usize = 4096;
 /// HPKE's info string for a notification's plaintext (D-311-1).
-pub const HPKE_INFO: &[u8] = b"yard notification v1";
+pub(crate) const HPKE_INFO: &[u8] = b"yard notification v1";
 
 /// HPKE base mode, DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-128-GCM.
-pub type Kem = hpke::kem::DhP256HkdfSha256;
-pub type Kdf = hpke::kdf::HkdfSha256;
-pub type Aead = hpke::aead::AesGcm128;
+pub(crate) type Kem = hpke::kem::DhP256HkdfSha256;
+pub(crate) type Kdf = hpke::kdf::HkdfSha256;
+pub(crate) type Aead = hpke::aead::AesGcm128;
 /// A device's public key, as HPKE takes it.
-pub type DeviceKey = <Kem as hpke::Kem>::PublicKey;
+pub(crate) type DeviceKey = <Kem as hpke::Kem>::PublicKey;
 
 /// Check a device key as the app hands it over: a P-256 public key, the
 /// raw uncompressed X9.63 point (65 bytes), in standard base64.
-pub fn check_key(key: &str) -> Result<DeviceKey, String> {
+pub(crate) fn check_key(key: &str) -> Result<DeviceKey, String> {
     use hpke::Deserializable as _;
     let refused = || "key is the device's P-256 public key, raw X9.63 in base64".to_string();
     let bytes = STANDARD.decode(key.trim()).map_err(|_| refused())?;
@@ -74,9 +75,9 @@ pub fn check_key(key: &str) -> Result<DeviceKey, String> {
 /// What a keyed device is sent beside the role-only alert: the encapsulated
 /// key and the ciphertext, each in standard base64.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Sealed {
-    pub enc: String,
-    pub ct: String,
+pub(crate) struct Sealed {
+    pub(crate) enc: String,
+    pub(crate) ct: String,
 }
 
 /// `{title, card_id, origin}` of `notice` encrypted to `key` (D-311-1), with
@@ -91,7 +92,7 @@ pub struct Sealed {
 /// it came. `subtitle` is the thread's title, left out when it repeats the role
 /// or the start of the body (the text, or with none the fixed line), so no line
 /// shows twice.
-pub fn seal(key: &str, notice: &Notice, origin: Option<&str>) -> Result<Sealed, String> {
+pub(crate) fn seal(key: &str, notice: &Notice, origin: Option<&str>) -> Result<Sealed, String> {
     use hpke::Serializable as _;
     let key = check_key(key)?;
     let mut plain = json!({
@@ -137,7 +138,7 @@ fn repeats(subtitle: &str, role: &str, body: &str) -> bool {
 }
 
 /// The push host a device registered under `environment` is reached at.
-pub fn host_for(environment: &str) -> Option<&'static str> {
+pub(crate) fn host_for(environment: &str) -> Option<&'static str> {
     match environment {
         "sandbox" => Some(SANDBOX_HOST),
         "production" => Some(PRODUCTION_HOST),
@@ -147,7 +148,7 @@ pub fn host_for(environment: &str) -> Option<&'static str> {
 
 /// Check a device token as the app hands it over: hex digits, an even count
 /// of them, at most [`TOKEN_MAX_HEX`].
-pub fn check_token(token: &str) -> Result<(), String> {
+pub(crate) fn check_token(token: &str) -> Result<(), String> {
     let hex = !token.is_empty()
         && token.len() <= TOKEN_MAX_HEX
         && token.len().is_multiple_of(2)
@@ -166,7 +167,7 @@ pub fn check_token(token: &str) -> Result<(), String> {
 /// `User=` service its `LoadCredential=` file that way, and the ACL that lets
 /// the service read it shows in the group bits (0440). Such a file is taken
 /// while others have no access and group cannot write.
-pub fn mode_allows(mode: u32, owner: u32, in_credentials: bool) -> bool {
+pub(crate) fn mode_allows(mode: u32, owner: u32, in_credentials: bool) -> bool {
     let mode = mode & 0o777;
     if in_credentials && owner == 0 {
         return mode & 0o007 == 0 && mode & 0o020 == 0;
@@ -175,7 +176,7 @@ pub fn mode_allows(mode: u32, owner: u32, in_credentials: bool) -> bool {
 }
 
 /// The key that signs every token. Its `Debug` shows nothing of it.
-pub struct ApnsKey {
+pub(crate) struct ApnsKey {
     pair: EcdsaKeyPair,
 }
 
@@ -189,7 +190,7 @@ impl ApnsKey {
     /// The key in the file at `path`, an Apple `.p8` file, with
     /// `$CREDENTIALS_DIRECTORY` as the directory systemd loads credentials
     /// into. See [`open_in`].
-    pub fn open(path: &Path) -> Result<ApnsKey, String> {
+    pub(crate) fn open(path: &Path) -> Result<ApnsKey, String> {
         let dir = std::env::var_os("CREDENTIALS_DIRECTORY").map(std::path::PathBuf::from);
         ApnsKey::open_in(path, dir.as_deref())
     }
@@ -198,7 +199,7 @@ impl ApnsKey {
     /// its group or others can read is not loaded, unless [`mode_allows`]
     /// accepts it for being a root-owned credential. The error is the
     /// sheet's line and names neither the path nor what the file holds.
-    pub fn open_in(path: &Path, credentials: Option<&Path>) -> Result<ApnsKey, String> {
+    pub(crate) fn open_in(path: &Path, credentials: Option<&Path>) -> Result<ApnsKey, String> {
         use std::os::unix::fs::MetadataExt as _;
         ApnsKey::open_owned(path, credentials, |meta| meta.uid())
     }
@@ -258,17 +259,17 @@ impl ApnsKey {
 
 /// The four settings, all set, and the key they name.
 #[derive(Debug)]
-pub struct Settings {
-    pub key: ApnsKey,
-    pub key_id: String,
-    pub team_id: String,
-    pub topic: String,
+pub(crate) struct Settings {
+    pub(crate) key: ApnsKey,
+    pub(crate) key_id: String,
+    pub(crate) team_id: String,
+    pub(crate) topic: String,
 }
 
 impl Settings {
     /// The settings in `config`, or the line that says why push to the app
     /// is off: the unset settings by name, or why the key file was refused.
-    pub fn load(config: &Config) -> Result<Settings, String> {
+    pub(crate) fn load(config: &Config) -> Result<Settings, String> {
         let console = config.console.as_ref();
         let set = |value: Option<&String>| value.filter(|value| !value.trim().is_empty()).cloned();
         let file = console.and_then(|console| console.apns_key_file.clone());
@@ -304,7 +305,7 @@ impl Settings {
 /// Why push to the app is off, for the sheet: the line, and whether it is
 /// the key file that was refused, which System shows too. `None` while
 /// every setting is set and the key loads.
-pub fn off(config: &Config) -> Option<(String, bool)> {
+pub(crate) fn off(config: &Config) -> Option<(String, bool)> {
     let line = Settings::load(config).err()?;
     let refused = line.contains("[console] apns_key_file");
     Some((line, refused))
@@ -314,7 +315,7 @@ pub fn off(config: &Config) -> Option<(String, bool)> {
 /// (D-1422-1): as [`off`], but the key file is tried whatever the other
 /// settings are, and its refusal comes first. [`off`] names the unset
 /// settings without trying the key.
-pub fn off_or_key_refused(config: &Config) -> Option<(String, bool)> {
+pub(crate) fn off_or_key_refused(config: &Config) -> Option<(String, bool)> {
     let file = config.console.as_ref()?.apns_key_file.as_ref();
     match file.and_then(|file| ApnsKey::open(file).err()) {
         Some(line) => Some((line, true)),
@@ -325,7 +326,7 @@ pub fn off_or_key_refused(config: &Config) -> Option<(String, bool)> {
 /// The token in use, kept until [`TOKEN_RENEW`] has passed or the key, its
 /// id or the team changes.
 #[derive(Default)]
-pub struct Tokens {
+pub(crate) struct Tokens {
     held: Option<Held>,
 }
 
@@ -339,7 +340,7 @@ struct Held {
 
 impl Tokens {
     /// The token for `settings` at `now`, made anew when the held one is due.
-    pub fn token(&mut self, settings: &Settings, now: Timestamp) -> Result<String, String> {
+    pub(crate) fn token(&mut self, settings: &Settings, now: Timestamp) -> Result<String, String> {
         let renew = i64::try_from(TOKEN_RENEW.as_millis()).unwrap_or(i64::MAX);
         if let Some(held) = &self.held
             && held.public == settings.key.public()
@@ -364,7 +365,7 @@ impl Tokens {
 }
 
 /// The fixed line `notice` says in the app: the test's or "needs you" (D-301-1). Never a title.
-pub fn line(notice: &Notice) -> &'static str {
+pub(crate) fn line(notice: &Notice) -> &'static str {
     match notice.why {
         Why::Test => TEST_TITLE,
         Why::NeedsYou | Why::Alert | Why::Reply => NEEDS_YOU_LINE,
@@ -382,7 +383,12 @@ pub fn line(notice: &Notice) -> &'static str {
 /// reads a press through `rune-notify`, which keeps only the string values of
 /// a notification's user info. With `sealed`, the encrypted title and card id
 /// ride along as `ct` and `enc` with `mutable-content`.
-pub fn payload(notice: &Notice, badge: usize, device: i64, sealed: Option<&Sealed>) -> Vec<u8> {
+pub(crate) fn payload(
+    notice: &Notice,
+    badge: usize,
+    device: i64,
+    sealed: Option<&Sealed>,
+) -> Vec<u8> {
     let mut payload = json!({
         "aps": { "alert": { "title": notice.role, "body": line(notice) }, "badge": badge },
         "device": device.to_string(),
@@ -402,26 +408,26 @@ pub fn payload(notice: &Notice, badge: usize, device: i64, sealed: Option<&Seale
 }
 
 /// What one request to Apple's push service needs beside the notice.
-pub struct To<'a> {
+pub(crate) struct To<'a> {
     /// The device's token, in hex.
-    pub device: &'a str,
+    pub(crate) device: &'a str,
     /// The id of the device's registration (`push_subscriptions.id`), which
     /// the app was given when it registered.
-    pub id: i64,
+    pub(crate) id: i64,
     /// `sandbox` or `production`, as the device registered.
-    pub environment: &'a str,
+    pub(crate) environment: &'a str,
     /// The device's key, when it registered one: the title is sealed to it.
-    pub key: Option<&'a str>,
+    pub(crate) key: Option<&'a str>,
     /// `[console] origin`: sealed with the title, naming this console (D-1124-2).
-    pub origin: Option<&'a str>,
+    pub(crate) origin: Option<&'a str>,
     /// `[console] push_hosts`: the host must be one of them.
-    pub hosts: &'a [String],
-    pub topic: &'a str,
-    pub token: &'a str,
-    pub badge: usize,
+    pub(crate) hosts: &'a [String],
+    pub(crate) topic: &'a str,
+    pub(crate) token: &'a str,
+    pub(crate) badge: usize,
     /// Seconds the notification is worth delivering.
-    pub ttl: u64,
-    pub now: Timestamp,
+    pub(crate) ttl: u64,
+    pub(crate) now: Timestamp,
 }
 
 /// The payload for `to`, its message cut until the whole is within
@@ -455,7 +461,10 @@ fn fitted(to: &To<'_>, notice: &Notice) -> Vec<u8> {
 /// notification for a thread replaces the older on the device. A key that
 /// cannot be sealed to sends the role-only payload, and says so in the log
 /// without the key.
-pub fn request(to: &To<'_>, notice: &Notice) -> Result<ureq::http::Request<Vec<u8>>, String> {
+pub(crate) fn request(
+    to: &To<'_>,
+    notice: &Notice,
+) -> Result<ureq::http::Request<Vec<u8>>, String> {
     check_token(to.device)?;
     let host = host_for(to.environment).ok_or_else(|| {
         format!(

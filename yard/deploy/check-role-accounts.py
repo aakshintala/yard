@@ -105,7 +105,8 @@ class Host:
                                 + base["PATH"])
             done = subprocess.run(argv, env=base | (env or {}), input=stdin or "",
                                   cwd=cwd or "/", capture_output=True, text=True,
-                                  timeout=900, **drop)
+                                  timeout=max(0.001, min(900, getattr(self, "deadline", float("inf"))
+                                                         - time.monotonic())), **drop)
         except (KeyError, OSError, subprocess.SubprocessError) as error:
             return 125, "", type(error).__name__
         return done.returncode, done.stdout, done.stderr
@@ -132,6 +133,13 @@ class Host:
     def files(self, folder):
         """Every file under `folder`; none when it is not there."""
         return {os.path.join(at, name) for at, _, names in os.walk(folder) for name in names}
+
+    def role_files(self, folder):
+        try:
+            return {p.stem: str(p) for p in Path(folder).iterdir()
+                    if p.is_file() and p.suffix == ".toml" and not p.name.startswith(".")}
+        except FileNotFoundError:
+            return {}
 
     def session_environment(self, uid, activation):
         """The environment of a process of `activation` that runs as `uid`."""
@@ -192,13 +200,14 @@ class Run:
             raise Stop
         try:
             self.config = tomllib.loads(self.host.read_text(CONFIG))
-            self.settings = {}
-            for role in self.roles:
-                table = self.config.get("roles", {}).get(role)
-                if table is None:
-                    beside = str(Path(CONFIG).parent / "roles.d" / f"{role}.toml")
-                    table = tomllib.loads(self.host.read_text(beside))
-                self.settings[role] = table
+            roles = {name: table for name, table in self.config.get("roles", {}).items()
+                     if isinstance(table, dict)}
+            folder = str(Path(CONFIG).parent / "roles.d")
+            for name, file in self.host.role_files(folder).items():
+                if name not in roles:
+                    roles[name] = tomllib.loads(self.host.read_text(file))
+            self.configured_roles = roles
+            self.settings = {role: roles[role] for role in self.roles}
             self.lane_runner = tomllib.loads(self.host.read_text(WORKER_CONFIG))["runner"]
         except (OSError, KeyError, tomllib.TOMLDecodeError) as error:
             self.need(f"read yard's config ({type(error).__name__})", False)
@@ -289,12 +298,27 @@ class Run:
         except json.JSONDecodeError:
             return None
 
-    def wait(self, question, seconds=900):
-        for _ in range(seconds // 5):
-            answer = question()
-            if answer:
-                return answer
-            self.host.sleep(5)
+    def wait(self, question, seconds=300):
+        start = time.monotonic()
+        deadline = start + seconds
+        previous = getattr(self.host, "deadline", None)
+        self.host.deadline = min(deadline, previous) if previous is not None else deadline
+        try:
+            for _ in range((seconds + 4) // 5):
+                if time.monotonic() >= deadline:
+                    break
+                answer = question()
+                if answer:
+                    return answer
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    self.host.sleep(min(5, remaining))
+        finally:
+            if previous is None:
+                del self.host.deadline
+            else:
+                self.host.deadline = previous
+        self.say(f"wait failed after {time.monotonic() - start:.1f} seconds (limit {seconds}s)")
         return None
 
     def ticket_guard(self):
@@ -302,13 +326,12 @@ class Run:
         self.need("the store holds no ticket (else run with --read-only)", tickets == [])
 
     def post(self, *more):
-        row = self.ask("post", "--from", "role-check", "--kind", "post", *more)
+        row = self.ask("post", "--from", self.sender, "--kind", "post", *more)
         self.need("post a throwaway message", row is not None)
         return row["id"]
 
     def reply(self, root, text):
-        # No --to: yardd refuses a tag from a sender that is no role, and the
-        # thread's first post already subscribed the role.
+        # The opening post already subscribed the role to this thread.
         topic = self.ask("read", "--topic", str(root))
         self.need("read the throwaway thread", topic is not None)
         return self.post("--text", text, "--reply-to", str(root), "--seen", str(topic["seen"]))
@@ -329,7 +352,7 @@ class Run:
 
     def open_session(self, role, text):
         """A throwaway subject and the activation that runs on it."""
-        root = self.post("--to", role, "--text", text)
+        root = self.post("--ask", role, "--text", text)
         # yardd may have started one for the post already.
         self.yard_cli("activation", "start", "--role", role, "--subject", f"topic:{root}")
 
@@ -371,7 +394,8 @@ class Run:
         sessions = {}
         for role in self.roles:
             text = ("Role-account check, throwaway subject. Answer each new message in this "
-                    "thread as it asks. Keep the session open for twenty minutes; do nothing else.")
+                    f"thread as it asks, using --fyi {self.sender}. Keep the session open "
+                    "by running sleep 10 as a command of its own repeatedly; do nothing else.")
             root, row = self.open_session(role, text)
             self.need(f"{role}: a throwaway session starts", row is not None)
             env = self.wait(lambda: self.host.session_environment(
@@ -387,7 +411,8 @@ class Run:
 
         def reaches(label):
             marker = "check-" + secrets.token_hex(6)
-            sent = self.reply(root, f"Reply in this thread with exactly: {marker}")
+            sent = self.reply(root, f"Reply in this thread using --fyi {self.sender} "
+                                    f"with exactly: {marker}")
             self.check(f"{role}: {label}", self.answer(role, root, sent, marker) is not None)
 
         def running(label):
@@ -532,24 +557,29 @@ class Run:
         projects = self.accounts[role].pw_dir + "/.claude/projects"
         before = self.host.files(projects)
         numbered = "\n".join(f"{n}. {q}" for n, q in enumerate(QUESTIONS, 1))
-        ask = ("Answer in one reply in this thread that starts with ANSWERS, one numbered "
-               f"line for each question, then settle the subject.\n{numbered}")
+        ask = (f"Answer in one reply in this thread using --fyi {self.sender} that starts "
+               f"with ANSWERS, one numbered line for each question, then settle the subject.\n{numbered}")
         root, row = self.open_session(role, (
             "Role-account check, throwaway subject: choose how to shelve an imaginary "
-            "library of thirty books. Weigh at least two ways and decide.\n" + ask))
+            "library of thirty books. Weigh at least two ways and decide, then settle the subject. "
+            f"If you post a reply, use --fyi {self.sender}."))
         self.need(f"{role}: a session takes the throwaway subject", row is not None)
-        first = self.answer(role, root, root, "ANSWERS")
-        self.need(f"{role}: it answers the questions", first is not None)
 
         def all_ended():
             rows = self.activations(role, root)
             return rows if all(r["state"] == "ended" for r in rows) else None
         rows = self.wait(all_ended)
         self.need(f"{role}: the first session ends", rows is not None)
-        saved = {f for f in self.host.files(projects) - before if f.endswith(".jsonl")}
-        self.need(f"{role}: its saved conversation is found", bool(saved))
-        self.check(f"{role}: its saved conversation is deleted",
-                   self.host.run(user, ["rm", "--", *sorted(saved)])[0] == 0)
+        saved = {f for f in self.host.files(projects) - before
+                 if f.endswith(".jsonl") and Path(f).parent.parent == Path(projects)}
+        self.need(f"{role}: its saved conversation is found", len(saved) == 1)
+        session = Path(next(iter(saved))).stem
+        first = self.harness(user, self.accounts[role].pw_dir + "/session",
+                             "Answer privately, without posting: " + numbered,
+                             "--resume", session).get("result")
+        self.need(f"{role}: it answers the questions", bool(first))
+        self.need(f"{role}: its saved conversation is deleted",
+                  self.host.run(user, ["rm", "--", *sorted(saved)])[0] == 0)
         last = rows[-1]["id"]
         sent = self.reply(root, ask)
         self.yard_cli("activation", "start", "--role", role, "--subject", f"topic:{root}")
@@ -579,6 +609,10 @@ class Run:
     def all_checks(self, args):
         self.load()
         if not args.read_only:
+            self.sender = next((name for name, table in sorted(self.configured_roles.items())
+                                if name not in self.roles and table.get("activations") is False), None)
+            if self.sender is None:
+                self.need("a configured role with activations disabled can post (none found)", False)
             # Before anything posts or starts: a missing login stops the run here.
             self.logins(args.moved_conversation)
             self.ticket_guard()
