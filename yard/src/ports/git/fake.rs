@@ -60,6 +60,8 @@ pub struct FakeGit {
     /// The next `push` fails as a network error would, pushing nothing.
     fail_push: Cell<bool>,
     merge_main: RefCell<MergeMain>,
+    /// The next conflict probe fails with this error.
+    conflict_probe_error: RefCell<Option<PortError>>,
     /// How many `merge_main` calls still find main in the branch before
     /// `merge_main` holds; see [`FakeGit::set_merge_main_after`].
     merge_main_after: Cell<u32>,
@@ -324,6 +326,7 @@ impl FakeGit {
             fail_commit: Cell::new(false),
             fail_take_main: Cell::new(false),
             merge_main: RefCell::new(MergeMain::UpToDate),
+            conflict_probe_error: RefCell::new(None),
             merge_main_after: Cell::new(0),
             main_merges: RefCell::new(HashMap::new()),
             renumber: RefCell::new(Vec::new()),
@@ -909,6 +912,11 @@ impl FakeGit {
     /// How many times `renumber_migrations` was called.
     pub fn renumber_calls(&self) -> u32 {
         self.renumber_calls.get()
+    }
+
+    /// Fail the next conflict probe without changing the worktree.
+    pub fn fail_next_conflict_probe(&self, error: PortError) {
+        *self.conflict_probe_error.borrow_mut() = Some(error);
     }
 
     pub fn set_merge_main(&self, result: MergeMain) {
@@ -1896,6 +1904,9 @@ impl Git for FakeGit {
         _worktree: &Worktree,
         _commit: &CommitSha,
     ) -> Result<bool, PortError> {
+        if let Some(error) = self.conflict_probe_error.borrow_mut().take() {
+            return Err(error);
+        }
         let result = self.merge_main.borrow();
         Ok(self.merge_main_after.get() == 0
             && !self.holds_main(&result)
