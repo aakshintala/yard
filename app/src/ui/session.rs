@@ -31,12 +31,12 @@ mod totals;
 
 use group::Item;
 
-pub struct Session {
-    pub run: i64,
+pub(crate) struct Session {
+    pub(crate) run: i64,
     /// Its id on the stack, which its presses carry.
     at: u64,
     origin: String,
-    pub read: Read,
+    pub(crate) read: Read,
     /// The event a search hit opened the page at, until the first read lands.
     goto: Option<i64>,
     /// The event that hit is, marked.
@@ -56,14 +56,14 @@ pub struct Session {
     notice: Option<Failed>,
 }
 
-pub enum Read {
+pub(crate) enum Read {
     Loading,
     Failed(Failed),
     Ready(Box<Log>),
 }
 
 /// Opens run `run`'s page over what is drawn, at event `at` when a search hit asks, and reads it.
-pub fn open(st: &mut State, run: i64, at: Option<i64>) {
+pub(crate) fn open(st: &mut State, run: i64, at: Option<i64>) {
     let Some(origin) = st.kept() else { return };
     let page = Session {
         run,
@@ -227,7 +227,7 @@ fn notice(f: Failed, s: &Session, key: &str, k: &Kit) -> El {
     out
 }
 
-pub fn view(s: &Session, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(s: &Session, k: &Kit, back: bool, device: &Device) -> El {
     let page = col()
         .key("session")
         .w_full()

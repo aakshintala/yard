@@ -18,7 +18,7 @@ use crate::store::{Post, PostKind, QuestionBody, Store, Topic, shown_at};
 
 /// The thread any post `id` is in, as Markdown. An unknown thread is
 /// refused with the error `yard read --topic` gives.
-pub fn export_topic(store: &Store, id: i64) -> Result<Output, CliError> {
+pub(crate) fn export_topic(store: &Store, id: i64) -> Result<Output, CliError> {
     let topic = store.topic(id)?;
     let place = match store.work_of(topic.root.id)? {
         Some(work) => format!("Channel: {}", work.name),
@@ -150,7 +150,7 @@ fn question(post: &Post, posts: &[&Post]) -> Option<String> {
 
 /// `--out`: write the Markdown yardd answered with to `out`, refusing a
 /// file that exists unless `force`, and print what was written.
-pub fn write_out(mut output: Output, out: &Path, force: bool) -> Result<Output, CliError> {
+pub(crate) fn write_out(mut output: Output, out: &Path, force: bool) -> Result<Output, CliError> {
     let refused = |error: std::io::Error| match error.kind() {
         std::io::ErrorKind::AlreadyExists => CliError::Usage(format!(
             "{} exists; give --force to overwrite it",

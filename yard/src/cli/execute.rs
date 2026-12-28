@@ -5,10 +5,15 @@ use super::*;
 
 /// Run a command and return what it prints. `stdin` is read only for a body
 /// given as `-`.
-pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result<Output, CliError> {
+pub(crate) fn execute(
+    command: &Command,
+    env: &Env<'_>,
+    stdin: &mut dyn Read,
+) -> Result<Output, CliError> {
     if let Some(when) = awaited_trigger(command) {
         let config = Arc::new(env.config.clone());
         conductor::check_ci_ended_add(env.store, &config, when, |repo, pr| {
+            let _reading = reading("cli::check_ci_ended");
             Ok::<_, CliError>(Some(
                 env.code_host
                     .fetch_pr(repo, pr)
@@ -127,7 +132,7 @@ fn file_issues(env: &Env<'_>, repo: &str) -> Result<(), String> {
 /// `file` files the issues the repo wants. When it fails the ticket still
 /// wants its issue, which yardd's next tick files, and the command says so
 /// on stderr: the ticket exists, and a retry would make a second one.
-pub fn with_issue(
+pub(crate) fn with_issue(
     store: &Store,
     new: &NewArgs,
     made: Output,
@@ -162,7 +167,7 @@ pub fn with_issue(
 
 /// `yard export github` and `yard ticket return` (move.md sections 6 and
 /// 8), through `git` on the repo's clone and `github`.
-pub fn move_out(
+pub(crate) fn move_out(
     command: &Command,
     store: &Store,
     config: &Config,
@@ -186,7 +191,7 @@ pub fn move_out(
 /// `yard import github`. Park files come from the directory named, or, for
 /// `--parks -`, from `stdin` as JSON `[[name, text], ...]`: what the client
 /// sends yardd.
-pub fn import_command(
+pub(crate) fn import_command(
     command: &ImportCommand,
     store: &Store,
     config: &Config,
@@ -226,13 +231,13 @@ pub fn execute_store(
 
 /// A check a write repeats inside its own transaction: yardd's table check,
 /// for the rows that read the store.
-pub type Guard<'a> = &'a dyn Fn() -> Result<(), String>;
+pub(crate) type Guard<'a> = &'a dyn Fn() -> Result<(), String>;
 
 /// [`execute_store`] for yardd. `unpark` and `ticket close`, whose rows in
 /// the identities table depend on the ticket's record and claim, run `guard`
 /// in the transaction that writes, so a record that changed after yardd
 /// admitted the request refuses it.
-pub fn execute_store_guarded(
+pub(crate) fn execute_store_guarded(
     command: &Command,
     store: &Store,
     config: &Config,
@@ -250,7 +255,7 @@ pub fn execute_store_guarded(
 /// Whether a path is a file on a repo's base branch, after a fetch
 /// ([`crate::ports::git::Git::exists_on_base`]): what `yard unpark
 /// --not-a-gap` asks of the document it names.
-pub type OnBase<'a> = &'a dyn Fn(&str, &str) -> Result<bool, CliError>;
+pub(crate) type OnBase<'a> = &'a dyn Fn(&str, &str) -> Result<bool, CliError>;
 
 fn page_check(stdin: &mut dyn Read) -> Result<Output, CliError> {
     let mut text = String::new();
@@ -270,7 +275,7 @@ fn page_check(stdin: &mut dyn Read) -> Result<Output, CliError> {
 
 /// [`execute_store_guarded`] with `on_base`, the git read `yard unpark
 /// --not-a-gap` needs.
-pub fn execute_store_on(
+pub(crate) fn execute_store_on(
     command: &Command,
     store: &Store,
     config: &Config,
@@ -656,7 +661,12 @@ pub fn execute_store_on(
             command: TopicCommand::Pass { post, why },
         } => {
             let pass = store.pass_post(*post, why)?;
-            let text = format!("passed post {}: {}", pass.post, pass.why);
+            let mut text = format!("passed post {}: {}", pass.post, pass.why);
+            if let Some(topic) = pass.unsubscribe {
+                text += &format!(
+                    "\nIf this thread is not yours to follow: yard topic unsubscribe {topic}"
+                );
+            }
             Output::new(pass, text)
         }
         Command::Topic {

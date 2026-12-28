@@ -30,13 +30,13 @@ impl Store {
     /// The store file at `path`, opened read-only and as it is: no
     /// migration runs, so a store of an older schema is read as it stands
     /// and any write through it fails.
-    pub fn open_read_only(path: &Path, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
+    pub(crate) fn open_read_only(path: &Path, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
         Store::bare(connect(path)?, clock)
     }
 
     /// The rows of `pragma quick_check` on the store file at `path`, read on
     /// a read-only connection: `["ok"]` when it passes.
-    pub fn quick_check(path: &Path) -> Result<Vec<String>, StoreError> {
+    pub(crate) fn quick_check(path: &Path) -> Result<Vec<String>, StoreError> {
         let conn = connect(path)?;
         let mut statement = conn.prepare("PRAGMA quick_check")?;
         let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
