@@ -178,6 +178,29 @@ class FakeHost:
 
 
 class RoleAccountCheck(unittest.TestCase):
+    def test_only_configured_role_posts_reach_a_running_session(self):
+        class RealDelivery(FakeHost):
+            def read_text(self, path):
+                text = super().read_text(path)
+                return text if "worker" in path else text + "\n[roles.caretaker]\nactivations = false\n"
+
+            def yard(self, user, args, env):
+                if args[0] == "post" and "--reply-to" in args:
+                    sender = args[args.index("--from") + 1]
+                    if sender not in ("scout", "judge", "caretaker", "owner"):
+                        respond = self.respond
+                        self.respond = lambda row, text: None
+                        try:
+                            return super().yard(user, args, env)
+                        finally:
+                            self.respond = respond
+                return super().yard(user, args, env)
+
+        from unittest.mock import patch
+        with patch.object(check.Run, "wait", lambda self, fn, *args: fn()):
+            code, out = self.run_check(RealDelivery())
+        self.assertEqual(code, 0, out)
+
     def run_check(self, host, *flags):
         out = io.StringIO()
         code = check.main([*flags, "scout", "judge"], host=host, out=out)
