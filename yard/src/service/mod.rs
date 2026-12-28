@@ -22,6 +22,7 @@ pub(crate) mod drops;
 pub mod gate;
 pub(crate) mod hold;
 pub mod hosts;
+mod job_log;
 mod lines;
 mod live_lanes;
 pub mod owner;

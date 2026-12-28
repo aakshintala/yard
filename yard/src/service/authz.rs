@@ -545,6 +545,14 @@ pub(crate) fn authorize(
                 "wait for, read output of or kill a helper job: only its caller or admin does",
             ),
         },
+        // The server holds it to the repo's role, the chief and the owner.
+        Command::Job {
+            command: JobCommand::Log { .. },
+        } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("read a job's log: only the repo's role, the chief and the owner do"),
+        },
         Command::Job { .. } => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
@@ -1095,6 +1103,7 @@ pub(crate) fn owner_token_may(command: &Command) -> bool {
                 | JobCommand::Wait { .. }
                 | JobCommand::Kill { .. }
                 | JobCommand::Output { .. }
+                | JobCommand::Log { .. }
         ),
         Command::Token { command } => matches!(command, TokenCommand::Rotate),
         Command::Ticket { command } => matches!(

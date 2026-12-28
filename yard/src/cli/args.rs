@@ -450,6 +450,21 @@ pub enum JobCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Print the output of a check or build job, whichever host ran it: the
+    /// end of its log and the tests it names as failed. The role that owns
+    /// the ticket's repo, the chief and the owner may read it.
+    Log {
+        /// The job's id.
+        job: i64,
+        /// Write the whole log to this file instead.
+        #[arg(long)]
+        #[serde(default)]
+        out: Option<PathBuf>,
+        /// The client's own: where the next chunk for `--out` starts.
+        #[arg(skip)]
+        #[serde(default)]
+        offset: Option<u64>,
+    },
     /// A job's record: its ticket, host, state and tools version.
     Show {
         /// The job's id.

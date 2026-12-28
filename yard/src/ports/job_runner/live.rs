@@ -1334,6 +1334,7 @@ pub(crate) use outputs::OutputLimits;
 mod pick;
 mod process;
 mod record;
+pub(crate) use record::job_log;
 mod runner;
 mod test_phase;
 mod worktree_build;

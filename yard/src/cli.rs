@@ -55,6 +55,7 @@ mod find;
 mod form_path;
 mod guide;
 mod job_end;
+pub(crate) mod job_log;
 mod journal;
 mod ledger;
 mod lessons;
@@ -502,7 +503,10 @@ pub(crate) fn reads_only(command: &Command) -> bool {
         Command::Job { command } => {
             matches!(
                 command,
-                JobCommand::Show { .. } | JobCommand::Wait { .. } | JobCommand::Output { .. }
+                JobCommand::Show { .. }
+                    | JobCommand::Log { .. }
+                    | JobCommand::Wait { .. }
+                    | JobCommand::Output { .. }
             )
         }
         Command::Milestone { command } => matches!(command, MilestoneCommand::List { .. }),
@@ -715,6 +719,14 @@ fn run_in_inner(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Outpu
         Command::File {
             command: FileCommand::Get { id, out, by },
         } => return file::get(*id, out, by.clone(), &mut ask),
+        Command::Job {
+            command:
+                JobCommand::Log {
+                    job,
+                    out: Some(out),
+                    ..
+                },
+        } => return job_log::write_out(*job, out, &mut ask),
         Command::Post(PostArgs {
             files,
             file_ids,
