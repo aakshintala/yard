@@ -66,6 +66,7 @@ impl Conductor<'_> {
                     | Wait::NoTools(_)
                     | Wait::BuildSlot(_)
                     | Wait::PassRunning
+                    | Wait::Lane
                     | Wait::Held(..),
                 ..
             } => {}
@@ -95,6 +96,7 @@ impl Conductor<'_> {
                     | Wait::NoTools(_)
                     | Wait::BuildSlot(_)
                     | Wait::PassRunning
+                    | Wait::Lane
                     | Wait::PrNotRead
                     | Wait::Pr(_),
                 ..
@@ -277,6 +279,7 @@ impl Conductor<'_> {
                     Wait::HostDown(_)
                     | Wait::BuildSlot(_)
                     | Wait::PassRunning
+                    | Wait::Lane
                     | Wait::Held(..)
                     | Wait::RateLimited(_),
                 ..

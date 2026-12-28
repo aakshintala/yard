@@ -356,21 +356,66 @@ pub(crate) fn write_wait(
 /// End the row of a ticket waiting on GitHub's checks without a lane, so it
 /// counts against its host's lanes again from now: over the cap, its repo's
 /// `lanes` and other repos' holds if need be, since its pass goes on to work
-/// (worker.md section 6a). It never refuses, and does nothing for a ticket
-/// that is not [`Standing::Released`]. The caller holds neither the state
-/// lock nor a store transaction.
+/// (worker.md section 6a). It does nothing for a ticket that is not
+/// [`Standing::Released`], and so does a ticket at a merge hold or overlap
+/// wait that still stands. One whose hold or overlap has ended is not let
+/// back here: it waits for a free lane, and `false` tells its pass to stop.
+/// The caller holds neither the state lock nor a store transaction.
 pub(crate) fn take_lane_back(
     store: &Store,
+    config: &Config,
     shared: &Shared,
     id: TicketId,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
     let _admitting = shared.admission();
     store.joined(|| {
-        if standing(store, id)? == Standing::Released {
-            store.wait_end(id)?;
+        let Some(open) = store.open_wait(id)?.filter(|open| !open.holds_lane) else {
+            return Ok(true);
+        };
+        // The tick ended the wait while this pass ran.
+        if open.cause.as_deref() == Some(waits::HOLD_OVER) {
+            return Ok(false);
         }
-        Ok(())
+        if standing(store, id)? != Standing::Released {
+            return Ok(true);
+        }
+        if waits::off_lane_at_merge(&open.reason, open.cause.as_deref())
+            && !merge_wait_stands(store, config, &open)?
+        {
+            wait_for_a_lane(store, open)?;
+            return Ok(false);
+        }
+        store.wait_end(id)?;
+        Ok(true)
     })
+}
+
+/// Whether the merge hold or overlap a lane-less row waits on still stands.
+fn merge_wait_stands(store: &Store, config: &Config, open: &OpenWait) -> Result<bool, StoreError> {
+    let id = open.ticket;
+    Ok(match open.cause.as_deref() {
+        Some(waits::OVERLAP) => {
+            let repo = store.ticket(id)?.repo;
+            let minutes = config
+                .repos
+                .get(&repo)
+                .map_or(240, |repo| repo.overlap_wait_minutes);
+            overlap_stands(store, id, Duration::from_secs(minutes.saturating_mul(60)))?
+        }
+        _ => store.merge_hold(id)?.is_some(),
+    })
+}
+
+/// From now `open`'s ticket waits for a lane, ahead of the tickets not yet
+/// started (worker.md section 6a).
+fn wait_for_a_lane(store: &Store, open: OpenWait) -> Result<(), StoreError> {
+    let mut row = Waiting::new(Reason::Merge)
+        .cause(waits::HOLD_OVER)
+        .holding(false);
+    row.host = open.host;
+    row.detail = open.detail;
+    store.wait_set(open.ticket, &row)?;
+    Ok(())
 }
 
 /// Whether `id`, whose pass on `host` ended waiting on GitHub's checks, waits
@@ -403,14 +448,9 @@ fn releases(
 }
 
 /// Whether a ticket at a merge hold or overlap wait keeps its lane: a job of
-/// it has not ended, or its latest save failed, which the row then says.
+/// it has not ended, or its work is not saved, which the row then says.
 fn keeps_lane(store: &Store, id: TicketId, waiting: &mut Waiting) -> Result<bool, StoreError> {
-    let events = store.events(id)?;
-    let unsaved = events
-        .iter()
-        .rev()
-        .find(|event| event.name == WIP_SAVED || event.name == WIP_FAILED)
-        .is_some_and(|event| event.name == WIP_FAILED);
+    let unsaved = store.unsaved_work(id)?;
     if unsaved {
         let why = "keeps its lane: its work is not saved";
         waiting.detail = Some(match waiting.detail.take() {
@@ -427,30 +467,12 @@ fn keeps_lane(store: &Store, id: TicketId, waiting: &mut Waiting) -> Result<bool
 /// 6a).
 pub(super) fn end_merge_waits(store: &Store, config: &Config) -> Result<(), StoreError> {
     for open in store.open_waits()? {
-        let id = open.ticket;
         if open.holds_lane || !waits::off_lane_at_merge(&open.reason, open.cause.as_deref()) {
             continue;
         }
-        let stands = match open.cause.as_deref() {
-            Some(waits::OVERLAP) => {
-                let repo = store.ticket(id)?.repo;
-                let minutes = config
-                    .repos
-                    .get(&repo)
-                    .map_or(240, |repo| repo.overlap_wait_minutes);
-                overlap_stands(store, id, Duration::from_secs(minutes.saturating_mul(60)))?
-            }
-            _ => store.merge_hold(id)?.is_some(),
-        };
-        if stands {
-            continue;
+        if !merge_wait_stands(store, config, &open)? {
+            wait_for_a_lane(store, open)?;
         }
-        let mut row = Waiting::new(Reason::Merge)
-            .cause(waits::HOLD_OVER)
-            .holding(false);
-        row.host = open.host;
-        row.detail = open.detail;
-        store.wait_set(id, &row)?;
     }
     Ok(())
 }
@@ -474,7 +496,7 @@ fn record_wait(
         Ok(Report {
             outcome:
                 Outcome::Wait {
-                    on: Wait::PassRunning,
+                    on: Wait::PassRunning | Wait::Lane,
                     ..
                 }
                 | Outcome::Park(_),

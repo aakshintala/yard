@@ -224,7 +224,7 @@ fn a_pass_takes_its_lane_back_before_work_and_not_to_read_pending_checks() {
     let calls = std::cell::RefCell::new(Vec::new());
     let retake = || {
         calls.borrow_mut().push((mac.reached.get(), fixes()));
-        Ok(())
+        Ok(true)
     };
     let mut conductor = checked_on(&world, &mac, "test-host");
     conductor.retake = Some(&retake);

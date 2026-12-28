@@ -56,8 +56,8 @@ use crate::ports::github::{BaseCi, main_counted};
 use crate::ports::job_runner::JobKind;
 use crate::service::{Lanes, ServiceError, Shared, State, holder};
 use crate::store::{
-    BrakeSpend, Caps, EventRow, Reason, RepoSpends, Store, StoreError, Ticket, TicketKind,
-    TicketState, WIP_FAILED, WIP_SAVED, Waiting,
+    BrakeSpend, Caps, EventRow, OpenWait, Reason, RepoSpends, Store, StoreError, Ticket,
+    TicketKind, TicketState, Waiting,
 };
 use crate::types::{TicketId, Timestamp};
 

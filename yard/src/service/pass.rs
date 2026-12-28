@@ -180,7 +180,7 @@ pub fn run_pass_reaching(
     let started = Arc::new(config.clone());
     let now = Fresh::new(live, ports.store, started.clone());
     let fresh = || now.get();
-    let retake = || crate::dispatcher::take_lane_back(ports.store, shared, ticket);
+    let retake = || crate::dispatcher::take_lane_back(ports.store, &now.get(), shared, ticket);
     let conductor = Conductor {
         told_main_red: Default::default(),
         store: ports.store,

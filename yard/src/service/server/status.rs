@@ -435,6 +435,7 @@ pub fn status(
             "lanes": {
                 "in_use": in_use, "cap": caps.lanes, "waiting": waiting_here,
                 "released": released,
+                "at_merge": here.at_merge.len(),
             },
             "reserve": reserve.iter().map(|hold| json!({
                 "repo": hold.repo, "held": hold.held, "used": hold.used,
@@ -689,6 +690,7 @@ pub fn status(
             "in_use": lanes.taking.len(), "cap": lane_cap,
             "waiting": waiting(&lanes.taking, &slots),
             "released": lanes.released.len() - lanes.at_merge.len(),
+            "at_merge": lanes.at_merge.len(),
         },
         "job_slots": {"in_use": slots.jobs_in_use(), "cap": job_cap},
         "builds": {"in_use": slots.in_use(), "cap": slots.cap()},
