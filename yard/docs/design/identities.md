@@ -289,6 +289,26 @@ Where this shows elsewhere: worker.md section 2 resolves `register`'s token in t
 
 ## 3. Unix users and what protects what
 
+### Roles on another worker machine — decided, not built
+
+[Role machines](role-machines.md), sections 3–4, extends this section for
+remote role placements. Each new machine uses the role's own OS account on
+Linux and macOS, with private files and separately provisioned harness logins;
+never the lane account or the person's user. The existing local shared-account
+path is unchanged until explicitly migrated. Running as the person's user is
+a separate, disabled option requiring the owner's explicit access grant, not
+an implication of choosing a machine.
+
+A uid-bound token remains refused over the network. A remote activation uses
+a live activation/job grant bound to the authenticated worker host, role runner,
+account mapping and placement generation, through a uid-checked local CLI
+relay. yardd checks that route as well as the ordinary role permissions. A
+stolen grant off-route cannot act; compromise of the role account can exercise
+its live permissions and compromise of the trusted worker/root can impersonate
+that host's live roles. Neither grants owner authority. Revocation blocks yard
+writes, not offline file access or proof of process death. Full lifecycle,
+lost-machine fencing and the ordered implementation tickets are in that design.
+
 ### yardd's host (Linux)
 
 | User | Runs | Owns |

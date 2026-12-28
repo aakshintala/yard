@@ -20,6 +20,26 @@ Rejected: running the conductor on the lane host. It would need a remote store c
 
 Rejected: keeping worktrees on yardd's host and syncing the lane host through GitHub. Every build would need a push and a fetch, and unpushed work would live in two places.
 
+## Role machines — decided, not built (t-2809)
+
+[Role machines](role-machines.md) extends the worker with a separate role-call
+namespace and CLI relay over its existing authenticated outbound link. It does
+not send roles through the lane runner, apply ticket-stop rules to role keys,
+or let the worker choose a role account. On the destination machine the
+existing role-account runner owns start, stop, find, result, resume, messages
+and logs; the worker routes only to provisioned, peer-checked sockets. Local
+account runners keep their direct yardd connection. The section 7 statement
+that yardd connects with no worker between describes that built local path.
+
+The extension carries immutable host/account/generation routes, separate
+reconnect inventory and route-bound activation grants; uid-bound tokens remain
+local-only. Role CLI writes fail closed during disconnect, and queued messages
+wait for their chosen machine. No automatic migration or duplicate launch is
+allowed. An activation consumes role limits but no lane slot; builds consume
+the execution machine's shared build slots. The linked design owns the
+preflight, account isolation, offline/move behavior, visible states and ordered
+build tickets. No transport message in section 2 supports this extension yet.
+
 ## 1. Transport
 
 One long-lived TCP connection per worker, opened by the worker to `yardd`'s address on the tailnet. Frames are JSON lines, the same framing as the CLI socket. Calls from `yardd` carry an `id`; the worker answers each on its own thread, so a slow `git fetch` does not block a `find`. Calls about one ticket (`launch`, `cancel`, `git`) take that ticket's lock in the worker first, so two of them never interleave, whatever order their threads run in and whichever connection carried them. A `launch` or `git` call belongs to the connection that carried it: once that connection drops, the call does nothing when its turn at the lock comes, and its pass has already had `HostDown` (section 5).
