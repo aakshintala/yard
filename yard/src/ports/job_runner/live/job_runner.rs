@@ -209,8 +209,12 @@ impl JobRunner for LiveJobRunner {
         if self.dir(key).join(TIMED_OUT).exists() {
             return self.time_out(key).map(Some);
         }
-        let left = self.time_left(key)?;
-        let timeout = left.map_or(timeout, |left| timeout.min(left));
+        let timeout = if read(&self.dir(key).join("exit"))?.is_some() {
+            timeout
+        } else {
+            self.time_left(key)?
+                .map_or(timeout, |left| timeout.min(left))
+        };
         let ended = match self.ended_record(key, timeout)? {
             None => None,
             Some(Err(state)) => return Ok(Some(state)),

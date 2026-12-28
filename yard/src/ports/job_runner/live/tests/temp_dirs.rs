@@ -300,7 +300,14 @@ fn a_completed_activation_keeps_success_when_cleanup_crosses_its_deadline() {
         .unwrap();
     lock.set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
         .unwrap();
-    let blocked = runner.wait_for(&job, Duration::ZERO);
+    let begun = std::time::Instant::now();
+    let blocked = runner.wait_for(&job, Duration::from_millis(300));
+    let elapsed = begun.elapsed();
+    assert_eq!(blocked.as_ref().unwrap(), &None);
+    assert!(
+        elapsed >= Duration::from_millis(200),
+        "cleanup wait returned too early: {elapsed:?}"
+    );
     assert!(dir.is_file(), "cleanup must still be blocked: {blocked:?}");
     assert_eq!(
         fs::read_to_string(job_dir.join("exit")).unwrap().trim(),

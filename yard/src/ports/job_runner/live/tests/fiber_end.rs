@@ -114,6 +114,12 @@ fn serve(conn: UnixStream, home: &Path, turn: u32, env: &std::sync::Mutex<Vec<(S
         let Ok(line) = line else { return };
         let command: Value = serde_json::from_str(&line).unwrap();
         let args = &command["args"];
+        if command["command"] == "close" && home.join("reject-close").exists() {
+            fs::write(home.join("close-rejected"), "").unwrap();
+            send(json!({"kind": "command_rejected", "payload": {
+                "command_id": command["id"], "code": "refused"}}));
+            continue;
+        }
         let result = match command["command"].as_str().unwrap() {
             "start" => {
                 started = true;
@@ -340,6 +346,37 @@ fn a_dead_supervisors_generating_session_is_closed_before_lost() {
     fs::remove_file(home.join("hold")).unwrap();
     wait_for_file(&home.join("generation-finished"));
     assert!(!home.join("late-write").exists());
+}
+
+/// An unconfirmed close holds recovery until the hub accepts a retry.
+#[test]
+fn a_dead_supervisors_unconfirmed_close_does_not_publish_lost() {
+    let setup = Setup::new("fiber-close-refused");
+    let home = setup.root.join("f");
+    hub(&home);
+    fs::write(home.join("hold"), "").unwrap();
+    fs::write(home.join("reject-close"), "").unwrap();
+    let runner = runner(&setup, &home);
+    let job = runner.start(&key(9), &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&home.join("turn-1"));
+    let dir = setup.job_dir(&key(9));
+    wait_for_file(&dir.join("session"));
+    let path = dir.join(ORDER);
+    let mut order: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    order["env"] = json!([["FIBER_HOME", p(&home)]]);
+    fs::write(path, order.to_string()).unwrap();
+    kill_supervisor(&setup, &key(9));
+    let result = runner.wait_for(&job, Duration::ZERO);
+    assert!(home.join("close-rejected").exists());
+    assert!(
+        result.is_err(),
+        "unconfirmed close must fail recovery: {result:?}"
+    );
+    assert!(!dir.join("exit").exists(), "lost must not be published");
+    fs::remove_file(home.join("reject-close")).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
+    assert_eq!(fs::read_to_string(dir.join("exit")).unwrap().trim(), "lost");
+    fs::remove_file(home.join("hold")).unwrap();
 }
 
 /// Stopping the session a lost hub left behind ends its commands too.
