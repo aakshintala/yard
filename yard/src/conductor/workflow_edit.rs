@@ -266,16 +266,17 @@ fn collect_risks(value: &Yaml, risks: &mut BTreeMap<String, usize>) -> Option<()
             }
         }
         Yaml::String(text) => {
-            let regex = regex::Regex::new(r"(?i)secrets\s*\.\s*([a-zA-Z_][a-zA-Z0-9_]*)").ok()?;
-            for capture in regex.captures_iter(text) {
+            let regex = regex::Regex::new(r"(?i)\bsecrets\s*\.\s*([a-zA-Z_][a-zA-Z0-9_]*)").ok()?;
+            let word = regex::Regex::new(r"(?i)\bsecrets\b").ok()?;
+            for occurrence in word.find_iter(text) {
+                let capture = regex.captures_at(text, occurrence.start())?;
+                if capture.get(0)?.start() != occurrence.start() {
+                    return None;
+                }
                 let name = capture[1].to_ascii_uppercase();
                 if name != "GITHUB_TOKEN" {
                     *risks.entry(format!("secret:{name}")).or_default() += 1;
                 }
-            }
-            let dynamic = regex::Regex::new(r"(?i)\bsecrets\s*(?:\[|\}\})").ok()?;
-            if dynamic.is_match(text) {
-                return None;
             }
         }
         Yaml::BadValue => return None,
@@ -286,6 +287,9 @@ fn collect_risks(value: &Yaml, risks: &mut BTreeMap<String, usize>) -> Option<()
 
 fn triggers(doc: &Yaml, risks: &mut BTreeSet<String>) -> Option<()> {
     let root = doc.as_hash()?;
+    if root.contains_key(&Yaml::Boolean(true)) {
+        return None;
+    }
     let Some(on) = root.get(&Yaml::String("on".into())) else {
         return Some(());
     };
@@ -438,11 +442,18 @@ mod tests {
             base.replace("permissions: {contents: read}\n", ""),
             base.replace("echo ok", "\"echo ${{ secrets.DEPLOY_KEY }}\""),
             base.replace("echo ok", "\"echo ${{ secrets ['KEY'] }}\""),
+            base.replace("echo ok", "\"echo ${{ toJSON(secrets) }}\""),
+            base.replace("echo ok", "\"echo ${{ (secrets)['KEY'] }}\""),
+            base.replace(
+                "echo ok",
+                "\"echo ${{ secrets.GITHUB_TOKEN }} ${{ toJSON(secrets) }}\"",
+            ),
             base.replace("jobs:", "env: {TOKEN: \"${{ secrets.KEY }}\"}\njobs:"),
             base.replace("steps:", "secrets: inherit, steps:"),
             base.replace("steps:", "environment: production, steps:"),
             base.replace("on: push", "on: pull_request_target"),
             base.replace("on: push", "on: workflow_run"),
+            base.replace("on: push", "true: pull_request_target"),
             "jobs: [".to_string(),
         ] {
             assert!(asks(base, &after), "{after}");
