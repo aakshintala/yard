@@ -1492,8 +1492,8 @@ impl Conductor<'_> {
             _ => shape.pipeline.group_failure(facts),
         };
         let check_only = failed_check.filter(|_| findings.is_empty());
-        if let Some(failure) = check_only
-            && self.judged_without_fix(ticket, facts, worktree, failure)?
+        if let Some(failure) = failed_check
+            && self.judged_without_fix(ticket, facts, worktree, failure, check_only.is_some())?
         {
             return Ok(());
         }
@@ -1552,7 +1552,7 @@ impl Conductor<'_> {
             Some(section) => format!("{brief}\n\n{section}"),
             None => brief,
         };
-        let brief = match check_only {
+        let brief = match failed_check {
             Some(failure) => self.with_rerun_first(facts, failure, brief)?,
             None => brief,
         };

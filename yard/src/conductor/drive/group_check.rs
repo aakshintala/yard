@@ -79,6 +79,7 @@ impl Conductor<'_> {
         facts: &Facts,
         worktree: &Worktree,
         failure: &CheckFailed,
+        alone: bool,
     ) -> Result<bool, Halt> {
         let Some(main) = failure.compared.as_ref().filter(|main| !main.ruled) else {
             return Ok(false);
@@ -101,7 +102,8 @@ impl Conductor<'_> {
         }
         let no_merge = started
             || (!direct
-                && (self.local_fix_first(ticket, &output, &read_report(&failure.log))
+                && (!alone
+                    || self.local_fix_first(ticket, &output, &read_report(&failure.log))
                     || check_repeat::no_merge_fixes(failures)))
             || !check_repeat::repeated(facts, &failure.commit, failures).is_empty()
             || check_repeat::unnamed_too_often(facts, failures);
@@ -116,6 +118,10 @@ impl Conductor<'_> {
             )?
         {
             return Ok(true);
+        }
+        // A fix with findings still runs, whatever the check's failure is.
+        if !alone {
+            return Ok(false);
         }
         if main.mains {
             if !suspects(&output).is_empty()

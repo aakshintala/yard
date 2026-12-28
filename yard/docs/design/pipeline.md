@@ -186,12 +186,12 @@ The `fail` of a `check` outside a group leads to `repair`, a `job` node on the a
 
 ### Straight to the fix
 
-A repo that sets `fix_before_full_check` (repos.md section 2; t-2768) sends a failed local check that is the change's to mend to the repair, or in a group to the check-only fix, with no second full check first:
+A repo that sets `fix_before_full_check` (repos.md section 2; t-2768) sends a failed local check that is the change's to mend to the repair, or in a group to its fix, with or without findings, with no second full check first:
 
 - Main is merged in before the job starts, also for a failure no merge mends. A merge with conflicts goes to the merge repair first, and the check runs on what it makes, as without the key. A failure that repeats one a merge was already made for is merged no second time.
 - The job first runs again only what failed: the named tests, or the lint, compile or scan step. If that passes it changes nothing.
 - A change is checked as any repair or fix is.
-- No change records `check.rerun_passed` and no full check runs, when the failure was named and `ci_covers_check_on` lists this host, so CI runs the parts the failed check never reached. Otherwise the full check runs once, as after any repair that changed nothing. CI must pass on the pushed head either way; reviews, approvals, the check before a merge and the check after a build are unchanged.
+- No change by a repair or a check-only fix records `check.rerun_passed` and no full check runs, when the failure was named and `ci_covers_check_on` lists this host, so CI runs the parts the failed check never reached. Otherwise the full check runs once, as after any repair that changed nothing. CI must pass on the pushed head either way; reviews, approvals, the check before a merge and the check after a build are unchanged.
 - A failure that is main's, every failed test failing on the base or a base run that hangs, is judged as without the key.
 - The key is read when a check starts (`check.direct`), so a check already running finishes under the old rule, and a ticket already sent to its fix (`check.to_fix`) goes on if the key is turned off.
 

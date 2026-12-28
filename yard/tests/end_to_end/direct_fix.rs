@@ -1,7 +1,7 @@
 //! Under `fix_before_full_check`, a failed own check goes to the fix with no
 //! full check first (pipeline.md section 1, "Straight to the fix"; t-2768).
 
-use super::group::grouped_world;
+use super::group::{finds, grouped_world};
 use super::receipts::{from_failure, jobs_of, main_moves_after_the_claim};
 use super::verify_and_close::{Hooked, died};
 use super::*;
@@ -243,4 +243,27 @@ fn a_groups_check_only_fix_reruns_what_failed_and_no_full_check_follows() {
     assert_eq!(times(&world, ticket, "check.rerun_passed"), 1);
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
     assert_eq!(world.git.pushed(), [sha("m1")]);
+}
+
+#[test]
+fn a_groups_fix_with_findings_has_main_merged_and_reruns_what_failed() {
+    let world = grouped_world();
+    let output = local_failure(&[TEST], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    finds(&world, JobKind::Review, "holds four");
+    main_moves_after_the_claim(&world, MergeMain::Merged(sha("m1")));
+
+    let ticket = run(
+        &world,
+        Pass {
+            fix_changes: true,
+            ..UNCHANGED
+        },
+    );
+
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes[0].findings.len(), 1);
+    assert!(fixes[0].brief.contains(RERUN_FIRST), "{}", fixes[0].brief);
+    assert_eq!(times(&world, ticket, "wait_ci.merged_main_before_rerun"), 1);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
 }
