@@ -14,7 +14,7 @@
 #     scripts/quarantine/yard/ that names no test fails here as in CI (t-1252).
 # Then what check-select.sh chooses from the paths changed since the base:
 # the tests of the modules touched (or every test, for a path it cannot map),
-# the build-script tests, the console check, the eval unit tests, and
+# the build-script tests, the console check, the eval and deploy Python tests, and
 # the app's check (on a Mac with the iOS target's cargo check too) or its live tests,
 # each followed by the same --check-listed guard over the app's tests. Tests in
 # scripts/quarantine/<workspace>/ are skipped.
@@ -60,6 +60,7 @@ app=0
 app_live=0
 console=0
 eval_tests=0
+deploy_tests=0
 while IFS= read -r line; do
   case "$line" in
     "base "*) base="${line#base }" ;;
@@ -74,6 +75,7 @@ while IFS= read -r line; do
     app-live) app_live=1 ;;
     console) console=1 ;;
     eval) eval_tests=1 ;;
+    deploy) deploy_tests=1 ;;
     "") ;;
     *) echo "local-check: check-select.sh printed an unknown line: $line" >&2; exit 1 ;;
   esac
@@ -170,6 +172,10 @@ if [ "$console" = 1 ]; then
 fi
 if [ "$eval_tests" = 1 ]; then
   part eval yard python3 -m unittest discover -s eval
+fi
+if [ "$deploy_tests" = 1 ]; then
+  part deploy yard python3 -m unittest discover -s deploy
+  part deploy-setup yard python3 -m unittest discover -s deploy/setup
 fi
 if [ "$app" = 1 ]; then
   part app-fmt app cargo fmt --check

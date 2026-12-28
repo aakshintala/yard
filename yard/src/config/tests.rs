@@ -1369,6 +1369,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         red_main_holds_merges: true,
         flake: FlakePolicy::PassOnRerun,
         file_flake_tickets: true,
+        gate_jobs: Vec::new(),
         failure_group_hours: 24,
         ci_verdict: None,
         ci_test_jobs: Vec::new(),

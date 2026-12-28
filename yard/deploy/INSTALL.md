@@ -24,7 +24,7 @@ It prints one `ok` or `FAIL` line per check and exits 1 on any `FAIL`. A forbidd
 | `--moved-conversation` | Also tells a session of `yardd`'s user a random word, copies its conversation with `copy-role-conversations.py`, and resumes it as the first role. |
 | `--lost-conversation` | Also deletes a throwaway conversation of the first role and prints the answers from before and from a fresh session side by side. |
 
-The two conversation flags need a harness login in `yardd`'s account and in both role accounts. Logging in on the test machine needs the owner's yes first. yard's role runs these two checks and files a ticket for any lost knowledge that matters.
+Logins, by flag. Without `--read-only`, both role accounts need a harness login, since every session runs in its role's account; the script checks them before it posts or starts anything, names each missing one and stops with exit 1. `--moved-conversation` also needs one in `yardd`'s account (`yard`), the user it tells the word to. `--read-only` needs no login in any account, and `--lost-conversation` needs none in `yardd`'s account. Logging in on the test machine needs the owner's yes first. yard's role runs these two checks and files a ticket for any lost knowledge that matters.
 
 ## Before you start
 
@@ -1130,6 +1130,64 @@ then = { gate = "Release v0.0.1 is cut" }
 pattern = '(?i)owner (decision|answer)'
 then = { park = "owner" }
 ```
+
+## 14. Check machine
+
+A machine that runs Fiber's check needs more than an empty Ubuntu gives it. Two scripts in `yard/deploy/` do that work. Neither holds a secret, and neither rents, sleeps or deletes a machine (`docs/design/machines.md`, section 5a).
+
+### Setting up the machine
+
+Run as root on the machine, from a checkout of the repo (`~/...` is the checkout's place):
+
+```sh
+sudo bash ~/yard/yard/deploy/setup-check-machine.sh <repo-url> <fiber-commit-sha>
+```
+
+The script runs these steps in order, and prints `<step> exit <code>` for each one (`(already done)` when it skipped it). It stops at the first step that fails, with that step's exit code:
+
+| Step | Does |
+|---|---|
+| `apt` | Installs the system packages the check needs (build tools, `clang`, `mold`, `git`, `jq`, `zsh`, `fish`, `gdb`, `bubblewrap`, `python3` and others) |
+| `shellcheck` | Installs shellcheck 0.11.0 to `/usr/local/bin`, from its GitHub release |
+| `lane-user` | Creates the user `lane`, with no admin rights. All of the repo's code runs as `lane` |
+| `rustup` | Installs rustup for `lane`, with no default toolchain |
+| `nextest` | Installs cargo-nextest 0.9.152 for `lane` |
+| `checkout` | Clones the repo for `lane` |
+| `toolchain` | Installs the toolchain the repo pins, in that clone |
+| `fetch` | Runs `cargo fetch --locked` in that clone, once for each `Cargo.lock` |
+| `fiber` | Builds the older Fiber binary at the commit given in a temporary worktree, with its own build directory under `lane`'s home. It copies the binary to `/opt/yard-check/fiber`, owned by root, then removes the worktree and that build directory, and writes the commit beside the binary last. A run that fails in the removal is not "already done" and builds again |
+
+Pins and their sources:
+
+- shellcheck 0.11.0 and cargo-nextest 0.9.152 are pinned by version, and each archive's sha256 is checked before it is unpacked. The hashes come from our own download of each archive on 2026-12-28. Neither publisher provides a checksum file, so these are not checked against a published value.
+- rustup's installer is pinned to 1.29.4, and its sha256 is the publisher's own `rustup-init.sha256` for that version, checked before it runs.
+
+Environment variables named `YARD_CHECK_*` change the pins and the root path. They exist for the tests and are not for a real machine.
+
+When every step passes, the last line the script prints is a version marker, `# yard-check-machine 1`, so yard can tell a machine set up by an older script. A run that stops at a failed step prints no marker.
+
+### Preparing one check
+
+Before each check, as `lane` (not root), on a checkout that the setup step made:
+
+```sh
+bash ~/yard/yard/deploy/prepare-check.sh <repo-url> refs/yard/wip/<ticket> <sha> <base-sha> <need-free-gb>
+```
+
+The script does these things, in this order:
+
+1. Fetches the saved commit from its `refs/yard/wip/` ref on the repo's origin, and refuses unless that commit is the sha given. Nothing is removed before this check.
+2. Ends every process that `lane` runs, except itself and its parents.
+3. Makes the checkout afresh, detached and clean, and sets `refs/remotes/origin/main` to the base sha given.
+4. Empties `lane`'s temp directory and the rest of its home. It keeps `~/.rustup`, `~/build`, and cargo's `bin`, `registry` and `git` directories.
+5. Runs `cargo clean -p` for each package the workspace has, so dependencies stay in `~/build`.
+6. Checks the free space against `<need-free-gb>`. When short, it removes `~/build`, then cargo's `registry` and `git` directories if still short, and prints what it removed and the space left. It exits 75 if still short.
+
+Fiber's check needs about 31.4 GB free at its start. The empty machine has about 53 GB free.
+
+The kept trees are writable by `lane`: rustup's toolchains, cargo's `bin` and downloads, and the build directory. Code from an earlier ticket can change them, and a later check trusts them. Only the older Fiber binary is root-owned.
+
+The check-machine table's setting for the setup script names it: a copy of `setup-check-machine.sh` beside `yard.toml`. That setting is t-2689's and is not built yet, so until it is, the setup script is run by hand. No setting names `prepare-check.sh`: how yard sends and runs it is t-2685's. Both scripts are run by hand until then.
 
 ## Logs
 

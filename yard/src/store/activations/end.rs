@@ -527,12 +527,15 @@ impl Store {
         if hand.moves() {
             self.move_session_to_normal(id)?;
         }
-        // Alert and reminder runs are never restarted: what they leave
-        // returns to a later sweep. Nor is a preparation run: its status note
-        // follows its first end, whatever that was (t-1772).
+        // Ordinary batches return their members to a later sweep. A failed
+        // handed-over run instead gets its own restart for the owed ruling.
+        // Preparation runs always end after their first run (t-1772).
         let reminders = self.is_reminder_run(subject)?;
         let prep = subject.kind == SubjectKind::StatusPrep;
-        if subject.kind == SubjectKind::Alerts || reminders || prep {
+        let handed_failure = hand.handed_from.is_some()
+            && matches!(reason, EndReason::Failed | EndReason::Timeout)
+            && (subject.kind == SubjectKind::Alerts || reminders);
+        if (subject.kind == SubjectKind::Alerts || reminders || prep) && !handed_failure {
             if let Some(writes) = &writes {
                 let (card, more) = crate::store::alerts::writes_list::compacted_card(
                     &row.role,
@@ -565,7 +568,7 @@ impl Store {
         let mut follow_up = row.again;
         // Its ticket or subject is over, or is itself a failure alert: a
         // failed end alerts no one and restarts nothing (D-1075-1).
-        let over = reason.retried() && self.subject_settled(&row, subject)?;
+        let over = reason.retried() && !handed_failure && self.subject_settled(&row, subject)?;
         if over {
             follow_up = false;
         } else if reason.retried() {
@@ -604,10 +607,28 @@ impl Store {
                         && before.is_none());
                 }
             };
+            // A shared part can contain alerts even after they were answered;
+            // inspect its frozen membership before returning anything to a sweep.
+            let has_alert = handed_failure
+                && subject.wake == Some(Wake::Sweep)
+                && self.conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM role_batch_members WHERE batch = ?1 AND kind = 'alert' AND handed = 0)",
+                    [subject.id],
+                    |row| row.get::<_, bool>(0),
+                )?;
+            if second_try && handed_failure {
+                if reminders {
+                    self.end_reminder_run(subject, reason)?;
+                } else {
+                    self.end_alert_batch(subject.id.unwrap_or_default())?;
+                }
+            }
             match second_try {
                 // A failure alert's own activation alerts no one, however
                 // it ends twice, and restarts no more (D-1075-1, 4).
-                true if self.subject_is_alert(subject)? => {}
+                true if subject.kind == SubjectKind::Alerts
+                    || has_alert
+                    || self.subject_is_alert(subject)? => {}
                 true => self.failed_twice(&row, subject, reason, writes.as_deref())?,
                 false => {
                     if let Some(writes) = &writes {
