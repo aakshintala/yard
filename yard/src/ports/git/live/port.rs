@@ -152,6 +152,10 @@ impl Git for LiveGit {
         self.make_worktree(repo, ticket, false)
     }
 
+    fn job_worktree_path(&self, repo: &str, job: i64) -> Result<PathBuf, PortError> {
+        Ok(self.job_located(&repo_path(repo)?, job).path)
+    }
+
     fn job_worktree(&self, repo: &str, job: i64, base: &str) -> Result<Worktree, PortError> {
         self.make_job_worktree(repo, job, base)
     }

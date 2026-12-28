@@ -179,6 +179,10 @@ impl Git for RemoteGit {
         )
     }
 
+    fn job_worktree_path(&self, repo: &str, job: i64) -> Result<std::path::PathBuf, PortError> {
+        self.job_call(job, JobGitCall::Path { repo: repo.into() })
+    }
+
     fn push_job(
         &self,
         repo: &str,

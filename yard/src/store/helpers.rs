@@ -640,6 +640,7 @@ mod tests {
             .set_job_edit(
                 edit.id,
                 &crate::store::EditJob {
+                    preparing: false,
                     repo: "example/widgets".to_string(),
                     base: "main".to_string(),
                     gate: None,

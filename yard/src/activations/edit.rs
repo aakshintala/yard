@@ -63,7 +63,27 @@ pub fn run_edit_helper(
     let helper = store
         .new_caller_helper(caller, model)
         .map_err(|error| error.to_string())?;
-    let worktree = match git.job_worktree(&ask.repo, helper.id.0, &base) {
+    // The edit and its folder's path are recorded before the folder is
+    // made, so a start cut short leaves no folder that nothing names.
+    let mut edit = EditJob {
+        repo: ask.repo.clone(),
+        base,
+        gate: ask.gate.clone().filter(|gate| !gate.trim().is_empty()),
+        worktree: String::new(),
+        preparing: true,
+    };
+    let made = git
+        .job_worktree_path(&ask.repo, helper.id.0)
+        .map_err(|error| error.to_string())
+        .and_then(|path| {
+            edit.worktree = path.display().to_string();
+            store
+                .set_job_edit(helper.id, &edit)
+                .map_err(|error| error.to_string())?;
+            git.job_worktree(&ask.repo, helper.id.0, &edit.base)
+                .map_err(|error| error.to_string())
+        });
+    let worktree = match made {
         Ok(worktree) => worktree,
         Err(error) => {
             let reason = format!("failed: its worktree could not be made: {error}");
@@ -79,12 +99,7 @@ pub fn run_edit_helper(
             return Err(format!("helper job {} {reason}", helper.id.0));
         }
     };
-    let edit = EditJob {
-        repo: ask.repo.clone(),
-        base,
-        gate: ask.gate.clone().filter(|gate| !gate.trim().is_empty()),
-        worktree: worktree.path.display().to_string(),
-    };
+    edit.preparing = false;
     store
         .set_job_edit(helper.id, &edit)
         .map_err(|error| error.to_string())?;
@@ -115,6 +130,19 @@ pub fn finish_edit(
 ) -> Result<EditResult, String> {
     let helper = store.helper(id).map_err(|error| error.to_string())?;
     let mut result = EditResult::default();
+    // No job ever ran in this folder, and what is in it is not known: it is
+    // named, and nothing is run, pushed or removed.
+    if edit.preparing {
+        result.diff_stat = "not read".to_string();
+        result.error = Some(format!(
+            "the job never started; its folder {}, if made, is left as it is",
+            edit.worktree
+        ));
+        store
+            .finish_edit(id, &result)
+            .map_err(|error| error.to_string())?;
+        return Ok(result);
+    }
     let mut errors = Vec::new();
     let worktree = Path::new(&edit.worktree);
     if let Some(gate) = &edit.gate

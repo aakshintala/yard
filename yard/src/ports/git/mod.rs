@@ -908,6 +908,12 @@ pub trait Git {
         Err(no_edit_jobs(repo, job, base))
     }
 
+    /// Where [`Git::job_worktree`] makes edit job `job`'s worktree, without
+    /// making or reading anything, so it can be recorded first.
+    fn job_worktree_path(&self, repo: &str, job: i64) -> Result<PathBuf, PortError> {
+        Err(no_edit_jobs(repo, job, ""))
+    }
+
     /// Commit what edit job `job` left uncommitted in its worktree of
     /// `repo`, under `message`, and push its branch to the remote as a new
     /// branch, from the service host's protected clone (the worker's bare

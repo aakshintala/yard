@@ -576,13 +576,25 @@ fn poll_helper(
                 if age < HELPER_START_GRACE.as_millis() as i64 {
                     return Ok(helper.clone());
                 }
+                let mut reason =
+                    "failed: its start was interrupted, no job was ever started".to_string();
+                if let (Some(edit), _) = store
+                    .job_edit(helper.id)
+                    .map_err(|error| error.to_string())?
+                    && edit.preparing
+                {
+                    reason.push_str(&format!(
+                        "; its folder {}, if made, is left as it is",
+                        edit.worktree
+                    ));
+                }
                 return store
                     .finish_helper(
                         helper.id,
                         JobState::Failed,
                         "",
                         (None, &Default::default()),
-                        Some("failed: its start was interrupted, no job was ever started"),
+                        Some(&reason),
                     )
                     .map_err(|error| error.to_string());
             }
