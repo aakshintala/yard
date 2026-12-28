@@ -229,6 +229,45 @@ fn app_needs_every_job_of_its_split_and_joins_every_part() {
     }));
 }
 
+/// The app's parts, their list and main's unsplit run all leave the quarantined
+/// tests out, and `app` checks the entries on a pull request too (t-2605).
+#[test]
+fn the_app_leaves_out_quarantined_tests_and_checks_their_entries() {
+    let workflow = load("app.yml");
+    let steps = |job: &str| workflow["jobs"][job]["steps"].as_vec().unwrap().clone();
+    let filter = r#"-E "$(bash ../yard/scripts/quarantine-skips.sh app --nextest)""#;
+    for (job, command) in [
+        ("app", "cargo nextest run"),
+        ("app", "cargo nextest list"),
+        ("app-build", "cargo nextest list"),
+        ("app-tests", "cargo nextest run"),
+    ] {
+        let lines: Vec<String> = steps(job)
+            .iter()
+            .filter_map(|step| step["run"].as_str())
+            .flat_map(str::lines)
+            .filter(|line| line.contains(command))
+            .map(str::to_string)
+            .collect();
+        assert_eq!(lines.len(), 1, "{job}: {command}");
+        assert!(lines[0].contains(filter), "{job}: {}", lines[0]);
+    }
+    let checks: Vec<yaml_rust2::Yaml> = steps("app")
+        .into_iter()
+        .filter(|step| {
+            step["run"]
+                .as_str()
+                .is_some_and(|run| run.contains("quarantine-skips.sh app --check-listed"))
+        })
+        .collect();
+    assert_eq!(checks.len(), 1);
+    // Not `code`, which is false for `app` on a pull request.
+    assert_eq!(
+        checks[0]["if"].as_str(),
+        Some("${{ !cancelled() && steps.scope.outputs.skip != 'true' }}")
+    );
+}
+
 /// The list `build` uploads: two binaries, `yard` with a test the quarantine
 /// filter leaves out.
 const LIST: &str = r#"{"rust-suites": {
