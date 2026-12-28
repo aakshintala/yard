@@ -1,0 +1,1 @@
+{"v":1,"title":"Example","parts":[{"type":"stats","items":[{"label":"Runs","value":3}]},{"type":"graph","id":"flow","nodes":[{"id":"a","title":"A"},{"id":"b","title":"B"}],"edges":[{"from":"a","to":"b"}]}]}

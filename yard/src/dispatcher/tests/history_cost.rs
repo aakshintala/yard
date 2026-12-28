@@ -148,6 +148,13 @@ fn tick_work(name: &str, history: History) -> Taken {
             .append_event(id, "ticket.edited", &json!({"revision": 2}))
             .unwrap();
         store.close_ticket(id).unwrap();
+        store
+            .append_event(
+                id,
+                "after_merge.done",
+                &json!({"unblocked": [], "note_owed": false}),
+            )
+            .unwrap();
     }
     for n in 0..history.events {
         store
@@ -199,7 +206,9 @@ fn tick_work(name: &str, history: History) -> Taken {
 fn hold_tick(axis: Axis, name: &str, large: History) {
     static BASE: OnceLock<Taken> = OnceLock::new();
     let small = BASE.get_or_init(|| tick_work("base", SMALL));
-    hold(TICK, axis, small, &tick_work(name, large));
+    let large = tick_work(name, large);
+    eprintln!("{axis:?}: 1x: {small:?}; 10x: {large:?}");
+    hold(TICK, axis, small, &large);
 }
 
 #[test]

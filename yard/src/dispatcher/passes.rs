@@ -109,6 +109,9 @@ pub fn pass(
             slots.end_pass(id);
         } else {
             slots.forget_job_waiter(id);
+            // Admission may have kept a slot for a job this pass never
+            // started (order.md section 4).
+            slots.drop_unstarted(id);
         }
     }
     let now = clock.monotonic();
@@ -291,14 +294,15 @@ impl Dispatcher {
     }
 }
 
-/// Whether `id` is parked, held, or blocked without a pushed head: it waits on
+/// Whether `id` is parked, held, or blocked without a pushed head or a job
+/// under way: it waits on
 /// no limit and has no row of `ticket_waits` (worker.md section 6b). A close
 /// runs past these stops, as admission lets it.
 pub(super) fn stands_down(store: &Store, id: TicketId, closing: bool) -> Result<bool, StoreError> {
     Ok(!closing
         && (stopped(&store.events(id)?).is_some()
             || store.is_held(id)?
-            || (!store.open_blockers(id)?.is_empty() && !store.blocker_allows_pass(id)?)))
+            || store.blocker_stops(id)?))
 }
 
 /// The row of a ticket `admit` let in to run on `on`, with nothing holding

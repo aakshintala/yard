@@ -380,6 +380,64 @@ pub(crate) mod testing {
         )
     }
 
+    /// [`full`], its repo on the pipeline `grouped`, whose check and two
+    /// reviews are one group.
+    pub(crate) fn grouped(database: &str) -> String {
+        let header = "[repos.\"example/widgets\"]\n";
+        let text = full(database);
+        assert!(text.contains(header), "the sample repo table moved");
+        text.replacen(header, &format!("{header}pipeline = \"grouped\"\n"), 1) + GROUPED
+    }
+
+    const GROUPED: &str = r#"
+[pipeline.grouped]
+rounds_node = "fix"
+
+[pipeline.grouped.questions]
+type = "job"
+brief = "questions"
+done = "build"
+
+[pipeline.grouped.build]
+type = "job"
+brief = "build"
+done = "verdicts"
+
+[pipeline.grouped.verdicts]
+type = "group"
+members = ["check", "code_review", "behaviour_review"]
+pass = "publish"
+fail = "fix"
+
+[pipeline.grouped.check]
+type = "check"
+
+[pipeline.grouped.code_review]
+type = "review"
+kind = "code"
+
+[pipeline.grouped.behaviour_review]
+type = "review"
+kind = "behaviour"
+
+[pipeline.grouped.fix]
+type = "job"
+brief = "fix"
+limit = { alert = 4, park = 6, reason = "round_limit" }
+done = "verdicts"
+
+[pipeline.grouped.publish]
+type = "publish"
+done = "wait_ci"
+
+[pipeline.grouped.wait_ci]
+type = "wait_ci"
+pass = "merge"
+
+[pipeline.grouped.merge]
+type = "merge"
+"#;
+
     /// `text` as a new install has it: no repo and no `[github]`.
     pub(crate) fn unconnected(text: &str) -> String {
         let mut kept = String::new();

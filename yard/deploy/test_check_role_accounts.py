@@ -1,0 +1,296 @@
+import importlib.util
+import io
+import json
+import re
+import stat
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+SCRIPT = Path(__file__).with_name("check-role-accounts.py")
+spec = importlib.util.spec_from_file_location("check_role_accounts", SCRIPT)
+check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check)
+
+CONFIG = """
+database = "/var/lib/yard/yard.db"
+[roles]
+authority = "authority.md"
+[roles.scout]
+account = "yard-role-scout"
+charter = "charters/scout.md"
+[roles.judge]
+account = "yard-role-judge"
+charter = "charters/judge.md"
+"""
+UIDS = {"yard": 900, "yard-role-scout": 901, "yard-role-judge": 902}
+
+
+class FakeHost:
+    """A machine with two roles, a yardd and a harness, all in memory."""
+
+    def __init__(self):
+        self.accounts = {
+            name: SimpleNamespace(pw_name=name, pw_uid=uid, pw_dir=f"/var/lib/{name}")
+            for name, uid in UIDS.items()}
+        self.allowed, self.tickets, self.logged_out = set(), [], set()
+        self.broken_drop, self.remembers = False, True
+        self.posts, self.sessions, self.saved, self.claude = [], [], set(), []
+        self.deploys, self.words = 0, {}
+
+    def is_root(self):
+        return True
+
+    def account(self, name):
+        return self.accounts.get(name)
+
+    def stat(self, path):
+        owner = next((a for a in self.accounts.values() if a.pw_dir == path), None)
+        return SimpleNamespace(st_mode=stat.S_IFDIR | 0o700,
+                               st_uid=owner.pw_uid if owner else 0)
+
+    def groups(self, entry):
+        return {entry.pw_uid, 800}
+
+    def group_id(self, name):
+        return 800 if name == "yard-clients" else UIDS[name]
+
+    def read_text(self, path):
+        return 'runner = "/run/yard-runner/runner.sock"' if "worker" in path else CONFIG
+
+    def files(self, folder):
+        if folder == check.CREDENTIALS:
+            return {folder + "/agents.pem"}
+        return {f for f in self.saved if f.startswith(folder + "/")}
+
+    def session_environment(self, uid, ident):
+        row = self.sessions[ident - 1]
+        if row["state"] != "running":
+            return None
+        return {"YARD_TOKEN": "token-of-" + row["role"]}
+
+    def sleep(self, seconds):
+        pass
+
+    def run(self, user, argv, env=None, stdin=None, cwd=None):
+        if self.broken_drop and user and user.startswith("yard-role-"):
+            return 125, "", "PermissionError"
+        if argv[0] == check.PYTHON and argv[1] == "-I":
+            kind, path = argv[-2:]
+            own = kind == "read" and path == self.accounts[user].pw_dir
+            opened = own or path == "/run/yard/yardd.sock" or (user, path) in self.allowed
+            return (0 if opened else check.REFUSED), "", ""
+        if argv[0] == "yard":
+            return self.yard(user, argv[1:], env)
+        if argv[0] == "claude":
+            return self.harness(user, argv, stdin)
+        if argv[0] == "rm":
+            self.saved -= {f for f in self.saved
+                           if any(f == p or f.startswith(p + "/") for p in argv[2:])
+                           or f in argv}
+        return 0, "", ""
+
+    def harness(self, user, argv, stdin):
+        if argv[1] == "auth":
+            return int(user in self.logged_out), "", ""
+        self.claude.append(user)
+        word = re.search(r"Remember this word: (\w+)", stdin)
+        if word:
+            self.words["kept"] = word[1]
+            return 0, json.dumps({"session_id": "s1", "result": "OK"}), ""
+        said = self.words["kept"] if self.remembers else "I do not know"
+        return 0, json.dumps({"result": said}), ""
+
+    def post(self, sender, body, to=None, root=None):
+        post = {"id": len(self.posts) + 1, "sender": sender, "body": body,
+                "to": to, "root": root}
+        self.posts.append(post)
+        return post
+
+    def respond(self, row, body):
+        marker = re.search(r"exactly: (\S+)", body)
+        if marker:
+            self.post(row["role"], marker[1], root=row["root"])
+        if "starts with ANSWERS" in body:
+            self.post(row["role"], f"ANSWERS 1. shelving, session {row['id']}", root=row["root"])
+            self.saved.add(f"/var/lib/yard-role-{row['role']}/.claude/projects/p/{row['id']}.jsonl")
+            row["state"], row["end_reason"] = "ended", "settled"
+
+    def yard(self, user, args, env):
+        def flag(name):
+            return args[args.index(name) + 1]
+
+        def answer(value):
+            return 0, json.dumps(value), ""
+        token = env.get("YARD_TOKEN")
+        if token and user != "yard-role-" + token.removeprefix("token-of-"):
+            return 2, "", "refused"
+        command = args[0]
+        if command == "ticket":
+            return answer(self.tickets)
+        if command == "post":
+            text = flag("--text")
+            sender = flag("--from")
+            to = flag("--to") if "--to" in args else None
+            # yardd's two refusals of --to on a plain post.
+            if flag("--kind") == "post" and to in ("scout", "judge"):
+                if sender in ("scout", "judge"):
+                    return 2, "", f"--to {to} is refused on a role's plain post"
+                if "--reply-to" in args and sender != "owner":
+                    return 2, "", f"{sender} may not tag {to}: only a role or the owner may"
+            if text.startswith("RATIFIED"):
+                return 2, "", "a role never ratifies or objects to its own decision"
+            root = int(flag("--reply-to").removeprefix("P-")) if "--reply-to" in args else None
+            post = self.post(sender, text, to, root)
+            for row in self.sessions:
+                if row["root"] == root and row["state"] == "running":
+                    self.respond(row, text)
+            return answer({"id": post["id"]})
+        if command == "read":
+            root = int(flag("--topic"))
+            return answer({"replies": [p for p in self.posts if p["root"] == root],
+                           "seen": len(self.posts)})
+        if command == "activation":
+            if args[1] == "start":
+                root = int(flag("--subject").removeprefix("topic:"))
+                if any(r["root"] == root and r["state"] == "running" for r in self.sessions):
+                    return 1, "", "running"
+                row = {"id": len(self.sessions) + 1, "role": flag("--role"), "root": root,
+                       "subject": f"topic:{root}", "state": "running", "end_reason": None,
+                       "resumed": False}
+                self.sessions.append(row)
+                asked = [p["body"] for p in self.posts if root in (p["id"], p["root"])]
+                self.respond(row, asked[-1])
+                return 0, "", ""
+            if args[1] == "list":
+                return answer([r for r in self.sessions if r["role"] == flag("--role")])
+            row = self.sessions[int(args[2]) - 1]
+            if args[1] == "stop":
+                row["state"], row["end_reason"] = "ended", "stopped"
+            return answer(row)
+        if command == "deploy":
+            if args[1] != "status":
+                self.deploys += 1
+            return answer({"deploy": f"D-{self.deploys}", "outcome": "done"})
+        units = "".join(f"ok   role runner yard-role-runner@{r}.service\n"
+                        for r in ("scout", "judge"))
+        return 0, units, ""
+
+
+class RoleAccountCheck(unittest.TestCase):
+    def run_check(self, host, *flags):
+        out = io.StringIO()
+        code = check.main([*flags, "scout", "judge"], host=host, out=out)
+        return code, out.getvalue()
+
+    def test_every_check_passes_and_no_session_or_token_is_left(self):
+        host = FakeHost()
+        code, out = self.run_check(host, "--deploy")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("FAIL", out)
+        for line in ("ok    scout cannot read the store",
+                     "ok    judge cannot use scout's token",
+                     "ok    scout cannot ratify its own decision",
+                     "ok    scout: the session survives a rollback",
+                     "ok    scout: a stop ends the session"):
+            self.assertIn(line, out)
+        self.assertEqual({r["state"] for r in host.sessions}, {"ended"})
+        self.assertNotIn("token-of-", out)
+        self.assertEqual(host.deploys, 2)
+
+    def test_a_forbidden_read_that_succeeds_fails(self):
+        host = FakeHost()
+        host.allowed.add(("yard-role-scout", "/var/lib/yard/yard.db"))
+        code, out = self.run_check(host, "--read-only")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  scout cannot read the store (it did)", out)
+        self.assertEqual(out.count("FAIL"), 1)
+        self.assertEqual(host.posts, [])
+
+    def test_a_missing_account_is_named_and_nothing_starts(self):
+        host = FakeHost()
+        del host.accounts["yard-role-judge"]
+        code, out = self.run_check(host)
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  account yard-role-judge exists (missing", out)
+        self.assertNotIn("ok    ", out)
+        self.assertEqual(host.posts, [])
+
+    def test_a_probe_that_cannot_drop_privilege_is_never_a_pass(self):
+        host = FakeHost()
+        host.broken_drop = True
+        code, out = self.run_check(host, "--read-only")
+        self.assertEqual(code, 1)
+        self.assertNotIn("cannot read", out)
+
+    def test_a_store_with_a_ticket_is_left_alone(self):
+        host = FakeHost()
+        host.tickets = [{"id": 1}]
+        code, out = self.run_check(host)
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  the store holds no ticket", out)
+        self.assertEqual((host.posts, host.sessions), ([], []))
+
+    def test_a_moved_conversation_gives_the_word_back(self):
+        host = FakeHost()
+        code, out = self.run_check(host, "--moved-conversation")
+        self.assertEqual(code, 0, out)
+        self.assertIn("ok    scout: the moved conversation resumes", out)
+        self.assertEqual(host.claude, ["yard", "yard-role-scout"])
+        self.assertNotIn(host.words["kept"], out)
+
+    def test_a_moved_conversation_without_the_word_fails(self):
+        host = FakeHost()
+        host.remembers = False
+        code, out = self.run_check(host, "--moved-conversation")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  scout: the moved conversation resumes", out)
+
+    def test_a_fresh_session_settles_after_its_conversation_is_lost(self):
+        host = FakeHost()
+        code, out = self.run_check(host, "--lost-conversation")
+        self.assertEqual(code, 0, out)
+        self.assertIn("ok    scout: a fresh session starts and settles the subject", out)
+        self.assertRegex(out, r"session 3 +\| ANSWERS 1\. shelving, session 4")
+        self.assertEqual(host.saved, set())
+
+    def test_a_missing_login_stops_both_conversation_checks(self):
+        host = FakeHost()
+        host.logged_out.add("yard-role-judge")
+        code, out = self.run_check(host, "--moved-conversation", "--lost-conversation")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  yard-role-judge has a harness login (missing", out)
+        self.assertEqual((host.claude, host.posts), ([], []))
+
+    def test_a_moved_conversation_with_yardd_not_logged_in_starts_nothing(self):
+        host = FakeHost()
+        host.logged_out.add("yard")
+        code, out = self.run_check(host, "--moved-conversation")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  yard has a harness login (missing", out)
+        self.assertNotIn("ok    scout", out)
+        self.assertEqual((host.claude, host.posts, host.sessions), ([], [], []))
+
+    def test_a_plain_run_with_a_role_not_logged_in_posts_nothing(self):
+        host = FakeHost()
+        host.logged_out.add("yard-role-judge")
+        code, out = self.run_check(host)
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  yard-role-judge has a harness login (missing", out)
+        self.assertNotIn("ok    scout", out)
+        self.assertEqual((host.posts, host.sessions), ([], []))
+
+    def test_read_only_needs_no_login_and_lost_conversation_needs_none_for_yardd(self):
+        host = FakeHost()
+        host.logged_out |= set(UIDS)
+        code, out = self.run_check(host, "--read-only")
+        self.assertEqual(code, 0, out)
+        host = FakeHost()
+        host.logged_out.add("yard")
+        code, out = self.run_check(host, "--lost-conversation")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("has a harness login", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

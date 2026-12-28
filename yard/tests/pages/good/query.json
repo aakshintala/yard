@@ -1,0 +1,1 @@
+{"v":1,"title":"Example","queries":{"runs":"SELECT 1 AS n"},"parts":[{"type":"stats","items":[{"label":"Runs","value":{"query":"runs","column":"n"}}]},{"type":"table","id":"runs","columns":[{"id":"n","title":"Runs"}],"from":{"query":"runs"}}]}

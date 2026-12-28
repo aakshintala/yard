@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "merge_turns.rs"]
+mod merge_turns;
+
 /// The amendment of 2026-12-06: a pass held after its second read of the
 /// counter, under the gate, has decided on the counter it read, and
 /// `trust-on` returns only once that pass's call has returned: no post goes

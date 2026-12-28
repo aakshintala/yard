@@ -1184,7 +1184,7 @@ fn a_failed_issue_filing_leaves_the_ticket_made_and_says_so() {
     );
 }
 
-/// `[tickets] title_max` (80 by default) bounds a title `ticket new`
+/// The fixed limit of 80 bounds a title `ticket new`
 /// and `ticket edit --title` take, counted in characters, not bytes.
 #[test]
 fn a_title_over_title_max_is_refused_naming_the_limit_and_the_length() {
@@ -1205,6 +1205,7 @@ fn a_title_over_title_max_is_refused_naming_the_limit_and_the_length() {
     let error = world.yard(&new).unwrap_err().to_string();
     assert!(error.contains("81 characters"), "{error}");
     assert!(error.contains("limit of 80"), "{error}");
+    assert!(!error.contains("title_max"), "{error}");
     let edit = [
         "ticket", "edit", "t-1", "--at", "1", "--title", &long, "--by", "surveyor",
     ];
@@ -1654,7 +1655,13 @@ fn a_close_while_a_pass_runs_ends_that_pass_with_the_claim_lost() {
         .collect();
     assert_eq!(
         events,
-        ["placed", "claim.done", "job.started", "close.requested"]
+        [
+            "placed",
+            "claim.done",
+            "questions.start_head",
+            "job.started",
+            "close.requested"
+        ]
     );
     assert!(world.git.pushed().is_empty());
     assert!(world.code_host.opened().is_empty());

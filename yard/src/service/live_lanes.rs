@@ -25,6 +25,8 @@ use tokens::LaneTokens;
 
 use super::*;
 
+mod pick_policy;
+
 /// The real adapters, built per pass for the ticket's repo.
 pub struct LiveLanes {
     pub config: crate::config::Live,
@@ -154,6 +156,15 @@ impl Lanes for LiveLanes {
             shas,
             counted,
         )?)
+    }
+
+    fn workflow_run(
+        &self,
+        repo: &str,
+        run: i64,
+    ) -> Result<Option<crate::ports::github::WorkflowRun>, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.code_host.workflow_run(repo, run)?)
     }
 
     fn main_reading(&self, repo: &str) -> crate::ports::github::MainReading {
@@ -683,6 +694,27 @@ pub fn lane_token_from(config: &Config, tokens: &LaneTokens) -> LaneToken {
     })
 }
 
+/// Read the current reopen count for every worker Git request.
+pub(crate) fn reopen_count_from(
+    config: &Config,
+) -> Arc<dyn Fn(TicketId) -> Result<u64, PortError> + Send + Sync> {
+    let config = config.clone();
+    Arc::new(move |ticket| {
+        let store = Store::open_configured(&config, Arc::new(SystemClock)).map_err(|error| {
+            PortError::Failed {
+                port: "git",
+                message: error.to_string(),
+            }
+        })?;
+        store
+            .reopen_count(ticket)
+            .map_err(|error| PortError::Failed {
+                port: "git",
+                message: error.to_string(),
+            })
+    })
+}
+
 /// [`direct_ports`] for `yardd`, whose jobs get a lane token and so end
 /// through `yard job end`.
 pub(super) fn live_ports(
@@ -718,6 +750,7 @@ impl LiveLanes {
                 host: host.to_string(),
                 main: live.git.main.clone(),
                 lane_token: crate::ports::job_runner::remote::no_lane_token(),
+                reopens: reopen_count_from(&config),
                 home: live.git.clone(),
             }),
             false => Box::new(live.git),
@@ -743,6 +776,7 @@ impl LiveLanes {
                 host: host.to_string(),
                 main: live.main.clone(),
                 lane_token: self.lane_token(),
+                reopens: reopen_count_from(&self.config.get()),
                 home: live,
             }),
             false => Box::new(live),
@@ -770,12 +804,12 @@ impl LiveLanes {
         // The lists in force, stored values over the file: a `yard set`
         // that frees a host-fit or quota wait is seen by this pick.
         let config = crate::settings::in_force_shared(&self.config.get(), store).ok()?;
-        let runner = live_job_runner(&config, &self.yard, Some(&ticket.repo)).through_tool();
-        let jobs = self.jobs(host, runner).ok()?;
+        let runner = pick_policy::runner(&config, &self.yard, &ticket.repo);
+        let jobs = self.jobs(host, runner.clone()).ok()?;
         let routed = match by_trust {
             true => Some(ReviewRouter {
                 lanes: &*jobs,
-                review: self.review_jobs(&config, &ticket.repo).ok()?,
+                review: self.review_policy(&ticket.repo, runner),
                 store,
             }),
             false => None,
@@ -986,17 +1020,25 @@ impl LiveLanes {
         config: &Config,
         repo: &str,
     ) -> Result<RemoteJobRunner, StoreError> {
-        Ok(RemoteJobRunner {
+        Ok(self.review_policy(
+            repo,
+            live_job_runner(config, &self.yard, Some(repo)).through_tool(),
+        ))
+    }
+
+    /// Route a shared pick policy using the review worker's current connection.
+    fn review_policy(&self, repo: &str, policy: LiveJobRunner) -> RemoteJobRunner {
+        RemoteJobRunner {
             workers: self.workers.clone(),
             host: crate::store::REVIEW_WORKER.to_string(),
             lane_token: crate::ports::job_runner::remote::no_lane_token(),
-            policy: live_job_runner(config, &self.yard, Some(repo)).through_tool(),
+            policy,
             review: Some(repo.to_string()),
             order_review: Some(crate::ports::job_runner::remote::order_review_in(
                 &self.config.get(),
             )),
             send_mid_run: true,
-        })
+        }
     }
 
     /// `host`'s git: its worker's when it has a `worker_token`, since its
@@ -1009,6 +1051,7 @@ impl LiveLanes {
                 host: host.to_string(),
                 main: live.main.clone(),
                 lane_token: self.lane_token(),
+                reopens: reopen_count_from(&self.config.get()),
                 home: live,
             }),
             false => Box::new(live),

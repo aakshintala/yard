@@ -272,6 +272,148 @@ fn ticket_show_gives_why_the_ticket_waits_now() {
     );
 }
 
+/// A ticket whose job waits for a build slot from the clock's 1_000 ms,
+/// with its `ticket_waits` row at `build_slot`.
+fn a_ticket_in_a_build_slot_wait(world: &World) -> TicketId {
+    let id = crate::store::testing::ticket(&world.store, "t", &[]).id;
+    world.store.start_yardd_run().unwrap();
+    world.store.yardd_ticked().unwrap();
+    let holder = "job-runner";
+    let lease = Duration::from_secs(3600);
+    world.store.claim(id, holder, lease).unwrap();
+    world.store.record_slot_wait(id, "job", "full").unwrap();
+    let held = crate::store::Held {
+        ticket: id,
+        holder,
+        lease,
+    };
+    world.store.begin_slot_wait(held).unwrap();
+    let build_slot = crate::store::Waiting::new(crate::store::Reason::BuildSlot)
+        .on("lane-host")
+        .cause("full");
+    world.store.wait_set(id, &build_slot).unwrap();
+    id
+}
+
+/// worker.md 6b: the build-slot wait's start is the same while the reason
+/// changes, in the text and as `slot_wait_since` in the JSON.
+#[test]
+fn ticket_show_keeps_the_slot_wait_start_when_the_reason_changes() {
+    let world = World::new("show-slot-wait");
+    let id = a_ticket_in_a_build_slot_wait(&world);
+    let shown_since = crate::store::shown_at(crate::types::Timestamp(1_000));
+    let line = format!(
+        "\nbuild-slot wait since {shown_since}; the reason above can change without losing its place"
+    );
+    let check = |reason: &str| {
+        let shown = world
+            .yard(&["ticket", "show", &id.to_string()])
+            .unwrap()
+            .text;
+        assert!(
+            shown.contains(&format!("\nwaiting: {reason} on lane-host")),
+            "{shown}"
+        );
+        assert!(shown.contains(&line), "{shown}");
+        let value = world.value(&["ticket", "show", &id.to_string(), "--json"]);
+        assert_eq!(value["slot_wait_since"], json!(1_000), "{value}");
+        assert_eq!(value["waiting"]["reason"], json!(reason), "{value}");
+    };
+    check("build_slot");
+
+    world.clock.advance(Duration::from_secs(60));
+    let lane_cap = crate::store::Waiting::new(crate::store::Reason::LaneCap)
+        .on("lane-host")
+        .cause("unplaced");
+    world.store.wait_set(id, &lane_cap).unwrap();
+    check("lane_cap");
+
+    world.clock.advance(Duration::from_secs(60));
+    let build_slot = crate::store::Waiting::new(crate::store::Reason::BuildSlot)
+        .on("lane-host")
+        .cause("memory");
+    world.store.wait_set(id, &build_slot).unwrap();
+    check("build_slot");
+}
+
+/// worker.md 6b: once the job has started, the slot-wait line and
+/// `slot_wait_since` are gone.
+#[test]
+fn ticket_show_drops_the_slot_wait_once_its_job_has_started() {
+    let world = World::new("show-slot-started");
+    let id = a_ticket_in_a_build_slot_wait(&world);
+    let shown = world
+        .yard(&["ticket", "show", &id.to_string()])
+        .unwrap()
+        .text;
+    assert!(shown.contains("\nbuild-slot wait since "), "{shown}");
+
+    let held = crate::store::Held {
+        ticket: id,
+        holder: "job-runner",
+        lease: Duration::from_secs(3600),
+    };
+    world.store.resume_slot_wait(held).unwrap();
+    let shown = world
+        .yard(&["ticket", "show", &id.to_string()])
+        .unwrap()
+        .text;
+    assert!(!shown.contains("build-slot wait"), "{shown}");
+    assert_eq!(
+        world.value(&["ticket", "show", &id.to_string(), "--json"])["slot_wait_since"],
+        Value::Null
+    );
+}
+
+/// worker.md 6b: a parked ticket shows no build-slot wait, though its slot
+/// wait has not ended.
+#[test]
+fn ticket_show_gives_no_slot_wait_for_a_parked_ticket() {
+    let world = World::new("show-slot-parked");
+    let id = a_ticket_in_a_build_slot_wait(&world);
+    let park = json!({"step": "questions", "reason": "questions", "seen": "q", "logs": []});
+    world.store.append_event(id, "parked", &park).unwrap();
+    let shown = world
+        .yard(&["ticket", "show", &id.to_string()])
+        .unwrap()
+        .text;
+    assert!(!shown.contains("build-slot wait"), "{shown}");
+    assert_eq!(
+        world.value(&["ticket", "show", &id.to_string(), "--json"])["slot_wait_since"],
+        Value::Null
+    );
+}
+
+/// worker.md 6b: a held or closed ticket shows no build-slot wait, and
+/// the line returns when its hold clears, though its slot wait has not ended.
+#[test]
+fn ticket_show_gives_no_slot_wait_for_a_held_or_closed_ticket() {
+    let world = World::new("show-slot-held");
+    let id = a_ticket_in_a_build_slot_wait(&world);
+    let shown_slot_wait = |world: &World| {
+        let shown = world
+            .yard(&["ticket", "show", &id.to_string()])
+            .unwrap()
+            .text;
+        let value = world.value(&["ticket", "show", &id.to_string(), "--json"]);
+        (
+            shown.contains("build-slot wait since "),
+            value["slot_wait_since"].clone(),
+        )
+    };
+    assert_eq!(shown_slot_wait(&world), (true, json!(1_000)));
+
+    // A hold is refused while a claim is live, so the claim goes first.
+    world.store.release_claim(id, "job-runner").unwrap();
+    world.store.hold(id, &crate::store::Hold::Sighting).unwrap();
+    assert_eq!(shown_slot_wait(&world), (false, Value::Null));
+    world.store.clear_hold(id, None).unwrap();
+    assert_eq!(shown_slot_wait(&world), (true, json!(1_000)));
+
+    world.store.close_ticket(id).unwrap();
+    assert_eq!(shown_slot_wait(&world), (false, Value::Null));
+}
+
 /// `yard waits`: each reason and host's time, the time not recorded,
 /// and since when it counts when the window is longer than the record.
 #[test]
@@ -912,4 +1054,65 @@ fn direct_counts_a_lane_share_from_the_claims_in_the_store() {
     assert_eq!(listed.value[0]["share"]["lanes"], 0);
     assert_eq!(listed.value[0]["share"]["repo_lanes"], 1);
     assert_eq!(ids(direct(&["ticket", "ready"])), [id(fix), id(other)]);
+}
+
+/// console-api.md, "Running members": the show names each member of the
+/// ticket's group still to end, and none once a park holds it.
+#[test]
+fn ticket_show_names_the_running_members_of_a_group() {
+    let mut world = World::on("show-members", &testing::grouped("yard.db"));
+    world.store = Store::open_configured(&world.config, world.clock.clone()).unwrap();
+    let id = crate::store::testing::ticket(&world.store, "t", &[]).id;
+    let holder = crate::service::holder("lane-host");
+    let day = std::time::Duration::from_secs(24 * 60 * 60);
+    world.store.claim(id, &holder, day).unwrap();
+    for event in [
+        conductor::Event::Claimed {
+            holder,
+            worktree: crate::ports::git::Worktree {
+                path: "wt".into(),
+                branch: "lane".to_string(),
+            },
+        },
+        conductor::Event::QuestionsAsked {
+            job: crate::types::JobId(1),
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+            node: None,
+        },
+        conductor::Event::Built {
+            job: crate::types::JobId(2),
+            commit: crate::types::CommitSha("a".repeat(40)),
+            node: None,
+        },
+    ] {
+        let (name, payload) = event.to_row().unwrap();
+        world.store.append_event(id, &name, &payload).unwrap();
+    }
+    let show = || {
+        world
+            .yard(&["ticket", "show", &id.to_string()])
+            .unwrap()
+            .text
+    };
+    assert!(!show().contains("\nrunning: "), "{}", show());
+    let run = world.store.start_run(id, "lane-host").unwrap();
+    let start = |kind| {
+        let job = world.store.new_job(run, id, kind).unwrap();
+        world.store.set_job_handle(job.id, &job.key).unwrap();
+    };
+    // The check still waits for its slot while the reviews run.
+    start(crate::ports::job_runner::JobKind::Review);
+    start(crate::ports::job_runner::JobKind::Behaviour);
+    let line = "\nrunning: code review, behaviour review";
+    assert!(show().contains(line), "{}", show());
+    start(crate::ports::job_runner::JobKind::Check);
+    let line = "\nrunning: check, code review, behaviour review";
+    assert!(show().contains(line), "{}", show());
+
+    let park =
+        serde_json::json!({"step": "check", "reason": "environment", "seen": "s", "logs": []});
+    world.store.append_event(id, "parked", &park).unwrap();
+    assert!(!show().contains("\nrunning: "), "{}", show());
 }

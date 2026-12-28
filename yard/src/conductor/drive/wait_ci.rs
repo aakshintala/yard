@@ -44,7 +44,10 @@ impl Conductor<'_> {
             // itself passed only on a rerun. When all named tests are
             // still failing under a verdict, none is a flake.
             let all_still_failed = !facts.rerun_tests.is_empty() && tests.is_empty();
-            if !all_still_failed && self.settings().flake() == FlakePolicy::Fail {
+            if !all_still_failed
+                && self.settings().flake() == FlakePolicy::Fail
+                && !self.only_cancelled(ticket, &commit)?
+            {
                 let failed = match facts.rerun_checks.is_empty() {
                     true => tests.clone(),
                     false => facts.rerun_checks.clone(),
