@@ -47,6 +47,7 @@ The API, the fixtures and `contract.sh` stay: the app's tests read the fixtures.
 - Every response is one JSON object. Every field in the tables below is always present; an empty value is `null` or `[]`, never a missing key. `yard/console/contract.sh` (run by `console/check.sh`, and alone by PR CI and the lane check when this page, `app.md` or the fixtures change) holds the fixtures to this.
 - A table row whose Meaning or Source says "not built (t-<n>)" names a field ahead of its code: `contract.sh` skips it, so neither the fixture nor the response has it yet, and ticket t-<n> removes the mark and adds the field to the fixture.
 - Times are Unix milliseconds, as in the store (`Timestamp`). The page shows them as "Times" under "Screens" says.
+- The app's separate invented showcase reads in `app/showcase/` are checked against the screen types and linked reads in tests (t-2553). They are not console responses and do not change this API; the current web build still answers from the console fixtures.
 - A ticket id is the string `t-<tickets.id>`. A topic id is the post id of its root (an integer). A decision id is `D-<ticket number>-<n>` from the `decisions` table.
 - `repo` in a response is the name part of `tickets.repo` (`owner/name` → `name`).
 - "Today" means since 00:00 on `yardd`'s clock.
