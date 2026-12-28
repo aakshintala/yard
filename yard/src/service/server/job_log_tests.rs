@@ -55,6 +55,10 @@ impl World {
         let command = crate::cli::Cli::try_parse_from([&["yard", "job", "log"], args].concat())
             .unwrap()
             .command;
+        self.run(role, command)
+    }
+
+    fn run(&self, role: &str, command: Command) -> Result<crate::cli::Output, String> {
         let caller = Caller {
             actor: actor::Actor::Identity(format!("role:{role}")),
             token: Presented::None,
@@ -75,24 +79,32 @@ impl World {
         config.repo_role(repo).unwrap().to_string()
     }
 
-    /// Answer the next fetches of the worker `box` from `log`.
-    fn serve(&self, log: &'static str) {
+    /// Answer the worker `box`'s fetches from its job files, by name.
+    fn serve(&self, files: Vec<(&'static str, String)>) {
         let peer = self.peers[0].try_clone().unwrap();
         let connection = self.server.shared.workers.get("box").unwrap();
         std::thread::spawn(move || {
             for line in BufReader::new(peer).lines() {
                 let Ok(Message::Fetch {
-                    id, file, offset, ..
+                    id,
+                    file,
+                    offset,
+                    max,
+                    ..
                 }) = serde_json::from_str(&line.unwrap())
                 else {
                     continue;
                 };
-                assert_eq!(file.as_deref(), Some("stdout"));
-                let data = base64::engine::general_purpose::STANDARD
-                    .encode(&log.as_bytes()[usize::try_from(offset).unwrap()..]);
+                let log = files
+                    .iter()
+                    .find(|(name, _)| file.as_deref() == Some(*name))
+                    .map_or(&[][..], |(_, log)| log.as_bytes());
+                let from = usize::try_from(offset).unwrap().min(log.len());
+                let to = log.len().min(from + usize::try_from(max).unwrap());
+                let data = base64::engine::general_purpose::STANDARD.encode(&log[from..to]);
                 connection.receive(Message::Reply {
                     id,
-                    ok: serde_json::json!({"data": data, "eof": true}),
+                    ok: serde_json::json!({"data": data, "eof": to == log.len()}),
                 });
             }
         });
@@ -103,10 +115,21 @@ impl World {
 fn the_owning_role_reads_a_failed_checks_log_from_yardds_host_and_a_workers() {
     let world = world("read");
     let role = world.owning();
+    world.serve(vec![
+        ("rerun/stdout", LOG.to_string()),
+        ("stdout", "half way\n".to_string()),
+    ]);
     for host in ["test-host", "box"] {
         let (job, dir) = world.job(JobKind::Check, host);
-        std::fs::write(dir.join("stdout"), LOG).unwrap();
-        world.failed(job, &dir.join("stdout"));
+        // The worker's check failed in its rerun, and yardd holds no copy.
+        let log = match host {
+            "box" => dir.join("rerun/stdout"),
+            _ => {
+                std::fs::write(dir.join("stdout"), LOG).unwrap();
+                dir.join("stdout")
+            }
+        };
+        world.failed(job, &log);
         let out = world.ask(&role, &[&job.0.to_string()]).unwrap();
         assert_eq!(out.value["failed_tests"], serde_json::json!(["ui::draws"]));
         assert!(out.text.ends_with("last line\n"), "{}", out.text);
@@ -114,10 +137,52 @@ fn the_owning_role_reads_a_failed_checks_log_from_yardds_host_and_a_workers() {
     }
     // A check still running on the worker is fetched from it.
     let (job, _) = world.job(JobKind::Check, "box");
-    world.serve("half way\n");
     let out = world.ask(&role, &[&job.0.to_string()]).unwrap();
     assert!(out.text.contains("still running"), "{}", out.text);
     assert!(out.text.ends_with("half way\n"), "{}", out.text);
+}
+
+#[test]
+fn a_long_log_prints_every_failed_test_and_out_writes_all_of_it() {
+    let world = world("long");
+    let role = world.owning();
+    // One failed test early, one across the first MiB's end, then the tail.
+    let mut log = "test early::breaks ... FAILED\n".to_string();
+    while log.len() < (1 << 20) - 100 {
+        log.push_str("filler\n");
+    }
+    log.push_str(&"x".repeat((1 << 20) - 11 - log.len()));
+    log.push_str("\ntest edge::spans ... FAILED\n");
+    log.push_str(&"filler\n".repeat(2_000));
+    log.push_str("last line\n");
+    world.serve(vec![("stdout", log.clone())]);
+    for host in ["test-host", "box"] {
+        let (job, dir) = world.job(JobKind::Check, host);
+        if host != "box" {
+            std::fs::write(dir.join("stdout"), &log).unwrap();
+        }
+        world.failed(job, &dir.join("stdout"));
+
+        let out = world.ask(&role, &[&job.0.to_string()]).unwrap();
+        assert_eq!(
+            out.value["failed_tests"],
+            serde_json::json!(["early::breaks", "edge::spans"])
+        );
+        assert!(
+            out.text.contains("early::breaks\nedge::spans\n"),
+            "{}",
+            out.text
+        );
+        assert!(out.text.ends_with("last line\n"), "{}", out.text);
+        assert!(out.text.len() <= 4_000, "{}", out.text.len());
+
+        let file = dir.join("whole.log");
+        crate::cli::job_log::write_out(job.0, &file, &mut |command, _| {
+            Ok(world.run(&role, command).unwrap())
+        })
+        .unwrap();
+        assert!(std::fs::read_to_string(file).unwrap() == log, "{host}");
+    }
 }
 
 #[test]

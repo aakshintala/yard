@@ -70,7 +70,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `job wait`, `job kill` and `job output` on a helper job | | yes | the job's activation's role, or the job's caller | | | |
 | `job retool` (worker.md, section 9; `--why` required, a `report` to the chief of staff when another name runs it) | yes | yes | yes | | | |
 | `job show` | yes | yes | yes | | | |
-| `job log` (contracts.md, A check or build job's log; read-only) | | yes | the role that owns the ticket's repo, and the chief | | | |
+| `job log` (contracts.md, A check or build job's log; read-only) | yes | yes | the role that owns the ticket's repo, and the chief | | | |
 | `tools deploy` (worker.md, section 9; no grant) | | yes | yes | | | |
 | `deploy pick`, `deploy status` (worker.md, section 9a; read-only) | | yes | yes | | | |
 | `deploy start`, `deploy stop`, `deploy rollback` (worker.md, section 9a) | | yes | the role with `chief = true` only | | | |

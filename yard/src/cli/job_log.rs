@@ -9,7 +9,7 @@ use serde_json::json;
 
 use super::{CliError, Command, JobCommand, Output};
 
-pub(super) fn write_out(
+pub(crate) fn write_out(
     job: i64,
     out: &Path,
     ask: &mut dyn FnMut(Command, String) -> Result<Output, CliError>,
@@ -52,38 +52,5 @@ pub(super) fn write_out(
                 notes: Vec::new(),
             });
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn out_writes_every_chunk_to_the_file() {
-        let dir = crate::testing::TempDir::new("job-log", "out");
-        let out = dir.path().join("check.log");
-        let mut ask = |command: Command, _: String| {
-            let Command::Job {
-                command: JobCommand::Log { offset, .. },
-            } = command
-            else {
-                unreachable!("only job log")
-            };
-            // "one\n", then "two\n" and the end.
-            let (chunk, eof) = match offset {
-                Some(0) => ("b25lCg==", false),
-                _ => ("dHdvCg==", true),
-            };
-            Ok(Output {
-                value: json!({"chunk": chunk, "eof": eof}),
-                text: String::new(),
-                code: 0,
-                raw: false,
-                notes: Vec::new(),
-            })
-        };
-        write_out(1, &out, &mut ask).unwrap();
-        assert_eq!(std::fs::read_to_string(out).unwrap(), "one\ntwo\n");
     }
 }

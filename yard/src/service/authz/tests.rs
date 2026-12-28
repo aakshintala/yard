@@ -835,6 +835,8 @@ fn the_rows_the_later_designs_added() {
     row(&["topic", "unsubscribe", "1"], &facts, "yyyyy----");
     row(&["read", "--for", "x"], &facts, "yyyyyy---");
     row(&["resolve", "1", "--by", "x"], &facts, "yyyyy----");
+    // A check's log: the server narrows the roles to the repo's and the chief.
+    row(&["job", "log", "7"], &facts, "yyyyy----");
     // Lists are open to everyone.
     row(
         &["commitment", "list", "--role", "flywheel"],

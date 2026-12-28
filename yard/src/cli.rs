@@ -51,7 +51,7 @@ mod find;
 mod form_path;
 mod guide;
 mod job_end;
-mod job_log;
+pub(crate) mod job_log;
 mod journal;
 mod ledger;
 mod lessons;

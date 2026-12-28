@@ -549,7 +549,7 @@ pub fn authorize(
         Command::Job {
             command: JobCommand::Log { .. },
         } => match who {
-            Admin => Ok(()),
+            Owner | Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("read a job's log: only the repo's role, the chief and the owner do"),
         },
