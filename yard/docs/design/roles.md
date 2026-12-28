@@ -1239,7 +1239,7 @@ A post is tied to its activation by the column `posts.activation`, stamped from 
 ## 7. How an activation runs
 
 - A new job kind `activation`, through the local job runner. `prepare` builds the `Order`: `prompt` is the brief, and it takes the model and effort of the entry picked from the role's `[models]` step. `launch`, `find`, `result` and `cancel` are unchanged.
-- It always runs locally on `[service] host`, as yardd's owner-side user, with that user's harness login and role folders. A role whose `account` is set runs in that account instead, through its own runner ("In the role's own account", below); every role does on a Mac that is yardd's host (the Mac part is decided, not built: identities.md section 3). A `worker_token` on that same host sends lanes, checks and lane git through the confined worker, never role activations. No separate `activation_host` setting is needed (t-1292).
+- **Decided, not built (t-2809):** a role may run on any configured machine with a worker and an approved role-account runner. `[roles.<name>] host` defaults to `[service] host`; an owner/admin may choose a placement per role and thread. Existing placements stay local until explicitly changed. [Role machines](role-machines.md) owns the placement, remote lifecycle, relay identity, accounts, failure, move, preflight, capacity and display rules, and ends with the ordered build tickets. It supersedes the local-only rules below for newly enabled remote placements, not for today's local path. A worker routes role calls to the role's own runner, never to the confined lane account.
 - It runs with `TMPDIR` set to a new directory of its own, `a<id>` under `[jobs] check_tmp`, mode 0700, with a name short enough for a Unix socket inside it. Every activation runs as one user, so in a shared `/tmp` one role's file could stand where another's write failed, or be overwritten with no error, and the wrong text was posted (t-1691). The supervisor makes it before the harness starts, and an activation whose directory cannot be made fails rather than run in `/tmp`. It is removed when the activation ends; for one that died or was stopped, the runner removes it as it records the end. While it cannot be removed the activation is not taken as ended, however it ended: it reads as still running, a stop of it fails, and the removal is tried again, after a restart of yardd too. A Fiber session keeps the `TMPDIR` it was started with, on every resume (harness.md section 1). So the job dir's `session-tmpdir` names that path, and an activation that resumes the session makes the path a symlink to its own directory and removes both at its end; a Fiber session with no such record is not resumed, and the activation starts fresh. The briefs say to write a post's text under `$TMPDIR` and to join the write and the post with `&&`.
 - It runs under the role's identity. At start, `yardd` issues a token with identity `<role>` and `activation_id` set; it is valid only while that activation is `running`, as a lane token is valid only while its claim lives. The job gets it as `YARD_TOKEN`, with `YARD_ACTIVATION=<id>`. `tokens` gains the column `activation_id`. A role with an account gets a token bound to that account's uid, which only the local socket takes, and only from that uid.
 - Role activations never run as the confined lane user. While any role has no account of its own, yardd must run as the owner-side user that can access the harness login and role folders.
@@ -1248,6 +1248,14 @@ A post is tied to its activation by the column `posts.activation`, stamped from 
 - An activation holds no build slot. It counts against `max_parallel` and `max_tokens_per_day` only. A job it delegates (section 3) holds no lane slot; one that builds or runs tests takes a build slot on the control host like any other job.
 
 ### In the role's own account
+
+The table describes the built local route. Decided, not built: remote placements
+extend it with the worker relay, immutable host/account route and protected
+policy provisioning in [role-machines.md](role-machines.md), sections 2–4.
+The local-only `YARD_URL=socket` and uid-bound token stay local-only; a remote
+activation gets a route-bound relay grant, not a network-usable uid token.
+Plain helpers follow the activation's machine; builds take that machine's
+slots. A move starts fresh and copies no harness conversation (section 6 there).
 
 Built by t-2000 (D-1729-1). `account` on `[roles.<name>]` names the account; its runner is set up by INSTALL.md, "A role's own runner".
 

@@ -401,6 +401,18 @@ The repo's role writes one note per pack, so every pack is a fresh session (role
 
 ## What a role needs from its tool
 
+**Machine extension — decided, not built (t-2809):**
+[role-machines.md](role-machines.md), section 7, applies these capabilities and
+t-1818's config/doctor checks in the selected machine's actual role account.
+A program or login on yardd's host proves nothing about another machine.
+Preflight and the version activation check are keyed by host, role account,
+harness version and policy revision. Missing login, protected policy or a
+required safety check holds that placement; it never selects another account,
+login, harness or machine silently. Moves start fresh, copy no login or saved
+conversation, and retain store memory. The worker routes lifecycle and message
+calls to the role-account runner; harness drivers remain machine-independent.
+See that design's final section for implementation order and blockers.
+
 A role may run on any of six tools: Claude Code, Fiber, Grok Build, Codex, Pi and Antigravity. The person picks the tool, and yard never assumes a Claude login (t-1780). This section says what an activation needs from its tool, which needs have a fallback, how each tool meets them and what config refuses.
 
 The driver declarations and activation start checks are built (t-1817); the rest of this section is decided but not built. Today every activation in our own install runs on Claude Code, and this section moves no role: changing the tool of one of our roles is a separate decision. The chief of staff's long session is not an activation (`roles.md`, sections 1 and 8). It stays outside yard and needs only its tool's login and start.
@@ -634,6 +646,7 @@ The harness crate's drivers are checked once a day with one real session each by
 | identities.md section 3, "yardd's host (a Mac)" | Which tools can log in for a role there without a Keychain |
 | eval.md section 12 | The activation check, and the drivers that join the canary (When a tool updates) |
 | spec.md, the list of tools; contracts.md Harnesses | The six tools, and the check of a role's tool (How config names a tool, and what it refuses) |
+| roles.md section 7; identities.md section 3; worker.md, Role machines | Remote role placement is decided, not built; role-machines.md owns target-account preflight, route-bound relay and fresh conversations on moves |
 | roles.md section 7 | Which harness runs a role's job is set by `[harness.<name>]` |
 | roles.md section 10, Boundaries | The posts of an activation's subject reach it while it runs (section 2). Everything else still arrives at a boundary |
 | roles.md section 10, The owner's words | Which owner posts are messages of their own (section 1, The owner's messages), their frame (section 2, How it arrives) and what they bind |

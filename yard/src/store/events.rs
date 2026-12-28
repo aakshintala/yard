@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::{Held, NewPost, Store, StoreError};
 use crate::memory::PASS_HISTORY_LIMIT_BYTES;
-use crate::types::{TicketId, Timestamp};
+use crate::types::{RunId, TicketId, Timestamp};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EventRow {
@@ -470,6 +470,28 @@ impl Store {
                 })
             })
             .collect()
+    }
+
+    /// The pass currently running for the ticket.
+    pub fn latest_pass(&self, ticket: TicketId) -> Result<RunId, StoreError> {
+        Ok(RunId(self.conn.query_row(
+            "SELECT id FROM runs WHERE ticket_id = ?1 ORDER BY id DESC LIMIT 1",
+            params![ticket.0],
+            |row| row.get(0),
+        )?))
+    }
+
+    /// Whether `before` is the immediately preceding pass of `ticket`.
+    pub fn consecutive_passes(
+        &self,
+        ticket: TicketId,
+        before: RunId,
+        current: RunId,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE id = ?2 AND ticket_id = ?1) AND NOT EXISTS(SELECT 1 FROM runs WHERE ticket_id = ?1 AND id > ?2 AND id < ?3)",
+            params![ticket.0, before.0, current.0], |row| row.get(0),
+        )?)
     }
 
     /// Every ticket's events from `since` on, oldest first.
