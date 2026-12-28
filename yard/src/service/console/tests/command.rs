@@ -877,9 +877,31 @@ fn history_reports_completed_console_requests_without_secrets() {
     );
     let _ = by_http(&world, &["status"], LANE);
     let _ = by_http(&world, &["ticket", "show", "t-987654"], LANE);
-    let Response::Ok(output) = server.answer(&command(&["status", "--history"])) else {
-        panic!("history refused")
-    };
+    let mut completed = None;
+    wait_until("the console requests to finish", || {
+        let Response::Ok(output) = server.answer(&command(&["status", "--history"])) else {
+            panic!("history refused")
+        };
+        let kinds = output.value["requests"]["kinds"].as_array().unwrap();
+        let ready = [
+            ("GET /api/tickets/{id}", 2),
+            ("command refused", 1),
+            ("command status", 1),
+            ("command ticket show", 1),
+            ("other", 1),
+        ]
+        .iter()
+        .all(|(kind, count)| {
+            kinds
+                .iter()
+                .any(|row| row["kind"] == *kind && row["count"] == *count)
+        });
+        if ready {
+            completed = Some(output);
+        }
+        ready
+    });
+    let output = completed.expect("the completed history");
     let kinds = output.value["requests"]["kinds"].as_array().unwrap();
     let find = |name: &str| kinds.iter().find(|row| row["kind"] == name).unwrap();
     assert_eq!(find("GET /api/tickets/{id}")["count"], 2);
@@ -887,7 +909,7 @@ fn history_reports_completed_console_requests_without_secrets() {
     assert_eq!(find("command status")["count"], 1);
     assert_eq!(find("command ticket show")["count"], 1);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    assert!(find("command status")["cpu_ms"].as_u64().unwrap() > 0);
+    assert!(find("command status")["cpu_ms"].is_number());
     assert_eq!(find("other")["count"], 1);
     assert!(output.text.contains("open requests are not included"));
     let result = output.value.to_string();

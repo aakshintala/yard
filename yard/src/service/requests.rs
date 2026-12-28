@@ -33,6 +33,7 @@ impl Requests {
         Guard {
             totals: self,
             start: crate::cpu_time::thread(),
+            clock: crate::cpu_time::thread,
             kind: "other".into(),
         }
     }
@@ -66,6 +67,7 @@ impl Requests {
 pub(super) struct Guard<'a> {
     totals: &'a Requests,
     start: Option<Duration>,
+    clock: fn() -> Option<Duration>,
     kind: String,
 }
 
@@ -79,7 +81,7 @@ impl Drop for Guard<'_> {
     fn drop(&mut self) {
         let elapsed = self
             .start
-            .zip(crate::cpu_time::thread())
+            .zip((self.clock)())
             .and_then(|(start, end)| end.checked_sub(start));
         let mut totals = self
             .totals
@@ -143,6 +145,25 @@ mod tests {
         );
         assert!(text.contains("GET /api/a: 2 requests, 12 ms CPU, 8 ms max"));
         assert!(text.contains("other: 1 requests, - ms CPU, - ms max"));
+    }
+
+    #[test]
+    fn completed_request_adds_its_processor_time() {
+        let requests = Requests::default();
+        {
+            let mut guard = requests.guard();
+            guard.kind("GET /api/tickets/{id}".into());
+            guard.start = Some(Duration::from_millis(10));
+            guard.clock = || Some(Duration::from_millis(13));
+        }
+        let (value, text) = requests.snapshot();
+        assert_eq!(
+            value["kinds"][0],
+            json!({
+                "kind": "GET /api/tickets/{id}", "count": 1, "cpu_ms": 3, "max_cpu_ms": 3
+            })
+        );
+        assert!(text.contains("GET /api/tickets/{id}: 1 requests, 3 ms CPU, 3 ms max"));
     }
 
     #[test]
