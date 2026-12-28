@@ -28,6 +28,21 @@ Additional interrupted observations, not included in those medians: the first ho
 | Nested target directories (t-1259) | Alternate trees while building into nested targets, including an untagged profile; verify every nested binary uses the current tree or the nested target is cleaned. |
 | Environment or toolchain | Change compiler, flags, configuration and build-script environment, including inherited toolchains; verify Cargo or an explicit identity guard invalidates all affected artifacts, including nested targets. |
 
+### Reuse probes (t-2789)
+
+The `build_tree::tests::reuse_evidence` tests use small offline Cargo packages and a shared target. They are controlled probes, not a production slot-copy run. On the test host, all six passed; a passing test can intentionally demonstrate unsafe reuse. The cleaning rule remains in force; these results do **not** justify relaxing it.
+
+| Hazard | Observation and remaining safeguard |
+|---|---|
+| Changed files and times | A changed source dated 2019 produced the **old** executable with the target kept; the existing guard's clean produced the new executable. A relaxation needs a reliable freshness or content-identity safeguard. Equal times, rapid rewrites, symlink targets and build-script outputs are not demonstrated by this probe. |
+| Removed or renamed files | Removing a used module made Cargo fail rather than report a stale successful build. Renamed modules, manifest entries and build-script inputs remain untested; a relaxation needs evidence for them as well. |
+| Failed or killed build | Preparing a changed tree and leaving it unrecorded made the retry clean and produce the new binary. This simulates the missing record; it does not kill a running compiler or prove partial artifact handling under a real interruption. Retain the missing-record clean. |
+| Another path in between | Two identical source trees with embedded manifest paths each printed their own path with the path-change clean. Actual slot-copy transitions and kept artifacts across the transition are not demonstrated. Retain the path guard. |
+| Nested target directories | A nested target without `CACHEDIR.TAG` produced the new tree's binary after the existing guard cleaned it. Other profiles and keeping nested artifacts across changed trees remain unproven; retain nested-target cleaning. |
+| Environment or toolchain | A build script declaring `rerun-if-env-changed` observed both values with its target kept. This does not cover undeclared environment, compiler versions, flags, configuration, inherited toolchains or nested targets. A relaxation needs those inputs tracked or guarded. |
+
+The result for old changed sources is sufficient to reject unconditional reuse; the other probes are not a complete demonstration of their table rows. A later ticket and the chief's agreement are required before changing the rule.
+
 The copy and Cargo do not by themselves establish this full safety case; recommend **against relaxing the guard until these tests and safeguards pass**. In particular, if changed inputs cannot be made demonstrably fresh, keeping the build must not be used.
 
 Yard's replay estimates for 454 changes map Rust lines to planned crates: today mean/median 100%/100%, planned split 62%/70%, and split with store, engine, roles and adapters behind small interfaces 52%/46%. Its assumptions include no interface changes and mapping store files by name. A separate replay (decision P-17372) estimates mean code bytes recompiled for 455 landings by real top-level imports: links kept 89%, store upward imports cut 77%, store interface alone 84%, both plus ports upward imports cut 64%, and service and cli also untangled 60%. These models differ and are estimates, not measured timings: **lines or bytes are not seconds**.
