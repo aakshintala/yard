@@ -23,18 +23,18 @@ const DAY_MS: i64 = 86_400_000;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if let [dir, action] = &args[..] {
-        if action == "pause" {
-            let store = open(Path::new(dir));
-            store
-                .set_pause(&Pause {
-                    by: "owner".into(),
-                    reason: Some("Changed while down".into()),
-                    since: store.now(),
-                })
-                .expect("the pause is stored");
-            return;
-        }
+    if let [dir, action] = &args[..]
+        && action == "pause"
+    {
+        let store = open(Path::new(dir));
+        store
+            .set_pause(&Pause {
+                by: "owner".into(),
+                reason: Some("Changed while down".into()),
+                since: store.now(),
+            })
+            .expect("the pause is stored");
+        return;
     }
     let [dir, port] = &args[..] else {
         eprintln!("usage: app_store <dir> <port>");
