@@ -164,7 +164,7 @@ The worker also writes `<state>/lease` on `registered`, from the time it sent `r
 
 Both caps already exist per host: `[hosts.<name>] lanes` and `builds` in the config, and the `slots` table that a role sets with `yard caps`, never above the worker's `capacity`. What changes is that the dispatcher reads them for every host instead of only `[service] host`.
 
-- Effective cap for a host = the lower of a role's cap (`slots`, else config) and the worker's `capacity`. The host's ceiling lets whoever runs it lower the load without touching `yardd`.
+- Effective cap for a host = the lower of a role's cap (`slots`, else config) and the worker's `capacity`. The host's ceiling lets whoever runs it lower the load without touching `yardd`. Once a worker has sent `capacity`, an omitted `lanes` sets no worker lane ceiling: the role's cap still applies, but the over-cap allowances in order.md section 4 are not bounded by a worker lane ceiling. An in-process host's configured `lanes` remains its ceiling.
 - A connected worker that has not yet sent its first `capacity` has zero lanes and zero builds: nothing starts or builds on the configured limits, which its ceiling may be below. Until yardd has read that `capacity`, a launch on the connection fails as on a down host and the pass waits, so a build slot taken on the caps of a moment before (the host down, or an earlier connection) starts nothing over the new ceiling.
 - A ticket placed on a host no longer in `[hosts]` is listed as unplaced whether it holds a claim, is blocked, or is a candidate. A close needs no free lane: it ends a ticket's work, and a ceiling at zero must not keep it from stopping its job.
 - `Shared.slots` becomes one `BuildSlots` per host; `Gated` takes the pass's host's.
