@@ -123,6 +123,54 @@ fn edit_job_on_a_worker_backed_service_host_runs_and_finishes_through_remote_git
         .unwrap();
 }
 
+/// Distinct roots must select the worker even when both test runners happen
+/// to share an OS user. In production the worker's worktree is private to
+/// its account, so launching through yardd fails before the model runs.
+#[test]
+fn edit_helper_executes_on_the_worker_that_owns_its_worktree() {
+    use crate::service::{Lanes, LiveLanes, tokens::LaneTokens};
+    let lane = Lane::new("edit-helper-runner-owner", "true");
+    let mut config = lane.config.clone();
+    config.service.host = "lane-host".into();
+    let lanes = LiveLanes {
+        config: config.clone().into(),
+        yard: yard_binary(),
+        workers: lane.shared.workers.clone(),
+        tokens: Default::default(),
+        lane_tokens: LaneTokens::default(),
+    };
+    let jobs = lanes.activation_jobs().unwrap();
+    let git = lanes.edit_git(REPO).unwrap();
+    let helper = crate::activations::run_edit_helper(
+        &lane.store,
+        &config,
+        &*jobs,
+        &*git,
+        "owner",
+        "model-a",
+        "Edit widgets.",
+        &crate::activations::EditAsk {
+            repo: REPO.into(),
+            base: None,
+            gate: None,
+        },
+    )
+    .unwrap();
+    // Reconstruct the router as a new yardd would, rather than relying on
+    // an adapter retained by the call that started the helper.
+    let recovered = lanes.activation_jobs().unwrap();
+    wait_until("the edit helper to end after router reconstruction", || {
+        crate::activations::poll_caller_helpers(&lane.store, &*recovered).unwrap();
+        lane.store.helper(helper.id).unwrap().state.is_some()
+    });
+    let worker_order = lane.state.join(&helper.key).join("order.json");
+    assert!(
+        worker_order.exists(),
+        "edit helper ran in yardd's account instead of the worker owning its worktree; \
+         worker execution record is missing"
+    );
+}
+
 #[test]
 fn remote_finish_records_failed_timed_out_and_missing_worktree_gates() {
     use crate::service::{Lanes, LiveLanes, tokens::LaneTokens};
