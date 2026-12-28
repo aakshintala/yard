@@ -691,6 +691,18 @@ The box is one rounded rectangle (radius 22, padding 2, hairline border, the she
 - Every control has a VoiceOver label, its tooltip text, and is reachable by Tab and Shift-Tab from the field. Dictation and the system's text input work in the field as in any Mac text field.
 - Files attach as in Files on a post in the app: by +, paste and drop. Their chips show above the text row, an image's as its thumbnail.
 
+## Role machines
+
+Decided, not built (t-2809): [role-machines.md](role-machines.md), section 9,
+lists every placement surface for Mac and iPhone: role sheets/settings,
+thread/Direct details, activation/session history, System running members,
+activity and delivery errors. Show selected machine separately from actual
+session machine, with waiting, unreachable and stop-pending states. Owner/admin
+placement and move controls must show the fresh-session/no-file-transfer warning
+and cannot imply an unreachable process has stopped. The placement-controls
+ticket supplies API fields, fixtures and view changes before remote placement
+is enabled. Current local sessions and screens are unchanged by this design.
+
 ## Role names
 
 console-api.md (Display names) decides the name: a role's label is its display name in nav (`roles.<id>.name`), else its id. What is sent and stored is the id (t-1448).

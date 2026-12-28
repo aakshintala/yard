@@ -108,7 +108,7 @@ fn item_id(id: &str) -> Result<i64, Refusal> {
 
 /// `GET /api/works/{slug}/shelf`, or with no `work` `GET /api/general/shelf`;
 /// `None` for a slug no channel or piece of work has. [`sections`]' shape.
-pub fn channel(store: &Store, work: Option<&str>) -> Result<Option<Value>, StoreError> {
+pub(crate) fn channel(store: &Store, work: Option<&str>) -> Result<Option<Value>, StoreError> {
     if let Some(slug) = work {
         match store.work(slug) {
             Ok(_) => {}
@@ -122,7 +122,11 @@ pub fn channel(store: &Store, work: Option<&str>) -> Result<Option<Value>, Store
 /// `GET /api/direct/{role}/shelf`, `roles` being the configured ones: read
 /// for one of them, and for any other name that had a Direct conversation
 /// or a shelf row (a retired role, D-1508-1 point 4); else `None`.
-pub fn direct(store: &Store, roles: &[&str], role: &str) -> Result<Option<Value>, StoreError> {
+pub(crate) fn direct(
+    store: &Store,
+    roles: &[&str],
+    role: &str,
+) -> Result<Option<Value>, StoreError> {
     let place = ShelfPlace::Direct(role);
     if !roles.contains(&role) && !store.had_conversation(role)? && store.shelf(place)?.is_empty() {
         return Ok(None);
@@ -132,7 +136,7 @@ pub fn direct(store: &Store, roles: &[&str], role: &str) -> Result<Option<Value>
 
 /// Refuses a put on the Direct shelf of a name that is not one of `roles`,
 /// the configured ones: a retired role's shelf is read only.
-pub fn configured(roles: &[&str], role: &str) -> Result<(), StoreError> {
+pub(crate) fn configured(roles: &[&str], role: &str) -> Result<(), StoreError> {
     if roles.contains(&role) {
         return Ok(());
     }
@@ -189,7 +193,7 @@ pub(super) fn of_topic(
 /// `{work, direct, title}`: the slug of its piece of work or stream and its
 /// name; or the role of its Direct shelf and "Direct · <role>"; or two nulls
 /// and "General".
-pub fn of_ticket(store: &Store, ticket: TicketId) -> Result<Vec<Value>, StoreError> {
+pub(crate) fn of_ticket(store: &Store, ticket: TicketId) -> Result<Vec<Value>, StoreError> {
     let mut shelves = Vec::new();
     for (work, direct) in store.shelves_of_ticket(ticket)? {
         let title = match (&work, &direct) {

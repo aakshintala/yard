@@ -320,6 +320,29 @@ fn a_move_from_a_saved_commit_relocates_from_the_saved_work() {
 }
 
 #[test]
+fn a_refused_merge_check_quotes_the_refusal() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let line = "scripts/check: FAIL (exit 75): not started: no room";
+    world.jobs.script(
+        JobKind::Check,
+        JobState::Succeeded,
+        super::check_failures::check_ended("0"),
+    );
+    world.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        super::check_failures::check_ended("exit 75"),
+        &format!("{line}\ncp: failed\n"),
+    );
+    let Outcome::Park(report) = drive_with(&world, &merge_checked(&world), ticket) else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert!(report.seen.contains(line), "{}", report.seen);
+}
+
+#[test]
 fn merge_check_slot_timeouts_wait_without_parking() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);

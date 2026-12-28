@@ -22,7 +22,7 @@ use crate::ui::{Fit as _, Screen, State, links};
 
 /// What a read of the standing topic found: its top-level posts after the root.
 pub(super) struct Standing {
-    pub posts: Result<Vec<Post>, ReadError>,
+    pub(crate) posts: Result<Vec<Post>, ReadError>,
 }
 
 /// Reads the standing topic `page` names, when it names one. It tells `yardd` nothing: the owner
@@ -174,7 +174,7 @@ pub(super) enum Item<'a> {
 }
 
 impl Item<'_> {
-    pub fn at(&self) -> i64 {
+    pub(crate) fn at(&self) -> i64 {
         match self {
             Item::Thread(r) => r.at,
             Item::Message(p) => p.at,

@@ -427,17 +427,40 @@ impl Dispatcher {
             self.sample_cpu_pressure(name);
             for limit in Limit::ALL {
                 let condition = limit.condition(name);
-                let kept = match slots.passed(limit) {
-                    None => {
-                        slots.clear_guarded(limit);
-                        self.store.condition_close(&condition).map(drop)
+                let shortages = if limit == Limit::Disk {
+                    slots.disk_shortages()
+                } else {
+                    Vec::new()
+                };
+                let passed = slots.passed(limit);
+                if passed.is_none() {
+                    slots.clear_guarded(limit);
+                }
+                let kept = if !shortages.is_empty() {
+                    let mut held = slots.guarded(limit).unwrap_or_default();
+                    held.extend(shortages.iter().filter_map(|(ticket, _, _, _)| *ticket));
+                    let why = passed.unwrap_or_else(|| {
+                        shortages
+                            .iter()
+                            .map(|(_, repo, free, required)| {
+                                format!("{repo} needs {required} GB free, {free} GB free")
+                            })
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    });
+                    self.waiting_on(name, &held).and_then(|tickets| {
+                        self.store.condition_set(&condition, &tickets, Some(&why))
+                    })
+                } else {
+                    match passed {
+                        None => self.store.condition_close(&condition).map(drop),
+                        Some(why) => match slots.guarded(limit) {
+                            None => Ok(()),
+                            Some(held) => self.waiting_on(name, &held).and_then(|tickets| {
+                                self.store.condition_set(&condition, &tickets, Some(&why))
+                            }),
+                        },
                     }
-                    Some(why) => match slots.guarded(limit) {
-                        None => Ok(()),
-                        Some(held) => self.waiting_on(name, &held).and_then(|tickets| {
-                            self.store.condition_set(&condition, &tickets, Some(&why))
-                        }),
-                    },
                 };
                 if let Err(error) = kept {
                     eprintln!("yardd: the {condition} condition: {error}");

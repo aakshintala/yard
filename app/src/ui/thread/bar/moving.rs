@@ -45,7 +45,7 @@ fn places(t: &Thread) -> Vec<(String, Value)> {
 }
 
 /// Move's menu, over the thread it was opened on.
-pub fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
+pub(crate) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
     let Some(id) = st.thread_move else {
         return;
     };

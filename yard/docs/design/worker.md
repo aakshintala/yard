@@ -20,6 +20,26 @@ Rejected: running the conductor on the lane host. It would need a remote store c
 
 Rejected: keeping worktrees on yardd's host and syncing the lane host through GitHub. Every build would need a push and a fetch, and unpushed work would live in two places.
 
+## Role machines — decided, not built (t-2809)
+
+[Role machines](role-machines.md) extends the worker with a separate role-call
+namespace and CLI relay over its existing authenticated outbound link. It does
+not send roles through the lane runner, apply ticket-stop rules to role keys,
+or let the worker choose a role account. On the destination machine the
+existing role-account runner owns start, stop, find, result, resume, messages
+and logs; the worker routes only to provisioned, peer-checked sockets. Local
+account runners keep their direct yardd connection. The section 7 statement
+that yardd connects with no worker between describes that built local path.
+
+The extension carries immutable host/account/generation routes, separate
+reconnect inventory and route-bound activation grants; uid-bound tokens remain
+local-only. Role CLI writes fail closed during disconnect, and queued messages
+wait for their chosen machine. No automatic migration or duplicate launch is
+allowed. An activation consumes role limits but no lane slot; builds consume
+the execution machine's shared build slots. The linked design owns the
+preflight, account isolation, offline/move behavior, visible states and ordered
+build tickets. No transport message in section 2 supports this extension yet.
+
 ## 1. Transport
 
 One long-lived TCP connection per worker, opened by the worker to `yardd`'s address on the tailnet. Frames are JSON lines, the same framing as the CLI socket. Calls from `yardd` carry an `id`; the worker answers each on its own thread, so a slow `git fetch` does not block a `find`. Calls about one ticket (`launch`, `cancel`, `git`) take that ticket's lock in the worker first, so two of them never interleave, whatever order their threads run in and whichever connection carried them. A `launch` or `git` call belongs to the connection that carried it: once that connection drops, the call does nothing when its turn at the lock comes, and its pass has already had `HostDown` (section 5).
@@ -80,7 +100,7 @@ The `order` in `launch` is everything policy decides, resolved by `yardd`, so th
 - checks: `check`, `check_tests`, `base_branch`, `check_timeout_secs`, `check_env` (names), and `split` (`build`, `test`: the repo's `check_build` and `check_test`, unfilled) for a repo that splits its check (repos.md section 3), absent otherwise.
 - review, behaviour review and verify jobs sent to the review worker: `review` (`repo`, `commit`: the head `yardd` reviews, `base_branch`), and no lane token and no worktree.
 
-The review worker (identities.md section 3) speaks the same protocol. It registers with `scope.review` and the `worker:review` token, as host `worker:review`, which `yardd` accepts only once `yard review trust-on` has run. It takes only `launch` orders carrying `review`, and a lane-host worker takes none. On each, the worker first has its runner hold the order and answers `started` with the order's `nonce` and `head`, which `yardd` checks against the job row and records as the job's receipt (identities.md (Review trust comes from the worker's receipt)); then it asks `yardd` for a `gh-token` for `review.repo` with its own token, naming the job (`--job <key>`), and `yardd` grants `contents` read only for the repo of a job with a receipt that has not ended, so the receipt is what the request is checked against. With the token, the worker sends the order again and the runner fetches and starts the job; if it cannot, it stops the job. It asks on `yardd`'s socket (`socket` in its config), or by `url` where it is on another host. The worker hands the token to its runner inside the order, which the runner keeps out of `order.json` and puts in git's environment only (`http.<remote>/.extraheader`) while it fetches `commit` into `<worktrees>/<owner>/<name>/<ticket>`, each directory 0700, and checks it out detached. The job then runs there with no yard token. Its `finished` carries only the job's output: `yardd` writes the `review.done` or `verify.done` with the ticket and head of the job it sent, as actor `worker:review`. `yardd` checks the token again at every message the connection sends: once the token is revoked or expired, it refuses the next message, drops that message and closes the connection, so a revoked worker's result counts for nothing. The runner's own `git` commands read no global or system git config, so a job that writes the runner user's `~/.gitconfig` changes no later checkout. The review worker has no lane cap, build slots, gauges or `git` calls. While it is down or has never connected, review and verify jobs wait as on a down host and the down alert fires; a failed job takes the normal retry, then a `job_failed` park.
+The review worker (identities.md section 3) speaks the same protocol. It registers with `scope.review` and the `worker:review` token, as host `worker:review`, which `yardd` accepts only once `yard review trust-on` has run. It takes only `launch` orders carrying `review`, and a lane-host worker takes none. On each, the worker first has its runner hold the order and answers `started` with the order's `nonce` and `head`, which `yardd` checks against the job row and records as the job's receipt (identities.md (Review trust comes from the worker's receipt)); then it asks `yardd` for a `gh-token` for `review.repo` with its own token, naming the job (`--job <key>`), and `yardd` grants `contents` read only for the repo of a job with a receipt that has not ended, so the receipt is what the request is checked against. With the token, the worker sends the order again and the runner fetches and starts the job; if it cannot, it stops the job. It asks on `yardd`'s socket (`socket` in its config) only: `yardd` refuses its token over the network, so `url` stays unset. The worker hands the token to its runner inside the order, which the runner keeps out of `order.json` and puts in git's environment only (`http.<remote>/.extraheader`) while it fetches `commit` into `<worktrees>/<owner>/<name>/<ticket>`, each directory 0700, and checks it out detached. The job then runs there with no yard token. Its `finished` carries only the job's output: `yardd` writes the `review.done` or `verify.done` with the ticket and head of the job it sent, as actor `worker:review`. `yardd` checks the token again at every message the connection sends: once the token is revoked or expired, it refuses the next message, drops that message and closes the connection, so a revoked worker's result counts for nothing. The runner's own `git` commands read no global or system git config, so a job that writes the runner user's `~/.gitconfig` changes no later checkout. The review worker has no lane cap, build slots, gauges or `git` calls. While it is down or has never connected, review and verify jobs wait as on a down host and the down alert fires; a failed job takes the normal retry, then a `job_failed` park.
 
 This splits `LiveJobRunner::start` in two: `prepare(spec) -> Order` (model pick, cross-family refusal, brief fill; stays in `yardd`) and `launch(key, order)` (job dir, supervisor; runs in the worker). `wait_for`, `result` and output parsing run in the worker as today.
 
@@ -141,6 +161,8 @@ Four fences replace what the pass lock gives an in-process runner, since a call 
 - Per host, a lease: on each `heartbeat_ack` the worker writes `<state>/lease`, the time it sent the acknowledged heartbeat plus `lease_secs`. The worker refuses a `launch` once that time is past, and each `yard supervise` reads the file before it starts its job and every 10 s after, stopping the job, exit `lost`, once the time is past. A worker cut off from `yardd`, or dead while its supervisors live, therefore runs nothing after the lease ends. `yardd` counts the same lease from the last ack it sent, which is no earlier than the heartbeat it answers, so `yardd`'s view never ends before the host's. `yard host forget` waits 60 s past the lease, longer than the supervisors' 10 s check. Config load requires `worker_lease_secs` of at least 120, so a live connection (dropped after 45 s of silence) never outlasts the lease.
 
 A ticket's host is recorded before anything touches its disk: the Claim step appends the new event `placed {host}` under the claim, then calls `git.worktree` on that host. `LiveGit::worktree` returns a worktree that already exists, so a pass that died between the two finds it again.
+
+When checking whether a supervisor has gone, the runner checks for its `exit` again after seeing it dead: it may have written the result and ended between the first check and the liveness check. Such a job is collected, not reported lost and run again (t-2787).
 
 | Event | What happens |
 |---|---|
@@ -242,6 +264,8 @@ Rejected: raising the lane caps. That admits more building tickets even when non
 The problem. A ticket that could run and does not is held by one limit at a time: a cap, a floor, a build slot, GitHub, the spend brake. `yardd` works out which one every tick and keeps none of it. The reason a ticket is not placed lives in memory (`unplaced`), a run that ended in a wait records only the word `wait`, and a condition's row is deleted when it closes. So nobody can say where a week's waiting went, and a cap is tuned by guess.
 
 The rule: `yardd` records each stretch a ready ticket spent waiting, with the one limit that held it.
+
+New unplaced `lane_cap`, `job_cap` and resulting `outranked` rows name a host only when the ticket must run there: its `host_mark`, or the sole host in `config.host_order()` that passes `serves()`, the repo's kind rule and `mark_bars()`. Otherwise `host` is null, so `yard waits` charges no one host and System shows the ready count once across all machines. Placed rows are unchanged. Old closed rows keep their recorded host: no migration guesses restrictions that were never recorded, and those totals age out of the reporting window. System counts open `lane_cap` waits by host; `yard status` reports the same count as `hosts[].lane_cap_waiting` and `waiting for a lane` in text. Its `lanes.waiting` instead reports lanes held without a running job, as in section 6a.
 
 | Piece | Rule |
 |---|---|
