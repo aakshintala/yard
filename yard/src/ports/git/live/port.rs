@@ -46,12 +46,12 @@ impl LiveGit {
         }
         let recorded = fs::read_to_string(&guard).map_err(io_error)?;
         let mut lines = recorded.lines();
-        let old_ref = lines.next();
-        let old = lines.next();
-        if old_ref != Some(reference) || old.is_none() {
+        let (Some(old_ref), Some(old)) = (lines.next(), lines.next()) else {
+            return Err(failed(format!("invalid delete guard for {reference}")));
+        };
+        if old_ref != reference {
             return Err(failed(format!("invalid delete guard for {reference}")));
         }
-        let old = old.unwrap();
         let moved = |sha: &str| PortError::HeadMoved {
             port: "git",
             message: format!("{reference} moved to {sha}; it was not deleted"),
