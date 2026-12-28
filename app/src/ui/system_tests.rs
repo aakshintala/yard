@@ -15,6 +15,7 @@ use crate::ui_tests::{
 };
 
 mod projections;
+mod stalled;
 
 /// Whether System has both its reads and nothing in flight.
 pub(crate) fn settled(st: &State) -> bool {

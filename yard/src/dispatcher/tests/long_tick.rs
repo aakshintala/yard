@@ -1,5 +1,5 @@
-//! `yard status` on a tick that runs long (pipeline.md, "Tick cadence";
-//! D-1694-1): asked from inside a slow step, on a fake clock that step
+//! `yard status` on a tick that runs long or has stopped (pipeline.md,
+//! "Tick cadence"; D-1694-1, D-2603-2): the long tick asked from inside a slow step, on a fake clock that step
 //! advances.
 
 use serde_json::{Value, json};
@@ -130,16 +130,23 @@ impl Rig {
         );
         let line = "\ndispatcher: this tick has run 5m, now reading main's CI\n";
         assert!(at_text.contains(line), "{at_text}");
+        assert!(!at_text.contains("stopped"), "{at_text}");
     }
 
-    /// No tick runs, however long ago the last one began.
-    fn assert_no_line(&self) {
-        for wait in [0, 3_600] {
-            self.fake.advance(Duration::from_secs(wait));
-            let (value, text) = status(&self.config, &self.fake, &self.shared);
-            assert_eq!(value["long_tick"], Value::Null);
-            assert!(!text.contains("dispatcher:"), "{text}");
-        }
+    /// The tick is over: no line, until none has finished for too long, and
+    /// then no long tick either.
+    fn assert_ended(&self) {
+        let (value, text) = status(&self.config, &self.fake, &self.shared);
+        assert_eq!(value["long_tick"], Value::Null);
+        assert!(!text.contains("dispatcher:"), "{text}");
+        self.fake.advance(Duration::from_secs(3_600));
+        let (value, text) = status(&self.config, &self.fake, &self.shared);
+        assert_eq!(value["long_tick"], Value::Null);
+        assert!(text.contains("\ndispatcher: stopped: "), "{text}");
+    }
+
+    fn text(&self) -> String {
+        status(&self.config, &self.fake, &self.shared).1
     }
 }
 
@@ -148,7 +155,7 @@ fn status_names_the_step_of_a_tick_at_5_minutes_until_the_tick_ends() {
     let mut rig = rig("long-tick", false);
     rig.dispatcher.tick().unwrap();
     rig.assert_seen();
-    rig.assert_no_line();
+    rig.assert_ended();
 
     // The next tick takes the failed backup and ends in its error.
     let limit = std::time::Instant::now() + Duration::from_secs(30);
@@ -161,7 +168,7 @@ fn status_names_the_step_of_a_tick_at_5_minutes_until_the_tick_ends() {
     rig.dispatcher.force_first_main_reads();
     assert!(rig.dispatcher.tick().is_err());
     rig.assert_seen();
-    rig.assert_no_line();
+    rig.assert_ended();
 }
 
 #[test]
@@ -170,7 +177,32 @@ fn status_warns_when_no_tick_has_finished_for_five_minutes() {
     rig.dispatcher.tick().unwrap();
     rig.fake.advance(Duration::from_secs(300));
     let (_, text) = status(&rig.config, &rig.fake, &rig.shared);
-    assert!(text.contains("dispatcher:") && text.contains("stopped"), "{text}");
+    assert!(
+        text.contains("dispatcher:") && text.contains("stopped"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_stopped_line_counts_from_the_start_is_left_out_while_paused_and_goes_after_a_tick() {
+    let mut rig = rig("stopped-since-start", false);
+    let started = crate::store::shown_at(rig.fake.now());
+    let line = format!("\ndispatcher: stopped: no tick has finished since {started}\n");
+    rig.fake.advance(Duration::from_secs(299));
+    assert!(!rig.text().contains("dispatcher:"), "{}", rig.text());
+    rig.fake.advance(Duration::from_secs(1));
+    assert!(rig.text().contains(&line), "{}", rig.text());
+    rig.shared.lock().paused = true;
+    assert!(!rig.text().contains("dispatcher:"), "{}", rig.text());
+    rig.shared.lock().paused = false;
+    // Twice `tick_secs`, when that is longer than 5 minutes.
+    rig.config.service.tick_secs = 200;
+    assert!(!rig.text().contains("dispatcher:"), "{}", rig.text());
+    rig.fake.advance(Duration::from_secs(100));
+    assert!(rig.text().contains(&line), "{}", rig.text());
+    // The rig's step takes 5 minutes itself, and the tick's end clears it.
+    rig.dispatcher.tick().unwrap();
+    assert!(!rig.text().contains("dispatcher:"), "{}", rig.text());
 }
 
 #[test]
@@ -179,5 +211,5 @@ fn the_line_goes_when_the_tick_panics() {
     let ended = std::panic::catch_unwind(AssertUnwindSafe(|| rig.dispatcher.tick()));
     assert!(ended.is_err());
     rig.assert_seen();
-    rig.assert_no_line();
+    rig.assert_ended();
 }

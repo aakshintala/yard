@@ -599,6 +599,8 @@ A woken pause returns once 2 seconds (never above `tick_secs`) has passed since 
 
 A tick that has run for 5 minutes, ten times the default `tick_secs`, shows in `yard status` with how long it has run and the step it is in, until it ends (D-1694-1). The figure is a constant, not a key: a wrong one costs one line of output. Nothing alerts. The line and its JSON field: `yard/docs/contracts.md`.
 
+With no tick running, once none has finished for 5 minutes, or twice `tick_secs` when that is longer, `yard status` says the dispatcher has stopped and since when, counting from `yardd`'s start before the first tick (D-2603-2). The console read and the app say the same, and also say a tick past 5 minutes is running and at which step, since Yard cannot tell a slow tick from a hung one. Paused shows as paused instead.
+
 A tick that runs for more than 1 s writes one log line when it ends, also when it ends in an error or a panic. The line gives the tick's wall time and the CPU time of its thread, so a wait on GitHub is not read as work. Then it gives the wall and CPU time of each step that took 50 ms or more, longest first. A step that runs more than once in the tick is one entry, with its count. The steps under 50 ms are one sum. The line ends with three counts for that tick, of the dispatcher's thread only: model picks made, stores opened and merged configs built (settings.md). A tick of 1 s or less writes nothing. The limits are constants, not config keys. Nothing alerts, and `yard status` and D-1694-1 are as above.
 
 ### Launch scan work

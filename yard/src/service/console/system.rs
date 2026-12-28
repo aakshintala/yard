@@ -24,6 +24,11 @@ impl Console {
     ) -> Result<Value, crate::store::StoreError> {
         let state = self.shared.lock().clone();
         timing::mark("state lock");
+        let stalled = self
+            .shared
+            .tick
+            .stalled(self.clock.monotonic(), config.service.tick_secs)
+            .filter(|_| !state.paused);
         let run = store.yardd_run_now()?;
         let up_since = run.as_ref().map(|run| run.started_at.0);
         // A running job that started longer ago than `console.stuck_minutes`
@@ -370,6 +375,7 @@ impl Console {
                 "since": state.paused_since.map(|at| at.0),
             },
             "paused_repos": state.paused_repos_json(),
+            "stalled": stalled.map(|stall| json!({"since": stall.since.0, "step": stall.step})),
             "merging": merging,
             "stuck": stuck,
             "waiting": waiting,

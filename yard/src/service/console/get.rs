@@ -274,8 +274,15 @@ impl Console {
                 let roles = config.role_names();
                 let jobs = config.job_roles();
                 let paused = self.shared.lock().paused;
+                let stalled = !paused
+                    && (self.shared.tick)
+                        .stalled(self.clock.monotonic(), config.service.tick_secs)
+                        .is_some();
                 self.read("/api/nav", |store| {
-                    let nav = topics::nav(store, &roles, &jobs, paused)?;
+                    let mut nav = topics::nav(store, &roles, &jobs, paused)?;
+                    if stalled {
+                        nav["system"]["state"] = "stalled".into();
+                    }
                     Ok(Some(super::picks::nav(&config, nav)))
                 })
             }

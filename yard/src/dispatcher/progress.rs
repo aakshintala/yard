@@ -1,12 +1,13 @@
-//! How long the tick running now has run and what it is doing, in memory
-//! shared with `yard status` (pipeline.md, "Tick cadence"), so a dispatcher
-//! stuck in one step is seen without that step writing anything. A tick
+//! How long the tick running now has run and what it is doing, and when the
+//! last one ended, in memory shared with `yard status` and the console
+//! (pipeline.md, "Tick cadence"), so a dispatcher stuck in one step, or
+//! stopped, is seen without it writing anything. A tick
 //! that runs over [`SLOW`] also logs one line when it ends, with the wall
 //! and processor time of its steps (`docs/design/pipeline.md`, section 7).
 //!
 //! Holds: The running tick's start, step and the time each step took, the
-//! line a slow tick logs, the counts that line ends with ([`counts`]), and
-//! when a tick counts as long.
+//! line a slow tick logs, the counts that line ends with ([`counts`]), when
+//! a tick counts as long, and when the dispatcher counts as stalled.
 //!
 //! Edit it for: How a tick's progress is noted, read or logged.
 
@@ -14,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::ports::clock::Clock;
+use crate::types::Timestamp;
 
 /// Minutes a tick runs before `yard status` says so: ten times the default
 /// `[service] tick_secs` (D-1694-1).
@@ -40,6 +42,15 @@ pub(crate) struct LongTick {
     pub(crate) ran: Duration,
     /// The step it is in, in plain words: "reading main's CI".
     pub(crate) step: &'static str,
+}
+
+/// No tick has finished within the limit ([`TickProgress::stalled`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stalled {
+    /// When the last tick ended, or `yardd` started.
+    pub(crate) since: Timestamp,
+    /// The step of the long tick running now, `None` when no tick runs.
+    pub(crate) step: Option<&'static str>,
 }
 
 /// What a slow tick's line counts, on the thread that did it: a tick's
@@ -93,6 +104,9 @@ type Sink = Box<dyn Fn(&str) + Send>;
 /// The tick running now, `None` between ticks.
 pub(crate) struct TickProgress {
     running: Mutex<Option<Running>>,
+    /// The last tick's end, or `yardd`'s start before the first: the
+    /// monotonic reading and the wall clock. Locked after `running`.
+    ended: Mutex<Option<(Duration, Timestamp)>>,
     /// Where a slow tick's line goes: stderr unless a test asks otherwise.
     sink: Mutex<Sink>,
 }
@@ -101,6 +115,7 @@ impl Default for TickProgress {
     fn default() -> Self {
         TickProgress {
             running: Mutex::new(None),
+            ended: Mutex::new(None),
             sink: Mutex::new(Box::new(|line| eprintln!("yardd: {line}"))),
         }
     }
@@ -131,6 +146,13 @@ struct Part {
 }
 
 impl TickProgress {
+    /// Note that no tick has ended before now: `yardd` starts, or a tick
+    /// ends.
+    pub(crate) fn mark_ended(&self, clock: &dyn Clock) {
+        *self.ended.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((clock.monotonic(), clock.now()));
+    }
+
     /// Note that a tick began, on `clock`'s monotonic reading. It ends when
     /// the returned guard drops, so also on an error or a panic.
     pub(crate) fn begin(&self, clock: Arc<dyn Clock>) -> TickRunning<'_> {
@@ -168,6 +190,26 @@ impl TickProgress {
         })
     }
 
+    /// The stall at `now`, a monotonic reading: with a tick running, once
+    /// it is long; with none, once the last ended 5 minutes ago, or twice
+    /// `tick_secs` when that is longer. The caller leaves out a paused yard.
+    pub(crate) fn stalled(&self, now: Duration, tick_secs: u64) -> Option<Stalled> {
+        let long = self.long(now);
+        let running = self.running();
+        let (ended, since) = (*self.ended.lock().unwrap_or_else(PoisonError::into_inner))?;
+        let step = match running.as_ref() {
+            Some(_) => Some(long?.step),
+            None => {
+                let limit = (LONG_TICK_MINUTES * 60).max(tick_secs.saturating_mul(2));
+                if now.saturating_sub(ended) < Duration::from_secs(limit) {
+                    return None;
+                }
+                None
+            }
+        };
+        Some(Stalled { since, step })
+    }
+
     fn running(&self) -> MutexGuard<'_, Option<Running>> {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -198,7 +240,14 @@ impl Drop for TickRunning<'_> {
     fn drop(&mut self) {
         let now = self.clock.monotonic();
         let cpu = thread_cpu();
-        let line = self.progress.running().take().and_then(|mut running| {
+        // The end is marked under the `running` lock, so no reader sees the
+        // tick gone and the end before it.
+        let ended = {
+            let mut running = self.progress.running();
+            self.progress.mark_ended(self.clock.as_ref());
+            running.take()
+        };
+        let line = ended.and_then(|mut running| {
             running.close(now, cpu);
             let wall = now.saturating_sub(running.started);
             let cpu_all = cpu.saturating_sub(running.cpu_started);

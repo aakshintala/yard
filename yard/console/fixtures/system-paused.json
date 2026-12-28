@@ -84,6 +84,7 @@
     "reason": "Upgrading the box tonight",
     "since": 1796218800000
   },
+  "stalled": null,
   "paused_repos": [
     {"repo": "example/other", "by": "owner", "since": 1796218800000, "reason": "backing out"}
   ],
