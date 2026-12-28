@@ -25,7 +25,7 @@ use crate::store::{Store, StoreError, TicketState};
 /// `github_calls` row with the actor, the repo and how it ended, refused or
 /// not. A token whose row cannot be written is withheld. The text is the
 /// bare token; the value is `{token, expires_at}`.
-pub fn gh_token(
+pub(crate) fn gh_token(
     config: &Config,
     actor: &actor::Actor,
     repo: &str,
@@ -131,7 +131,7 @@ pub(super) fn test_threads_of(config: &Config, shared: &Shared, name: &str) -> O
 /// `register` and latest `capacity` gave them, and its `test_threads`
 /// (`docs/design/settings.md`, "Worker files"). A worker not connected has
 /// no version or ceilings to show.
-pub fn settings(config: &Config, shared: &Shared) -> (Value, String) {
+pub(crate) fn settings(config: &Config, shared: &Shared) -> (Value, String) {
     let count = |n: Option<u32>| n.map_or("none".to_string(), |n| n.to_string());
     let mut hosts = Vec::new();
     let mut lines = Vec::new();
@@ -289,7 +289,8 @@ fn serving(
 }
 
 /// The `yard status` payload and its text: launching, red mains, running
-/// tickets, `parked` (the ids this host holds that are stopped; the text
+/// tickets, per-host `lane_cap_waiting` (open waits for a lane on that host,
+/// also shown as `waiting for a lane` in text), `parked` (the ids this host holds that are stopped; the text
 /// line `parked, claim kept here: <ids>`, left out when there are
 /// none), `parks` (every parked ticket with its reason, taker and since
 /// when, and `unparks`, the trigger a stop's `--until` left, or null; the
@@ -305,7 +306,7 @@ fn serving(
 /// dispatcher tick that has run [`dispatcher::LONG_TICK_MINUTES`] or more,
 /// else null; the text line `dispatcher: this tick has run <age>, now <step>`).
 /// `GET /api/status` returns the same payload.
-pub fn status(
+pub(crate) fn status(
     config: &Config,
     clock: &Arc<dyn Clock>,
     shared: &Shared,
@@ -385,6 +386,10 @@ pub fn status(
         let taking = here.taking;
         let in_use = taking.len();
         let waiting_here = waiting(&taking, &host_slots);
+        let lane_cap_waiting = open_waits
+            .iter()
+            .filter(|wait| wait.reason == "lane_cap" && wait.host.as_deref() == Some(name.as_str()))
+            .count();
         // The lanes held for a repo here, each with the lanes its tickets
         // take now (repos.md section 5, "Lanes held for a repo").
         let reserve = dispatcher::reserve_use(&store, config, name, &taking)?;
@@ -436,6 +441,7 @@ pub fn status(
                 "in_use": in_use, "cap": caps.lanes, "waiting": waiting_here,
                 "released": released,
             },
+            "lane_cap_waiting": lane_cap_waiting,
             "reserve": reserve.iter().map(|hold| json!({
                 "repo": hold.repo, "held": hold.held, "used": hold.used,
             })).collect::<Vec<_>>(),
@@ -476,6 +482,7 @@ pub fn status(
             test_threads.map_or("unknown".to_string(), |n| n.to_string()),
             past.concat()
         ));
+        host_lines.push(format!("; waiting for a lane {lane_cap_waiting}"));
         host_lines.push(format!("; on checks without a lane {released}"));
         if !reserve.is_empty() {
             let holds: Vec<String> = reserve
@@ -624,6 +631,10 @@ pub fn status(
         .iter()
         .map(|park| store.pending_until(park.ticket))
         .collect::<Result<Vec<_>, _>>()?;
+    let sweep_waits = parks
+        .iter()
+        .map(|park| store.stop_sweep_wait(park.ticket))
+        .collect::<Result<Vec<_>, _>>()?;
     let (github, github_text) = github_status(&store)?;
     let outage = store.outage()?;
 
@@ -641,12 +652,13 @@ pub fn status(
         })).collect::<Vec<_>>(),
         "running": state.running,
         "parked": parked,
-        "parks": parks.iter().zip(&unparks).map(|(park, unparks)| json!({
+        "parks": parks.iter().zip(&unparks).zip(&sweep_waits).map(|((park, unparks), sweep)| json!({
             "ticket": park.ticket,
             "reason": park.reason,
             "taker": park.taker,
             "since": park.since,
             "unparks": unparks,
+            "sweep_wait": sweep,
         })).collect::<Vec<_>>(),
         "merge_held": merge_held.iter().map(|(ticket, hold)| json!({
             "ticket": ticket,
@@ -774,7 +786,14 @@ pub fn status(
             text += &format!("\n  {line}");
         }
     }
-    let running = state.running.iter().map(ToString::to_string).collect();
+    let mut running = Vec::new();
+    for id in &state.running {
+        // One entry a ticket, naming its group's running members.
+        running.push(match store.members_at(&store.ticket(*id)?)? {
+            Some(members) if !members.is_empty() => format!("{id} ({members})"),
+            _ => id.to_string(),
+        });
+    }
     text += &format!("\nrunning: {}", list(running));
     text += &match parks.len() {
         0 => "\nparked: none".to_string(),
@@ -835,7 +854,7 @@ pub fn status(
     for (step, count) in &at_zero {
         text += &format!("\njobs_at_zero: {step}\t{count}");
     }
-    for (park, unparks) in parks.iter().zip(&unparks) {
+    for ((park, unparks), sweep) in parks.iter().zip(&unparks).zip(&sweep_waits) {
         let minutes = (now.0 - park.since.0).max(0) / 60_000;
         text += &format!(
             "\npark: {}\t{}\t{}\t{}",
@@ -844,6 +863,13 @@ pub fn status(
             park.taker,
             age(minutes)
         );
+        if let Some(sweep) = sweep {
+            text += &format!(
+                "\twaiting for sweep at {} (waiting {})",
+                crate::store::shown_at(crate::types::Timestamp(sweep.at)),
+                age((now.0 - sweep.since).max(0) / 60_000)
+            );
+        }
         if let Some(trigger) = unparks {
             let trigger = crate::store::shown_trigger(trigger);
             text += &format!("\tunparks when {trigger}");

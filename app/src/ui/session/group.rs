@@ -25,7 +25,7 @@ pub(super) enum Item<'a> {
 /// Commands with no other listed event between them; one at least.
 #[derive(Debug)]
 pub(super) struct Group<'a> {
-    pub commands: Vec<&'a Event>,
+    pub(crate) commands: Vec<&'a Event>,
     /// The listed event after them.
     next: Option<&'a Event>,
 }

@@ -125,6 +125,16 @@ impl Runner {
                         crate::ports::git::Start::Wip
                     }),
                 )?)),
+                GitCall::Receive {
+                    repo,
+                    commit,
+                    bundle,
+                } => json(serde_json::to_value(git.receive_save(
+                    &repo,
+                    ticket,
+                    &commit,
+                    bundle.as_deref(),
+                )?)),
                 GitCall::WorktreeOn { repo, branch } => json(serde_json::to_value(
                     git.worktree_on(&repo, ticket, &branch)?,
                 )),

@@ -19,6 +19,12 @@ Whatever a line's grade, a wrong number, a wrong state, old information shown as
 - **Every test, of either kind, must be worth its running time and its upkeep.** Upkeep is the work it causes each time the code changes, even when nothing is broken.
 - **A small test stays only if we can name the harm it prevents**, in the words of this list. No kind of test is kept just for being that kind: a test about locks or speed stays when it prevents lost work or stopped work, and goes when it only fixes how the code is written.
 
+The real-daemon memory test keeps its concurrent-read and backup memory limits and checks the diagnostic routes once in CI. Its serial timing sweep at the original and doubled history sizes is an ignored, manually run diagnostic; timings are not assertions.
+
+A dispatcher restart test waits for its background backup to finish before restarting and before removing its temporary directory, so the red-main record test checks the record rather than racing two backup writers.
+
+A worker registration test covers a supervisor finishing during the lost-job check, so completed work is not discarded and run again. The deploy-end restart cases retain their one-build, one-record assertions.
+
 ## The owner, in the app
 
 1. **Sign in, and stay signed in.** Thorough. If it broke: the owner is locked out, or someone else gets in.

@@ -37,23 +37,6 @@ fn in_repo(store: &Store, repo: &str, title: &str, milestone: &str) -> TicketId 
 const W: &str = "example/widgets";
 
 #[test]
-fn a_series_word_gives_its_area_label() {
-    let cases = [
-        ("Console 62: a page", Some("area:console")),
-        ("Worker W9: a fix", Some("area:worker")),
-        ("Review rounds 3: a cap", Some("area:review-rounds")),
-        ("RR11: a diagnosis", Some("area:rr")),
-        ("docs: a typo", None),
-        ("Host fails test: on the Mac", None),
-        ("No colon 4 here", None),
-        ("12: only a number", None),
-    ];
-    for (title, label) in cases {
-        assert_eq!(series_label(title).as_deref(), label, "{title}");
-    }
-}
-
-#[test]
 fn the_config_list_seeds_the_order_once_then_first_use_follows() {
     let (store, _) = store();
     in_repo(&store, W, "a", "v3");

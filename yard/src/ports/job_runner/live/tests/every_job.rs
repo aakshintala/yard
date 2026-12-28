@@ -277,6 +277,10 @@ fn worktree_permission_only_reaches_ticket_authors() {
 fn the_section_forbids_loading_the_hosts_cpu() {
     let setup = Setup::new("every-job-cpu");
     let section = section(&setup, false).replace('\n', " ");
+    assert!(
+        section.contains("unless your ticket, your brief or the repo's own docs ask for one"),
+        "{section}"
+    );
     for rule in [
         "Never load its CPU on purpose: no busy loop, no stress tool, and no spawning one process per core",
         "run the test inside `yard slot run` with a higher `RUST_TEST_THREADS` or run it repeatedly there",

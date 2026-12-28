@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use super::authority::Authority;
 
 /// The line the authority file follows in the reviewer's environment entry.
-pub const AUTHORITY_LEAD: &str = "The owner's authority file, verbatim:";
+pub(crate) const AUTHORITY_LEAD: &str = "The owner's authority file, verbatim:";
 
 /// The `autoMode` keys whose value, where given, is a list of strings.
 const LISTS: [&str; 4] = ["environment", "allow", "soft_deny", "hard_deny"];
@@ -19,7 +19,7 @@ const LISTS: [&str; 4] = ["environment", "allow", "soft_deny", "hard_deny"];
 /// The rules file's `autoMode` object, read now, or why it is not one: the
 /// file is unreadable, not JSON, has no `autoMode` object, or a list in it
 /// is not a list of strings. The error names the file.
-pub fn rules(path: &Path) -> Result<Map<String, Value>, String> {
+pub(crate) fn rules(path: &Path) -> Result<Map<String, Value>, String> {
     let named = |why: String| format!("[roles] auto_mode_rules {}: {why}", path.display());
     let text = std::fs::read_to_string(path).map_err(|error| named(error.to_string()))?;
     let value: Value =
@@ -72,7 +72,7 @@ pub(super) fn check(
 /// The settings an activation on Claude is launched with, as JSON text:
 /// the rules file's `autoMode`, read now, with the authority file, read now
 /// and whole, as one more `environment` entry after [`AUTHORITY_LEAD`].
-pub fn settings(authority: &Authority) -> Result<String, String> {
+pub(crate) fn settings(authority: &Authority) -> Result<String, String> {
     let path =
         (authority.auto_mode_rules.as_deref()).ok_or("[roles] auto_mode_rules is not set")?;
     let mut rules = rules(path)?;

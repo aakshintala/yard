@@ -67,6 +67,12 @@ pub fn with_role(name: &str, held: Held) -> Pass {
         assert!(text.contains(EXAMPLES) && text.contains(TABLE));
         text.replacen(EXAMPLES, ROLES, 1).replacen(TABLE, "\n", 1)
     });
+    // A role ask queues its activation at once, not at the example config's
+    // fifteen-minute sweep.
+    pass.rig.yard.edit_config(|text| {
+        assert!(text.contains("sweep_minutes = 15"));
+        text.replacen("sweep_minutes = 15", "sweep_minutes = 0", 1)
+    });
     pass
 }
 

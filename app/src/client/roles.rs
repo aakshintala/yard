@@ -8,7 +8,7 @@ use super::{Fetch, ReadError};
 
 /// `GET <origin>/api/roles`: the names of the console's roles, which `@` lists when no nav has
 /// been read (t-1155).
-pub fn names(fetch: &dyn Fetch, origin: &str) -> Result<Vec<String>, ReadError> {
+pub(crate) fn names(fetch: &dyn Fetch, origin: &str) -> Result<Vec<String>, ReadError> {
     #[derive(Deserialize)]
     struct List {
         roles: Vec<Named>,
@@ -22,14 +22,14 @@ pub fn names(fetch: &dyn Fetch, origin: &str) -> Result<Vec<String>, ReadError> 
 }
 
 /// `GET <origin>/api/roles/<name>`.
-pub fn get(fetch: &dyn Fetch, origin: &str, name: &str) -> Result<Role, ReadError> {
+pub(crate) fn get(fetch: &dyn Fetch, origin: &str, name: &str) -> Result<Role, ReadError> {
     super::read(fetch, &format!("{origin}/api/roles/{}", escape(name)))
 }
 
 /// `GET <origin>/api/topics?state=any&role=<name>`: every thread the role has with the owner,
 /// newest last post first, 20 to a page, with their `total`; `before` is the page before's
 /// `next_before`.
-pub fn threads(
+pub(crate) fn threads(
     fetch: &dyn Fetch,
     origin: &str,
     name: &str,
@@ -43,100 +43,100 @@ pub fn threads(
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Role {
-    pub name: String,
+pub(crate) struct Role {
+    pub(crate) name: String,
     #[serde(default)]
-    pub doing: Option<String>,
+    pub(crate) doing: Option<String>,
     #[serde(default)]
-    pub since: Option<i64>,
+    pub(crate) since: Option<i64>,
     #[serde(default)]
-    pub waiting: Vec<String>,
+    pub(crate) waiting: Vec<String>,
     /// `working`, `idle` or `stuck`; none for a role yard does not run as jobs.
     #[serde(default)]
-    pub state: Option<String>,
+    pub(crate) state: Option<String>,
     /// Why it is stuck: `failed`, `timeout` or `waited`.
     #[serde(default)]
-    pub cause: Option<String>,
+    pub(crate) cause: Option<String>,
     /// When an idle role's newest job ended.
     #[serde(default)]
-    pub idle_since: Option<i64>,
+    pub(crate) idle_since: Option<i64>,
     #[serde(default)]
-    pub running: Vec<Running>,
+    pub(crate) running: Vec<Running>,
     /// Its queued jobs, counted apart from the running ones.
     #[serde(default)]
-    pub queued: u32,
+    pub(crate) queued: u32,
     /// Today's posts the role sent.
     #[serde(default)]
-    pub posts: Vec<Post>,
+    pub(crate) posts: Vec<Post>,
     #[serde(default)]
-    pub lessons: Vec<Lesson>,
+    pub(crate) lessons: Vec<Lesson>,
     #[serde(default)]
-    pub lessons_changed_7d: u32,
+    pub(crate) lessons_changed_7d: u32,
     #[serde(default)]
-    pub commitments: Vec<Commitment>,
+    pub(crate) commitments: Vec<Commitment>,
     #[serde(default)]
-    pub repo_decisions: Vec<RepoDecision>,
+    pub(crate) repo_decisions: Vec<RepoDecision>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Running {
-    pub subject: String,
-    pub started_at: i64,
+pub(crate) struct Running {
+    pub(crate) subject: String,
+    pub(crate) started_at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Post {
-    pub id: u64,
-    pub at: i64,
+pub(crate) struct Post {
+    pub(crate) id: u64,
+    pub(crate) at: i64,
     /// `decision` or `alert`.
-    pub kind: String,
+    pub(crate) kind: String,
     #[serde(default)]
-    pub lines: Vec<String>,
+    pub(crate) lines: Vec<String>,
     #[serde(default)]
-    pub decision: Option<Decision>,
+    pub(crate) decision: Option<Decision>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Decision {
+pub(crate) struct Decision {
     #[serde(default)]
-    pub id: Option<String>,
+    pub(crate) id: Option<String>,
     #[serde(default)]
-    pub ratified_by: Option<String>,
+    pub(crate) ratified_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Lesson {
-    pub id: String,
-    pub kind: String,
+pub(crate) struct Lesson {
+    pub(crate) id: String,
+    pub(crate) kind: String,
     #[serde(default)]
-    pub scope: Vec<String>,
-    pub text: String,
-    pub created_at: i64,
+    pub(crate) scope: Vec<String>,
+    pub(crate) text: String,
+    pub(crate) created_at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Commitment {
-    pub id: String,
-    pub trigger: String,
-    pub text: String,
+pub(crate) struct Commitment {
+    pub(crate) id: String,
+    pub(crate) trigger: String,
+    pub(crate) text: String,
     #[serde(default)]
-    pub fired_at: Option<i64>,
+    pub(crate) fired_at: Option<i64>,
     #[serde(default)]
-    pub repeat: bool,
+    pub(crate) repeat: bool,
     #[serde(default)]
-    pub fires: u64,
+    pub(crate) fires: u64,
     #[serde(default)]
-    pub tokens: u64,
+    pub(crate) tokens: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct RepoDecision {
-    pub id: String,
-    pub repo: String,
-    pub doc: String,
+pub(crate) struct RepoDecision {
+    pub(crate) id: String,
+    pub(crate) repo: String,
+    pub(crate) doc: String,
     /// `pending` or `lapsed`.
-    pub state: String,
-    pub text: String,
+    pub(crate) state: String,
+    pub(crate) text: String,
 }
 
 #[cfg(test)]

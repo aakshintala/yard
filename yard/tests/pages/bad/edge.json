@@ -1,0 +1,1 @@
+{"v":1,"title":"Example","parts":[{"type":"graph","id":"flow","nodes":[{"id":"a","title":"A"}],"edges":[{"from":"a","to":"missing"}]}]}

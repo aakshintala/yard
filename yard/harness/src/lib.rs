@@ -221,6 +221,8 @@ pub struct Outcome {
     /// Always 0 on a harness that takes one message: a turn that ran had it
     /// whole.
     pub owner_unread: usize,
+    /// The last ending command, if Fiber's reviewer denied it. The form is omitted.
+    pub denied_ending: Option<(String, String)>,
 }
 
 /// The harnesses this crate can drive.
