@@ -231,7 +231,14 @@ impl Store {
                     })
                 })
                 .collect();
-            let shape = || Shape::from(&ticket);
+            let pipeline = self.pipelines.as_ref().map_or_else(
+                crate::conductor::pipeline::Pipeline::default_pipeline,
+                |(loaded, settings)| {
+                    let setting = settings.get(&ticket.repo).and_then(Option::as_ref);
+                    loaded.for_kind(setting, ticket.kind)
+                },
+            );
+            let shape = || Shape::from(&ticket).on(pipeline);
             let facts = Facts::fold(&events);
             let step = step_of(shape(), &facts);
             // Back over the record to the event that moved it into the step.
