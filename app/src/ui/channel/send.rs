@@ -153,6 +153,7 @@ fn send_as(st: &mut State, again: bool) {
                 new.files = up.all();
                 Some(topics::start(&*fetch, &origin, &new))
             }
+            Some((_, WriteError::SignIn)) => Some(Err(WriteError::SignIn)),
             Some(_) => None,
         };
         handle.update(move |st, _| sent_landed(st, &place, text, since, up, sent, again));
@@ -181,9 +182,27 @@ fn sent_landed(
     sent: Option<Result<(), WriteError>>,
     again: bool,
 ) {
-    let Some(c) = find(st).filter(|c| c.place == *place) else {
-        return left(st, place, text, since, up, sent);
-    };
+    if find(st).is_none_or(|c| c.place.key() != place.key()) {
+        let retained = st.nav.entries().iter().rev().copied().find(|id| {
+            matches!(st.screen(*id), crate::ui::Screen::Channel(c) if c.sending && c.place.key() == place.key())
+        });
+        let success = matches!(sent, Some(Ok(())));
+        left(st, place, text.clone(), since, up, sent);
+        if let Some(id) = retained {
+            let files = attach::restored(st, &place.key());
+            let unsure = crate::prefs::get::<Unsure>(&st.prefs, &place.unsure_key());
+            if let Some((_, crate::ui::Screen::Channel(c))) = st.screens.iter_mut().find(|(i, _)| *i == id) {
+                c.sending = false;
+                c.files = files;
+                c.unsure = unsure;
+                if success && c.draft.sending(&c.names).text == text {
+                    c.draft = c.blank();
+                }
+            }
+        }
+        return;
+    }
+    let Some(c) = find(st) else { return };
     c.sending = false;
     attach::uploaded(st, Target::NewThread, &up);
     let Some(c) = find(st) else {

@@ -101,7 +101,7 @@ fn a_blocker_added_after_the_pass_began_refuses_the_next_job() {
         Err(StoreError::Blocked { .. })
     ));
     assert!(matches!(
-        store.reserve_review_job(held, run, JobKind::Review, 0, true),
+        store.reserve_review_job(held, run, JobKind::Review, None, 0, true),
         Err(StoreError::Blocked { .. })
     ));
     assert_eq!(store.unfinished_jobs(id).unwrap(), []);

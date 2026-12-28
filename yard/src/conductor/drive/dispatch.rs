@@ -11,6 +11,19 @@ impl Conductor<'_> {
         facts: &Facts,
         pr: Option<&PrRead>,
     ) -> Result<(), Halt> {
+        self.step_as(step, ticket, run, facts, pr, None)
+    }
+
+    /// [`Self::step`], for `member` of a group when it is given.
+    pub(super) fn step_as(
+        &self,
+        step: Step,
+        ticket: &Ticket,
+        run: RunId,
+        facts: &Facts,
+        pr: Option<&PrRead>,
+        member: Option<&Member>,
+    ) -> Result<(), Halt> {
         // An approved unpark records `push.done` itself, so the push step
         // that drops the kept head never runs: the next step drops it.
         if step != Step::Push
@@ -30,6 +43,7 @@ impl Conductor<'_> {
             facts,
             pr,
             authors: &authors,
+            member,
         };
         // Only the jobs that write to the branch are told of the work on it:
         // build, diagnose and fix, the repairs of a failed check and of a
@@ -42,13 +56,12 @@ impl Conductor<'_> {
             Step::MergeMain => facts.merge_repair.is_some(),
             _ => false,
         };
-        let existing = match writes {
-            true => self.existing_work(ticket)?,
-            false => None,
-        };
-        let mut brief = self.brief(ticket, existing.as_deref())?;
+        // Both texts take GitHub reads, so they are slots here, filled when
+        // a job starts: a pass that starts none asks nothing for them.
+        let existing = (writes && ticket.branch.is_some()).then_some(pr::EXISTING_WORK_SLOT);
+        let mut brief = self.brief(ticket, existing)?;
         if writes {
-            brief.push_str(&known_failures_note(&self.known_failures(ticket)?));
+            brief.push_str(pr::KNOWN_FAILURES_SLOT);
         }
         // A placement at this job's node: the job answers its decision.
         let shape = self.shape(ticket);
@@ -546,7 +559,10 @@ impl Conductor<'_> {
         on: Option<&CommitSha>,
     ) -> Result<(JobId, JobResult), Halt> {
         let spec = self.step_spec(at, kind, worktree, brief, findings)?;
-        self.job(at.step, at.run, &spec, on)
+        match self.job_read(at.step, at.run, &spec, on, None, at.member)? {
+            Some(done) => Ok(done),
+            None => Err(Halt::Error(ConductorError::Missing("a job to run"))),
+        }
     }
 
     /// The spec of the `kind` job [`Self::step_job`] runs.
