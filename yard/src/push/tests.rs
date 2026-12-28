@@ -692,6 +692,24 @@ fn another_failure_is_retried_three_times_and_marks_the_device_failing() {
     );
 }
 
+#[test]
+fn an_owed_retry_survives_sender_restart() {
+    let mut bench = bench("retry-restart");
+    bench.device(1);
+    bench.fake.answer(500, None);
+    bench.post("surveyor", OWNER, PostKind::Question, None, "One?");
+    assert_eq!(bench.tick().len(), 1);
+    bench.pusher = Pusher::new(
+        bench.config.clone(),
+        bench.clock.clone(),
+        bench.hub.clone(),
+        bench.fake.clone(),
+        &bench.store,
+    ).unwrap();
+    bench.pass(Duration::from_secs(30));
+    assert_eq!(bench.tick().len(), 1, "the owed retry is sent after restart");
+}
+
 /// A 429 is tried again after the time its `Retry-After` gives.
 #[test]
 fn a_429_waits_for_its_retry_after() {
