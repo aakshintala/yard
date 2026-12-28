@@ -310,6 +310,8 @@ Read in code only; neither was built or run. Android: Rune's host loads a `cdyli
 
 ## Budget
 
+A session-only store for channel and Direct page content has one shared 16 MiB budget on every device. It counts the heap of kept rows and messages, including their text and lists, but not pictures; the page on screen is not counted. It evicts the least recently visited whole page first, and trims the oldest rows of a page too large to fit, retaining a cursor from which older rows can be read without a gap. It can be cleared on sign-out, session end or an address change and writes nothing to disk. The store is independent of navigation until t-2634 connects it; this slice does not restore a page on screen.
+
 The Mac app's memory and idle CPU, measured as `app-footprint.md` says, stay within these. A screen or change that crosses a line is fixed, or the line is raised here with the reason, in the same PR. The numbers come from the first measurement (`app-footprint.md`, 2026-12-13): 121 MB at rest, three quarters of it the window's drawing surfaces.
 
 | State | Physical footprint | CPU, averaged over a minute |
