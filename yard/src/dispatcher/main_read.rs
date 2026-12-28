@@ -114,8 +114,7 @@ impl Dispatcher {
                 }
             }
         }
-        for repo in self.config.repos.keys() {
-            let state = states.get_mut(repo).expect("configured repo");
+        for (repo, state) in states.iter_mut() {
             let mut fresh = false;
             if let Some(pending) = &state.pending {
                 let result = if state.first {
