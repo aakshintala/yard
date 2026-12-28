@@ -30,6 +30,7 @@ pub mod thread;
 pub mod ticket;
 pub mod tickets;
 pub mod topics;
+pub mod updating;
 pub mod works;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -114,6 +115,13 @@ pub trait Fetch: Send + Sync {
         _headers: &[(&str, &str)],
     ) -> Result<Answer, NoAnswer> {
         Err(NoAnswer)
+    }
+
+    /// Waits before resending a write explicitly refused during an update. The app's
+    /// updating client supplies the bounded pause and status line; other clients do not retry.
+    /// `attempt` starts at zero. False stops waiting, for example when the app closes.
+    fn wait_updating(&self, _attempt: u32) -> bool {
+        false
     }
 
     /// Sets the session token of the console at `origin`, sent as `Authorization: Bearer` on the

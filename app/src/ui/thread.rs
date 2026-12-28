@@ -347,6 +347,7 @@ fn open_with(
         .unwrap_or_default(),
         crate::prefs::get::<Vec<(u64, String)>>(&st.prefs, &notes_key(&origin, id))
             .unwrap_or_default(),
+        crate::prefs::get(&st.prefs, &cards::forms_key(&origin, id)).unwrap_or_default(),
     );
     st.opened += 1;
     let picked = mention::Picks::kept(st, &key, &draft.text);

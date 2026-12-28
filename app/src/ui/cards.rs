@@ -34,6 +34,8 @@ pub struct Cards {
     unfolded: HashSet<u64>,
     /// Each live form card's controls, from its starting values.
     forms: HashMap<u64, Form>,
+    /// A submitted form kept as a draft across an update and an app restart.
+    saved_forms: HashMap<u64, serde_json::Map<String, serde_json::Value>>,
     /// Each question card's own note, opened with its Add a note, by post: the note its Send
     /// answer sends with the option (t-1166), and the one "Close with note" sends alone.
     notes: HashMap<u64, TextEdit>,
@@ -97,7 +99,8 @@ impl Cards {
                 && !self.forms.contains_key(&p.id)
                 && let Some(card) = p.form().and_then(FormCard::of)
             {
-                self.forms.insert(p.id, Form::start(&card, &card.values));
+                let values = self.saved_forms.get(&p.id).unwrap_or(&card.values);
+                self.forms.insert(p.id, Form::start(&card, values));
             }
         }
     }
@@ -132,8 +135,13 @@ impl Cards {
 
     /// Cards with the answers that got no reply, and the notes open, when the thread was last
     /// open.
-    pub fn restored(unsure: Vec<(u64, Submitted)>, notes: Vec<(u64, String)>) -> Self {
+    pub fn restored(
+        unsure: Vec<(u64, Submitted)>,
+        notes: Vec<(u64, String)>,
+        saved_forms: HashMap<u64, serde_json::Map<String, serde_json::Value>>,
+    ) -> Self {
         Cards {
+            saved_forms,
             unsure: unsure.into_iter().collect(),
             noting: notes
                 .iter()
@@ -319,17 +327,31 @@ fn answer_as(st: &mut State, id: u64, post: u64, work: Work, done: Done, again: 
     t.cards.sending = true;
     t.cards.begin(post);
     let uid = t.uid();
+    let form_key = forms_key(&t.origin, id);
     let (sent, kept, then) = (Arc::clone(&work), Arc::clone(&work), Arc::clone(&done));
     let started = super::run(
         st,
         move |fetch| sent(fetch),
         move |st, answer, tx| {
+            if answer.is_ok() {
+                let mut saved = crate::prefs::get::<
+                    HashMap<u64, serde_json::Map<String, serde_json::Value>>,
+                >(&st.prefs, &form_key)
+                .unwrap_or_default();
+                saved.remove(&post);
+                if saved.is_empty() {
+                    st.unset(&form_key);
+                } else {
+                    st.put(&form_key, &saved);
+                }
+            }
             let Some(t) = find_uid(st, id, uid) else {
                 return;
             };
             t.cards.sending = false;
             match answer {
                 Ok(()) => {
+                    t.cards.saved_forms.remove(&post);
                     done(st, tx);
                     refresh(st, id);
                 }
@@ -377,6 +399,11 @@ pub fn refused(st: &mut State, id: u64, post: u64, line: String) {
     }
 }
 
+/// Submitted form values stay beside the thread's other drafts until accepted.
+pub(super) fn forms_key(origin: &str, id: u64) -> String {
+    format!("card-forms:thread:{origin}:{id}")
+}
+
 fn press_button(st: &mut State, id: u64, post: u64, source: String) {
     let Some(t) = find(st, id) else { return };
     let card = match &t.read {
@@ -399,6 +426,13 @@ fn press_button(st: &mut State, id: u64, post: u64, source: String) {
         }
     };
     let origin = t.origin.clone();
+    let key = forms_key(&origin, id);
+    let mut saved = crate::prefs::get::<HashMap<u64, serde_json::Map<String, serde_json::Value>>>(
+        &st.prefs, &key,
+    )
+    .unwrap_or_default();
+    saved.insert(post, values.clone());
+    st.put(&key, &saved);
     let passkey = Arc::clone(&st.passkey);
     let work: Work = Arc::new(move |fetch| {
         client::answer_card(fetch, &*passkey, &origin, post, &source, &values)

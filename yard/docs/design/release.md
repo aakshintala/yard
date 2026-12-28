@@ -202,7 +202,7 @@ An install may go from 1.0 straight to 1.3. Every step since 1.0 is still there,
 The change: until the deploy is kept, `yardd` refuses every write with `deploying`, the error it already gives to commands that need more than the store.
 
 - `yard job end` waits and tries again until the deploy is over, so a job doesn't end without its form. Built (t-2411), ahead of the refusal it waits on.
-- The app and the console keep what was typed, say that yard is updating, and send it when `yardd` takes it.
+- The app keeps what was typed, says that Yard is updating, and sends it when `yardd` takes it. Built (t-2412), ahead of the refusal it waits on. The console's post-and-answer page was deleted in t-1128; the break-glass pages show a refused press and leave it to the owner to press again (D-2412-1).
 - `yard deploy status` and `stop` still work. So do reads.
 - The deploy's own records may be written. The helper's result file already carries them over an undo.
 
@@ -329,7 +329,7 @@ Paths are under `yard/` unless they start with `app/` or `.github/`. "Waits for"
 |---|---|---|---|
 | 1 | A release has a number, notes and proof of its checks: candidates, the tag's rule, `checks.jsonl`, what `--publish` refuses | `deploy/release.sh`, its tests, `deploy/releases/`+, `Cargo.toml`, `harness/Cargo.toml`, `app/Cargo.toml`, `docs/design/setup.md` section 1 | t-1912 |
 | 2 | Tell the person a release is out, and update only at their yes | `src/service/deploy_pick.rs`, `src/service/deploy/start.rs`, `src/service/release_check.rs`+, `src/store/` with a migration, `src/service/authz.rs`, `src/config/load.rs`, `deploy/setup/yard-setup`, the starter charter, `docs/contracts.md`, `docs/design/worker.md` | 1, t-1913, t-1916, t-1917 |
-| 3 | An undone update loses no record: every write is refused until the deploy is kept; `yard job end`, the app and the console send again | `src/service/server.rs`, `src/service/server/`, `src/service/console/writes.rs`, `src/cli/job_end.rs`, `console/`, `app/src/client/`, `docs/design/worker.md` section 9a | Nothing |
+| 3 | An undone update loses no record: every write is refused until the deploy is kept; `yard job end` and the app send again | `src/service/server.rs`, `src/service/server/`, `src/service/console/writes.rs`, `src/cli/job_end.rs`, `app/src/client/`, `docs/design/worker.md` section 9a | Nothing |
 | 4 | An install that updates from releases gets the new release's service files, helper, helper config and `yard-setup` by one pasted command, and an undo puts the old ones back. t-1913 and t-1934 leave this out | `deploy/setup/yard-setup`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `src/service/deploy/checks.rs`, `deploy/UPDATE.md`, `docs/design/worker.md` section 9a | t-1730, t-1911, t-1912, t-1913; t-1934 for a Mac |
 | 5 | Released data steps and config keys are kept: `released.txt`, its check, the stores made by releases with their script and test, a store from before each released step with a Rust part with the rows expected after it and its test, retired config keys | `src/store/migrations/released.txt`+, `src/store/release_stores.rs`+, `src/store/testdata/releases/`+, `src/store/migration_checks.rs`, `src/config/load.rs`, `scripts/repo-checks.sh`, `eval/second_yardd.py`, `deploy/release.sh`, `.github/workflows/yard.yml` (the tags), `docs/contracts.md` | 1 |
 | 6 | Test an update and its undo on a clean machine, by one command before each release | `deploy/setup/test/` | 1 to 5, t-1920; t-1941 for a Mac |
