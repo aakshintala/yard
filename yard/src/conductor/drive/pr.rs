@@ -937,7 +937,7 @@ impl Conductor<'_> {
             Some(Some("none")) => Start::Base,
             Some(Some(commit)) if commit != "branch" => Start::Commit(CommitSha(commit.into())),
             _ if crate::dispatcher::saved_given_up(&events) => Start::Branch,
-            _ => Start::Wip,
+            _ => kept_save(&events).map_or(Start::Wip, Start::Kept),
         };
         let branch = ticket.branch.as_deref();
         let located = self
@@ -1110,4 +1110,11 @@ impl Conductor<'_> {
         }
         Ok(true)
     }
+}
+
+/// The newest save, when the remote refused it and yardd's host keeps it.
+fn kept_save(events: &[EventRow]) -> Option<CommitSha> {
+    let saved = events.iter().rev().find(|event| event.name == WIP_SAVED)?;
+    let commit = saved.payload["commit"].as_str()?;
+    (saved.payload["kept"] == true).then(|| CommitSha(commit.into()))
 }
