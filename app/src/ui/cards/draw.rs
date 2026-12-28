@@ -283,7 +283,7 @@ fn option(
 /// for each option, and a foot with Add a note and, once an option is picked, Send answer.
 /// Hairlines part them. Answered, it folds to one row: a tick (the owner's answer's receipt
 /// tick), the question, the option chosen, and Show. A form card on it draws under it.
-pub fn question(
+pub(crate) fn question(
     t: &Thread,
     thread: &client::Thread,
     p: &Post,

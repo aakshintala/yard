@@ -14,7 +14,7 @@ impl ParkRouting {
     /// Who the missing-part note of a ticket `filed_by` filed goes to: the
     /// filer when it is a configured role, else `[tickets] unknown_filer`.
     /// `None` for a ticket `yardd` filed: its body is the failure itself.
-    pub fn note_to(&self, filed_by: &str) -> Option<String> {
+    pub(crate) fn note_to(&self, filed_by: &str) -> Option<String> {
         match filed_by {
             YARDD => None,
             // A role may be named `unknown`; the filer `unknown` is still
@@ -39,7 +39,7 @@ impl Store {
     /// so it is a notice in no thread, like a stop's (console-api.md, What
     /// `yardd` posts). Returns the note written: none for a ticket `yardd`
     /// filed.
-    pub fn append_held_noting(
+    pub(crate) fn append_held_noting(
         &self,
         held: Held<'_>,
         events: &[(String, Value)],

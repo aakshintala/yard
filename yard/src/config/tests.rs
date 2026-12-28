@@ -7,6 +7,7 @@ mod generated;
 mod models_and_roles;
 mod owner_threads;
 mod sections;
+mod shared_charter;
 mod split_check;
 mod subjects;
 mod unnamed;
@@ -1324,6 +1325,8 @@ fn a_repos_check_settings_fall_back_to_the_global_ones() {
 fn a_deep_path_prefix_matches_whole_components_only() {
     let repo = Repo {
         merge_check: None,
+        ci_covers_check_on: Vec::new(),
+        skip_check_after_ci_failed: false,
         host_checks: Vec::new(),
         merge_method: Default::default(),
         migrations: None,
@@ -1369,6 +1372,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         red_main_holds_merges: true,
         flake: FlakePolicy::PassOnRerun,
         file_flake_tickets: true,
+        gate_jobs: Vec::new(),
         failure_group_hours: 24,
         ci_verdict: None,
         ci_test_jobs: Vec::new(),
@@ -1510,6 +1514,23 @@ fn standup_chair_unset_or_naming_no_role_follows_one_rule() {
         error.contains("[roles] standup_chair \"flywheel\" is not a configured role"),
         "{error}"
     );
+}
+
+/// t-2762: the switch for a failed CI does nothing without a host list.
+#[test]
+fn skipping_the_check_after_a_ci_failure_needs_the_hosts_ci_covers() {
+    let text = testing::full("yard.db");
+    let header = "[repos.\"example/widgets\"]\n";
+    assert!(text.contains(header));
+    let with = |keys: &str| text.replace(header, &format!("{header}{keys}"));
+    let switch = "skip_check_after_ci_failed = true\n";
+    let both = with(&format!("{switch}ci_covers_check_on = [\"box\"]\n"));
+    let config = Config::parse(&both, Path::new("")).unwrap();
+    assert!(config.repos["example/widgets"].skip_check_after_ci_failed);
+    let error = Config::parse(&with(switch), Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("needs ci_covers_check_on"), "{error}");
 }
 
 /// t-1211: `chief = true` names the one role that runs jobs outside an

@@ -15,31 +15,31 @@ use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage};
 use crate::client::{Fetch, ReadError, picture};
 
 /// The longest side `yardd` takes, in pixels.
-pub const MAX_SIDE: u32 = 1024;
+pub(crate) const MAX_SIDE: u32 = 1024;
 /// The shortest side it takes.
-pub const MIN_SIDE: u32 = 64;
+pub(crate) const MIN_SIDE: u32 = 64;
 /// The most bytes it takes.
-pub const MAX_BYTES: usize = 512 * 1024;
+pub(crate) const MAX_BYTES: usize = 512 * 1024;
 /// The JPEG qualities tried in turn until a picture fits.
 const QUALITIES: [u8; 5] = [85, 75, 65, 55, 50];
 /// The longest side a picture is decoded to for drawing: a mark is drawn at most 48 points, at
 /// up to 3 pixels a point.
-pub const DRAWN_SIDE: u32 = 144;
+pub(crate) const DRAWN_SIDE: u32 = 144;
 
 const LIMITS: &str = "A picture must be 64 to 1024 pixels a side";
-pub const UNREADABLE: &str = "This picture's format can't be read here; try a JPEG or PNG.";
+pub(crate) const UNREADABLE: &str = "This picture's format can't be read here; try a JPEG or PNG.";
 const UNMADE: &str = "Not sent: this picture couldn't be made smaller; try a JPEG or PNG under 512 KB and 1024 pixels a side.";
 const STILL_OVER: &str =
     "Not sent: this picture is still over 512 KB once made smaller; try a smaller one.";
 
 /// Where pictures are kept: a folder beside the settings file. `None` when the settings are
 /// kept nowhere, as in a test or a `--snap` run: pictures are then fetched each launch.
-pub fn dir(settings: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn dir(settings: Option<&Path>) -> Option<PathBuf> {
     Some(settings?.parent()?.join("pictures"))
 }
 
 /// The content hash `yardd` gives `bytes`: their SHA-256, in lower-case hex.
-pub fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, bytes)
         .as_ref()
         .iter()
@@ -47,16 +47,17 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// The bytes of the picture of `name` at `hash`: those kept in `dir` when there are some, else
+/// The bytes of the picture of `name` at `hash`, its close-up's with `small`: those kept in `dir` when there are some, else
 /// the console's, which are then kept. Bytes whose hash is not `hash` are the console's answer
 /// for another picture (it changed after the nav was read, and the answer is not cached): they
 /// are neither kept nor drawn, and the next read of the nav names the new hash.
-pub fn load(
+pub(crate) fn load(
     fetch: &dyn Fetch,
     origin: &str,
     dir: Option<&Path>,
     name: &str,
     hash: &str,
+    small: bool,
 ) -> Result<Vec<u8>, ReadError> {
     // The hash names a file: anything but hex is not one of yardd's.
     if !picture::is_hash(hash) {
@@ -68,7 +69,7 @@ pub fn load(
     {
         return Ok(bytes);
     }
-    let bytes = picture::get(fetch, origin, name, hash)?;
+    let bytes = picture::get(fetch, origin, name, hash, small)?;
     if !sha256_hex(&bytes).eq_ignore_ascii_case(hash) {
         return Err(ReadError::NotYard);
     }
@@ -80,7 +81,7 @@ pub fn load(
 
 /// Keeps `bytes` under `hash` in `dir`, whole or not at all. A picture that cannot be kept is
 /// still drawn, and fetched again at the next launch.
-pub fn keep(dir: &Path, hash: &str, bytes: &[u8]) {
+pub(crate) fn keep(dir: &Path, hash: &str, bytes: &[u8]) {
     if !picture::is_hash(hash) {
         return;
     }
@@ -111,12 +112,12 @@ fn decode(bytes: &[u8]) -> Option<DynamicImage> {
 
 /// The picture as RGBA for drawing, at most [`DRAWN_SIDE`] on its longer side: its width,
 /// height and pixels. `None` when it cannot be read, and the mark stays.
-pub fn drawn(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+pub(crate) fn drawn(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     rgba(bytes, DRAWN_SIDE)
 }
 
 /// The picture as RGBA, at most `side` on its longer side: its width, height and pixels.
-pub fn rgba(bytes: &[u8], side: u32) -> Option<(u32, u32, Vec<u8>)> {
+pub(crate) fn rgba(bytes: &[u8], side: u32) -> Option<(u32, u32, Vec<u8>)> {
     let img = decode(bytes)?;
     let img = if img.width().max(img.height()) > side {
         img.thumbnail(side, side)
@@ -150,7 +151,7 @@ fn on_white(img: &DynamicImage) -> RgbImage {
 /// [`MAX_SIDE`] on the longest side, keeping its proportions and the right way up, as a JPEG at
 /// falling quality until it is at most [`MAX_BYTES`]. A picture under [`MIN_SIDE`] a side, as it
 /// is or once made smaller, is refused. The error is the line the owner reads.
-pub fn fit(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+pub(crate) fn fit(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     let img = decode(&bytes).ok_or_else(|| UNREADABLE.to_owned())?;
     let (w, h) = (img.width(), img.height());
     if w.min(h) < MIN_SIDE {
@@ -327,14 +328,14 @@ pub(crate) mod tests {
         let ab = sha256_hex(b"first");
         fake.picture("surveyor", &ab, b"first");
         assert_eq!(
-            load(&fake, ORIGIN, Some(&dir), "surveyor", &ab).unwrap(),
+            load(&fake, ORIGIN, Some(&dir), "surveyor", &ab, false).unwrap(),
             b"first"
         );
         assert_eq!(std::fs::read(dir.join(&ab)).unwrap(), b"first");
         // Another launch with a console that does not answer still has it.
         let silent = Fake::silent();
         assert_eq!(
-            load(&silent, ORIGIN, Some(&dir), "surveyor", &ab).unwrap(),
+            load(&silent, ORIGIN, Some(&dir), "surveyor", &ab, false).unwrap(),
             b"first"
         );
         assert!(silent.asked().is_empty());
@@ -342,7 +343,7 @@ pub(crate) mod tests {
         let cd = sha256_hex(b"second");
         fake.picture("surveyor", &cd, b"second");
         assert_eq!(
-            load(&fake, ORIGIN, Some(&dir), "surveyor", &cd).unwrap(),
+            load(&fake, ORIGIN, Some(&dir), "surveyor", &cd, false).unwrap(),
             b"second"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -357,7 +358,7 @@ pub(crate) mod tests {
         let old = sha256_hex(b"old");
         fake.picture("surveyor", &old, b"new");
         assert_eq!(
-            load(&fake, ORIGIN, Some(&dir), "surveyor", &old),
+            load(&fake, ORIGIN, Some(&dir), "surveyor", &old, false),
             Err(ReadError::NotYard)
         );
         assert!(!dir.exists(), "nothing is kept under the old hash");
@@ -369,7 +370,7 @@ pub(crate) mod tests {
         let fake = Fake::console();
         fake.picture("surveyor", "../x", b"bytes");
         assert_eq!(
-            load(&fake, ORIGIN, Some(&dir), "surveyor", "../x"),
+            load(&fake, ORIGIN, Some(&dir), "surveyor", "../x", false),
             Err(ReadError::NotYard)
         );
         assert!(fake.asked().is_empty());
@@ -382,7 +383,10 @@ pub(crate) mod tests {
         let fake = Fake::console();
         let ef = sha256_hex(b"mine");
         fake.picture("owner", &ef, b"mine");
-        assert_eq!(load(&fake, ORIGIN, None, "owner", &ef).unwrap(), b"mine");
+        assert_eq!(
+            load(&fake, ORIGIN, None, "owner", &ef, false).unwrap(),
+            b"mine"
+        );
         assert_eq!(dir(None), None);
         assert_eq!(
             dir(Some(Path::new("/a/dev.yard.app/prefs.json"))),

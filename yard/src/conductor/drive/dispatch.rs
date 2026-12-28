@@ -56,13 +56,12 @@ impl Conductor<'_> {
             Step::MergeMain => facts.merge_repair.is_some(),
             _ => false,
         };
-        let existing = match writes {
-            true => self.existing_work(ticket)?,
-            false => None,
-        };
-        let mut brief = self.brief(ticket, existing.as_deref())?;
+        // Both texts take GitHub reads, so they are slots here, filled when
+        // a job starts: a pass that starts none asks nothing for them.
+        let existing = (writes && ticket.branch.is_some()).then_some(pr::EXISTING_WORK_SLOT);
+        let mut brief = self.brief(ticket, existing)?;
         if writes {
-            brief.push_str(&known_failures_note(&self.known_failures(ticket)?));
+            brief.push_str(pr::KNOWN_FAILURES_SLOT);
         }
         // A placement at this job's node: the job answers its decision.
         let shape = self.shape(ticket);
@@ -270,15 +269,27 @@ impl Conductor<'_> {
                 // The ticket as it is now: the pass's copy may be an edit
                 // behind.
                 let current = self.store.ticket(ticket.id)?;
+                let branch = pr_branch(ticket, need(&facts.worktree, "a worktree")?);
+                // `open_pr` writes over a PR an earlier pass opened: one yard
+                // wrote before may hold an edit since.
+                let mut open = None;
+                if self.store.pr_written(ticket.id)?.is_some() {
+                    open = github.find_pr(&ticket.repo, &branch, None).ok().flatten();
+                    open = open.filter(|pr| {
+                        matches!(github.pr_state(&ticket.repo, *pr), Ok(PrState::Open))
+                    });
+                }
+                let (body, written) = self.pr_body(&current, None, open)?;
                 let pr = github.open_pr(&OpenPr {
                     repo: ticket.repo.clone(),
-                    branch: pr_branch(ticket, need(&facts.worktree, "a worktree")?),
+                    branch,
                     head: need(&facts.pushed, "a pushed commit")?.clone(),
                     title: self.pr_title(&current, step)?,
-                    body: self.pr_body(&current, None)?,
+                    body,
                     draft: self.settings().pull_requests().draft,
                     labels: self.settings().pull_requests().labels.clone(),
                 })?;
+                self.store.set_pr_written(ticket.id, &written)?;
                 // `open_pr` sets the body on a PR already open for the branch,
                 // opened before `pr.opened` was recorded or by hand. A role
                 // decision recorded while it ran is not in that body, so the
@@ -290,8 +301,7 @@ impl Conductor<'_> {
                     github.set_pr_title(&ticket.repo, pr, &self.pr_title(&edited, step)?)?;
                 }
                 if self.has_role_decisions(ticket.id)? || edited.revision != current.revision {
-                    let body = self.pr_body(ticket, None)?;
-                    github.set_pr_body(&ticket.repo, pr, &body)?;
+                    self.write_pr_body(ticket, pr, None)?;
                 }
                 // Reviews before the first push had no PR for their notes.
                 self.post_earlier_notes(ticket, pr)?;
@@ -323,6 +333,15 @@ impl Conductor<'_> {
                 // recorded, and the walk then runs the review.
                 if self.check_second_review(ticket.id, facts)? {
                     return Ok(());
+                }
+                // Settle an existing overlap wait before asking for the
+                // merge turn: the store excludes an open wait, so checking
+                // only inside merge_check would leave a self-lock deadlock.
+                // Once settled, this step's merge check merges main itself.
+                if let Some(Position::Wait { on, .. }) =
+                    self.overlap_holds(ticket.id, Step::Merge)?
+                {
+                    return Err(Halt::Wait(Step::Merge, on));
                 }
                 // A host check the head's diff calls for has passed on its
                 // host before the merge (repos.md section 2, t-917).

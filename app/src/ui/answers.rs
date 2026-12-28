@@ -48,7 +48,7 @@ pub(super) enum At {
 
 /// What the owner is doing with the cards.
 #[derive(Default, Clone, PartialEq)]
-pub struct Cards {
+pub(crate) struct Cards {
     /// A Confirm, "Not what I said" or End pressed and waiting for its second press: the
     /// decision, and the write.
     asking: Option<(String, Act)>,
