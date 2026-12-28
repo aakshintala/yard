@@ -2,6 +2,8 @@
 
 Status: design, 2026-12-25. Nothing here is built, but for starting without GitHub (section 8, its last part) and, in `yard-setup base` (`deploy/setup/yard-setup`), steps 5a to 5f and the spare file of 5g, all without the chief's parts. Written against `cae4c95de964`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
+Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The unbuilt setup design is not planned.
+
 A person runs one command. A short script installs yard, asks for admin rights once, asks which agent tool to use and logs it in. Then it opens a chat with the chief of staff, who interviews the person and finishes the setup with them. The same chief is there afterwards, for as long as yard is.
 
 What is settled:

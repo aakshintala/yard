@@ -27,7 +27,7 @@ impl Store {
     /// The roots of the topics holding a post whose text names `ticket` as
     /// `t-<n>` (console-api.md, Amendment 22, "Channels are not tied to
     /// tickets"), oldest first. `t-45` in a post does not name `t-451`.
-    pub fn topics_naming(&self, ticket: TicketId) -> Result<Vec<i64>, StoreError> {
+    pub(crate) fn topics_naming(&self, ticket: TicketId) -> Result<Vec<i64>, StoreError> {
         // Each step seeks the next root, past the other posts of this one.
         let mut statement = self.conn.prepare(
             "WITH RECURSIVE named (root) AS (

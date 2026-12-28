@@ -86,7 +86,9 @@
         "glyph": "key",
         "colour": "green"
       },
-      "state": "idle"
+      "state": "idle",
+      "models": [],
+      "efforts": []
     },
     {
       "role": "flywheel",
@@ -98,7 +100,9 @@
         "glyph": "crown",
         "colour": "rose"
       },
-      "state": "working"
+      "state": "working",
+      "models": [],
+      "efforts": []
     },
     {
       "role": "switchyard",
@@ -110,7 +114,9 @@
         "glyph": "pill",
         "colour": "teal"
       },
-      "state": "stuck"
+      "state": "stuck",
+      "models": [],
+      "efforts": []
     },
     {
       "role": "coordinator",
@@ -122,7 +128,9 @@
         "glyph": "flag",
         "colour": "rose"
       },
-      "state": "working"
+      "state": "working",
+      "models": [],
+      "efforts": []
     },
     {
       "role": "design",
@@ -134,7 +142,9 @@
         "glyph": "arrow",
         "colour": "slate"
       },
-      "state": null
+      "state": null,
+      "models": [],
+      "efforts": []
     }
   ],
   "system": {
@@ -147,7 +157,8 @@
         "colour": "green"
       },
       "name": null,
-      "picture": null
+      "picture": null,
+      "small": null
     },
     "flywheel": {
       "mark": {
@@ -155,7 +166,8 @@
         "colour": "rose"
       },
       "name": null,
-      "picture": null
+      "picture": null,
+      "small": null
     },
     "switchyard": {
       "mark": {
@@ -163,7 +175,8 @@
         "colour": "teal"
       },
       "name": null,
-      "picture": null
+      "picture": null,
+      "small": null
     },
     "coordinator": {
       "mark": {
@@ -171,7 +184,8 @@
         "colour": "rose"
       },
       "name": null,
-      "picture": null
+      "picture": null,
+      "small": null
     },
     "design": {
       "mark": {
@@ -179,7 +193,8 @@
         "colour": "slate"
       },
       "name": null,
-      "picture": null
+      "picture": null,
+      "small": null
     }
   },
   "retired": {},

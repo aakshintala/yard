@@ -423,6 +423,17 @@ impl World {
         launched.unwrap()
     }
 
+    /// Let a changed fake main colour reach the dispatcher without running
+    /// ticket passes before the test's next assertion.
+    fn observe_main(&mut self, red: bool) {
+        self.shared.lock().pause("test".into(), None, Timestamp(0));
+        wait_until("main colour", || {
+            self.tick();
+            self.shared.lock().red.contains("example/widgets") == red
+        });
+        self.shared.lock().resume();
+    }
+
     fn server(&self) -> Server {
         Server {
             config: self.config().clone().into(),

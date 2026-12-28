@@ -12,30 +12,30 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 /// A manifest name must be one direct entry, never a path.
-pub fn safe_output_name(name: &str) -> bool {
+pub(crate) fn safe_output_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\0')
 }
 
-pub const MANIFEST: &str = "output-manifest.json";
+pub(crate) const MANIFEST: &str = "output-manifest.json";
 
-pub use super::super::OutputLimits;
+pub(crate) use super::super::OutputLimits;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
-    pub kept: Vec<Kept>,
-    pub skipped: Vec<Skipped>,
+    pub(crate) kept: Vec<Kept>,
+    pub(crate) skipped: Vec<Skipped>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Kept {
-    pub name: String,
-    pub size: u64,
+pub(crate) struct Kept {
+    pub(crate) name: String,
+    pub(crate) size: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Skipped {
-    pub name: String,
-    pub reason: String,
+pub(crate) struct Skipped {
+    pub(crate) name: String,
+    pub(crate) reason: String,
 }
 
 /// Called while constructing a fresh job directory, before launch.
@@ -312,7 +312,7 @@ fn finish_with_hook(
 }
 
 /// Read a kept local output without following replaced directories or entries.
-pub fn read_local(dir: &Path, name: &str) -> io::Result<Vec<u8>> {
+pub(crate) fn read_local(dir: &Path, name: &str) -> io::Result<Vec<u8>> {
     if !safe_output_name(name) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

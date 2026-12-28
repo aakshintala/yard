@@ -22,16 +22,16 @@ use super::checks::Checks;
 use super::start::output;
 
 /// What `yard deploy rollback` was given.
-pub struct Rollback<'a> {
+pub(crate) struct Rollback<'a> {
     /// The hosts to leave out.
-    pub without: &'a [String],
+    pub(crate) without: &'a [String],
     /// Whether the hand step for changed units is done.
-    pub units_by_hand: bool,
+    pub(crate) units_by_hand: bool,
 }
 
 /// Record a rollback to the build before at its first step, or refuse it with
 /// nothing recorded.
-pub fn rollback(
+pub(crate) fn rollback(
     config: &Config,
     store: &Store,
     shared: &Shared,

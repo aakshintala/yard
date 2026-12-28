@@ -13,8 +13,8 @@ use super::places::{Count, Place};
 
 /// Each takes about 30 MB while it is built, on a database of 1,500 tickets
 /// and 20,000 posts: with no bound the peak follows the number of clients.
-/// Four keep `yardd` under its peak limit ([`crate::memory::PEAK_LIMIT_MB`]).
-pub(super) const AT_ONCE: usize = 4;
+/// Three keep `yardd` under its peak limit ([`crate::memory::PEAK_LIMIT_MB`]).
+pub(super) const AT_ONCE: usize = 3;
 
 /// Heavy reads open at once, those waiting for a turn among them. They are
 /// counted apart from [`super::MAX_REQUESTS`], so a burst of them takes
@@ -35,7 +35,7 @@ pub(super) fn is(path: &str) -> bool {
 }
 
 /// The heavy reads one `yardd` is answering.
-pub struct Reads {
+pub(crate) struct Reads {
     open: Count,
     turns: Gate,
 }
@@ -114,19 +114,20 @@ mod tests {
 
     #[test]
     fn a_turn_past_the_number_waits_for_one_to_be_given_back() {
-        let gate = Gate::new(2);
-        let first = gate.enter();
-        let _second = gate.enter();
+        let reads = Reads::default();
+        let first = reads.turn();
+        let _second = reads.turn();
+        let _third = reads.turn();
         std::thread::scope(|scope| {
-            let (entered, third) = mpsc::channel();
-            let gate = &gate;
+            let (entered, fourth) = mpsc::channel();
+            let reads = &reads;
             scope.spawn(move || {
-                let _turn = gate.enter();
+                let _turn = reads.turn();
                 let _ = entered.send(());
             });
-            assert!(third.recv_timeout(Duration::from_millis(100)).is_err());
+            assert!(fourth.recv_timeout(Duration::from_millis(100)).is_err());
             drop(first);
-            assert!(third.recv_timeout(Duration::from_secs(10)).is_ok());
+            assert!(fourth.recv_timeout(Duration::from_secs(10)).is_ok());
         });
     }
 

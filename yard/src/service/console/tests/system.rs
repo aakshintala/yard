@@ -104,7 +104,10 @@ fn api_system_serves_merging_stuck_and_each_kind_of_waiting() {
         &world,
         waiting,
         &[
-            Event::MainMerged { commit: sha("b") },
+            Event::MainMerged {
+                commit: sha("b"),
+                carried: false,
+            },
             Event::Checked {
                 job: JobId(6),
                 commit: sha("b"),

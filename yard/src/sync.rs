@@ -27,7 +27,7 @@ use crate::store::{
 use crate::types::{IssueNumber, TicketId, Timestamp};
 
 #[derive(Debug, thiserror::Error)]
-pub enum SyncError {
+pub(crate) enum SyncError {
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
@@ -45,17 +45,17 @@ impl From<SyncError> for crate::conductor::ConductorError {
 
 /// What one poll did, for its tests and its log.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct Polled {
+pub(crate) struct Polled {
     /// Tickets made from new issues.
-    pub made: Vec<TicketId>,
+    pub(crate) made: Vec<TicketId>,
     /// Topics opened with outside comments.
-    pub topics: Vec<i64>,
+    pub(crate) topics: Vec<i64>,
     /// Tickets asked to close `quiet`.
-    pub quiet: Vec<TicketId>,
+    pub(crate) quiet: Vec<TicketId>,
 }
 
 /// Text as it reads once it has gone through the redactor.
-pub type Clean<'a> = &'a dyn Fn(&str) -> String;
+pub(crate) type Clean<'a> = &'a dyn Fn(&str) -> String;
 
 /// Read `repo`'s issues changed since the last poll and bring each into
 /// the store; then end every `issue` hold of `repo` whose issue closed.
@@ -63,7 +63,7 @@ pub type Clean<'a> = &'a dyn Fn(&str) -> String;
 /// `go_on` is asked before each issue: once it answers no, as when launching
 /// is paused, the poll stops there with its place saved, and the next one
 /// goes on from it.
-pub fn poll(
+pub(crate) fn poll(
     store: &Store,
     config: &Config,
     github: &dyn GitHub,
@@ -132,10 +132,18 @@ pub fn poll(
     if let Some(cursor) = cursor {
         store.set_poll_since(repo, &cursor, label)?;
     }
-    if let Some(import) = &import {
-        store.end_import(repo, import)?;
-    }
+    let redacted = match &import {
+        Some(import) => redact_imported(store, settings, github, repo, import, clean, go_on)
+            .and_then(|done| {
+                if done {
+                    store.end_import(repo, import)?;
+                }
+                Ok(())
+            }),
+        None => Ok(()),
+    };
     if !go_on() {
+        redacted?;
         return Ok(polled);
     }
     store.end_issue_holds(|named, issue| -> Result<bool, SyncError> {
@@ -145,7 +153,80 @@ pub fn poll(
         Ok(github.issue_state(repo, issue)? == IssueState::Closed)
     })?;
     polled.quiet = quiet_close(store, settings, github, repo)?;
+    redacted?;
     Ok(polled)
+}
+
+/// Write the redacted title and body to each issue of `import` that still
+/// reads as the import took it, where redaction changes that text (move.md,
+/// section 5). The listing leaves out an issue nobody touched, so this reads
+/// the tickets instead. An edited issue is left to the poll and publish.
+///
+/// `false` when `go_on` stopped it. An issue that fails leaves the others to
+/// be done, and its error is returned after them. A rate limit ends the pass
+/// at once. Either way the import stays for the next poll.
+fn redact_imported(
+    store: &Store,
+    settings: &Repo,
+    github: &dyn GitHub,
+    repo: &str,
+    import: &IssueImport,
+    clean: Clean<'_>,
+    go_on: &dyn Fn() -> bool,
+) -> Result<bool, SyncError> {
+    let mut failed = None;
+    for ticket in store.public_issue_tickets_since(repo, import.began)? {
+        if !go_on() {
+            return Ok(false);
+        }
+        match redact_issue(store, settings, github, repo, &ticket, clean) {
+            Ok(()) => {}
+            Err(error @ SyncError::Port(PortError::RateLimited { .. })) => return Err(error),
+            Err(error) => failed = failed.or(Some(error)),
+        }
+    }
+    failed.map_or(Ok(true), Err)
+}
+
+/// [`redact_imported`] for one ticket's issue.
+fn redact_issue(
+    store: &Store,
+    settings: &Repo,
+    github: &dyn GitHub,
+    repo: &str,
+    ticket: &Ticket,
+    clean: Clean<'_>,
+) -> Result<(), SyncError> {
+    let Some(issue) = ticket.github_issue else {
+        return Ok(());
+    };
+    if returned(store, ticket.id)? {
+        return Ok(());
+    }
+    let Some(before) = store.published(ticket.id)? else {
+        return Ok(());
+    };
+    let (title, body) = (clean(&before.title), clean(&before.body));
+    if title == before.title && body == before.body {
+        return Ok(());
+    }
+    let remote = github.polled_issue(repo, issue)?;
+    if skipped(settings, &remote.issue.labels) {
+        return Ok(());
+    }
+    let remote = unmarked(github, repo, &remote)?.0.issue;
+    if !fenced(settings, &remote.labels) {
+        return Ok(());
+    }
+    let write = IssueWrite {
+        title: (remote.title == before.title && title != before.title).then_some(title),
+        body: (remote.body == before.body && body != before.body).then_some(body),
+        ..IssueWrite::default()
+    };
+    if !write.is_empty() {
+        github.write_issue(repo, issue, &write)?;
+    }
+    Ok(())
 }
 
 /// The import already has all of `listed`: it was last updated before the
@@ -222,7 +303,7 @@ fn poll_issue(
 /// met, at most once a day a ticket; when an ask fails nothing closes on
 /// this pass. A ticket with a close already asked for, and one whose issue
 /// is outside the fence or skipped, is left alone.
-pub fn quiet_close(
+pub(crate) fn quiet_close(
     store: &Store,
     settings: &Repo,
     github: &dyn GitHub,
@@ -908,7 +989,7 @@ fn write_back(
 /// ticket since yard last wrote it. Before it writes a title or body it
 /// reads the issue: text on GitHub that yard did not write is kept in the
 /// archive first, as the poll keeps it.
-pub fn publish(
+pub(crate) fn publish(
     store: &Store,
     config: &Config,
     github: &dyn GitHub,
@@ -1112,6 +1193,9 @@ fn publish_changes(
     }
     Ok(())
 }
+
+mod milestones;
+pub use milestones::{Told, retire_milestones};
 
 #[cfg(test)]
 mod tests;

@@ -125,6 +125,7 @@ impl Conductor<'_> {
             let mut ran = None;
             let reached = others.on_host(&check.host, &check.name, &mut |git, jobs| {
                 let there = Conductor {
+                    told_main_red: Default::default(),
                     store: self.store,
                     code_host: self.code_host,
                     jobs,

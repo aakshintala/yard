@@ -21,7 +21,7 @@ use crate::ui::Fit as _;
 use crate::ui::icons::{CLOSE, RETRY, TARGET, mark};
 
 /// The side of an image's chip, in points.
-pub const SIDE: f32 = 56.0;
+pub(crate) const SIDE: f32 = 56.0;
 /// The longest side a thumbnail is decoded at: [`SIDE`] at three pixels to the point.
 const DECODE_SIDE: f32 = SIDE * 3.0;
 /// The most thumbnails held: the files of a few drafts.
@@ -39,19 +39,19 @@ thread_local! {
 }
 
 /// Forgets the thumbnails, as a new state starts with its copies kept in `dir`.
-pub fn start(dir: Option<PathBuf>) {
+pub(crate) fn start(dir: Option<PathBuf>) {
     DIR.with(|d| *d.borrow_mut() = dir);
     HELD.with(|h| h.borrow_mut().clear());
 }
 
 /// Whether a file of this name is drawn as a thumbnail: PNG, JPEG, GIF, WebP or HEIC.
-pub fn is_image(name: &str) -> bool {
+pub(crate) fn is_image(name: &str) -> bool {
     name.rsplit_once('.')
         .is_some_and(|(_, ext)| KINDS.iter().any(|k| k.eq_ignore_ascii_case(ext)))
 }
 
 /// Where a thumbnail stands.
-pub enum Thumb {
+pub(crate) enum Thumb {
     /// Being read and decoded: the square draws empty until it lands.
     Reading,
     Ready(rune::Pixels),
@@ -76,7 +76,7 @@ fn image_id(dir: Option<&Path>, kept: &str) -> ImageId {
 }
 
 /// The thumbnail of `a`, asked of the cache the first time.
-pub fn of(a: &Attached) -> Thumb {
+pub(crate) fn of(a: &Attached) -> Thumb {
     if !is_image(&a.name) {
         return Thumb::Not;
     }
@@ -155,7 +155,7 @@ fn round(svg: &'static rune::Icon, name: String, side: f32, corner: bool, k: &Ki
 /// read), with `status` over its foot while it uploads or failed, Retry over it when it failed
 /// and the box is not sending, and the remove control on its corner.
 #[allow(clippy::too_many_arguments)]
-pub fn chip(
+pub(crate) fn chip(
     a: &Attached,
     i: usize,
     to: Target,

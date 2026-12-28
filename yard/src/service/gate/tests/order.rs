@@ -6,6 +6,100 @@ use crate::ports::clock::fake::FakeClock;
 use crate::ports::job_runner::CheckCommand;
 use crate::types::Priority;
 
+#[test]
+fn waiting_builds_share_queue_refresh_reads() {
+    fn measure(waiters: usize) -> usize {
+        let slots = Arc::new(BuildSlots::new(1));
+        slots.reserve("holder", None);
+        slots.set_refresh(Duration::from_millis(200));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let mut threads = Vec::new();
+        for n in 0..waiters {
+            let slots = slots.clone();
+            let reads = reads.clone();
+            threads.push(std::thread::spawn(move || {
+                slots.take_refreshing_marked(
+                    &format!("waiter-{n}"),
+                    Duration::from_millis(1100),
+                    &need("small", 0, 0),
+                    &|_| {},
+                    &mut || false,
+                    &mut |_| {
+                        reads.fetch_add(1, Ordering::SeqCst);
+                        false
+                    },
+                    &mut |_| None,
+                )
+            }));
+        }
+        slots.until(|taken| taken.queued == waiters);
+        for thread in threads {
+            let _ = thread.join().unwrap();
+        }
+        reads.load(Ordering::SeqCst)
+    }
+    let one = measure(1);
+    let count = measure(8);
+    assert!(one > 0, "the single waiter did not refresh");
+    assert!(count <= 64, "eight waiters made {count} refresh reads");
+    assert!(
+        count <= 8 * (one + 2),
+        "one waiter made {one} reads, eight made {count}"
+    );
+}
+
+/// A stalled reader must not stop everyone else's refreshes.
+#[test]
+fn another_waiter_refreshes_when_a_reader_stalls() {
+    let slots = Arc::new(BuildSlots::new(1));
+    slots.reserve("holder", None);
+    slots.set_refresh(Duration::from_millis(40));
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let first_slots = slots.clone();
+    let first = std::thread::spawn(move || {
+        let mut blocked = false;
+        first_slots.take_refreshing_marked(
+            "first",
+            Duration::from_millis(800),
+            &need("small", 0, 0),
+            &|_| {},
+            &mut || false,
+            &mut |_| {
+                if !blocked {
+                    blocked = true;
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                }
+                false
+            },
+            &mut |_| None,
+        )
+    });
+    started_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let (refreshed_tx, refreshed_rx) = std::sync::mpsc::channel();
+    let second_slots = slots.clone();
+    let second = std::thread::spawn(move || {
+        second_slots.take_refreshing_marked(
+            "second",
+            Duration::from_millis(800),
+            &need("small", 0, 0),
+            &|_| {},
+            &mut || false,
+            &mut |_| {
+                let _ = refreshed_tx.send(());
+                false
+            },
+            &mut |_| None,
+        )
+    });
+    let refreshed = refreshed_rx.recv_timeout(Duration::from_secs(2));
+    release_tx.send(()).unwrap();
+    let _ = first.join().unwrap();
+    let _ = second.join().unwrap();
+    assert!(refreshed.is_ok(), "a stalled reader stopped refreshes");
+}
+
 /// `count` slots whose places are timed by a clock the test moves.
 fn timed(count: u32) -> (Arc<BuildSlots>, Arc<FakeClock>) {
     let slots = Arc::new(BuildSlots::new(count));
@@ -392,6 +486,25 @@ fn an_absent_merge_check_keeps_the_slot_from_an_older_build() {
     slots.free_key("x");
     assert_eq!(ask(&slots, "older", &check()), QUEUED);
     assert_eq!(ask(&slots, "merge", &merge), Ok(1));
+}
+
+#[test]
+fn an_ineligible_queued_merge_check_does_not_hold_a_free_slot() {
+    let slots = Arc::new(BuildSlots::new(2));
+    let limited = Need {
+        builds: Some(1),
+        ..need("limited", 0, 0)
+    };
+    slots.reserve_with("holder", None, limited.clone());
+    let merge = Need {
+        first: true,
+        ..limited
+    };
+    let waiter = waiting(&slots, "merge", merge, 1);
+    let result = ask(&slots, "other", &need("other", 0, 0));
+    slots.withdraw("merge");
+    waiter.join().unwrap().unwrap_err();
+    assert_eq!(result, Ok(2));
 }
 
 #[test]

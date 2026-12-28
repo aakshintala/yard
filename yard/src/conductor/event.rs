@@ -613,8 +613,18 @@ pub enum Event {
     },
     /// The PR conflicted with main at the CI wait or the merge step, and
     /// merging main into the branch made `commit`, the new head.
+    ///
+    /// `carried`: the merge was clean, git made it onto the pushed head the
+    /// local check passed on, and the repo's `ci_covers_check_on` names the
+    /// ticket's host, so that pass stands for `commit` and no local check
+    /// runs; CI still checks it (pipeline.md, `wait_ci`). False in records
+    /// from before it.
     #[serde(rename = "wait_ci.merged_main")]
-    MainMerged { commit: CommitSha },
+    MainMerged {
+        commit: CommitSha,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        carried: bool,
+    },
     /// A clean first-push workflow merge carries a passed local check from
     /// `before` to `commit`; CI still checks the resulting PR head.
     #[serde(rename = "workflow_merge.check_carried")]
@@ -758,6 +768,8 @@ pub enum Event {
     /// test, `format:<file>` or `lint:<lint>`, else `check` or `timeout`. A
     /// local check on `commit` that fails on one of them again goes to the
     /// repair, with no second merge of main (t-1226).
+    /// `carried` is as [`Event::MainMerged`]'s; here CI had failed, so it
+    /// also needs `skip_check_after_ci_failed`.
     #[serde(rename = "wait_ci.merged_main_before_rerun")]
     MainMergedBeforeRerun {
         commit: CommitSha,
@@ -765,6 +777,8 @@ pub enum Event {
         failed: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         check_failed: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        carried: bool,
     },
     /// `test` failed on `commit` and passed when rerun: in CI (`source` and
     /// `host` both `ci`) or in the local check on the conductor's `host`
@@ -1602,16 +1616,16 @@ pub enum Event {
 /// provider it draws on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listed {
-    pub model: String,
-    pub provider: String,
+    pub(crate) model: String,
+    pub(crate) provider: String,
 }
 
 /// An entry a pick compared with its equals: the entry as `<model>[:<effort>]`
 /// and its subscription's pace in hundredths, so 110 is 1.1.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Paced {
-    pub model: String,
-    pub pace_pct: i64,
+    pub(crate) model: String,
+    pub(crate) pace_pct: i64,
 }
 
 /// Why an overlap wait ended (`merge.overlap_done`).
@@ -1629,7 +1643,7 @@ pub enum OverlapDone {
 }
 
 impl OverlapDone {
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             OverlapDone::Merged => "merged",
             OverlapDone::Closed => "closed",
@@ -1642,16 +1656,16 @@ impl OverlapDone {
 /// An entry a pick passed over, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Skipped {
-    pub model: String,
-    pub why: String,
+    pub(crate) model: String,
+    pub(crate) why: String,
 }
 
 /// The node an event is of and the outcome it records, as stored beside its
 /// payload (`docs/design/pipeline.md`, "How the position is derived").
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Mark {
-    pub node: String,
-    pub outcome: &'static str,
+pub(crate) struct Mark {
+    pub(crate) node: String,
+    pub(crate) outcome: &'static str,
 }
 
 /// The default pipeline's `review` node that runs `kind`: the code review
@@ -1679,7 +1693,7 @@ pub fn names_decision(ruling: &str) -> bool {
 impl Event {
     /// The default pipeline's `job` node this event is the result of, by
     /// its brief; `None` for an event no job node writes.
-    pub fn default_job_node(&self) -> Option<&'static str> {
+    pub(crate) fn default_job_node(&self) -> Option<&'static str> {
         match self {
             Event::QuestionsAsked { .. } => Some("questions"),
             Event::Diagnosed { .. } => Some("diagnose"),
@@ -1695,7 +1709,7 @@ impl Event {
     /// The default pipeline's node this event is of, and the outcome its
     /// name implies; `None` for an event no node writes as its result. A
     /// stored event with no `node` reads as this.
-    pub fn mark(&self) -> Option<Mark> {
+    pub(crate) fn mark(&self) -> Option<Mark> {
         let mark = |node: &str, outcome| {
             Some(Mark {
                 node: node.to_string(),

@@ -110,12 +110,12 @@ impl From<&Ticket> for Shape {
 
 impl Shape {
     /// The same ticket on `pipeline`.
-    pub fn on(self, pipeline: &'static Pipeline) -> Shape {
+    pub(crate) fn on(self, pipeline: &'static Pipeline) -> Shape {
         Shape { pipeline, ..self }
     }
 
     /// The same ticket under `limits`.
-    pub fn under(self, limits: Limits) -> Shape {
+    pub(crate) fn under(self, limits: Limits) -> Shape {
         Shape { limits, ..self }
     }
 }
@@ -622,7 +622,7 @@ pub(super) fn failed_checks(facts: &Facts, checks: &[Check]) -> (Option<String>,
 /// and then the first line of its text when `first_line` gives one, and a
 /// line saying so when the round limit is reached too. The conductor places
 /// the park with no text and adds each finding's from the store.
-pub fn stuck_seen(
+pub(crate) fn stuck_seen(
     shape: Shape,
     facts: &Facts,
     first_line: impl Fn(FindingId) -> Option<String>,
@@ -648,7 +648,7 @@ pub fn stuck_seen(
 /// line of text>`, one line per unanswered `spec_gap` finding. The position
 /// knows neither the asked role nor the text; the conductor adds both from
 /// the store, and compares the bare form to tell the park still holds.
-pub fn spec_gap_seen(
+pub(crate) fn spec_gap_seen(
     facts: &Facts,
     role: Option<&str>,
     first_line: impl Fn(FindingId) -> Option<String>,
@@ -677,7 +677,7 @@ pub fn spec_gap_seen(
 /// `environment for <role>: [<id>] <first line of text>`, one line per open
 /// `environment` finding. As with [`spec_gap_seen`], the conductor adds the
 /// role and the text from the store, then what yard knows of the verify.
-pub fn environment_seen(
+pub(crate) fn environment_seen(
     facts: &Facts,
     role: Option<&str>,
     first_line: impl Fn(FindingId) -> Option<String>,

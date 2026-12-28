@@ -31,7 +31,7 @@ use crate::update_helper::{
 use crate::worker::protocol::Message;
 
 /// What yardd keeps to use the hosts' update helpers.
-pub struct Helpers {
+pub(crate) struct Helpers {
     inner: Mutex<Inner>,
 }
 
@@ -121,12 +121,12 @@ impl Helpers {
     }
 
     /// The helper of yardd's own host.
-    pub fn own(&self) -> Helper {
+    pub(crate) fn own(&self) -> Helper {
         self.lock().own.clone()
     }
 
     /// The build this yardd is of, as [`running_build`] names it.
-    pub fn build(&self) -> Option<String> {
+    pub(crate) fn build(&self) -> Option<String> {
         self.lock().build.clone()
     }
 
@@ -136,7 +136,7 @@ impl Helpers {
     /// process. A refused `previous` has no fallback on this host: an
     /// install would keep a store the old build may refuse. [`super::Watch`]
     /// ends the deploy instead.
-    pub fn request_own(&self, request: &str, action: &Action) -> Result<(), String> {
+    pub(crate) fn request_own(&self, request: &str, action: &Action) -> Result<(), String> {
         self.own().request(request, action)
     }
 
@@ -185,12 +185,12 @@ impl Helpers {
     }
 
     /// The last answer of yardd's own host's helper.
-    pub fn own_answer(&self) -> Result<Answer, String> {
+    pub(crate) fn own_answer(&self) -> Result<Answer, String> {
         self.own().answer()
     }
 
     /// The build yardd's own host's helper keeps from before the running one.
-    pub fn build_before(&self) -> Result<Option<BuildBefore>, String> {
+    pub(crate) fn build_before(&self) -> Result<Option<BuildBefore>, String> {
         self.own().build_before()
     }
 
@@ -198,7 +198,7 @@ impl Helpers {
     /// last answer: minutes, for a download. An install restarts the worker
     /// and so ends as [`PortError::HostDown`]; the same order asked again,
     /// once the worker is back, gives the answer and does nothing twice.
-    pub fn ask_host(
+    pub(crate) fn ask_host(
         &self,
         workers: &Workers,
         host: &str,
@@ -280,7 +280,7 @@ impl Helpers {
 
     /// A read-only GitHub token for a helper's fetch from yard's own repo:
     /// `kept`, the one a deploy recorded, else the config's.
-    pub fn token(
+    pub(crate) fn token(
         &self,
         config: &Config,
         tokens: &TokenCache,
@@ -396,7 +396,7 @@ impl Helpers {
     /// refusal says besides. `last` is the answer of its helper that the
     /// worker reports. When that ended this very order, none is sent: the
     /// host stays out, and the chief, or the owner with none, is told once.
-    pub fn refusing(
+    pub(crate) fn refusing(
         &self,
         config: &Config,
         store: &Store,

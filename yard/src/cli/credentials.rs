@@ -88,7 +88,7 @@ pub(super) fn token(
 /// Anything else, and `store` and `erase`, get no output, so git falls
 /// through and gets no token. With no config (`repos` is `None`), on a host
 /// that reaches `yardd` by its URL alone, `yardd` says which repos it has.
-pub fn credential(
+pub(crate) fn credential(
     action: &str,
     input: &str,
     repos: Option<&BTreeMap<String, crate::config::Repo>>,
