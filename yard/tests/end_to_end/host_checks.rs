@@ -220,6 +220,17 @@ fn a_host_check_waits_for_its_named_ci_check() {
     conductor.run(ticket).unwrap();
     assert!(mac.checks().is_empty());
     assert_eq!(retakes.get(), before);
+    // GitHub can return matching entries in either order.
+    let mut reverse = FakeCodeHost::snapshot(&pushed, CheckState::Passed);
+    reverse.checks.push(
+        FakeCodeHost::snapshot(&pushed, CheckState::Pending)
+            .checks
+            .remove(0),
+    );
+    world.code_host.set_pr(PrNumber(1), reverse).unwrap();
+    conductor.run(ticket).unwrap();
+    assert!(mac.checks().is_empty());
+    assert_eq!(retakes.get(), before);
     let mut snapshot = FakeCodeHost::snapshot(&pushed, CheckState::Passed);
     let mut other = snapshot.checks[0].clone();
     other.name = "other".into();
@@ -488,6 +499,170 @@ fn a_host_check_still_running_is_adopted_without_a_new_checkout() {
     assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
     assert_eq!(mac.git.scratched().len(), 1, "checked out again");
     assert_eq!(mac.checks().len(), 1, "started again");
+}
+
+/// A started check is adopted even if its CI dependency becomes pending.
+#[test]
+fn a_running_gated_check_is_adopted_when_ci_is_pending() {
+    let world = World::new();
+    let mac = Mac::new();
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    world.code_host.open_with(CheckState::Pending);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let mut conductor = checked_on(&world, &mac, "test-host");
+    conductor.repo_mut().host_checks[0].after = Some("ci".into());
+    conductor.run(ticket).unwrap();
+    let pushed = world.git.pushed().last().unwrap().clone();
+    let mut snapshot = FakeCodeHost::snapshot(&pushed, CheckState::Passed);
+    let mut other = FakeCodeHost::snapshot(&pushed, CheckState::Pending)
+        .checks
+        .remove(0);
+    other.name = "other".into();
+    snapshot.checks.push(other);
+    world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
+    mac.jobs.fail_next_wait(|| {});
+    assert!(conductor.run(ticket).is_err());
+    assert_eq!(mac.checks().len(), 1);
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot(&pushed, CheckState::Pending),
+        )
+        .unwrap();
+    assert_eq!(
+        conductor.run(ticket).unwrap().outcome,
+        Outcome::Wait {
+            step: Step::WaitCi,
+            on: Wait::ChecksPending
+        }
+    );
+    assert_eq!(mac.checks().len(), 1, "started again");
+    assert_eq!(mac.git.scratched().len(), 1, "checked out again");
+    assert!(
+        world
+            .store
+            .unfinished_job(ticket, JobKind::Check)
+            .unwrap()
+            .is_none(),
+        "the running job was not adopted while CI was pending"
+    );
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot(&pushed, CheckState::Passed),
+        )
+        .unwrap();
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert_eq!(
+        mac.checks().len(),
+        1,
+        "the adopted result did not leave a receipt"
+    );
+}
+
+/// A running check must never supply a receipt for another check on its host.
+#[test]
+fn two_checks_on_one_host_adopt_only_the_running_check() {
+    for gated_first in [true, false] {
+        let world = World::new();
+        let mac = Mac::new();
+        world.git.set_changed_paths(&["app/Sources/View.swift"]);
+        world.code_host.open_with(CheckState::Pending);
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let mut conductor = checked_on(&world, &mac, "test-host");
+        let gated = HostCheck {
+            name: "ios".into(),
+            command: "gated command".into(),
+            after: Some("ci".into()),
+            ..macos()
+        };
+        conductor.repo_mut().host_checks = if gated_first {
+            vec![gated, macos()]
+        } else {
+            vec![macos(), gated]
+        };
+        mac.jobs.fail_next_wait(|| {});
+        assert!(conductor.run(ticket).is_err());
+        assert_eq!(mac.checks().len(), 1);
+        assert_eq!(
+            conductor.run(ticket).unwrap().outcome,
+            Outcome::Wait {
+                step: Step::WaitCi,
+                on: Wait::ChecksPending
+            }
+        );
+        assert_eq!(
+            mac.checks().len(),
+            1,
+            "gated check started or running check restarted"
+        );
+        let pushed = world.git.pushed().last().unwrap().clone();
+        world
+            .code_host
+            .set_pr(
+                PrNumber(1),
+                FakeCodeHost::snapshot(&pushed, CheckState::Passed),
+            )
+            .unwrap();
+        assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+        let checks = mac.checks();
+        assert_eq!(checks.len(), 2, "both distinct checks must run");
+        assert!(format!("{:?}", checks[1].command).contains("gated command"));
+    }
+}
+
+/// A pre-upgrade job with no identity cannot be credited to an arbitrary
+/// one of two checks on the same host.
+#[test]
+fn an_ambiguous_legacy_host_check_is_stopped_and_checked_again() {
+    let (world, path) = world_on_file("ambiguous-host-check");
+    let mac = Mac::new();
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    world.code_host.open_with(CheckState::Pending);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let mut conductor = checked_on(&world, &mac, "test-host");
+    let gated = HostCheck {
+        name: "ios".into(),
+        command: "gated command".into(),
+        after: Some("ci".into()),
+        ..macos()
+    };
+    conductor.repo_mut().host_checks = vec![gated, macos()];
+    mac.jobs.fail_next_wait(|| {});
+    assert!(conductor.run(ticket).is_err());
+    let job = world
+        .store
+        .unfinished_job(ticket, JobKind::Check)
+        .unwrap()
+        .unwrap();
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute("UPDATE jobs SET producer = NULL WHERE id = ?1", [job.id.0])
+        .unwrap();
+    assert_eq!(
+        conductor.run(ticket).unwrap().outcome,
+        Outcome::Wait {
+            step: Step::WaitCi,
+            on: Wait::ChecksPending
+        }
+    );
+    assert_eq!(mac.checks().len(), 2, "the ungated check must run afresh");
+    let pushed = world.git.pushed().last().unwrap().clone();
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot(&pushed, CheckState::Passed),
+        )
+        .unwrap();
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert_eq!(
+        mac.checks().len(),
+        3,
+        "the gated check still needs its own run"
+    );
 }
 
 /// A host check still running on an earlier head is stopped before the
