@@ -36,12 +36,12 @@ impl QuotaReading {
     /// Whether the reading keeps its provider out at `now`: `depleted`
     /// with a reset still to come. A `depleted` reading with no reset holds
     /// until another reading replaces it.
-    pub fn out_at(&self, now: Timestamp) -> bool {
+    pub(crate) fn out_at(&self, now: Timestamp) -> bool {
         self.status == "depleted" && self.resets_at.is_none_or(|reset| reset > now)
     }
 
     /// Why the provider is out, as a pick and an alert name it.
-    pub fn why(&self) -> String {
+    pub(crate) fn why(&self) -> String {
         match self.resets_at {
             Some(reset) => format!(
                 "{} depleted until {}",
@@ -117,7 +117,7 @@ impl Store {
     }
 
     /// Set the `[quota]` keys a condition's detail reads readings with.
-    pub fn with_quota(mut self, quota: crate::config::Quota) -> Store {
+    pub(crate) fn with_quota(mut self, quota: crate::config::Quota) -> Store {
         self.quota = quota;
         self
     }
@@ -134,7 +134,7 @@ impl Store {
     /// As [`Store::set_feed_readings`], but the feed rows of the providers
     /// `spared` names stand: their `<id>` and `<id>#<key>` rows, from the
     /// last read that could read them (models.md, section 2).
-    pub fn set_feed_readings_sparing(
+    pub(crate) fn set_feed_readings_sparing(
         &self,
         readings: &[QuotaReading],
         spared: &[String],
@@ -188,7 +188,7 @@ impl Store {
     /// `quota_key` when the feed lists it, else of the provider's tightest
     /// limit. `None` with no fresh feed reading, or one whose reset is
     /// past.
-    pub fn feed_reset(
+    pub(crate) fn feed_reset(
         &self,
         provider: &str,
         quota_key: Option<&str>,
@@ -209,7 +209,7 @@ impl Store {
     }
 
     /// Whether any ticket is open: the feed is read only then.
-    pub fn any_ticket_open(&self) -> Result<bool, StoreError> {
+    pub(crate) fn any_ticket_open(&self) -> Result<bool, StoreError> {
         let open = super::text(&super::TicketState::Open)?;
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM tickets WHERE state = ?1)",
@@ -224,7 +224,7 @@ impl Store {
     /// the provider's `min_left`), those `critical`, and those known to
     /// have room, with the paces of their limits. A feed reading older than
     /// `max_age_minutes` is `unknown`, as is any status but the four.
-    pub fn quota_view(&self, quota: &crate::config::Quota) -> Result<QuotaView, StoreError> {
+    pub(crate) fn quota_view(&self, quota: &crate::config::Quota) -> Result<QuotaView, StoreError> {
         let now = self.now();
         let mut view = QuotaView::default();
         for reading in self.quota_readings()? {
@@ -285,31 +285,31 @@ fn stale(reading: &QuotaReading, now: Timestamp, quota: &crate::config::Quota) -
 /// One provider's line of the model measures on `GET /api/system`
 /// (`docs/design/models.md`, section 5) over a window.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ProviderMeasure {
-    pub provider: String,
+pub(crate) struct ProviderMeasure {
+    pub(crate) provider: String,
     /// Jobs started on the provider: one per job, by its latest
     /// `job.model_picked`.
-    pub started: u32,
+    pub(crate) started: u32,
     /// Of those, the fallbacks ([`is_fallback`]).
-    pub fallbacks: u32,
+    pub(crate) fallbacks: u32,
     /// Tokens those jobs used, input plus output, as their rows record.
-    pub tokens: i64,
+    pub(crate) tokens: i64,
     /// Jobs on the provider that failed on its limit: a `job.retried` with
     /// rule `quota`.
-    pub limit_failures: u32,
+    pub(crate) limit_failures: u32,
 }
 
 /// `model_moves` of the model measures (section 5, D-184-1): `yard unpark
 /// --model` moves over a window and what came of them.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ModelMoves {
+pub(crate) struct ModelMoves {
     /// `unparked` records in the window that carry a `model`.
-    pub moves: u32,
+    pub(crate) moves: u32,
     /// The tickets they moved.
-    pub tickets: u32,
+    pub(crate) tickets: u32,
     /// Of those tickets, how many merged after their last move in the
     /// window with no `parked` between.
-    pub merged_clean: u32,
+    pub(crate) merged_clean: u32,
 }
 
 /// Whether the `job.model_picked` of `payload` is a fallback: it passed an
@@ -327,7 +327,10 @@ pub(super) fn is_fallback(payload: &serde_json::Value) -> bool {
 impl Store {
     /// Per provider, the picks, fallbacks, tokens and limit failures of the
     /// jobs started since `since`, by provider name.
-    pub fn provider_measures(&self, since: Timestamp) -> Result<Vec<ProviderMeasure>, StoreError> {
+    pub(crate) fn provider_measures(
+        &self,
+        since: Timestamp,
+    ) -> Result<Vec<ProviderMeasure>, StoreError> {
         use std::collections::BTreeMap;
         let mut statement = self.conn.prepare(
             "SELECT payload FROM events WHERE name = 'job.model_picked' AND at >= ?1
@@ -394,7 +397,10 @@ impl Store {
     /// before the window counts from its start, and one still open to now.
     /// Nothing counts before `condition_spans` was added or last pruned,
     /// as in [`Store::wait_report`].
-    pub fn quota_waited_minutes(&self, since: Timestamp) -> Result<Vec<(String, i64)>, StoreError> {
+    pub(crate) fn quota_waited_minutes(
+        &self,
+        since: Timestamp,
+    ) -> Result<Vec<(String, i64)>, StoreError> {
         let added: i64 = self.conn.query_row(
             "SELECT applied_at FROM migrations WHERE name = ?1",
             [super::conditions::SPANS_MIGRATION],
@@ -433,7 +439,7 @@ impl Store {
     /// `model_moves` since `since`: each `unparked` that carries a `model`,
     /// and of the tickets moved, those that merged after their last move
     /// with no further park: `yard unpark --model` writes the `model`.
-    pub fn model_moves(&self, since: Timestamp) -> Result<ModelMoves, StoreError> {
+    pub(crate) fn model_moves(&self, since: Timestamp) -> Result<ModelMoves, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT ticket_id, seq FROM events WHERE name = ?1 AND at >= ?2
                AND json_type(payload, '$.model') = 'text'

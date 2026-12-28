@@ -15,49 +15,49 @@ use super::{Device, State};
 use crate::platform::From;
 
 /// An icon's size, in points.
-pub const ICON: f32 = 22.0;
+pub(crate) const ICON: f32 = 22.0;
 /// The least width and height of a control in the box, in points.
-pub const TARGET: f32 = 44.0;
+pub(crate) const TARGET: f32 = 44.0;
 /// The height of the capsule at rest, in points.
 const RESTING: f32 = 51.0;
 /// The share of the screen's height the focused text field grows to.
 const TALLEST: f32 = 0.4;
 /// The key of the + menu, its trigger and its surface (`attach-menu-menu`).
-pub const MENU: &str = "attach-menu";
+pub(crate) const MENU: &str = "attach-menu";
 
 /// The box's state as the screens draw it (`Device::boxed`).
 #[derive(Clone, Copy, Default)]
-pub struct Focus {
+pub(crate) struct Focus {
     /// The box that is focused: drawn as the card.
-    pub on: Option<Target>,
+    pub(crate) on: Option<Target>,
     /// The box whose + menu is open.
-    pub menu: Option<Target>,
+    pub(crate) menu: Option<Target>,
     /// The window's height, in points.
-    pub tall: f32,
+    pub(crate) tall: f32,
 }
 
 /// What the screen hands the box.
-pub struct Parts {
-    pub to: Target,
+pub(crate) struct Parts {
+    pub(crate) to: Target,
     /// The text field, sized by [`area`] and keyed `field_key`.
-    pub field: El,
-    pub field_key: &'static str,
+    pub(crate) field: El,
+    pub(crate) field_key: &'static str,
     /// The field's name, read for the line that stands for it while the box is not focused.
-    pub label: &'static str,
+    pub(crate) label: &'static str,
     /// The draft's text.
-    pub text: String,
+    pub(crate) text: String,
     /// The draft holds text or a file.
-    pub full: bool,
+    pub(crate) full: bool,
     /// Send would send now.
-    pub ready: bool,
+    pub(crate) ready: bool,
     /// Send's key, and its name.
-    pub send_key: &'static str,
-    pub send_label: &'static str,
+    pub(crate) send_key: &'static str,
+    pub(crate) send_label: &'static str,
     /// The draft is being sent: nothing is attached meanwhile.
-    pub sending: bool,
-    pub chips: Option<El>,
+    pub(crate) sending: bool,
+    pub(crate) chips: Option<El>,
     /// The box holds an edit of a post: + is off, and Send is the word Save.
-    pub editing: bool,
+    pub(crate) editing: bool,
 }
 
 /// The text field as the box's state wants it: one line while not focused; while focused,
@@ -66,7 +66,7 @@ pub struct Parts {
 /// The keyboard's Return makes a new line and Send sends (app.md, Lists and quotes), so the
 /// field asks for a plain Return: Rune then shows the keyboard's default return key, not "send"
 /// (t-1141).
-pub fn area(field: TextArea, to: Target, device: &Device) -> TextArea {
+pub(crate) fn area(field: TextArea, to: Target, device: &Device) -> TextArea {
     let field = field
         .plain()
         .width(None)
@@ -85,7 +85,7 @@ pub fn area(field: TextArea, to: Target, device: &Device) -> TextArea {
 }
 
 /// The box: the capsule row, or the card while focused.
-pub fn view(p: Parts, device: &Device, k: &Kit) -> El {
+pub(crate) fn view(p: Parts, device: &Device, k: &Kit) -> El {
     let to = p.to;
     let focused = device.boxed.on == Some(to);
     let plus = plus(to, device.boxed.menu == Some(to), p.sending || p.editing, k);
@@ -252,7 +252,7 @@ fn within(st: &mut State, to: Target, on: bool) {
 }
 
 /// The + menu, over everything, while open: Photo and File reach the pickers.
-pub fn menu(st: &State, k: &Kit, layer: &mut Vec<El>) {
+pub(crate) fn menu(st: &State, k: &Kit, layer: &mut Vec<El>) {
     let Some(to) = st.plus else {
         return;
     };
@@ -277,7 +277,7 @@ pub fn menu(st: &State, k: &Kit, layer: &mut Vec<El>) {
 
 /// A thread's reply box. `ready` is whether Send would send now. Send sends the reply only: a
 /// picked option is answered by its card's own Send answer.
-pub fn reply(
+pub(crate) fn reply(
     t: &Thread,
     field: El,
     chips: Option<El>,
@@ -306,7 +306,7 @@ pub fn reply(
 
 /// The channel's new-thread box. A thread needs its first line, so files alone do not make
 /// Send ready, though they show it.
-pub fn channel(
+pub(crate) fn channel(
     c: &Channel,
     chips: Option<El>,
     hooks: compose::Hooks<State>,
@@ -337,7 +337,7 @@ pub fn channel(
 }
 
 /// The box whose focus hides the tab bar: the focused one, while it is the one on screen.
-pub fn hides_bar(st: &State) -> bool {
+pub(crate) fn hides_bar(st: &State) -> bool {
     st.device.phone && st.boxed.is_some() && st.boxed == super::narrow_target(st)
 }
 

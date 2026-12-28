@@ -30,14 +30,14 @@ use crate::types::{CommitSha, TicketId};
 /// owner question, or a push that goes through, closes each question an
 /// earlier `push.held` since the last `push.done` asked and that is still open,
 /// with a `closed` post by `yardd` saying the change was withdrawn.
-pub const PUSH_HELD: &str = "push.held";
+pub(crate) const PUSH_HELD: &str = "push.held";
 
 /// The event the conductor appends at `after_merge` before the `workflow_edit`
 /// park a close opens when the commit its save would push changes a workflow
 /// (parks.md section 3b): `commit` (the commit the save would have pushed),
 /// `reference` (`refs/yard/closed/<ticket>`) and `paths` (the workflow paths it
 /// changes).
-pub const CLOSE_HELD: &str = "close.held";
+pub(crate) const CLOSE_HELD: &str = "close.held";
 
 /// What `yardd` writes when it closes a `permissions:` question because the
 /// ticket's next push holds no `permissions:` change.
@@ -47,7 +47,8 @@ use super::workflow_question::APPROVE;
 
 /// Reads the head of `branch` of `repo` on the remote, as yardd with its own
 /// token: `None` when the branch is not there.
-pub type BranchHeads = Arc<dyn Fn(&str, &str) -> Result<Option<CommitSha>, String> + Send + Sync>;
+pub(crate) type BranchHeads =
+    Arc<dyn Fn(&str, &str) -> Result<Option<CommitSha>, String> + Send + Sync>;
 
 /// The ticket record and remote head observed before a release transaction.
 pub(crate) type WorkflowSnapshot = (Vec<EventRow>, Option<Result<Option<String>, String>>);
@@ -65,7 +66,7 @@ impl Store {
     /// a `permissions:` path is among them. The question is posted in the
     /// same transaction, once per held head: a pass that holds the same head
     /// again, since the last release, keeps the question it asked.
-    pub fn hold_push(
+    pub(crate) fn hold_push(
         &self,
         held: Held<'_>,
         commit: &CommitSha,
@@ -106,7 +107,7 @@ impl Store {
 
     /// Record, under the claim, that a close's save of `commit` to
     /// `reference` is held for a role because it changes `paths`.
-    pub fn hold_close(
+    pub(crate) fn hold_close(
         &self,
         held: Held<'_>,
         commit: &CommitSha,
@@ -122,7 +123,7 @@ impl Store {
     /// push holds no `permissions:` change, so nothing is left to approve
     /// (parks.md section 3b). An answer the owner gave one does not carry
     /// to a later park, which asks again.
-    pub fn withdraw_permissions(&self, ticket: TicketId) -> Result<(), StoreError> {
+    pub(crate) fn withdraw_permissions(&self, ticket: TicketId) -> Result<(), StoreError> {
         let rows = self.events(ticket)?;
         let since = rows
             .iter()
@@ -150,7 +151,7 @@ impl Store {
     /// held head, or the commit a close's save would have pushed, with the
     /// ref it goes to. Refused when the ticket's open park is not
     /// `workflow_edit`.
-    pub fn held_commit(&self, ticket: TicketId) -> Result<(CommitSha, String), StoreError> {
+    pub(crate) fn held_commit(&self, ticket: TicketId) -> Result<(CommitSha, String), StoreError> {
         let rows = self.events(ticket)?;
         let refused = |reason: String| StoreError::Refused { ticket, reason };
         let open = since_release(&rows);
@@ -471,20 +472,20 @@ impl Store {
 /// What `yard park bundle` hands the taker of a `workflow_edit` park
 /// (parks.md section 3b).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParkCommit {
+pub(crate) struct ParkCommit {
     /// The park's taker.
-    pub taker: String,
+    pub(crate) taker: String,
     /// The open park's own record: a release and a new park is another.
-    pub park_seq: i64,
+    pub(crate) park_seq: i64,
     /// The commit the runner bundles: the worktree's head for a held push,
     /// what a close saves for a held close.
-    pub outgoing: Outgoing,
+    pub(crate) outgoing: Outgoing,
     /// For a held push, the head `push.held` recorded: the bundle must hold
     /// it. `None` for a close, whose commit the runner makes from the
     /// worktree as it stands, as the close's save does.
-    pub held: Option<CommitSha>,
+    pub(crate) held: Option<CommitSha>,
     /// The ref the taker pushes the commit to.
-    pub reference: String,
+    pub(crate) reference: String,
 }
 
 impl Store {
@@ -496,7 +497,7 @@ impl Store {
     /// socket as `admin`. That ends per role, when the role has a live token
     /// bound to its own uid; then `admin` is the owner over SSH and gets
     /// only the owner's park.
-    pub fn park_commit(
+    pub(crate) fn park_commit(
         &self,
         ticket: TicketId,
         caller: &str,
@@ -574,7 +575,7 @@ impl Store {
     /// close's park (at `after_merge`) counts only once the close's commit is
     /// on its ref ([`Store::closed_push`]): its unpark checks nothing, so a
     /// role that pushed nothing gives a reason as for any park.
-    pub fn parked_workflow_edit(&self, ticket: TicketId) -> Result<bool, StoreError> {
+    pub(crate) fn parked_workflow_edit(&self, ticket: TicketId) -> Result<bool, StoreError> {
         let rows = self.events(ticket)?;
         let park = since_release(&rows)
             .iter()
@@ -595,7 +596,7 @@ impl Store {
     /// the park again and refuses unless it is the very park `park` was
     /// read from and `by` is still its taker, so a park released, moved or
     /// replaced while the runner built the bundle gives nothing.
-    pub fn record_park_bundle(
+    pub(crate) fn record_park_bundle(
         &self,
         ticket: TicketId,
         park: &ParkCommit,

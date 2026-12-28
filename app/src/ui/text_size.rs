@@ -14,17 +14,17 @@ use super::settings::{head, heading};
 use super::{Device, Screen, State};
 
 /// The steps, in percent of the device's own text size.
-pub const STEPS: [u32; 7] = [85, 100, 115, 130, 150, 175, 200];
+pub(crate) const STEPS: [u32; 7] = [85, 100, 115, 130, 150, 175, 200];
 /// Where the step is kept in the app's settings.
 const KEY: &str = "text-size";
 
 /// The step a device draws at until one is chosen: 115% on the Mac, 100% on iPhone.
-pub fn first(phone: bool) -> u32 {
+pub(crate) fn first(phone: bool) -> u32 {
     if phone { 100 } else { 115 }
 }
 
 /// The step kept in `prefs`, or the device's `first`.
-pub fn kept(prefs: &Prefs, first: u32) -> u32 {
+pub(crate) fn kept(prefs: &Prefs, first: u32) -> u32 {
     crate::prefs::get::<u32>(prefs, KEY)
         .filter(|s| STEPS.contains(s))
         .unwrap_or(first)
@@ -106,38 +106,38 @@ fn moved(now: u32, by: isize) -> Option<u32> {
 }
 
 /// Whether there is a step above `now`, and one below it: the Mac's Larger text and Smaller text.
-pub fn room(now: u32) -> (bool, bool) {
+pub(crate) fn room(now: u32) -> (bool, bool) {
     (moved(now, 1).is_some(), moved(now, -1).is_some())
 }
 
 /// Larger text: one step up; nothing at the top.
-pub fn larger(st: &mut State, _: &mut Tx) {
+pub(crate) fn larger(st: &mut State, _: &mut Tx) {
     if let Some(to) = moved(st.text_size, 1) {
         set(st, to);
     }
 }
 
 /// Smaller text: one step down; nothing at the bottom.
-pub fn smaller(st: &mut State, _: &mut Tx) {
+pub(crate) fn smaller(st: &mut State, _: &mut Tx) {
     if let Some(to) = moved(st.text_size, -1) {
         set(st, to);
     }
 }
 
 /// Actual size: the device's first step, which then follows any later change of it.
-pub fn actual(st: &mut State, _: &mut Tx) {
+pub(crate) fn actual(st: &mut State, _: &mut Tx) {
     st.text_size = st.device.text_size;
     st.unset(KEY);
 }
 
 /// The steps screen. `pointed` is the step under the pointer, whose size the sample shows.
 #[derive(Default)]
-pub struct TextSize {
-    pub pointed: Option<u32>,
+pub(crate) struct TextSize {
+    pub(crate) pointed: Option<u32>,
 }
 
 /// Opens the steps screen over Settings.
-pub fn open(st: &mut State) {
+pub(crate) fn open(st: &mut State) {
     super::push(st, Screen::TextSize(TextSize::default()));
 }
 
@@ -153,7 +153,7 @@ fn point(st: &mut State, step: u32, on: bool) {
 }
 
 /// A step as Settings and this screen show it: "115%".
-pub fn percent(step: u32) -> String {
+pub(crate) fn percent(step: u32) -> String {
     format!("{step}%")
 }
 
@@ -187,7 +187,7 @@ fn step_row(step: u32, now: u32, k: &Kit) -> El {
         .on_hover_change(move |st: &mut State, on, _: &mut Tx| point(st, step, on))
 }
 
-pub fn view(s: &TextSize, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(s: &TextSize, k: &Kit, back: bool, device: &Device) -> El {
     let now = device.text_size;
     let shown = s.pointed.unwrap_or(now);
     // `k` draws at `now` times the device's size; the sample at `shown` is that type by the ratio.

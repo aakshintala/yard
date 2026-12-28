@@ -63,14 +63,8 @@ pub(in crate::ui) fn heading(words: &str, k: &Kit) -> El {
         .pb(4.0)
 }
 
-/// One owed thread: the asker's mark, the title, "<Role> in <channel>" and the time. Opens the
-/// thread.
-pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
-    owed(t, nav, None, false, k)
-}
-
-/// [`owed_row`] as Inbox draws it: the title in full, wrapped and never cut.
-/// `line` goes under the title.
+/// One owed thread as Inbox draws it: the asker's mark, the title in full, wrapped and never
+/// cut, "<Role> in <channel>" and the time. `line` goes under the title. Opens the thread.
 pub(in crate::ui) fn owed_entry(t: &Owed, nav: &Nav, line: Option<El>, k: &Kit) -> El {
     owed(t, nav, line, true, k)
 }
