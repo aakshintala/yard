@@ -55,6 +55,7 @@ pub(crate) struct Sent {
     /// `METHOD /path?query`.
     pub(crate) line: String,
     pub(crate) authorization: String,
+    pub(crate) if_none_match: Option<String>,
     pub(crate) body: String,
 }
 
@@ -145,6 +146,7 @@ fn read_request(reader: &mut impl BufRead) -> Sent {
     );
     let mut length = 0;
     let mut authorization = String::new();
+    let mut if_none_match = None;
     loop {
         let mut header = String::new();
         reader.read_line(&mut header).unwrap();
@@ -155,6 +157,7 @@ fn read_request(reader: &mut impl BufRead) -> Sent {
         let (name, value) = header.split_once(':').unwrap_or((header, ""));
         match name.to_ascii_lowercase().as_str() {
             "content-length" => length = value.trim().parse().unwrap(),
+            "if-none-match" => if_none_match = Some(value.trim().to_string()),
             "authorization" => authorization = value.trim().to_string(),
             _ => {}
         }
@@ -164,6 +167,7 @@ fn read_request(reader: &mut impl BufRead) -> Sent {
     Sent {
         line,
         authorization,
+        if_none_match,
         body: String::from_utf8(body).unwrap(),
     }
 }
