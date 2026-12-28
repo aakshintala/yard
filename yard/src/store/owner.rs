@@ -246,6 +246,7 @@ impl Store {
             self.conn
                 .execute("DELETE FROM console_sessions WHERE credential = ?1", [id])?;
             if changed == 1 {
+                self.remove_push_devices_for_credential(id, actor)?;
                 self.audit_owner(&self.conn, actor, "owner.revoke", &format!("passkey {id}"))?;
             }
             Ok(changed == 1)

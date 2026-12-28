@@ -195,6 +195,7 @@ impl Console {
                 writes::Refusal::new(500, "the push key could not be read")
             })?;
             let bound_to = binding(&self.config.get(), &key);
+            let credential = by.credential(store)?;
             let id = store.add_apns_device(
                 &subscription.token.to_ascii_lowercase(),
                 &subscription.environment,
@@ -203,6 +204,7 @@ impl Console {
                 &bound_to,
                 OWNER,
             )?;
+            store.bind_push_device(id, credential)?;
             Ok(json!({ "ok": true, "id": id, "text": "Notifications are on for this device" }))
         })
     }
