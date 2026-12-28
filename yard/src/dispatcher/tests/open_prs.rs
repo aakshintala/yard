@@ -437,4 +437,50 @@ fn status_shows_open_prs_of_the_limit_for_each_repo() {
         .unwrap();
     assert_eq!(row["open"], 1);
     assert_eq!(row["limit"], 3);
+
+    let key = format!("repos.{REPO}.open_pr_limit");
+    crate::settings::set(
+        &rig.config,
+        &rig.store,
+        &key,
+        Some("1"),
+        crate::store::ADMIN,
+        "pace starts",
+    )
+    .unwrap();
+    let (value, text) =
+        crate::service::server::status(&rig.config, &rig.clock, &rig.shared).unwrap();
+    assert!(
+        text.contains(&format!("repo {REPO}:\n  open PRs: 1 of 1")),
+        "{text}"
+    );
+    let row = value["open_prs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["repo"] == REPO)
+        .unwrap();
+    assert_eq!(row["limit"], 1);
+    crate::settings::set(
+        &rig.config,
+        &rig.store,
+        &key,
+        None,
+        crate::store::ADMIN,
+        "restore",
+    )
+    .unwrap();
+    let (value, text) =
+        crate::service::server::status(&rig.config, &rig.clock, &rig.shared).unwrap();
+    assert!(
+        text.contains(&format!("repo {REPO}:\n  open PRs: 1 of 3")),
+        "{text}"
+    );
+    let row = value["open_prs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["repo"] == REPO)
+        .unwrap();
+    assert_eq!(row["limit"], 3);
 }
