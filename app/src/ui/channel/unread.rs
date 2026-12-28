@@ -11,7 +11,7 @@ use crate::client::topics::{self, Row};
 impl Channel {
     /// The loaded threads that are unread, in the order drawn: the rows, and in a Direct
     /// conversation each message with an unread thread, by its time (D-998-1).
-    pub fn unseen(&self) -> Vec<u64> {
+    pub(crate) fn unseen(&self) -> Vec<u64> {
         let mut ids: Vec<u64> = self
             .rows
             .iter()
@@ -39,7 +39,7 @@ impl Channel {
 
     /// Every unread thread in the channel, loaded or not: it moves only when a thread is read or
     /// a post arrives, never with scrolling or with a page of older threads loading.
-    pub fn unread(&self) -> usize {
+    pub(crate) fn unread(&self) -> usize {
         self.count as usize
     }
 

@@ -3,7 +3,7 @@
 use super::*;
 
 /// Opens `screen` over the one drawn; [`back`] returns to it.
-pub fn push(st: &mut State, screen: Screen) {
+pub(crate) fn push(st: &mut State, screen: Screen) {
     // Any screen pushed from Home drops an Inbox tap still waiting on Home's read.
     home::cancel_inbox(st);
     // A ticket page another page is opened over is left; a sheet or a form over it is not.
@@ -20,7 +20,7 @@ pub fn push(st: &mut State, screen: Screen) {
 /// page it opens and drops a focus asked for before that, so the page names `key` as the one it
 /// focuses (`initial_focus`), for this opening only: a return to it later leaves focus as the
 /// stack puts it.
-pub fn focus_opened(st: &mut State, tx: &mut Tx, key: &'static str, ring: bool) {
+pub(crate) fn focus_opened(st: &mut State, tx: &mut Tx, key: &'static str, ring: bool) {
     st.opened_focus = Some((st.nav.focus_generation(), key));
     tx.focus_when_shown(key, ring);
 }
@@ -28,7 +28,7 @@ pub fn focus_opened(st: &mut State, tx: &mut Tx, key: &'static str, ring: bool) 
 /// Closes the screen drawn and returns to the one that opened it, or on a wide window with a
 /// place alone in the main column, to the place left before it (`places`). Does nothing at the
 /// bottom.
-pub fn back(st: &mut State) {
+pub(crate) fn back(st: &mut State) {
     // A Stop the console refused leaves its page to read again once its form is closed (D-1518-1).
     let watch = match st.top() {
         Screen::Act(a) if a.reread => a.page.map(|page| (*st.nav.top(), page)),
@@ -46,7 +46,7 @@ pub fn back(st: &mut State) {
 }
 
 /// Closes every screen and opens `screen` alone, with nothing to go back to.
-pub fn reset(st: &mut State, screen: Screen) {
+pub(crate) fn reset(st: &mut State, screen: Screen) {
     let id = st.next;
     st.next += 1;
     st.screens = vec![(id, screen)];
@@ -123,7 +123,7 @@ pub(super) fn rail(screen: &Screen) -> bool {
 /// the main column. A move to another place closes an open thread and keeps it for the place
 /// left; choosing the place already there, or Search or Settings over it, keeps the thread in
 /// the rail, and a place gone back to opens its kept thread again (`places`, app.md On the Mac).
-pub fn open_place(st: &mut State, screen: Screen) {
+pub(crate) fn open_place(st: &mut State, screen: Screen) {
     // Any place opened from Home drops an Inbox tap still waiting on Home's read.
     home::cancel_inbox(st);
     home::keep_place(st, &screen);
@@ -160,7 +160,7 @@ pub fn open_place(st: &mut State, screen: Screen) {
 /// A thread opened from a shelf or over a role's sheet goes over it, so closing the thread
 /// brings the shelf or sheet back. On a wide window a sheet opened from a thread closes first, so
 /// what opens takes that thread's place.
-pub fn open_thread(st: &mut State, screen: Screen) {
+pub(crate) fn open_thread(st: &mut State, screen: Screen) {
     home::cancel_inbox(st);
     places::drop_sheet(st);
     let over = match st.top() {

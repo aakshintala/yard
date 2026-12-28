@@ -7,21 +7,21 @@
 //! Edit it for: How `yardd`'s memory is measured, limited or given back.
 
 /// `yardd` holds less than this of its own an hour after it starts.
-pub const NOW_LIMIT_MB: u64 = 150;
+pub(crate) const NOW_LIMIT_MB: u64 = 150;
 
 /// `yardd`'s peak since it started stays under this.
-pub const PEAK_LIMIT_MB: u64 = 300;
+pub(crate) const PEAK_LIMIT_MB: u64 = 300;
 
 /// About the most memory one dispatcher pass holds in decoded ticket
 /// histories so as not to load them again. Dropped when the pass ends.
-pub const PASS_HISTORY_LIMIT_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const PASS_HISTORY_LIMIT_BYTES: usize = 16 * 1024 * 1024;
 
 /// What this process holds. On Linux `now` is its anonymous resident memory
 /// (`RssAnon`) and `peak` the kernel's high-water mark (`VmHWM`), which
 /// counts file pages too; on a Mac both are the footprint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Own {
-    pub now_bytes: u64,
+    pub(crate) now_bytes: u64,
     pub peak_bytes: u64,
 }
 
@@ -42,7 +42,7 @@ pub fn own() -> Option<Own> {
 
 /// This process's memory, or `None` where the system does not say.
 #[cfg(target_os = "macos")]
-pub fn own() -> Option<Own> {
+pub(crate) fn own() -> Option<Own> {
     // SAFETY: the struct is plain integers, for which zero is a value.
     let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
     // SAFETY: the flavor names `rusage_info_v4`, which `info` is.
@@ -61,7 +61,7 @@ pub fn own() -> Option<Own> {
 
 /// This process's memory, or `None` where the system does not say.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn own() -> Option<Own> {
+pub(crate) fn own() -> Option<Own> {
     None
 }
 
@@ -85,7 +85,7 @@ pub fn give_back_freed() {
 /// Give the pages of already freed memory back to the kernel. The thresholds
 /// of [`give_back_freed`] return only large blocks and the top of a pool;
 /// this returns the free pages in the middle too. Call after large work.
-pub fn trim() {
+pub(crate) fn trim() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: `malloc_trim` takes an integer and may run beside any
     // allocation.

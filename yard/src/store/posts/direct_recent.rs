@@ -14,20 +14,20 @@ use super::{OWNER, Post};
 /// What the other threads of a Direct conversation hold, seen from one of
 /// its threads. A thread placed in a channel is not among them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DirectRecent {
+pub(crate) struct DirectRecent {
     /// The owner's newest top-level messages before the thread, newest
     /// first, each with the role's newest reply in its thread.
-    pub messages: Vec<(Post, Option<Post>)>,
+    pub(crate) messages: Vec<(Post, Option<Post>)>,
     /// Every post of the other threads, newest first, those of `messages`
     /// among them.
-    pub posts: Vec<i64>,
+    pub(crate) posts: Vec<i64>,
 }
 
 impl Store {
     /// The recent posts of the owner's Direct with `role` outside the thread
     /// of `root`, with at most `messages` of the owner's messages. `None`
     /// when that thread is not Direct with `role`.
-    pub fn direct_recent(
+    pub(crate) fn direct_recent(
         &self,
         role: &str,
         root: i64,

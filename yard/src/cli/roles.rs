@@ -12,7 +12,7 @@ mod charter;
 
 /// The `role` commands `execute_store_on` leaves to this file: a role is
 /// added or removed by the service, and a charter edit is applied here.
-pub fn role_rest(
+pub(crate) fn role_rest(
     command: &RoleCommand,
     store: &Store,
     config: &Config,
@@ -31,7 +31,7 @@ pub fn role_rest(
 
 impl RoleCommand {
     /// The name a `role` command claims with `--by`, held to the caller's.
-    pub fn claimed(&self) -> Option<&str> {
+    pub(crate) fn claimed(&self) -> Option<&str> {
         match self {
             Self::Mark { by, .. }
             | Self::Picture { by, .. }
@@ -46,7 +46,7 @@ impl RoleCommand {
 /// The `by` of a command whose record carries one: `ack`, `unpark`,
 /// `adopt`, `answer`, `settle`, `ticket close`, `ticket tier`, `ticket edit`,
 /// `ticket priority`, `miss` and `session record`.
-pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
+pub(crate) fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     match command {
         Command::Edit(PostEditArgs { by, .. })
         | Command::Miss(MissArgs { by, .. })
@@ -338,13 +338,14 @@ pub(super) fn role_name(
     )
 }
 
-/// `yard role picture`: set `by`'s own picture from `file`, or clear it.
+/// `yard role picture`: set `by`'s own picture from `file`, or clear it;
+/// with `small`, the close-up of it.
 /// `-` is the file as [`request`] sends it: its bytes in base64 on stdin.
 pub(super) fn role_picture(
     store: &Store,
     config: &Config,
     file: Option<&Path>,
-    clear: bool,
+    (clear, small): (bool, bool),
     by: Option<&str>,
     stdin: &mut dyn Read,
 ) -> Result<Output, CliError> {
@@ -355,10 +356,14 @@ pub(super) fn role_picture(
         )));
     }
     if clear {
-        let had = store.clear_picture(name, name)?;
+        let had = match small {
+            true => store.clear_small_picture(name, name)?,
+            false => store.clear_picture(name, name)?,
+        };
+        let what = if small { "close-up" } else { "picture" };
         let text = match had {
-            true => format!("{name}: picture cleared"),
-            false => format!("{name} has no picture"),
+            true => format!("{name}: {what} cleared"),
+            false => format!("{name} has no {what}"),
         };
         return Output::new(serde_json::json!({ "name": name, "cleared": had }), text);
     }
@@ -374,13 +379,20 @@ pub(super) fn role_picture(
         }
         false => std::fs::read(path).map_err(CliError::Body)?,
     };
-    let set = store.set_picture(name, &bytes, name)?;
-    let text = format!(
-        "{name}: picture set, {} {} by {} pixels, {} KB",
+    let set = match small {
+        true => store.set_small_picture(name, &bytes, name)?,
+        false => store.set_picture(name, &bytes, name)?,
+    };
+    let mut text = format!(
+        "{name}: {} set, {} {} by {} pixels, {} KB",
+        if small { "close-up" } else { "picture" },
         set.mime,
         set.width,
         set.height,
         set.size.div_ceil(1024)
     );
+    if set.small_cleared {
+        text.push_str("; the close-up showed the old picture and is cleared");
+    }
     Output::new(set, text)
 }

@@ -92,22 +92,22 @@ use super::supervise::{self, LOST, STOPPED, TIMED_OUT};
 use crate::session_log;
 
 /// The file the result is kept in.
-pub const RECORD: &str = "record.json";
+pub(crate) const RECORD: &str = "record.json";
 /// The file the harness's session id is kept in.
-pub const SESSION: &str = "session";
+pub(crate) const SESSION: &str = "session";
 /// The file the run's events are appended to.
-pub const EVENTS: &str = "events.jsonl";
+pub(crate) const EVENTS: &str = "events.jsonl";
 /// The socket the supervisor listens on.
-pub const CTL: &str = "ctl";
+pub(crate) const CTL: &str = "ctl";
 /// The file the lane's token is kept in while a job runs on a harness that
 /// does not carry its environment.
-pub const TOKEN_FILE: &str = "token";
+pub(crate) const TOKEN_FILE: &str = "token";
 /// An activation's fixed part, which Claude Code appends to its system
 /// prompt (`Order::system`).
-pub const SYSTEM_PROMPT: &str = "system.md";
+pub(crate) const SYSTEM_PROMPT: &str = "system.md";
 /// An activation's Claude Code settings, passed with `--settings`
 /// (`Order::auto_mode_settings`).
-pub const SETTINGS: &str = "settings.json";
+pub(crate) const SETTINGS: &str = "settings.json";
 /// Between the stop signal and the kill.
 /// The heading where `ending.md`'s job text starts: the text before it is
 /// the same for every job and goes before the brief (t-1079).
@@ -208,7 +208,7 @@ fn pinned_tools_env(
 /// own user too. With `send_socket` the supervisor listens there as well,
 /// for a worker that cannot enter the job's directory. With `sender_uid` a
 /// `send` on either is taken from that user alone.
-pub fn run(
+pub(crate) fn run(
     dir: &Path,
     lease: Option<(&Path, Duration)>,
     job_timeout: Option<Duration>,
@@ -660,13 +660,13 @@ fn same_level(was: Option<&super::live::HarnessOrder>, now: &super::live::Harnes
     })
 }
 
-pub fn limit_note(used: u64, limit: u64) -> String {
+pub(crate) fn limit_note(used: u64, limit: u64) -> String {
     format!("yard: the job used {used} tokens, reaching its limit of {limit}, and was stopped")
 }
 
 /// The message that puts a lane's brief back into its session after the
 /// harness compacted it.
-pub fn restored(brief: &str) -> String {
+pub(crate) fn restored(brief: &str) -> String {
     format!(
         "Your context was just compacted. What follows is put back word for word, since a \
          summary may not paraphrase it. Go on with the work where you were.\n\n{}",
@@ -833,7 +833,7 @@ fn ending(
 
 /// Remove the token file from the job dir `dir`; there being none is not an
 /// error.
-pub fn remove_token(dir: &Path) -> io::Result<()> {
+pub(crate) fn remove_token(dir: &Path) -> io::Result<()> {
     match fs::remove_file(dir.join(TOKEN_FILE)) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
             #[cfg(test)]
@@ -985,6 +985,7 @@ fn record(
         "yard": {
             "sessionId": finished.last.session_id,
             "harness": harness,
+            "deniedEnding": finished.last.denied_ending,
             "harnessVersion": finished.last.version,
             "modelReported": finished.last.model,
             "retries": finished.retries,
@@ -1009,7 +1010,7 @@ fn record(
 /// `reason` (`docs/design/pipeline.md`, "Why a job failed"): `cut`, `idle`,
 /// `tool_idle`, `limit`, `exit <n>`, `signal` or `harness error`. `None`
 /// for a clean end, and for a record that predates these fields.
-pub fn failure_in(record: &Value) -> Option<String> {
+pub(crate) fn failure_in(record: &Value) -> Option<String> {
     let yard = record.get("yard")?;
     let flag = |name: &str| yard.get(name).and_then(Value::as_bool);
     if cut_in(record) {
@@ -1043,7 +1044,7 @@ fn cut(finished: &Finished) -> bool {
 }
 
 /// Whether `record` says its job's harness process was cut short ([`cut`]).
-pub fn cut_in(record: &Value) -> bool {
+pub(crate) fn cut_in(record: &Value) -> bool {
     record.pointer("/yard/cut").and_then(Value::as_bool) == Some(true)
 }
 
@@ -1160,13 +1161,13 @@ fn serve(stream: UnixStream, handle: &Handle, senders: Senders, refused: &Atomic
 }
 
 /// A message written to a supervisor's socket and not yet answered.
-pub struct Posted(Option<UnixStream>);
+pub(crate) struct Posted(Option<UnixStream>);
 
 /// Write the session of a job the message `text` on its supervisor's socket
 /// `path`. The message is accepted, after every one posted before it, when
 /// this returns; [`Posted::answer`] waits for the word. A job whose
 /// supervisor no longer listens has ended.
-pub fn post(path: &Path, text: &str) -> io::Result<Posted> {
+pub(crate) fn post(path: &Path, text: &str) -> io::Result<Posted> {
     let stream = match UnixStream::connect(path) {
         Ok(stream) => stream,
         Err(error)
@@ -1187,7 +1188,7 @@ pub fn post(path: &Path, text: &str) -> io::Result<Posted> {
 impl Posted {
     /// `sent`, `held` or `ended`. Blocks until the supervisor answers, which
     /// for `sent` is when the model was given the message.
-    pub fn answer(self) -> io::Result<harness::Sent> {
+    pub(crate) fn answer(self) -> io::Result<harness::Sent> {
         let Some(stream) = self.0 else {
             return Ok(harness::Sent::Ended);
         };
@@ -1210,13 +1211,13 @@ impl Posted {
 
 /// Give the session of the job in `dir` a message through its `ctl`, and
 /// return the answer: `sent`, `held` or `ended`.
-pub fn send(dir: &Path, text: &str) -> io::Result<harness::Sent> {
+pub(crate) fn send(dir: &Path, text: &str) -> io::Result<harness::Sent> {
     post(&dir.join(CTL), text)?.answer()
 }
 
 /// Ask the supervisor of the job in `dir` to stop its run. False when it
 /// does not answer.
-pub fn stop(dir: &Path) -> bool {
+pub(crate) fn stop(dir: &Path) -> bool {
     let Ok(stream) = UnixStream::connect(dir.join(CTL)) else {
         return false;
     };
@@ -1229,7 +1230,7 @@ pub fn stop(dir: &Path) -> bool {
 }
 
 /// Input plus output over the turns the job has reported so far.
-pub fn tokens_so_far(dir: &Path) -> Option<u64> {
+pub(crate) fn tokens_so_far(dir: &Path) -> Option<u64> {
     let text = fs::read_to_string(dir.join(EVENTS)).ok()?;
     let mut total = None;
     for line in text.lines() {
@@ -1247,7 +1248,7 @@ pub fn tokens_so_far(dir: &Path) -> Option<u64> {
 /// Every count over the turns the job has reported so far, from its
 /// `usage` events; `None` when it reported none. What a job whose
 /// supervisor died before writing `record.json` used.
-pub fn usage_so_far(dir: &Path) -> Option<harness::Usage> {
+pub(crate) fn usage_so_far(dir: &Path) -> Option<harness::Usage> {
     let text = fs::read_to_string(dir.join(EVENTS)).ok()?;
     let mut total: Option<harness::Usage> = None;
     for line in text.lines() {
@@ -1274,7 +1275,8 @@ pub fn usage_so_far(dir: &Path) -> Option<harness::Usage> {
 /// before the file): nothing more is written, so what the last line has is
 /// the line. One that is not JSON keeps its number as an `unreadable`
 /// event. No file is no lines.
-pub fn read_events(dir: &Path, from: u64, max: u64) -> io::Result<(Vec<Value>, bool)> {
+#[cfg(test)]
+pub(crate) fn read_events(dir: &Path, from: u64, max: u64) -> io::Result<(Vec<Value>, bool)> {
     let (lines, eof, _) = read_events_with_partial(dir, from, max)?;
     Ok((lines, eof))
 }
@@ -1292,7 +1294,7 @@ pub fn read_events_with_partial(
 /// lines from there, reading nothing before `at`. Also returns the byte where
 /// the first line not returned starts. A file now shorter than `at` has no
 /// lines.
-pub fn read_events_at(
+pub(crate) fn read_events_at(
     dir: &Path,
     at: u64,
     skip: u64,
@@ -1350,13 +1352,13 @@ fn read_lines(
 }
 
 /// The result `run` kept, when it has written one.
-pub fn read_record(dir: &Path) -> Option<Value> {
+pub(crate) fn read_record(dir: &Path) -> Option<Value> {
     let text = fs::read_to_string(dir.join(RECORD)).ok()?;
     serde_json::from_str(&text).ok()
 }
 
 /// The session id the job in `dir` ran, when its stream showed one.
-pub fn session(dir: &Path) -> Option<String> {
+pub(crate) fn session(dir: &Path) -> Option<String> {
     let id = fs::read_to_string(dir.join(SESSION)).ok()?;
     let id = id.trim();
     (!id.is_empty()).then(|| id.to_string())

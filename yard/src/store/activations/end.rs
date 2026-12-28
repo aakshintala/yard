@@ -40,7 +40,7 @@ pub enum EndReason {
 
 impl EndReason {
     /// Whether an activation that ended so is started once more.
-    pub fn retried(self) -> bool {
+    pub(crate) fn retried(self) -> bool {
         matches!(
             self,
             EndReason::Unsettled
@@ -57,17 +57,17 @@ impl EndReason {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Declared {
     /// `settled` or `waiting`.
-    pub end: EndReason,
+    pub(crate) end: EndReason,
     /// The name it waits on, for `waiting`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub on: Option<String>,
+    pub(crate) on: Option<String>,
     /// Its `--why` line.
-    pub why: String,
-    pub at: Timestamp,
+    pub(crate) why: String,
+    pub(crate) at: Timestamp,
     /// The post `yard topic pass` was made on, when the declaration is a
     /// pass (D-1142-1; an alias of `--settled`).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub post: Option<i64>,
+    pub(crate) post: Option<i64>,
 }
 
 /// What `yard activation end` declares.
@@ -104,28 +104,28 @@ pub enum Exit {
 pub struct Ended {
     pub log: Option<String>,
     /// Last stderr line, read by the local activation runner for the host hold.
-    pub startup_error: Option<String>,
+    pub(crate) startup_error: Option<String>,
     /// The job's reported total; None when it reported none.
     pub tokens: Option<u64>,
-    pub tokens_in: Option<u64>,
-    pub tokens_out: Option<u64>,
-    pub cache_read: Option<u64>,
-    pub cache_write: Option<u64>,
+    pub(crate) tokens_in: Option<u64>,
+    pub(crate) tokens_out: Option<u64>,
+    pub(crate) cache_read: Option<u64>,
+    pub(crate) cache_write: Option<u64>,
     /// The job's wall time as its record gives it.
-    pub wall_ms: Option<u64>,
-    pub cost_usd: Option<f64>,
+    pub(crate) wall_ms: Option<u64>,
+    pub(crate) cost_usd: Option<f64>,
     /// Whether `cost_usd` is the harness session's total so far (P-467).
-    pub cost_per_session: Option<bool>,
+    pub(crate) cost_per_session: Option<bool>,
     /// The context in tokens the job's newest turn read (section 10).
-    pub last_context: Option<u64>,
+    pub(crate) last_context: Option<u64>,
     /// How many of its owner messages, counted from the last, the session
     /// was not seen to take; None when the job did not say.
-    pub owner_unread: Option<u32>,
+    pub(crate) owner_unread: Option<u32>,
     /// How the job's harness ended when not well, as `Usage::failure` says.
-    pub failure: Option<String>,
+    pub(crate) failure: Option<String>,
     /// When one shell command first failed twice with the same error text,
     /// in milliseconds since the epoch.
-    pub repeated_error_at: Option<i64>,
+    pub(crate) repeated_error_at: Option<i64>,
 }
 
 // A cost is read from JSON, which has no NaN.
@@ -135,13 +135,13 @@ impl Store {
     /// `yard activation hand-up` (D-1777-1 point 3): running activation
     /// `id` leaves its subject to the normal model, which follows its clean
     /// exit. Refused from a run already on it.
-    pub fn hand_up_activation(&self, id: i64, why: &str) -> Result<(), StoreError> {
+    pub(crate) fn hand_up_activation(&self, id: i64, why: &str) -> Result<(), StoreError> {
         self.hand_up(id, why, false)
     }
 
     /// [`Store::hand_up_activation`] for an earlier answer the owner said
     /// was wrong (`--corrected`).
-    pub fn hand_up_corrected(&self, id: i64, why: &str) -> Result<(), StoreError> {
+    pub(crate) fn hand_up_corrected(&self, id: i64, why: &str) -> Result<(), StoreError> {
         self.hand_up(id, why, true)
     }
 
@@ -191,7 +191,7 @@ impl Store {
     /// whose cause yardd closes, another alert not ended, or a commitment
     /// not done or dropped; an improve run settles by its report.
     /// `--waiting-on` names a configured role or the owner.
-    pub fn declare_activation_end(
+    pub(crate) fn declare_activation_end(
         &self,
         id: i64,
         declare: &Declare,
@@ -335,7 +335,7 @@ impl Store {
                         .collect();
                     return Ok((!open.is_empty()).then(|| {
                         format!(
-                            "still open: {}: unpark, answer or close each stopped ticket, \
+                            "still open: {}: unpark, answer, close or write a yard note on each stopped ticket, \
                              reply to each alert, and mark each reminder done or drop it \
                              with yard commitment",
                             open.join(", ")
@@ -412,7 +412,7 @@ impl Store {
     /// `crate::activations`); a second in a row alerts `owner` instead. A `stopped` end starts
     /// nothing. Another end with a new event on the subject while it ran
     /// queues a new activation.
-    pub fn end_activation(
+    pub(crate) fn end_activation(
         &self,
         id: i64,
         exit: Exit,
@@ -488,6 +488,32 @@ impl Store {
         );
         self.session_ended(row.session_id, now, run, row.resumed)?;
         let subject = row.subject()?;
+        let role_restart = reason == EndReason::Stopped
+            && self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM activation_role_restarts WHERE activation = ?1)",
+                [id],
+                |row| row.get::<_, bool>(0),
+            )?;
+        self.conn.execute(
+            "DELETE FROM activation_role_restarts WHERE activation = ?1",
+            [id],
+        )?;
+        let mut answered_owner = false;
+        if role_restart {
+            for root in self.subject_roots(&row.role, subject, row.ticket)? {
+                answered_owner |= self.conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM posts p LEFT JOIN posts parent ON parent.id = p.reply_to
+                     WHERE p.activation = ?1 AND p.reply_to IS NOT NULL AND p.topic = ?2
+                       AND (parent.sender = 'owner' OR p.addressee = 'owner'
+                            OR EXISTS(SELECT 1 FROM json_each(p.tags) WHERE value = 'owner')
+                            OR EXISTS(SELECT 1 FROM posts o WHERE (o.id = ?2 OR o.topic = ?2)
+                                      AND o.id < p.id AND o.sender = 'owner')))",
+                    params![id, root],
+                    |row| row.get::<_, bool>(0),
+                )?;
+            }
+        }
+        let restart_unanswered = role_restart && !answered_owner;
         // A role that runs well again ends its failed-twice alerts
         // (console-api.md, Alerts a role acts on).
         if matches!(reason, EndReason::Settled | EndReason::Waiting) {
@@ -536,6 +562,22 @@ impl Store {
             && matches!(reason, EndReason::Failed | EndReason::Timeout)
             && (subject.kind == SubjectKind::Alerts || reminders);
         if (subject.kind == SubjectKind::Alerts || reminders || prep) && !handed_failure {
+            if restart_unanswered {
+                let next = self.insert_activation(
+                    &row.role,
+                    subject,
+                    row.ticket,
+                    row.uncapped,
+                    YARDD,
+                    None,
+                    row.standup,
+                )?;
+                self.carry_owner_cause(id, next, true)?;
+                self.wake_ended_kept()?;
+                let row = self.activation(id)?;
+                tx.commit()?;
+                return Ok(row);
+            }
             if let Some(writes) = &writes {
                 let (card, more) = crate::store::alerts::writes_list::compacted_card(
                     &row.role,
@@ -565,10 +607,12 @@ impl Store {
         let attached = self.thread_attached(&row)?;
         // An event came while it ran: whatever it ended as, it starts a
         // fresh one (section 5). A stop dropped the ones before it.
-        let mut follow_up = row.again;
+        let mut follow_up = row.again || restart_unanswered;
         // Its ticket or subject is over, or is itself a failure alert: a
         // failed end alerts no one and restarts nothing (D-1075-1).
-        let over = reason.retried() && !handed_failure && self.subject_settled(&row, subject)?;
+        let over = reason.retried()
+            && !handed_failure
+            && self.subject_settled(&row, subject, reason == EndReason::Timeout)?;
         if over {
             follow_up = false;
         } else if reason.retried() {
@@ -671,12 +715,12 @@ impl Store {
                 &row.role,
                 subject,
                 row.ticket,
-                self.owner_post_uncapped(None, Some(id))?,
+                (restart_unanswered && row.uncapped) || self.owner_post_uncapped(None, Some(id))?,
                 YARDD,
                 None,
                 row.standup,
             )?;
-            self.carry_owner_cause(id, next, false)?;
+            self.carry_owner_cause(id, next, restart_unanswered)?;
             if hand.moves() {
                 self.set_handed_from(next, id)?;
             }
@@ -825,6 +869,7 @@ impl Store {
         &self,
         row: &Activation,
         subject: Subject,
+        timeout: bool,
     ) -> Result<bool, StoreError> {
         if subject.kind == SubjectKind::Due
             && matches!(subject.wake, None | Some(Wake::Fire))
@@ -872,7 +917,13 @@ impl Store {
                     id
                 };
                 (!ordinary_standup && self.refuse_settled(root).is_err())
-                    || (!yardd_alert
+                    || (timeout
+                        && row
+                            .declared
+                            .as_ref()
+                            .is_some_and(|declared| declared.end == EndReason::Settled))
+                    || (!timeout
+                        && !yardd_alert
                         && self.conn.query_row(
                             "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?3
                                         AND (reply_to = ?2 OR topic = ?2))",

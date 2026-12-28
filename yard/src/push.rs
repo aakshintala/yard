@@ -22,9 +22,9 @@
 //! also sealed the title, the thread's title and the start of the message
 //! ([`text`]).
 
-pub mod apns;
+pub(crate) mod apns;
 mod h2;
-pub mod text;
+pub(crate) mod text;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
@@ -48,23 +48,23 @@ use crate::store::{
 use crate::types::Timestamp;
 
 /// The title of the notification "Send a test" sends (D-287-1).
-pub const TEST_TITLE: &str = "Test notification";
+pub(crate) const TEST_TITLE: &str = "Test notification";
 /// The role a test notification names.
-pub const TEST_ROLE: &str = "yard";
+pub(crate) const TEST_ROLE: &str = "yard";
 /// A thread's title is cut to this many bytes.
-pub const TITLE_MAX_BYTES: usize = 120;
+pub(crate) const TITLE_MAX_BYTES: usize = 120;
 /// At most one notification per thread in this long.
-pub const ONE_PER_THREAD: Duration = Duration::from_secs(60);
+pub(crate) const ONE_PER_THREAD: Duration = Duration::from_secs(60);
 /// A device whose console was in view this recently is sent nothing.
-pub const IN_VIEW: Duration = Duration::from_secs(15);
+pub(crate) const IN_VIEW: Duration = Duration::from_secs(15);
 /// The longest one request to a push service may take.
-pub const SEND_LIMIT: Duration = Duration::from_secs(10);
+pub(crate) const SEND_LIMIT: Duration = Duration::from_secs(10);
 /// How long a push service keeps a notification for a device that is
 /// offline.
-pub const OTHER_TTL: Duration = Duration::from_secs(4 * 60 * 60);
+pub(crate) const OTHER_TTL: Duration = Duration::from_secs(4 * 60 * 60);
 /// When a failed send is tried again, after each failure: three retries
 /// over five minutes.
-pub const RETRY_AFTER: [Duration; 3] = [
+pub(crate) const RETRY_AFTER: [Duration; 3] = [
     Duration::from_secs(30),
     Duration::from_secs(90),
     Duration::from_secs(180),
@@ -74,13 +74,13 @@ const RETRY_AFTER_DEFAULT: Duration = Duration::from_secs(60);
 /// How long the signature on a send is good for (RFC 8292 caps it at 24 hours).
 const SIGNATURE_LIFE: Duration = Duration::from_secs(12 * 60 * 60);
 /// The longest label a device may carry, in characters (D-288-1).
-pub const LABEL_MAX_CHARS: usize = 40;
+pub(crate) const LABEL_MAX_CHARS: usize = 40;
 /// The longest endpoint taken, in bytes.
 const ENDPOINT_MAX_BYTES: usize = 2048;
 
 /// The key file: `keys/push.key` in the database's directory, outside the
 /// database and outside the `files/` a backup copies.
-pub fn key_path(config: &Config) -> PathBuf {
+pub(crate) fn key_path(config: &Config) -> PathBuf {
     config
         .database
         .parent()
@@ -91,7 +91,7 @@ pub fn key_path(config: &Config) -> PathBuf {
 
 /// The key pair that signs every send. Its `Debug` shows the public half
 /// only.
-pub struct PushKey {
+pub(crate) struct PushKey {
     pair: ES256KeyPair,
     made_at: Timestamp,
 }
@@ -107,7 +107,7 @@ impl std::fmt::Debug for PushKey {
 
 impl PushKey {
     /// The key in the file at `path`, made there first when there is none.
-    pub fn open(path: &Path) -> std::io::Result<PushKey> {
+    pub(crate) fn open(path: &Path) -> std::io::Result<PushKey> {
         match std::fs::read(path) {
             Ok(bytes) => PushKey::from_file(path, &bytes),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -123,7 +123,7 @@ impl PushKey {
     }
 
     /// A new pair in the file at `path`, replacing the one there.
-    pub fn rotate(path: &Path) -> std::io::Result<PushKey> {
+    pub(crate) fn rotate(path: &Path) -> std::io::Result<PushKey> {
         let staged = path.with_extension("key.new");
         let _ = std::fs::remove_file(&staged);
         let key = PushKey::write(&staged, path)?;
@@ -171,7 +171,7 @@ impl PushKey {
 
     /// The public half, uncompressed and base64url: the console's
     /// `applicationServerKey`.
-    pub fn public(&self) -> String {
+    pub(crate) fn public(&self) -> String {
         URL_SAFE_NO_PAD.encode(self.public_bytes())
     }
 
@@ -182,7 +182,7 @@ impl PushKey {
     /// The SHA-256 of the raw public half: its first 16 hex digits in four
     /// groups of 4, separated by spaces (D-288-1). The one form System
     /// shows and `yardd` logs, so a new pair is seen.
-    pub fn fingerprint(&self) -> String {
+    pub(crate) fn fingerprint(&self) -> String {
         let hex: String = self
             .digest()
             .iter()
@@ -210,7 +210,7 @@ impl PushKey {
     }
 
     /// When the pair was made: its file's time.
-    pub fn made_at(&self) -> Timestamp {
+    pub(crate) fn made_at(&self) -> Timestamp {
         self.made_at
     }
 }
@@ -227,7 +227,7 @@ fn made_at(path: &Path) -> std::io::Result<Timestamp> {
 /// What a subscription is made under: the key pair's fingerprint and the
 /// console's origin. A change to either ends every subscription made under
 /// the old one (console-api.md, Amendment 2026-12-05 (9)).
-pub fn binding(config: &Config, key: &PushKey) -> String {
+pub(crate) fn binding(config: &Config, key: &PushKey) -> String {
     let origin =
         config
             .console
@@ -245,7 +245,7 @@ pub fn binding(config: &Config, key: &PushKey) -> String {
 /// write lock is held, so a rotation or a subscription made meanwhile is
 /// never judged against an older key. Returns the key and how many devices
 /// were removed.
-pub fn end_stale(
+pub(crate) fn end_stale(
     config: &Config,
     store: &Store,
     by: &str,
@@ -265,7 +265,7 @@ pub fn end_stale(
 /// between the two and then lost. A stop or a failed write in between rolls
 /// the removal back and leaves old subscriptions that [`end_stale`] removes
 /// at the next start. Returns how many devices were removed.
-pub fn rotate(config: &Config, store: &Store, by: &str) -> Result<usize, String> {
+pub(crate) fn rotate(config: &Config, store: &Store, by: &str) -> Result<usize, String> {
     store
         .atomically(|| {
             PushKey::rotate(&key_path(config))
@@ -277,7 +277,7 @@ pub fn rotate(config: &Config, store: &Store, by: &str) -> Result<usize, String>
 
 /// Why a notification is sent: which switch holds it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Why {
+pub(crate) enum Why {
     /// A thread entered Needs you, or a record waits to be confirmed.
     NeedsYou,
     /// An alert to the owner or to all.
@@ -290,24 +290,24 @@ pub enum Why {
 
 /// One notification: what it says and how long it is worth delivering.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Notice {
-    pub why: Why,
-    pub role: String,
-    pub title: String,
-    pub thread: Option<i64>,
+pub(crate) struct Notice {
+    pub(crate) why: Why,
+    pub(crate) role: String,
+    pub(crate) title: String,
+    pub(crate) thread: Option<i64>,
     /// The name of the pending record this asks the owner to confirm: the
     /// app opens a press of it on that card.
-    pub confirm: Option<String>,
+    pub(crate) confirm: Option<String>,
     /// The thread's title as plain words, for the app; none outside a thread.
-    pub subtitle: Option<String>,
+    pub(crate) subtitle: Option<String>,
     /// The start of the message ([`text`]), for the app: empty when the post
     /// holds nothing to say, none for the test. Never in the clear.
-    pub text: Option<String>,
+    pub(crate) text: Option<String>,
 }
 
 impl Notice {
     /// What "Send a test" sends (D-287-1).
-    pub fn test() -> Notice {
+    pub(crate) fn test() -> Notice {
         Notice {
             why: Why::Test,
             role: TEST_ROLE.to_string(),
@@ -340,7 +340,7 @@ impl Notice {
 
     /// The bytes encrypted to a browser: the role, the title and the
     /// thread's id, and nothing else.
-    pub fn payload(&self) -> Vec<u8> {
+    pub(crate) fn payload(&self) -> Vec<u8> {
         json!({ "role": self.role, "title": self.title, "thread": self.thread })
             .to_string()
             .into_bytes()
@@ -370,7 +370,7 @@ fn cut(text: &str, max: usize) -> &str {
 
 /// What post `post` sends, by the rules, before the switches; `None` when
 /// it sends nothing.
-pub fn notice_for(store: &Store, post: &Post) -> Result<Option<Notice>, StoreError> {
+pub(crate) fn notice_for(store: &Store, post: &Post) -> Result<Option<Notice>, StoreError> {
     let Some(mut notice) = named(store, notice_by_id(store, post)?)? else {
         return Ok(None);
     };
@@ -473,7 +473,7 @@ fn notice_by_id(store: &Store, post: &Post) -> Result<Option<Notice>, StoreError
 
 /// Check a subscription's endpoint: `https`, on port 443, with no user
 /// part, its host exactly one of `hosts`. Returns it as a request target.
-pub fn check_endpoint(endpoint: &str, hosts: &[String]) -> Result<ureq::http::Uri, String> {
+pub(crate) fn check_endpoint(endpoint: &str, hosts: &[String]) -> Result<ureq::http::Uri, String> {
     if endpoint.len() > ENDPOINT_MAX_BYTES {
         return Err(format!("the endpoint is over {ENDPOINT_MAX_BYTES} bytes"));
     }
@@ -500,7 +500,7 @@ pub fn check_endpoint(endpoint: &str, hosts: &[String]) -> Result<ureq::http::Ur
 
 /// A device's keys as the browser gave them: `p256dh`, a P-256 public key,
 /// and `auth`, 16 bytes, each base64url.
-pub fn device_keys(p256dh: &str, auth: &str) -> Result<(p256::PublicKey, [u8; 16]), String> {
+pub(crate) fn device_keys(p256dh: &str, auth: &str) -> Result<(p256::PublicKey, [u8; 16]), String> {
     let decode = |text: &str| URL_SAFE_NO_PAD.decode(text.trim_end_matches('='));
     let public = decode(p256dh)
         .ok()
@@ -514,7 +514,7 @@ pub fn device_keys(p256dh: &str, auth: &str) -> Result<(p256::PublicKey, [u8; 16
 }
 
 /// The encrypted, signed request that carries `notice` to `device`.
-pub fn request(
+pub(crate) fn request(
     key: &PushKey,
     contact: &str,
     hosts: &[String],
@@ -537,16 +537,16 @@ pub fn request(
 
 /// A push service's answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Answer {
-    pub status: u16,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
     /// `Retry-After`, in seconds, when the answer gave one.
-    pub retry_after: Option<Duration>,
+    pub(crate) retry_after: Option<Duration>,
 }
 
 /// A `Retry-After` value (RFC 9110, 10.2.3) as a wait from `now`: whole
 /// seconds, or an HTTP date in the form a sender must use, `Sun, 06 Nov 1994
 /// 08:49:37 GMT`; a date already past is no wait. `None` for anything else.
-pub fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
+pub(crate) fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
     let value = value.trim();
     if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
         return value.parse().ok().map(Duration::from_secs);
@@ -584,20 +584,20 @@ pub fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
 type PushRequest = ureq::http::Request<Vec<u8>>;
 
 /// How a request reaches a push service.
-pub trait Transport: Send + Sync {
+pub(crate) trait Transport: Send + Sync {
     /// Send `request`; `Err` when no answer came, within the limit or at all.
     fn send(&self, request: ureq::http::Request<Vec<u8>>) -> Result<Answer, String>;
 }
 
 /// The transport `yardd` uses: one request, no redirect followed, ended at
 /// its limit.
-pub struct Live {
+pub(crate) struct Live {
     agent: ureq::Agent,
     limit: Duration,
 }
 
 impl Live {
-    pub fn new(limit: Duration) -> Live {
+    pub(crate) fn new(limit: Duration) -> Live {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .max_redirects(0)
@@ -631,7 +631,7 @@ impl Transport for Live {
 /// What the console tells the sender: which device's console is in view,
 /// and the tests asked for.
 #[derive(Default)]
-pub struct Hub {
+pub(crate) struct Hub {
     inner: Mutex<HubState>,
 }
 
@@ -648,13 +648,13 @@ impl Hub {
     }
 
     /// Device `device`'s console polled while in view, at `at`.
-    pub fn seen(&self, device: i64, at: Duration) {
+    pub(crate) fn seen(&self, device: i64, at: Duration) {
         self.lock().visible.insert(device, at);
     }
 
     /// Whether device `device`'s console was in view in the last
     /// [`IN_VIEW`] before `now`.
-    pub fn in_view(&self, device: i64, now: Duration) -> bool {
+    pub(crate) fn in_view(&self, device: i64, now: Duration) -> bool {
         self.lock()
             .visible
             .get(&device)
@@ -662,7 +662,7 @@ impl Hub {
     }
 
     /// "Send a test" was pressed.
-    pub fn ask_test(&self) {
+    pub(crate) fn ask_test(&self) {
         self.lock().tests += 1;
     }
 
@@ -685,14 +685,14 @@ struct Retry {
 }
 
 /// The thread that sends notifications.
-pub struct Pusher {
+pub(crate) struct Pusher {
     /// The config as of the last tick: taken again from `live`, when there
     /// is one, at the start of each tick.
-    pub config: Config,
+    pub(crate) config: Config,
     live: Option<crate::config::Live>,
-    pub clock: Arc<dyn Clock>,
-    pub hub: Arc<Hub>,
-    pub transport: Arc<dyn Transport>,
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) hub: Arc<Hub>,
+    pub(crate) transport: Arc<dyn Transport>,
     /// The newest post already handled.
     seen_post: i64,
     /// The records to confirm already handled, by row, while each is still
@@ -715,7 +715,7 @@ impl Pusher {
     /// A sender that sends only for what is written after `store`'s
     /// present. It first ends each subscription not made under the current
     /// key pair and console origin.
-    pub fn new(
+    pub(crate) fn new(
         config: Config,
         clock: Arc<dyn Clock>,
         hub: Arc<Hub>,
@@ -752,12 +752,12 @@ impl Pusher {
     /// A sender that follows `live`: each tick uses the config in force
     /// then, so a reload's contact, hosts and origin reach the next
     /// notification.
-    pub fn following(mut self, live: crate::config::Live) -> Pusher {
+    pub(crate) fn following(mut self, live: crate::config::Live) -> Pusher {
         self.live = Some(live);
         self
     }
 
-    pub fn run(mut self) {
+    pub(crate) fn run(mut self) {
         loop {
             let done = Store::open_configured(&self.config, self.clock.clone())
                 .and_then(|store| self.tick(&store));
@@ -772,7 +772,7 @@ impl Pusher {
     /// written since the last tick send, and the retries whose time came.
     /// A post or record counts as handled only once its notification is
     /// made, so an error leaves it for the next tick.
-    pub fn tick(&mut self, store: &Store) -> Result<(), StoreError> {
+    pub(crate) fn tick(&mut self, store: &Store) -> Result<(), StoreError> {
         if let Some(live) = &self.live {
             self.config = (*live.get()).clone();
         }
@@ -872,7 +872,7 @@ impl Pusher {
     /// subscription, then one per thread in a minute, then the devices not in view.
     /// A test passes every rule. The minute counts only a notification that
     /// is sent.
-    pub fn notify(&mut self, store: &Store, notice: &Notice) -> Result<(), StoreError> {
+    pub(crate) fn notify(&mut self, store: &Store, notice: &Notice) -> Result<(), StoreError> {
         let now = self.clock.monotonic();
         if self.held_back(store, notice, None, now)? {
             return Ok(());

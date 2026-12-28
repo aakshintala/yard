@@ -56,7 +56,7 @@ pub(in crate::fiber) fn subscribe_summary_command(id: &str, session_id: &str) ->
     .to_string()
 }
 
-pub fn prompt_command(id: &str, session_id: &str, prompt: &str) -> String {
+pub(crate) fn prompt_command(id: &str, session_id: &str, prompt: &str) -> String {
     serde_json::json!({
         "id": id,
         "command": "prompt",
@@ -66,7 +66,7 @@ pub fn prompt_command(id: &str, session_id: &str, prompt: &str) -> String {
     .to_string()
 }
 
-pub fn steer_command(id: &str, session_id: &str, prompt: &str) -> String {
+pub(crate) fn steer_command(id: &str, session_id: &str, prompt: &str) -> String {
     serde_json::json!({
         "id": id,
         "command": "steer",
@@ -74,10 +74,6 @@ pub fn steer_command(id: &str, session_id: &str, prompt: &str) -> String {
         "args": {"content": [{"type": "text", "text": prompt}]},
     })
     .to_string()
-}
-
-pub fn cancel_command(id: &str, session_id: &str) -> String {
-    serde_json::json!({"id":id,"command":"cancel","session_id":session_id}).to_string()
 }
 
 /// Switches a session's thinking level at its next turn boundary

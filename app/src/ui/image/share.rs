@@ -13,9 +13,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 #[cfg(any(test, not(target_os = "linux")))]
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime};
 #[cfg(any(test, not(target_os = "linux")))]
 use std::time::UNIX_EPOCH;
+use std::time::{Duration, SystemTime};
 
 use rune::Tx;
 #[cfg(any(test, not(target_os = "linux")))]
@@ -43,7 +43,7 @@ fn dir() -> PathBuf {
 
 /// Deletes the shared folders that are more than a day old, as the app starts. A folder that
 /// cannot be deleted is skipped and tried at the next start; nothing here fails the start.
-pub fn sweep_at_start() {
+pub(crate) fn sweep_at_start() {
     // A browser has no temporary directory, and asking for one panics.
     if cfg!(target_arch = "wasm32") {
         return;
@@ -52,7 +52,7 @@ pub fn sweep_at_start() {
 }
 
 /// Deletes the entries of `dir` last changed more than [`KEEP`] before `now`.
-pub fn sweep(dir: &Path, now: SystemTime) {
+pub(crate) fn sweep(dir: &Path, now: SystemTime) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -65,7 +65,11 @@ pub fn sweep(dir: &Path, now: SystemTime) {
             .and_then(|t| now.duration_since(t).ok())
             .is_some_and(|age| age > KEEP);
         if old {
-            let _ = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
+            let _ = if path.is_dir() {
+                fs::remove_dir_all(&path)
+            } else {
+                fs::remove_file(&path)
+            };
         }
     }
 }
@@ -85,13 +89,22 @@ pub(super) fn press(st: &mut State, origin: &str, id: u64, name: &str, tx: &mut 
 }
 
 /// [`press`] for a role's picture, `title` its display name.
-pub(super) fn press_face(st: &mut State, origin: &str, face: &super::face::Face, title: &str, tx: &mut Tx) {
+pub(super) fn press_face(
+    st: &mut State,
+    origin: &str,
+    face: &super::face::Face,
+    title: &str,
+    tx: &mut Tx,
+) {
     let Some(bytes) = super::face::bytes(origin, face) else {
         return;
     };
     let name = super::face::file_name(title, &bytes);
     #[cfg(target_os = "linux")]
-    { let _ = st; save(&name, &bytes, tx); }
+    {
+        let _ = st;
+        save(&name, &bytes, tx);
+    }
     #[cfg(not(target_os = "linux"))]
     share(st, &dir(), &name, &bytes, tx);
 }
@@ -99,7 +112,10 @@ pub(super) fn press_face(st: &mut State, origin: &str, face: &super::face::Face,
 /// Saves the original bytes at the desktop user's chosen path, without writing on cancel.
 #[cfg(target_os = "linux")]
 fn save(name: &str, bytes: &[u8], tx: &mut Tx) {
-    let options = rune::FileDialogOptions { file_name: Some(cleaned(name)), ..Default::default() };
+    let options = rune::FileDialogOptions {
+        file_name: Some(cleaned(name)),
+        ..Default::default()
+    };
     let name = name.to_owned();
     let bytes = bytes.to_vec();
     tx.save_file(options, move |st: &mut State, result, tx| match result {
@@ -108,7 +124,7 @@ fn save(name: &str, bytes: &[u8], tx: &mut Tx) {
                 attach::notice(st, notice_line(&name), tx);
             }
         }
-        Ok(None) => {},
+        Ok(None) => {}
         Err(_) => attach::notice(st, "Couldn't open the file picker.", tx),
     });
 }
@@ -131,7 +147,9 @@ fn share(st: &mut State, dir: &Path, name: &str, bytes: &[u8], tx: &mut Tx) {
     tx.share(
         Share::new().file(file),
         ANCHOR,
-        move |st: &mut State, result: ShareResult, tx: &mut Tx| done(st, &folder, &name, result, tx),
+        move |st: &mut State, result: ShareResult, tx: &mut Tx| {
+            done(st, &folder, &name, result, tx)
+        },
     );
 }
 
@@ -164,11 +182,14 @@ fn notice_line(name: &str) -> String {
 fn write(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     fs::create_dir_all(dir)?;
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let folder = dir.join(format!("{}-{nanos}-{seq}", std::process::id()));
     fs::create_dir(&folder)?;
-    let written = fs::File::create_new(folder.join(cleaned(name))).and_then(|mut f| f.write_all(bytes));
+    let written =
+        fs::File::create_new(folder.join(cleaned(name))).and_then(|mut f| f.write_all(bytes));
     if let Err(e) = written {
         discard(&folder);
         return Err(e);
@@ -181,9 +202,19 @@ fn write(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
 fn cleaned(name: &str) -> String {
     let s: String = name
         .chars()
-        .map(|c| if matches!(c, '/' | '\\' | '\0') { '_' } else { c })
+        .map(|c| {
+            if matches!(c, '/' | '\\' | '\0') {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
-    if s.trim().is_empty() || s == "." || s == ".." { "image".to_owned() } else { s }
+    if s.trim().is_empty() || s == "." || s == ".." {
+        "image".to_owned()
+    } else {
+        s
+    }
 }
 
 #[cfg(test)]
@@ -206,7 +237,8 @@ mod tests {
 
     /// A scratch directory of this test's own, emptied first.
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("yard-share-test-{}-{name}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("yard-share-test-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
     }
@@ -227,7 +259,10 @@ mod tests {
     /// platform would, and runs the frame that delivers the answer to the sheet's callback. Returns
     /// the files the sheet was given.
     fn answer(rt: &mut Runtime<State>, result: ShareResult) -> Vec<PathBuf> {
-        let shown = rt.core_mut().take_share(Arc::new(|| {})).expect("a share sheet was asked for");
+        let shown = rt
+            .core_mut()
+            .take_share(Arc::new(|| {}))
+            .expect("a share sheet was asked for");
         let files = shown.share.files.clone();
         shown.reply.send(result);
         rt.frame(1.0 / 60.0);
@@ -241,7 +276,10 @@ mod tests {
         #[cfg(target_os = "linux")]
         {
             let path = scratch("saved-picture");
-            assert_eq!(rt.file_dialog().unwrap().1.file_name.as_deref(), Some("wide.png"));
+            assert_eq!(
+                rt.file_dialog().unwrap().1.file_name.as_deref(),
+                Some("wide.png")
+            );
             rt.resolve_file_dialog(Some(path.clone())).unwrap();
             rt.frame(1.0 / 60.0);
             assert_eq!(fs::read(path).unwrap(), bytes());
@@ -249,7 +287,9 @@ mod tests {
         #[cfg(not(target_os = "linux"))]
         {
             let files = answer(&mut rt, Ok(Some("Mail".into())));
-            let [file] = files.as_slice() else { panic!("one file shared, got {files:?}"); };
+            let [file] = files.as_slice() else {
+                panic!("one file shared, got {files:?}");
+            };
             assert_eq!(file.file_name().and_then(|n| n.to_str()), Some("wide.png"));
             assert_eq!(fs::read(file).unwrap(), bytes());
         }
@@ -272,7 +312,10 @@ mod tests {
         tap(&mut rt, "image-share");
         rt.core_mut().refuse_file_dialog("no portal");
         rt.frame(1.0 / 60.0);
-        assert_eq!(notice(&mut rt).as_deref(), Some("Couldn't open the file picker."));
+        assert_eq!(
+            notice(&mut rt).as_deref(),
+            Some("Couldn't open the file picker.")
+        );
     }
 
     #[test]
@@ -293,7 +336,10 @@ mod tests {
         let mut rt = opened(&fake, PHONE, 500);
         // b.png has no bytes, so its read fails.
         tap(&mut rt, "file-12");
-        until(&mut rt, |st| matches!(st.top(), crate::ui::Screen::Image(i) if crate::ui::image::full_failed(&i.origin, i.id)));
+        until(
+            &mut rt,
+            |st| matches!(st.top(), crate::ui::Screen::Image(i) if crate::ui::image::full_failed(&i.origin, i.id)),
+        );
         assert!(!has(&rt, "image-share"), "a failed picture has no Share");
         rt.update(|st, tx| press(st, KEPT, 12, "b.png", tx));
         // A removed file (9) has no picture to share.
@@ -370,8 +416,14 @@ mod tests {
             fs::write(folder.join("wide.png"), bytes()).unwrap();
         }
         let day_and_an_hour = now - Duration::from_secs(25 * 60 * 60);
-        fs::File::open(&old).unwrap().set_modified(day_and_an_hour).unwrap();
-        fs::File::open(&recent).unwrap().set_modified(now - Duration::from_secs(60 * 60)).unwrap();
+        fs::File::open(&old)
+            .unwrap()
+            .set_modified(day_and_an_hour)
+            .unwrap();
+        fs::File::open(&recent)
+            .unwrap()
+            .set_modified(now - Duration::from_secs(60 * 60))
+            .unwrap();
         sweep(&dir, now);
         assert!(!old.exists(), "25 hours old: deleted");
         assert!(recent.join("wide.png").exists(), "1 hour old: kept");

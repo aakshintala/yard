@@ -279,8 +279,8 @@ fn a_post_written_while_a_prompt_is_built_is_listed_only_by_the_next() {
     };
     let subject = Subject::parse(&row.subject).unwrap();
     let role = h.config.role(ROLE);
-    let prompt =
-        crate::brief::resume_prompt(&h.store, ROLE, &role, &brief, subject, &last).unwrap();
+    let (prompt, _, _) =
+        crate::brief::resume_prompt_shown(&h.store, ROLE, &role, &brief, subject, &last).unwrap();
     assert_eq!(
         section(&prompt, UNSTARTED_PART).trim_end(),
         only_early.trim_end()

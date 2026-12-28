@@ -10,14 +10,14 @@ use super::{Fetch, Method};
 
 /// One emoji on a post, with who used it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Reaction {
-    pub emoji: String,
+pub(crate) struct Reaction {
+    pub(crate) emoji: String,
     #[serde(default)]
-    pub by: Vec<String>,
+    pub(crate) by: Vec<String>,
 }
 
 /// Adds the owner's `emoji` to `post`, or takes it away.
-pub fn react(
+pub(crate) fn react(
     fetch: &dyn Fetch,
     origin: &str,
     post: u64,
@@ -31,7 +31,7 @@ pub fn react(
 }
 
 /// `reactions` with the owner's `emoji` added or taken away, as the console will hold them.
-pub fn toggled(reactions: &[Reaction], emoji: &str, add: bool) -> Vec<Reaction> {
+pub(crate) fn toggled(reactions: &[Reaction], emoji: &str, add: bool) -> Vec<Reaction> {
     let mut out = reactions.to_vec();
     match out.iter_mut().position(|r| r.emoji == emoji) {
         Some(i) => {
