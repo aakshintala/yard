@@ -761,6 +761,17 @@ impl Store {
             .optional()?)
     }
 
+    /// When a ticket of `repo` last merged.
+    pub(crate) fn last_merge_at(&self, repo: &str) -> Result<Option<Timestamp>, StoreError> {
+        let at: Option<i64> = self.conn.query_row(
+            "SELECT MAX(e.at) FROM events e JOIN tickets t ON t.id = e.ticket_id
+             WHERE e.name = 'merge.done' AND t.repo = ?1",
+            params![repo],
+            |row| row.get(0),
+        )?;
+        Ok(at.map(Timestamp))
+    }
+
     /// Give up `ticket`'s merge lock on `repo`. Does nothing when another
     /// ticket's lock replaced it.
     pub fn release_merge_lock(

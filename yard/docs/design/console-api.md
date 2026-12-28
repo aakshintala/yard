@@ -1438,6 +1438,7 @@ The same table routes the condition alerts of parks.md section 1, which are not 
 | `yardd:memory`, `yardd:cpu` | `yardd`, unset: the role `host` names |
 | `github` | `github = ["<chief of staff>"]`, and every repo's role gets a copy |
 | `stall:<ticket>`, `churn:<ticket>` (pipeline.md section 8, the watch) | `stall`, `churn`, each unset: the role of the ticket's repo (`[repos.<name>] role`) |
+| `merge-stall:<repo>` (the watch) | no key: the repo's role (`[repos.<name>] role`) |
 | `idle:<host>` (the watch) | `idle = "<chief of staff>"` |
 | A failed check outside the repo's main checks (dispatcher) | `check_outside_main`, unset: the repo's role (`[repos.<name>] role`) |
 

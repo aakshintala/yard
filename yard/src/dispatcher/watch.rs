@@ -385,6 +385,7 @@ impl Dispatcher {
     /// Called immediately before the activation engine, independently of
     /// the watch's once-a-minute throttle.
     pub(super) fn recheck_watch(&mut self) -> Result<(), StoreError> {
+        self.recheck_merge_stalls()?;
         let holds = self.watch_holds(self.clock.now())?;
         self.idle_pending.retain(|name| holds.contains_key(name));
         self.idle_ready.retain(|name| holds.contains_key(name));
@@ -413,6 +414,9 @@ impl Dispatcher {
     fn watch_selected(&mut self, only_idle: bool, allow_idle: bool) -> Result<(), StoreError> {
         let now = self.clock.now();
         self.second_review_late(now)?;
+        if !only_idle {
+            self.watch_merge_stall(now)?;
+        }
         let holds = self.watch_holds(now)?;
         let open = self.store.open_conditions()?;
         for (name, detail) in &holds {
@@ -790,7 +794,11 @@ impl Dispatcher {
     }
 
     /// The step `ticket` runs or waits at next, by its record alone.
-    fn next_step(&self, ticket: &Ticket, events: &[EventRow]) -> Option<crate::conductor::Step> {
+    pub(super) fn next_step(
+        &self,
+        ticket: &Ticket,
+        events: &[EventRow],
+    ) -> Option<crate::conductor::Step> {
         use crate::conductor::{Facts, Position, place};
         let events = crate::conductor::event_read::lenient(events);
         match place(self.config.shape(ticket), &Facts::fold(&events), None).position {

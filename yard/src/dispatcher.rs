@@ -75,6 +75,7 @@ mod admits;
 mod backup;
 mod ci_ends;
 mod main_waits;
+mod merge_stall;
 mod run_waits;
 pub(crate) use backup::BackupRuns;
 pub(crate) use backup::{Made as BackupMade, now as backup_now};
@@ -253,6 +254,8 @@ pub struct Dispatcher {
     lanes_free_since: HashMap<String, Timestamp>,
     /// Full build-slot snapshots and when that unchanged set was first seen.
     build_blockages: HashMap<String, (BuildSlotSnapshot, Timestamp)>,
+    /// When each repo's ready-to-merge tickets first waited (`merge_stall`).
+    merge_ready_since: HashMap<String, Timestamp>,
     /// Idle conditions present after the last claim attempt and after two
     /// consecutive claim attempts, respectively. Watch reads alone never
     /// advance this guard.
@@ -343,6 +346,7 @@ impl Dispatcher {
             main_reads: std::cell::RefCell::new(HashMap::new()),
             lanes_free_since: HashMap::new(),
             build_blockages: HashMap::new(),
+            merge_ready_since: HashMap::new(),
             idle_pending: BTreeSet::new(),
             idle_ready: BTreeSet::new(),
             last_poll: HashMap::new(),
