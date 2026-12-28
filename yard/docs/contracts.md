@@ -2,6 +2,10 @@
 
 What the stage 1 modules promise each other. `spec.md` says why; this page says what must not break, and each module's `//!` header says what it holds and what it may be edited for. Change a contract in its own PR, not inside a feature.
 
+## Page check
+
+`yard page check <file>` reads the caller's file and sends its contents to yardd, which validates it without running queries or storing the page. A configured role, the owner or admin may check; lanes and other callers are refused under every authorization mode. Success exits 0 with the plain-text form, including the name of each query feeding a part. Invalid pages are refused with locations and reasons. `--json` returns the text in `text`.
+
 ## Migrations
 
 - A migration is one file in `src/store/migrations/`, named `<YYYYMMDDHHMM>_<slug>.sql`: the UTC date and time it was written, then lowercase letters, digits and `_`. The first is `0000_baseline.sql`, which sorts before every dated name.
