@@ -134,6 +134,21 @@ fn a_worktree_that_cannot_be_made_fails_the_job() {
     assert!(h.jobs.started().is_empty());
     let jobs = h.store.running_caller_helpers().unwrap();
     assert!(jobs.is_empty(), "{jobs:?}");
+
+    // Making the folder fails after its path was recorded: `yard job wait`
+    // has its answer at once.
+    let (h, git) = with_git();
+    std::fs::write(h._dir.join("jobs"), "in the way").unwrap();
+    let error = run(&h, &git, CHIEF, &ask(None)).unwrap_err();
+    let id = error
+        .strip_prefix("helper job ")
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|id| id.parse().ok())
+        .map(crate::types::JobId)
+        .unwrap();
+    let result = wait_edit(&h.store, id, &mut || true).unwrap();
+    let error = result.error.unwrap();
+    assert!(error.contains(&format!("job-{}", id.0)), "{error}");
 }
 
 #[test]

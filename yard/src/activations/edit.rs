@@ -96,6 +96,21 @@ pub fn run_edit_helper(
                     Some(&reason),
                 )
                 .map_err(|error| error.to_string())?;
+            // A recorded edit gets its result now: `yard job wait` waits for
+            // one, and the claim leaves a preparing edit for hours.
+            if !edit.worktree.is_empty() {
+                let result = EditResult {
+                    diff_stat: "not read".to_string(),
+                    error: Some(format!(
+                        "the job never started; its folder {}, if made, is left as it is",
+                        edit.worktree
+                    )),
+                    ..Default::default()
+                };
+                store
+                    .finish_edit(helper.id, &result)
+                    .map_err(|error| error.to_string())?;
+            }
             return Err(format!("helper job {} {reason}", helper.id.0));
         }
     };
