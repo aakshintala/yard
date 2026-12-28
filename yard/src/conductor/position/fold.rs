@@ -141,6 +141,19 @@ impl Facts {
             .collect()
     }
 
+    /// The PR's head is `commit` now: a merge sent at another head is
+    /// refused by GitHub from here on.
+    fn head_past_merges(&mut self, commit: &CommitSha) {
+        self.merges_sent.retain(|head| head == commit);
+        self.head_moving = false;
+    }
+
+    /// The PR reads merged or closed: no merge sent is unresolved.
+    fn merges_over(&mut self) {
+        self.merges_sent.clear();
+        self.head_moving = false;
+    }
+
     /// No review has read the head: every `review` node runs again.
     fn clear_reviews(&mut self) {
         self.reviewed.clear();
@@ -166,6 +179,14 @@ impl Facts {
             Some(entry) => entry.1 = cause,
             None => self.causes.push((finding, cause)),
         }
+    }
+
+    /// The park member `node` of a group recorded on the head.
+    pub fn member_park(&self, node: &str) -> Option<&crate::conductor::step::ParkReport> {
+        self.member_parks
+            .iter()
+            .find(|parked| parked.node == node && Some(&parked.head) == self.head.as_ref())
+            .map(|parked| &parked.park)
     }
 
     /// The open findings [`STUCK`] verifies in a row have left open.
@@ -245,10 +266,18 @@ impl Facts {
                         || crate::store::is_review_note(name)
                         || super::super::is_fix_first_note(name) => {}
                 Event::JobEnded { .. } => {}
+                // The notes around a merge call: the same merge sent again
+                // is no step without progress (t-1847).
+                Event::MergeSent { .. }
+                | Event::MergeAnswered { .. }
+                | Event::MergeHeadMoving { .. }
+                | Event::MergeHeadMoved { .. } => {}
                 Event::Parked(_)
                 | Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
-                | Event::CheckStarted { .. } => {
+                | Event::CheckStarted { .. }
+                | Event::MemberParked { .. }
+                | Event::CheckSuperseded { .. } => {
                     if matches!(event, Event::Parked(_)) {
                         facts.stop_pending = None;
                     }
@@ -261,6 +290,7 @@ impl Facts {
                 // appended with its end neither join nor break a run of
                 // fixes (t-803).
                 Event::Verified { .. }
+                | Event::VerifyFindingsKept { .. }
                 | Event::Reviewed { .. }
                 | Event::FindingEvidence { .. }
                 | Event::FixEvidence { .. }
@@ -287,7 +317,9 @@ impl Facts {
                 | Event::Parked(_)
                 | Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
-                | Event::CheckStarted { .. } => {}
+                | Event::CheckStarted { .. }
+                | Event::MemberParked { .. }
+                | Event::CheckSuperseded { .. } => {}
                 _ => same_head = None,
             }
             // The node an answer sent the ticket back to is done again once
@@ -600,12 +632,21 @@ impl Facts {
  compared: None,
 });
                 }
+                Event::MemberParked { member, head, park } => {
+                    facts.member_parks.retain(|parked| parked.node != *member);
+                    facts.member_parks.push(MemberPark {
+                        node: member.clone(),
+                        head: head.clone(),
+                        park: park.clone(),
+                    });
+                }
                 Event::TicketPlaced {
                     node,
                     decision,
                     after_job,
                     ..
                 } => {
+                    facts.member_parks.clear();
                     // A newer placement supersedes an earlier answer's send-back.
                     facts.sent_back = None;
                     facts.placed_after = *after_job;
@@ -664,7 +705,14 @@ impl Facts {
                 }
                 // The repair is not spent: the check runs again once main
                 // is green and merged in.
-                Event::CheckMainRed { commit, .. } => {
+                Event::CheckMainRed {
+                    commit,
+                    tests,
+                    checks,
+                    ..
+                } => {
+                    facts.main_red_tests = tests.clone();
+                    facts.main_red_checks = checks.clone();
                     facts.check_failed = None;
                     facts.check_main_red = Some(commit.clone());
                     // What main is red on is named.
@@ -720,6 +768,7 @@ impl Facts {
                 Event::Pushed { commit } => {
                     facts.pushed = Some(commit.clone());
                     facts.pushed_all.push(commit.clone());
+                    facts.head_past_merges(commit);
                 }
                 // The same tree as the head it replaced: the check and a
                 // command's pass on that head hold for it (a receipt is for
@@ -753,6 +802,35 @@ impl Facts {
                     facts.pushed = Some(commit.clone());
                     facts.pushed_all.push(commit.clone());
                     facts.clear_reviews();
+                    facts.head_past_merges(commit);
+                }
+                Event::MergeSent { head, .. } => facts.merges_sent.push(head.clone()),
+                // The newest one only: an earlier request at the same head
+                // had no answer, and this is not its.
+                Event::MergeAnswered { head, .. } => {
+                    if let Some(at) = facts.merges_sent.iter().rposition(|sent| sent == head) {
+                        facts.merges_sent.remove(at);
+                    }
+                }
+                Event::MergeHeadMoving { .. } => facts.head_moving = true,
+                // A new pushed head: checked, waited on and reviewed as any
+                // other. What the move was for (a fix owed, a merge owed, an
+                // open finding) stays due. A head not pushed yet stays the
+                // head: its own push puts it on this one.
+                Event::MergeHeadMoved { from, commit, .. } => {
+                    facts.pushed = Some(commit.clone());
+                    facts.pushed_all.push(commit.clone());
+                    facts.head_past_merges(commit);
+                    if facts.head.as_ref() == Some(from) {
+                        facts.head = Some(commit.clone());
+                        facts.head_job = None;
+                        facts.check_failed = None;
+                        facts.checked = None;
+                        facts.ci_passed = None;
+                        if !facts.fix_unverified {
+                            facts.clear_reviews();
+                        }
+                    }
                 }
                 Event::PrOpened { pr } => facts.pr = Some(*pr),
                 Event::PrMarkedReady { .. } => {
@@ -769,7 +847,10 @@ impl Facts {
                         facts.fix_owed = None;
                     }
                 }
-                Event::MainMerged { commit } => {
+                Event::MainMerged { commit, carried } => {
+                    if *carried && facts.checked == facts.head {
+                        facts.checked = Some(commit.clone());
+                    }
                     facts.main_merged_head = Some(commit.clone());
                     facts.answering = None;
                     facts.settle_owed();
@@ -780,6 +861,11 @@ impl Facts {
                     facts.merge_grant = false;
                     facts.head_job = None;
                     facts.check_failed = None;
+                }
+                Event::WorkflowCheckCarried { before, commit } => {
+                    if facts.checked.as_ref() == Some(before) && facts.head.as_ref() == Some(commit) {
+                        facts.checked = Some(commit.clone());
+                    }
                 }
                 Event::MergeRepairStarted {
                     main,
@@ -883,7 +969,11 @@ impl Facts {
                     commit,
                     failed,
                     check_failed,
+                    carried,
                 } => {
+                    if *carried && facts.checked == facts.head {
+                        facts.checked = Some(commit.clone());
+                    }
                     facts.ci_merged_failure = match (&facts.pushed, failed.is_empty()) {
                         (Some(pushed), false) => Some((pushed.clone(), failed.clone())),
                         _ => None,
@@ -1006,6 +1096,9 @@ impl Facts {
                         }
                     }
                     facts.raise(node, findings);
+                    if facts.fix_unverified {
+                        facts.beside.extend(findings.iter().copied());
+                    }
                     facts.supersede(*kind, node, commit, findings);
                     facts.open_findings.extend(findings.iter().copied());
                 }
@@ -1129,6 +1222,7 @@ impl Facts {
                     // A group's failed check went to this fix too, unless
                     // main has all of it.
                     facts.fix_of_check(commit, false);
+                    facts.beside.retain(|id| !findings.contains(id));
                     let before = facts.head.replace(commit.clone());
                     if !facts.fix_unverified {
                         facts.ci_fix_verify = None;
@@ -1204,6 +1298,10 @@ impl Facts {
                 Event::FixEvidence { job, text } => {
                     facts.free_evidence = Some((*job, text.clone()));
                 }
+                Event::VerifyFindingsKept { findings, node, .. } => {
+                    facts.raise(node.as_deref().unwrap_or("code_review"), findings);
+                    facts.open_findings.extend(findings.iter().copied());
+                }
                 Event::Verified {
                     job,
                     open,
@@ -1213,6 +1311,7 @@ impl Facts {
                     unquoted,
                     failed,
                     refused,
+                    unsent,
                     node,
                     ..
                 } => {
@@ -1267,7 +1366,10 @@ impl Facts {
                         .open_findings
                         .iter()
                         .copied()
-                        .filter(|id| !unquoted.contains(id) && !refused.contains(id))
+                        .filter(|id| {
+                            !unquoted.contains(id) && !refused.contains(id) && !unsent.contains(id)
+                        })
+                        .filter(|id| !facts.beside.contains(id))
                         .collect();
                     facts.left_open = facts
                         .open_findings
@@ -1283,6 +1385,11 @@ impl Facts {
                         .collect();
                     facts.verify_counted = counted;
                     facts.fix_unverified = !unquoted.is_empty();
+                    // Once that verify has ended, they are open findings like
+                    // any other.
+                    if !facts.fix_unverified {
+                        facts.beside.clear();
+                    }
                     facts.unquoted = unquoted;
                 }
                 // A deferred finding is closed for good, as a settled one
@@ -1317,6 +1424,7 @@ impl Facts {
                 Event::Merged { commit, .. } => {
                     facts.merged = true;
                     facts.merge_commit = Some(commit.clone());
+                    facts.merges_over();
                 }
                 Event::CloseRequested { reason, by } => {
                     facts.close_reason.get_or_insert_with(|| reason.clone());
@@ -1336,7 +1444,10 @@ impl Facts {
                 Event::CheckWorktreeRemoved { host } => {
                     facts.check_worktrees_removed.push(host.clone());
                 }
-                Event::PrClosed { .. } => facts.pr_closed = true,
+                Event::PrClosed { .. } => {
+                    facts.pr_closed = true;
+                    facts.merges_over();
+                }
                 Event::SaveUnused { .. } => facts.save_unused = true,
                 Event::BranchDeleted { .. } => facts.branch_deleted = true,
                 Event::AfterMerge { .. } => facts.finished = true,
@@ -1350,6 +1461,7 @@ impl Facts {
                 Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
                 | Event::CheckStarted { .. }
+                | Event::CheckSuperseded { .. }
                 // The raise that follows, or the failed-check path, moves
                 // the position (t-702).
                 | Event::CheckFileSizeOnly { .. }
@@ -1373,6 +1485,9 @@ impl Facts {
                     facts.parked_failure = facts.parked_failure_of(report);
                     facts.parked_unrecorded = facts.parked_unrecorded_of(report);
                     last_park = Some(report.reason);
+                    if report.reason == ParkReason::PrClosed {
+                        facts.merges_over();
+                    }
                     park_step = Some(report.step);
                     // A fix a surveyor ruling started that parks before
                     // `fix.done` is still that ruling's fix: the retry keeps
@@ -1407,6 +1522,7 @@ impl Facts {
                 } => {
                     // A plain reason is no decision the repair answers.
                     let ruling = &ruling.clone().filter(|r| crate::conductor::names_decision(r));
+                    facts.member_parks.clear();
                     facts.lost.clear();
                     facts.token_lost.clear();
                     facts.ci_fix = None;
@@ -1631,6 +1747,16 @@ impl Facts {
                     if let Ok(run) = serde_json::from_value::<super::CancelledRun>(payload.clone()) {
                         facts.cancelled_runs.retain(|known| known.run != run.run);
                         facts.cancelled_runs.push(run);
+                    }
+                }
+                // A confirmed refusal means the recorded attempt was never
+                // cancelled. Do not remove a later cancellation of the run.
+                Event::Other { name, payload }
+                    if name == super::super::CI_REQUEUED
+                        && payload["reason"] == "cancel refused" =>
+                {
+                    if let Ok(run) = serde_json::from_value::<super::CancelledRun>(payload.clone()) {
+                        facts.cancelled_runs.retain(|known| *known != run);
                     }
                 }
                 // A role's hand mark naming the host the diagnosis chose and

@@ -341,7 +341,10 @@ fn a_failed_command_is_not_the_last_failed_check() {
         files: Vec::new(),
         log: "Diff in src/lib.rs".to_string(),
     };
-    let merged = Event::MainMerged { commit: sha("m1") };
+    let merged = Event::MainMerged {
+        commit: sha("m1"),
+        carried: false,
+    };
     let mut events = built_to("c1");
     events.extend([command.clone(), merged.clone()]);
     assert_eq!(Facts::fold(&events).last_check_failed, None);
@@ -1041,6 +1044,7 @@ fn a_ticket_placed_at_fix_does_not_rerun_it_once_it_has_ended() {
         causes: Default::default(),
         failed: Vec::new(),
         refused: Vec::new(),
+        unsent: Vec::new(),
     });
     assert_ne!(walked(Pipeline::default_pipeline(), &events), Step::Fix);
 }
@@ -1100,6 +1104,7 @@ fn a_new_placement_at_fix_runs_the_fix_again() {
         causes: Default::default(),
         failed: Vec::new(),
         refused: Vec::new(),
+        unsent: Vec::new(),
     });
     events.push(placed);
     assert_eq!(walked(Pipeline::default_pipeline(), &events), Step::Fix);

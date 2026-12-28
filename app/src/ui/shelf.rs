@@ -33,6 +33,7 @@ pub struct Shelf {
     read: Read,
     /// The newest read asked for: an older one landing after it is dropped.
     seq: u64,
+    reading: bool,
     /// How far its rows are scrolled, once laid out: an image opened over it returns there.
     pub(super) scroll: Rc<Cell<Option<f32>>>,
 }
@@ -80,6 +81,7 @@ pub(crate) fn toggle(st: &mut State, of: Of, name: String) {
             origin,
             read: Read::Loading,
             seq: 0,
+            reading: false,
             scroll: Rc::default(),
         }),
     );
@@ -103,6 +105,7 @@ fn begin(st: &mut State, at: u64) -> Option<(String, Of, u64)> {
         return None;
     };
     s.seq += 1;
+    s.reading = true;
     Some((s.origin.clone(), s.of.clone(), s.seq))
 }
 
@@ -112,11 +115,23 @@ fn land(st: &mut State, at: u64, seq: u64, answer: Result<client::Shelf, crate::
         if s.seq != seq {
             return;
         }
+        s.reading = false;
         match answer {
             Ok(shelf) => s.read = Read::Ready(shelf),
             Err(_) if matches!(s.read, Read::Ready(_)) => {}
             Err(_) => s.read = Read::Failed,
         }
+    }
+}
+
+/// Refresh a visible Direct shelf on the normal schedule, one read at a time.
+pub(super) fn tick(st: &mut State) -> bool {
+    let id = *st.nav.top();
+    if matches!(st.top(), Screen::Shelf(s) if matches!(s.of, Of::Direct(_)) && !s.reading) {
+        reread(st, id);
+        true
+    } else {
+        false
     }
 }
 
@@ -631,11 +646,11 @@ pub(super) fn destinations(st: &State) -> Option<Picker> {
                 Sign::Channel(&super::icons::HASH),
             ),
             Of::Channel(Channel::Work(slug)) => {
-                let (name, kind) = works
+                let name = works
                     .iter()
                     .find(|w| w.slug == *slug)
-                    .map_or((slug.as_str(), "work"), |w| (&w.name, &w.kind));
-                let sign = Sign::Channel(home::sign(kind));
+                    .map_or(slug.as_str(), |w| w.name.as_str());
+                let sign = Sign::Channel(home::channel_sign());
                 ("Channels", format!("shelf-to-{slug}"), name.to_owned(), sign)
             }
             // No slug holds an "@", so a role's key is never a channel's.

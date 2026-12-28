@@ -43,6 +43,8 @@ pub enum HeldBy {
     /// A merge held while the repo's newest counting release run is red, or
     /// not read yet since `yardd` started (order.md, Amendment 2026-12-09).
     ReleaseRed,
+    /// A job's launch held while launching is paused globally.
+    Paused,
     /// A job's launch held while launching is paused for its repo alone;
     /// the repo's name.
     RepoPaused(String),
@@ -78,6 +80,11 @@ pub enum PortError {
     /// (`GitHub::merge_unless_lost`). The caller takes its turn again.
     #[error("{port}: the merge lock was lost; the call was not sent")]
     LockLost { port: &'static str },
+    /// A merge request was sent and no clear answer came: the host may still
+    /// carry it out (code-hosts.md section 1, "An answer that never comes").
+    /// Only a merge answers this, and the adapter never sends it again.
+    #[error("{port}: no answer to the merge: {message}")]
+    Unknown { port: &'static str, message: String },
     /// A push was refused because the remote branch it must update is gone
     /// from the remote: it is never made again.
     #[error("{port}: {message}")]

@@ -131,7 +131,6 @@ thread_local! {
 
 /// Keeps what the views draw of the actions for this frame.
 pub(super) fn show(st: &State) {
-    super::thread::menu::show(st);
     SHOWN.with(|s| {
         *s.borrow_mut() = Shown {
             swipe: st.acts.swipe.clone(),
@@ -1415,7 +1414,7 @@ pub(super) fn destinations(st: &State) -> Option<Picker> {
             channels.push(choice(
                 format!("forward-c-{}", w.slug),
                 w.name.clone(),
-                Sign::Channel(home::sign(&w.kind)),
+                Sign::Channel(home::channel_sign()),
                 Place::Channel(topics::Channel::Work(w.slug.clone()), w.name.clone()),
             ));
         }

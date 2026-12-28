@@ -5,10 +5,8 @@
 mod closed_peer;
 #[path = "service/cpu.rs"]
 mod cpu;
-#[path = "support/freer.rs"]
-mod freer_support;
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::freer_support;
+use crate::hermetic;
 #[path = "service/slot_measure.rs"]
 mod slot_measure;
 #[path = "service/slot_wait.rs"]
@@ -423,6 +421,17 @@ impl World {
         self.dispatcher.settle();
         self.lanes.turns.end();
         launched.unwrap()
+    }
+
+    /// Let a changed fake main colour reach the dispatcher without running
+    /// ticket passes before the test's next assertion.
+    fn observe_main(&mut self, red: bool) {
+        self.shared.lock().pause("test".into(), None, Timestamp(0));
+        wait_until("main colour", || {
+            self.tick();
+            self.shared.lock().red.contains("example/widgets") == red
+        });
+        self.shared.lock().resume();
     }
 
     fn server(&self) -> Server {

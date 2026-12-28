@@ -306,6 +306,23 @@ class InstallerTests(unittest.TestCase):
                 self.run_script()
                 self.assertEqual(self.config.read_text(), kept)
 
+    def test_a_second_run_adds_enabled_role_runners_and_gates_them(self):
+        self.host("yardd").run_script()
+        template = self.units / "yard-role-runner@.service"
+        template.write_bytes(b"")
+        wants = self.units / "multi-user.target.wants"
+        wants.mkdir()
+        (wants / "yard-role-runner@fiber.service").symlink_to(template)
+        # A name that cannot be a role must not become shell words or units.
+        (wants / "yard-role-runner@bad name.service").symlink_to(template)
+        self.run_script()
+        name = "yard-role-runner@fiber.service"
+        self.assertEqual(json.loads(self.config.read_text())["services"], SERVICES["yardd"] + [name])
+        self.gated([name])
+        before = self.config.read_text()
+        self.run_script()
+        self.assertEqual(self.config.read_text(), before)
+
     def test_it_says_when_the_helper_would_not_accept_the_host(self):
         self.host("lane")
         output = self.run_script(code=1, FAKE_REFUSES="check")
@@ -458,6 +475,34 @@ class UnitTests(unittest.TestCase):
                         done = subprocess.run(command, capture_output=True, text=True)
                         self.assertEqual(done.stdout, printed)
                         self.assertEqual(done.returncode, 0 if printed else 1)
+
+
+def load_tests(loader, tests, pattern):
+    """Partition discovery into stable, exhaustive parts for nextest."""
+    part = os.environ.get("YARD_UPDATE_TEST_PART")
+    if part is None:
+        return tests
+    cases = []
+
+    def collect(suite):
+        for test in suite:
+            if isinstance(test, unittest.TestSuite):
+                collect(test)
+            else:
+                cases.append(test)
+
+    collect(tests)
+    cases.sort(key=lambda case: case.id())
+    declared = os.environ["YARD_UPDATE_TEST_PARTS"].split(",")
+    assert declared == [str(index) for index in range(8)], "missing update helper part"
+    parts = [cases[index::len(declared)] for index in range(len(declared))]
+    assert all(parts), "each update helper part must contain a case"
+    assert sorted(case.id() for group in parts for case in group) == [
+        case.id() for case in cases
+    ], "every discovered case must belong to exactly one part"
+    index = int(part)
+    assert 0 <= index < len(parts), "unknown update helper part"
+    return unittest.TestSuite(parts[index])
 
 
 if __name__ == "__main__":

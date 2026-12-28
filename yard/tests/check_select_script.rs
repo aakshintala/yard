@@ -3,8 +3,7 @@
 //! chose (ci-throughput.md section 4, t-861). Both are given paths in place of
 //! the diff, so no git or base is needed; the check runs `--dry-run`.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::path::Path;
 
@@ -139,6 +138,13 @@ fn gated_parts_follow_their_paths() {
     );
     assert_eq!(chosen(&["yard/docs/design/console-api.md"]), ["console"]);
     assert_eq!(chosen(&["yard/eval/measure.py"]), ["eval"]);
+    for path in [
+        "yard/deploy/yard-update.py",
+        "yard/deploy/setup/test_yard_setup.py",
+        "yard/deploy/INSTALL.md",
+    ] {
+        assert_eq!(chosen(&[path]), ["deploy"], "{path}");
+    }
     assert_eq!(chosen(&["app/src/main.rs"]), ["app"]);
     assert_eq!(
         chosen(&["yard/scripts/merge-check.sh"]),
@@ -158,6 +164,16 @@ fn would_run(paths: &[&str]) -> String {
 }
 
 #[test]
+fn app_target_is_inside_the_guarded_slot_target() {
+    let text = run(
+        "local-check.sh",
+        &["--dry-run", "app/src/main.rs"],
+        &[("CARGO_TARGET_DIR", "/slot/target")],
+    );
+    assert!(text.contains("CARGO_TARGET_DIR=/slot/target/app"), "{text}");
+}
+
+#[test]
 fn the_check_always_runs_the_scans_clippy_and_the_test_build() {
     let text = would_run(&["yard/src/conductor/mod.rs"]);
     for part in [
@@ -172,10 +188,12 @@ fn the_check_always_runs_the_scans_clippy_and_the_test_build() {
     }
     for part in [
         "file-size",
-        "test-binaries",
+        "suite-tests",
+        "lane-uid-tests",
         "would run tests:",
         "console",
         "eval",
+        "deploy",
         "app",
     ] {
         assert!(
@@ -189,7 +207,7 @@ fn the_check_always_runs_the_scans_clippy_and_the_test_build() {
 fn the_check_runs_the_gated_parts_their_paths_choose() {
     let text = would_run(&["yard/build.rs"]);
     assert!(
-        text.contains("cargo test --no-fail-fast --test build_script --test build_version --"),
+        text.contains("cargo test --no-fail-fast --test suite -- build_script:: build_version::"),
         "{text}"
     );
     let text = would_run(&["yard/src/service/routes.rs"]);
@@ -199,7 +217,10 @@ fn the_check_runs_the_gated_parts_their_paths_choose() {
         ),
         "{text}"
     );
-    assert!(text.contains("--test console_contract"), "{text}");
+    assert!(
+        text.contains("--test suite -- console_contract::"),
+        "{text}"
+    );
     let text = would_run(&["yard/console/enrol.js", "yard/eval/measure.py"]);
     assert!(
         text.contains("would run console: (cd yard && bash console/check.sh)"),
@@ -209,6 +230,13 @@ fn the_check_runs_the_gated_parts_their_paths_choose() {
         text.contains("would run eval: (cd yard && python3 -m unittest discover -s eval)"),
         "{text}"
     );
+    let text = would_run(&["yard/deploy/setup/yard-setup"]);
+    for command in [
+        "would run deploy: (cd yard && python3 -m unittest discover -s deploy)",
+        "would run deploy-setup: (cd yard && python3 -m unittest discover -s deploy/setup)",
+    ] {
+        assert!(text.contains(command), "{text}");
+    }
     let text = would_run(&["Makefile"]);
     assert!(text.contains("local-check: chose all"), "{text}");
     assert!(
@@ -216,6 +244,23 @@ fn the_check_runs_the_gated_parts_their_paths_choose() {
         "{text}"
     );
     assert!(!text.contains("would run lib-tests"), "{text}");
+    // A changed test file is a filter of the one `suite` program; lane_uid is
+    // a program of its own, run without that filter, and a change to
+    // `suite.rs` runs the whole program.
+    let ran = |paths: &[&str]| -> Vec<String> {
+        would_run(paths)
+            .lines()
+            .filter_map(|l| l.split_once("cargo test --no-fail-fast --test "))
+            .map(|(_, rest)| rest.split(" --skip").next().unwrap().to_string())
+            .map(|rest| rest.trim_end_matches([')', ' ']).to_string())
+            .collect()
+    };
+    assert_eq!(
+        ran(&["yard/tests/job_end/world.rs", "yard/tests/unit_file.rs"]),
+        ["suite -- job_end:: unit_file::"]
+    );
+    assert_eq!(ran(&["yard/tests/lane_uid.rs"]), ["lane_uid --"]);
+    assert_eq!(ran(&["yard/tests/suite.rs"]), ["suite --"]);
 }
 
 /// F-4593: a Mac's local check compiles the app's iOS target, so a host
@@ -404,6 +449,17 @@ fn lane_check(
     std::fs::create_dir_all(root.join("yard/console")).unwrap();
     std::fs::create_dir_all(root.join("app")).unwrap();
     std::fs::create_dir_all(root.join("bin")).unwrap();
+    for (folder, fail) in [
+        ("deploy", name == "deploy-fail"),
+        ("deploy/setup", name == "setup-fail"),
+    ] {
+        let dir = root.join("yard").join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("test_sample.py"),
+            format!("import unittest\nclass Sample(unittest.TestCase):\n def test_result(self): self.assertTrue({})\n", if fail { "False" } else { "True" }),
+        ).unwrap();
+    }
     for (ws, entries) in [("yard", yard_entries), ("app", app_entries)] {
         let dir = scripts.join("quarantine").join(ws);
         std::fs::create_dir_all(&dir).unwrap();
@@ -446,6 +502,20 @@ fn lane_check(
         String::from_utf8_lossy(&output.stderr)
     );
     (text, output.status.success())
+}
+
+/// A deploy test failure must stop the lane instead of allowing a broken script through.
+#[test]
+fn a_failing_deploy_test_fails_the_lane_check() {
+    for (name, part) in [("deploy-fail", "deploy"), ("setup-fail", "deploy-setup")] {
+        let (text, ok) = lane_check(name, &["yard/deploy/change.py"], &[], &[], &[]);
+        assert!(!ok, "{text}");
+        assert!(
+            text.contains(&format!("local-check: {part} failed")),
+            "{text}"
+        );
+        assert!(text.contains("local-check: total failed"), "{text}");
+    }
 }
 
 /// A branch that deletes or renames a quarantined test leaves its entry

@@ -12,7 +12,8 @@ use crate::ports::git::Git;
 use crate::ports::github::GitHub;
 use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::job_runner::{
-    JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick, SessionStop, Usage,
+    JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick, SessionStop,
+    Usage,
 };
 use crate::store::{LOST_ON_REGISTER, NOT_STARTED, Store, StoreError, UnfinishedJob};
 use crate::types::TicketId;
@@ -181,6 +182,7 @@ pub fn run_pass_reaching(
     let fresh = || now.get();
     let retake = || crate::dispatcher::take_lane_back(ports.store, shared, ticket);
     let conductor = Conductor {
+        told_main_red: Default::default(),
         store: ports.store,
         code_host: &github,
         jobs: &jobs,
@@ -808,13 +810,15 @@ pub(super) fn dequeue_stopped(
     shared: &Shared,
     ticket: TicketId,
 ) -> Result<(), StoreError> {
-    let stopped = store.stopped_job_ids(ticket)?;
-    for job in store.unfinished_jobs(ticket)? {
-        if !stopped.contains(&job.id) {
+    for id in store.stopped_job_ids(ticket)? {
+        let Some((job, owner, _)) = store.job_placed(id)? else {
+            continue;
+        };
+        if owner != ticket {
             continue;
         }
         let held = shared.withdraw_build(&job.key);
-        if job.kind == JobKind::Check && job.handle.is_none() && !held {
+        if job.state.is_none() && job.kind == JobKind::Check && job.handle.is_none() && !held {
             let none = (None, crate::ports::job_runner::Usage::default());
             store.end_job_unfenced(&job.key, STOPPED_QUEUED, none)?;
         }
@@ -1095,6 +1099,12 @@ impl JobRunner for FreshJobs<'_> {
         threads: Option<u32>,
     ) -> Result<(), PortError> {
         self.held().start_test(job, slot, threads)
+    }
+    fn needs_token(&self, job: &JobHandle) -> bool {
+        self.held().needs_token(job)
+    }
+    fn give_token(&self, job: &JobHandle, token: LaneToken) -> Result<(), PortError> {
+        self.held().give_token(job, token)
     }
     fn ends_through_tool(&self, kind: JobKind) -> bool {
         self.held().ends_through_tool(kind)

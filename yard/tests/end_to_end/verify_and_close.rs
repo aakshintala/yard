@@ -409,6 +409,14 @@ fn limited(on: &Cell<bool>) -> Result<(), PortError> {
 }
 
 impl GitHub for Limited<'_> {
+    fn commit_runs(
+        &self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<Vec<yard::ports::github::CommitRun>, PortError> {
+        self.inner.commit_runs(repo, commit)
+    }
+
     fn ended_runs(
         &self,
         repo: &str,
@@ -684,7 +692,13 @@ fn a_behind_read_after_a_refusal_neither_parks_on_a_stale_read_nor_on_the_confli
             // Two merges of main on the head: the conflict cap is spent.
             for _ in 0..2 {
                 let commit = head.clone();
-                world.append(ticket, &Event::MainMerged { commit });
+                world.append(
+                    ticket,
+                    &Event::MainMerged {
+                        commit,
+                        carried: false,
+                    },
+                );
             }
             world.git.set_merge_main(MergeMain::Merged(sha("m1")));
             let report = conductor.run(ticket).unwrap();

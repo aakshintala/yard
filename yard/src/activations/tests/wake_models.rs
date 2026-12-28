@@ -172,7 +172,11 @@ fn each_key_picks_the_model_of_its_own_wakes() {
 
 #[test]
 fn an_owners_post_and_a_reply_of_theirs_start_on_the_normal_model() {
-    let h = harness(&every_key());
+    let h = harness(&format!(
+        "{}{}",
+        every_key(),
+        entry("topic", "model-b-topic")
+    ));
     let root = h.post(OWNER, ROLE, PostKind::Post, None);
     h.tick();
     assert_on(&h, started_on(&h, "post:"), NORMAL);
@@ -184,7 +188,11 @@ fn an_owners_post_and_a_reply_of_theirs_start_on_the_normal_model() {
 
 #[test]
 fn a_decision_to_ratify_starts_on_the_normal_model() {
-    let h = harness(&every_key());
+    let h = harness(&format!(
+        "{}{}",
+        every_key(),
+        entry("topic", "model-b-topic")
+    ));
     let t = ticket(&h.store, "one", &[]).id;
     let new = NewPost {
         sender: "surveyor".into(),
@@ -329,6 +337,165 @@ fn a_status_notes_preparation_run_starts_on_the_normal_model() {
     h.config.status.every_hours = 4;
     h.tick();
     assert_on(&h, started_on(&h, "status_prep:"), NORMAL);
+}
+
+#[test]
+fn topic_uses_its_entry_and_falls_back_to_post() {
+    for (settings, expected) in [
+        (
+            format!(
+                "{}{}",
+                entry("post", "model-b-post"),
+                entry("topic", "model-b-topic")
+            ),
+            "model-b-topic",
+        ),
+        (entry("post", "model-b-post"), "model-b-post"),
+        (String::new(), NORMAL),
+    ] {
+        let mut h = harness(&settings);
+        let id = wake(&mut h, "post");
+        assert_on(&h, id, expected);
+    }
+}
+
+#[test]
+fn owner_reply_moves_a_cheap_topic_to_normal() {
+    let h = harness(&entry("topic", "model-b-topic"));
+    let root = h.post("surveyor", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    assert_on(&h, first, "model-b-topic");
+    h.clock.advance(MINUTE);
+    h.post(OWNER, ROLE, PostKind::Post, Some(root));
+    let [next] = h.tick().try_into().unwrap();
+    assert_on(&h, next, NORMAL);
+}
+
+#[test]
+fn an_owners_answer_after_a_cheap_topic_runs_on_normal() {
+    let mut h = harness(&entry("topic", "model-b-topic"));
+    h.jobs.hold(true);
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    assert_on(&h, first, "model-b-topic");
+    h.writing(Some(first));
+    let question = h.post(ROLE, OWNER, PostKind::Question, None);
+    h.writing(None);
+    h.post(OWNER, ROLE, PostKind::Answer, Some(question));
+    let [answer] = h.tick().try_into().unwrap();
+    assert_on(&h, answer, NORMAL);
+}
+
+#[test]
+fn a_ratification_in_a_cheap_topic_moves_to_normal() {
+    let h = harness(&entry("topic", "model-b-topic"));
+    h.jobs.hold(true);
+    let root = h.post("surveyor", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    assert_on(&h, first, "model-b-topic");
+    let decision = NewPost {
+        sender: "surveyor".into(),
+        addressee: Some(ROLE.into()),
+        kind: PostKind::Decision,
+        ticket: None,
+        reply_to: Some(root),
+        body: "A ruling\nRead at: none.\nRule.".into(),
+    };
+    let reach = NewReach {
+        major: true,
+        ..NewReach::default()
+    };
+    h.store
+        .new_post_with(&decision, &[ROLE.to_string()], (None, None), Some(&reach))
+        .unwrap();
+    h.store
+        .declare_activation_end(first, &crate::store::Declare::Settled, "Nothing owed.")
+        .unwrap();
+    h.store
+        .end_activation(first, Exit::Job { succeeded: true }, &Ended::default())
+        .unwrap();
+    let [next] = h.tick().try_into().unwrap();
+    assert_on(&h, next, NORMAL);
+}
+
+#[test]
+fn a_topic_hand_up_uses_the_normal_model() {
+    let h = harness(&entry("topic", "model-b-topic"));
+    h.jobs.hold(true);
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    assert_on(&h, first, "model-b-topic");
+    h.store
+        .hand_up_activation(first, "Needs judgment.")
+        .unwrap();
+    h.store
+        .end_activation(first, Exit::Job { succeeded: true }, &Ended::default())
+        .unwrap();
+    let [next] = h.tick().try_into().unwrap();
+    assert_on(&h, next, NORMAL);
+}
+
+#[test]
+fn status_preparation_uses_its_entry() {
+    let mut h = harness(&entry("status_prep", "model-b-prep"));
+    let t = ticket(&h.store, "one", &[]).id;
+    h.park(t);
+    for _ in 0..4 {
+        h.tick();
+    }
+    h.config.status.every_hours = 4;
+    h.tick();
+    assert_on(&h, started_on(&h, "status_prep:"), "model-b-prep");
+}
+
+#[test]
+fn a_refused_command_in_status_preparation_runs_on_normal() {
+    let mut h = harness(&entry("status_prep", "model-b-prep"));
+    let t = ticket(&h.store, "one", &[]).id;
+    h.park_saying(t, "denied");
+    for _ in 0..4 {
+        h.tick();
+    }
+    h.config.status.every_hours = 4;
+    h.tick();
+    assert_on(&h, started_on(&h, "status_prep:"), NORMAL);
+}
+
+#[test]
+fn a_status_preparation_hand_up_delays_the_note() {
+    let mut h = harness(&entry("status_prep", "model-b-prep"));
+    let t = ticket(&h.store, "one", &[]).id;
+    h.park(t);
+    for _ in 0..4 {
+        h.tick();
+    }
+    h.jobs.hold(true);
+    h.config.status.every_hours = 4;
+    let [first] = h.tick().try_into().unwrap();
+    assert_on(&h, first, "model-b-prep");
+    h.store
+        .hand_up_activation(first, "Needs judgment.")
+        .unwrap();
+    h.store
+        .end_activation(first, Exit::Job { succeeded: true }, &Ended::default())
+        .unwrap();
+    let [next] = h.tick().try_into().unwrap();
+    assert_on(&h, next, NORMAL);
+    assert!(h.row(next).subject.starts_with("status_prep:"));
+    assert!(
+        !h.rows()
+            .iter()
+            .any(|row| row.subject.starts_with("status:"))
+    );
+    h.store
+        .end_activation(next, Exit::Job { succeeded: true }, &Ended::default())
+        .unwrap();
+    h.tick();
+    assert!(
+        h.rows()
+            .iter()
+            .any(|row| row.subject.starts_with("status:"))
+    );
 }
 
 #[test]
@@ -583,6 +750,8 @@ fn an_owners_words_a_run_did_not_take_move_the_next_one_up() {
     assert_on(&h, next.id, NORMAL);
     assert_eq!(key_of(&h, next.id).as_deref(), Some("normal"));
 }
+
+mod linked_decisions;
 
 #[test]
 fn an_improve_run_starts_on_the_normal_model() {

@@ -49,7 +49,7 @@ pub(super) fn choose<'a>(
         thread: None,
         required: false,
     };
-    let session_key = session_key(store, sessions)?;
+    let session_key = session_key(store, sessions).map_err(|error| error.to_string())?;
     let session_key = session_key.as_deref();
     // A run that takes over from a cheaper one is the normal model's.
     let handed = store
@@ -63,7 +63,11 @@ pub(super) fn choose<'a>(
         let required = handed.is_none() && needs_normal(store, row, subject)?;
         let entry = match handed.is_some() || required {
             true => None,
-            false => thread_entry(store, role, row, root, session_key, normal)?,
+            false => {
+                let session = (row.session_id, row.id);
+                thread_entry(store, role, &row.role, session, root, session_key, normal)
+                    .map_err(|error| error.to_string())?
+            }
         };
         let choice = match entry {
             Some((model, key)) => Choice {
@@ -86,12 +90,12 @@ pub(super) fn choose<'a>(
         return Ok(on_normal());
     }
     // A wake with no entry, or one naming the normal model, needs it.
-    let Some(wake) = wake_key(store, row, subject)? else {
+    let Some(wake) = wake_key(store, role, row, subject)? else {
         return Ok(on_normal());
     };
     // A part of the shared sweep goes by all its members' keys.
     if let (Some(Wake::Sweep), Some(batch)) = (subject.wake, subject.id) {
-        return Ok(match part_choice(store, role, batch, normal)? {
+        return Ok(match part_choice(store, role, &row.role, batch, normal)? {
             Some((model, _)) => Choice {
                 model,
                 key: wake,
@@ -147,25 +151,24 @@ fn needs_normal(store: &Store, row: &Activation, subject: Subject) -> Result<boo
 fn thread_entry<'a>(
     store: &Store,
     role: &'a Role,
-    row: &Activation,
+    name: &str,
+    // The run's session, and the run's own id.
+    (session, run): (Option<i64>, i64),
     root: i64,
     session_key: Option<&str>,
     normal: &Model,
-) -> Result<Option<(&'a Model, String)>, String> {
-    let failed = |error: StoreError| error.to_string();
+) -> Result<Option<(&'a Model, String)>, StoreError> {
     let Some(setting) = &role.owner_threads else {
         return Ok(None);
     };
-    if store.thread_moved(&row.role, root).map_err(failed)? {
+    if store.thread_moved(name, root)? {
         return Ok(None);
     }
     let entry = match session_key {
         Some(key) => key.strip_prefix(OWNER_THREAD),
         None => {
-            let existing = match row.session_id {
-                Some(session) => store
-                    .session_predates_owner_threads(session, row.id)
-                    .map_err(failed)?,
+            let existing = match session {
+                Some(session) => store.session_predates_owner_threads(session, run)?,
                 None => false,
             };
             (!existing).then_some(setting.start.as_str())
@@ -180,6 +183,31 @@ fn thread_entry<'a>(
             .filter(|model| model.recorded() != normal.recorded())
             .map(|model| (model, format!("{OWNER_THREAD}{name}")))
     }))
+}
+
+/// The model the next run of `name` in the owner's thread of `root` takes,
+/// when it needs no more than the thread does. `session` is the one `name`
+/// has for the thread.
+pub(crate) fn next_thread_model<'a>(
+    store: &Store,
+    role: &'a Role,
+    name: &str,
+    root: i64,
+    session: Option<i64>,
+    normal: &'a Model,
+) -> Result<&'a Model, StoreError> {
+    let key = session_key(store, [session, None])?;
+    // No run has id 0: every run of the session counts as an earlier one.
+    let entry = thread_entry(
+        store,
+        role,
+        name,
+        (session, 0),
+        root,
+        key.as_deref(),
+        normal,
+    )?;
+    Ok(entry.map_or(normal, |(model, _)| model))
 }
 
 /// The model of the entry `key`, when it is set and is not `normal`.
@@ -199,6 +227,7 @@ fn cheaper<'a>(role: &'a Role, key: &str, normal: &Model) -> Option<&'a Model> {
 pub(super) fn part_choice<'a>(
     store: &Store,
     role: &'a Role,
+    role_name: &str,
     batch: i64,
     normal: &Model,
 ) -> Result<Option<(&'a Model, Vec<SweepItem>)>, String> {
@@ -206,14 +235,23 @@ pub(super) fn part_choice<'a>(
     if store.part_is_normal(batch).map_err(failed)? {
         return Ok(None);
     }
-    let (marked, others): (Vec<_>, Vec<_>) = store
-        .current_sweep_items(batch)
-        .map_err(failed)?
-        .into_iter()
-        .partition(SweepItem::normal_model);
+    let (mut marked, mut others) = (Vec::new(), Vec::new());
+    for item in store.current_sweep_items(batch).map_err(failed)? {
+        let required = match &item {
+            SweepItem::Post(post) | SweepItem::Alert(post) => store
+                .post_needs_normal_model(*post, role_name)
+                .map_err(failed)?,
+            _ => item.normal_model(),
+        };
+        if required {
+            marked.push(item);
+        } else {
+            others.push(item);
+        }
+    }
     let mut models = others
         .iter()
-        .map(|item| cheaper(role, item.wake_key(), normal));
+        .map(|item| cheaper(role, &item.wake_key(), normal));
     let Some(Some(first)) = models.next() else {
         return Ok(None);
     };
@@ -263,8 +301,8 @@ pub(super) fn run_reason(
                 .unwrap_or_else(|| "unknown".into())
         }
         (SubjectKind::Due, _, Some(Wake::Post | Wake::Event | Wake::Ticket)) => "wake_on".into(),
-        // One of only alerts, or only reminders, is what it is without the
-        // shared sweep; a mixed one has its own reason.
+        // One of only alerts, only reminders or only stops with one reason is
+        // what it is without the shared sweep; a mixed one has its own.
         (SubjectKind::Due, Some(batch), Some(Wake::Sweep)) => {
             let mut keys = store
                 .current_sweep_items(batch)
@@ -274,7 +312,7 @@ pub(super) fn run_reason(
                 .collect::<Vec<_>>();
             keys.dedup();
             match keys.as_slice() {
-                [one] => (*one).into(),
+                [one] => one.to_string(),
                 _ => "sweep".into(),
             }
         }
@@ -285,7 +323,12 @@ pub(super) fn run_reason(
 
 /// The `wake_models` key of the wake that queued `row`, or `None` for one
 /// that always runs on the role's `model`.
-fn wake_key(store: &Store, row: &Activation, subject: Subject) -> Result<Option<String>, String> {
+fn wake_key(
+    store: &Store,
+    role: &Role,
+    row: &Activation,
+    subject: Subject,
+) -> Result<Option<String>, String> {
     let failed = |error: StoreError| error.to_string();
     if row.standup.is_some()
         || subject.kind == SubjectKind::Improve
@@ -306,11 +349,20 @@ fn wake_key(store: &Store, row: &Activation, subject: Subject) -> Result<Option<
     };
     let key = |key: &str| Some(key.to_string());
     Ok(match (subject.kind, subject.id) {
-        (SubjectKind::Improve | SubjectKind::StatusPrep, _) | (_, None) => None,
+        (SubjectKind::Improve, _) | (_, None) => None,
+        (SubjectKind::StatusPrep, Some(id))
+            if store.status_prep_has_denied(id).map_err(failed)? =>
+        {
+            None
+        }
+        (SubjectKind::StatusPrep, _) => key("status_prep"),
         (SubjectKind::Alerts, _) => key("alert"),
         (SubjectKind::Status, _) => key("status"),
         (SubjectKind::Post | SubjectKind::Topic, Some(id)) => match asks_more(id)? {
             true => None,
+            false if subject.kind == SubjectKind::Topic && role.wake_models.topic.is_some() => {
+                key("topic")
+            }
             false => key("post"),
         },
         (SubjectKind::Park, Some(seq)) => {
@@ -364,6 +416,7 @@ pub(super) fn gives_new_owner_words(
     let revisions =
         crate::brief::delivered_post_revisions(store, text).map_err(|error| error.to_string())?;
     let mut posts = shown;
+    posts.extend(crate::brief::shown_decision_posts(store, text).map_err(failed)?);
     posts.extend(revisions.iter().map(|(post, _)| *post));
     posts.extend(owners.revisions().iter().map(|(post, _)| *post));
     posts.sort_unstable();
@@ -380,11 +433,9 @@ pub(super) fn gives_new_owner_words(
 }
 
 /// The key the first of `sessions` that holds one holds.
-fn session_key(store: &Store, sessions: [Option<i64>; 2]) -> Result<Option<String>, String> {
+fn session_key(store: &Store, sessions: [Option<i64>; 2]) -> Result<Option<String>, StoreError> {
     for id in sessions.into_iter().flatten() {
-        let key = store
-            .session_wake_key(id)
-            .map_err(|error| error.to_string())?;
+        let key = store.session_wake_key(id)?;
         if key.is_some() {
             return Ok(key);
         }

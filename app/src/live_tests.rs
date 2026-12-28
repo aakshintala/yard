@@ -15,6 +15,8 @@
 //! the same [`Live`].
 
 use std::fs::File;
+
+mod enrol_journey;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -56,21 +58,24 @@ fn target() -> PathBuf {
     exe.ancestors().nth(3).unwrap().join("yard-live")
 }
 
+/// The same sanitized Cargo build as nextest's setup, with the caller holding [`lock`].
+fn build_command(target: &Path) -> Command {
+    let mut command = Command::new("python3");
+    command
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join(".config/live-build.py"))
+        .arg("--locked-target")
+        .arg(target)
+        .stdin(Stdio::null());
+    command
+}
+
 /// Builds yard in `target` and takes its programs into the directory `own` makes, all under
 /// [`lock`]. `held` runs before the build and after the last program is taken, for the test of
 /// that.
 fn build_and_take(target: &Path, own: impl FnOnce() -> PathBuf, held: impl Fn()) -> Built {
-    let yard = Path::new(env!("CARGO_MANIFEST_DIR")).join("../yard");
     let _lock = lock(target);
     held();
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let out = Command::new(cargo)
-        .args(["build", "--locked", "--bins", "--example", "app_store"])
-        .current_dir(&yard)
-        .env("CARGO_TARGET_DIR", target)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let out = build_command(target).output().unwrap();
     assert!(
         out.status.success(),
         "yard did not build:\n{}",
@@ -709,14 +714,54 @@ fn another_process_s_build_leaves_the_programs_a_test_starts_in_place() {
     let before = files();
     // As `built` does in another process: no build runs while a third takes the programs.
     let _lock = lock(&target());
-    let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-        .args(["build", "--locked", "--bins", "--example", "app_store"])
-        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../yard"))
-        .env("CARGO_TARGET_DIR", target())
-        .status()
-        .unwrap();
+    let status = build_command(&target()).status().unwrap();
     assert!(status.success());
     assert_eq!(files(), before, "replaced among {programs:?}");
+}
+
+/// App-specific Cargo variables must not invalidate the setup build's dependencies.
+#[test]
+fn app_cargo_environment_does_not_rebuild_the_prebuilt_programs() {
+    let target = target();
+    let _lock = lock(&target);
+    let clean = build_command(&target)
+        .env_remove("CARGO_MANIFEST_DIR")
+        .env_remove("CARGO_MANIFEST_LINKS")
+        .env_remove("OUT_DIR")
+        .env_remove("CARGO_PKG_NAME")
+        .env_remove("CARGO_PKG_VERSION_MAJOR")
+        .env_remove("CARGO_PKG_VERSION_MINOR")
+        .env_remove("CARGO_PKG_VERSION_PATCH")
+        .env_remove("CARGO_PKG_VERSION_PRE")
+        .output()
+        .unwrap();
+    assert!(
+        clean.status.success(),
+        "{}",
+        String::from_utf8_lossy(&clean.stderr)
+    );
+    let out = build_command(&target)
+        .env("CARGO_MANIFEST_DIR", env!("CARGO_MANIFEST_DIR"))
+        .env("CARGO_MANIFEST_LINKS", "app-link")
+        .env("OUT_DIR", "app-output")
+        .env("CARGO_PKG_NAME", "yard-app")
+        .env("CARGO_PKG_VERSION_MAJOR", "999")
+        .env("CARGO_PKG_VERSION_MINOR", "999")
+        .env("CARGO_PKG_VERSION_PATCH", "999")
+        .env("CARGO_PKG_VERSION_PRE", "test")
+        .env("CARGO_PKG_EXTRA", "test")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    // A packed branch ref can independently make yard's build script rebuild the programs,
+    // so their timestamps are not a measure of dependency freshness (D-2307-2).
+    for line in stderr.lines().map(str::trim_start) {
+        assert!(
+            !line.starts_with("Compiling ") || line.starts_with("Compiling yard v"),
+            "unexpected dependency rebuild: {stderr}"
+        );
+    }
 }
 
 /// No other process can build while one builds and takes the programs: at both ends of that, the

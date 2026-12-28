@@ -28,9 +28,11 @@ impl LiveJobRunner {
         git.url = config.url.clone();
         git.token = config.token.clone();
         LiveJobRunner {
-            config,
+            test_threads: config.test_threads,
+            config: Arc::new(config),
             git,
             tokens: Tokens::default(),
+            base_runs: BaseRuns::default(),
             output_roots: LOCAL_OUTPUT_ROOTS.clone(),
             through_tool: false,
             send_mid_run: true,
@@ -84,7 +86,7 @@ impl LiveJobRunner {
     /// This runner with `[hosts.<name>] test_threads` as given, for a host
     /// that runs in `yardd` (worker.md section 6c).
     pub fn with_test_threads(mut self, test_threads: u32) -> LiveJobRunner {
-        self.config.test_threads = test_threads;
+        self.test_threads = test_threads;
         self
     }
 
@@ -99,6 +101,13 @@ impl LiveJobRunner {
     /// Share output identities among the worker's per-call runners.
     pub fn with_output_roots(mut self, roots: OutputRoots) -> LiveJobRunner {
         self.output_roots = roots;
+        self
+    }
+
+    /// This runner sharing `base_runs` with others, as
+    /// [`Self::with_tokens`] does tokens.
+    pub fn with_base_runs(mut self, base_runs: BaseRuns) -> LiveJobRunner {
+        self.base_runs = base_runs;
         self
     }
 
@@ -273,7 +282,7 @@ impl LiveJobRunner {
     }
 
     pub(super) fn write_order(&self, key: &str, order: &Order) -> Result<(), PortError> {
-        self.write_dir(key, |temp| fill_inputs(temp, order))
+        self.write_dir(key, |temp| fill_inputs(temp, &self.dir(key), order))
     }
 
     /// Write a job dir once: `fill` writes its files into a new temp dir
@@ -419,8 +428,8 @@ impl LiveJobRunner {
                 {
                     command.env(name, value);
                 }
-            } else if self.config.test_threads > 0 {
-                command.env("RUST_TEST_THREADS", self.config.test_threads.to_string());
+            } else if self.test_threads > 0 {
+                command.env("RUST_TEST_THREADS", self.test_threads.to_string());
             }
         }
         let skills = order.tools.as_ref().map_or(&[][..], |tools| &tools.skills);
@@ -526,8 +535,6 @@ impl LiveJobRunner {
     ) -> Result<Command, PortError> {
         let tmp = temp_dir(&self.config.check_tmp, key);
         let mut command = self.supervisor(dir);
-        // The supervisor ends the check once this process is not its parent.
-        command.arg("--runner").arg(std::process::id().to_string());
         command
             .arg("--cwd")
             .arg(cwd)
@@ -716,6 +723,10 @@ impl LiveJobRunner {
     fn remove_left(&self, key: &str) -> Result<(), PortError> {
         let dir = self.dir(key);
         builtin::remove_token(&dir).map_err(io_failed(&dir.join(builtin::TOKEN_FILE)))?;
+        // It leads to a dir with no token now: a failure is only logged.
+        if let Err(error) = fiber_env::release(&dir) {
+            eprintln!("yard: {key}: could not remove the Fiber session's path: {error}");
+        }
         let check_tmp = &self.config.check_tmp;
         match self.kind(key)? {
             JobKind::Check => {
@@ -1161,12 +1172,13 @@ impl LiveJobRunner {
         if dir.join("lock").exists() {
             return Ok(());
         }
-        // The check ran with a token this runner lost in a restart (tokens
-        // are never on disk): a rerun with none would fail to authenticate.
-        // It is stopped before it starts and the failure stands, so the
-        // check's own failed-check path goes on as it would with no rerun.
+        // `wait_check` starts no rerun for a check whose token this runner
+        // lost in a restart, as one with none would fail to authenticate;
+        // refuse one here all the same.
         if self.lost_token(key) {
-            return self.stop_run(rerun);
+            return Err(failed(format!(
+                "check {key} has no lane token since the runner restarted: its rerun waits for one"
+            )));
         }
         // The check's settings are the ones its order recorded, as for the
         // run it reruns.
@@ -1299,7 +1311,10 @@ impl LiveJobRunner {
     pub(super) fn spawn_base(&self, key: &str, base: &str, names: &[String]) -> Arc<Setup> {
         let setup = Arc::new(Setup::default());
         #[allow(unused_mut)]
-        let mut runner = LiveJobRunner::new(self.config.clone()).with_tokens(self.tokens.clone());
+        let mut runner = LiveJobRunner::new((*self.config).clone())
+            .with_test_threads(self.test_threads)
+            .with_tokens(self.tokens.clone())
+            .with_base_runs(self.base_runs.clone());
         #[cfg(test)]
         {
             runner.sample_every = self.sample_every;
@@ -1403,9 +1418,47 @@ impl LiveJobRunner {
             // The base run uses its check's tools.
             self.tools_env(&mut command, &self.dir(key), &[]);
             let command = self.with_lane_token(command, self.lane_token(key).as_ref())?;
+            let mut started = self
+                .base_runs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            started.insert(dir.clone());
+            drop(started);
             self.spawn_supervisor(&dir, command)?;
         }
         Ok(())
+    }
+
+    /// Remove the base run of the check `key` that a restart of the runner
+    /// interrupted, so it starts again (t-2330): one started before the
+    /// restart that still runs, or whose supervisor died. One that ended on
+    /// its own keeps its result.
+    pub(super) fn drop_interrupted_base(&self, key: &str) -> Result<(), PortError> {
+        let base = base_key(key);
+        let dir = self.dir(&base);
+        let Some(lock) = read(&dir.join("lock"))? else {
+            return Ok(());
+        };
+        let ours = self
+            .base_runs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&dir);
+        let exit = read(&dir.join("exit"))?;
+        if ours || exit.is_some_and(|exit| exit.trim() != supervise::LOST) {
+            return Ok(());
+        }
+        // A start nobody has collected would be taken for the new run's.
+        self.await_base_start(&base);
+        // Recorded as lost, so a restart before the dir goes finds it
+        // interrupted still.
+        self.end(&base, &lock, supervise::LOST, "the runner restarted")?;
+        self.drop_base(key, &base)?;
+        // Moved aside first, so no half-removed run is left under the key.
+        let stale = self.dir(&format!("{base}-stale"));
+        supervise::remove_tree(&stale).map_err(io_failed(&stale))?;
+        fs::rename(&dir, &stale).map_err(io_failed(&dir))?;
+        supervise::remove_tree(&stale).map_err(io_failed(&stale))
     }
 
     /// Remove a base run's worktree, once that run has ended. A check that

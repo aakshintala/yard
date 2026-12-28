@@ -9,13 +9,13 @@ home-settings "" 330 34 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Channels" 0 86 390 32 bg=#e0e0e0 ink=#202020
 - "General" 48 126 311 20 bg=#e0e0e0 ink=#202020
 - "1" 369 130 5 12 bg=#e0e0e0 ink=#202020
-- "Identities" 48 162 311 20 bg=#e0e0e0 ink=#202020
+- "Eval" 48 162 311 20 bg=#e0e0e0 ink=#202020
 - "1" 369 166 5 12 bg=#e0e0e0 ink=#202020
-- "Eval" 48 198 311 20 bg=#e0e0e0 ink=#202020
+- "Identities" 48 198 311 20 bg=#e0e0e0 ink=#202020
 - "1" 369 202 5 12 bg=#e0e0e0 ink=#202020
-- "Flaky tests" 48 234 326 20 bg=#e0e0e0 ink=#202020
-- "Fiber cutover" 48 270 326 20 bg=#e0e0e0 ink=#202020
-- "Release notes" 48 306 326 20 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 234 326 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 270 326 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 306 326 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 334 390 32 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 388 11 11 bg=#e0e0e0 ink=#008020
 - "Coordinator" 48 375 311 20 bg=#e0e0e0 ink=#202020
@@ -35,12 +35,14 @@ home-system "" 0 624 390 36 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 16 632 358 20 bg=#e0e0e0 ink=#202020
 home-new "" 322 718 52 52 bg=#e0e0e0 ink=#202020 label="New thread"
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
-bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
-- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
-- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
-- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
-bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
-- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060
+bar-home "" 16 786 72 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 36 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 88 786 72 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 139 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 109 813 29 12 bg=#e0e0e0 ink=#606060
+bar-recent "" 159 786 72 44 bg=#e0e0e0 ink=#606060 label="Recent"
+- "Recent" 177 813 36 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 231 786 72 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 248 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 302 786 72 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 320 813 37 12 bg=#e0e0e0 ink=#606060

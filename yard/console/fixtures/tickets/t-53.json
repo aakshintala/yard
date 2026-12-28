@@ -20,6 +20,7 @@
   "jobs_without_session": 0,
   "checks_without_session": 0,
   "labels": [],
+  "external": [],
   "merge_hold": null,
   "milestone": null,
   "note": null,

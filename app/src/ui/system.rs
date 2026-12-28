@@ -593,7 +593,7 @@ mod tests {
     #[test]
     fn a_draining_deploy_is_drawn() {
         let mut system: Value = serde_json::from_str(SYSTEM).unwrap();
-        // Two checks beside the 4 jobs in the hosts' job slots.
+        // Two of a review worker's jobs beside the 4 in the hosts' job slots.
         system["draining"] = json!({"jobs": 6});
         for host in system["hosts"].as_array_mut().unwrap() {
             for limit in ["lanes", "builds", "jobs"] {

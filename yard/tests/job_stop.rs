@@ -1,10 +1,8 @@
 //! `yard job stop` (#181): a job stopped while its pass waits on it parks the
 //! ticket `stopped` for flywheel, with no retry and no check repair.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
-#[path = "support/team.rs"]
-mod team;
+use crate::hermetic;
+use crate::team;
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -187,6 +185,7 @@ impl World {
                 config
             }),
             retake: None,
+            told_main_red: Default::default(),
         };
         conductor.run(ticket).unwrap().outcome
     }

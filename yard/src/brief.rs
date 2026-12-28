@@ -9,7 +9,7 @@
 //! of a role until the preamble, the charter or an `always` lesson changes.
 //!
 //! Holds: An activation's brief: ten parts, each cut to its budget; parts 1 to
-//! 3 the stable part.
+//! 3 the stable part. Fixed-part comparison lives in `brief/fixed.rs`.
 //!
 //! Edit it for: `yard activation brief` (`docs/design/roles.md`, sections 3
 //! and 6).
@@ -17,6 +17,7 @@
 mod alerts;
 mod decisions;
 mod direct;
+mod fixed;
 mod headlines;
 mod lessons;
 mod owner;
@@ -27,11 +28,12 @@ mod sweeps;
 mod unstarted;
 
 use decisions::decisions;
-pub(crate) use decisions::repo_entry;
 pub use decisions::{
     new_repo_decision_lines, repo_decision_lines, role_decision_line, ticket_decision_lines,
     topic_decision_lines,
 };
+pub(crate) use decisions::{repo_entry, shown_decision_posts};
+use fixed::ALWAYS_PART;
 use headlines::{Since, first_and_newest, headlines};
 pub use headlines::{delivered_post_revisions, shown_posts, write_line};
 pub use lessons::matched_lessons;
@@ -48,13 +50,15 @@ use crate::config::authority::AUTHORITY_TITLE;
 use crate::config::{ASK_MAX_BYTES, PREAMBLE_MAX_BYTES, Role};
 use crate::store::{
     ALWAYS_HEADING, Commitment, CommitmentState, Decision, DecisionKind, EarlierActivation, Lesson,
-    Matched, OwnerAnswer, Post, RepoDecision, Store, StoreError, Subject, SubjectKind, Wake,
-    always_part_len, render_always,
+    Matched, OwnerAnswer, Post, PostKind, RepoDecision, Store, StoreError, Subject, SubjectKind,
+    Wake, always_part_len, render_always,
 };
 use crate::types::{TicketId, Timestamp};
 
 /// Part 1's file, in the briefs dir.
 pub const PREAMBLE_FILE: &str = "activation.md";
+/// Part 1's heading.
+pub const PREAMBLE_HEADING: &str = "How an activation works";
 
 /// What a triage brief says to do (console-api.md ticket 16), in the briefs
 /// dir; shown in its subject part.
@@ -190,181 +194,72 @@ impl Brief {
             &text[self.stable_bytes..]
         )
     }
-
-    /// SHA-256 of the stable part (parts 1 to 3), in hex.
-    pub fn stable_hash(&self) -> String {
-        let text = self.text();
-        sha256_hex(&text.as_bytes()[..self.stable_bytes])
-    }
-
-    /// The parts the stable part is made of, in order.
-    fn fixed_parts(&self) -> &[Part] {
-        let mut bytes = 0;
-        let count = self
-            .parts
-            .iter()
-            .take_while(|part| {
-                let inside = bytes < self.stable_bytes;
-                bytes += part.text.len();
-                inside
-            })
-            .count();
-        &self.parts[..count]
-    }
-
-    /// What a session records of the fixed part it holds
-    /// (`sessions.fixed_hash`, roles.md section 10): [`Brief::stable_hash`],
-    /// then `part<n>=<hash>` for each of its parts and `L-<id>=<hash>` for
-    /// each `always` lesson, each hash the first 16 hex of its SHA-256. A
-    /// resume compares it piece by piece, so it sends only what changed.
-    pub fn fixed_record(&self) -> String {
-        let mut record = self.stable_hash();
-        for (index, part) in self.fixed_parts().iter().enumerate() {
-            record += &format!(" part{}={}", index + 1, piece_hash(&part.text));
-        }
-        for (id, line) in &self.always_lines {
-            record += &format!(" L-{id}={}", piece_hash(line));
-        }
-        record += &format!(" LO={}", piece_hash(&self.always_footer));
-        record
-    }
-
-    /// What a resumed session holding the fixed part `held` records (a
-    /// [`Brief::fixed_record`], or a bare stable hash from before pieces
-    /// were recorded) is sent of this brief's: nothing when it is the
-    /// same; the whole fixed part when only the bare hash was recorded;
-    /// else each piece that changed, in the fixed part's order, under its
-    /// own heading: a part whole, or for the `always` lessons those added
-    /// and changed with their text and those gone by id (D-1078-1).
-    pub fn fixed_changes(&self, held: &str) -> String {
-        let mut words = held.split(' ');
-        if words.next() == Some(self.stable_hash().as_str()) {
-            return String::new();
-        }
-        let mut parts = std::collections::BTreeMap::new();
-        let mut lessons = std::collections::BTreeMap::new();
-        let mut footer = None;
-        for word in words {
-            let Some((key, hash)) = word.split_once('=') else {
-                continue;
-            };
-            if key == "LO" {
-                footer = Some(hash);
-            } else if let Some(n) = key
-                .strip_prefix("part")
-                .and_then(|n| n.parse::<usize>().ok())
-            {
-                parts.insert(n, hash);
-            } else if let Some(id) = key.strip_prefix("L-").and_then(|id| id.parse::<i64>().ok()) {
-                lessons.insert(id, hash);
-            }
-        }
-        let text = self.text();
-        let whole = || {
-            format!(
-                "The fixed part of your brief changed. It replaces the earlier one:\n\n\
-                 {FIXED_OPEN}{}{FIXED_CLOSE}",
-                &text[..self.stable_bytes]
-            )
-        };
-        if parts.is_empty() {
-            return whole();
-        }
-        let mut pieces = String::new();
-        for (index, part) in self.fixed_parts().iter().enumerate() {
-            if parts.get(&(index + 1)) == Some(&piece_hash(&part.text).as_str()) {
-                continue;
-            }
-            match part.name {
-                ALWAYS_PART => pieces += &always_changes(self, part, &lessons, footer),
-                _ => pieces += &part.text,
-            }
-        }
-        if pieces.is_empty() {
-            return whole();
-        }
-        format!(
-            "The fixed part of your brief changed. Each piece below replaces the earlier one; \
-             the rest of it stands as you hold it:\n\n{FIXED_OPEN}{pieces}{FIXED_CLOSE}"
-        )
-    }
 }
 
-/// Part 3's name.
-const ALWAYS_PART: &str = "Lessons, always";
-
-/// What changed in part 3 since a session recorded `held`, each lesson's
-/// hash by id, and `footer`, the hash of its left-out line: the lessons
-/// added and changed, each with its line, those the budget now cuts, those
-/// retired or no longer always, then the left-out line when it changed. The
-/// part whole when nothing above accounts for the change.
-fn always_changes(
-    brief: &Brief,
-    part: &Part,
-    held: &std::collections::BTreeMap<i64, &str>,
-    footer: Option<&str>,
-) -> String {
-    let mut added = String::new();
-    let mut changed = String::new();
-    for (id, line) in &brief.always_lines {
-        match held.get(id) {
-            None => added += line,
-            Some(hash) if *hash != piece_hash(line) => changed += line,
-            Some(_) => {}
-        }
-    }
-    let (mut cut, mut gone) = (Vec::new(), Vec::new());
-    for id in held
-        .keys()
-        .filter(|id| !brief.always_lines.iter().any(|(now, _)| now == *id))
-    {
-        let name = format!("L-{id}");
-        if brief.always_cut.contains(id) {
-            cut.push(name);
-        } else {
-            gone.push(name);
-        }
-    }
-    let footer_changed = footer != Some(piece_hash(&brief.always_footer).as_str());
-    if added.is_empty() && changed.is_empty() && gone.is_empty() && cut.is_empty() {
-        return part.text.clone();
-    }
-    let mut text = heading(&format!("{ALWAYS_PART}: what changed"));
-    if !added.is_empty() {
-        text += &format!("Added:\n{added}");
-    }
-    if !changed.is_empty() {
-        text += &format!("Changed, each now reading:\n{changed}");
-    }
-    if !cut.is_empty() {
-        text += &format!(
-            "Still always, but left out by the budget now: {}\n",
-            cut.join(", ")
-        );
-    }
-    if !gone.is_empty() {
-        text += &format!("Retired or no longer always: {}\n", gone.join(", "));
-    }
-    if footer_changed {
-        match brief.always_footer.as_str() {
-            "" => text += "No always lessons are left out now.\n",
-            line => text += line,
-        }
-    }
-    text + "\n"
+/// Parts 1 to 3, the fixed part, with what part 3 records of its lessons.
+struct Fixed {
+    parts: Vec<Part>,
+    always_lines: Vec<(i64, String)>,
+    always_footer: String,
+    always_cut: Vec<i64>,
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    ring::digest::digest(&ring::digest::SHA256, bytes)
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+fn fixed(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    preamble: &str,
+    authority: &str,
+    charter: &str,
+) -> Result<Fixed, BriefError> {
+    let preamble_part = whole(PREAMBLE_HEADING, preamble, PREAMBLE_MAX_BYTES);
+    if preamble_part.text.len() > PREAMBLE_MAX_BYTES + crate::briefs::PATH_MAX_BYTES {
+        return Err(BriefError::Preamble(preamble_part.text.len()));
+    }
+    let authority_part = whole(AUTHORITY_TITLE, authority, role.authority_max_bytes);
+    if authority_part.text.len() > role.authority_max_bytes {
+        return Err(BriefError::Authority {
+            size: authority_part.text.len(),
+            max: role.authority_max_bytes,
+        });
+    }
+    let charter_part = whole("Charter", charter, role.charter_max_bytes);
+    if charter_part.text.len() > role.charter_max_bytes {
+        return Err(BriefError::Charter {
+            size: charter_part.text.len(),
+            max: role.charter_max_bytes,
+        });
+    }
+    let (always_part, always_lines, always_footer, always_cut) = always(store, name, role)?;
+    Ok(Fixed {
+        parts: vec![
+            preamble_part,
+            authority_part,
+            charter_part,
+            hold(always_part),
+        ],
+        always_lines,
+        always_footer,
+        always_cut,
+    })
 }
 
-/// A fixed piece's hash in a session's record: 16 hex of its SHA-256.
-fn piece_hash(text: &str) -> String {
-    sha256_hex(text.as_bytes())[..16].to_string()
+/// The fixed part alone, between its two lines: byte for byte what leads a
+/// subject brief of the role now ([`Brief::framed`]).
+pub(crate) fn framed_fixed(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    preamble: &str,
+    authority: &str,
+    charter: &str,
+) -> Result<String, BriefError> {
+    let text: String = fixed(store, name, role, preamble, authority, charter)?
+        .parts
+        .into_iter()
+        .map(|part| part.text)
+        .collect();
+    Ok(format!("{FIXED_OPEN}{text}{FIXED_CLOSE}"))
 }
 
 /// A configured role as a triage brief lists it.
@@ -470,6 +365,20 @@ struct About {
     /// The root of the thread the subject's posts are in, if it has one.
     thread: Option<i64>,
     repo: Option<String>,
+    /// The subject is a post or thread `yardd` opened as an alert.
+    alert: bool,
+}
+
+/// How much of the role's other business a brief gives (roles.md section 3).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Context {
+    /// A park, post or thread: what touches the subject, and a count of the
+    /// rest.
+    Focused,
+    /// A triage pass or an alert post: everything.
+    Whole,
+    /// Every other subject.
+    Usual,
 }
 
 /// Build the brief `role` would get for `subject`. `preamble` is
@@ -533,34 +442,22 @@ pub fn build_carrying(
     }
     let about = about(store, subject)?;
     let note = triage_note(store, name, subject)?;
-    let preamble_part = whole("How an activation works", preamble, PREAMBLE_MAX_BYTES);
-    if preamble_part.text.len() > PREAMBLE_MAX_BYTES + 2 * crate::briefs::PATH_MAX_BYTES {
-        return Err(BriefError::Preamble(preamble_part.text.len()));
-    }
-    let authority_part = whole(AUTHORITY_TITLE, authority, role.authority_max_bytes);
-    if authority_part.text.len() > role.authority_max_bytes {
-        return Err(BriefError::Authority {
-            size: authority_part.text.len(),
-            max: role.authority_max_bytes,
-        });
-    }
-    let charter_part = whole("Charter", charter, role.charter_max_bytes);
-    if charter_part.text.len() > role.charter_max_bytes {
-        return Err(BriefError::Charter {
-            size: charter_part.text.len(),
-            max: role.charter_max_bytes,
-        });
-    }
-    let (always_part, always_lines, always_footer, always_cut) = always(store, name, role)?;
+    let context = match subject.kind {
+        _ if note.is_some() || about.alert => Context::Whole,
+        SubjectKind::Park | SubjectKind::Post | SubjectKind::Topic => Context::Focused,
+        _ => Context::Usual,
+    };
+    let Fixed {
+        mut parts,
+        always_lines,
+        always_footer,
+        always_cut,
+    } = fixed(store, name, role, preamble, authority, charter)?;
     let lessons_always = always_lines.iter().map(|(id, _)| *id).collect();
-    let mut parts = vec![
-        preamble_part,
-        authority_part,
-        charter_part,
-        hold(always_part),
-    ];
     let stable_bytes = parts.iter().map(|part| part.text.len()).sum();
-    parts.push(hold(commitments(store, name, role, subject, &about)?));
+    parts.push(hold(commitments(
+        store, name, role, subject, &about, context,
+    )?));
     // The subject first: a `tool:` lesson matches the subject as rendered.
     let mut shown_event = None;
     let subject_part = hold(match &note {
@@ -623,8 +520,10 @@ pub fn build_carrying(
         Some(session) => Some(session.key.clone()),
         None => crate::store::session_of(about.ticket, subject.kind, subject.id),
     };
-    parts.push(hold(journal(store, name, role, key.as_deref())?));
-    parts.push(hold(factory(store, name, role, &about)?));
+    let touching = (context == Context::Focused).then_some(&about);
+    parts.push(hold(journal(store, name, role, key.as_deref(), touching)?));
+    let narrowed = about.ticket.filter(|_| context != Context::Whole);
+    parts.push(hold(factory(store, name, role, narrowed)?));
     let kept = kept_helpers(store, name, subject)?;
     parts.push(match note {
         Some(_) => triage_ask(subject, &kept),
@@ -910,6 +809,11 @@ fn about(store: &Store, subject: Subject) -> Result<About, BriefError> {
         topic,
         thread: prompts::thread_of(store, subject)?,
         repo,
+        alert: match (subject.kind, subject.id) {
+            (SubjectKind::Post, Some(id)) => store.post(id)?.kind == PostKind::Alert,
+            (SubjectKind::Topic, Some(id)) => store.topic(id)?.root.kind == PostKind::Alert,
+            _ => false,
+        },
     })
 }
 
@@ -1418,15 +1322,28 @@ fn journal_entry(line: &crate::store::JournalLine, now: Timestamp) -> String {
     )
 }
 
+/// Whether a journal line touches the subject: written on its ticket, thread
+/// or session, or naming its ticket.
+fn touches(line: &crate::store::JournalLine, about: &About, session: Option<&str>) -> bool {
+    let ticket = about.ticket.is_some_and(|ticket| {
+        line.ticket == Some(ticket) || crate::store::whole_word(&line.text, &ticket.to_string())
+    });
+    let topic = about.thread.is_some() && line.topic == about.thread;
+    ticket || topic || (session.is_some() && line.session_id.as_deref() == session)
+}
+
 /// The journal part (section 10): the role's newest open lines, whole,
 /// within `journal_max_bytes`, heading included; then the newest open lines
 /// written on `session` that the first list left out, within
-/// `journal_session_max_bytes`, which also holds the left-out line.
+/// `journal_session_max_bytes`, which also holds the left-out line. With
+/// `touching`, only the lines that touch that subject are listed; the
+/// left-out line counts the rest too.
 fn journal(
     store: &Store,
     name: &str,
     role: &Role,
     session: Option<&str>,
+    touching: Option<&About>,
 ) -> Result<Part, BriefError> {
     let part = "Your journal";
     let now = store.now();
@@ -1441,7 +1358,11 @@ fn journal(
         });
     }
     let mut shown = vec![false; lines.len()];
+    let listed = |line| touching.is_none_or(|about| touches(line, about, session));
     for (index, line) in lines.iter().enumerate() {
+        if !listed(line) {
+            continue;
+        }
         let entry = journal_entry(line, now);
         if text.len() + entry.len() > role.journal_max_bytes {
             break;
@@ -1485,20 +1406,26 @@ fn journal(
     })
 }
 
-fn factory(store: &Store, name: &str, role: &Role, about: &About) -> Result<Part, BriefError> {
+/// The factory part, narrowed to `ticket` when the brief is about one.
+fn factory(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    ticket: Option<TicketId>,
+) -> Result<Part, BriefError> {
     let mut lines: Vec<String> = store
-        .factory_lines(about.ticket)?
+        .factory_lines(ticket)?
         .into_iter()
         .map(|line| format!("- {line}\n"))
         .collect();
     // With a ticket the last line counts what the part leaves out: it keeps
     // its room whatever the budget cuts.
-    let counts = about.ticket.and_then(|_| lines.pop()).unwrap_or_default();
+    let counts = ticket.and_then(|_| lines.pop()).unwrap_or_default();
     for activation in store
         .earlier_activations(name, None, None)?
         .iter()
         .take(ACTIVATIONS_CAP)
-        .filter(|activation| about.ticket.is_none() || activation.ticket == about.ticket)
+        .filter(|activation| ticket.is_none() || activation.ticket == ticket)
     {
         lines.push(format!(
             "- activation A-{} on {}: {}\n",

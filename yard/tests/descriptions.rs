@@ -3,8 +3,7 @@
 //! written again at every push, closing references and the redaction at the
 //! GitHub port.
 
-#[path = "../src/testing/hermetic.rs"]
-mod hermetic;
+use crate::hermetic;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -127,6 +126,7 @@ impl World {
                 config
             }),
             retake: None,
+            told_main_red: Default::default(),
         };
         conductor.run(ticket).unwrap()
     }

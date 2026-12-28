@@ -278,6 +278,8 @@ impl FakeYardd {
 /// A check order that marks its lane with `ran` and then sleeps.
 fn check_order(lane: &Path) -> Order {
     Order {
+        warm_up: false,
+        check_log: None,
         outputs: None,
         edit: false,
         kind: JobKind::Check,
@@ -689,8 +691,23 @@ impl Lane {
             &Default::default(),
         )
         .unwrap();
+        let database = config.database.clone();
         let git = crate::ports::git::remote::RemoteGit {
             lane_token: no_lane_token(),
+            reopens: Arc::new(move |ticket| {
+                let store = Store::open(&database, Arc::new(SystemClock)).map_err(|error| {
+                    PortError::Failed {
+                        port: "git",
+                        message: error.to_string(),
+                    }
+                })?;
+                store
+                    .reopen_count(ticket)
+                    .map_err(|error| PortError::Failed {
+                        port: "git",
+                        message: error.to_string(),
+                    })
+            }),
             workers: workers.clone(),
             host: "lane-host".to_string(),
             main: "main".to_string(),

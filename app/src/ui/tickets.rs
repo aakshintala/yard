@@ -13,6 +13,8 @@
 //! with Open as a page and Close. The folds go by the width the list is drawn in (app.md,
 //! Tickets in the app).
 
+use std::collections::HashSet;
+
 use rune::{Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, Dialog, IconButtonVariant, Kit, Menu, MenuItem, TextField};
 
@@ -252,10 +254,11 @@ impl Tickets {
     /// The open list with the closed pages read so far after it, a ticket in both once.
     fn join(&mut self) {
         let mut all = self.open.clone();
+        let ids: HashSet<_> = self.open.iter().map(|o| &o.id).collect();
         all.extend(
             self.closed
                 .iter()
-                .filter(|x| !self.open.iter().any(|o| o.id == x.id))
+                .filter(|x| !ids.contains(&x.id))
                 .cloned(),
         );
         self.read = Read::Ready(all);
@@ -700,7 +703,15 @@ fn entries(t: &Tickets, pick: Pick) -> Vec<Entry> {
                 t.milestone.is_none(),
                 Act::Milestone(None),
             ));
-            for m in milestones(&list) {
+            // A finished milestone, one with no ticket that is not done, is offered only
+            // while the list shows done tickets.
+            let done = t.tab == Tab::Done || t.state == Some(Kind::Done);
+            let offered: Vec<&Ticket> = list
+                .iter()
+                .copied()
+                .filter(|x| done || state(x) != Kind::Done)
+                .collect();
+            for m in milestones(&offered) {
                 let on = t.milestone == Some(Some(m.clone()));
                 out.push(choice(m.clone(), None, on, Act::Milestone(Some(Some(m)))));
             }

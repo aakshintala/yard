@@ -230,6 +230,9 @@ impl Store {
                     if self.kept_room(&commitment.role, subject)? == 0 {
                         continue;
                     }
+                    // Queue first so its timestamp cannot follow this fire's
+                    // timestamp when the wall clock advances between writes.
+                    self.queue_for_kept(&commitment.role, subject, row.ticket)?;
                     self.conn.execute(
                         "UPDATE commitments SET state = ?2, fired_at = ?3, fires = fires + 1
                          WHERE id = ?1",
@@ -239,7 +242,6 @@ impl Store {
                             self.now().0
                         ],
                     )?;
-                    self.queue_for_kept(&commitment.role, subject, row.ticket)?;
                 } else {
                     let matched = format!("the job ended; A-{activation} started it for {subject}");
                     self.fire(&commitment, &matched, row.ticket)?;

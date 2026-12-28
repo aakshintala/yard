@@ -35,6 +35,8 @@ icons! {
     HOME = "tab-home", r#"<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1Z"/>"#;
     /// The Inbox tab.
     INBOX = "tab-inbox", r#"<path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5.5 5h13L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6Z"/>"#;
+    /// The Recent tab.
+    CLOCK = "tab-recent", r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"#;
     /// The Tickets tab.
     TICKETS = "tab-tickets", r#"<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>"#;
     /// The Search tab: a magnifier.
@@ -101,12 +103,10 @@ icons! {
     BOX_TICKED = "box-ticked", r#"<rect x="4" y="4" width="16" height="16" rx="2"/><path d="m8 12 3 3 5-6"/>"#;
     /// The handle a row is dragged by.
     GRIP = "grip", r#"<path d="M4 7h16M4 12h16M4 17h16"/>"#;
-    /// Before General's name, and any channel named with no kind: a hash.
+    /// Before General's name: a hash.
     HASH = "hash", r#"<path d="M5 9h15M4 15h15M10 4 8 20M16 4l-2 16"/>"#;
-    /// Before a piece of work's name: a diamond.
+    /// Before every channel's name: a diamond.
     DIAMOND = "diamond", r#"<path d="M12 3 21 12 12 21 3 12Z"/>"#;
-    /// Before a stream's name: two waves.
-    WAVES = "waves", r#"<path d="M3 9c3-3 6-3 9 0s6 3 9 0"/><path d="M3 16c3-3 6-3 9 0s6 3 9 0"/>"#;
 }
 
 /// A fold's chevron, `size` points square: down while `open`, else right.

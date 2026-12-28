@@ -16,13 +16,16 @@
 #   lib <module>::       yard's lib tests under that top-level module
 #                        (every change under yard/src also chooses
 #                        `lib base_branch::`: its scan reads all of src, t-1590)
-#   test <name>          yard's integration test binary tests/<name>.rs or tests/<name>/main.rs
+#   test <name>          yard's integration tests in tests/<name>.rs or tests/<name>/main.rs:
+#                        the module <name> of the `suite` program, but lane_uid,
+#                        a program of its own, and suite, the whole program
 #   harness              the harness crate's tests
-#   build-script         the test binaries that include build.rs
+#   build-script         the tests that include build.rs
 #   app                  the app's fmt, clippy and tests (its own workspace)
 #   app-live             the app's live tests against yardd (src/live_tests.rs)
 #   console              yard/console/check.sh
 #   eval                 the eval unit tests
+#   deploy               the deploy and setup Python tests
 # A script yard/scripts/<name>.sh maps to its test tests/<name>_script.rs, with
 # `-` read as `_`; local-check.sh is tested with this script.
 # A path it cannot map prints `all`. With CHECK_SCOPE=all it prints `all`
@@ -101,6 +104,8 @@ map_yard() {
       choose "test console_contract" ;;
     yard/eval/*)
       choose eval ;;
+    yard/deploy/*)
+      choose deploy ;;
     yard/scripts/local-check.sh)
       choose "test check_select_script" ;;
     yard/scripts/*.sh)

@@ -2,6 +2,29 @@
 
 use super::*;
 
+/// Where [`Conductor::fill_brief`] puts main's known failing tests and the
+/// work on the ticket's branch into the brief of a job that writes to it,
+/// and, for a check repair, that main is red.
+pub(super) const KNOWN_FAILURES_SLOT: &str = "\u{1}known failures\u{1}";
+pub(super) const EXISTING_WORK_SLOT: &str = "\u{1}existing work\u{1}";
+pub(super) const MAIN_RED_SLOT: &str = "\u{1}main red\u{1}";
+
+/// The texts of one job's brief that GitHub is asked for.
+pub(super) struct BriefTexts {
+    existing: String,
+    known: String,
+    red: String,
+}
+
+impl BriefTexts {
+    /// `text` with each slot replaced by its text.
+    fn fill(&self, text: &str) -> String {
+        text.replace(EXISTING_WORK_SLOT, &self.existing)
+            .replace(KNOWN_FAILURES_SLOT, &self.known)
+            .replace(MAIN_RED_SLOT, &self.red)
+    }
+}
+
 impl Conductor<'_> {
     /// Whether the code `text` cites is on main as it says: every file it
     /// cites is at `origin/<main>` as it is now, and the code it quotes is in
@@ -445,8 +468,53 @@ impl Conductor<'_> {
         Ok(brief)
     }
 
+    /// Put into `spec`'s brief, and into what a resume of it is sent, the
+    /// texts its slots stand for. They are read here, for a job that is
+    /// starting, and kept in `texts` for a second start of the same job.
+    pub(super) fn fill_brief(
+        &self,
+        spec: &mut JobSpec,
+        texts: &std::cell::OnceCell<BriefTexts>,
+    ) -> Result<(), ConductorError> {
+        let slots = [EXISTING_WORK_SLOT, KNOWN_FAILURES_SLOT, MAIN_RED_SLOT];
+        if !slots.iter().any(|slot| spec.brief.contains(slot)) {
+            return Ok(());
+        }
+        let texts = match texts.get() {
+            Some(texts) => texts,
+            None => {
+                let ticket = self.store.ticket(spec.ticket)?;
+                let existing = match spec.brief.contains(EXISTING_WORK_SLOT) {
+                    true => self.existing_work(&ticket)?.unwrap_or_default(),
+                    false => String::new(),
+                };
+                let known = match spec.brief.contains(KNOWN_FAILURES_SLOT) {
+                    true => known_failures_note(&self.known_failures(&ticket)?),
+                    false => String::new(),
+                };
+                let red = match spec.brief.contains(MAIN_RED_SLOT) {
+                    true => self.local_main_read(&ticket)?.0,
+                    false => None,
+                };
+                let red = red.map_or_else(String::new, |red| main_red_note(&ticket.repo, &red));
+                texts.get_or_init(|| BriefTexts {
+                    existing,
+                    known,
+                    red,
+                })
+            }
+        };
+        if !texts.red.is_empty() {
+            self.told_main_red
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        spec.brief = texts.fill(&spec.brief);
+        spec.lane.news = spec.lane.news.as_deref().map(|news| texts.fill(news));
+        Ok(())
+    }
+
     /// Main's known failing tests (order.md section 4, DECISION-trial-1),
-    /// read fresh for each brief, each by exact name once with the ticket
+    /// read for each job that starts, each by exact name once with the ticket
     /// that owns it: first each test an open host ticket of the repo names
     /// (the check's base run filed it, `host.filed`), with that ticket;
     /// then, while main is red, each test main's head's failed CI logs name,
@@ -464,21 +532,28 @@ impl Conductor<'_> {
             .into_iter()
             .map(|(test, host)| (test, Some(host)))
             .collect();
-        let Some(commit) = self.red_main(ticket)?.and_then(|red| red.commit) else {
-            return Ok(known);
-        };
-        let pattern = self
-            .settings()
-            .failed_test_pattern()
-            .as_ref()
-            .and_then(|patterns| patterns.compile().ok());
         let fix = self.store.red_main_fix(&ticket.repo)?;
-        let github = self.code_host.for_ticket(ticket.id);
-        for FailedLog { log, .. } in github.ended_failed_logs(&ticket.repo, &commit)? {
-            for test in crate::ports::github::log_failed_tests(pattern.as_ref(), &log) {
-                if !known.iter().any(|(listed, _)| *listed == test) {
-                    known.push((test, fix));
-                }
+        let mut add = |test: String| {
+            if !known.iter().any(|(listed, _)| *listed == test) {
+                known.push((test, fix));
+            }
+        };
+        if let Some(failures) = self.finished_failures(ticket)? {
+            failures
+                .into_iter()
+                .flat_map(|failure| failure.tests)
+                .for_each(&mut add);
+        } else if let Some(commit) = self.red_main(ticket)?.and_then(|red| red.commit) {
+            let pattern = self
+                .settings()
+                .failed_test_pattern()
+                .as_ref()
+                .and_then(|patterns| patterns.compile().ok());
+            let github = self.code_host.for_ticket(ticket.id);
+            for FailedLog { log, .. } in github.ended_failed_logs(&ticket.repo, &commit)? {
+                crate::ports::github::log_failed_tests(pattern.as_ref(), &log)
+                    .into_iter()
+                    .for_each(&mut add);
             }
         }
         Ok(known)
@@ -638,8 +713,8 @@ impl Conductor<'_> {
         let weakened = lines("weakened")
             .filter(|lines| !(lines.len() == 1 && lines[0].trim().eq_ignore_ascii_case("none")));
         let (changed, check) = (lines("changed"), lines("check"));
-        // A build's reason for no test stands after a fix's handoff
-        // replaces the rest.
+        // The newest author's reason takes precedence; a build's reason
+        // otherwise stands after a fix replaces the rest of its handoff.
         let why_of = |line: &str| {
             let line = line.trim_start().trim_start_matches(['-', '*', ' ']);
             line.strip_prefix(describe::WHY_NO_TEST)
@@ -653,10 +728,17 @@ impl Conductor<'_> {
                     .collect::<Vec<_>>()
             })
             .filter(|lines| !lines.is_empty());
-        let why_no_test = self
-            .store
-            .newest_build_handoff(ticket.id)?
-            .and_then(|build| build.text("left_out").lines().find_map(why_of));
+        let why_no_test = lines("left_out")
+            .and_then(|lines| lines.iter().find_map(|line| why_of(line)))
+            .or(self
+                .store
+                .newest_build_handoff(ticket.id)?
+                .filter(|build| {
+                    self.store
+                        .configured_fields(build, "pr")
+                        .is_none_or(|fields| fields.iter().any(|name| name == "left_out"))
+                })
+                .and_then(|build| build.text("left_out").lines().find_map(why_of)));
         let decisions = self.store.decisions(ticket.id)?;
         let decisions = decisions
             .iter()
@@ -857,7 +939,7 @@ impl Conductor<'_> {
             Some(Some("none")) => Start::Base,
             Some(Some(commit)) if commit != "branch" => Start::Commit(CommitSha(commit.into())),
             _ if crate::dispatcher::saved_given_up(&events) => Start::Branch,
-            _ => Start::Wip,
+            _ => kept_save(&events).map_or(Start::Wip, Start::Kept),
         };
         let branch = ticket.branch.as_deref();
         let located = self
@@ -991,6 +1073,7 @@ impl Conductor<'_> {
             true => {
                 let event = Event::MainMerged {
                     commit: commit.clone(),
+                    carried: false,
                 };
                 self.append_merge(ticket, worktree, event, &commit)?;
             }
@@ -1023,6 +1106,7 @@ impl Conductor<'_> {
                     commit: commit.clone(),
                     failed: Vec::new(),
                     check_failed: Vec::new(),
+                    carried: false,
                 };
                 self.append_merge(ticket, worktree, event, &commit)?;
             }
@@ -1030,4 +1114,11 @@ impl Conductor<'_> {
         }
         Ok(true)
     }
+}
+
+/// The newest save, when the remote refused it and yardd's host keeps it.
+fn kept_save(events: &[EventRow]) -> Option<CommitSha> {
+    let saved = events.iter().rev().find(|event| event.name == WIP_SAVED)?;
+    let commit = saved.payload["commit"].as_str()?;
+    (saved.payload["kept"] == true).then(|| CommitSha(commit.into()))
 }

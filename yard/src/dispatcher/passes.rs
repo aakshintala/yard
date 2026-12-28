@@ -78,15 +78,17 @@ pub fn pass(
         | Err(_) => Some(wait),
         Ok(_) => None,
     };
-    // The pass is over: a ticket whose job asked for a job slot in it and
-    // found none keeps its place for the retry; any other (it parked, was
-    // held, lost its lane or closed) waits for none (worker.md section 6a).
-    // Another pass at work is the one that ends it, not this.
-    let other_pass = matches!(
+    // A waiter survives only a job-cap refusal or a build-slot hold. A
+    // different outcome cannot launch now, even if this pass asked earlier.
+    // A pass-lock refusal belongs to the other pass and changes nothing.
+    let keeps_wait = matches!(
         &result,
         Ok(Report {
             outcome: Outcome::Wait {
-                on: Wait::PassRunning,
+                on: Wait::Held(
+                    _,
+                    crate::ports::HeldBy::JobCap { .. } | crate::ports::HeldBy::BuildSlot { .. }
+                ),
                 ..
             },
             ..
@@ -100,9 +102,17 @@ pub fn pass(
         .iter()
         .map(String::as_str)
         .chain([crate::store::REVIEW_WORKER])
-        .filter(|_| !other_pass)
+        .filter(|_| !never_ran)
     {
-        shared.slots(host).end_pass(id);
+        let slots = shared.slots(host);
+        if keeps_wait {
+            slots.end_pass(id);
+        } else {
+            slots.forget_job_waiter(id);
+            // Admission may have kept a slot for a job this pass never
+            // started (order.md section 4).
+            slots.drop_unstarted(id);
+        }
     }
     let now = clock.monotonic();
     let mut state = shared.lock();
@@ -267,7 +277,9 @@ impl Dispatcher {
             }
             // An entry is left by the marks: the host's refusals and the job's
             // own pick decide whether one may run.
-            let pick = self.lanes.pick(ticket.id, host, kind, tier, quota)?;
+            let pick = self
+                .lanes
+                .pick(&self.store, ticket.id, host, kind, tier, quota)?;
             if pick.chosen.is_some() {
                 return None;
             }
@@ -282,14 +294,15 @@ impl Dispatcher {
     }
 }
 
-/// Whether `id` is parked, held, or blocked without a pushed head: it waits on
+/// Whether `id` is parked, held, or blocked without a pushed head or a job
+/// under way: it waits on
 /// no limit and has no row of `ticket_waits` (worker.md section 6b). A close
 /// runs past these stops, as admission lets it.
 pub(super) fn stands_down(store: &Store, id: TicketId, closing: bool) -> Result<bool, StoreError> {
     Ok(!closing
         && (stopped(&store.events(id)?).is_some()
             || store.is_held(id)?
-            || (!store.open_blockers(id)?.is_empty() && !store.blocker_allows_pass(id)?)))
+            || store.blocker_stops(id)?))
 }
 
 /// The row of a ticket `admit` let in to run on `on`, with nothing holding

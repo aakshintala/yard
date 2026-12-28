@@ -237,8 +237,7 @@ fn a_dismissal_clears_a_mark_and_a_mark_made_after_it_holds() {
 #[test]
 fn a_mark_is_refused_for_no_thread_a_conversation_and_no_session() {
     let (world, phone) = enrolled_with("unread-refused", false);
-    let standing = crate::store::legacy_standing_topic(&world.store, "flywheel");
-    world.store.move_direct_threads().unwrap();
+    let standing = crate::store::moved_conversation(&world.store, "flywheel");
     let (code, _) = send(&world, &phone, "/api/topics/999999/unread", "");
     assert_eq!(code, "404");
     let path = format!("/api/topics/{standing}/unread");

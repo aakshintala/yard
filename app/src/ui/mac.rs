@@ -157,6 +157,7 @@ fn list(st: &State) -> Option<Vec<(u64, String)>> {
     match base(st) {
         Screen::Channel(c) => Some(c.rows.iter().map(|r| (r.id, r.title.clone())).collect()),
         Screen::Needs(n) => Some(n.owed.iter().map(|o| (o.id, o.title.clone())).collect()),
+        Screen::Recent(r) => Some(super::recent::rows(r)),
         _ => None,
     }
 }
@@ -226,7 +227,14 @@ fn next_needing(st: &mut State, tx: &mut Tx) {
 /// New thread (D-307-1, point 3): in a channel or a role's page, its box; anywhere else, the
 /// box of General, which reads "New thread" as Home's box does.
 fn new_thread(st: &mut State, tx: &mut Tx) {
-    if !matches!(base(st), Screen::Channel(_)) {
+    let direct_about = match st.nav.entries() {
+        [.., below, top] => matches!(
+            (st.screen(*below), st.screen(*top)),
+            (Screen::Channel(c), Screen::Sheet(s)) if c.place == Place::Role(s.role.clone())
+        ),
+        _ => false,
+    };
+    if !direct_about && !matches!(base(st), Screen::Channel(_)) {
         channel::open_bare(st, Place::Channel(Channel::General, "General".into()));
     }
     // A thread drawn over the channel goes, so its box shows.
@@ -623,6 +631,32 @@ mod tests {
     }
 
     #[test]
+    fn recent_walks_in_activity_order_and_new_thread_opens_general() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake);
+        rt.update(|st, _| super::super::recent::open(st));
+        until(&mut rt, |st| list(st).is_some_and(|rows| rows.len() == 4));
+        assert!(read(&mut rt, |st| enabled(st).walk));
+        rt.update(|st, _| walk(st, 1));
+        assert_eq!(read(&mut rt, open_id), Some(14));
+        rt.update(|st, _| walk(st, 1));
+        assert_eq!(read(&mut rt, open_id), Some(13));
+        rt.update(|st, _| walk(st, -1));
+        assert_eq!(read(&mut rt, open_id), Some(14));
+        rt.update(new_thread);
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(
+            placeholder(&rt, "compose-text").as_deref(),
+            Some("New thread")
+        );
+        assert!(
+            matches!(rt.state.top(), Screen::Channel(c) if matches!(c.place, Place::Channel(Channel::General, _)))
+        );
+    }
+
+    #[test]
     fn with_nothing_owed_next_needs_you_stays_and_says_so() {
         let fake = Arc::new(Fake::console());
         fake.serve("/api/needs-you", r#"{"topics":[]}"#);
@@ -636,6 +670,44 @@ mod tests {
                 .contains("Nothing needs you"),
             "VoiceOver hears it"
         );
+    }
+
+    #[test]
+    fn new_thread_keeps_direct_with_about_open() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = runtime(&fake, kept(KEPT), crate::ui_tests::MAC);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| channel::open(st, Place::Role("flywheel".into())));
+        rt.update(|st, _| super::super::sheet::open(st, "flywheel"));
+        rt.update(new_thread);
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(read(&mut rt, |st| {
+            st.nav.entries().iter().any(|id| matches!(st.screen(*id), Screen::Channel(c) if c.place == Place::Role("flywheel".into())))
+        }));
+        let focused = crate::ui_tests::on_screen(&rt)
+            .into_iter()
+            .find(|e| e.focused)
+            .map(|e| e.path);
+        assert!(focused.is_some_and(|p| p.contains("compose-text")));
+        for c in "look".chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        crate::ui_tests::tap(&mut rt, "compose-send");
+        until(&mut rt, |_| {
+            fake.written()
+                .iter()
+                .any(|(_, url, _)| url.ends_with("/api/topics"))
+        });
+        let sent: serde_json::Value = fake
+            .written()
+            .into_iter()
+            .find(|(_, url, _)| url.ends_with("/api/topics"))
+            .map(|(_, _, body)| serde_json::from_slice(&body).unwrap())
+            .unwrap();
+        assert_eq!(sent["to"], "flywheel");
     }
 
     #[test]

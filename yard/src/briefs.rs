@@ -4,6 +4,9 @@
 //! by file. Each file is read when it is needed, so an edit reaches the next
 //! job without a restart.
 
+use crate::brief::PREAMBLE_HEADING;
+use crate::cli::command_forms;
+use crate::config::PREAMBLE_MAX_BYTES;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -56,8 +59,8 @@ impl Briefs {
 }
 
 /// The worked cards (`docs/design/console-cards.md`, What roles are told).
-/// No brief adds them: the activation preamble names their path where it
-/// says `{{cards}}`, and a role reads them when it writes a card.
+/// `yard guide question` prints them; `improve.md` names their path where it
+/// says `{{cards}}`.
 pub const CARDS_FILE: &str = "cards.md";
 /// The methods `activation.md` names, each read on demand like the cards
 /// (`docs/design/roles.md`, section 6). Their sources are in
@@ -93,26 +96,45 @@ pub fn shared(dir: &Path, name: &str) -> Result<String, String> {
     std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// The longest path the budget of part 1 leaves out: `{{cards}}` and
-/// `{{methods}}` are each filled with one, and a briefs directory of any length the host allows is valid.
+/// The longest path the budget of part 1 leaves out: `{{methods}}` is filled
+/// with one, and a briefs directory of any length the host allows is valid.
 pub const PATH_MAX_BYTES: usize = 4096;
 
 /// `activation.md`, brief part 1, from `[jobs] briefs` (`shared`), with
-/// `{{cards}}` filled by the path of the worked cards there and `{{methods}}`
-/// by the directory of the methods, and with `names` (each role's id and display name, in config
-/// order) given as its role names part (`role_names.md`, `{{role_names}}`).
+/// `names` (each role's id and display name, in config order) as its role
+/// names part (`role_names.md`, `{{role_names}}`) and the command forms at
+/// `{{command_forms}}`, and the directory of the methods at `{{methods}}`,
+/// whose length is not counted against the limit. The first [`command_forms::ALWAYS`] forms are always
+/// there; the names are cut to the room they leave under
+/// [`PREAMBLE_MAX_BYTES`], then further forms are added while they fit.
 pub fn activation_preamble(shared: &Path, names: &[(&str, &str)]) -> Result<String, String> {
-    let cards = shared.join(CARDS_FILE).display().to_string();
-    let names = role_names_part(shared, names)?;
+    let template = Briefs::from(shared.to_path_buf()).read(crate::brief::PREAMBLE_FILE)?;
+    let lines = command_forms::lines()?;
     let methods = shared.display().to_string();
-    Briefs::from(shared.to_path_buf()).fill(
-        crate::brief::PREAMBLE_FILE,
-        &[
-            ("cards", &cards),
-            ("methods", &methods),
-            ("role_names", &names),
-        ],
-    )
+    let mut count = command_forms::ALWAYS.min(lines.len());
+    let render = |names: &str, count: usize| {
+        let forms = lines[..count].join("\n");
+        fill(
+            &template,
+            &[
+                ("role_names", names),
+                ("command_forms", &forms),
+                ("methods", &methods),
+            ],
+        )
+    };
+    let size = |text: &str| {
+        crate::brief::whole(PREAMBLE_HEADING, text, usize::MAX)
+            .text
+            .len()
+    };
+    let counted = |text: &str| size(text).saturating_sub(methods.len());
+    let room = PREAMBLE_MAX_BYTES.saturating_sub(counted(&render("", count)));
+    let names = role_names_part_within(shared, names, room.min(ROLE_NAMES_MAX_BYTES))?;
+    while count < lines.len() && counted(&render(&names, count + 1)) <= PREAMBLE_MAX_BYTES {
+        count += 1;
+    }
+    Ok(render(&names, count))
 }
 
 /// `improve.md`, the self-improvement run's preamble, filled the same way.
@@ -130,6 +152,14 @@ fn preamble(shared: &Path, file: &str) -> Result<String, String> {
 /// fit, then a line counting the rest. Empty with no names, so the part is
 /// left out with its sentence.
 pub fn role_names_part(shared: &Path, names: &[(&str, &str)]) -> Result<String, String> {
+    role_names_part_within(shared, names, ROLE_NAMES_MAX_BYTES)
+}
+
+fn role_names_part_within(
+    shared: &Path,
+    names: &[(&str, &str)],
+    max: usize,
+) -> Result<String, String> {
     if names.is_empty() {
         return Ok(String::new());
     }
@@ -144,7 +174,7 @@ pub fn role_names_part(shared: &Path, names: &[(&str, &str)]) -> Result<String, 
             lines += &format!("{} more names left out.\n", names.len() - kept);
         }
         let part = fill(&template, &[("roles", &lines)]).trim_end().to_string() + "\n\n";
-        if part.len() <= ROLE_NAMES_MAX_BYTES || kept == 0 {
+        if part.len() <= max || kept == 0 {
             return Ok(part);
         }
         kept -= 1;
@@ -229,52 +259,6 @@ mod tests {
         assert_eq!(text, "a {{y}} b 2 {{z}} {{");
     }
 
-    /// What roles are told (console-cards.md): the shipped preamble's
-    /// section on cards names the worked cards by their path, and fits part
-    /// 1's budget with its heading even under a long briefs directory.
-    #[test]
-    fn the_activation_preamble_says_when_to_use_a_card_and_names_the_worked_cards() {
-        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
-        let root = dir("long");
-        let long = root.join("deep/".repeat(30));
-        std::fs::create_dir_all(&long).unwrap();
-        for name in [crate::brief::PREAMBLE_FILE, CARDS_FILE] {
-            std::fs::copy(shipped.join(name), long.join(name)).unwrap();
-        }
-        let preamble = activation_preamble(&long, &[]).unwrap();
-        let path = long.join(CARDS_FILE).display().to_string();
-        assert!(path.len() > 150, "{path}");
-        let part = crate::brief::whole("How an activation works", &preamble, 0);
-        let max = crate::config::PREAMBLE_MAX_BYTES;
-        // The path is the only part of the budget that varies with the host.
-        let template = std::fs::read_to_string(shipped.join(crate::brief::PREAMBLE_FILE)).unwrap();
-        let bare = crate::brief::whole("How an activation works", &template, 0);
-        let paths = "{{cards}}".len() + "{{methods}}".len();
-        assert!(bare.text.len() - paths <= max, "{}", bare.text.len());
-        assert!(part.text.len() <= max + 2 * PATH_MAX_BYTES);
-        assert!(!preamble.contains("{{"), "{preamble}");
-        let cards = preamble.split("## Cards\n\n").nth(1).unwrap();
-        let cards = &cards[..cards.find("\n## ").unwrap()];
-        assert!(
-            cards.contains(&format!("Three worked cards: `{path}`.")),
-            "{cards}"
-        );
-        for said in [
-            "`--card <file>`",
-            "several values, a pick plus a reason, a date or a number",
-            "options for a few argued choices;",
-            "One decision per card",
-            "Ask only what you will act on",
-            "`says` states what it does",
-            "the owner turned down the others: read them before acting",
-            "Run `yard card check <file>` before posting",
-        ] {
-            assert!(cards.contains(said), "{said}\n{cards}");
-        }
-        // `yard doctor` checks the file is installed with the other briefs.
-        assert!(crate::cli::doctor::brief_files().contains(&CARDS_FILE.to_string()));
-    }
-
     /// A role is sent to a method only if the file is at the path the
     /// preamble gives: each file its lines name ships in the briefs.
     #[test]
@@ -299,22 +283,46 @@ mod tests {
         }
     }
 
-    /// The shipped preamble carries console-api.md's paragraph on when a
-    /// role posts, word for word (The board, "Who gets a post").
+    fn rendered(heading: &'static str, text: &str) -> usize {
+        crate::brief::whole(heading, text, usize::MAX).text.len()
+    }
+
+    /// t-2198: the authority file, a charter and the preamble are under
+    /// 10,000 characters together. Live charters are not in this repo, so
+    /// the authority file and a charter are allowed 6,470 between them.
     #[test]
-    fn the_activation_preamble_says_to_post_only_when_adding_something() {
+    fn the_fixed_part_of_a_configured_roles_brief_is_under_10_000_bytes() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let names = [("coordinator", "Chief"), ("flywheel", "Flywheel")];
+        let preamble = activation_preamble(&root.join("briefs"), &names).unwrap();
+        let preamble = rendered(PREAMBLE_HEADING, &preamble);
+        const { assert!(PREAMBLE_MAX_BYTES + 6_470 <= 10_000) };
+        let starter =
+            |file: &str| std::fs::read_to_string(root.join("deploy/starter").join(file)).unwrap();
+        let fixed = preamble
+            + rendered("Authority", &starter("authority.md"))
+            + rendered("Charter", &starter("charter.md"));
+        assert!(fixed <= 10_000, "{fixed}");
+    }
+
+    /// The activation preamble and its forms stay within their limit, with no
+    /// names and with more names than fit, and keep the forms always shown.
+    #[test]
+    fn the_activation_preamble_fits_its_limit_with_the_forms_always_shown() {
         let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
-        let preamble = activation_preamble(&shipped, &[]).unwrap();
-        let said = "Post only when you add something. Do not acknowledge, and do not restate \
-                    agreement or which side you are on: a post that says only that you agree \
-                    is not posted.";
-        assert!(preamble.contains(said), "{preamble}");
-        assert!(!preamble.contains("--quiet"), "{preamble}");
-        // Next to it, the way to end settled with nothing to add: one line,
-        // naming `yard activation end` (D-1142-1, D-1156-2).
-        let pass = "`yard activation end --settled --why <line>`; the owner's post to you";
-        assert!(preamble.contains(pass), "{preamble}");
-        assert!(!preamble.contains("yard topic pass"), "{preamble}");
+        let names = vec![("surveyor", "Signal Box"); 100];
+        let lines = command_forms::lines().unwrap();
+        for names in [&[][..], &names[..]] {
+            let preamble = activation_preamble(&shipped, names).unwrap();
+            let part = crate::brief::whole(PREAMBLE_HEADING, &preamble, usize::MAX);
+            let counted = part.text.len() - shipped.display().to_string().len();
+            assert!(counted <= PREAMBLE_MAX_BYTES, "{counted}");
+            assert!(!preamble.contains("{{"), "{preamble}");
+            for line in &lines[..command_forms::ALWAYS] {
+                assert!(preamble.contains(line), "{line}\n{preamble}");
+            }
+        }
+        assert!(crate::cli::doctor::brief_files().contains(&CARDS_FILE.to_string()));
     }
 
     /// The brief's opening says the final text is unread, so an owner's post
@@ -323,11 +331,12 @@ mod tests {
     fn the_activation_preamble_says_the_final_text_is_unread() {
         let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
         let preamble = activation_preamble(&shipped, &[]).unwrap();
-        let said = "Nobody reads your final text. Anything for the owner or a role is a yard \
-                    post.";
-        assert!(preamble.contains(said), "{preamble}");
         assert!(
-            preamble.contains("; the owner's post to you needs a reply."),
+            preamble.contains("nobody reads your final text."),
+            "{preamble}"
+        );
+        assert!(
+            preamble.contains("Their post always gets a reply."),
             "{preamble}"
         );
     }
@@ -364,6 +373,36 @@ mod tests {
             &crate::brief::Triage::default(),
         );
         assert!(built.is_ok(), "{:?}", built.err().map(|e| e.to_string()));
+    }
+
+    #[test]
+    fn an_improve_brief_with_six_role_names_fits_the_fixed_budget() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        // Fill the installed cards path without requiring a system-wide install.
+        let preamble = fill(
+            &shared(&shipped, crate::improve::PREAMBLE_FILE).unwrap(),
+            &[("cards", "/usr/local/share/yard/briefs/cards.md")],
+        );
+        let (store, _) = crate::store::testing::store();
+        let names: Vec<_> = (1..=6)
+            .map(|n| (format!("role-{n}"), format!("Signal Box {n}")))
+            .collect();
+        let pairs: Vec<_> = names
+            .iter()
+            .map(|(id, name)| (id.as_str(), name.as_str()))
+            .collect();
+        for names in [&[][..], pairs.as_slice()] {
+            let preamble = with_role_names(&shipped, names, &preamble).unwrap();
+            let built = crate::improve::build(
+                &store,
+                "role-1",
+                &crate::config::Role::default(),
+                &preamble,
+                "",
+                "# Role\n",
+            );
+            assert!(built.is_ok(), "{} names: {:?}", names.len(), built.err());
+        }
     }
 
     /// An improve activation's brief carries the Cards section with the

@@ -27,10 +27,13 @@ pub struct Sheet {
     mark: Option<Mark>,
     picture: Option<String>,
     read: Read,
+    /// The current refresh, so a slow answer cannot overwrite a newer one.
+    reading: Option<u64>,
     tab: Tab,
     /// The keys of the rows a press has opened.
     opened: HashSet<String>,
     older: Older,
+    older_loaded: bool,
 }
 
 enum Read {
@@ -146,7 +149,7 @@ pub(super) fn revive(st: &mut State, role: &str) {
     if s.older == Older::Reading {
         s.older = Older::Idle;
     }
-    if matches!(s.read, Read::Loading) {
+    if matches!(s.read, Read::Loading) || s.reading.is_some() {
         let origin = s.origin.clone();
         read(st, origin, role.to_owned());
     }
@@ -181,7 +184,7 @@ pub(super) fn open_from_thread(st: &mut State, role: &str) {
 fn build(st: &mut State, role: &str) -> Option<(String, Screen)> {
     let origin = st.kept()?;
     let (mark, picture) = home::nav(st).map_or((None, None), |n| {
-        (n.mark(role).cloned(), n.picture(role).map(str::to_owned))
+        (n.mark(role).cloned(), n.drawn(role).map(str::to_owned))
     });
     let sheet = Screen::Sheet(Sheet {
         role: role.to_owned(),
@@ -189,9 +192,11 @@ fn build(st: &mut State, role: &str) -> Option<(String, Screen)> {
         mark,
         picture,
         read: Read::Loading,
+        reading: None,
         tab: Tab::Today,
         opened: HashSet::new(),
         older: Older::Idle,
+        older_loaded: false,
     });
     Some((origin, sheet))
 }
@@ -233,6 +238,10 @@ fn open_direct_page(st: &mut State, role: &str) {
 
 /// Reads `name`'s sheet and its threads with the owner, for each sheet of it on the stack.
 fn read(st: &mut State, origin: String, name: String) {
+    let seq = super::report::week::fresh();
+    for s in sheets(st, &name) {
+        s.reading = Some(seq);
+    }
     super::run(
         st,
         move |f| {
@@ -240,15 +249,61 @@ fn read(st: &mut State, origin: String, name: String) {
             let threads = roles::threads(f, &origin, &name, None).ok();
             (name, sheet, threads)
         },
-        |st, (name, sheet, threads), _| {
+        move |st, (name, sheet, threads), _| {
             for s in sheets(st, &name) {
-                s.read = match &sheet {
-                    Ok(role) => Read::Ready(Box::new(role.clone()), threads.clone()),
-                    Err(_) => Read::Failed,
-                };
+                if s.reading != Some(seq) {
+                    continue;
+                }
+                s.reading = None;
+                match &sheet {
+                    Ok(role) => {
+                        let mut next = if s.older == Older::Reading {
+                            // Let an explicit older-page read finish against its current cursor.
+                            match &s.read {
+                                Read::Ready(_, old) => old.clone(),
+                                _ => None,
+                            }
+                        } else {
+                            threads.clone().or_else(|| match &s.read {
+                                Read::Ready(_, old) => old.clone(),
+                                _ => None,
+                            })
+                        };
+                        if s.older_loaded && let (Some(page), Read::Ready(_, Some(old))) = (&mut next, &s.read) {
+                            // Keep pages the owner explicitly loaded below the newest page.
+                            for row in &old.topics {
+                                if !page.topics.iter().any(|r| r.id == row.id) {
+                                    page.topics.push(row.clone());
+                                }
+                            }
+                            if old.next_before != page.next_before {
+                                page.next_before = old.next_before;
+                            }
+                        }
+                        s.read = Read::Ready(Box::new(role.clone()), next);
+                    }
+                    Err(_) if matches!(s.read, Read::Ready(_, _)) => {}
+                    Err(_) => s.read = Read::Failed,
+                }
             }
         },
     );
+}
+
+/// Refresh only the sheet actually drawn, without starting overlapping reads.
+pub(super) fn tick(st: &mut State) -> bool {
+    let next = match st.top() {
+        Screen::Sheet(s) if s.reading.is_none() && s.older != Older::Reading => {
+            Some((s.origin.clone(), s.role.clone()))
+        }
+        _ => None,
+    };
+    if let Some((origin, role)) = next {
+        read(st, origin, role);
+        true
+    } else {
+        false
+    }
 }
 
 /// Reads the page of threads below those `role`'s sheet holds, and adds it to them.
@@ -288,6 +343,7 @@ fn older(st: &mut State, role: &str) {
                         }
                         held.next_before = page.next_before;
                         held.total = page.total;
+                        s.older_loaded = true;
                         s.older = Older::Idle;
                     }
                     Err(_) => s.older = Older::Failed,
