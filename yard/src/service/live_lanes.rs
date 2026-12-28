@@ -28,17 +28,17 @@ use super::*;
 mod pick_policy;
 
 /// The real adapters, built per pass for the ticket's repo.
-pub struct LiveLanes {
-    pub config: crate::config::Live,
+pub(crate) struct LiveLanes {
+    pub(crate) config: crate::config::Live,
     /// The `yard` binary the job runner starts supervisors with.
-    pub yard: PathBuf,
+    pub(crate) yard: PathBuf,
     /// The workers' connections. A host with a `worker_token` runs its jobs
     /// through its worker; any other host in this process.
-    pub workers: Arc<Workers>,
+    pub(crate) workers: Arc<Workers>,
     /// The GitHub tokens, kept across passes and main reads.
-    pub tokens: TokenCache,
+    pub(crate) tokens: TokenCache,
     /// The lane tokens issued to remote workers' jobs and git calls.
-    pub lane_tokens: LaneTokens,
+    pub(crate) lane_tokens: LaneTokens,
 }
 
 impl Lanes for LiveLanes {
@@ -308,6 +308,12 @@ impl Lanes for LiveLanes {
             })?;
         }
         crate::sync::publish(store, &self.config.get(), &github, repo, &clean)?;
+        // After the issues are written, so a milestone one of them made is
+        // there to close. A poll is paced, so only it looks again for a
+        // milestone GitHub did not have.
+        shared.retiring(repo, |told| {
+            crate::sync::retire_milestones(store, &github, repo, told, poll)
+        })?;
         Ok(())
     }
 
@@ -650,7 +656,7 @@ impl Lanes for LiveLanes {
 
 /// How a store yardd opens reads a remote branch's head, through `lanes`
 /// (`Lanes::branch_head`), to release a `workflow_edit` park.
-pub fn branch_heads(lanes: Arc<dyn Lanes>) -> crate::store::BranchHeads {
+pub(crate) fn branch_heads(lanes: Arc<dyn Lanes>) -> crate::store::BranchHeads {
     Arc::new(move |repo: &str, branch: &str| {
         lanes
             .branch_head(repo, branch)
@@ -660,7 +666,11 @@ pub fn branch_heads(lanes: Arc<dyn Lanes>) -> crate::store::BranchHeads {
 
 /// The host a ticket's jobs run on: the one its `placed` names, else
 /// `[service] host`.
-pub fn ticket_host(store: &Store, config: &Config, ticket: TicketId) -> Result<String, StoreError> {
+pub(crate) fn ticket_host(
+    store: &Store,
+    config: &Config,
+    ticket: TicketId,
+) -> Result<String, StoreError> {
     let events = store.events(ticket)?;
     Ok(dispatcher::placed(&events)
         .unwrap_or(&config.service.host)
@@ -681,7 +691,7 @@ pub(super) fn known(config: &Config, host: &str) -> Result<(), PortError> {
 /// A ticket's lane token, issued under its live claim; `None` while it has
 /// none. A store that cannot be opened, or a token that cannot be issued, is
 /// an error, so the launch it was for does not start without one.
-pub fn lane_token_from(config: &Config, tokens: &LaneTokens) -> LaneToken {
+pub(crate) fn lane_token_from(config: &Config, tokens: &LaneTokens) -> LaneToken {
     let (config, tokens) = (config.clone(), tokens.clone());
     Arc::new(move |ticket| {
         let store = Store::open_configured(&config, Arc::new(SystemClock)).map_err(|error| {

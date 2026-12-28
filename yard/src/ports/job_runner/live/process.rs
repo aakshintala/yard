@@ -434,16 +434,16 @@ pub(crate) const CHECK_ID: &str = "YARD_CHECK_ID";
 #[derive(Debug, Default)]
 pub(in crate::ports::job_runner) struct Left {
     /// Processes the check started that still ran after the kills.
-    pub running: Vec<i32>,
+    pub(crate) running: Vec<i32>,
     /// Orphans of this user that began while the check ran and whose
     /// environment the host would not show, so they could not be told from
     /// the check's own. Always empty on Linux while orphans are adopted ([`may_be_the_checks`]).
-    pub unread: Vec<i32>,
+    pub(crate) unread: Vec<i32>,
 }
 
 impl Left {
     /// The line the check's log carries for what is left, if any.
-    pub fn note(&self) -> Option<String> {
+    pub(crate) fn note(&self) -> Option<String> {
         let mut parts = Vec::new();
         if !self.running.is_empty() {
             parts.push(format!(

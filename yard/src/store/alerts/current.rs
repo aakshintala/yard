@@ -12,7 +12,7 @@ mod tests;
 impl Store {
     /// A ruling or `yard note` acknowledges the churn already seen, not
     /// subsequent churn. `after_seq` orders writes even in one millisecond.
-    pub fn churn_acknowledged(
+    pub(crate) fn churn_acknowledged(
         &self,
         ticket: TicketId,
         events: &[EventRow],
@@ -56,7 +56,12 @@ impl Store {
 
     /// Bind a notice to the record it reports, in the writer's transaction.
     /// Several findings may underlie one alert: any still open keeps it live.
-    pub fn alert_record(&self, post: i64, kind: &str, record: i64) -> Result<(), StoreError> {
+    pub(crate) fn alert_record(
+        &self,
+        post: i64,
+        kind: &str,
+        record: i64,
+    ) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT OR IGNORE INTO alert_records (post, kind, record) VALUES (?1, ?2, ?3)",
             params![post, kind, record],

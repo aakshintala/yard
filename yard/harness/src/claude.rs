@@ -18,7 +18,7 @@ pub const NO_RESULT: &str = "no result line";
 /// prompt is not in it: standard input carries it, and each later message,
 /// as stream-json lines ([`prompt_lines`], [`user_line`]), and the harness replays each one in
 /// its stream when the model is given it.
-pub fn argv(model: &str, effort: Option<&str>, session: Session<'_>) -> Vec<String> {
+pub(crate) fn argv(model: &str, effort: Option<&str>, session: Session<'_>) -> Vec<String> {
     let mut args: Vec<String> = [
         "-p",
         "--input-format",
@@ -46,11 +46,11 @@ pub fn argv(model: &str, effort: Option<&str>, session: Session<'_>) -> Vec<Stri
 
 /// The variable Claude Code reads the context size it compacts a session at
 /// from.
-pub const COMPACT_WINDOW_VAR: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+pub(crate) const COMPACT_WINDOW_VAR: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
 
 /// The arguments that make Claude Code keep a session's file `days` days:
 /// its `cleanupPeriodDays` setting, given for this run only.
-pub fn keep_args(days: u64) -> Vec<String> {
+pub(crate) fn keep_args(days: u64) -> Vec<String> {
     vec![
         "--settings".into(),
         format!("{{\"cleanupPeriodDays\":{days}}}"),
@@ -58,7 +58,7 @@ pub fn keep_args(days: u64) -> Vec<String> {
 }
 
 /// Role capabilities of the existing stripped Claude Code launch.
-pub const ROLE_CAPABILITIES: crate::RoleCapabilities = crate::RoleCapabilities {
+pub(crate) const ROLE_CAPABILITIES: crate::RoleCapabilities = crate::RoleCapabilities {
     reviewer: true,
     compaction: crate::Compaction::Hooks,
     resume_by_id: true,
@@ -75,7 +75,7 @@ pub const ROLE_CAPABILITIES: crate::RoleCapabilities = crate::RoleCapabilities {
 /// brief appended to the system prompt, where Claude Code puts a cache
 /// breakpoint, so the next session on the account reads it from cache, and
 /// its settings file (`--settings`), which holds the owner's auto-mode rules.
-pub fn startup_args(startup: &crate::Startup) -> Vec<String> {
+pub(crate) fn startup_args(startup: &crate::Startup) -> Vec<String> {
     let mut args = vec![
         "--disable-slash-commands".to_string(),
         "--strict-mcp-config".to_string(),
@@ -99,7 +99,7 @@ pub fn startup_args(startup: &crate::Startup) -> Vec<String> {
 
 /// The environment an activation is started with ([`crate::Startup`]): no
 /// `CLAUDE.md` file, the user's own included, and no claude.ai connector.
-pub const STARTUP_ENV: [(&str, &str); 3] = [
+pub(crate) const STARTUP_ENV: [(&str, &str); 3] = [
     ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
     ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
     ("ENABLE_CLAUDEAI_MCP_SERVERS", "false"),
@@ -129,7 +129,7 @@ pub fn sessions_dir(
 }
 
 /// One user message as a line of the harness's stream-json input.
-pub fn user_line(text: &str) -> String {
+pub(crate) fn user_line(text: &str) -> String {
     let line = serde_json::json!({
         "type": "user",
         "message": {"role": "user", "content": [{"type": "text", "text": text}]},
@@ -142,7 +142,7 @@ pub fn user_line(text: &str) -> String {
 /// adds them to the session without asking the model, and the model first
 /// answers with every one before it. Without that the model answers `prompt`
 /// alone before the owner's messages are read.
-pub fn prompt_lines(prompt: &str, owner_messages: &[String]) -> String {
+pub(crate) fn prompt_lines(prompt: &str, owner_messages: &[String]) -> String {
     let mut lines = String::new();
     let mut last = prompt;
     for message in owner_messages {
@@ -160,7 +160,7 @@ pub fn prompt_lines(prompt: &str, owner_messages: &[String]) -> String {
 
 /// The session a run starts or continues.
 #[derive(Debug, Clone, Copy)]
-pub enum Session<'a> {
+pub(crate) enum Session<'a> {
     Fresh(&'a str),
     Resume(&'a str),
 }
@@ -222,7 +222,7 @@ impl Parser {
     /// Expect the run's first input ([`prompt_lines`]). Claude Code replays
     /// each message as it adds it to the session, and writes a result line
     /// for each sent without asking the model, which ends no turn.
-    pub fn opening(mut self, prompt: &str, owner_messages: &[String]) -> Self {
+    pub(crate) fn opening(mut self, prompt: &str, owner_messages: &[String]) -> Self {
         self.unasked = owner_messages.len();
         self.owner_messages = owner_messages.len();
         self.unread = vec![prompt.to_string()];
@@ -245,7 +245,7 @@ impl Parser {
     /// True while a tool call the model made has no result: the tool idle
     /// window applies. A result ends it, so a model that stalls after one is
     /// held to the plain idle window.
-    pub fn in_tool(&self) -> bool {
+    pub(crate) fn in_tool(&self) -> bool {
         self.tools > 0
     }
 
@@ -260,18 +260,18 @@ impl Parser {
     }
 
     /// The texts of the user messages replayed since the last call.
-    pub fn take_given(&mut self) -> Vec<String> {
+    pub(crate) fn take_given(&mut self) -> Vec<String> {
         std::mem::take(&mut self.given)
     }
 
     /// Whether a turn ended since the last call.
-    pub fn take_turn_end(&mut self) -> bool {
+    pub(crate) fn take_turn_end(&mut self) -> bool {
         std::mem::take(&mut self.turn_end)
     }
 
     /// Whether the last turn ended on a provider error the run resumes from
     /// (see [`crate::retryable`]): the run goes on in a further attempt.
-    pub fn may_resume(&self) -> bool {
+    pub(crate) fn may_resume(&self) -> bool {
         self.result
             .as_ref()
             .and_then(|r| r.get("api_error_status").and_then(Value::as_u64))

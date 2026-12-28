@@ -388,7 +388,10 @@ fn an_empty_briefs_directory_fails_the_start_checks() {
 fn the_brief_files_are_the_installed_briefs() {
     let mut installed: Vec<String> = fs::read_dir(crate_briefs())
         .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .map(|entry| entry.unwrap())
+        // What an install copies: the files, not the methods' source folder.
+        .filter(|entry| entry.path().is_file())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     installed.sort();
     let mut files = brief_files();
@@ -793,7 +796,12 @@ fn doctor_reports_a_repo_that_allows_auto_merge() {
         ),
         ("example/closed".to_string(), &github),
     ];
-    let checks = auto_merge_checks(&repos);
+    let checks = repos.map(|(repo, github)| {
+        auto_merge_check(
+            &repo,
+            github.allows_auto_merge(&repo).map_err(|e| e.to_string()),
+        )
+    });
     assert_eq!(checks.len(), 2);
     assert_eq!(checks[0].name, "example/open auto-merge off");
     let problem = checks[0].problem.as_deref().unwrap();

@@ -156,6 +156,7 @@ The new trait is `CodeHost`, in `yard/src/ports/code_host/mod.rs`. Four rules sh
 | `write_comment(repo, thread, marker, body, mode)` | Writes the one comment carrying `marker`: `Once` never touches one that exists, `Keep` edits it to match |
 | `issues(repo, filter)` | *Optional.* Open issues, closed ones, or those changed since a cursor |
 | `issue(repo, issue)` | *Optional.* One issue, or `Gone` |
+| `set_milestones_closed(repo, closed)` | *Optional.* Closes or opens the named milestones that are not so already; makes none |
 | `create_issue(issue)` | *Optional.* Opens an issue |
 | `edit_issue(repo, issue, edit)` | *Optional.* Sets any of title, body, milestone, state with a reason, and labels to add and remove |
 
@@ -213,6 +214,7 @@ Three more come from code that stands beside the trait today:
 | `polled_issue` | Optional | `issue` |
 | `create_issue` | Optional | `create_issue` |
 | `write_issue` | Optional | `edit_issue` |
+| `set_milestones_closed` | Optional | `set_milestones_closed` |
 | `upsert_comment` | Keep | `write_comment`, mode `Keep` |
 | `add_label` | Merge | `edit_issue` |
 | `remove_label` | Merge | `edit_issue` |
@@ -438,6 +440,7 @@ Each kept operation against the public API documentation of GitLab and Forgejo. 
 | `issue` | [retrieve](https://docs.gitlab.com/api/issues/#retrieve-a-project-issue) | [get](https://codeberg.org/api/swagger#/issue/issueGetIssue). Who closed it: no equivalent |
 | `create_issue` | [create](https://docs.gitlab.com/api/issues/#create-an-issue) | [create](https://codeberg.org/api/swagger#/issue/issueCreateIssue) |
 | `edit_issue` | [update](https://docs.gitlab.com/api/issues/#update-an-issue), labels included. A close reason: no equivalent | [edit](https://codeberg.org/api/swagger#/issue/issueEditIssue), [add labels](https://codeberg.org/api/swagger#/issue/issueAddLabel), [remove one](https://codeberg.org/api/swagger#/issue/issueRemoveLabel). A close reason: no equivalent |
+| `set_milestones_closed` | [update](https://docs.gitlab.com/api/milestones/) with `state_event` | [edit](https://codeberg.org/api/swagger#/issue/issueEditMilestone) with `state` |
 | `own_login` | [current user](https://docs.gitlab.com/api/users/#retrieve-the-current-user) | [current user](https://codeberg.org/api/swagger#/user/userGetCurrent) |
 | `set_ticket` | No equivalent, and none needed: nothing is sent | No equivalent, and none needed: nothing is sent |
 | `host_token` | [project access token](https://docs.gitlab.com/api/project_access_tokens/#create-a-project-access-token): one repo, expires by the day | [access token](https://codeberg.org/api/swagger#/user/userCreateToken): limited to repos, no expiry, made with the user's own sign-in |

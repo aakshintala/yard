@@ -167,7 +167,7 @@ fn drop_listed(socket: &Path, gone: &[String]) {
 /// hub listening there is nothing to delete: Fiber has not run on this
 /// host, or its hub is stopped and a later merge's call finds them. A
 /// session the hub cannot find is already gone.
-pub fn forget(cwd: &Path, var: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+pub(crate) fn forget(cwd: &Path, var: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
     let home = match var("FIBER_HOME") {
         Some(value) => hub::fiber_home_from(Some(value.into()))?,
         None => match var("HOME") {

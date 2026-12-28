@@ -61,61 +61,6 @@ fn a_scoped_token_whose_calls_cannot_be_logged_is_withheld() {
 }
 
 #[test]
-fn a_worker_s_adapter_takes_its_agents_tokens_from_gh_token_and_signs_nothing() {
-    let comments = "GET /repos/example/widgets/issues/9/comments?per_page=100&page=1";
-    let stub = Stub::start(vec![
-        reply(
-            comments,
-            200,
-            &format!(r#"[{{"id": 1, "body": "{MARKER}", "user": {{"login": "agents[bot]"}}}}]"#),
-        ),
-        reply(comments, 200, "[]"),
-        reply(
-            "POST /repos/example/widgets/issues/9/comments",
-            201,
-            r#"{"id": 3}"#,
-        ),
-    ]);
-    let (store, clock) = store();
-    let asked = Rc::new(RefCell::new(Vec::new()));
-    let fetched = asked.clone();
-    let key = key_file("gh-token");
-    let mut config = live_config(&stub, key.to_path_buf());
-    config.agents = TokenSource::GhToken {
-        fetch: Box::new(move |repo| {
-            fetched.borrow_mut().push(repo.to_string());
-            Ok(GhToken {
-                token: "ghs_from_yardd".to_string(),
-                expires_at: "2026-12-01T13:00:00Z".to_string(),
-            })
-        }),
-        login: "agents[bot]".to_string(),
-    };
-    let github = LiveGitHub::new(
-        config,
-        clock,
-        Box::new(move |call| store.record_github_call(call)),
-    );
-
-    // The App's own comment carries the marker: nothing is posted.
-    github
-        .post_resolution(REPO, IssueNumber(9), MARKER, "Resolved by #7.")
-        .unwrap();
-    github
-        .post_resolution(REPO, IssueNumber(9), MARKER, "Resolved by #7.")
-        .unwrap();
-
-    let sent = stub.sent();
-    assert_eq!(sent.len(), 3, "{:?}", stub.lines());
-    assert!(
-        sent.iter()
-            .all(|sent| sent.authorization == "Bearer ghs_from_yardd")
-    );
-    // Cached like a token the key made.
-    assert_eq!(*asked.borrow(), [REPO]);
-}
-
-#[test]
 fn a_key_that_cannot_be_read_names_the_app_and_not_the_path() {
     let stub = Stub::start(vec![]);
     let h = harness(&stub, "no-key");

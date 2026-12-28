@@ -3,6 +3,431 @@
 
 use super::*;
 
+#[test]
+fn a_later_blocked_main_read_does_not_hold_the_tick() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    struct SlowMain {
+        reads: AtomicUsize,
+        begun: Mutex<mpsc::Sender<()>>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+    impl Lanes for SlowMain {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            unreachable!()
+        }
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            if self.reads.fetch_add(1, Ordering::SeqCst) > 0 {
+                self.begun.lock().unwrap().send(()).unwrap();
+                let _ = self.release.lock().unwrap().recv();
+            }
+            Ok(BaseCi::Green)
+        }
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!()
+        }
+    }
+
+    let (config, _dir) = config("slow-main-tick");
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let (release, held) = mpsc::channel();
+    let (begun, begins) = mpsc::channel();
+    let lanes = Arc::new(SlowMain {
+        reads: AtomicUsize::new(0),
+        begun: Mutex::new(begun),
+        release: Mutex::new(held),
+    });
+    let mut dispatcher = Dispatcher::new(config, clock, lanes, Arc::new(Shared::new(1))).unwrap();
+    dispatcher.tick().unwrap();
+    fake.advance(Duration::from_secs(60));
+    let (done, ticked) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        dispatcher.tick().unwrap();
+        let _ = done.send(());
+    });
+    begins
+        .recv_timeout(Duration::from_secs(10))
+        .expect("second read did not start");
+    let finished_before_release = ticked.recv_timeout(Duration::from_secs(2)).is_ok();
+    drop(release);
+    worker.join().unwrap();
+    assert!(
+        finished_before_release,
+        "tick waited for the later main read"
+    );
+}
+
+/// First reads overlap, but the tick cannot launch over an unread main.
+#[test]
+fn first_main_reads_overlap_and_hold_the_tick() {
+    use std::sync::mpsc;
+    struct FirstReads {
+        begun: Mutex<mpsc::Sender<String>>,
+        release: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+    impl Lanes for FirstReads {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            unreachable!()
+        }
+        fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
+            self.begun.lock().unwrap().send(repo.to_string()).unwrap();
+            let (lock, wake) = &*self.release;
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                released = wake.wait(released).unwrap();
+            }
+            Ok(BaseCi::Green)
+        }
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!()
+        }
+    }
+    let (mut config, _dir) = config("first-main-overlap");
+    config.repos.insert(
+        "example/other".into(),
+        config.repos.values().next().unwrap().clone(),
+    );
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let (begun, begins) = mpsc::channel();
+    let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let lanes = Arc::new(FirstReads {
+        begun: Mutex::new(begun),
+        release: release.clone(),
+    });
+    let mut dispatcher = Dispatcher::new(config, clock, lanes, Arc::new(Shared::new(1))).unwrap();
+    let (done, ticked) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        dispatcher.tick().unwrap();
+        let _ = done.send(());
+    });
+    let first = begins.recv_timeout(Duration::from_secs(10));
+    let second = begins.recv_timeout(Duration::from_secs(2));
+    let held = ticked.try_recv().is_err();
+    let (lock, wake) = &*release;
+    *lock.lock().unwrap() = true;
+    wake.notify_all();
+    worker.join().unwrap();
+    assert!(
+        first.is_ok() && second.is_ok(),
+        "first reads did not overlap"
+    );
+    assert!(held, "tick did not wait for first reads");
+}
+
+/// A slow repo must not stop other repos or ready work.
+#[test]
+fn a_slow_main_read_does_not_stop_another_repo_or_ready_work() {
+    use std::sync::mpsc;
+    struct Reads {
+        slow: String,
+        calls: Mutex<HashMap<String, usize>>,
+        begun: Mutex<mpsc::Sender<()>>,
+        release: Mutex<mpsc::Receiver<()>>,
+        fast_release: Mutex<mpsc::Receiver<()>>,
+    }
+    impl Lanes for Reads {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            Ok(Report {
+                outcome: Outcome::Wait {
+                    step: Step::WaitCi,
+                    on: Wait::RateLimited(Duration::ZERO),
+                },
+                alerts: Vec::new(),
+            })
+        }
+        fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
+            let count = {
+                let mut calls = self.calls.lock().unwrap();
+                let count = calls.entry(repo.to_string()).or_default();
+                *count += 1;
+                *count
+            };
+            if count == 1 {
+                return Ok(BaseCi::Green);
+            }
+            if repo == self.slow {
+                self.begun.lock().unwrap().send(()).unwrap();
+                let _ = self.release.lock().unwrap().recv();
+            } else if count == 2 {
+                let _ = self.fast_release.lock().unwrap().recv();
+            }
+            Ok(BaseCi::Red)
+        }
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!()
+        }
+    }
+    let (mut config, _dir) = config("slow-main-other-repo");
+    let slow = config.repos.keys().next().unwrap().clone();
+    let fast = "example/other".to_string();
+    config
+        .repos
+        .insert(fast.clone(), config.repos[&slow].clone());
+    let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let shared = Arc::new(Shared::new(1));
+    let (begun, begins) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let (fast_release, fast_held) = mpsc::channel();
+    let lanes = Arc::new(Reads {
+        slow: slow.clone(),
+        calls: Mutex::new(HashMap::new()),
+        begun: Mutex::new(begun),
+        release: Mutex::new(held),
+        fast_release: Mutex::new(fast_held),
+    });
+    let mut dispatcher =
+        Dispatcher::new(config, clock.clone(), lanes.clone(), shared.clone()).unwrap();
+    dispatcher.tick().unwrap();
+    clock.advance(Duration::from_secs(60));
+    dispatcher.tick().unwrap();
+    begins
+        .recv_timeout(Duration::from_secs(10))
+        .expect("slow read did not start");
+    drop(fast_release);
+    dispatcher.await_main_read(&fast);
+    assert!(!shared.lock().red.contains(&fast));
+    assert!(!shared.lock().red.contains(&slow));
+    let ready = ticket(&store, "ready", &[]).id;
+    clock.advance(Duration::from_secs(60));
+    assert!(dispatcher.tick().unwrap().contains(&ready));
+    assert!(shared.lock().red.contains(&fast));
+    assert_eq!(
+        lanes.calls.lock().unwrap()[&slow],
+        2,
+        "a second read started while one was in flight"
+    );
+    drop(release);
+    dispatcher.await_main_read(&slow);
+    dispatcher.tick().unwrap();
+    assert!(shared.lock().red.contains(&slow));
+    dispatcher.settle();
+}
+
+/// Results from old config must not colour the newly configured repo.
+#[test]
+fn changed_or_removed_repo_drops_the_in_flight_answer() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    struct BranchReads {
+        calls: AtomicUsize,
+        started: Mutex<mpsc::Sender<()>>,
+        completed: Mutex<mpsc::Sender<()>>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+    impl Lanes for BranchReads {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            unreachable!()
+        }
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            if self.calls.fetch_add(1, Ordering::SeqCst) % 2 == 1 {
+                self.started.lock().unwrap().send(()).unwrap();
+                let _ = self.release.lock().unwrap().recv();
+                self.completed.lock().unwrap().send(()).unwrap();
+                Ok(BaseCi::Red)
+            } else {
+                Ok(BaseCi::Green)
+            }
+        }
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!()
+        }
+    }
+    let (config, _dir) = config("main-base-changed");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let shared = Arc::new(Shared::new(1));
+    let (started, begins) = mpsc::channel();
+    let (completed, completes) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let lanes = Arc::new(BranchReads {
+        calls: AtomicUsize::new(0),
+        started: Mutex::new(started),
+        completed: Mutex::new(completed),
+        release: Mutex::new(held),
+    });
+    let dispatcher = Dispatcher::new(config, clock.clone(), lanes.clone(), shared.clone()).unwrap();
+    dispatcher.read_main();
+    clock.advance(Duration::from_secs(60));
+    dispatcher.read_main();
+    begins.recv_timeout(Duration::from_secs(10)).unwrap();
+    // A reload replaces the dispatcher's config before the next read.
+    let mut dispatcher = dispatcher;
+    dispatcher.config.repos.get_mut(&repo).unwrap().base_branch = "other".to_string();
+    dispatcher.read_main();
+    dispatcher.finish_main_read(&repo);
+    assert_eq!(lanes.calls.load(Ordering::SeqCst), 3);
+    release.send(()).unwrap();
+    completes.recv_timeout(Duration::from_secs(10)).unwrap();
+    dispatcher.read_main();
+    assert!(!shared.lock().red.contains(&repo));
+
+    // Removing and re-adding the repo makes a new first read. The old
+    // answer must not turn it red, even when it finishes afterwards.
+    clock.advance(Duration::from_secs(60));
+    dispatcher.read_main();
+    begins.recv_timeout(Duration::from_secs(10)).unwrap();
+    let settings = dispatcher.config.repos.remove(&repo).unwrap();
+    dispatcher.read_main();
+    dispatcher.config.repos.insert(repo.clone(), settings);
+    dispatcher.read_main();
+    assert!(!shared.lock().red.contains(&repo));
+    release.send(()).unwrap();
+    completes.recv_timeout(Duration::from_secs(10)).unwrap();
+    dispatcher.read_main();
+    assert!(!shared.lock().red.contains(&repo));
+
+    // Dropping the dispatcher does not join an in-flight read.
+    clock.advance(Duration::from_secs(60));
+    dispatcher.read_main();
+    begins.recv_timeout(Duration::from_secs(10)).unwrap();
+    drop(dispatcher);
+    release.send(()).unwrap();
+    completes.recv_timeout(Duration::from_secs(10)).unwrap();
+}
+
+/// A failed or panicking refresh cannot erase the last known colour.
+#[test]
+fn failed_and_panicking_main_reads_keep_the_previous_colour() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Unreliable(AtomicUsize);
+    impl Lanes for Unreliable {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            unreachable!()
+        }
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            match self.0.fetch_add(1, Ordering::SeqCst) {
+                0 => Ok(BaseCi::Red),
+                1 => Err(ConductorError::Port(PortError::Failed {
+                    port: "github",
+                    message: "unavailable".into(),
+                })),
+                2 => panic!("read failed"),
+                _ => Ok(BaseCi::Green),
+            }
+        }
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!()
+        }
+    }
+    let (config, _dir) = config("unreliable-main");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let shared = Arc::new(Shared::new(1));
+    let mut dispatcher = Dispatcher::new(
+        config,
+        clock.clone(),
+        Arc::new(Unreliable(AtomicUsize::new(0))),
+        shared.clone(),
+    )
+    .unwrap();
+    dispatcher.tick().unwrap();
+    assert!(shared.lock().red.contains(&repo));
+    for _ in 0..2 {
+        clock.advance(Duration::from_secs(60));
+        dispatcher.tick().unwrap();
+        dispatcher.finish_main_reads();
+        assert!(shared.lock().red.contains(&repo));
+    }
+    clock.advance(Duration::from_secs(60));
+    dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
+    assert!(!shared.lock().red.contains(&repo));
+
+    // On a new dispatcher even a panicking first read lets the tick end,
+    // and the repo is tried again when its minute is up.
+    let (config, _dir) = super::config("unreliable-first-main");
+    let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let lanes = Arc::new(Unreliable(AtomicUsize::new(2)));
+    let mut dispatcher = Dispatcher::new(
+        config,
+        clock.clone(),
+        lanes.clone(),
+        Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    dispatcher.tick().unwrap();
+    assert_eq!(lanes.0.load(Ordering::SeqCst), 3);
+    clock.advance(Duration::from_secs(60));
+    dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
+    assert_eq!(lanes.0.load(Ordering::SeqCst), 4);
+}
+
+/// A red first answer protects merges without stopping ready work.
+#[test]
+fn red_first_main_holds_merges_but_launches_ready_work() {
+    struct Red;
+    impl Lanes for Red {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            Ok(Report {
+                outcome: Outcome::Wait {
+                    step: Step::WaitCi,
+                    on: Wait::RateLimited(Duration::ZERO),
+                },
+                alerts: Vec::new(),
+            })
+        }
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Red)
+        }
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!()
+        }
+    }
+    let (config, _dir) = config("first-red-launch");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let ready = ticket(&store, "ready", &[]).id;
+    let shared = Arc::new(Shared::new(1));
+    let mut dispatcher = Dispatcher::new(config, clock, Arc::new(Red), shared.clone()).unwrap();
+    assert_eq!(dispatcher.tick().unwrap(), [ready]);
+    assert!(shared.lock().red.contains(&repo));
+    assert!(super::main_read::merge_held(&shared, &repo));
+    dispatcher.settle();
+}
+
 /// Main reads as `ci` says; no pass is ever launched.
 struct Main {
     ci: Mutex<BaseCi>,
@@ -301,6 +726,7 @@ fn a_red_main_is_recorded_once_and_its_record_survives_a_restart() {
     *main.ci.lock().unwrap() = BaseCi::Green;
     fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     assert!(shared.lock().red.is_empty());
     assert_eq!(changes(&store), [(true, 1_000), (false, 63_000)]);
     // Keep the test directory until the restarted dispatcher's backup ends.
@@ -367,9 +793,11 @@ fn a_red_main_alerts_flywheel_once_naming_its_failed_checks_and_a_note_clears_it
     };
     fake.advance(Duration::from_secs(29 * 60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     assert_eq!(posts(PostKind::Alert), Vec::<String>::new());
     fake.advance(Duration::from_secs(2 * 60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     dispatcher.tick().unwrap();
     let alerts = posts(PostKind::Alert);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
@@ -390,6 +818,7 @@ fn a_red_main_alerts_flywheel_once_naming_its_failed_checks_and_a_note_clears_it
     *main.ci.lock().unwrap() = BaseCi::Green;
     fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     assert!(!store.topic(alert).unwrap().open);
     assert!(store.open_conditions().unwrap().is_empty());
 }
@@ -504,6 +933,7 @@ fn main_reading_with(
         fake.advance(Duration::from_secs(wait));
         between(&lanes, index);
         dispatcher.tick().unwrap();
+        dispatcher.finish_main_reads();
         red.push(shared.lock().red.contains(repo));
     }
     // t-1209: wait out the backup the first tick started, or the test's
@@ -771,6 +1201,7 @@ fn a_red_main_with_no_waiting_ticket_still_names_its_failed_checks_in_a_brief() 
     *main.ci.lock().unwrap() = BaseCi::Green;
     fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     let lines = store.factory_lines(None).unwrap();
     assert!(lines.contains(&format!("main {repo}: green")), "{lines:?}");
 }
@@ -979,9 +1410,11 @@ fn a_pending_main_keeps_the_state_it_had_and_records_nothing() {
     set(BaseCi::Red);
     fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     set(BaseCi::Pending);
     fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     assert!(red());
     assert_eq!(changes(&store), [(true, 61_000)]);
 
@@ -989,6 +1422,7 @@ fn a_pending_main_keeps_the_state_it_had_and_records_nothing() {
     set(BaseCi::Green);
     fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     set(BaseCi::Pending);
     fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
@@ -1093,6 +1527,7 @@ fn the_green_report_counts_each_ticket_that_waited_on_main_not_only_held_merges(
     *main.ci.lock().unwrap() = BaseCi::Green;
     fake.advance(Duration::from_secs(60));
     dispatcher.tick().unwrap();
+    dispatcher.finish_main_reads();
     let topic = store.topic(root).unwrap();
     assert!(!topic.open);
     assert_eq!(
@@ -1280,6 +1715,7 @@ fn cached_main_answer_does_not_close_a_new_github_outage() {
     );
     fake.advance(Duration::from_secs(60));
     dispatcher.read_main();
+    dispatcher.finish_main_reads();
     assert!(
         store
             .open_conditions()
