@@ -117,6 +117,8 @@ mod nav;
 mod new_thread;
 mod notify;
 mod owner_cards;
+#[allow(dead_code)] // Store is connected to navigation in the next slice.
+mod page_cache;
 mod pause;
 mod phone_box;
 mod places;

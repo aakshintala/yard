@@ -100,6 +100,7 @@ mod serving;
 mod share;
 pub use share::{Place, Queue, Share, Shares};
 mod upkeep;
+mod urgent;
 mod watch;
 pub use admits::{
     HOST_LOST, LaneUse, admission, admit, forgotten, host_lanes, parked, placed, saved_given_up,
@@ -176,6 +177,11 @@ pub const PLACED: &str = "placed";
 /// follows the last job's end. A parked ticket stays parked, and its topic gets
 /// "Moved from <from> to <to> by <by>". Like `park.moved`, an annotation.
 pub const PLACEMENT_MOVED: &str = "placement.moved";
+/// Appended by admission: `{host}` when an urgent ticket back from a
+/// build-slot wait took a lane on `host` over the cap, `{host: null}` when it
+/// next takes a lane without going over. The latest one says whose lane is
+/// the one over a host's cap, across a restart (order.md section 4).
+pub(crate) const LANE_OVER_CAP: &str = "lane.over_cap";
 /// The brake needs this many merged tickets before a median means anything.
 pub const MIN_MERGED: usize = 3;
 
@@ -188,6 +194,9 @@ pub const SAVED_WORK_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// A full host's slot numbers, holder keys and recorded start times.
 type BuildSlotSnapshot = BTreeMap<u32, (String, Option<i64>)>;
+
+/// Successful ticket stop targets, independent of the candidate host.
+type StopTargets = HashMap<TicketId, Option<(JobKind, String)>>;
 
 pub struct Dispatcher {
     /// The config file in force, which a reload replaces.
@@ -268,6 +277,10 @@ pub struct Dispatcher {
     /// When this run of yardd made its dispatcher (ms): an edit job's
     /// finish claimed before it is no thread's now (`finish_edits`).
     started_at: i64,
+    /// Successful stop targets shared by every host read in this tick.
+    stop_targets: std::cell::RefCell<Option<StopTargets>>,
+    #[cfg(test)]
+    stop_target_reads: std::cell::Cell<usize>,
     /// What the last sample of this process read (`own_samples`).
     own: own_samples::Sampler,
 }
@@ -339,6 +352,9 @@ impl Dispatcher {
             check_sweep_failed: BTreeSet::new(),
             update: crate::service::deploy::Watch::new(crate::service::deploy::result_file()),
             started_at,
+            stop_targets: Default::default(),
+            #[cfg(test)]
+            stop_target_reads: Default::default(),
             own: own_samples::Sampler::default(),
         };
         dispatcher.delete_old_outputs(Timestamp(started_at));
@@ -542,8 +558,10 @@ impl Dispatcher {
     /// One look for work. Returns the tickets it launched a pass for. Its
     /// steps share one load of each ticket's history.
     pub fn tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
+        *self.stop_targets.get_mut() = Some(HashMap::new());
         self.store.keep_histories();
         let launched = self.run_tick();
+        *self.stop_targets.get_mut() = None;
         let too_large = self.store.drop_histories();
         if too_large > 0 {
             (self.unplaced_log)(&format!(
