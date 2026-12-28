@@ -232,6 +232,56 @@ fn ci_reads_failed_jobs_with_the_repos_failed_test_pattern() {
     );
 }
 
+/// An aggregate job that failed only because a part it needs did not
+/// succeed is not named beside that part. One that failed for a reason of
+/// its own, here a missing report of a part that succeeded, is.
+#[test]
+fn an_aggregate_job_is_named_only_for_a_failure_of_its_own() {
+    for (part, own) in [(3, false), (2, true)] {
+        let log = format!(
+            "2026-12-01T10:00:00.1Z ##[group]Run python3 scripts/merge-parts.py parts out 4 1\n\
+             2026-12-01T10:00:01.1Z ##[endgroup]\n\
+             2026-12-01T10:00:02.1Z merge-parts: error: tests ({part}) uploaded no junit.xml\n\
+             2026-12-01T10:00:03.1Z ##[error]Process completed with exit code 1.\n\
+             2026-12-01T10:00:04.1Z ##[group]Run bash scripts/quarantine-skips.sh yard --check-listed list\n\
+             2026-12-01T10:00:05.1Z quarantine-skips: error: no test list in list: the tests did not build\n\
+             2026-12-01T10:00:06.1Z ##[error]Process completed with exit code 1.\n\
+             2026-12-01T10:00:07.1Z ##[group]Run jq -r results\n\
+             2026-12-01T10:00:08.1Z tests: cancelled\n\
+             2026-12-01T10:00:09.1Z lint: success\n\
+             2026-12-01T10:00:10.1Z ##[error]Process completed with exit code 1.\n"
+        );
+        let stub = Stub::start(vec![
+            installation(),
+            token(1),
+            reply(
+                "GET /repos/example/widgets/actions/runs?head_sha=c1&per_page=100&page=1",
+                200,
+                r#"{"total_count": 1, "workflow_runs": [{"id": 1, "name": "CI",
+                    "run_attempt": 1, "status": "completed", "conclusion": "failure"}]}"#,
+            ),
+            reply(
+                "GET /repos/example/widgets/actions/runs/1/attempts/1/jobs?per_page=100&page=1",
+                200,
+                r#"{"total_count": 2, "jobs": [
+                    {"id": 11, "name": "check", "status": "completed", "conclusion": "failure"},
+                    {"id": 12, "name": "tests (3)", "status": "completed", "conclusion": "cancelled"}]}"#,
+            ),
+            reply("GET /repos/example/widgets/actions/jobs/11/logs", 200, &log),
+            reply("GET /repos/example/widgets/actions/jobs/12/logs", 200, ""),
+            rerun_post(1, 201, "{}"),
+        ]);
+        let Rerun::Requested { tests, .. } = rerun_c1(&stub, "rerun-aggregate") else {
+            panic!("expected a rerun");
+        };
+        let mut expected = vec!["job:CI/tests (3)"];
+        if own {
+            expected.insert(0, "job:CI/check");
+        }
+        assert_eq!(tests, expected, "tests ({part})");
+    }
+}
+
 /// A failed job whose log cannot be had still counts: it is named by its
 /// workflow and job, so a retry it passes records a flake.
 #[test]

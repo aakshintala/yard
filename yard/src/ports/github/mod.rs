@@ -1,6 +1,7 @@
 //! GitHub: the PR, its checks, the review status, the merge, and the issue's
 //! resolution note and close.
 
+mod aggregate;
 pub mod fake;
 pub mod live;
 pub mod main_run_cache;
