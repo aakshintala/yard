@@ -22,7 +22,10 @@ struct World {
 
 fn world(name: &str) -> World {
     let dir = crate::testing::TempDir::new("job-log", name);
-    let config = slot_host_tests::config(&dir, &["box"], 2);
+    let mut config = slot_host_tests::config(&dir, &["box"], 2);
+    // The chief is a role that does not own the repo.
+    let roles = config.roles.as_mut().unwrap();
+    roles.get_mut("switchyard").unwrap().chief = true;
     let repo = config.repos.keys().next().unwrap().clone();
     let (server, peers) = slot_host_tests::server(config, &[("box", &[&repo], false)]);
     let store = Store::open_configured(&server.config.get(), server.clock.clone()).unwrap();
@@ -55,12 +58,12 @@ impl World {
         let command = crate::cli::Cli::try_parse_from([&["yard", "job", "log"], args].concat())
             .unwrap()
             .command;
-        self.run(role, command)
+        self.run(actor::Actor::Identity(format!("role:{role}")), command)
     }
 
-    fn run(&self, role: &str, command: Command) -> Result<crate::cli::Output, String> {
+    fn run(&self, actor: actor::Actor, command: Command) -> Result<crate::cli::Output, String> {
         let caller = Caller {
-            actor: actor::Actor::Identity(format!("role:{role}")),
+            actor,
             token: Presented::None,
         };
         let request = Request {
@@ -178,10 +181,33 @@ fn a_long_log_prints_every_failed_test_and_out_writes_all_of_it() {
 
         let file = dir.join("whole.log");
         crate::cli::job_log::write_out(job.0, &file, &mut |command, _| {
-            Ok(world.run(&role, command).unwrap())
+            let actor = actor::Actor::Identity(format!("role:{role}"));
+            Ok(world.run(actor, command).unwrap())
         })
         .unwrap();
         assert!(std::fs::read_to_string(file).unwrap() == log, "{host}");
+    }
+}
+
+#[test]
+fn the_chief_the_owner_and_admin_read_a_log_of_a_repo_they_do_not_own() {
+    let world = world("readers");
+    assert_eq!(world.owning(), "flywheel");
+    let (job, dir) = world.job(JobKind::Check, "test-host");
+    std::fs::write(dir.join("stdout"), LOG).unwrap();
+    world.failed(job, &dir.join("stdout"));
+    let job = job.0.to_string();
+    for actor in [
+        actor::Actor::Identity("role:switchyard".to_string()),
+        actor::Actor::Owner,
+        actor::Actor::Identity("owner".to_string()),
+        actor::Actor::Admin,
+    ] {
+        let command = crate::cli::Cli::try_parse_from(["yard", "job", "log", &job])
+            .unwrap()
+            .command;
+        let out = world.run(actor.clone(), command).expect(&actor.name());
+        assert!(out.text.ends_with("last line\n"), "{}", out.text);
     }
 }
 

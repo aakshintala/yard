@@ -282,6 +282,7 @@ fn the_owner_token_runs_its_jobs_and_reads_and_writes_nothing_else() {
         &["job", "output", "7"],
         &["job", "output", "7", "--file", "stdout"],
         &["job", "kill", "7"],
+        &["job", "log", "7"],
         &["token", "rotate"],
         &["ticket", "show", "t-1"],
         &["status"],
