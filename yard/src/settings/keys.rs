@@ -79,7 +79,8 @@ pub(super) const CONSOLE: [(&str, Bound); 7] = [
 ///
 /// These are the own-repo operating keys; approval depends on the change
 /// (`approval`, settings.md, Repo settings).
-pub(super) const REPO_KEYS: [(&str, Bound); 17] = [
+pub(super) const REPO_KEYS: [(&str, Bound); 18] = [
+    ("open_pr_limit", Bound::AtLeast(1)),
     ("pr_title", Bound::Template),
     ("commit_message", Bound::Template),
     ("overlap_wait_minutes", Bound::AtLeast(0)),
@@ -105,7 +106,7 @@ pub(crate) const LIST: &str = "models.<step> and models.<step>.<small|normal|dee
      jobs.job_timeout_secs, jobs.check_timeout_secs, waits.alert_after_minutes, \
      waits.ci_minutes, parks.absent_minutes, service.host_alert_secs, \
      service.lane_wait_move_secs, repos.<name>.ci_start_minutes, repos.<name>.fix_cancel_after_secs, \
-     repos.<name>.share_milestones, repos.<name>.share_percent, repos.<name>.pr_title, \
+     repos.<name>.open_pr_limit, repos.<name>.share_milestones, repos.<name>.share_percent, repos.<name>.pr_title, \
      repos.<name>.commit_message, repos.<name>.overlap_wait_minutes, \
      repos.<name>.failure_group_hours, repos.<name>.pull_requests.labels, \
      repos.<name>.pull_requests.draft, repos.<name>.pull_requests.draft_checks, \
