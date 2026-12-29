@@ -1,6 +1,7 @@
 //! The `ticket:<id>:ci_ended` commitments on tickets yard is not waiting on:
 //! their PRs are read here, on the PR refresh.
 
+use crate::ports::github::reader::reading;
 use std::sync::Arc;
 
 use super::Dispatcher;
@@ -21,6 +22,7 @@ impl Dispatcher {
         let config = Arc::new(self.config.clone());
         for ticket in waits {
             let read = |repo: &str, pr| {
+                let _reading = reading("dispatcher::end_unwaited_ci");
                 self.lanes
                     .ticket_pr_snapshot(repo, pr)
                     .unwrap_or_else(|error| {

@@ -1,6 +1,7 @@
 //! The [`GitHub`] port on the live adapter.
 
 use super::*;
+use crate::ports::github::reader::reading;
 
 impl LiveGitHub {
     /// A PR already open for the branch takes the request's title and body in
@@ -41,7 +42,7 @@ impl LiveGitHub {
     /// The permissions the agents App's installation on `repo` was granted,
     /// as GitHub names them (`pull_requests` → `write`). Read with the App's
     /// JWT, so it needs no installation token.
-    pub fn installation_permissions(
+    pub(crate) fn installation_permissions(
         &self,
         repo: &str,
     ) -> Result<std::collections::BTreeMap<String, String>, PortError> {
@@ -161,6 +162,7 @@ impl GitHub for LiveGitHub {
     /// then GraphQL's `markPullRequestReadyForReview`; REST has no call for
     /// it. A PR already ready gets only the first.
     fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        let _reading = reading("mark_ready");
         let what = format!("mark #{pr} ready");
         let pull: Pull = self
             .call(
@@ -294,6 +296,7 @@ impl GitHub for LiveGitHub {
             state: String,
             merged_at: Option<String>,
         }
+        let _reading = reading("pr_state");
         let what = format!("read #{pr}'s state");
         let pull: State = self
             .call(
@@ -314,6 +317,7 @@ impl GitHub for LiveGitHub {
     }
 
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
+        let _reading = reading("fetch_pr");
         let what = format!("read #{pr}");
         let pull: Pull = self
             .call(
@@ -1196,6 +1200,7 @@ impl GitHub for LiveGitHub {
         commit: &CommitSha,
         pr: Option<PrNumber>,
     ) -> Result<Option<crate::ports::github::PrText>, PortError> {
+        let _reading = reading("merged_pr");
         #[derive(Deserialize)]
         struct Text {
             #[serde(default)]

@@ -181,7 +181,7 @@ pub enum CheckCommand {
 #[derive(Debug, Clone, clap::Args, Serialize, Deserialize)]
 pub struct CardArgs {
     #[command(subcommand)]
-    pub command: CardCommand,
+    pub(crate) command: CardCommand,
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -193,7 +193,7 @@ pub enum PageCommand {
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum CardCommand {
+pub(crate) enum CardCommand {
     /// Run the checks `yard post --card` runs on a card file, posting
     /// nothing, and print the card's text form.
     Check {
@@ -250,7 +250,7 @@ pub enum PipelineCommand {
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ExportCommand {
+pub(crate) enum ExportCommand {
     /// For each open ticket of the repo: push its saved head to its branch,
     /// write its blockers, park, decisions and notes as one comment on its
     /// issue, and put back a process label the old tools read. Refuses, and
@@ -613,9 +613,9 @@ pub enum SlotCommand {
     /// gone.
     Run {
         /// The job it runs for, by the key it was started under. Default:
-        /// `YARD_JOB`.
+        /// `YARD_JOB`, then the Fiber session's job file.
         #[arg(long, env = "YARD_JOB")]
-        job: String,
+        job: Option<String>,
         /// Give up, exit 75 and say to run it again, past this many seconds
         /// waiting before the command starts; 0: no cap (repos.md section 3).
         #[arg(long, env = "CARGO_SLOT_MAX_WAIT", default_value_t = super::slot_run::MAX_WAIT_SECS)]

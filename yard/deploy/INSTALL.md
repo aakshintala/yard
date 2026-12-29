@@ -15,7 +15,7 @@ Run `check-role-accounts.py` on the empty test machine, as root, after two roles
 sudo python3 deploy/check-role-accounts.py [flags] <role> <other role>
 ```
 
-It prints one `ok` or `FAIL` line per check and exits 1 on any `FAIL`. A forbidden action that succeeds is a `FAIL`, and so is a probe that could not run. It creates no account, login or long-lived token: it says what is missing and stops. Without flags it starts throwaway role sessions, posts throwaway messages to the board, restarts `yardd`, and stops the sessions it started. It refuses a store that holds any ticket.
+It prints one `ok` or `FAIL` line per check and exits 1 on any `FAIL`. A forbidden action that succeeds is a `FAIL`, and so is a probe that could not run. It creates no account, login or long-lived token: it says what is missing and stops. Without flags it starts throwaway role sessions, posts throwaway messages to the board, restarts `yardd`, and stops the sessions it started. It refuses a store that holds any ticket. It posts as the first configured role in name order with `activations = false` that is not one of the two roles under test (`caretaker` in the config `yard-setup` writes). If there is none, it posts nothing and exits 1; `--read-only` does not need one.
 
 | Flag | What it does |
 | --- | --- |
@@ -93,8 +93,6 @@ sudo install -m 644 briefs/*.md /usr/local/share/yard/briefs/
 
 yardd reads the briefs at run time and will not start without all of them.
 
-A repo may have its own briefs, which win file by file for its jobs (`docs/design/repos.md`, "A repo's own briefs"). For yard's own repo, install `deploy/briefs/yard/*.md` to `/usr/local/share/yard/briefs-yard/` and set `briefs = "/usr/local/share/yard/briefs-yard"` in its `[repos."<owner>/<name>"]` table.
-
 Yard's own repo also names its macOS check, so an app change built on a Linux host is checked on the Mac host before its merge, with no hand step (`docs/design/repos.md`, section 2, `host_checks`). Put this line in the same table; the host must be in `[hosts]` and run a worker. `app/Cargo.toml` holds the Rune pin:
 
 ```toml
@@ -169,6 +167,8 @@ Two Apps (spec 4.6): one the agents act through, and the reviewer, which only po
 On each App's page, note its App ID and generate a private key, which downloads a `.pem` file. Under "Install App", install both Apps on every repo yard serves.
 
 Then, on each repo, under Settings, Rules, Rulesets, add a branch ruleset (the owner's step of spec 4.6): enforcement Active, target the default branch, and "Require status checks to pass" with each of the repo's CI checks and `yard/review`. Set the source of `yard/review` to the reviewer App, so nothing else can satisfy it. If GitHub does not offer that source before the App has posted its first status, add the check now and set its source after the first review. Keep the agents App out of the bypass list. Require no approving review: yard's review is the status. Leave the repo's "Allow auto-merge" off.
+
+For a repo that sets `ci_verdict`, require `yard/ci` in place of the repo's CI checks and set its source to the reviewer App too. Both `yard/review` and `yard/ci` are tied to that App. If the reviewer App is replaced, the old App can no longer satisfy its required checks and merges stop: under Settings, Rules, Rulesets, set the source of each required check to the new reviewer App, or restore the saved rules. `yard/ci` applies only to a repo that sets `ci_verdict`.
 
 Store each private key where only root can read it. The unit's `LoadCredential=` lines copy them, at each start, to a directory only the running `yardd` can read (`docs/design/identities.md`, section 5): a shell as `yard` cannot read the source files, and lanes and checks get GitHub tokens from `yard gh-token`, never a key.
 
@@ -847,7 +847,7 @@ Config. Copy `worker.example.toml` to `/etc/yard/review-worker.toml` (owner root
 | `yardd` | yardd's `worker_listen` address |
 | `host` | `worker:review` |
 | `token_file` | `/etc/yard/review.token` |
-| `socket` | yardd's socket (`[service] socket`), which the worker asks for each fetch token; `yard-review` reaches it through `yard-clients`. Set `url` instead only where the worker is on another host |
+| `socket` | yardd's socket (`[service] socket`), which the worker asks for each fetch token; `yard-review` reaches it through `yard-clients`. Leave `url` unset, because yardd refuses this token over the network |
 | `state` | `/var/lib/yard-review-run/jobs` |
 | `check_tmp` | `/var/lib/yard-review-run/tmp` |
 | `clones` | `/var/lib/yard-review-run/clones`, left empty |
@@ -1339,11 +1339,13 @@ To put the database back to a backup: the `yard-before-*.db.zst` copy from an up
 ```sh
 sudo systemctl stop yardd
 sudo -u yard zstd -d -f <[service] backup_dir>/<backup> -o /var/lib/yard/yard.db
+sudo -u yard mkdir -p /var/lib/yard/files
+sudo -u yard cp -R <[service] backup_dir>/files/. /var/lib/yard/files/
 sudo rm -f /var/lib/yard/yard.db-wal /var/lib/yard/yard.db-shm
 sudo systemctl start yardd
 ```
 
-Use the `database` path from `yard.toml` in place of `/var/lib/yard/yard.db`. Remove the `-wal` and `-shm` files: they belong to the database that was replaced, and SQLite would apply them to the restored one. Whatever the service recorded after the backup is lost. To go back to an older build, install its binaries before the start.
+Use the `database` path from `yard.toml` in place of `/var/lib/yard/yard.db`, and restore the backup's `files/` beside that database: the database holds attachment records, not their bytes. For an off-host copy, take `files/` from the same backup destination. Copying into an existing `files/` leaves extra files in place; do not delete them as part of this restore. Remove the `-wal` and `-shm` files: they belong to the database that was replaced, and SQLite would apply them to the restored one. Whatever the service recorded after the backup is lost. To go back to an older build, install its binaries before the start.
 
 ### Reading a backup
 

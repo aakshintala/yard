@@ -102,10 +102,10 @@ pub(crate) fn node_list(shape: Shape, facts: &Facts, author: &str, step: Step) -
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ParkedJob {
     /// The kind of the job: its family rules are its kind's.
-    pub job: JobKind,
+    pub(crate) job: JobKind,
     /// The step whose list the job walked, which a node's `models` may
     /// set to another than its kind's. The pin is kept on it.
-    pub list: JobKind,
+    pub(crate) list: JobKind,
 }
 
 /// The job `report`'s park stopped, and the list it walked. A review parks

@@ -10,17 +10,17 @@ use crate::client::picture::WriteError;
 use crate::client::settings as client;
 use crate::client::system;
 
-pub struct Passkey {
-    pub id: i64,
-    pub label: TextEdit,
+pub(crate) struct Passkey {
+    pub(crate) id: i64,
+    pub(crate) label: TextEdit,
     /// The owner's only passkey, which cannot be removed.
-    pub only: bool,
-    pub busy: bool,
-    pub line: Option<String>,
+    pub(crate) only: bool,
+    pub(crate) busy: bool,
+    pub(crate) line: Option<String>,
 }
 
 impl Passkey {
-    pub fn new(p: &system::Passkey, only: bool) -> Passkey {
+    pub(crate) fn new(p: &system::Passkey, only: bool) -> Passkey {
         Passkey {
             id: p.id,
             label: TextEdit::new(p.label.clone()),
@@ -63,7 +63,7 @@ fn landed(screen: &mut Screen, answer: Result<String, WriteError>) {
     }
 }
 
-pub fn view(p: &Passkey, k: &Kit, back: bool, _device: &Device) -> El {
+pub(crate) fn view(p: &Passkey, k: &Kit, back: bool, device: &Device) -> El {
     let label = TextInput::new(&p.label).selection_color(crate::ui::theme::selection(k))
         .label("Name")
         .width(None)
@@ -103,15 +103,17 @@ pub fn view(p: &Passkey, k: &Kit, back: bool, _device: &Device) -> El {
         );
     if p.only {
         body = body.child(note("Your only passkey cannot be removed", k));
+    } else {
+        body = body.child(note("Other devices may need Yard opened once to get notifications again.", k));
     }
     let mut out = col()
         .key("passkey")
         .w_full()
         .h_full()
         .child(settings::head("Passkey", back, k))
-        .child(body);
+        .child(super::settings::column(body, k, device));
     if let Some(l) = &p.line {
-        out = out.child(note(l.clone(), k).key("passkey-line"));
+        out = out.child(super::settings::column(note(l.clone(), k).w_full().key("passkey-line"), k, device));
     }
     out
 }

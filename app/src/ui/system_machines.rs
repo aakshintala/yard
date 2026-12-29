@@ -82,9 +82,9 @@ fn reading(h: &Host, disk: bool) -> Option<(Mark, String)> {
 
 /// What a machine's Disk or Memory reading comes to against its floor.
 pub(super) struct Level {
-    pub mark: Mark,
-    pub free_gb: f64,
-    pub floor_gb: f64,
+    pub(crate) mark: Mark,
+    pub(crate) free_gb: f64,
+    pub(crate) floor_gb: f64,
 }
 
 /// Disk or Memory against the host's floor, bad past it and watch within twice it; none when not
@@ -255,12 +255,17 @@ fn block(h: &Host, yard: Option<&str>, width: f32, k: &Kit) -> El {
             .color(k.c.text_muted)
             .wrap(),
     };
+    let mut lanes = dot("lanes", h.lanes_busy, h.lanes, h.waiting.lanes, "lane");
+    if h.lanes_at_merge > 0 {
+        lanes = col().w_full().gap(2.0).child(lanes).child(
+            text(format!("{} waiting to merge", h.lanes_at_merge))
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap(),
+        );
+    }
     let rows = [
-        (
-            "Lanes",
-            dot("lanes", h.lanes_busy, h.lanes, h.waiting.lanes, "lane"),
-            h.waiting.lanes,
-        ),
+        ("Lanes", lanes, h.waiting.lanes),
         (
             "Builds",
             dot("builds", h.builds_busy, h.builds, h.waiting.builds, "build"),

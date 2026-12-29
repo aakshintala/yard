@@ -372,6 +372,15 @@ fn run_failing_as_main_moves(
     ticket: TicketId,
     failures: &[(&[&str], &[&str], &str)],
 ) {
+    run_failing_as_main_moves_with_conflict(world, ticket, failures, None);
+}
+
+fn run_failing_as_main_moves_with_conflict(
+    world: &World,
+    ticket: TicketId,
+    failures: &[(&[&str], &[&str], &str)],
+    conflict: Option<usize>,
+) {
     for (failed, on_base, log) in failures {
         let output = local_failure(failed, on_base);
         world
@@ -383,7 +392,15 @@ fn run_failing_as_main_moves(
         if kind == JobKind::Check && seen.get() < failures.len() {
             seen.set(seen.get() + 1);
             let main = sha(&format!("m{}", seen.get()));
-            world.git.set_merge_main(MergeMain::Merged(main));
+            let merge = if conflict == Some(seen.get()) {
+                MergeMain::Conflict {
+                    main,
+                    paths: vec!["src/widget.rs".into()],
+                }
+            } else {
+                MergeMain::Merged(main)
+            };
+            world.git.set_merge_main(merge);
         }
         Ok(())
     };
@@ -440,6 +457,72 @@ fn a_scan_repeated_on_the_merge_of_a_moved_main_goes_to_the_repair() {
         );
         let builds = jobs_of(&world, JobKind::Build);
         assert_eq!(builds[1].repair.as_ref().unwrap().tests, repeated);
+    }
+}
+
+#[test]
+fn scans_after_a_conflict_repair_repeat_only_the_same_failure() {
+    for (second, log, expected_merges) in [
+        ("scan:hermetic", HERMETIC, 0),
+        ("scan:deploy", "repo-checks.sh: failed: scan:deploy\n", 1),
+    ] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        for (name, text) in [("scan:hermetic", HERMETIC), (second, log)] {
+            world.jobs.script_text(
+                JobKind::Check,
+                JobState::Failed,
+                local_failure(&[name], &[]),
+                text,
+            );
+        }
+        let seen = Cell::new(0);
+        let started = |kind| {
+            if kind == JobKind::Check && seen.get() < 2 {
+                seen.set(seen.get() + 1);
+                if seen.get() == 1 {
+                    world.git.set_merge_main(MergeMain::Conflict {
+                        main: sha("m1"),
+                        paths: vec!["src/widget.rs".into()],
+                    });
+                } else {
+                    world.git.set_merge_main(MergeMain::Merged(sha("m2")));
+                }
+            }
+            Ok(())
+        };
+        let jobs = Hooked {
+            inner: &world.jobs,
+            started: &started,
+            wait: &|| Ok(()),
+        };
+        let conductor = Conductor {
+            fresh: None,
+            hosts: None,
+            others: None,
+            jobs: &jobs,
+            ..world.conductor("lane-a")
+        };
+        assert_eq!(conductor.run(ticket).unwrap(), done());
+        let record = world.record(ticket);
+        assert!(record.contains(&"merge.repaired".to_string()), "{record:?}");
+        assert_eq!(merges(&record), expected_merges, "{record:?}");
+        if expected_merges == 0 {
+            let failed = record
+                .iter()
+                .rposition(|name| name == "check.failed")
+                .unwrap();
+            assert_eq!(record[failed + 1], "check.repaired", "{record:?}");
+        }
+        let events = world.store.events(ticket).unwrap();
+        let start = events
+            .iter()
+            .find(|e| e.name == "merge.repair_started")
+            .unwrap();
+        assert_eq!(
+            start.payload["check_failed"],
+            serde_json::json!(["scan:hermetic"])
+        );
     }
 }
 
@@ -580,4 +663,17 @@ fn the_third_failure_in_a_row_that_names_nothing_goes_to_the_repair() {
         let repaired = record.iter().filter(|name| *name == "check.repaired");
         assert_eq!(repaired.count(), 1, "{record:?}");
     }
+    // A conflict on the second merge counts the same as a clean merge: the
+    // third unnamed failure must not spend another merge and check.
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    run_failing_as_main_moves_with_conflict(&world, ticket, &[unnamed; 3], Some(2));
+    let record = world.record(ticket);
+    assert_eq!(merges(&record), 1, "{record:?}");
+    assert_eq!(times(&world, ticket, "merge.repaired"), 1, "{record:?}");
+    let last_failure = record
+        .iter()
+        .rposition(|name| name == "check.failed")
+        .unwrap();
+    assert_eq!(record[last_failure + 1], "check.repaired", "{record:?}");
 }

@@ -76,6 +76,28 @@ pub(super) fn goes_before(a: &Need, b: &Need) -> bool {
 }
 
 impl BuildSlots {
+    /// Running and queued build needs, including a check whose bounded ask
+    /// ended but whose place is still kept for its retry. A snapshot only:
+    /// dispatcher placement must not keep an otherwise usable slot empty.
+    pub(crate) fn work_needs(&self) -> Vec<Need> {
+        let taken = self.lock();
+        let now = taken.monotonic();
+        taken
+            .keys
+            .values()
+            .chain(taken.waiting.values())
+            .chain(taken.tests.needs())
+            .cloned()
+            .chain(taken.places.values().filter_map(|place| {
+                place
+                    .away
+                    .as_ref()
+                    .filter(|(_, until)| *until > now)
+                    .map(|(need, _)| need.clone())
+            }))
+            .collect()
+    }
+
     /// Elapsed time of a ticket's still-valid first unserved slot ask.
     /// A missing place is distinct from a new wait: callers can fall back to
     /// the persisted active wait after yardd restarts.
@@ -146,9 +168,10 @@ impl BuildSlots {
     /// Take the stopped job's `key` out of the queue for good: a wait for it
     /// ends now with no slot, the place it kept is given up, so the builds
     /// behind it move up in their order, and a later ask for it is refused.
-    pub fn withdraw(&self, key: &str) {
+    pub(crate) fn withdraw(&self, key: &str) {
         let mut taken = self.lock();
         taken.withdrawn.insert(key.to_string());
+        taken.disk_waiting.remove(key);
         taken.places.remove(key);
         self.changed.notify_all();
     }

@@ -54,6 +54,17 @@ fn harnessed_entry(model: &str, family: &str, harness: &str) -> Model {
     }
 }
 
+/// Model names identify their serving harness, even with no entry label or
+/// a stale label that names a different harness.
+fn two_serving_harnesses(config: &mut LiveConfig) {
+    let mut fiber = config.harness.table.remove("claude").unwrap();
+    let mut codex = fiber.clone();
+    fiber.models = vec!["example/a-".to_string()];
+    codex.models = vec!["example/b-".to_string()];
+    config.harness.table.insert("fiber".to_string(), fiber);
+    config.harness.table.insert("codex".to_string(), codex);
+}
+
 /// move.md section 9: a ticket marked `not-harness:<name>` skips each entry
 /// whose `harness` is that name, for every job kind, reviews and verifies
 /// included, and the job starts on the entry the pick took. With every
@@ -62,9 +73,10 @@ fn harnessed_entry(model: &str, family: &str, harness: &str) -> Model {
 fn a_not_harness_mark_skips_that_harnesses_entries_for_every_kind() {
     let setup = Setup::new("not-harness");
     let mut config = setup.config();
+    two_serving_harnesses(&mut config);
     let list = vec![
-        harnessed_entry("example/a-1", "a", "fiber"),
-        harnessed_entry("example/b-1", "b", "codex"),
+        harnessed_entry("example/a-1", "a", "codex"),
+        entry("example/b-1", "b"),
     ];
     for kind in [JobKind::Build, JobKind::Review, JobKind::Verify] {
         config.models.insert((kind, Tier::Normal), list.clone());
@@ -130,6 +142,7 @@ fn a_node_that_names_a_models_list_takes_that_steps_list() {
 fn a_fix_does_not_wait_for_a_build_family_entry_the_marks_pass_over() {
     let setup = Setup::new("not-harness-fix");
     let mut config = setup.config();
+    two_serving_harnesses(&mut config);
     let list = vec![
         harnessed_entry("example/a-1", "a", "fiber"),
         harnessed_entry("example/b-1", "b", "codex"),
@@ -156,6 +169,9 @@ fn a_fix_does_not_wait_for_a_build_family_entry_the_marks_pass_over() {
 fn a_host_refusal_with_the_marks_taking_the_rest_is_a_harness_gap() {
     let setup = Setup::new("harness-gap");
     let mut config = setup.harnessed(&["claude"]);
+    let mut fiber = config.harness.table["claude"].clone();
+    fiber.models = vec!["other/".to_string()];
+    config.harness.table.insert("fiber".to_string(), fiber);
     // `example/` is served by `claude`, which this host refuses.
     let list = vec![
         entry("example/a-1", "a"),
@@ -354,8 +370,14 @@ fn a_build_pick_skips_the_entry_that_gave_up() {
 fn a_retry_that_never_reached_a_model_stays_on_its_entry() {
     let setup = Setup::new("pick-same");
     let mut config = setup.config();
-    let mut marked = entry("a-1", "a");
-    marked.harness = Some("claude".to_string());
+    config
+        .harness
+        .table
+        .get_mut("claude")
+        .unwrap()
+        .models
+        .push("a-1".to_string());
+    let marked = entry("a-1", "a");
     let list = vec![entry("a-0", "a"), marked, entry("b-1", "b")];
     config.models.insert((JobKind::Build, Tier::Normal), list);
     let runner = LiveJobRunner::new(config);

@@ -779,7 +779,11 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
         Wait::NoTools(host) => {
             format!("no tools version is installed on {host} yet: run `yard tools deploy <sha>`")
         }
+        Wait::Lane => "its merge wait ended: it waits for a free lane".to_string(),
         Wait::PassRunning => "another pass over the ticket is running on this host".to_string(),
+        Wait::CiHistoryRead => {
+            "the CI failure's git history could not be read; retrying".to_string()
+        }
         Wait::Rerun => "CI was asked to rerun the failed jobs".to_string(),
         Wait::FailedRunNotDone => "a failed run still has jobs running".to_string(),
         Wait::NoModel(why) => why.clone(),

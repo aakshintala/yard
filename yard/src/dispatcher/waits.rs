@@ -169,7 +169,7 @@ impl fmt::Display for Refusal {
 impl Refusal {
     /// The limit the ticket waits on; `None` when it waits on none: it is
     /// stopped, held or blocked, and has no row.
-    pub fn reason(&self) -> Option<Reason> {
+    pub(crate) fn reason(&self) -> Option<Reason> {
         match self {
             Refusal::Paused | Refusal::RepoPaused(_) | Refusal::Deploying(_) => {
                 Some(Reason::Paused)
@@ -198,7 +198,7 @@ impl Refusal {
     }
 
     /// The host in question, when one is.
-    pub fn host(&self) -> Option<&str> {
+    pub(crate) fn host(&self) -> Option<&str> {
         match self {
             Refusal::Paused
             | Refusal::RepoPaused(_)
@@ -257,6 +257,9 @@ pub enum Unplaced {
         repo: String,
     },
     Unread(String),
+    OwnWork {
+        hosts: Vec<String>,
+    },
     NoHost {
         repo: String,
     },
@@ -311,6 +314,11 @@ impl fmt::Display for Unplaced {
             Unplaced::Unread(host) => {
                 write!(f, "{host} has sent no reading of its disks and memory yet")
             }
+            Unplaced::OwnWork { hosts } => write!(
+                f,
+                "ordinary work waits: {} has host-specific work of equal or higher priority",
+                hosts.join(", ")
+            ),
             Unplaced::NoHost { repo } => write!(f, "no connected host lists {repo}"),
             Unplaced::KindWait { kind, label, repo } => write!(
                 f,
@@ -350,7 +358,7 @@ impl fmt::Display for Unplaced {
 
 impl Unplaced {
     /// The limit the ticket waits on.
-    pub fn reason(&self) -> Reason {
+    pub(crate) fn reason(&self) -> Reason {
         match self {
             Unplaced::Guard { limit, .. } => limit_reason(*limit),
             Unplaced::HeldFor { why, .. } => match why {
@@ -360,6 +368,7 @@ impl Unplaced {
                 }
             },
             Unplaced::OnlyMarked { .. }
+            | Unplaced::OwnWork { .. }
             | Unplaced::Unread(_)
             | Unplaced::NoHost { .. }
             | Unplaced::KindWait { .. }
@@ -371,13 +380,14 @@ impl Unplaced {
     }
 
     /// The host in question, when one is.
-    pub fn host(&self) -> Option<&str> {
+    pub(crate) fn host(&self) -> Option<&str> {
         match self {
             Unplaced::Guard { host, .. } | Unplaced::Unread(host) | Unplaced::FitUnread(host) => {
                 Some(host)
             }
             Unplaced::HeldFor { marked, .. } => Some(marked),
             Unplaced::OnlyMarked { .. }
+            | Unplaced::OwnWork { .. }
             | Unplaced::NoHost { .. }
             | Unplaced::KindWait { .. }
             | Unplaced::KindHeld { .. }
@@ -387,7 +397,7 @@ impl Unplaced {
     }
 
     /// The row for a ticket placement found no host for.
-    pub fn waiting(&self, placed: bool) -> Waiting {
+    pub(crate) fn waiting(&self, placed: bool) -> Waiting {
         let mut waiting = Waiting::new(self.reason()).detail(self.to_string());
         if let Some(host) = self.host() {
             waiting = waiting.on(host);
@@ -408,7 +418,7 @@ fn limit_reason(limit: Limit) -> Reason {
 }
 
 /// The cause word of a `lane_cap` or `job_cap` row.
-pub fn placed_word(placed: bool) -> &'static str {
+pub(crate) fn placed_word(placed: bool) -> &'static str {
     match placed {
         true => "placed",
         false => "unplaced",
@@ -426,24 +436,24 @@ pub fn placed_word(placed: bool) -> &'static str {
 /// `urgent_at`, `milestone` and `id` are the parts of `at`, the ready
 /// list's order, that name why one went first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LaneKey {
-    pub level: Option<Priority>,
-    pub not_fix: bool,
-    pub fixes_main_at: Option<Timestamp>,
+pub(crate) struct LaneKey {
+    pub(crate) level: Option<Priority>,
+    pub(crate) not_fix: bool,
+    pub(crate) fixes_main_at: Option<Timestamp>,
     /// A `normal` ticket that is started (its build has finished) or placed
     /// and not parked: it goes before the milestone (order.md, Amendment
     /// 2026-12-10 (2), and worker.md section 6a).
-    pub lead: bool,
-    pub unplaced: bool,
-    pub resumed: Option<Timestamp>,
-    pub at: usize,
-    pub urgent_at: Option<Timestamp>,
-    pub milestone: usize,
+    pub(crate) lead: bool,
+    pub(crate) unplaced: bool,
+    pub(crate) resumed: Option<Timestamp>,
+    pub(crate) at: usize,
+    pub(crate) urgent_at: Option<Timestamp>,
+    pub(crate) milestone: usize,
     /// The ticket carries a host mark (`host:<name>`): it can run on that
     /// host alone, so it goes before the unmarked tickets of its level
     /// directly ahead of it ([`LaneKey::promote_marked`], DECISION-1102-1).
-    pub marked: bool,
-    pub id: TicketId,
+    pub(crate) marked: bool,
+    pub(crate) id: TicketId,
 }
 
 type LaneOrder = (
@@ -479,7 +489,7 @@ impl LaneKey {
         }
     }
 
-    pub fn order(&self) -> LaneOrder {
+    pub(crate) fn order(&self) -> LaneOrder {
         (
             self.not_fix,
             self.fixes_main_at,
@@ -496,7 +506,7 @@ impl LaneKey {
     /// Whether a repo's lane share may move this ticket among its own: not a
     /// red main's fix, not `urgent`, not leading as started, and marked for no
     /// host (order.md section 3).
-    pub fn share_may_move(&self) -> bool {
+    pub(crate) fn share_may_move(&self) -> bool {
         self.not_fix && self.tier() == 2 && !self.lead && !self.marked
     }
 
@@ -518,7 +528,7 @@ impl LaneKey {
     /// main's fix and an `urgent` ticket stay where they are (DECISION-1102-1).
     /// A marked ticket runs on its host alone, so going first there takes a
     /// lane from no other host.
-    pub fn promote_marked<T>(keyed: &mut Vec<(LaneKey, T)>) {
+    pub(crate) fn promote_marked<T>(keyed: &mut Vec<(LaneKey, T)>) {
         for at in 0..keyed.len() {
             let key = keyed[at].0;
             if !key.marked {
@@ -533,7 +543,7 @@ impl LaneKey {
 
     /// The first key on which `self`, given a lane first, went before
     /// `behind`.
-    pub fn ahead_on(&self, behind: &LaneKey) -> &'static str {
+    pub(crate) fn ahead_on(&self, behind: &LaneKey) -> &'static str {
         if self.passes(behind) && self.order() > behind.order() {
             "marked"
         } else if (self.not_fix, self.fixes_main_at) != (behind.not_fix, behind.fixes_main_at) {
@@ -565,7 +575,20 @@ impl LaneKey {
 
 /// The cause of a merge wait on an overlapping ticket ahead
 /// (conductor-holes.md section 4): it gives its lane up.
-pub const OVERLAP: &str = "overlap";
+pub(crate) const OVERLAP: &str = "overlap";
+
+/// The cause of a merge wait on a merge hold (move.md section 3).
+const MERGE_HOLD: &str = "merge_hold";
+
+/// The cause of a merge wait that gave its lane up and whose hold or overlap
+/// has since ended: the ticket waits for a lane (worker.md section 6a).
+pub(super) const HOLD_OVER: &str = "hold_over";
+
+/// Whether a merge wait with this `reason` and `cause` gives its lane up
+/// while its hold or overlap stands (worker.md section 6a).
+pub(super) fn off_lane_at_merge(reason: &str, cause: Option<&str>) -> bool {
+    reason == Reason::Merge.name() && matches!(cause, Some(MERGE_HOLD | OVERLAP))
+}
 
 /// Whether a row's `reason` is a wait on GitHub's checks, the one a ticket
 /// may give its lane up for (worker.md section 6a).
@@ -578,7 +601,7 @@ pub(super) fn on_checks(reason: &str) -> bool {
 /// The row a pass that ended in `wait` opens: `queued` when a required
 /// check of the pass's head and step was seen queued, `host` the host it
 /// ran on.
-pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
+pub(crate) fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
     let on = |waiting: Waiting| match host {
         Some(host) => waiting.on(host),
         None => waiting,
@@ -591,7 +614,7 @@ pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
         }
         Wait::MergeRefused(why) => Waiting::new(Reason::Merge).detail(why.clone()),
         Wait::MergeHeld(why) => Waiting::new(Reason::Merge)
-            .cause("merge_hold")
+            .cause(MERGE_HOLD)
             .detail(why.clone()),
         Wait::SecondReview(why) => Waiting::new(Reason::Merge)
             .cause("second_review")
@@ -611,7 +634,9 @@ pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
             .cause(OVERLAP)
             .detail(why.clone()),
         Wait::ChecksPending if queued => Waiting::new(Reason::CiQueued),
-        Wait::ChecksPending | Wait::Rerun | Wait::FailedRunNotDone => Waiting::new(Reason::Ci),
+        Wait::ChecksPending | Wait::Rerun | Wait::FailedRunNotDone | Wait::CiHistoryRead => {
+            Waiting::new(Reason::Ci)
+        }
         Wait::Held(_, held_by) => match held_by {
             HeldBy::Port => on(Waiting::new(Reason::OwnLimit)),
             HeldBy::BuildSlot { cause, detail } => on(Waiting::new(Reason::BuildSlot)
@@ -644,6 +669,7 @@ pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
             .on(host.clone())
             .cause("full"),
         Wait::NoTools(on_host) => Waiting::new(Reason::NoTools).on(on_host.clone()),
+        Wait::Lane => Waiting::new(Reason::Merge).cause(HOLD_OVER).holding(false),
         Wait::PassRunning | Wait::Fenced => Waiting::new(Reason::Pass),
         Wait::NoModel(why) => Waiting::new(Reason::NoModel).detail(why.clone()),
         Wait::Quota(kind, out) => Waiting::new(Reason::NoModel)

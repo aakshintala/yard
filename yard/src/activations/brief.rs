@@ -31,6 +31,11 @@ pub(crate) fn brief_of(
         std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
     };
     let charter = read(charter_path)?;
+    let single_charter = if turn || subject.kind.own_brief() {
+        config.single_frame_charter(name, &charter)?
+    } else {
+        charter.clone()
+    };
     // Read each brief, so an owner's edit is in the next one.
     let authority = config.authority.read()?;
     // Every run reads the names, its own brief or not (roles.md section 6).
@@ -47,7 +52,7 @@ pub(crate) fn brief_of(
                 &names,
                 &crate::briefs::improve_preamble(&config.jobs.briefs)?,
             )?;
-            crate::improve::build(store, name, &role, &preamble, &authority, &charter)
+            crate::improve::build(store, name, &role, &preamble, &authority, &single_charter)
         }
         // The status note has its own brief, ending on the facts pack.
         SubjectKind::Status => crate::status_note::build(
@@ -57,18 +62,63 @@ pub(crate) fn brief_of(
             subject.id.unwrap_or_default(),
             &names,
             &authority,
-            &charter,
+            &single_charter,
         ),
         _ => {
             let preamble = crate::briefs::activation_preamble(&config.jobs.briefs, &names)?;
             let triage = crate::brief::triage_for(store, config, name, subject)?;
-            crate::brief::build_carrying(
-                store, name, &role, subject, &preamble, &authority, &charter, &triage, carried,
-                owners, read_at, turn,
+            let mut brief = crate::brief::build_carrying(
+                store,
+                name,
+                &role,
+                subject,
+                &preamble,
+                &authority,
+                &single_charter,
+                &triage,
+                carried,
+                owners,
+                read_at,
+                turn,
             )
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+            if !turn {
+                shared_layout(config, name, &charter, &mut brief)?;
+            }
+            Ok(brief)
         }
     }
+}
+
+/// Apply the shared layout to an ordinary activation or its preview.
+pub(crate) fn shared_layout(
+    config: &Config,
+    name: &str,
+    charter: &str,
+    brief: &mut crate::brief::Brief,
+) -> Result<(), String> {
+    let Some((common, member)) = config.shared_charter_parts(name, charter)? else {
+        return Ok(());
+    };
+    let budget = config.role(name).charter_max_bytes;
+    let shared_part = crate::brief::Part {
+        name: "Shared charter",
+        text: common,
+        budget,
+    };
+    let role_part = crate::brief::Part {
+        name: "Role",
+        text: member,
+        budget,
+    };
+    if shared_part.text.len() + role_part.text.len() > budget {
+        return Err("shared charter and role part exceed charter_max_bytes".to_string());
+    }
+    brief.parts[2] = shared_part;
+    brief.parts.insert(3, role_part);
+    brief.cache_bytes = Some(brief.parts[..3].iter().map(|part| part.text.len()).sum());
+    brief.stable_bytes = brief.parts[..5].iter().map(|part| part.text.len()).sum();
+    Ok(())
 }
 
 /// [`brief_of`] for `row`'s activation: a stand-up activation ends on the
@@ -157,6 +207,14 @@ pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, 
             .map_err(|error| error.to_string())?,
     ) {
         (false, _) => wake_model::NORMAL,
+        (true, Some(_))
+            if store
+                .run_picks(id)
+                .map_err(|error| error.to_string())?
+                .is_some_and(|picks| picks.picked) =>
+        {
+            wake_model::PICKED
+        }
         (true, Some(_)) => wake_model::OWNER_THREAD,
         (true, None) => "post",
     };
@@ -334,6 +392,14 @@ fn handed_over(
     let before = store.activation(from).map_err(|error| error.to_string())?;
     let (handoff, carried) = activation_handoff(store, &before)?;
     let hand = store.hand_over(from).map_err(|error| error.to_string())?;
+    if !hand.forces_normal() {
+        let (said, owner_posts) = repicked(store, config, from)?;
+        return Ok((
+            format!("{handoff}\n\n{said}").trim().to_string(),
+            carried,
+            owner_posts,
+        ));
+    }
     let mut parts = vec![handoff, read(crate::briefs::HANDED_UP_FILE)?];
     if let Some(why) = hand.hand_up {
         parts.push(read(crate::briefs::HANDED_UP_WHY_FILE)?.replace("{{why}}", &why));
@@ -368,6 +434,30 @@ fn handed_over(
     Ok((parts.join("\n\n"), carried, owner_posts))
 }
 
+/// What the run that follows `from`'s changed pick is told of the messages
+/// that run was sent and left, and the owner's posts among them.
+pub(super) fn repicked(
+    store: &Store,
+    config: &Config,
+    from: i64,
+) -> Result<(String, Vec<i64>), String> {
+    let mut posts: Vec<i64> = store
+        .handed_messages(from)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    posts.dedup();
+    let ids: Vec<String> = posts.iter().map(|id| format!("P-{id}")).collect();
+    let said = crate::briefs::shared(&config.jobs.briefs, crate::briefs::REPICKED_FILE)?;
+    Ok((
+        said.replace("{{posts}}", &ids.join(", "))
+            .trim_end()
+            .to_string(),
+        posts,
+    ))
+}
+
 /// The run a new one of `row` goes by, and the run it takes over from: the
 /// `unsettled` end it restarts, else its session's last, unless it starts
 /// fresh because it takes over from a cheaper run.
@@ -383,7 +473,14 @@ pub(super) fn run_before(
     let before = match unsettled {
         Some(earlier) => Some(earlier.clone()),
         // Its restart goes on from it, as any run's does.
-        None if handed_from.is_some() && row.retry_of.is_none() => None,
+        // One that follows a changed pick may resume it.
+        None if row.retry_of.is_none()
+            && wake_model::forced_from(store, row.id)
+                .map_err(|error| error.to_string())?
+                .is_some() =>
+        {
+            None
+        }
         None => store
             .session_before(row)
             .map_err(|error| error.to_string())?,

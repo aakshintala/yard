@@ -9,6 +9,7 @@
 //! Opened from search (app.md, ticket 20) it is read with the words, opens at the first post
 //! that holds them, marks them, and shows the find bar above the reply box.
 //!
+//! Sending replies and answers lives in `send`; edit this file for thread state, reading, and drawing.
 //! A stand-up's thread is laid out, and opens, by `standup`.
 
 use crate::ui::Fit as _;
@@ -19,7 +20,7 @@ use std::rc::Rc;
 use rune::{Align, El, LocalTime, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::markdown::{Case, Dialect, Highlight};
 use rune_kit::search::Fold;
-use rune_kit::{Button, ButtonVariant, Kit, TextArea};
+use rune_kit::{Button, ButtonVariant, Kit};
 use serde::Serialize;
 
 pub(super) mod bar;
@@ -31,28 +32,32 @@ pub(super) mod mention;
 pub(super) mod menu;
 mod post_link;
 pub(crate) mod rail;
+mod send;
 mod standup;
 pub(super) mod subscribers;
 pub(crate) mod tick;
 mod unsure;
 
 pub(super) use post_link::fade;
-pub use post_link::open_at;
+pub(crate) use post_link::open_at;
+pub(crate) use send::{send, send_answer, send_close};
+pub(super) use send::{busy, files, taken};
 
-pub use finder::Find;
+pub(crate) use finder::Find;
 pub(super) use finder::open as find_in;
 use unsure::{Check, Unsure, draft_key, notes_key, unsure_key};
 
+use super::conversation::hm;
 use super::attach::{self, Attached, Target};
 use super::{
-    Device, Screen, State, about, cards, home, image, links, mac_box, mark, post_actions, rich,
+    Device, Screen, State, about, cards, conversation, home, image, links, mac_box, post_actions, rich,
 };
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::thread::{self as client, Post};
 
 /// Posts shown at once, and revealed per reach of the top (D-299-1).
-pub const WINDOW: usize = 100;
+pub(crate) const WINDOW: usize = 100;
 /// Posts by one writer this close together show the mark and name once (Amendment (7)).
 const GROUP_MS: i64 = 5 * 60 * 1000;
 /// A body longer than this shows its first part and "Show more" (Amendment (2)).
@@ -60,17 +65,17 @@ const LONG: usize = 2000;
 /// How far above the bottom the view must stand to count as reading back.
 const AWAY: f32 = 80.0;
 /// Seconds between reads of a thread that is open (console-api.md, Refresh).
-pub const EVERY: f64 = 5.0;
+pub(crate) const EVERY: f64 = 5.0;
 
-pub struct Thread {
-    pub origin: String,
-    pub id: u64,
+pub(crate) struct Thread {
+    pub(crate) origin: String,
+    pub(crate) id: u64,
     /// Tells this screen from another of the same thread, opened before or after it: an answer
     /// to a request of another one changes nothing.
     uid: u64,
     /// The title the row that opened it gave, until the read lands.
     pub(super) title: String,
-    pub read: Read,
+    pub(crate) read: Read,
     /// The marks, pictures and roles of `@`: Home's nav when the thread opened, and each nav
     /// Home reads after ([`nav_landed`]), so a thread opened before Home's nav landed still gets
     /// one (t-1155).
@@ -84,19 +89,19 @@ pub struct Thread {
     /// old match holds [`WINDOW`] posts from it, so it never draws every post since. "Newer
     /// posts" and "Newest" go on.
     last: Option<u64>,
-    pub draft: TextEdit,
+    pub(crate) draft: TextEdit,
     /// The draft's text as the last change left it, which typed Markdown is read against.
     before: String,
     /// The files attached to the draft.
-    pub files: Vec<Attached>,
-    pub sending: bool,
+    pub(crate) files: Vec<Attached>,
+    pub(crate) sending: bool,
     /// Why the last reply, or Move (`bar/moving.rs`), was not done.
     error: Option<String>,
     /// A reply that got no answer, until a read says whether it went through.
     unsure: Option<Unsure>,
     /// Bumped by each read of this thread; an older answer changes nothing.
     seq: u64,
-    pub reading: bool,
+    pub(crate) reading: bool,
     /// Another screen has been drawn over it since it was last on top: it reads nothing while
     /// covered, and reads once when it is on top again ([`uncover`]).
     covered: bool,
@@ -107,7 +112,7 @@ pub struct Thread {
     /// clears an unread mark made before, and Mark read is offered only for a later one.
     opening_mark: u64,
     /// Mark unread was pressed on this screen, which is being left: it tells no read.
-    left: bool,
+    pub(super) left: bool,
     /// Where the posts' viewport was last laid out, and the content it was laid out with.
     scroll: Rc<Cell<(ScrollPos, u64)>>,
     pull_armed: bool,
@@ -161,7 +166,7 @@ pub struct Thread {
     pub(super) owner: super::owner_cards::Owner,
 }
 
-pub enum Read {
+pub(crate) enum Read {
     Loading,
     Ready(Box<client::Thread>),
     Failed,
@@ -179,13 +184,14 @@ impl Thread {
 
     /// Why the last reply was not sent.
     #[cfg(test)]
-    pub fn error(&self) -> Option<&str> {
+    pub(crate) fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 
     /// Nothing is out for this thread: its read, and the tell of what the owner has seen. A
     /// read that lands starts the tell in the same step, so there is no gap between them.
-    pub fn idle(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn idle(&self) -> bool {
         !self.reading && self.marking.is_none()
     }
 
@@ -254,17 +260,6 @@ pub(super) fn keep_notes(st: &mut State, id: u64) {
     }
 }
 
-/// [`keep_unsure_answers`] for a thread that is not open: adds `sent` for `post` to the copy
-/// kept for the thread of console `origin`.
-fn keep_closed_unsure(st: &mut State, origin: &str, id: u64, post: u64, sent: cards::Submitted) {
-    let key = unsure_answers_key(origin, id);
-    let mut kept =
-        crate::prefs::get::<Vec<(u64, cards::Submitted)>>(&st.prefs, &key).unwrap_or_default();
-    kept.retain(|(p, _)| *p != post);
-    kept.push((post, sent));
-    st.put(&key, &kept);
-}
-
 /// Gives every thread of console `origin` the nav just read: a thread that opened while Home
 /// had none (Loading, or Failed) would else keep none, and its `@` list would be empty (t-1155).
 /// A nav that names no role, configured or retired, does not replace one that names some.
@@ -284,6 +279,7 @@ pub(super) fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
     let open = st.nav.entries().to_vec();
     st.screens
         .iter_mut()
+        .rev()
         .filter(|(i, _)| open.contains(i))
         .find_map(|(_, s)| match s {
             Screen::Thread(t) if t.id == id => Some(t),
@@ -293,7 +289,11 @@ pub(super) fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
 
 /// [`find`] for the screen `uid` only.
 pub(super) fn find_uid(st: &mut State, id: u64, uid: u64) -> Option<&mut Thread> {
-    find(st, id).filter(|t| t.uid == uid)
+    let open = st.nav.entries().to_vec();
+    st.screens.iter_mut().filter(|(i, _)| open.contains(i)).find_map(|(_, s)| match s {
+        Screen::Thread(t) if t.id == id && t.uid == uid => Some(t),
+        _ => None,
+    })
 }
 
 /// Reconciles a kept screen with a reply that completed while it was off the stack.
@@ -313,12 +313,12 @@ pub(super) fn reconcile_kept_send(st: &State, t: &mut Thread) {
 
 /// Opens thread `id` of the console at `origin`, named `title` until its read lands, with the
 /// draft it was left with.
-pub fn open(st: &mut State, origin: String, id: u64, title: String) {
+pub(crate) fn open(st: &mut State, origin: String, id: u64, title: String) {
     open_with(st, origin, id, title, None, None);
 }
 
 /// Opens thread `id` from search: at the first post that holds `words`, with them marked.
-pub fn open_found(st: &mut State, origin: String, id: u64, title: String, words: &str) {
+pub(crate) fn open_found(st: &mut State, origin: String, id: u64, title: String, words: &str) {
     open_with(st, origin, id, title, Some(Find::new(words)), None);
 }
 
@@ -555,7 +555,7 @@ pub(super) fn pulled(st: &mut State) -> bool {
 }
 
 /// Reads the thread again. What is drawn stays until the answer lands.
-pub fn refresh(st: &mut State, id: u64) {
+pub(crate) fn refresh(st: &mut State, id: u64) {
     let Some(t) = find(st, id) else {
         return;
     };
@@ -971,14 +971,15 @@ fn mark_seen(st: &mut State, id: u64) {
     t.marking = Some(post);
     let work = move |fetch: &dyn crate::client::Fetch| client::seen(fetch, &origin, id, post, mark);
     let started = super::run(st, work, move |st, answer, _| {
-        let Some(t) = find_uid(st, id, uid) else {
-            return;
-        };
+        let open = find_uid(st, id, uid).is_some();
+        let t = if open { find_uid(st, id, uid) } else { super::places::kept_thread(st, id, uid) };
+        let Some(t) = t else { return };
         t.marking = None;
         if answer.is_ok() {
             t.marked = t.marked.max(post);
-            // The owner may have seen more while it was out.
-            mark_seen(st, id);
+            if open {
+                mark_seen(st, id);
+            }
         }
     });
     if !started && let Some(t) = find(st, id) {
@@ -999,380 +1000,6 @@ fn newest(st: &mut State, id: u64, tx: &mut Tx) {
     }
     away(st, id, false);
     tx.scroll_to_bottom("thread-posts");
-}
-
-/// Sends the draft as a reply: uploads each file attached, then writes the reply with them once
-/// every upload has gone. The draft stays until the console takes it, and a failed upload
-/// leaves the reply unsent. The box's Send never answers a question card, whatever option is
-/// picked on it: that is the card's own Send answer ([`send_answer`]).
-///
-/// The send is kept, by thread, before the request goes out (D-475-1): whichever screen of the
-/// thread is open when the answer comes, or none, the answer settles it.
-pub fn send(st: &mut State, id: u64) {
-    if edit::active(st, id) {
-        return edit::save(st, id, false);
-    }
-    send_as(st, id, Sending::Reply, false);
-}
-
-/// What [`send_as`] sends.
-#[derive(Clone, Copy)]
-enum Sending {
-    /// The reply box's draft.
-    Reply,
-    /// The option picked on a question, with its card's note.
-    Answer,
-    /// The close of question `post` with its card's note alone.
-    Close(u64),
-}
-
-/// The question card's Send answer: the option picked on it, the card's own note, and the
-/// files attached in the box; the box's draft stays (t-1166). Nothing goes with no option picked.
-pub fn send_answer(st: &mut State, id: u64, tx: &mut Tx) {
-    if edit::blocked(st, id, tx) {
-        return;
-    }
-    send_as(st, id, Sending::Answer, false);
-}
-
-/// A card's Close with note: the card's own note and the files attached in the box, choosing
-/// nothing; the box's draft stays, as for [`send_answer`].
-pub fn send_close(st: &mut State, id: u64, post: u64, tx: &mut Tx) {
-    if edit::blocked(st, id, tx) {
-        return;
-    }
-    send_as(st, id, Sending::Close(post), false);
-}
-
-/// Sends the draft, or a card's write as `send` says; `again` when it is the one sent by itself
-/// after sign-in, which is not sent a third time.
-fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
-    let reply = matches!(send, Sending::Reply);
-    let now = (st.device.now)();
-    let wake = attach::waker(st.handle.clone());
-    let dir = st.attached.clone();
-    let Some(t) = find(st, id) else {
-        return;
-    };
-    // A card's write takes the box's files, which wait while the box holds an edit.
-    if !reply && t.editing.is_some() {
-        return;
-    }
-    if reply && t.editing.is_none() {
-        mention::finish(t);
-        t.before = t.draft.text.clone();
-        // A name the send settled is kept with the draft, so a retry after a restart tags it.
-        keep_draft(st, id);
-    }
-    let Some(t) = find(st, id) else {
-        return;
-    };
-    let draft = rich::to_markdown(edit::reply_draft(t));
-    let nav = t.nav.clone();
-    let sendable = sendable(nav.as_ref(), edit::reply_draft(t));
-    let tags = mention::tags(t);
-    let words = sendable.trim().to_owned();
-    // The card written to, with the option picked on it; none for a close.
-    let card: Option<(u64, Option<String>)> = match send {
-        Sending::Reply => None,
-        Sending::Answer => match &t.cards.pick {
-            Some((post, key)) => Some((*post, Some(key.clone()))),
-            None => return,
-        },
-        Sending::Close(post) => Some((post, None)),
-    };
-    // A card's note is its own field, not the reply box's draft (t-1166): the draft stays in
-    // the box. Files attached in the box still go with it.
-    let sent_note = card.as_ref().map(|(post, _)| {
-        t.cards
-            .kept_notes()
-            .into_iter()
-            .find(|(p, _)| p == post)
-            .map(|(_, note)| note)
-            .unwrap_or_default()
-    });
-    let (draft, words) = match &card {
-        Some((post, _)) => (String::new(), t.cards.note(*post)),
-        None => (draft, words),
-    };
-    let empty = match &card {
-        None => words.is_empty() && t.files.is_empty(),
-        Some((_, option)) => option.is_none() && words.is_empty(),
-    };
-    if empty || t.sending || t.checking() {
-        return;
-    }
-    t.sending = true;
-    t.error = None;
-    t.unsure = None;
-    if let Some((post, _)) = &card {
-        t.cards.begin(*post);
-        keep_unsure_answers(st, id);
-    }
-    let Some(t) = find(st, id) else { return };
-    let (uid, origin) = (t.uid, t.origin.clone());
-    let files = t.files.clone();
-    let quoting = t.quoting;
-    // Inside a Direct conversation a reply is to its role (t-1147).
-    let addressee = match &t.read {
-        Read::Ready(thread) => thread.direct_role.clone(),
-        _ => None,
-    };
-    let kept = origin.clone();
-    let key = unsure_key(&origin, id);
-    let thread = (origin.clone(), id);
-    // A plain reply is kept, by thread, before the request goes out: a screen opened while it is
-    // out, or after a restart, holds Send and reads back. A card's write is the cards'.
-    let number = if card.is_none() {
-        st.sends += 1;
-        let unsure = Unsure {
-            draft: draft.clone(),
-            words: words.clone(),
-            files: Vec::new(),
-            attached: files.len(),
-            at: now,
-            send: st.sends,
-            check: Check::Reading,
-            read: None,
-        };
-        st.put(&key, &unsure);
-        st.going.insert(thread.clone(), st.sends);
-        if let Some(t) = find(st, id) {
-            t.unsure = Some(unsure);
-        }
-        st.sends
-    } else {
-        st.unset(&key);
-        0
-    };
-    let sent = words.clone();
-    let carded = card.clone();
-    let card_key = carded.as_ref().map(|(post, _)| (kept.clone(), id, *post));
-    if let Some(key) = &card_key {
-        st.card_writes
-            .insert(key.clone(), sent_note.clone().unwrap_or_default());
-    }
-    let cleanup_key = card_key.clone();
-    let passkey = std::sync::Arc::clone(&st.passkey);
-    let (going, mine) = (thread.clone(), thread);
-    let work = move |fetch: &dyn crate::client::Fetch| {
-        let up = attach::upload(fetch, &origin, dir.as_deref(), &files, now, &wake);
-        let wrote = match (&up.failed, &card) {
-            (Some(_), _) => None,
-            (None, Some((post, None))) => {
-                Some(client::close(fetch, &origin, *post, &sent, &up.all()))
-            }
-            (None, Some((post, Some(key)))) => Some(client::answer(
-                fetch,
-                &*passkey,
-                &origin,
-                *post,
-                key,
-                &sent,
-                &up.all(),
-            )),
-            (None, None) => Some(client::reply(
-                fetch,
-                &origin,
-                id,
-                &sent,
-                &up.all(),
-                quoting,
-                &tags,
-                addressee.as_deref(),
-            )),
-        };
-        (up, wrote)
-    };
-    let started = super::run(st, work, move |st, (up, wrote), tx| {
-        let to = Target::Reply(id);
-        if let Some(key) = &card_key
-            && st.card_writes.get(key) == sent_note.as_ref()
-        {
-            st.card_writes.remove(key);
-        }
-        let open = find_uid(st, id, uid).is_some();
-        // Whether the kept send is still this one: a read-back may have settled it already.
-        let ours = number != 0
-            && crate::prefs::get::<Unsure>(&st.prefs, &key).is_some_and(|u| u.send == number);
-        if number != 0 && st.going.get(&going) == Some(&number) {
-            st.going.remove(&going);
-        }
-        if number != 0 {
-            // Whichever screen of the thread is open now, its Send is held no longer.
-            if let Some(t) = find(st, id) {
-                t.sending = false;
-            }
-        } else if let Some(t) = find_uid(st, id, uid) {
-            t.sending = false;
-        }
-        if open {
-            attach::uploaded(st, to, &up);
-        } else {
-            attach::uploaded_closed(st, &draft_key(&kept, id), &up);
-        }
-        let ids = up.all();
-        let settle = |st: &mut State| {
-            if ours {
-                st.unset(&key);
-                if let Some(t) = find(st, id) {
-                    t.unsure = None;
-                }
-            }
-        };
-        match wrote {
-            // An upload failed: its chip says why and offers Retry.
-            None => settle(st),
-            Some(Ok(())) => {
-                settle(st);
-                if let Some((post, option)) = &carded {
-                    let sent = sent_note.as_deref().unwrap_or_default();
-                    if find(st, id).is_some() {
-                        cards::closed(st, id, *post, sent);
-                    } else {
-                        let key = notes_key(&kept, id);
-                        if let Some(mut notes) =
-                            crate::prefs::get::<Vec<(u64, String)>>(&st.prefs, &key)
-                        {
-                            notes.retain(|(p, note)| *p != *post || note != sent);
-                            if notes.is_empty() {
-                                st.unset(&key);
-                            } else {
-                                st.put(&key, &notes);
-                            }
-                        }
-                    }
-                    if option.is_some()
-                        && let Some(t) = find(st, id)
-                    {
-                        t.cards.pick = None;
-                    }
-                }
-                taken(st, id, &draft, &ids, tx)
-            }
-            // A card's write nothing answered: the console may have it. The read that follows says.
-            // Its files keep their ids: if it was taken they are its files, and if not they
-            // are still unused.
-            Some(Err(WriteError::NoAnswer)) if carded.is_some() => {
-                if let Some((post, option)) = &carded {
-                    let post = *post;
-                    let sent = cards::Submitted {
-                        close: option.is_none(),
-                        draft,
-                        note: sent_note.unwrap_or_default(),
-                        files: ids,
-                        at: now,
-                    };
-                    if find(st, id).is_some() {
-                        cards::unsure(st, id, post, sent);
-                    } else {
-                        // The thread closed while the answer was out: keep what it sent for
-                        // the read that follows the next visit.
-                        keep_closed_unsure(st, &kept, id, post, sent);
-                    }
-                }
-            }
-            // Nothing answered: the console may have it. The kept send stays, with the files it
-            // carried; the screen of the thread open now, if any, reads back, and one opened
-            // later reads back on opening.
-            Some(Err(WriteError::NoAnswer)) => {
-                if ours && let Some(mut unsure) = crate::prefs::get::<Unsure>(&st.prefs, &key) {
-                    unsure.files = ids;
-                    st.put(&key, &unsure);
-                    if let Some(t) = find(st, id) {
-                        t.unsure = Some(unsure);
-                    }
-                    refresh(st, id);
-                }
-            }
-            Some(Err(WriteError::SignIn)) if !again => {
-                settle(st);
-                let then: super::signin::Again = Box::new(move |st, signed| {
-                    if signed {
-                        send_as(st, id, send, true);
-                    } else if let Some(t) = find_uid(st, id, uid) {
-                        t.error = Some(WriteError::SignIn.line());
-                    }
-                });
-                super::signin::refused(st, then);
-            }
-            Some(Err(e)) => {
-                settle(st);
-                if open {
-                    attach::forget_ids(st, to);
-                }
-                match &carded {
-                    Some((post, None)) => cards::close_refused(st, id, *post, e.line()),
-                    Some((post, Some(_))) => cards::refused(st, id, *post, e.line()),
-                    None => {
-                        if let Some(t) = find(st, id) {
-                            t.error = Some(e.line());
-                        }
-                    }
-                }
-            }
-        }
-    });
-    if !started {
-        if let Some(key) = cleanup_key {
-            st.card_writes.remove(&key);
-        }
-        st.going.remove(&mine);
-        if number != 0 {
-            st.unset(&unsure_key(&mine.0, id));
-        }
-        if let Some(t) = find(st, id) {
-            t.sending = false;
-            t.unsure = None;
-            t.error = Some(WriteError::NoAnswer.line());
-        }
-    }
-}
-
-/// The console has the reply that `sent` was the draft of: that draft is done with, unless the
-/// owner has written on since, whether or not the thread is still open.
-pub(super) fn taken(st: &mut State, id: u64, sent: &str, files: &[u64], tx: &mut Tx) {
-    if let Some(t) = find(st, id) {
-        let origin = t.origin.clone();
-        let editing = t.editing.is_some();
-        let draft = edit::reply_draft(t);
-        if rich::to_markdown(draft) == sent {
-            *draft = TextEdit::default();
-            if !editing {
-                t.before.clear();
-                t.picked.clear();
-            }
-        }
-        t.quoting = None;
-        edit::drop_quote(st, &origin, id);
-        attach::sent(st, Target::Reply(id), files);
-        newest(st, id, tx);
-        refresh(st, id);
-        forget(st, &origin, id, sent);
-    } else if let Some(origin) = st.kept() {
-        edit::drop_quote(st, &origin, id);
-        attach::sent_closed(st, &draft_key(&origin, id), files);
-        forget(st, &origin, id, sent);
-    }
-}
-
-/// The files of thread `id`'s draft, and where they are kept.
-pub(super) fn files(st: &mut State, id: u64) -> Option<(String, &mut Vec<Attached>)> {
-    find(st, id).map(|t| (attach::key(&draft_key(&t.origin, id)), &mut t.files))
-}
-
-/// Whether thread `id`'s reply is sending.
-pub(super) fn busy(st: &mut State, id: u64) -> bool {
-    find(st, id).is_some_and(|t| t.sending)
-}
-
-/// Drops the kept copy of a draft when it is the one `sent`.
-fn forget(st: &mut State, origin: &str, id: u64, sent: &str) {
-    let key = draft_key(origin, id);
-    if crate::prefs::get::<String>(&st.prefs, &key).as_deref() == Some(sent) {
-        st.unset(&key);
-        st.unset(&mention::picked_key(&key));
-    }
 }
 
 /// The roles the nav names: what `@role` makes a pill of.
@@ -1458,12 +1085,6 @@ pub(super) fn keep_draft(st: &mut State, id: u64) {
     }
 }
 
-/// The time on a post, "12:10"; the day is on the day line above it.
-fn hm(at: i64) -> String {
-    let t = super::local(at);
-    format!("{:02}:{:02}", t.hour, t.minute)
-}
-
 /// The calendar day of `at` in the device's zone, as a number of days.
 fn day(at: i64) -> i64 {
     let t: LocalTime = super::local(at);
@@ -1543,7 +1164,7 @@ fn unfold(
 }
 
 /// The words of a query, as search splits them: punctuation separates words.
-pub fn words(query: &str) -> Vec<&str> {
+pub(crate) fn words(query: &str) -> Vec<&str> {
     query
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -1591,30 +1212,22 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
     };
     let known = links::Known::of(t.nav.as_ref(), ticket_repo, p.repo.as_deref());
     let shown = links::link(shown, &known);
-    let ticked = (tick::carries(p) && !image::has_tile(&p.files))
-        .then(|| tick::after_last_word(&shown))
-        .flatten();
-    let (shown, ticked) = match ticked {
-        Some((s, mark)) => (s, Some(mark)),
-        None => (shown, None),
+    let doc = super::code::Doc::new(format!("post-{}", p.id));
+    let doc = match cut(&p.text) {
+        Some(_) if !open => doc.cut_from(&p.text),
+        _ => doc,
     };
-    let mut markdown = links::drawn(&shown).highlights(marks(t, p, &shown));
-    if let Some(mark) = ticked {
-        let keep = !super::tables::fitted(&shown);
-        markdown = tick::hook(markdown, t, p, k, mark, keep);
-    }
-    let build = if ticked.is_some() {
-        super::tables::build_hooked
-    } else {
-        super::tables::build
-    };
-    let markdown = crate::ui::theme::select_tree(build(markdown, &shown, k), k);
+    let tick = tick::Tick::of(tick::On::Thread(t.id), p);
+    let (markdown, ticked) =
+        tick::drawn(shown, tick.as_ref(), image::has_tile(&p.files), doc, k, |shown| {
+            links::drawn(shown).highlights(marks(t, p, shown))
+        });
     let mut out = col().w_full().min_w(0.0).gap(4.0).child(
         el().key(format!("body-{}", p.id))
             .w_full()
             .min_w(0.0)
             .on_selection_change(post_actions::selected(at(t, p)))
-            .child(markdown),
+            .child(crate::ui::theme::select_tree(markdown, k)),
     );
     if cut(&p.text).is_some() {
         out = out.child(
@@ -1666,13 +1279,13 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
             );
         }
     }
-    (out, ticked.is_some())
+    (out, ticked)
 }
 
 /// The tick on a folded question card, in place of the plain check: the owner's answer's tick,
 /// the same bare check as under a post (`tick.rs`).
 pub(super) fn tick_mark(t: &Thread, p: &Post, k: &Kit) -> El {
-    tick::glyph(t, p, k)
+    tick::Tick::new(tick::On::Thread(t.id), p.id, &p.picked_up, p.picked_up_by_all).glyph(k)
 }
 
 /// One post: the writer's mark, name and time over the text, or the text alone when it follows
@@ -1689,44 +1302,7 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
                 .align(Align::Center),
         );
     }
-    let mut out = row()
-        .key(key)
-        .w_full()
-        .gap(10.0)
-        .pt(if grouped { 2.0 } else { 10.0 });
-    let side = el().w(28.0);
-    out = match grouped {
-        true => out.child(side),
-        false => {
-            let nav = t.nav.as_ref();
-            let picture = nav.and_then(|n| n.drawn(&p.sender));
-            let drawn = mark::view(
-                nav.and_then(|n| n.mark(&p.sender)),
-                picture,
-                &p.sender,
-                28.0,
-                false,
-                k,
-            );
-            out.child(side.child(image::face::button(drawn, &p.sender, picture, 28.0)))
-        }
-    };
-    let mut main = col().grow(1.0).min_w(0.0).gap(2.0);
-    if !grouped {
-        let mut head = row()
-            .gap(6.0)
-            .center_y()
-            .child(
-                text(home::name(&p.sender))
-                    .font(k.ty.ui_medium)
-                    .color(k.c.text_base),
-            )
-            .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint));
-        if let Some(dismiss) = super::owner_cards::header(t, p, k) {
-            head = head.w_full().child(el().grow(1.0)).child(dismiss);
-        }
-        main = main.child(head);
-    }
+    let extra = super::owner_cards::header(t, p, k);
     let (mut said, ticked) = match (&t.read, &p.question) {
         (Read::Ready(thread), Some(q)) => (cards::question(t, thread, p, q, k, phone), false),
         _ => body(t, p, k),
@@ -1741,8 +1317,8 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
     if let Some(files) = image::on_post(&t.origin, at, &p.files, k) {
         said = said.child(files);
     }
-    if tick::carries(p) && !ticked {
-        said = said.child(tick::own_line(t, p, k));
+    if let Some(tick) = tick::Tick::of(tick::On::Thread(t.id), p).filter(|_| !ticked) {
+        said = said.child(tick.own_line(k));
     }
     if let Some(chips) = post_actions::chips(at, &p.reactions, k) {
         said = said.child(chips);
@@ -1753,12 +1329,13 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
         home::name(&p.sender),
         p.text.lines().next().unwrap_or_default()
     );
-    let row = post_link::dress(t, p.id, out.child(main.child(said)), k);
+    let row = conversation::post(p, t.nav.as_ref(), grouped, extra, said, k);
+    let row = post_link::dress(t, p.id, row, k);
     post_actions::wrap(at, label, row, k)
 }
 
 /// Post `p` of thread `t`, for its actions.
-fn at(t: &Thread, p: &Post) -> post_actions::At {
+pub(super) fn at(t: &Thread, p: &Post) -> post_actions::At {
     post_actions::At {
         thread: t.id,
         post: p.id,
@@ -1909,13 +1486,7 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         true => ("Edit your post".to_owned(), "Edit your post"),
         false => (bar::placeholder(t, device.phone), "Reply"),
     };
-    let field = TextArea::new(&t.draft)
-        .selection_color(crate::ui::theme::selection(k))
-        .auto_grow(2, 64)
-        .width(None)
-        .placeholder(placeholder)
-        .label(label)
-        .return_inserts_newline(cfg!(target_os = "ios"))
+    let field = conversation::field(&t.draft, placeholder, label, k)
         .on_edit(edits(id))
         .on_change(move |st: &mut State, _: &mut Tx| keep_draft(st, id))
         .on_submit(move |st: &mut State, _: &mut Tx| send(st, id))
@@ -1972,7 +1543,8 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         false => !t.sending && !t.checking() && !empty,
     };
     if device.phone {
-        return out.child(super::phone_box::reply(t, field, chips, ready, device, k));
+        let parts = super::phone_box::reply(t, field, chips, ready);
+        return out.child(conversation::box_view(conversation::BoxParts::Phone(parts), device, k));
     }
     out = out.children(chips);
     let press = move |st: &mut State| send(st, id);
@@ -1996,10 +1568,10 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         sending: t.sending,
         attach: !editing,
     };
-    out.child(mac_box::view(parts, device, k))
+    out.child(conversation::box_view(conversation::BoxParts::Mac(parts), device, k))
 }
 
-pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
     let id = t.id;
     let ready = match &t.read {
         Read::Ready(thread) => Some(&**thread),

@@ -14,20 +14,20 @@ pub const POST_EDITED: &str = "post.edited";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostEdit {
-    pub post: i64,
-    pub revision: i64,
-    pub replaced_text: String,
-    pub by: String,
-    pub at: Timestamp,
+    pub(crate) post: i64,
+    pub(crate) revision: i64,
+    pub(crate) replaced_text: String,
+    pub(crate) by: String,
+    pub(crate) at: Timestamp,
 }
 
 /// An earlier text, with its revision and who replaced it, and when.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PostVersion {
-    pub revision: i64,
-    pub text: String,
-    pub by: String,
-    pub at: Timestamp,
+    pub(crate) revision: i64,
+    pub(crate) text: String,
+    pub(crate) by: String,
+    pub(crate) at: Timestamp,
 }
 
 fn refused(code: &'static str, reason: &str) -> StoreError {
@@ -40,7 +40,13 @@ fn refused(code: &'static str, reason: &str) -> StoreError {
 impl Store {
     /// Replace only the text of an eligible post, authored by `by`, at the
     /// revision the caller read. All checks and history share a write lock.
-    pub fn edit_post(&self, id: i64, at: i64, by: &str, text: &str) -> Result<Post, StoreError> {
+    pub(crate) fn edit_post(
+        &self,
+        id: i64,
+        at: i64,
+        by: &str,
+        text: &str,
+    ) -> Result<Post, StoreError> {
         self.joined(|| {
             let post = self.post(id)?;
             if post.sender != by {
@@ -116,7 +122,7 @@ impl Store {
 
     /// Each earlier text, oldest first. Reading history changes no pickup,
     /// seen or unread state, and an unedited post has an empty history.
-    pub fn post_history(&self, id: i64) -> Result<Vec<PostVersion>, StoreError> {
+    pub(crate) fn post_history(&self, id: i64) -> Result<Vec<PostVersion>, StoreError> {
         self.post(id)?;
         let mut statement = self.conn.prepare(
             "SELECT payload FROM post_events WHERE post = ?1 AND name = ?2 ORDER BY seq",

@@ -21,7 +21,7 @@ use crate::types::TicketId;
 
 /// A write endpoint, with the id or name its path carries, unparsed.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Target {
+pub(crate) enum Target {
     /// `POST /api/app-reports`: the app's report of how it ended.
     AppReport,
     /// `POST /api/topics`: start a thread.
@@ -60,6 +60,8 @@ pub enum Target {
     Note(String),
     Unpark(String),
     ParkMove(String),
+    /// `POST /api/tickets/{id}/comments` ([`super::comments`]).
+    Comment(String),
     /// `POST /api/decisions/{id}/retract`: `id` is the decision's name.
     Retract(String),
     /// `POST /api/decisions/{id}/confirm`: the owner confirms a pending
@@ -110,7 +112,7 @@ pub enum Target {
 
 impl Target {
     /// The write a path names, or `None` for a path that is not a write.
-    pub fn of(path: &str) -> Option<Target> {
+    pub(crate) fn of(path: &str) -> Option<Target> {
         let rest = path.strip_prefix("/api/")?;
         match rest {
             "topics" => return Some(Target::Open),
@@ -154,6 +156,7 @@ impl Target {
             ("roles", "notes") => Some(Target::Note(id)),
             ("tickets", "unpark") => Some(Target::Unpark(id)),
             ("tickets", "park-move") => Some(Target::ParkMove(id)),
+            ("tickets", "comments") => Some(Target::Comment(id)),
             ("decisions", "retract") => Some(Target::Retract(id)),
             ("decisions", "confirm") => Some(Target::Confirm(id)),
             ("decisions", "end") => Some(Target::End(id)),
@@ -170,17 +173,17 @@ impl Target {
 /// `error` and the reason in `detail`: a string, or for `confirm` one
 /// string per reason.
 #[derive(Debug)]
-pub struct Refusal {
-    pub status: u16,
-    pub error: String,
-    pub detail: Option<Value>,
+pub(crate) struct Refusal {
+    pub(crate) status: u16,
+    pub(crate) error: String,
+    pub(crate) detail: Option<Value>,
     /// Fields the body carries beside `error`: `newer` and `seen` of a
     /// stale reply.
-    pub fields: serde_json::Map<String, Value>,
+    pub(crate) fields: serde_json::Map<String, Value>,
 }
 
 impl Refusal {
-    pub fn new(status: u16, error: impl Into<String>) -> Refusal {
+    pub(crate) fn new(status: u16, error: impl Into<String>) -> Refusal {
         Refusal {
             status,
             error: error.into(),
@@ -190,7 +193,7 @@ impl Refusal {
     }
 
     /// A refusal the app acts on by its code.
-    pub fn coded(status: u16, code: &str, detail: &str) -> Refusal {
+    pub(crate) fn coded(status: u16, code: &str, detail: &str) -> Refusal {
         Refusal {
             status,
             error: code.to_string(),
@@ -201,7 +204,7 @@ impl Refusal {
 
     /// 409 `confirm`: the write runs only when sent again with
     /// `"confirm": true`. It still consumes its challenge.
-    pub fn confirm(reasons: Vec<String>) -> Refusal {
+    pub(crate) fn confirm(reasons: Vec<String>) -> Refusal {
         Refusal {
             status: 409,
             error: "confirm".to_string(),
@@ -214,11 +217,11 @@ impl Refusal {
     /// `confirm`, which consumes the challenge so the retry takes a new one,
     /// and a 409 `answered`, whose refusal of a late answer keeps the
     /// request's expiry (an answer already given changed nothing to keep).
-    pub fn commits(&self) -> bool {
+    pub(crate) fn commits(&self) -> bool {
         matches!(self.error.as_str(), "confirm" | "answered")
     }
 
-    pub fn answer(&self) -> super::Answer {
+    pub(crate) fn answer(&self) -> super::Answer {
         let mut value = json!({ "ok": false, "error": self.error });
         if let Some(detail) = &self.detail {
             value["detail"] = detail.clone();
@@ -575,7 +578,7 @@ struct Choice {
 
 /// A slug made from a name: lower case, each run of other characters a
 /// `-`, none at either end.
-pub fn slug_of(name: &str) -> String {
+pub(crate) fn slug_of(name: &str) -> String {
     let mut slug = String::new();
     for c in name.trim().chars().flat_map(char::to_lowercase) {
         match c.is_ascii_lowercase() || c.is_ascii_digit() {
@@ -744,19 +747,19 @@ pub(super) fn post_id(id: &str) -> Result<i64, Refusal> {
 
 /// How the owner makes a write.
 #[derive(Debug, Clone, Copy)]
-pub struct By<'a> {
+pub(crate) struct By<'a> {
     /// The label of the passkey the session signed in with.
-    pub label: &'a str,
+    pub(crate) label: &'a str,
     /// Whether the write itself is signed.
-    pub signed: bool,
+    pub(crate) signed: bool,
     /// `[console] signed_writes`: with it on, a keep-list approval needs a
     /// signature, so a typed one is only a reply.
-    pub signed_writes: bool,
+    pub(crate) signed_writes: bool,
 }
 
 /// Make the write `target` names with `body`: the reply, and the post it
 /// wrote.
-pub fn run(
+pub(crate) fn run(
     store: &Store,
     roles: &[&str],
     triage: &str,
@@ -926,6 +929,7 @@ pub fn run(
             Ok((reply, Some(post.id)))
         }
         Target::Unpark(id) => unpark_write(store, id, body),
+        Target::Comment(id) => super::comments::write(store, id, body, by),
         Target::ParkMove(id) => {
             let ParkMove { to, why, topic } = parse(body)?;
             let ticket = ticket_id(id)?;
@@ -1147,7 +1151,11 @@ fn open_write(
             reply_to: None,
             body: text,
         };
-        let write = || store.new_post_placed(&new, &tags, work.as_deref(), None);
+        let write = || {
+            store.with_pick(pick.model.clone(), pick.effort.clone(), || {
+                store.new_post_placed(&new, &tags, work.as_deref(), None)
+            })
+        };
         // A note to be triaged opens a thread that is not Direct; any other
         // note to one role opens a Direct one (roles.md section 10).
         let post = match triaged {
@@ -1329,20 +1337,56 @@ fn reply_write(
     };
     // Files alone make a reply, as a screenshot on its own (D-319-1, 1).
     // The quote is stored in the reply's transaction.
-    let (post, answered) = store.joined(|| -> Result<_, Refusal> {
+    let new = NewPost {
+        sender: OWNER.to_string(),
+        addressee: to,
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: Some(reply_to),
+        body: text,
+    };
+    let (post, answered) = send_reply(store, by, id, new, &tags, &files, seen, quote, &pick)?;
+    let reply = json!({
+        "ok": true,
+        "text": reply_text(&post, answered.as_ref()),
+        "post": post.id,
+    });
+    Ok((reply, Some(post.id)))
+}
+
+/// What a reply or a comment says was done.
+pub(super) fn reply_text(post: &Post, answered: Option<&Post>) -> String {
+    match answered {
+        Some(answer) => format!("Answered {} with {}", answer.addressee, answer.body),
+        None => format!("Reply sent to {}", post.addressee),
+    }
+}
+
+/// Write the owner's reply `new` in the thread of post `id`, answering the
+/// keep-list question it types a yes or no to, in one transaction. Returns
+/// the reply and that answer.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn send_reply(
+    store: &Store,
+    by: By<'_>,
+    id: i64,
+    new: NewPost,
+    tags: &[String],
+    files: &[i64],
+    seen: Option<i64>,
+    quote: Option<i64>,
+    pick: &Pick,
+) -> Result<(Post, Option<Post>), Refusal> {
+    store.joined(|| -> Result<_, Refusal> {
         let typed = match by.signed_writes {
             true => None,
-            false => store.typed_answer(id, quote, &text)?,
+            false => store.typed_answer(id, quote, &new.body)?,
         };
-        let new = NewPost {
-            sender: OWNER.to_string(),
-            addressee: to,
-            kind: PostKind::Post,
-            ticket: None,
-            reply_to: Some(reply_to),
-            body: text,
+        let write = || {
+            store.with_pick(pick.model.clone(), pick.effort.clone(), || {
+                store.new_post_files(&new, tags, files, OWNER, seen)
+            })
         };
-        let write = || store.new_post_files(&new, &tags, &files, OWNER, seen);
         let post = match &typed {
             Some(typed) => store.before_answer(&typed.question.sender, write),
             None => write(),
@@ -1372,16 +1416,7 @@ fn reply_write(
         let answer = write_answer(store, typed.question.id, typed.body)?;
         store.record_owner_write(answer.id, by.label, by.signed)?;
         Ok((post, Some(answer)))
-    })?;
-    let reply = json!({
-        "ok": true,
-        "text": match answered {
-            Some(answer) => format!("Answered {} with {}", answer.addressee, answer.body),
-            None => format!("Reply sent to {}", post.addressee),
-        },
-        "post": post.id,
-    });
-    Ok((reply, Some(post.id)))
+    })
 }
 
 /// [`run`]'s `Answer` write, in its own frame (t-470).

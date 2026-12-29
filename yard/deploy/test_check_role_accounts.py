@@ -37,6 +37,8 @@ class FakeHost:
         self.broken_drop, self.remembers = False, True
         self.posts, self.sessions, self.saved, self.claude = [], [], set(), []
         self.deploys, self.words = 0, {}
+        self.role_tables = {"caretaker": "activations = false"}
+        self.extra_roles = set()
 
     def is_root(self):
         return True
@@ -56,7 +58,14 @@ class FakeHost:
         return 800 if name == "yard-clients" else UIDS[name]
 
     def read_text(self, path):
-        return 'runner = "/run/yard-runner/runner.sock"' if "worker" in path else CONFIG
+        if "worker" in path:
+            return 'runner = "/run/yard-runner/runner.sock"'
+        if "/roles.d/" in path:
+            return self.role_tables[Path(path).stem]
+        return CONFIG
+
+    def role_files(self, folder):
+        return {name: f"{folder}/{name}.toml" for name in self.role_tables}
 
     def files(self, folder):
         if folder == check.CREDENTIALS:
@@ -98,6 +107,11 @@ class FakeHost:
         if word:
             self.words["kept"] = word[1]
             return 0, json.dumps({"session_id": "s1", "result": "OK"}), ""
+        if "--resume" in argv and "Answer privately" in stdin:
+            session = argv[argv.index("--resume") + 1]
+            if not any(f.endswith(f"/{session}.jsonl") for f in self.saved):
+                return 1, "", "conversation not found"
+            return 0, json.dumps({"result": f"ANSWERS 1. private before session {session}"}), ""
         said = self.words["kept"] if self.remembers else "I do not know"
         return 0, json.dumps({"result": said}), ""
 
@@ -109,10 +123,16 @@ class FakeHost:
 
     def respond(self, row, body):
         marker = re.search(r"exactly: (\S+)", body)
-        if marker:
-            self.post(row["role"], marker[1], root=row["root"])
-        if "starts with ANSWERS" in body:
-            self.post(row["role"], f"ANSWERS 1. shelving, session {row['id']}", root=row["root"])
+        recipient = re.search(r"--fyi (\w+)", body)
+        if marker or "starts with ANSWERS" in body:
+            text = marker[1] if marker else f"ANSWERS 1. shelving, session {row['id']}"
+            args = ["post", "--from", row["role"], "--kind", "post",
+                    "--reply-to", str(row["root"]), "--text", text]
+            if recipient:
+                args += ["--fyi", recipient[1]]
+            if self.yard("yard-role-" + row["role"], args, {})[0] != 0:
+                return
+        if "imaginary library" in body or "starts with ANSWERS" in body:
             self.saved.add(f"/var/lib/yard-role-{row['role']}/.claude/projects/p/{row['id']}.jsonl")
             row["state"], row["end_reason"] = "ended", "settled"
 
@@ -132,18 +152,33 @@ class FakeHost:
             text = flag("--text")
             sender = flag("--from")
             to = flag("--to") if "--to" in args else None
-            # yardd's two refusals of --to on a plain post.
-            if flag("--kind") == "post" and to in ("scout", "judge"):
-                if sender in ("scout", "judge"):
+            roles = {"scout", "judge"} | set(self.role_tables) | self.extra_roles
+            for option in ("--to", "--ask", "--fyi"):
+                if option in args:
+                    target = flag(option)
+                    if target not in roles and target not in ("owner", "all", "lane"):
+                        return 2, "", "no configured role"
+            if flag("--kind") == "post" and to in roles:
+                if sender in roles:
                     return 2, "", f"--to {to} is refused on a role's plain post"
                 if "--reply-to" in args and sender != "owner":
                     return 2, "", f"{sender} may not tag {to}: only a role or the owner may"
             if text.startswith("RATIFIED"):
                 return 2, "", "a role never ratifies or objects to its own decision"
+            if "--reply-to" in args and sender in roles:
+                root_id = int(flag("--reply-to").removeprefix("P-"))
+                thread = [p for p in self.posts if p["id"] == root_id or p["root"] == root_id]
+                named = any(opt in args for opt in ("--to", "--ask", "--fyi"))
+                participants = {p["sender"] for p in thread} | {p.get("ask") for p in thread}
+                if not named and not (participants & ((roles | {"owner"}) - {sender})):
+                    return 2, "", "reply reaches nobody"
             root = int(flag("--reply-to").removeprefix("P-")) if "--reply-to" in args else None
             post = self.post(sender, text, to, root)
+            post["ask"] = flag("--ask") if "--ask" in args else None
+            post["fyi"] = flag("--fyi") if "--fyi" in args else None
             for row in self.sessions:
-                if row["root"] == root and row["state"] == "running":
+                if (row["root"] == root and row["state"] == "running"
+                        and sender != row["role"] and sender in roles | {"owner"}):
                     self.respond(row, text)
             return answer({"id": post["id"]})
         if command == "read":
@@ -178,6 +213,29 @@ class FakeHost:
 
 
 class RoleAccountCheck(unittest.TestCase):
+    def test_only_configured_role_posts_reach_a_running_session(self):
+        class RealDelivery(FakeHost):
+            def read_text(self, path):
+                text = super().read_text(path)
+                return text if "worker" in path else text + "\n[roles.caretaker]\nactivations = false\n"
+
+            def yard(self, user, args, env):
+                if args[0] == "post" and "--reply-to" in args:
+                    sender = args[args.index("--from") + 1]
+                    if sender not in ("scout", "judge", "caretaker", "owner"):
+                        respond = self.respond
+                        self.respond = lambda row, text: None
+                        try:
+                            return super().yard(user, args, env)
+                        finally:
+                            self.respond = respond
+                return super().yard(user, args, env)
+
+        from unittest.mock import patch
+        with patch.object(check.Run, "wait", lambda self, fn, *args: fn()):
+            code, out = self.run_check(RealDelivery())
+        self.assertEqual(code, 0, out)
+
     def run_check(self, host, *flags):
         out = io.StringIO()
         code = check.main([*flags, "scout", "judge"], host=host, out=out)
@@ -188,6 +246,7 @@ class RoleAccountCheck(unittest.TestCase):
         code, out = self.run_check(host, "--deploy")
         self.assertEqual(code, 0, out)
         self.assertNotIn("FAIL", out)
+        self.assertNotIn("none found", out)
         for line in ("ok    scout cannot read the store",
                      "ok    judge cannot use scout's token",
                      "ok    scout cannot ratify its own decision",
@@ -195,6 +254,15 @@ class RoleAccountCheck(unittest.TestCase):
                      "ok    scout: a stop ends the session"):
             self.assertIn(line, out)
         self.assertEqual({r["state"] for r in host.sessions}, {"ended"})
+        self.assertEqual({post["sender"] for post in host.posts if post["sender"] not in ("scout", "judge")},
+                         {"caretaker"})
+        openings = [p for p in host.posts if p["root"] is None and p["sender"] == "caretaker"]
+        self.assertEqual([p["ask"] for p in openings], ["scout", "judge"])
+        self.assertTrue(all("sleep 10" in p["body"] and "--fyi caretaker" in p["body"]
+                            for p in openings))
+        replies = [p for p in host.posts if p.get("fyi") and p["sender"] == "scout"]
+        self.assertTrue(replies)
+        self.assertTrue(all(p["fyi"] == "caretaker" for p in replies))
         self.assertNotIn("token-of-", out)
         self.assertEqual(host.deploys, 2)
 
@@ -206,6 +274,63 @@ class RoleAccountCheck(unittest.TestCase):
         self.assertIn("FAIL  scout cannot read the store (it did)", out)
         self.assertEqual(out.count("FAIL"), 1)
         self.assertEqual(host.posts, [])
+
+    def test_no_inactive_sender_stops_before_posting_but_read_only_works(self):
+        class OnlyTestRolesDisabled(FakeHost):
+            def read_text(self, path):
+                text = super().read_text(path)
+                if path == check.CONFIG:
+                    return text.replace("[roles.scout]", "[roles.scout]\nactivations = false")
+                return text
+
+        host = OnlyTestRolesDisabled()
+        host.role_tables = {"disabled-under-test": "activations = true"}
+        code, out = self.run_check(host)
+        self.assertEqual(code, 1)
+        self.assertIn("none found", out)
+        self.assertEqual((host.posts, host.sessions), ([], []))
+        code, out = self.run_check(host, "--read-only")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(host.posts, [])
+
+    def test_sender_is_first_inactive_configured_role_not_under_test(self):
+        class Inline(FakeHost):
+            def read_text(self, path):
+                text = super().read_text(path)
+                if path == check.CONFIG:
+                    return text + "\n[roles.able]\nactivations = false\n"
+                return text
+
+        host = Inline()
+        host.extra_roles.add("able")
+        code, out = self.run_check(host)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(host.posts[0]["sender"], "able")
+
+    def test_fake_refuses_unroutable_posts(self):
+        host = FakeHost()
+        def post(*args):
+            return host.yard("yard", ["post", "--from", "scout", "--kind", "post", *args], {})
+
+        self.assertNotEqual(post("--ask", "missing", "--text", "hello")[0], 0)
+        self.assertNotEqual(post("--to", "judge", "--text", "hello")[0], 0)
+        code, out, _ = post("--to", "all", "--text", "hello")
+        self.assertEqual(code, 0)
+        root = str(json.loads(out)["id"])
+        self.assertNotEqual(post("--reply-to", root, "--text", "hello")[0], 0)
+        self.assertEqual(post("--reply-to", root, "--fyi", "caretaker", "--text", "hello")[0], 0)
+
+    def test_failed_wait_reports_its_duration(self):
+        class NoSession(FakeHost):
+            def yard(self, user, args, env):
+                if args[:2] == ["activation", "start"]:
+                    return 1, "", "not started"
+                return super().yard(user, args, env)
+
+        code, out = self.run_check(NoSession())
+        self.assertEqual(code, 1)
+        self.assertRegex(out, r"wait failed after \d+\.\d seconds \(limit 300s\)")
+        self.assertIn("FAIL  scout: a throwaway session starts", out)
 
     def test_a_missing_account_is_named_and_nothing_starts(self):
         host = FakeHost()
@@ -251,7 +376,9 @@ class RoleAccountCheck(unittest.TestCase):
         code, out = self.run_check(host, "--lost-conversation")
         self.assertEqual(code, 0, out)
         self.assertIn("ok    scout: a fresh session starts and settles the subject", out)
-        self.assertRegex(out, r"session 3 +\| ANSWERS 1\. shelving, session 4")
+        self.assertIn("ANSWERS 1. private before session 3", out)
+        self.assertIn("ANSWERS 1. shelving, session 4", out)
+        self.assertFalse(any("private before session 3" in post["body"] for post in host.posts))
         self.assertEqual(host.saved, set())
 
     def test_a_missing_login_stops_both_conversation_checks(self):

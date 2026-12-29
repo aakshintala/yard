@@ -36,6 +36,8 @@ use crate::ui::channel::Place;
 use crate::ui::{self, Screen, State, home};
 use crate::ui_tests::{MAC, PHONE, device, has, headless, home_settled, inbox, kept, texts, until};
 
+mod journey;
+
 /// `yardd`, `yard` and the example: this process's own, built once for its tests.
 struct Built {
     yardd: PathBuf,
@@ -192,18 +194,7 @@ impl Live {
         let role = lines.next().unwrap();
         // A file, not a pipe: `yardd` writes for as long as it runs, and nothing reads a pipe here.
         let stderr_path = dir.join("yardd.err");
-        let daemon = Command::new(yardd)
-            .arg("--config")
-            .arg(dir.join("yard.toml"))
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", &dir)
-            .env("TZ", "UTC")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(std::fs::File::create(&stderr_path).unwrap()))
-            .spawn()
-            .unwrap();
+        let daemon = spawn_daemon(yardd, &dir);
         let origin = format!("http://127.0.0.1:{port}");
         let http = Arc::new(Http::new());
         http.set_token(&origin, Some(session.into()));
@@ -333,16 +324,36 @@ impl Live {
 
     /// The app on this `yardd`, at `size`, laid out as on iPhone when `phone`.
     pub(crate) fn app_on(&self, size: (f32, f32), phone: bool) -> Runtime<State> {
-        let mut device = device(size, Profile::None);
-        device.now = now;
-        device.phone = phone;
-        let fetch: Arc<dyn Fetch> = self.http.clone();
-        let mut rt = headless(ui::app(fetch, kept(&self.origin), device), size);
-        rt.frame(0.0);
-        rt.update(|st, _| home::refresh(st));
-        until(&mut rt, home_settled);
-        rt
+        app_at(self.http.clone(), &self.origin, size, phone)
     }
+}
+
+/// The app reading `origin` through `http`, once Home has landed.
+fn app_at(http: Arc<Http>, origin: &str, size: (f32, f32), phone: bool) -> Runtime<State> {
+    let mut device = device(size, Profile::None);
+    device.now = now;
+    device.phone = phone;
+    let fetch: Arc<dyn Fetch> = http;
+    let mut rt = headless(ui::app(fetch, kept(origin), device), size);
+    rt.frame(0.0);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    rt
+}
+
+fn spawn_daemon(yardd: &Path, dir: &Path) -> Child {
+    Command::new(yardd)
+        .arg("--config")
+        .arg(dir.join("yard.toml"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", dir)
+        .env("TZ", "UTC")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(File::create(dir.join("yardd.err")).unwrap()))
+        .spawn()
+        .unwrap()
 }
 
 fn now() -> i64 {
@@ -458,6 +469,38 @@ fn each_write_of_home_a_channel_a_thread_and_a_card_reads_back_from_yardd() {
     let answer = answer.unwrap_or_else(|| panic!("no card answer: {read:?}"));
     assert_eq!(answer.source, "go");
     assert_eq!(answer.values["day"], "2026-12-11");
+}
+
+#[test]
+fn an_open_system_says_down_and_recovers_with_the_changed_store() {
+    let mut live = Live::start("recovery");
+    let mut rt = live.app(PHONE);
+    crate::ui_tests::tap(&mut rt, "home-system");
+    redrawn(&mut rt, "the running System page", |rt| {
+        shows(rt, "running") && has(rt, "system-list")
+    });
+
+    live.daemon.kill().unwrap();
+    live.daemon.wait().unwrap();
+    redrawn(&mut rt, "yardd not answering", |rt| {
+        shows(rt, "yardd is not answering since ")
+    });
+    assert!(
+        shows(&rt, "Last known at "),
+        "last readings must be marked old: {:?}",
+        texts(&rt)
+    );
+    assert!(has(&rt, "system-last-known"));
+
+    // Change the store only after the sole writer has stopped, before restarting it.
+    run(&built().app_store, |c| c.arg(&live.dir).arg("pause"));
+    live.daemon = spawn_daemon(&built().yardd, &live.dir);
+    redrawn(&mut rt, "the changed pause after recovery", |rt| {
+        shows(rt, "Changed while down")
+            && shows(rt, "Yard is paused")
+            && !shows(rt, "yardd is not answering since ")
+            && !shows(rt, "Last known at ")
+    });
 }
 
 #[test]

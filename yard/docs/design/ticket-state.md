@@ -24,7 +24,7 @@ not functions already implemented.
 - A projection version and the last applied event sequence, including when the
   last event occurred and the maximum event time (these differ if clocks move).
 - All event-derived `Facts`, preserving the semantics in
-  `conductor/position/facts.rs`, `fold.rs` and `supersede.rs`: graph progress,
+  `ticket_state/position/facts.rs`, `fold.rs` and `ticket_state/supersede.rs`: graph progress,
   heads and checks, diagnosis/proof, questions, review and verify progress,
   findings, placements, repairs, no-progress counters, approvals and closing
   intent. Extract the existing fold; do not write a second interpretation.
@@ -98,7 +98,7 @@ this is a migration inventory by consumer, not a count of text matches (many
 | `store/slots.rs`, `sends.rs` | Event calls found in embedded test fixtures, not production history consumers | Keep test/reference access; do not invent a production migration |
 | `worker/runner.rs` | Worker job event stream, not a ticket fold | Existing bounded worker stream, unchanged |
 | `store/events.rs` including `append_held_at_start` | Atomic start preconditions and event persistence | Pass state snapshot, not `&[EventRow]`, to start callback; private replay/append machinery |
-| Ticket detail timeline in `service/console/tickets.rs`, CLI event display, `export.rs` | History itself | Explicit sequence-cursor pages; streaming full export is allowed |
+| Ticket detail timeline in `service/console/tickets/detail.rs`, CLI event display, `export.rs` | History itself | Explicit sequence-cursor pages; streaming full export is allowed |
 | `import.rs`, repair/rebuild tooling and fold-equivalence tests | History itself for reconstruction | Private validated replay/stream API, never a state-reader escape hatch |
 
 During implementation, classify every remaining production call of
@@ -173,19 +173,23 @@ readers tolerate some bad payloads; that is not permission to weaken strict
 state reads. Timeline/export can show raw records for diagnosis without
 presenting an invalid ticket as ready.
 
+A rebuild records a ticket with a malformed known event as unreadable, naming
+the offending ticket, sequence and event name. Every state read of that ticket
+returns today's `BadEvent`; it must not look ready. This does not abort the
+rebuild or prevent `yardd` from starting and serving other tickets.
+
 Use an explicit reducer/schema version, bumped for any semantic fold change,
-including stop and page-summary interpretation. On opening for service use or
-a direct-store command, check the version before serving state. Under an
-exclusive migration/rebuild write transaction, stream events in sequence,
-validate them all (including closed tickets), build replacement projection
-rows and indexes, then switch the version and commit. Normal reads never
-repair or write state. A malformed record aborts the rebuild, leaves the old
-version intact and prevents the new reader from accepting stale state; report
-the exact offending event. Do not silently rebuild only open tickets. A
-read-only opener on an old version reports upgrade required. An older binary
-must refuse a newer projection version rather than overwrite it. Document and
-test restore/downgrade procedure before shipping the migration. A clean
-restart on the same version does not replay histories.
+including stop and page-summary interpretation. When the kept version differs
+from the build's, newer or older, `yardd` rebuilds at start under the `migrating`
+marker (worker.md section 9a). Under an exclusive migration/rebuild write
+transaction, stream all tickets' events in sequence (including closed tickets),
+build replacement projection rows and indexes, mark unreadable tickets, then
+switch the version and commit. A direct command never rebuilds: on either
+version mismatch it refuses state access and says to start `yardd`. Normal
+reads never repair or write state. This lets an older build rebuild derived
+state when going back a build. A same-version restart does not replay histories.
+The migration only adds tables and indexes; the event log is never changed.
+Document and test restore/downgrade before shipping the migration.
 
 ## 4. Boundary and enforcement
 
@@ -223,30 +227,48 @@ claim that the split has landed. Required placement, whatever its final names:
 - The conductor, dispatcher, console and CLI depend on the state query port
   and domain selector. The conductor executes work; it no longer owns facts.
 
-This removes `store/round_alerts.rs`'s current import of conductor
-`Event`, `Facts`, `Shape` and `place`. Do the extraction as an internal module
-before the physical crate split if necessary. Align names and update
-`crates.md` in the split PR once its owning design exists; do not make this
-migration depend on a speculative crate name.
+t-2661 extracts the existing full-history interpretation into the internal
+`src/ticket_state/` module, below both store and conductor. It owns typed
+events, shared values, facts, supersede rules and the pure pipeline/round
+selector. The conductor re-exports its existing interfaces; the store's
+round-alert reader imports the lower module directly. The ticket-to-shape
+adapter remains in the store. No transition, stored state or migration is
+introduced by this slice. Align names and update `crates.md` in the split PR
+once its owning design exists; do not depend on a speculative crate name.
 
 ## 6. Cost-first moves and gates
+
+First, land the event interpretation extraction (t-2661) in its own PR, then
+the one-event transition and prefix-equivalence proof in the next slice of
+t-2656, also ahead of migration. Keep today's full fold as a test-only
+reference for that transition; preserve independent round and guard literals,
+strict malformed-event errors and the outside `review_epoch` input. These
+preparatory changes add no tables or stored values, and callers still load
+the history.
 
 The ledger shows per-ticket event growth for dispatcher ticks and
 `/api/system`, `/api/status`, `/api/tickets`, `/api/tickets/{id}` and
 `/api/topics/{id}`. Those are the first cutover, not a CLI-only pilot. The
-first implementation PR must deliver the transactionally maintained summary,
+first migration PR must deliver the transactionally maintained summary,
 node-run totals, round-alert update and these reader cutovers together with
 bounded detail history. It fixes the measured t-2435/t-2613 work and the
 per-pass repeated-state problem absorbed from t-2338, rather than adding an
-unused projection. It may have preparatory internal commits but is one PR.
-If it cannot stay reviewable, narrow internal implementation, not the promised
-first externally useful cutover; obtain agreement on a revised plan first.
+unused projection.
+
+The migration must carry all four safeguards from section 3: malformed
+tickets are kept as unreadable with the offending event and every state read
+returns `BadEvent`, without aborting the rebuild or startup; either direction
+of version mismatch causes a `yardd` startup rebuild, while direct commands
+refuse and say to start `yardd`; rebuild runs under worker.md section 9a's
+`migrating` marker; and the migration adds only tables and indexes, never
+changes the event log. Move stops, commands and briefs before the remaining
+conductor passes.
 
 At that PR's start retarget the `t-2435` and `t-2613` entries in
 `testing/history_cost.rs` to its new implementation ticket id; retarget any
 `t-2338` entries if then present (none are present at this source commit).
 Remove each exception once its operation passes; do not retain a now-passing
-exception or loosen a threshold. This design-only PR deliberately leaves the
+exception or loosen a threshold. The preparatory extraction deliberately leaves the
 ledger executable code unchanged. Update console-api.md and pipeline.md's
 ledger descriptions in that implementation PR as well.
 
@@ -254,7 +276,7 @@ No local t-2607 numeric ranking was found. Before implementation, read its
 figures if available and put baseline SQL steps, loaded event rows, append
 cost and memory in the PR; use them to order the remaining readers. The known
 repeated full-history paths above take priority without waiting for missing
-figures. A second role's recorded agreement is a hard gate before PR 1's
+figures. A second role's recorded agreement is a hard gate before the
 migration is built. Extraction and cutovers can all be internal modules before
 t-2632; the physical split follows its separately agreed plan.
 
@@ -282,22 +304,31 @@ scan's input smaller with eliminating that scan.
 These are proposed tickets, not filed ids. The second role agrees to this
 plan before the first migration is built.
 
-1. **Keep ticket state atomically; fix the measured dispatcher and console
-   event-history costs.** Extract the domain transition internally, version
-   and rebuild the projection, preserve malformed-event refusal, maintain
-   stop/round/page/node-run summary, migrate the cost-ledger routes and
-   dispatcher consumers above, page detail history, retarget then remove the
-   absorbed ledger exceptions, and prove prefix, rollback, restart,
-   multi-connection and history-cost behaviour. Can precede the crate split.
-2. **Move remaining conductor passes and guarded writes to the state port.**
+1. **Extract existing ticket event interpretation (t-2661).** Move the full
+   fold, event-derived facts, shared values, supersede and round selection
+   below store and conductor. Keep callers and independent expectations
+   working without changing behavior or storing new state.
+2. **Fold one event at a time (remaining slice of t-2656).** Make continuation
+   fields explicit and prove each prefix against today's test-only full fold,
+   covering all event kinds, legacy payloads and time moving backwards.
+   Keep full-history callers; this is its own PR before migration.
+3. **Keep ticket state atomically; fix the measured dispatcher and console
+   event-history costs.** Version and rebuild the projection with section 3's
+   four safeguards, maintain stop/round/page/node-run summary, migrate the
+   cost-ledger routes and dispatcher consumers above, page detail history,
+   retarget then remove the absorbed ledger exceptions, and prove rollback,
+   restart, multi-connection and history-cost behaviour. Can precede the crate
+   split; the second role's agreement remains required before migration.
+4. **Move stops, commands, briefs and remaining named-event readers.** Finish
+   t-2088's stop interpretation only; migrate the inventory's remaining
+   current-state and typed-evidence readers, keeping report semantics and
+   direct-store compatibility. Comes before remaining conductor passes and
+   can precede the physical split.
+5. **Move remaining conductor passes and guarded writes to the state port.**
    Include atomic job start, review/merge trust rechecks, repair/evidence and
    graph-member lookups; preserve all safety guards. Complete the domain/store
    dependency cut with t-2632. Can start internally before the physical split.
-3. **Move stops, commands, briefs and remaining named-event readers.** Finish
-   t-2088's stop interpretation only; migrate the inventory's remaining
-   current-state and typed-evidence readers, keeping report semantics and
-   direct-store compatibility. Can precede the physical split.
-4. **Close the history boundary.** Make full-history/fold APIs private,
+6. **Close the history boundary.** Make full-history/fold APIs private,
    introduce the closed-allowlist check, enumerate the final allowed replay,
    timeline/export and historical query implementations, and remove pass
    history caching when no longer used. Run scoped dependency and reader-cost

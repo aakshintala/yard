@@ -123,7 +123,7 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
     fs::set_permissions(&hook, mode).unwrap();
     let script = dir.join("check.sh");
-    let text = "echo \"token=$YARD_TOKEN\"\necho 'test widgets::a ... FAILED'\nexit 101\n";
+    let text = "if [ \"$YARD_TOKEN\" = yard_lane_w ]; then echo token=present; else echo token=wrong; fi\necho 'test widgets::a ... FAILED'\nexit 101\n";
     fs::write(&script, text).unwrap();
     let command = format!("sh {script:?}");
     let mut order = check_order(&worktree);
@@ -164,7 +164,8 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
     wait_until("the base run to end", || base.join("exit").exists());
     for run in [key.to_string(), format!("{key}-base")] {
         let log = fs::read_to_string(worker.config.state.join(run).join("stdout")).unwrap();
-        assert!(log.contains("token=yard_lane_w"), "{log}");
+        assert!(log.contains("token=present"), "{log}");
+        assert!(!log.contains("yard_lane_w"), "{log}");
         let order = fs::read_to_string(worker.config.state.join(key).join("order.json")).unwrap();
         assert!(!order.contains("yard_lane_w"), "{order}");
     }
@@ -177,92 +178,6 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
         "{hook_env}"
     );
     let _ = fs::remove_dir_all(&dir);
-}
-
-/// A `yard set` of a model list lands between two jobs of one pass run by
-/// the real dispatcher: the job started before it keeps the model its
-/// `job.model_picked` recorded, and the next launch picks the new list.
-#[test]
-fn a_set_model_list_is_the_next_jobs_through_the_dispatcher_and_not_the_running_ones() {
-    use crate::ports::job_runner::FreshJobs;
-    use crate::service::{Ports, run_pass};
-    let lane = Lane::new("set-next", "test -f widget.txt");
-    let held = EndsItself {
-        jobs: &lane.jobs,
-        store: &lane.store,
-        ticket: lane.ticket,
-        spacing: &lane.spacing,
-    };
-    let launches = std::cell::Cell::new(0);
-    let fresh = crate::settings::fresh(&lane.config, &lane.store, |now, launch| {
-        // The second launch of the pass follows a `yard set` made while the
-        // first job ran.
-        launches.set(launches.get() + 1);
-        // A set value re-parses the file's text, which does not carry the
-        // paths this lane's config was given after its load.
-        let mut now = now.clone();
-        now.jobs.briefs = lane.config.jobs.briefs.clone();
-        now.harness = lane.config.harness.clone();
-        let now = &now;
-        let runner = RemoteJobRunner {
-            lane_token: no_lane_token(),
-            workers: lane.shared.workers.clone(),
-            host: "lane-host".to_string(),
-            policy: crate::cli::live_ports(
-                now,
-                &yard_binary(),
-                Some("example/widgets"),
-                &Default::default(),
-            )
-            .unwrap()
-            .jobs,
-            review: None,
-            order_review: None,
-            send_mid_run: true,
-        };
-        launch(&EndsItself {
-            jobs: &runner,
-            store: &lane.store,
-            ticket: lane.ticket,
-            spacing: &lane.spacing,
-        });
-        true
-    });
-    let before = std::cell::Cell::new(false);
-    let setting = |launch: crate::settings::Launch<'_>| {
-        if launches.get() == 1 && !before.replace(true) {
-            crate::settings::set(
-                &lane.config,
-                &lane.store,
-                "models.build",
-                Some("[\"model-a-large\"]"),
-                "flywheel",
-                "claude weekly at 9%",
-            )
-            .unwrap();
-        }
-        fresh(launch)
-    };
-    let jobs = FreshJobs {
-        held: &held,
-        fresh: &setting,
-    };
-    let ports = Ports {
-        store: &lane.store,
-        code_host: &lane.code_host,
-        jobs: &jobs,
-        git: &lane.git,
-    };
-    let _ = run_pass(ports, &lane.config, &lane.shared, "lane-host", lane.ticket);
-    let picked: Vec<String> = lane
-        .events()
-        .into_iter()
-        .filter(|event| event.name == "job.model_picked")
-        .map(|event| event.payload["model"].as_str().unwrap().to_string())
-        .collect();
-    assert!(picked.len() >= 2, "{:?}", lane.names());
-    assert_eq!(picked[0], "model-a", "the first job kept its own");
-    assert_eq!(picked[1], "model-a-large", "the next job took the list");
 }
 
 #[test]

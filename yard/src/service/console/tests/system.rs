@@ -1634,3 +1634,118 @@ fn the_status_gives_the_outage_line_in_the_console_zone() {
     assert_eq!(api["outage"]["to"], to, "{api}");
     assert_eq!(api["outage"]["text"], text, "{api}");
 }
+
+/// worker.md section 6a: a ticket waiting at its merge without a lane is
+/// counted as waiting to merge, by `yard status` and System alike. One that
+/// keeps its lane, as unsaved work does, is a lane held.
+#[test]
+fn status_and_system_count_a_ticket_held_at_merge_as_waiting_to_merge() {
+    use crate::store::{Reason, Waiting};
+    let world = world("system-at-merge", Duration::from_secs(5));
+    world.store.start_yardd_run().unwrap();
+    world.store.yardd_ticked().unwrap();
+    let waits = |title: &str, reason: Reason, cause: Option<&str>, holds: bool| {
+        let id = ticket(&world, title, &[]);
+        world.store.claim(id, &holder("lane-host"), LEASE).unwrap();
+        let mut row = Waiting::new(reason).on("lane-host").holding(holds);
+        row.cause = cause.map(str::to_string);
+        world.store.wait_set(id, &row).unwrap();
+        id.to_string()
+    };
+    let checks = waits("checks", Reason::Ci, None, false);
+    waits("held", Reason::Merge, Some("merge_hold"), false);
+    // Its hold cleared and no lane has been free since.
+    waits("cleared", Reason::Merge, Some("hold_over"), false);
+    let unsaved = waits("unsaved", Reason::Merge, Some("merge_hold"), true);
+
+    let system = json_of(&world, "/api/system");
+    let host = &system["hosts"][0];
+    assert_eq!(
+        [
+            &host["lanes_busy"],
+            &host["lanes_released"],
+            &host["lanes_at_merge"],
+            &host["lanes_held_parked"]
+        ],
+        [1, 1, 2, 0]
+    );
+    let running: Vec<&str> = system["running"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["ticket"].as_str().unwrap())
+        .collect();
+    assert_eq!(running, [unsaved.as_str(), checks.as_str()]);
+
+    let clock: Arc<dyn Clock> = world.clock.clone();
+    let (value, text) =
+        crate::service::server::status(&world.config, &clock, &world.shared).unwrap();
+    for lanes in [&value["lanes"], &value["hosts"][0]["lanes"]] {
+        assert_eq!(
+            [&lanes["in_use"], &lanes["released"], &lanes["at_merge"]],
+            [1, 1, 2],
+            "{lanes}"
+        );
+    }
+    for line in [
+        "\non checks without a lane: 1\n",
+        "\nwaiting to merge without a lane: 2",
+        "; on checks without a lane 1",
+        "; waiting to merge without a lane 2",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+}
+
+/// `stalled` and the nav's state appear 5 minutes after the last tick ended,
+/// or twice `tick_secs` when longer, not while paused, and go after the next
+/// tick.
+#[test]
+fn a_stalled_dispatcher_shows_on_api_system_and_the_nav_until_a_tick_ends() {
+    let world = world("system-stalled", Duration::from_secs(5));
+    let tick = || world.shared.tick.begin(world.clock.clone());
+    let shown = || {
+        let system = json_of(&world, "/api/system")["stalled"].clone();
+        let nav = json_of(&world, "/api/nav")["system"]["state"].clone();
+        (system, nav)
+    };
+    let fine = (Value::Null, json!("running"));
+
+    drop(tick());
+    let since = world.clock.now().0;
+    world.clock.advance(Duration::from_secs(299));
+    assert_eq!(shown(), fine);
+    world.clock.advance(Duration::from_secs(1));
+    assert_eq!(
+        shown(),
+        (json!({"since": since, "step": null}), json!("stalled"))
+    );
+    world.shared.lock().paused = true;
+    assert_eq!(shown(), (Value::Null, json!("paused")));
+    world.shared.lock().paused = false;
+
+    let running = tick();
+    assert_eq!(shown().0, Value::Null, "a tick under 5 minutes");
+    running.step("reading main's CI");
+    world.clock.advance(Duration::from_secs(300));
+    assert_eq!(
+        shown(),
+        (
+            json!({"since": since, "step": "reading main's CI"}),
+            json!("stalled")
+        )
+    );
+    drop(running);
+    assert_eq!(shown(), fine);
+
+    // With trouble open too: paused, then stalled, then trouble.
+    world
+        .store
+        .condition_set("worker:far-host", &[], Some("down"))
+        .unwrap();
+    assert_eq!(shown().1, json!("trouble"));
+    world.clock.advance(Duration::from_secs(300));
+    assert_eq!(shown().1, json!("stalled"));
+    world.shared.lock().paused = true;
+    assert_eq!(shown().1, json!("paused"));
+}

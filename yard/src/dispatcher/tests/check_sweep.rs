@@ -114,6 +114,7 @@ fn a_start_removes_the_check_worktrees_of_closed_tickets_on_an_in_process_host()
             host: host.clone(),
             paths: vec![crate::config::Glob::parse("app/**").unwrap()],
             command: "true".to_string(),
+            after: None,
         });
     let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
         1_000_000,
@@ -185,6 +186,7 @@ fn checked_config(name: &str) -> (Config, String, TempDir) {
             host: host.clone(),
             paths: vec![crate::config::Glob::parse("app/**").unwrap()],
             command: "true".to_string(),
+            after: None,
         });
     (config, host, dir)
 }

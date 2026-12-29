@@ -24,6 +24,14 @@ use super::supervise::write_atomic;
 
 /// The file in the job dir naming its session's conversation path.
 const RECORD: &str = "fiber-session-env";
+/// Marks sessions started with the slot job-file environment.
+const SLOT_RECORD: &str = "fiber-session-slot";
+pub(super) const SLOT_FILE: &str = "slot-job";
+pub(super) const SLOT_ENV: &str = "YARD_SLOT_JOB_FILE";
+
+pub(super) fn has_slot_file(dir: &Path) -> bool {
+    dir.join(SLOT_RECORD).exists()
+}
 
 /// The dir beside the job dirs that holds the conversation paths. A job key
 /// holds no `.`, so this is never a job dir.
@@ -71,6 +79,13 @@ pub(super) fn lead_to(dir: &Path, from: Option<&Path>) -> io::Result<Option<Path
         return Ok(None);
     };
     write_atomic(&dir.join(RECORD), &path.to_string_lossy())?;
+    if from.is_none_or(has_slot_file) {
+        write_atomic(&dir.join(SLOT_RECORD), "")?;
+        let key = dir
+            .file_name()
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "job directory has no key"))?;
+        write_atomic(&dir.join(SLOT_FILE), &key.to_string_lossy())?;
+    }
     let _held = lock(&path)?;
     match fs::remove_file(&path) {
         Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
@@ -116,6 +131,8 @@ mod tests {
         fs::remove_dir_all(&first).unwrap();
         fs::write(second.join("token"), "new").unwrap();
         assert_eq!(fs::read_to_string(path.join("token")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(path.join(SLOT_FILE)).unwrap(), "job2");
+        assert!(has_slot_file(&second));
     }
 
     #[test]
@@ -151,6 +168,19 @@ mod tests {
         });
         // Whichever went first, the resumed job's link stands.
         assert_eq!(fs::read_link(&path).unwrap(), second);
+    }
+
+    #[test]
+    fn an_old_record_does_not_gain_a_slot_file() {
+        let root = crate::testing::TempDir::new("fiber-env", "old-slot");
+        let (first, second) = (root.join("job1"), root.join("job2"));
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir_all(&second).unwrap();
+        let path = lead_to(&first, None).unwrap().unwrap();
+        fs::remove_file(first.join(SLOT_RECORD)).unwrap();
+        lead_to(&second, Some(&first)).unwrap();
+        assert!(!has_slot_file(&second));
+        assert!(!path.join(SLOT_FILE).exists());
     }
 
     #[test]

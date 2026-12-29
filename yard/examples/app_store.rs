@@ -6,7 +6,8 @@
 //! `127.0.0.1:<port>` and a passkey set up for `http://localhost:<port>`), opens the store, signs
 //! the owner in and issues flywheel a role token. It prints two lines: the session token the app
 //! sends as its bearer token, and the role token `yard post` sends as flywheel, which changes the
-//! store while `yardd` runs (`yardd` is then its one writer).
+//! store while `yardd` runs (`yardd` is then its one writer). `app_store <dir> pause` changes
+//! the stored pause only while the daemon is stopped, for the app's recovery journey.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,6 +23,15 @@ const DAY_MS: i64 = 86_400_000;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [dir, action] = &args[..]
+        && action == "pause"
+    {
+        let store = open(Path::new(dir));
+        store
+            .pause_as_owner("Changed while down")
+            .expect("the pause is stored");
+        return;
+    }
     let [dir, port] = &args[..] else {
         eprintln!("usage: app_store <dir> <port>");
         std::process::exit(2);

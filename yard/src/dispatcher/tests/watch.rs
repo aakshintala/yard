@@ -9,6 +9,7 @@ use serde_json::json;
 use super::*;
 
 mod currency;
+mod merge_stall;
 
 /// A pass that takes its claim on the host it was placed on, as the
 /// conductor's does, then waits on another pass: a launched ticket keeps
@@ -705,12 +706,11 @@ fn a_merge_held_ticket_is_not_a_stall() {
     assert!(watched.open().contains(&format!("stall:{id}")));
 }
 
-/// t-1383: an overlap wait stays open while the ticket's stored wait is
-/// `lane_cap`, its host full: still no stall.
+/// An open overlap remains quiet when another ticket outranks it.
 #[test]
-fn an_open_overlap_on_a_lane_cap_wait_is_not_a_stall() {
+fn an_open_overlap_on_an_outranked_wait_is_not_a_stall() {
     use crate::store::{Reason, Waiting};
-    let (mut watched, _dir) = Watched::new("watch-overlap-lane-cap");
+    let (mut watched, _dir) = Watched::new("watch-overlap-outranked");
     let id = green(&mut watched);
     watched
         .store
@@ -722,20 +722,166 @@ fn an_open_overlap_on_a_lane_cap_wait_is_not_a_stall() {
         .unwrap();
     watched
         .store
-        .wait_set(id, &Waiting::new(Reason::LaneCap).cause("unplaced"))
+        .wait_set(id, &Waiting::new(Reason::Outranked).cause("unplaced"))
         .unwrap();
     watch_after(&mut watched, 46);
     assert!(!watched.open().contains(&format!("stall:{id}")));
-    // The overlap ends: the ticket waits on a lane alone, and stalls after
-    // 45 quiet minutes as before.
+}
+
+/// A connected host with no job capacity must not stall its queued ticket.
+#[test]
+fn a_full_connected_host_does_not_stall_its_lane_wait() {
+    use crate::store::{Reason, Waiting};
+    let (mut watched, _dir) = Watched::new("watch-full-host-lane-wait");
+    let id = green(&mut watched);
+    let host = watched
+        .dispatcher
+        .config
+        .hosts
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    assert!(crate::dispatcher::hosts::connected(
+        &watched.dispatcher.config,
+        &watched.dispatcher.shared,
+        &host,
+    ));
+    watched.store.set_job_cap(&host, 1).unwrap();
+    let ask = crate::service::gate::JobAsk {
+        ticket: None,
+        repo: "other".to_string(),
+        fix: false,
+    };
+    watched
+        .dispatcher
+        .shared
+        .slots(&host)
+        .reserve_job("held", None, ask);
+    assert_eq!(watched.dispatcher.shared.slots(&host).jobs_in_use(), 1);
+    assert!(
+        !crate::dispatcher::hosts::running_jobs(
+            &watched.dispatcher.config,
+            &watched.dispatcher.shared,
+        )
+        .contains(&id)
+    );
     watched
         .store
-        .append_event(id, "merge.overlap_done", &json!({"reason": "merged"}))
+        .wait_set(id, &Waiting::new(Reason::LaneCap).on(host.clone()))
         .unwrap();
+    let waits = watched.store.open_waits().unwrap();
+    assert!(waits.iter().any(|wait| wait.ticket == id
+        && wait.reason == "lane_cap"
+        && wait.host.as_deref() == Some(&host)));
+    watch_after(&mut watched, 46);
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+}
+
+/// t-2774: a lane wait on a host that is not connected is no lane wait of a
+/// full host, so the ticket stalls as before.
+#[test]
+fn a_lane_wait_on_a_disconnected_host_still_stalls() {
+    use crate::store::{Reason, Waiting};
+    let dir = TempDir::new("disp", "watch-disconnected-lane-wait");
+    let mut config = crate::config::testing::parse(
+        &crate::config::testing::team_alerts(&crate::config::testing::full("yard.db")),
+        dir.path(),
+    )
+    .unwrap();
+    let host = config.hosts.keys().next().unwrap().clone();
+    config.hosts.get_mut(&host).unwrap().worker_token = Some(std::path::PathBuf::from("token"));
+    let mut watched = Watched::with(config, "watch-disconnected-lane-wait");
+    let id = green(&mut watched);
+    assert!(!crate::dispatcher::hosts::connected(
+        &watched.dispatcher.config,
+        &watched.dispatcher.shared,
+        &host,
+    ));
+    watched
+        .store
+        .wait_set(id, &Waiting::new(Reason::LaneCap).on(host.clone()))
+        .unwrap();
+    watch_after(&mut watched, 46);
+    assert!(watched.open().contains(&format!("stall:{id}")));
+}
+
+/// t-2774: a lane wait on a full connected host is not a stall; once a lane
+/// frees, the window counts from then, so a ticket not picked up is stalled.
+#[test]
+fn a_lane_wait_stalls_once_a_freed_lane_has_been_idle_the_window() {
+    use crate::store::{Reason, Waiting};
+    let (mut watched, _dir) = Watched::new("watch-freed-lane-wait");
+    let id = green(&mut watched);
+    let host = watched
+        .dispatcher
+        .config
+        .hosts
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    watched.store.set_job_cap(&host, 1).unwrap();
+    let ask = crate::service::gate::JobAsk {
+        ticket: None,
+        repo: "other".to_string(),
+        fix: false,
+    };
+    watched
+        .dispatcher
+        .shared
+        .slots(&host)
+        .reserve_job("held", None, ask);
+    watched
+        .store
+        .wait_set(id, &Waiting::new(Reason::LaneCap).on(host.clone()))
+        .unwrap();
+    watch_after(&mut watched, 46);
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+    watched.dispatcher.shared.slots(&host).free_key("held");
+    // The pass that sees the lane free starts its window.
+    watch_after(&mut watched, 0);
     watch_after(&mut watched, 44);
     assert!(!watched.open().contains(&format!("stall:{id}")));
     watch_after(&mut watched, 2);
     assert!(watched.open().contains(&format!("stall:{id}")));
+}
+
+/// t-1383: an overlap wait stays open while the ticket's stored wait is
+/// `lane_cap`, its host full: still no stall.
+#[test]
+fn an_open_overlap_on_a_lane_cap_wait_is_not_a_stall() {
+    use crate::store::{Reason, Waiting};
+    for stored_wait in [true, false] {
+        let (mut watched, _dir) = Watched::new(&format!("watch-overlap-lane-cap-{stored_wait}"));
+        let id = green(&mut watched);
+        watched
+            .store
+            .append_event(
+                id,
+                "merge.overlap_wait",
+                &json!({"behind": "t-99", "files": ["src/x"]}),
+            )
+            .unwrap();
+        if stored_wait {
+            watched
+                .store
+                .wait_set(id, &Waiting::new(Reason::LaneCap).cause("unplaced"))
+                .unwrap();
+        }
+        watch_after(&mut watched, 46);
+        assert!(!watched.open().contains(&format!("stall:{id}")));
+        // The overlap ends: the ticket waits on a lane alone, and stalls after
+        // 45 quiet minutes as before.
+        watched
+            .store
+            .append_event(id, "merge.overlap_done", &json!({"reason": "merged"}))
+            .unwrap();
+        watch_after(&mut watched, 44);
+        assert!(!watched.open().contains(&format!("stall:{id}")));
+        watch_after(&mut watched, 2);
+        assert!(watched.open().contains(&format!("stall:{id}")));
+    }
 }
 
 /// t-1383: a running job that is quiet past the limit stalls, whether its
@@ -776,8 +922,12 @@ fn a_quiet_running_job_stalls_during_an_overlap_wait_and_after_it() {
 #[test]
 fn a_merge_hold_on_a_lane_cap_wait_is_quiet_only_with_the_merge_next() {
     use crate::store::{Reason, Waiting};
-    for at_merge in [true, false] {
-        let (mut watched, _dir) = Watched::new(&format!("watch-hold-lane-cap-{at_merge}"));
+    for (at_merge, reason) in [
+        (true, Reason::LaneCap),
+        (true, Reason::Outranked),
+        (false, Reason::LaneCap),
+    ] {
+        let (mut watched, _dir) = Watched::new(&format!("watch-hold-{at_merge}-{reason:?}"));
         let id = ticket(&watched.store, "a", &[]).id;
         let mut record = vec![
             (
@@ -809,7 +959,7 @@ fn a_merge_hold_on_a_lane_cap_wait_is_quiet_only_with_the_merge_next() {
             .unwrap();
         watched
             .store
-            .wait_set(id, &Waiting::new(Reason::LaneCap).cause("unplaced"))
+            .wait_set(id, &Waiting::new(reason).cause("unplaced"))
             .unwrap();
         watch_after(&mut watched, 46);
         assert_eq!(
@@ -818,6 +968,48 @@ fn a_merge_hold_on_a_lane_cap_wait_is_quiet_only_with_the_merge_next() {
             "{at_merge}"
         );
     }
+}
+
+/// An open blocker holds a merge despite a lane-cap wait, but not forever.
+#[test]
+fn a_blocked_merge_on_a_lane_cap_wait_is_quiet_until_the_blocker_ends() {
+    use crate::store::{Reason, Waiting};
+    let (mut watched, _dir) = Watched::new("watch-blocker-lane-cap");
+    let id = ticket(&watched.store, "a", &[]).id;
+    let blocker = ticket(&watched.store, "blocker", &[]).id;
+    for (name, payload) in [
+        (
+            "claim.done",
+            json!({"holder": "run@m1", "worktree": {"path": "worktrees/t-1", "branch": "yard/t-1"}}),
+        ),
+        ("questions.done", json!({"job": 1, "questions": []})),
+        ("build.done", json!({"job": 2, "commit": "c1"})),
+        ("check.done", json!({"job": 3, "commit": "c1"})),
+        ("push.done", json!({"commit": "c1"})),
+        ("open_pr.done", json!({"pr": 1})),
+        ("wait_ci.done", json!({"commit": "c1"})),
+        (
+            "review.done",
+            json!({"job": 4, "review": 4, "commit": "c1", "findings": [], "kind": "code"}),
+        ),
+        (
+            "review.done",
+            json!({"job": 5, "review": 5, "commit": "c1", "findings": [], "kind": "behaviour"}),
+        ),
+    ] {
+        watched.store.append_event(id, name, &payload).unwrap();
+    }
+    watched.tick_after(0);
+    watched.store.block(id, blocker).unwrap();
+    watched
+        .store
+        .wait_set(id, &Waiting::new(Reason::LaneCap).cause("unplaced"))
+        .unwrap();
+    watch_after(&mut watched, 46);
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+    watched.store.unblock(id, blocker).unwrap();
+    watch_after(&mut watched, 46);
+    assert!(watched.open().contains(&format!("stall:{id}")));
 }
 
 /// t-1227 (P-9609): a green ticket waiting only on a second review's

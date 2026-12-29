@@ -312,7 +312,6 @@ fn waking(store: Store, wake_on: &[&str]) -> Store {
         crate::store::Activating {
             wake_on: wake_on.iter().map(|word| word.to_string()).collect(),
             max_parallel: 3,
-            max_minutes: 30,
             max_tokens_per_day: Some(1_000_000),
             improve_every_hours: 0,
             always_max_bytes: 8000,

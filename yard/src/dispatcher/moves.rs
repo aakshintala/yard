@@ -8,7 +8,7 @@ use super::*;
 use crate::store::LaneMove;
 
 /// The wait row's `detail` of a ticket a move would give work up for.
-pub const NO_SAVE: &str = "not moved: no save after the last job";
+pub(crate) const NO_SAVE: &str = "not moved: no save after the last job";
 
 /// What one pass reads once: the tickets taking a lane, and those waiting
 /// to, per host. A move updates it, so each lane is counted once.
@@ -354,6 +354,7 @@ impl Dispatcher {
                 || !connected(config, shared, host)
                 || awaiting.contains(host)
                 || !serves(config, shared, host, &ticket.repo)
+                || super::own_work::has_own_work(store, config, shared, ticket, host)?
                 || mark_bars(config, shared, ticket, host, false).is_some()
                 || shared.slots(host).unread()
                 || shared.slots(host).past_a_limit().is_some()

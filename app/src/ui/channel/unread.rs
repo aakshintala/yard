@@ -11,7 +11,7 @@ use crate::client::topics::{self, Row};
 impl Channel {
     /// The loaded threads that are unread, in the order drawn: the rows, and in a Direct
     /// conversation each message with an unread thread, by its time (D-998-1).
-    pub fn unseen(&self) -> Vec<u64> {
+    pub(crate) fn unseen(&self) -> Vec<u64> {
         let mut ids: Vec<u64> = self
             .rows
             .iter()
@@ -39,7 +39,7 @@ impl Channel {
 
     /// Every unread thread in the channel, loaded or not: it moves only when a thread is read or
     /// a post arrives, never with scrolling or with a page of older threads loading.
-    pub fn unread(&self) -> usize {
+    pub(crate) fn unread(&self) -> usize {
         self.count as usize
     }
 
@@ -183,6 +183,13 @@ pub(in crate::ui) fn seek(st: &mut State, tx: &mut Tx) -> bool {
     let Some(c) = find(st) else {
         return false;
     };
+    // A link to a post goes to it, not to where the page was left.
+    if c.goto.is_some() {
+        c.restore = None;
+    }
+    if c.restore.is_some() {
+        return super::visit::scroll(st, tx);
+    }
     if let Some(due) = c.seek_due.filter(|_| !c.seek_scrolled()) {
         if now < due {
             tx.wake_at(due);
@@ -195,8 +202,13 @@ pub(in crate::ui) fn seek(st: &mut State, tx: &mut Tx) -> bool {
         if !matches!(c.read, Read::Ready) || c.laid < 2 {
             return false;
         }
+        let found = c.messages.iter().any(|m| m.id == post);
+        // A post that arrived since the page was kept is in the read that is out.
+        if !found && c.fresh.is_some() {
+            return false;
+        }
         c.goto = None;
-        if c.messages.iter().any(|m| m.id == post) {
+        if found {
             tx.scroll_into_view(format!("message-{post}"));
             return true;
         }
@@ -239,7 +251,8 @@ pub(in crate::ui) fn dwell(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     let Some(c) = find(st) else {
         return false;
     };
-    let view = c.view.filter(|_| shown && matches!(c.read, Read::Ready));
+    let placed = c.restore.is_none();
+    let view = c.view.filter(|_| shown && placed && matches!(c.read, Read::Ready));
     let on_screen: Vec<u64> = c
         .rows
         .iter()

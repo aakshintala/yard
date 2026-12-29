@@ -13,24 +13,23 @@ use serde_json::{Value, json};
 use super::{Store, StoreError};
 use crate::types::Timestamp;
 
-/// The name admin's values are stored under.
-pub const ADMIN: &str = "admin";
+pub(crate) use crate::ticket_state::values::ADMIN;
 
 /// Whether a value `by` set is held: admin's, or the owner's from the
 /// console, which a role cannot change and admin and the owner can.
-pub fn holds(by: &str) -> bool {
+pub(crate) fn holds(by: &str) -> bool {
     by == ADMIN || by == super::OWNER
 }
 
 /// One stored value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SettingRow {
-    pub key: String,
+    pub(crate) key: String,
     /// The value as TOML text.
-    pub value: String,
-    pub by: String,
-    pub why: String,
-    pub at: Timestamp,
+    pub(crate) value: String,
+    pub(crate) by: String,
+    pub(crate) why: String,
+    pub(crate) at: Timestamp,
     /// Why the file no longer allows the value, when start found so; the
     /// file's value is in force instead.
     pub ignored: Option<String>,
@@ -39,10 +38,10 @@ pub struct SettingRow {
 /// One store-wide settings event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SettingEvent {
-    pub seq: i64,
+    pub(crate) seq: i64,
     pub name: String,
     pub payload: Value,
-    pub at: Timestamp,
+    pub(crate) at: Timestamp,
 }
 
 impl Store {
@@ -73,7 +72,8 @@ impl Store {
     /// admin or the owner. `check` is given
     /// the rows as they would be after the change and refuses with the
     /// reason; inside the transaction, so nothing is written when it does.
-    pub fn set_setting(
+    #[cfg(test)]
+    pub(crate) fn set_setting(
         &self,
         key: &str,
         value: Option<&str>,
@@ -85,7 +85,8 @@ impl Store {
     }
 
     /// As `set_setting`, also protecting values set by the configured chief.
-    pub fn set_setting_with_chief(
+    #[cfg(test)]
+    pub(crate) fn set_setting_with_chief(
         &self,
         key: &str,
         value: Option<&str>,
@@ -98,7 +99,7 @@ impl Store {
     }
 
     /// As `set_setting_with_chief`, recording the decision beside the value.
-    pub fn set_setting_approved(
+    pub(crate) fn set_setting_approved(
         &self,
         key: &str,
         value: Option<&str>,
@@ -144,7 +145,7 @@ impl Store {
     /// The checks of [`Store::set_setting_with_chief`], writing nothing:
     /// the lock, then `check` on the rows as they would be. Gives the row
     /// as it is now and the time the change would be at.
-    pub fn try_setting(
+    pub(crate) fn try_setting(
         &self,
         key: &str,
         value: Option<&str>,
@@ -211,7 +212,7 @@ impl Store {
     /// `setting.ignored` {`key`, `value`, `reason`} once: a value already
     /// marked for the same reason is left alone. Returns whether it was
     /// newly marked.
-    pub fn ignore_setting(&self, key: &str, reason: &str) -> Result<bool, StoreError> {
+    pub(crate) fn ignore_setting(&self, key: &str, reason: &str) -> Result<bool, StoreError> {
         self.joined(|| {
             let row: Option<(String, Option<String>)> = self
                 .conn
@@ -244,15 +245,10 @@ impl Store {
     }
 
     /// Use `key`'s value again: the file allows it once more.
-    pub fn use_setting(&self, key: &str) -> Result<(), StoreError> {
+    pub(crate) fn use_setting(&self, key: &str) -> Result<(), StoreError> {
         self.conn
             .execute("UPDATE settings SET ignored = NULL WHERE key = ?1", [key])?;
         Ok(())
-    }
-
-    /// `[alerts]` as this store routes it now.
-    pub fn alerts(&self) -> &crate::config::Alerts {
-        &self.routing.alerts
     }
 
     /// The routing this store was opened with.

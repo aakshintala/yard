@@ -40,7 +40,7 @@ pub enum EndReason {
 
 impl EndReason {
     /// Whether an activation that ended so is started once more.
-    pub fn retried(self) -> bool {
+    pub(crate) fn retried(self) -> bool {
         matches!(
             self,
             EndReason::Unsettled
@@ -57,17 +57,17 @@ impl EndReason {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Declared {
     /// `settled` or `waiting`.
-    pub end: EndReason,
+    pub(crate) end: EndReason,
     /// The name it waits on, for `waiting`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub on: Option<String>,
+    pub(crate) on: Option<String>,
     /// Its `--why` line.
-    pub why: String,
-    pub at: Timestamp,
+    pub(crate) why: String,
+    pub(crate) at: Timestamp,
     /// The post `yard topic pass` was made on, when the declaration is a
     /// pass (D-1142-1; an alias of `--settled`).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub post: Option<i64>,
+    pub(crate) post: Option<i64>,
 }
 
 /// What `yard activation end` declares.
@@ -104,28 +104,28 @@ pub enum Exit {
 pub struct Ended {
     pub log: Option<String>,
     /// Last stderr line, read by the local activation runner for the host hold.
-    pub startup_error: Option<String>,
+    pub(crate) startup_error: Option<String>,
     /// The job's reported total; None when it reported none.
     pub tokens: Option<u64>,
-    pub tokens_in: Option<u64>,
-    pub tokens_out: Option<u64>,
-    pub cache_read: Option<u64>,
-    pub cache_write: Option<u64>,
+    pub(crate) tokens_in: Option<u64>,
+    pub(crate) tokens_out: Option<u64>,
+    pub(crate) cache_read: Option<u64>,
+    pub(crate) cache_write: Option<u64>,
     /// The job's wall time as its record gives it.
-    pub wall_ms: Option<u64>,
-    pub cost_usd: Option<f64>,
+    pub(crate) wall_ms: Option<u64>,
+    pub(crate) cost_usd: Option<f64>,
     /// Whether `cost_usd` is the harness session's total so far (P-467).
-    pub cost_per_session: Option<bool>,
+    pub(crate) cost_per_session: Option<bool>,
     /// The context in tokens the job's newest turn read (section 10).
-    pub last_context: Option<u64>,
+    pub(crate) last_context: Option<u64>,
     /// How many of its owner messages, counted from the last, the session
     /// was not seen to take; None when the job did not say.
-    pub owner_unread: Option<u32>,
+    pub(crate) owner_unread: Option<u32>,
     /// How the job's harness ended when not well, as `Usage::failure` says.
-    pub failure: Option<String>,
+    pub(crate) failure: Option<String>,
     /// When one shell command first failed twice with the same error text,
     /// in milliseconds since the epoch.
-    pub repeated_error_at: Option<i64>,
+    pub(crate) repeated_error_at: Option<i64>,
 }
 
 // A cost is read from JSON, which has no NaN.
@@ -135,13 +135,13 @@ impl Store {
     /// `yard activation hand-up` (D-1777-1 point 3): running activation
     /// `id` leaves its subject to the normal model, which follows its clean
     /// exit. Refused from a run already on it.
-    pub fn hand_up_activation(&self, id: i64, why: &str) -> Result<(), StoreError> {
+    pub(crate) fn hand_up_activation(&self, id: i64, why: &str) -> Result<(), StoreError> {
         self.hand_up(id, why, false)
     }
 
     /// [`Store::hand_up_activation`] for an earlier answer the owner said
     /// was wrong (`--corrected`).
-    pub fn hand_up_corrected(&self, id: i64, why: &str) -> Result<(), StoreError> {
+    pub(crate) fn hand_up_corrected(&self, id: i64, why: &str) -> Result<(), StoreError> {
         self.hand_up(id, why, true)
     }
 
@@ -181,6 +181,12 @@ impl Store {
                 "A-{id} is on your role's normal model: decide it here"
             ));
         }
+        if self.run_picked(id)? {
+            return refused(format!(
+                "the owner picked this model for this thread: answer what you can and say in \
+                 your reply that the rest needs Opus (A-{id} does not hand up)"
+            ));
+        }
         Ok(why.to_string())
     }
 
@@ -191,7 +197,7 @@ impl Store {
     /// whose cause yardd closes, another alert not ended, or a commitment
     /// not done or dropped; an improve run settles by its report.
     /// `--waiting-on` names a configured role or the owner.
-    pub fn declare_activation_end(
+    pub(crate) fn declare_activation_end(
         &self,
         id: i64,
         declare: &Declare,
@@ -412,7 +418,7 @@ impl Store {
     /// `crate::activations`); a second in a row alerts `owner` instead. A `stopped` end starts
     /// nothing. Another end with a new event on the subject while it ran
     /// queues a new activation.
-    pub fn end_activation(
+    pub(crate) fn end_activation(
         &self,
         id: i64,
         exit: Exit,
@@ -550,7 +556,7 @@ impl Store {
         self.record_move_of_ended_run(id, ended.repeated_error_at)?;
         self.move_on_trouble(&row, reason, ended)?;
         let hand = self.hand_over(id)?;
-        if hand.moves() {
+        if hand.forces_normal() {
             self.move_session_to_normal(id)?;
         }
         // Ordinary batches return their members to a later sweep. A failed
@@ -751,6 +757,7 @@ impl Store {
         if reason == EndReason::Stopped
             || !self.hand_over(id)?.wake_model
             || self.owner_thread_of(id)?.is_none()
+            || self.run_picked(id)?
         {
             return Ok(());
         }

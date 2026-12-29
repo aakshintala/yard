@@ -2,16 +2,18 @@
 //! section 10, "The model of a session"): the wake's key, the session's
 //! stored one, and the owner's words the prompt gives for the first time.
 //!
-//! Holds: The rules for models by wake reason.
+//! Holds: The rules for models by wake reason, and by the owner's pick.
 //!
 //! Edit it for: Which `wake_models` entry a wake takes, or when a session
 //! moves to the role's `model`. What the store keeps for it is in
 //! `store/wake_models.rs`.
 
+use std::borrow::Cow;
+
 use crate::brief::Owners;
 use crate::config::{Model, Role};
 use crate::store::{
-    Activation, PostKind, Store, StoreError, Subject, SubjectKind, SweepItem, Wake,
+    Activation, PostKind, RunPicks, Store, StoreError, Subject, SubjectKind, SweepItem, Wake,
 };
 use crate::types::Tier;
 
@@ -22,14 +24,17 @@ pub(super) const NORMAL: &str = "normal";
 /// entry.
 pub(super) const OWNER_THREAD: &str = "owner.";
 
+/// The key of a session on a cheaper model the owner picked.
+pub(super) const PICKED: &str = "owner.pick";
+
 /// The model a run starts on and the key its session holds from then on.
 pub(super) struct Choice<'a> {
-    pub model: &'a Model,
-    pub key: String,
+    pub(crate) model: Cow<'a, Model>,
+    pub(crate) key: String,
     /// The root of the owner's thread, when its rules picked the model.
-    pub thread: Option<i64>,
+    pub(crate) thread: Option<i64>,
     /// Those rules picked the normal model for work that needs it.
-    pub required: bool,
+    pub(crate) required: bool,
 }
 
 /// The choice for `row`. Its session's key is that of the first of
@@ -44,43 +49,41 @@ pub(super) fn choose<'a>(
     normal: &'a Model,
 ) -> Result<Choice<'a>, String> {
     let on_normal = || Choice {
-        model: normal,
+        model: Cow::Borrowed(normal),
         key: NORMAL.to_string(),
         thread: None,
         required: false,
     };
     let session_key = session_key(store, sessions).map_err(|error| error.to_string())?;
     let session_key = session_key.as_deref();
-    // A run that takes over from a cheaper one is the normal model's.
-    let handed = store
-        .hand_over(row.id)
-        .map_err(|error| error.to_string())?
-        .handed_from;
+    // A run that takes over from a cheaper one is the normal model's, unless
+    // it follows a changed pick.
+    let handed = forced_from(store, row.id).map_err(|error| error.to_string())?;
     let on_thread_entry = session_key.is_some_and(|key| key.starts_with(OWNER_THREAD));
     if (role.owner_threads.is_some() || on_thread_entry)
         && let Some(root) = thread_of(store, row, subject)?
     {
-        let required = handed.is_none() && needs_normal(store, row, subject)?;
-        let entry = match handed.is_some() || required {
-            true => None,
-            false => {
+        let (pick, effort) = match &role.owner_threads {
+            Some(_) => store.thread_pick(root).map_err(|error| error.to_string())?,
+            None => ("auto".into(), "auto".into()),
+        };
+        let auto = pick == "auto";
+        let required = auto && handed.is_none() && needs_normal(store, row, subject)?;
+        let entry = match auto {
+            false => picked_entry(role, &pick, normal),
+            true if handed.is_some() || required => None,
+            true => {
                 let session = (row.session_id, row.id);
                 thread_entry(store, role, &row.role, session, root, session_key, normal)
                     .map_err(|error| error.to_string())?
             }
         };
-        let choice = match entry {
-            Some((model, key)) => Choice {
-                model,
-                key,
-                ..on_normal()
-            },
-            None => on_normal(),
-        };
+        let (model, key) = entry.unwrap_or_else(|| (normal, NORMAL.to_string()));
         return Ok(Choice {
+            model: at_effort(model, &effort),
+            key,
             thread: Some(root),
             required,
-            ..choice
         });
     }
     if on_thread_entry {
@@ -97,7 +100,7 @@ pub(super) fn choose<'a>(
     if let (Some(Wake::Sweep), Some(batch)) = (subject.wake, subject.id) {
         return Ok(match part_choice(store, role, &row.role, batch, normal)? {
             Some((model, _)) => Choice {
-                model,
+                model: Cow::Borrowed(model),
                 key: wake,
                 ..on_normal()
             },
@@ -111,11 +114,84 @@ pub(super) fn choose<'a>(
     let key = session_key.map_or(wake, str::to_string);
     Ok(match cheaper(role, &key, normal) {
         Some(model) => Choice {
-            model,
+            model: Cow::Borrowed(model),
             key,
             ..on_normal()
         },
         None => on_normal(),
+    })
+}
+
+/// The run `id` takes over from, when that makes it the normal model's.
+pub(super) fn forced_from(store: &Store, id: i64) -> Result<Option<i64>, StoreError> {
+    let Some(from) = store.hand_over(id)?.handed_from else {
+        return Ok(None);
+    };
+    let before = store.hand_over(from)?;
+    Ok((!before.repick || before.forces_normal()).then_some(from))
+}
+
+/// The entry the owner's pick `pick` names and its session key, none for
+/// the normal model: `opus`, or a pick the role has no entry for.
+fn picked_entry<'a>(role: &'a Role, pick: &str, normal: &Model) -> Option<(&'a Model, String)> {
+    entry_model(role, pick, normal).map(|model| (model, PICKED.to_string()))
+}
+
+/// The model of the owner-thread entry `name`, when it is set and is not
+/// `normal`.
+fn entry_model<'a>(role: &'a Role, name: &str, normal: &Model) -> Option<&'a Model> {
+    role.owner_threads
+        .as_ref()?
+        .entries()
+        .find(|(key, _)| *key == name)
+        .and_then(|(_, step)| step.get(Tier::Normal).first())
+        .filter(|model| model.recorded() != normal.recorded())
+}
+
+/// `model` at the picked `effort`: an entry with none takes no pick.
+fn at_effort<'a>(model: &'a Model, effort: &str) -> Cow<'a, Model> {
+    match effort != "auto" && model.effort.is_some() {
+        true => Cow::Owned(Model {
+            effort: Some(effort.to_string()),
+            ..model.clone()
+        }),
+        false => Cow::Borrowed(model),
+    }
+}
+
+/// What run `row` of the covered thread of `root` keeps of the picks, to
+/// compare a later one with.
+pub(super) fn run_picks(
+    store: &Store,
+    role: &Role,
+    row: &Activation,
+    root: i64,
+    sessions: [Option<i64>; 2],
+    normal: &Model,
+) -> Result<RunPicks, StoreError> {
+    let entry = |name| entry_model(role, name, normal).map(Model::recorded);
+    let picked = store.thread_pick(root)?.0 != "auto";
+    // After a picked run, `auto` goes on from `start`.
+    let key = match picked {
+        true => Some(PICKED.to_string()),
+        false => session_key(store, sessions)?,
+    };
+    let session = (row.session_id, row.id);
+    let auto = thread_entry(
+        store,
+        role,
+        &row.role,
+        session,
+        root,
+        key.as_deref(),
+        normal,
+    )?;
+    Ok(RunPicks {
+        opus: normal.recorded(),
+        haiku: entry("haiku"),
+        sonnet: entry("sonnet"),
+        auto: auto.map_or(normal, |(model, _)| model).recorded(),
+        picked,
     })
 }
 
@@ -165,23 +241,18 @@ fn thread_entry<'a>(
         return Ok(None);
     }
     let entry = match session_key {
-        Some(key) => key.strip_prefix(OWNER_THREAD),
-        None => {
+        Some(key) if key != PICKED => key.strip_prefix(OWNER_THREAD),
+        // A thread that has run on the normal model stays on it.
+        _ => {
             let existing = match session {
                 Some(session) => store.session_predates_owner_threads(session, run)?,
                 None => false,
             };
-            (!existing).then_some(setting.start.as_str())
+            (!existing && !store.thread_ran_normal(name, root)?).then_some(setting.start.as_str())
         }
     };
     Ok(entry.and_then(|name| {
-        setting
-            .entries()
-            .into_iter()
-            .find(|(key, _)| *key == name)
-            .and_then(|(_, step)| step.get(Tier::Normal).first())
-            .filter(|model| model.recorded() != normal.recorded())
-            .map(|model| (model, format!("{OWNER_THREAD}{name}")))
+        entry_model(role, name, normal).map(|model| (model, format!("{OWNER_THREAD}{name}")))
     }))
 }
 
@@ -195,7 +266,15 @@ pub(crate) fn next_thread_model<'a>(
     root: i64,
     session: Option<i64>,
     normal: &'a Model,
-) -> Result<&'a Model, StoreError> {
+) -> Result<Cow<'a, Model>, StoreError> {
+    let (pick, effort) = match &role.owner_threads {
+        Some(_) => store.thread_pick(root)?,
+        None => ("auto".into(), "auto".into()),
+    };
+    if pick != "auto" {
+        let model = picked_entry(role, &pick, normal).map_or(normal, |(model, _)| model);
+        return Ok(at_effort(model, &effort));
+    }
     let key = session_key(store, [session, None])?;
     // No run has id 0: every run of the session counts as an earlier one.
     let entry = thread_entry(
@@ -207,7 +286,7 @@ pub(crate) fn next_thread_model<'a>(
         key.as_deref(),
         normal,
     )?;
-    Ok(entry.map_or(normal, |(model, _)| model))
+    Ok(at_effort(entry.map_or(normal, |(model, _)| model), &effort))
 }
 
 /// The model of the entry `key`, when it is set and is not `normal`.

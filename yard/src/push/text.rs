@@ -9,7 +9,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use crate::store::{FileKind, FileRow, Post, PostKind, QuestionBody};
 
 /// The message is cut to this many bytes, its "…" included.
-pub const TEXT_MAX_BYTES: usize = 400;
+pub(crate) const TEXT_MAX_BYTES: usize = 400;
 
 /// What a post holds beside words, when it matters which came first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +23,7 @@ enum Block {
 /// for any other post its words. With no words: its files by name, else
 /// "Code" or "Table", whichever comes first. Empty when nothing is left.
 /// Cut to [`TEXT_MAX_BYTES`].
-pub fn of(post: &Post, files: &[FileRow]) -> String {
+pub(crate) fn of(post: &Post, files: &[FileRow]) -> String {
     let asked = (post.kind == PostKind::Question)
         .then(|| QuestionBody::parse(&post.body).ok())
         .flatten()
@@ -55,7 +55,7 @@ pub fn of(post: &Post, files: &[FileRow]) -> String {
 
 /// `markdown` as plain words on one line: no Markdown marks, link targets,
 /// code blocks or tables, and line breaks as spaces.
-pub fn plain(markdown: &str) -> String {
+pub(crate) fn plain(markdown: &str) -> String {
     read(markdown).0
 }
 
@@ -144,7 +144,7 @@ fn unnamed_picture(file: &FileRow) -> bool {
 /// `text` cut to at most `max` bytes on a word, ending "…" when cut. A
 /// single word over the limit is cut at a character's edge. Empty when `max`
 /// has no room for a character and the "…".
-pub fn cut_words(text: &str, max: usize) -> String {
+pub(crate) fn cut_words(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_string();
     }

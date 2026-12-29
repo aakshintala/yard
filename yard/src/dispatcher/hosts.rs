@@ -307,6 +307,22 @@ pub fn only_marked_hosts(config: &Config, shared: &Shared) -> BTreeSet<String> {
         .collect()
 }
 
+/// The host an unplaced capacity wait can be charged to. Availability and
+/// free lanes do not restrict a ticket: only its mark and admission rules do.
+pub(super) fn sole_host(config: &Config, shared: &Shared, ticket: &Ticket) -> Option<String> {
+    if let Some(host) = &ticket.host_mark {
+        return Some(host.clone());
+    }
+    let rule = kind_rule(config, ticket);
+    let mut eligible = config.host_order().into_iter().filter(|host| {
+        serves(config, shared, host, &ticket.repo)
+            && rule.admits(kinds::host_kind(config, shared, host))
+            && mark_bars(config, shared, ticket, host, false).is_none()
+    });
+    let host = eligible.next()?.clone();
+    eligible.next().is_none().then_some(host)
+}
+
 /// Why a ticket marked for `marked` is not placed there, as `yard status`
 /// and `yard ticket show` print it: "held for host <name>: <reason>".
 fn held_for(
@@ -588,6 +604,7 @@ pub fn placement(
     // The best of the hosts of a kind the rule spares for labelled tickets.
     let mut spared: Option<(HostRank, String)> = None;
     let mut barred = false;
+    let mut own_work = Vec::new();
     // The best of the hosts past a guard, which are offered no ticket.
     let mut guarded: Option<(i64, String, Limit, String)> = None;
     // A connected worker that has sent no reading of its host yet.
@@ -664,6 +681,13 @@ pub fn placement(
             }
             continue;
         }
+        if placed_on.is_none()
+            && score > 0
+            && super::own_work::has_own_work(store, config, shared, ticket, host)?
+        {
+            own_work.push(host.clone());
+            continue;
+        }
         let pick = match rule.spares(kind) {
             true => &mut spared,
             false => &mut best,
@@ -682,6 +706,9 @@ pub fn placement(
             .is_none_or(|((.., most), _)| *most < 2 && score > most)
     {
         best = spared;
+    }
+    if !own_work.is_empty() && best.as_ref().is_none_or(|((.., score), _)| *score <= 0) {
+        return Ok(Err(Unplaced::OwnWork { hosts: own_work }));
     }
     let guarded_any = guarded.is_some();
     // A host past a guard that would have taken the ticket, where no other
@@ -812,13 +839,13 @@ pub(super) fn repo_lanes(in_flight: &[(String, Ticket)], host: &str, repo: &str)
 /// limit new starts).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenPrs {
-    pub open: usize,
-    pub limit: u32,
+    pub(crate) open: usize,
+    pub(crate) limit: u32,
 }
 
 impl OpenPrs {
     /// Whether no unstarted ticket of the repo may start.
-    pub fn full(self) -> bool {
+    pub(crate) fn full(self) -> bool {
         self.open >= self.limit as usize
     }
 }
@@ -835,6 +862,9 @@ pub fn open_prs(
         if connected(config, shared, host) && serves(config, shared, host, repo) {
             limit += caps(store, config, shared, host)?.lanes;
         }
+    }
+    if let Some(cap) = config.repos.get(repo).and_then(|repo| repo.open_pr_limit) {
+        limit = limit.min(cap);
     }
     Ok(OpenPrs {
         open: store.open_ticket_prs(repo)?,

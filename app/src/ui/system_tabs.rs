@@ -80,11 +80,11 @@ impl Tab {
 /// and coming back (D-1541-1).
 #[derive(Clone, Copy, Default)]
 pub(super) struct Kept {
-    pub tab: Tab,
+    pub(crate) tab: Tab,
     /// Work's "Rounds and waits" fold.
-    pub rounds_open: bool,
+    pub(crate) rounds_open: bool,
     /// Machines' "Check times by repo" fold.
-    pub checks_open: bool,
+    pub(crate) checks_open: bool,
 }
 
 impl Kept {

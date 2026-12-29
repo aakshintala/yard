@@ -29,8 +29,9 @@
 //!   in those refused. A refused one is closed unanswered and counted in the
 //!   record's `/yard/sendsRefused`.
 //!
-//! The harness's own error or limit message goes to `stderr` as it is, and
-//! to the `end` event with its secrets removed: unredacted text is never
+//! The harness's own error or limit message goes to `stderr` with secrets
+//! removed, as does its final record. Each decoded JSON string is scrubbed.
+//! The `end` event also has its secrets removed: unredacted text is never
 //! written to the other files.
 //!
 //! - `token`: on a harness that does not carry the job's environment
@@ -92,22 +93,22 @@ use super::supervise::{self, LOST, STOPPED, TIMED_OUT};
 use crate::session_log;
 
 /// The file the result is kept in.
-pub const RECORD: &str = "record.json";
+pub(crate) const RECORD: &str = "record.json";
 /// The file the harness's session id is kept in.
-pub const SESSION: &str = "session";
+pub(crate) const SESSION: &str = "session";
 /// The file the run's events are appended to.
-pub const EVENTS: &str = "events.jsonl";
+pub(crate) const EVENTS: &str = "events.jsonl";
 /// The socket the supervisor listens on.
-pub const CTL: &str = "ctl";
+pub(crate) const CTL: &str = "ctl";
 /// The file the lane's token is kept in while a job runs on a harness that
 /// does not carry its environment.
-pub const TOKEN_FILE: &str = "token";
+pub(crate) const TOKEN_FILE: &str = "token";
 /// An activation's fixed part, which Claude Code appends to its system
 /// prompt (`Order::system`).
-pub const SYSTEM_PROMPT: &str = "system.md";
+pub(crate) const SYSTEM_PROMPT: &str = "system.md";
 /// An activation's Claude Code settings, passed with `--settings`
 /// (`Order::auto_mode_settings`).
-pub const SETTINGS: &str = "settings.json";
+pub(crate) const SETTINGS: &str = "settings.json";
 /// Between the stop signal and the kill.
 /// The heading where `ending.md`'s job text starts: the text before it is
 /// the same for every job and goes before the brief (t-1079).
@@ -208,7 +209,7 @@ fn pinned_tools_env(
 /// own user too. With `send_socket` the supervisor listens there as well,
 /// for a worker that cannot enter the job's directory. With `sender_uid` a
 /// `send` on either is taken from that user alone.
-pub fn run(
+pub(crate) fn run(
     dir: &Path,
     lease: Option<(&Path, Duration)>,
     job_timeout: Option<Duration>,
@@ -570,6 +571,11 @@ pub fn run(
         };
         errors.push_str(&format!("In flight: {detail}.\n"));
     }
+    let output_redactor = super::output::Redactor::new(
+        session_log::secret_values(order.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .into_iter()
+            .chain(order.token.iter().map(|token| token.0.clone())),
+    )?;
     // A session that ran to its end, or was stopped idle after it (an idle
     // end writes exit 0 and its handoff decides the job, so yard commits its
     // change as an exited one's), has its change formatted before yard
@@ -584,6 +590,7 @@ pub fn run(
             super::format::FORMAT_TIMEOUT,
             ends_all.then_some(dir),
         ) {
+            let line = output_redactor.text(&line);
             errors.push_str(&format!("\n{line}\n"));
             if let Err(error) = super::format::keep_note(dir, &line) {
                 unwritten.get_or_insert(error);
@@ -604,19 +611,17 @@ pub fn run(
             token.display()
         ));
     }
-    supervise::append(&dir.join("stderr"), &errors)?;
-    supervise::write_atomic(
-        &dir.join(RECORD),
-        &record(
-            &finished,
-            &picked.name,
-            refused.load(Ordering::SeqCst),
-            compactions,
-            last_context,
-            repeated.seen_at,
-        )
-        .to_string(),
-    )?;
+    supervise::append(&dir.join("stderr"), &output_redactor.text(&errors))?;
+    let mut saved_record = record(
+        &finished,
+        &picked.name,
+        refused.load(Ordering::SeqCst),
+        compactions,
+        last_context,
+        repeated.seen_at,
+    );
+    output_redactor.value(&mut saved_record);
+    supervise::write_atomic(&dir.join(RECORD), &saved_record.to_string())?;
     let outcome = json!({"status": finished.status, "ended": ended_name(finished.last.ended),
         "limit": finished.last.limit, "retries": finished.retries});
     let end = log.end(now_ms(), outcome, finished.last.error.as_deref());
@@ -660,13 +665,13 @@ fn same_level(was: Option<&super::live::HarnessOrder>, now: &super::live::Harnes
     })
 }
 
-pub fn limit_note(used: u64, limit: u64) -> String {
+pub(crate) fn limit_note(used: u64, limit: u64) -> String {
     format!("yard: the job used {used} tokens, reaching its limit of {limit}, and was stopped")
 }
 
 /// The message that puts a lane's brief back into its session after the
 /// harness compacted it.
-pub fn restored(brief: &str) -> String {
+pub(crate) fn restored(brief: &str) -> String {
     format!(
         "Your context was just compacted. What follows is put back word for word, since a \
          summary may not paraphrase it. Go on with the work where you were.\n\n{}",
@@ -768,6 +773,12 @@ fn ending(
         };
         set.push((slot_waits::ENV, waits));
     }
+    if let Some(session) = session.filter(|_| fiber_env::has_slot_file(dir)) {
+        set.push((
+            fiber_env::SLOT_ENV,
+            session.join(fiber_env::SLOT_FILE).display().to_string(),
+        ));
+    }
     let program = quote(&yard.display().to_string());
     let (yard_with, env) = match session {
         Some(_) => {
@@ -804,7 +815,11 @@ fn ending(
         "{yard_with} job end <outcome> --job {} --form - <<'EOF'",
         quote(&key)
     );
-    let build = format!("{yard_with} slot run --job {} -- <command>", quote(&key));
+    let build = if session.is_some() && fiber_env::has_slot_file(dir) {
+        format!("{yard_with} slot run -- <command>")
+    } else {
+        format!("{yard_with} slot run --job {} -- <command>", quote(&key))
+    };
     // The template's text before `## Ending this job` is the same for every
     // job; a template with no such heading, such as a repo's own, is all
     // job text.
@@ -833,7 +848,7 @@ fn ending(
 
 /// Remove the token file from the job dir `dir`; there being none is not an
 /// error.
-pub fn remove_token(dir: &Path) -> io::Result<()> {
+pub(crate) fn remove_token(dir: &Path) -> io::Result<()> {
     match fs::remove_file(dir.join(TOKEN_FILE)) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
             #[cfg(test)]
@@ -1010,7 +1025,7 @@ fn record(
 /// `reason` (`docs/design/pipeline.md`, "Why a job failed"): `cut`, `idle`,
 /// `tool_idle`, `limit`, `exit <n>`, `signal` or `harness error`. `None`
 /// for a clean end, and for a record that predates these fields.
-pub fn failure_in(record: &Value) -> Option<String> {
+pub(crate) fn failure_in(record: &Value) -> Option<String> {
     let yard = record.get("yard")?;
     let flag = |name: &str| yard.get(name).and_then(Value::as_bool);
     if cut_in(record) {
@@ -1044,7 +1059,7 @@ fn cut(finished: &Finished) -> bool {
 }
 
 /// Whether `record` says its job's harness process was cut short ([`cut`]).
-pub fn cut_in(record: &Value) -> bool {
+pub(crate) fn cut_in(record: &Value) -> bool {
     record.pointer("/yard/cut").and_then(Value::as_bool) == Some(true)
 }
 
@@ -1161,13 +1176,13 @@ fn serve(stream: UnixStream, handle: &Handle, senders: Senders, refused: &Atomic
 }
 
 /// A message written to a supervisor's socket and not yet answered.
-pub struct Posted(Option<UnixStream>);
+pub(crate) struct Posted(Option<UnixStream>);
 
 /// Write the session of a job the message `text` on its supervisor's socket
 /// `path`. The message is accepted, after every one posted before it, when
 /// this returns; [`Posted::answer`] waits for the word. A job whose
 /// supervisor no longer listens has ended.
-pub fn post(path: &Path, text: &str) -> io::Result<Posted> {
+pub(crate) fn post(path: &Path, text: &str) -> io::Result<Posted> {
     let stream = match UnixStream::connect(path) {
         Ok(stream) => stream,
         Err(error)
@@ -1188,7 +1203,7 @@ pub fn post(path: &Path, text: &str) -> io::Result<Posted> {
 impl Posted {
     /// `sent`, `held` or `ended`. Blocks until the supervisor answers, which
     /// for `sent` is when the model was given the message.
-    pub fn answer(self) -> io::Result<harness::Sent> {
+    pub(crate) fn answer(self) -> io::Result<harness::Sent> {
         let Some(stream) = self.0 else {
             return Ok(harness::Sent::Ended);
         };
@@ -1211,13 +1226,13 @@ impl Posted {
 
 /// Give the session of the job in `dir` a message through its `ctl`, and
 /// return the answer: `sent`, `held` or `ended`.
-pub fn send(dir: &Path, text: &str) -> io::Result<harness::Sent> {
+pub(crate) fn send(dir: &Path, text: &str) -> io::Result<harness::Sent> {
     post(&dir.join(CTL), text)?.answer()
 }
 
 /// Ask the supervisor of the job in `dir` to stop its run. False when it
 /// does not answer.
-pub fn stop(dir: &Path) -> bool {
+pub(crate) fn stop(dir: &Path) -> bool {
     let Ok(stream) = UnixStream::connect(dir.join(CTL)) else {
         return false;
     };
@@ -1230,7 +1245,7 @@ pub fn stop(dir: &Path) -> bool {
 }
 
 /// Input plus output over the turns the job has reported so far.
-pub fn tokens_so_far(dir: &Path) -> Option<u64> {
+pub(crate) fn tokens_so_far(dir: &Path) -> Option<u64> {
     let text = fs::read_to_string(dir.join(EVENTS)).ok()?;
     let mut total = None;
     for line in text.lines() {
@@ -1248,7 +1263,7 @@ pub fn tokens_so_far(dir: &Path) -> Option<u64> {
 /// Every count over the turns the job has reported so far, from its
 /// `usage` events; `None` when it reported none. What a job whose
 /// supervisor died before writing `record.json` used.
-pub fn usage_so_far(dir: &Path) -> Option<harness::Usage> {
+pub(crate) fn usage_so_far(dir: &Path) -> Option<harness::Usage> {
     let text = fs::read_to_string(dir.join(EVENTS)).ok()?;
     let mut total: Option<harness::Usage> = None;
     for line in text.lines() {
@@ -1275,7 +1290,8 @@ pub fn usage_so_far(dir: &Path) -> Option<harness::Usage> {
 /// before the file): nothing more is written, so what the last line has is
 /// the line. One that is not JSON keeps its number as an `unreadable`
 /// event. No file is no lines.
-pub fn read_events(dir: &Path, from: u64, max: u64) -> io::Result<(Vec<Value>, bool)> {
+#[cfg(test)]
+pub(crate) fn read_events(dir: &Path, from: u64, max: u64) -> io::Result<(Vec<Value>, bool)> {
     let (lines, eof, _) = read_events_with_partial(dir, from, max)?;
     Ok((lines, eof))
 }
@@ -1293,7 +1309,7 @@ pub fn read_events_with_partial(
 /// lines from there, reading nothing before `at`. Also returns the byte where
 /// the first line not returned starts. A file now shorter than `at` has no
 /// lines.
-pub fn read_events_at(
+pub(crate) fn read_events_at(
     dir: &Path,
     at: u64,
     skip: u64,
@@ -1351,13 +1367,13 @@ fn read_lines(
 }
 
 /// The result `run` kept, when it has written one.
-pub fn read_record(dir: &Path) -> Option<Value> {
+pub(crate) fn read_record(dir: &Path) -> Option<Value> {
     let text = fs::read_to_string(dir.join(RECORD)).ok()?;
     serde_json::from_str(&text).ok()
 }
 
 /// The session id the job in `dir` ran, when its stream showed one.
-pub fn session(dir: &Path) -> Option<String> {
+pub(crate) fn session(dir: &Path) -> Option<String> {
     let id = fs::read_to_string(dir.join(SESSION)).ok()?;
     let id = id.trim();
     (!id.is_empty()).then(|| id.to_string())
@@ -1797,13 +1813,26 @@ mod tests {
         // A session that has the pairs: plain commands, and the pairs name
         // the job's files through the conversation path.
         let conversation = Path::new("/state/.sessions/first");
+        // A resumed session created before the job-file pair keeps its keyed command.
+        let old = ending(&dir, &env, yard, Some(template), Some(conversation))
+            .unwrap()
+            .unwrap();
+        assert!(
+            old.job
+                .contains("BUILD '/bin/yard' slot run --job 't-1-build-1' -- <command>"),
+            "{}",
+            old.job
+        );
+        assert!(old.env.iter().all(|(name, _)| name != "YARD_SLOT_JOB_FILE"));
+        // A new session records that its environment has the slot job file.
+        fiber_env::lead_to(&dir, None).unwrap();
         let brief = include_str!("../../../briefs/ending.md");
         let Ending { rules, job, env } = ending(&dir, &env, yard, Some(brief), Some(conversation))
             .unwrap()
             .unwrap();
         for command in [
             "\n'/bin/yard' job end <outcome> --job 't-1-build-1' --form - <<'EOF'",
-            "\n'/bin/yard' slot run --job 't-1-build-1' -- <command>",
+            "\n'/bin/yard' slot run -- <command>",
         ] {
             assert!(job.contains(command), "{job}");
         }
@@ -1825,6 +1854,21 @@ mod tests {
             rules.contains("asks you to end this job yourself"),
             "{rules}"
         );
+        let second = dir.with_file_name("t-1-build-2");
+        std::fs::create_dir_all(&second).unwrap();
+        fiber_env::lead_to(&second, Some(&dir)).unwrap();
+        let second_env = |name: &str| match name {
+            "YARD_JOB" => Some("t-1-build-2".to_string()),
+            "YARD_URL" => Some("http://yardd".to_string()),
+            "YARD_TOKEN" => Some("yard_lane_secret".to_string()),
+            "YARD_WORKTREE" => Some("/lane/tree".to_string()),
+            _ => None,
+        };
+        let next = ending(&second, &second_env, yard, Some(brief), Some(conversation))
+            .unwrap()
+            .unwrap();
+        assert!(next.job.contains("\n'/bin/yard' slot run -- <command>"));
+        assert!(next.job.contains("--job 't-1-build-2'"));
         let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
         assert_eq!(
             env,
@@ -1832,6 +1876,7 @@ mod tests {
                 pair("YARD_URL", "http://yardd"),
                 pair("YARD_TOKEN_FILE", "/state/.sessions/first/token"),
                 pair("YARD_WORKTREE", "/lane/tree"),
+                pair("YARD_SLOT_JOB_FILE", "/state/.sessions/first/slot-job"),
                 pair("YARD_TOKEN", ""),
             ]
         );
