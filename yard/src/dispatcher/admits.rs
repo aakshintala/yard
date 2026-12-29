@@ -298,9 +298,13 @@ pub fn admission(
         return Ok(Err(Refusal::Spend { id, host }));
     }
     let mut over = false;
+    let mut kept_slot = false;
     if let Some((why, job, above)) = urgently {
         match urgent::keep_slot(store, config, shared, &ticket, &host, &job)? {
-            urgent::Slot::Kept => over = above,
+            urgent::Slot::Kept => {
+                kept_slot = true;
+                over = above;
+            }
             urgent::Slot::Refused => return Ok(Err(why)),
             urgent::Slot::JobCap => return Ok(Err(Refusal::JobCap { host })),
         }
@@ -323,7 +327,18 @@ pub fn admission(
         .is_some_and(|event| !event.payload["host"].is_null());
     if starting && (over || was_over) {
         let on = over.then_some(&host);
-        store.append_event(id, LANE_OVER_CAP, &json!({ "host": on }))?;
+        if let Err(error) = store.append_event(id, LANE_OVER_CAP, &json!({ "host": on })) {
+            // No pass will run to release an admission whose record failed.
+            // The kept slot may be on the review worker instead of `host`.
+            if kept_slot {
+                shared.slots(&host).drop_unstarted(id);
+                shared.slots(crate::store::REVIEW_WORKER).drop_unstarted(id);
+            }
+            let mut state = shared.lock();
+            state.running.remove(&id);
+            state.on_host.remove(&id);
+            return Err(error);
+        }
     }
     Ok(Ok(host))
 }
