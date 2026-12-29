@@ -16,6 +16,7 @@ use rune_kit::{Button, Kit};
 
 use super::attach::{self, Attached, Target};
 use super::compose::{self, Draft, Named, Names, Saved};
+use super::model_pick::{self, Group};
 use super::{Device, Screen, State, card, home, mac_box, mark, rich};
 use crate::client::ReadError;
 use crate::client::nav::Nav;
@@ -610,6 +611,15 @@ fn keep(st: &mut State) {
     };
 }
 
+/// Picks the model or the effort of the box's next message.
+pub(super) fn set_pick(st: &mut State, group: Group, value: Option<String>) {
+    let Some(c) = find(st) else {
+        return;
+    };
+    c.draft.picked.set(group, value);
+    keep(st);
+}
+
 /// Reads a page of threads: the newest with no `before`, else the page older than it.
 fn load(st: &mut State, before: Option<i64>) {
     let (Some(handle), Some(origin)) = (st.handle.clone(), st.kept()) else {
@@ -1159,8 +1169,21 @@ fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
         send,
         paste,
     };
+    let offer = model_pick::offer_new(&c.draft.sending(&c.names), c.nav.as_ref());
+    let open = device.picking == Some(Target::NewThread);
+    let picker = model_pick::control(
+        Target::NewThread,
+        offer,
+        &c.draft.picked,
+        open,
+        c.sending,
+        device.phone,
+        k,
+    );
     if device.phone {
-        return out.child(super::phone_box::channel(c, chips, hooks, device, k));
+        return out.child(super::phone_box::channel(
+            c, chips, hooks, device, picker, k,
+        ));
     }
     let (sending, checking) = (c.sending, c.checking());
     let field = mac_box::area(
@@ -1188,6 +1211,7 @@ fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
         send,
         sending,
         attach: true,
+        picker,
     };
     out.children(chips)
         .child(mac_box::view(parts, device, k).key("compose"))

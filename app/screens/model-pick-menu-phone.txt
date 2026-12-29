@@ -1,0 +1,46 @@
+thread "" 0 0 390 844 bg=#e0e0e0 ink=#202020
+thread-bar "" 0 0 390 48 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 68 14 48 21 bg=#e0e0e0 ink=#202020
+thread-place "#identities" 124 14 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
+thread-more "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
+thread-posts "" 0 48 390 680 bg=#e0e0e0 ink=#202020
+thread-top "" 16 502 358 16 bg=#e0e0e0 ink=#808080
+- "Wed 2 Dec 2026" 151 530 88 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 54 558 74 20 bg=#e0e0e0 ink=#202020
+- "11:10" 134 562 24 12 bg=#e0e0e0 ink=#808080
+- "· Sonnet" 163 562 43 12 bg=#e0e0e0 ink=#606060
+- "Reply 1" 54 580 320 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 626 29 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 54 615 74 20 bg=#e0e0e0 ink=#202020
+- "11:10" 134 619 24 12 bg=#e0e0e0 ink=#808080
+- "· Opus" 163 619 34 12 bg=#e0e0e0 ink=#606060
+- "Reply 2" 54 637 320 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 682 29 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 54 671 74 20 bg=#e0e0e0 ink=#202020
+- "11:10" 134 675 24 12 bg=#e0e0e0 ink=#808080
+- "Reply 3" 54 693 320 22 bg=#e0e0e0 ink=#202020
+phone-shell "" 16 741 358 96 bg=#e0e0e0 ink=#202020
+reply "" 28 751 334 34 bg=#e0e0e0 ink=#202020
+attach-plus "" 28 788 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
+reply-model "" 205 788 109 44 bg=#e0e0e0 ink=#202020 label="Model: Opus, effort: High"
+- "Opus, High" 217 800 69 20 bg=#e0e0e0 ink=#202020
+send "" 318 788 44 44 bg=#e0e0e0 ink=#808080 label="Send"
+- "Model" 219 503 33 12 bg=#e0e0e0 ink=#808080
+model-auto "" 207 523 156 28 bg=#e0e0e0 ink=#202020 label="Auto"
+- "Auto" 219 529 29 16 bg=#e0e0e0 ink=#202020
+model-haiku "" 207 551 156 28 bg=#e0e0e0 ink=#202020 label="Haiku"
+- "Haiku" 219 557 35 16 bg=#e0e0e0 ink=#202020
+model-sonnet "" 207 579 156 28 bg=#e0e0e0 ink=#202020 label="Sonnet"
+- "Sonnet" 219 585 43 16 bg=#e0e0e0 ink=#202020
+model-opus "" 207 607 156 28 bg=#e0e0e0 ink=#202020 label="Opus"
+- "Opus" 219 613 32 16 bg=#e0e0e0 ink=#202020
+- "Effort" 219 648 29 12 bg=#e0e0e0 ink=#808080
+effort-auto "" 207 668 156 28 bg=#e0e0e0 ink=#202020 label="Auto"
+- "Auto" 219 674 29 16 bg=#e0e0e0 ink=#202020
+effort-low "" 207 696 156 28 bg=#e0e0e0 ink=#202020 label="Low"
+- "Low" 219 702 26 16 bg=#e0e0e0 ink=#202020
+effort-medium "" 207 724 156 28 bg=#e0e0e0 ink=#202020 label="Medium"
+- "Medium" 219 730 50 16 bg=#e0e0e0 ink=#202020
+effort-high "" 207 752 156 28 bg=#e0e0e0 ink=#202020 label="High"
+- "High" 219 758 28 16 bg=#e0e0e0 ink=#202020

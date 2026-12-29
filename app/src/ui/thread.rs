@@ -49,6 +49,7 @@ use unsure::{Check, Unsure, draft_key, notes_key, unsure_key};
 
 use super::conversation::hm;
 use super::attach::{self, Attached, Target};
+use super::model_pick::{self, Group, Picked};
 use super::{
     Device, Screen, State, about, cards, conversation, home, image, links, mac_box, post_actions, rich,
 };
@@ -97,6 +98,8 @@ pub(crate) struct Thread {
     pub(crate) sending: bool,
     /// Why the last reply, or Move (`bar/moving.rs`), was not done.
     error: Option<String>,
+    /// The picks being written, which the box shows until each write answers.
+    pending: Picked,
     /// A reply that got no answer, until a read says whether it went through.
     unsure: Option<Unsure>,
     /// Bumped by each read of this thread; an older answer changes nothing.
@@ -386,6 +389,7 @@ fn open_with(
         files,
         sending,
         error: None,
+        pending: Picked::default(),
         unsure,
         seq: 0,
         reading: false,
@@ -1386,7 +1390,7 @@ fn posts(
         let grouped = !new_day
             && p.kind != "event"
             && last.is_some_and(|l| {
-                l.kind != "event" && l.sender == p.sender && p.at - l.at <= GROUP_MS
+                l.kind != "event" && l.sender == p.sender && l.model == p.model && p.at - l.at <= GROUP_MS
             });
         out = out.child(post(t, p, grouped, k, phone));
         last = Some(p);
@@ -1477,6 +1481,78 @@ fn top(thread: Option<&client::Thread>, k: &Kit, phone: bool) -> El {
     out
 }
 
+/// The reply box's model and effort picker, with the thread's picks. None while the box edits
+/// a post: the pick is the thread's, not the edit's.
+fn picker(t: &Thread, device: &Device, k: &Kit) -> Option<El> {
+    let Read::Ready(thread) = &t.read else {
+        return None;
+    };
+    if t.editing() {
+        return None;
+    }
+    let to = Target::Reply(t.id);
+    let picked = |pending: &Option<String>, kept: &Option<String>| {
+        pending.clone().or(kept.clone()).filter(|v| v != "auto")
+    };
+    model_pick::control(
+        to,
+        model_pick::offer_thread(thread, t.nav.as_ref()),
+        &Picked {
+            model: picked(&t.pending.model, &thread.model_pick),
+            effort: picked(&t.pending.effort, &thread.effort_pick),
+        },
+        device.picking == Some(to),
+        false,
+        device.phone,
+        k,
+    )
+}
+
+/// Writes a pick of the thread's model or effort at once. The box shows it while the write is
+/// out; a write refused or not answered puts the old one back and says why.
+pub(crate) fn pick(st: &mut State, id: u64, group: Group, value: Option<String>) {
+    let Some(origin) = st.kept() else {
+        return;
+    };
+    let Some(t) = find(st, id) else {
+        return;
+    };
+    let sent = value.unwrap_or_else(|| "auto".into());
+    t.pending.set(group, Some(sent.clone()));
+    t.error = None;
+    let uid = t.uid;
+    let body = match group {
+        Group::Model => serde_json::json!({ "model": sent }),
+        Group::Effort => serde_json::json!({ "effort": sent }),
+    };
+    super::run(
+        st,
+        move |fetch: &dyn crate::client::Fetch| client::act(fetch, &origin, id, "model", &body),
+        move |st, answer, _| {
+            let Some(t) = find_uid(st, id, uid) else {
+                return;
+            };
+            let latest = t.pending.get(group) == Some(&sent);
+            if latest {
+                t.pending.set(group, None);
+            }
+            match answer {
+                Ok(_) => {
+                    if let Read::Ready(thread) = &mut t.read {
+                        match group {
+                            Group::Model => thread.model_pick = Some(sent),
+                            Group::Effort => thread.effort_pick = Some(sent),
+                        }
+                    }
+                    // A read already out may say the old pick: this one takes its place.
+                    refresh(st, id);
+                }
+                Err(e) => t.error = Some(e.line()),
+            }
+        },
+    );
+}
+
 /// The reply box: two lines growing with its text, and Send. Return sends on a hardware keyboard and
 /// makes a new line on a touch one, where Send sends.
 fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
@@ -1544,7 +1620,8 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         false => !t.sending && !t.checking() && !empty,
     };
     if device.phone {
-        let parts = super::phone_box::reply(t, field, chips, ready);
+        let mut parts = super::phone_box::reply(t, field, chips, ready);
+        parts.picker = picker(t, device, k);
         return out.child(conversation::box_view(conversation::BoxParts::Phone(parts), device, k));
     }
     out = out.children(chips);
@@ -1568,6 +1645,7 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         send: button,
         sending: t.sending,
         attach: !editing,
+        picker: picker(t, device, k),
     };
     out.child(conversation::box_view(conversation::BoxParts::Mac(parts), device, k))
 }

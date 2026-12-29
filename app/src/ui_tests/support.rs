@@ -49,6 +49,7 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         controls: 0.0,
         band: 0.0,
         unsaved: false,
+        picking: None,
         boxed: Default::default(),
         // Drawn at the device's own size: the Mac's 115% is drawn by `text_size`'s tests and by
         // the access check (`access_tests::check`).
@@ -338,6 +339,16 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
     /// How far under the picker's foot, in points, its shadow still shades a text's background.
     const SHADOW: f32 = 16.0;
     const KEYS: &[&str] = &[
+        "reply-model",
+        "compose-model",
+        "model-auto",
+        "model-haiku",
+        "model-sonnet",
+        "model-opus",
+        "effort-auto",
+        "effort-low",
+        "effort-medium",
+        "effort-high",
         "updating",
         "text-file",
         "quote-702",

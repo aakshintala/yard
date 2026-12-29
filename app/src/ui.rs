@@ -114,6 +114,7 @@ pub(crate) mod mac;
 mod mac_box;
 pub(crate) mod mark;
 mod measure;
+mod model_pick;
 mod moved;
 mod nav;
 mod new_thread;
@@ -214,6 +215,8 @@ pub struct Device {
     pub(crate) unsaved: bool,
     /// iPhone's box: which is focused and whose + menu is open (`phone_box`). Set when drawn.
     pub(crate) boxed: phone_box::Focus,
+    /// The box whose model menu is open.
+    pub(crate) picking: Option<attach::Target>,
     /// The app's own text size, in percent of the device's (`text_size`): the device's first step
     /// in `State::device`, which Actual size goes back to, and the step drawn once drawn.
     pub(crate) text_size: u32,
@@ -248,6 +251,7 @@ impl Device {
             band: 0.0,
             unsaved: false,
             boxed: phone_box::Focus::default(),
+            picking: None,
             text_size: text_size::first(cfg!(target_os = "ios")),
             theme: ColorScheme::System,
             formatting: true,
@@ -385,6 +389,8 @@ pub struct State {
     opened_focus: Option<(u64, &'static str)>,
     /// iPhone's box whose + menu is open.
     plus: Option<attach::Target>,
+    /// The open model menu of a message box.
+    picking: Option<model_pick::Open>,
     /// The Mac box's formatting row is shown, kept on the device (`mac_box`).
     formatting: bool,
     /// The Mac box's link popover, while open: the box it edits and its fields.
@@ -482,6 +488,7 @@ impl State {
             boxed: None,
             opened_focus: None,
             plus: None,
+            picking: None,
             formatting: mac_box::kept(&prefs),
             link: None,
             link_at: Cell::new(None),
