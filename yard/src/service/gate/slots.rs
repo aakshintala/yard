@@ -1138,6 +1138,9 @@ impl BuildSlots {
         let deadline = Instant::now() + bound;
         let mut need = need.clone();
         let mut synced = false;
+        // An ask's first look reads even when held: one with no time to
+        // wait has no other.
+        let mut arriving = true;
         // Read before the slots' lock is taken.
         let stops = match (&self.ledger.get(), need.ticket) {
             (Some((_, ledger)), Some(ticket)) => ledger.stops(ticket),
@@ -1171,15 +1174,25 @@ impl BuildSlots {
         let mut cause = None;
         let mut timed_out = false;
         let granted = loop {
-            // Who is a fix is read again when a slot is free for this build
-            // (and about once a second), not only as of when each began to
-            // wait, so the order follows the state as the slot frees.
+            // Who is a fix is read again before this build is given a slot
+            // (when it begins to ask, and about once a second), not only as
+            // of when each began to wait, so the order follows the state as
+            // the slot frees. A later wake that leaves it held reads nothing
+            // more: the read is of the store for every waiter, and waiters
+            // wake often (t-2988).
             let fits = taken.fits(self.cap(), &need).is_none();
             let every = taken.refresh_every.unwrap_or(REFRESH_EVERY);
             let refresh_due = taken
                 .refresh_started
                 .is_none_or(|started| started.elapsed() >= every);
-            if refresh_due || (!synced && fits) {
+            let wanted = !synced
+                && fits
+                && (std::mem::take(&mut arriving) || {
+                    let waits = taken.waiting.get(key).unwrap_or(&need);
+                    let now = taken.monotonic();
+                    taken.held_in_turn(self.cap(), key, waits, now).is_none()
+                });
+            if refresh_due || wanted {
                 taken.refresh_started = Some(Instant::now());
                 let others: Vec<(String, Need)> = taken
                     .waiting
@@ -1275,6 +1288,8 @@ impl BuildSlots {
             let why = match taken.held_in_turn(self.cap(), key, &need, now) {
                 Some(_) if self.reap_ended(&mut taken) => continue,
                 Some(why) => why,
+                // Freed just above, by a claim overdue: read first.
+                None if !synced => continue,
                 None => {
                     // The slot is given only once its hold is kept, so a
                     // restart finds every slot in use.
