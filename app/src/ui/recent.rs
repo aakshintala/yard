@@ -676,6 +676,10 @@ mod tests {
         fake.serve("/api/recent", page.to_string());
         let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
         fake.hold_next_read("/api/recent", page.to_string());
+        // Later reads answer as the console does once the post is seen. The frames a slow host
+        // takes can bring the next scheduled read before the assert below.
+        page["topics"][3]["unread"] = false.into();
+        fake.serve("/api/recent", page.to_string());
         let asked = fake.asked().len();
         rt.update(|st, _| { tick(st); });
         until(&mut rt, |_| fake.asked().len() > asked);
@@ -686,7 +690,10 @@ mod tests {
         until(&mut rt, |st| matches!(st.top(), Screen::Recent(r) if !r.busy));
         assert!(!has(&rt, "recent-unread-11"));
         page["topics"][3]["last_id"] = 1000.into();
+        page["topics"][3]["unread"] = true.into();
         fake.serve("/api/recent", page.to_string());
+        // A scheduled read begun before the new post lands first, or the tick would be skipped.
+        until(&mut rt, |st| matches!(st.top(), Screen::Recent(r) if !r.busy));
         rt.update(|st, _| { tick(st); });
         until(&mut rt, |st| matches!(st.top(), Screen::Recent(r) if !r.busy));
         assert!(has(&rt, "recent-unread-11"));
