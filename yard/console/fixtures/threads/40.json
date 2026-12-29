@@ -90,6 +90,7 @@
       "headline": "Schedule the maintenance window this week?",
       "id": 40,
       "kind": "question",
+      "reactions": [],
       "picked_up": [],
       "picked_up_by_all": false,
       "question": {
@@ -141,6 +142,7 @@
       "headline": "Schedule the maintenance window",
       "id": 41,
       "kind": "answer",
+      "reactions": [],
       "picked_up": [],
       "picked_up_by_all": false,
       "question": null,
