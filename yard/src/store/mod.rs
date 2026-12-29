@@ -345,7 +345,7 @@ pub use reviews::{
 pub(crate) use role_names::Labels;
 pub(crate) use roles::{RoleState, RoleStatus};
 pub use runs::{Job, LOST_ON_REGISTER, LOST_UNREAD, NOT_STARTED, Spent};
-pub(crate) use search::{QUERY_ROWS, QueryTable, SearchFilter};
+pub(crate) use search::{QUERY_ROWS, QueryRows, QueryTable, SearchFilter};
 #[cfg(test)]
 pub(crate) use sends::MESSAGE_DELIVERED;
 pub(crate) use sends::{LANE, author_side, frame, takes_decisions};

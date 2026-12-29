@@ -607,6 +607,22 @@ impl Git for LiveGit {
         if let Some((work, before)) = self.unfinished_over_work(path)? {
             return self.finish_over_work(worktree, &work, &before);
         }
+        // A parked repair can leave its merge open when its work could not
+        // be saved. Resume it without touching either the index or its files.
+        // Paths are deliberately empty: even a resolved generated file can
+        // contain unsaved work, so it must not be taken from main again.
+        let args = ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"];
+        let merging = self.run(path, &args)?;
+        match merging.code {
+            Some(0) => {
+                return Ok(MergeMain::Conflict {
+                    main: CommitSha(merging.stdout.trim().to_string()),
+                    paths: Vec::new(),
+                });
+            }
+            Some(1) => {}
+            _ => return Err(merging.failure(&args)),
+        }
         match self.merge_fetched(path) {
             Err(blocked @ PortError::MergeBlocked { .. }) => {
                 self.merge_over_work(worktree, blocked)
@@ -664,9 +680,25 @@ impl Git for LiveGit {
         let path = &worktree.path;
         let head = self.head(path)?;
         let parents = self.parents(worktree, merge)?;
-        let [_, main] = &parents[..] else {
+        let [_, first_main] = &parents[..] else {
             return Ok(None);
         };
+        // A validated repair can merge main again above the first merge.
+        // Use the newest such merge's main, without rewriting the job's
+        // merge commits when the renumber is recorded.
+        let mut main = None;
+        let mut at = head.clone();
+        while at != *merge {
+            match &self.parents(worktree, &at)?[..] {
+                [first, second] => {
+                    main.get_or_insert_with(|| second.clone());
+                    at = first.clone();
+                }
+                [first] => at = first.clone(),
+                _ => return Ok(None),
+            }
+        }
+        let main = main.unwrap_or_else(|| first_main.clone());
         if self.changed(worktree)? {
             return Ok(None);
         }
@@ -694,7 +726,7 @@ impl Git for LiveGit {
                 .map(str::to_string)
                 .collect())
         };
-        let renames = match migrations::plan(&entries(main)?, &entries(&head)?, rule.version) {
+        let renames = match migrations::plan(&entries(&main)?, &entries(&head)?, rule.version) {
             Ok(renames) if !renames.is_empty() => renames,
             _ => return Ok(None),
         };

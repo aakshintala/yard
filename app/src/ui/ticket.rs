@@ -574,19 +574,19 @@ fn known(t: &Ticket, d: &Detail) -> links::Known {
 }
 
 /// Text written in Markdown, drawn as a post's body is (app.md, Tickets in the app).
-fn prose(words: &str, known: &links::Known, k: &Kit) -> El {
+fn prose(id: impl Into<String>, words: &str, known: &links::Known, k: &Kit) -> El {
     let style = MarkdownStyle::from_kit(k).body_font(reading(k));
     let shown = links::link(words, known);
-    let drawn = super::tables::build_styled(links::drawn(&shown), &shown, style, k);
+    let drawn = super::tables::build_styled(links::drawn(&shown), &shown, style, super::code::Doc::new(id), k);
     let drawn = crate::ui::theme::select_tree(drawn, k);
     el().w_full().min_w(0.0).child(drawn)
 }
 
 /// Decision text: `prose`, in `ink`.
-fn prose_in(words: &str, known: &links::Known, ink: Color, k: &Kit) -> El {
+fn prose_in(id: String, words: &str, known: &links::Known, ink: Color, k: &Kit) -> El {
     let style = MarkdownStyle::from_kit(k).body_font(k.ty.ui).text(ink);
     let shown = links::link(words, known);
-    let drawn = super::tables::build_styled(links::drawn(&shown), &shown, style, k);
+    let drawn = super::tables::build_styled(links::drawn(&shown), &shown, style, super::code::Doc::new(id), k);
     let drawn = crate::ui::theme::select_tree(drawn, k);
     el().w_full().min_w(0.0).child(drawn)
 }

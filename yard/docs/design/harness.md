@@ -140,7 +140,7 @@ A prompt is yard's text, then the owner's messages in order, each whole and unch
 | `ctl` | A Unix socket the supervisor listens on, for `send` and `stop` |
 
 - `launch`, `find`, `result` and `cancel` of the job runner's port keep their meaning. `find` and `result` read the job directory, as they do for a check. `cancel` asks the supervisor to stop, and kills its group when it does not answer.
-- The jobs table gains `session_id`, `harness`, `harness_version` and `model_reported` (the version and the model id the stream itself gives; a model's alias can resolve to an older model than the one asked for), filled by the supervisor's report. models.md's `harness` key on a list entry stays what the `not-harness` mark reads; the job row records which one ran.
+- The jobs table gains `session_id`, `harness`, `harness_version` and `model_reported` (the version and the model id the stream itself gives; a model's alias can resolve to an older model than the one asked for), filled by the supervisor's report. The `not-harness` mark reads the serving harness resolved from the model name; the job row records which one ran.
 - Which harness a model runs in is config: `[harness.<name>]` with `program` (a name on the jobs' `PATH`) and `models` (the prefixes or names it serves). A model that no harness serves fails config load.
 - A session or plain helper of a role with its own `account` has its job directory in that account's home, held by the role's own runner. `yardd` asks that runner for everything in this section and opens none of these files (roles.md section 7).
 

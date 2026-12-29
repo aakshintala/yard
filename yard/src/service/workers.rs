@@ -560,13 +560,15 @@ impl Listener {
                 if connection.send(&ack).is_ok() {
                     self.shared.workers.ack(host);
                 }
-                // The host's guards and the builds waiting on memory or
-                // disk read this reading until the next.
-                if gauges.is_some() && !review {
-                    self.shared.slots(host).set_gauges(gauges);
-                }
                 if !review {
                     let config = self.config.get();
+                    // The host's guards and the builds waiting on memory or
+                    // disk read this reading until the next. yard.toml's
+                    // `clear_below_gb` for the host wins over the worker's.
+                    if let Some(gauges) = gauges {
+                        let gauges = crate::config::clear_below_applied(&config, host, gauges);
+                        self.shared.slots(host).set_gauges(Some(gauges));
+                    }
                     super::dead_holds::beat(&config, &self.shared, host, guards, log_store, named);
                 }
             }
@@ -931,16 +933,18 @@ impl Listener {
                                     })
                                     .map_err(|e| e.to_string())?;
                                 self.shared.workers.ack(host);
+                                let config = self.config.get();
                                 // As the main loop does: the worker's first
                                 // reading often comes now, and the host takes
                                 // no work until it is read.
-                                if gauges.is_some() {
-                                    self.shared.slots(host).set_gauges(gauges);
+                                if let Some(gauges) = gauges {
+                                    let gauges =
+                                        crate::config::clear_below_applied(&config, host, gauges);
+                                    self.shared.slots(host).set_gauges(Some(gauges));
                                 }
                                 // And its guards, so the hold of one that
                                 // ends meanwhile is freed at this heartbeat or
                                 // the next.
-                                let config = self.config.get();
                                 super::dead_holds::beat(
                                     &config,
                                     &self.shared,
