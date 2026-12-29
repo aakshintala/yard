@@ -195,6 +195,8 @@ struct Args {
     sample_every: Option<Duration>,
     merge_stderr: bool,
     builtin: bool,
+    /// The live runner supplies an inventory on stdin, never inherited by jobs.
+    output_secrets_stdin: bool,
     /// A builtin job's `ctl` takes a `send` from the supervisor's own user
     /// too: the worker and the jobs are one user on this host.
     own_uid_sends: bool,
@@ -224,6 +226,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         sample_every: None,
         merge_stderr: false,
         builtin: false,
+        output_secrets_stdin: false,
         own_uid_sends: false,
         send_socket: None,
         sender_uid: None,
@@ -272,6 +275,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
                 value()?;
             }
             Some("--builtin") => parsed.builtin = true,
+            Some("--output-secrets-stdin") => parsed.output_secrets_stdin = true,
             Some("--own-uid-sends") => parsed.own_uid_sends = true,
             Some("--send-socket") => parsed.send_socket = Some(value()?.into()),
             Some("--sender-uid") => {
@@ -310,7 +314,9 @@ pub fn main(args: &[OsString]) -> i32 {
             return BROKEN;
         }
     };
-    if let Err(error) = super::output::receive_inventory() {
+    if args.output_secrets_stdin
+        && let Err(error) = super::output::receive_inventory()
+    {
         let _ = writeln!(io::stderr(), "yard supervise: {error}");
         return BROKEN;
     }
@@ -617,7 +623,6 @@ fn spawn_wait(
         .stdin(Stdio::null())
         .stdout(Stdio::from(OwnedFd::from(out_write)))
         .stderr(Stdio::from(OwnedFd::from(err_write)))
-        .env_remove(super::output::INVENTORY_STDIN)
         // Its own process group, so a timeout kills everything it started.
         .process_group(0)
         // The mark the end of the check finds what it started by, one that
@@ -666,7 +671,8 @@ fn spawn_wait(
         super::peak_mem::Sampler::watch_dir_every(path.clone(), every)
     });
     let began = Instant::now();
-    let result = wait_child(args, &mut child, overall);
+    let mut notes = Vec::new();
+    let result = wait_child(args, &mut child, overall, &mut notes);
     let mb = sampler.stop();
     if let (Some(sampler), Some(path)) = (disk_sampler, &checkout) {
         let last = u32::try_from(super::peak_mem::dir_kb(path).div_ceil(1024)).unwrap_or(u32::MAX);
@@ -674,7 +680,7 @@ fn spawn_wait(
         *disk = Some(disk.map_or(mb, |disk| disk.max(mb)));
     }
     if owns_tree(args) {
-        end_all(args, child.id(), began.elapsed(), cgroup.as_ref());
+        notes.extend(end_all(args, child.id(), began.elapsed(), cgroup.as_ref()));
     }
     finished.store(true, Ordering::Release);
     out.join()
@@ -683,6 +689,7 @@ fn spawn_wait(
         err.join()
             .map_err(|_| io::Error::other("output secret removal stopped"))??;
     }
+    append_notes(args, notes)?;
     if let Some(mb) = mb {
         *peak = Some(peak.map_or(mb, |peak| peak.max(mb)));
     }
@@ -696,7 +703,7 @@ fn spawn_wait(
 /// marked with the check's [`CHECK_ID`] (the other hosts). What outlives that
 /// is named in the log, as are cgroups that could not be removed, and orphans
 /// of this user that began meanwhile and whose environment the host hides.
-fn end_all(args: &Args, pgid: u32, ran: Duration, cgroup: Option<&CheckCgroup>) {
+fn end_all(args: &Args, pgid: u32, ran: Duration, cgroup: Option<&CheckCgroup>) -> Vec<String> {
     kill_group(pgid, None);
     let in_cgroup = cgroup
         .map(|cgroup| cgroup.kill(END_WAIT))
@@ -714,9 +721,19 @@ fn end_all(args: &Args, pgid: u32, ran: Duration, cgroup: Option<&CheckCgroup>) 
         )),
     };
     let kept = cgroup.and_then(CheckCgroup::kept_note);
-    for note in note.into_iter().chain(kept) {
-        let _ = append(&args.dir.join(log_name(args)), &format!("\nyard: {note}\n"));
+    note.into_iter()
+        .chain(kept)
+        .map(|note| format!("\nyard: {note}\n"))
+        .collect()
+}
+
+/// Supervisor diagnostics follow the buffered child output, including on a
+/// timeout or lease loss, so a repair's log tail retains the reason it ended.
+fn append_notes(args: &Args, notes: Vec<String>) -> io::Result<()> {
+    for note in notes {
+        append(&args.dir.join(log_name(args)), &note)?;
     }
+    Ok(())
 }
 
 /// The file in the job dir the command's own output goes to last.
@@ -777,6 +794,7 @@ fn wait_child(
     args: &Args,
     child: &mut std::process::Child,
     overall: Option<Instant>,
+    notes: &mut Vec<String>,
 ) -> io::Result<String> {
     let started = now(args);
     let deadline = phase_deadline(started, args.timeout, overall);
@@ -796,11 +814,7 @@ fn wait_child(
             lease_read = Instant::now();
             if lease_past(lease) {
                 kill_group(child.id(), Some(&mut *child));
-                let log = match args.merge_stderr {
-                    true => "stdout",
-                    false => "stderr",
-                };
-                let _ = append(&args.dir.join(log), lease_note());
+                notes.push(lease_note().to_string());
                 return Ok(LOST.to_string());
             }
         }
@@ -814,12 +828,7 @@ fn wait_child(
             };
             kill_group(child.id(), Some(&mut *child));
             let seconds = timeout.as_secs_f64();
-            let log = match args.merge_stderr {
-                true => "stdout",
-                false => "stderr",
-            };
-            let note = format!("\nyard: the check timed out after {seconds} s\n");
-            let _ = append(&args.dir.join(log), &note);
+            notes.push(format!("\nyard: the check timed out after {seconds} s\n"));
             return Ok("timeout".to_string());
         }
         thread::sleep(Duration::from_millis(20));
@@ -901,6 +910,66 @@ mod tests {
     use std::sync::{Arc, Barrier};
 
     use super::*;
+
+    #[test]
+    fn ending_notes_follow_long_output_in_both_log_modes() {
+        for merge in [true, false] {
+            for lost in [false, true] {
+                let dir = crate::testing::temp_path("ending-note-tail");
+                fs::create_dir_all(&dir).unwrap();
+                advance(&dir, Duration::ZERO);
+                let lease = dir.join("lease");
+                fs::write(&lease, u128::MAX.to_string()).unwrap();
+                let script = format!(
+                    "{} i=0; while [ $i -lt 250 ]; do echo diagnostic-$i; i=$((i+1)); done; touch {:?}; sleep 30",
+                    if merge { "" } else { "exec 1>&2;" },
+                    dir.join("ready")
+                );
+                let mut argv = vec![
+                    "--dir",
+                    dir.to_str().unwrap(),
+                    "--timeout-ms",
+                    "60000",
+                    "--lease-check-ms",
+                    "1",
+                ];
+                if lost {
+                    argv.extend(["--lease", lease.to_str().unwrap()]);
+                }
+                if merge {
+                    argv.push("--merge-stderr");
+                }
+                argv.extend(["--", "/bin/sh", "-c", &script]);
+                let args = parse(&argv.iter().map(OsString::from).collect::<Vec<_>>()).unwrap();
+                let ended = thread::scope(|scope| {
+                    let running = scope.spawn(|| run_into(&args, true, None).unwrap());
+                    wait_for(&dir.join("ready"));
+                    if lost {
+                        fs::write(&lease, "0").unwrap();
+                    } else {
+                        advance(&dir, Duration::from_millis(60_001));
+                    }
+                    running.join().unwrap()
+                });
+                assert_eq!(ended, if lost { "lost" } else { "timeout" });
+                let log =
+                    fs::read_to_string(dir.join(if merge { "stdout" } else { "stderr" })).unwrap();
+                let note = if lost {
+                    "yard: the host's lease with yardd ended, so the job was stopped"
+                } else {
+                    "yard: the check timed out after 60 s"
+                };
+                assert!(log.lines().count() > 200, "{log}");
+                assert!(log.contains("diagnostic-249"), "{log}");
+                assert_eq!(log.trim_end().lines().next_back(), Some(note), "{log}");
+                assert!(
+                    log.lines().rev().take(200).any(|line| line == note),
+                    "repair tail lost ending note: {log}"
+                );
+                fs::remove_dir_all(dir).unwrap();
+            }
+        }
+    }
 
     #[test]
     fn check_output_does_not_save_a_split_token() {
@@ -996,7 +1065,11 @@ mod tests {
                 .spawn()
                 .unwrap();
             child.wait().unwrap();
-            end_all(&args, child.id(), Duration::ZERO, Some(&cgroup));
+            append_notes(
+                &args,
+                end_all(&args, child.id(), Duration::ZERO, Some(&cgroup)),
+            )
+            .unwrap();
             return;
         }
         let root = crate::testing::temp_path("end-all-kept");

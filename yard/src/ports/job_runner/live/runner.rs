@@ -338,6 +338,7 @@ impl LiveJobRunner {
     /// the config names one.
     pub(super) fn supervisor(&self, dir: &Path) -> Command {
         let mut command = supervise::command(&self.config.yard, dir);
+        command.arg("--output-secrets-stdin");
         #[cfg(test)]
         if let Some(every) = self.sample_every {
             let ms = every.as_millis().max(1);
@@ -640,7 +641,6 @@ impl LiveJobRunner {
         let inventory = serde_json::to_vec(&self.output_secrets())
             .map_err(|_| failed("could not prepare output secret inventory".to_string()))?;
         let mut child = command
-            .env(super::super::output::INVENTORY_STDIN, "1")
             .stdin(Stdio::piped())
             .stderr(log)
             .spawn()

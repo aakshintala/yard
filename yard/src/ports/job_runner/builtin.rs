@@ -571,6 +571,11 @@ pub(crate) fn run(
         };
         errors.push_str(&format!("In flight: {detail}.\n"));
     }
+    let output_redactor = super::output::Redactor::new(
+        session_log::secret_values(order.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .into_iter()
+            .chain(order.token.iter().map(|token| token.0.clone())),
+    )?;
     // A session that ran to its end, or was stopped idle after it (an idle
     // end writes exit 0 and its handoff decides the job, so yard commits its
     // change as an exited one's), has its change formatted before yard
@@ -585,6 +590,7 @@ pub(crate) fn run(
             super::format::FORMAT_TIMEOUT,
             ends_all.then_some(dir),
         ) {
+            let line = output_redactor.text(&line);
             errors.push_str(&format!("\n{line}\n"));
             if let Err(error) = super::format::keep_note(dir, &line) {
                 unwritten.get_or_insert(error);
@@ -605,11 +611,6 @@ pub(crate) fn run(
             token.display()
         ));
     }
-    let output_redactor = super::output::Redactor::new(
-        session_log::secret_values(order.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .into_iter()
-            .chain(order.token.iter().map(|token| token.0.clone())),
-    )?;
     supervise::append(&dir.join("stderr"), &output_redactor.text(&errors))?;
     let mut saved_record = record(
         &finished,

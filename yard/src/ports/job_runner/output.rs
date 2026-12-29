@@ -12,16 +12,13 @@ use serde_json::Value;
 
 use crate::session_log::{self, LogRules};
 
-pub(super) const INVENTORY_STDIN: &str = "YARD_OUTPUT_SECRETS_STDIN";
 static INVENTORY: OnceLock<Vec<String>> = OnceLock::new();
 
 /// The runner sends its inventory through a pipe, not argv, an order or a log.
 pub(super) fn receive_inventory() -> io::Result<()> {
-    if std::env::var_os(INVENTORY_STDIN).is_some() {
-        let secrets: Vec<String> = serde_json::from_reader(io::stdin())
-            .map_err(|_| io::Error::other("could not read output secret inventory"))?;
-        let _ = INVENTORY.set(secrets);
-    }
+    let secrets: Vec<String> = serde_json::from_reader(io::stdin())
+        .map_err(|_| io::Error::other("could not read output secret inventory"))?;
+    let _ = INVENTORY.set(secrets);
     Ok(())
 }
 
@@ -49,7 +46,9 @@ impl Redactor {
     pub(super) fn text(&self, text: &str) -> String {
         // Forms can be JSON embedded in a text result. Decode whole JSON first
         // so a quoted or multiline exact value cannot break its syntax.
-        if let Ok(mut value) = serde_json::from_str::<Value>(text) {
+        if let Ok(mut value @ (Value::Object(_) | Value::Array(_))) =
+            serde_json::from_str::<Value>(text)
+        {
             let original = value.clone();
             self.value(&mut value);
             if value == original {
@@ -80,6 +79,13 @@ impl Redactor {
     pub(super) fn value(&self, value: &mut Value) {
         match value {
             Value::String(text) => *text = self.text(text),
+            Value::Number(number) => {
+                let text = number.to_string();
+                let scrubbed = self.0.remove_output(&text);
+                if scrubbed != text {
+                    *value = Value::String(scrubbed);
+                }
+            }
             Value::Array(values) => values.iter_mut().for_each(|v| self.value(v)),
             Value::Object(values) => {
                 let old = std::mem::take(values);
@@ -163,6 +169,24 @@ mod tests {
         assert_eq!(value["check"], "example FAILED");
         assert_eq!(value["nested"][0]["message"], "[secret removed]");
         assert_eq!(value["nested"][0]["ordinary"], "short");
+    }
+
+    #[test]
+    fn numeric_secrets_are_removed_from_text_strings_and_json_numbers() {
+        let r = Redactor::new(["1234567890".into()]).unwrap();
+        assert_eq!(r.text("1234567890\n"), "[secret removed]\n");
+        assert_eq!(
+            r.text("1234567890\n1234567890\n"),
+            "[secret removed]\n[secret removed]\n"
+        );
+        let input = r#"{"pin":"1234567890","number":1234567890,"count":42,"nested":[1234567890]}"#;
+        let saved = r.text(input);
+        let decoded: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(
+            decoded,
+            serde_json::json!({"pin":"[secret removed]", "number":"[secret removed]", "count":42, "nested":["[secret removed]"]})
+        );
+        assert!(!saved.contains("1234567890"), "{saved}");
     }
 
     #[test]
