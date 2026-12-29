@@ -328,6 +328,7 @@ impl Conductor<'_> {
             added,
             dropped,
             full: Some(super::super::measure::Full::MultipleMerges),
+            skipped: None,
             merge_commit: Some(merge.clone()),
             follow_ups: self.git.follow_up(worktree, &merge, &saved)?.commits,
         };
