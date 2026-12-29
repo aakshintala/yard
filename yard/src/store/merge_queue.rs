@@ -144,6 +144,12 @@ impl Store {
     }
 
     pub(super) fn merge_waiter_ready(&self, waiter: &MergeWaiter) -> Result<bool, StoreError> {
+        if self
+            .open_wait(waiter.ticket)?
+            .is_some_and(|open| !open.holds_lane)
+        {
+            return Ok(false);
+        }
         let unstarted: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM jobs j JOIN runs r ON r.id = j.run_id
              WHERE r.ticket_id = ?1 AND j.kind = 'check'

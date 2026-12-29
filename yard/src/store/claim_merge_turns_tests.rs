@@ -349,7 +349,17 @@ fn a_waiter_without_a_lane_does_not_hold_the_turn() {
     assert_eq!(take(waits, "waits"), Some(first));
     assert_eq!(take(healthy, "healthy"), Some(first));
     store.release_merge_lock("r", first, "first").unwrap();
+    let before = store.merge_predecessors("r", healthy).unwrap();
+    assert_eq!(
+        before.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        vec![waits]
+    );
     let row = Waiting::new(Reason::Merge).cause("overlap").holding(false);
+    store.wait_set(waits, &row).unwrap();
+    assert!(store.merge_predecessors("r", healthy).unwrap().is_empty());
+    // Taking its lane again restores the same visit, not a new queue place.
+    store.wait_set(waits, &row.clone().holding(true)).unwrap();
+    assert_eq!(store.merge_predecessors("r", healthy).unwrap(), before);
     store.wait_set(waits, &row).unwrap();
     assert_eq!(take(healthy, "healthy"), None);
 }
