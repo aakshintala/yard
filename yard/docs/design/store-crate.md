@@ -3,6 +3,9 @@
 ## Result and scope
 
 Design-and-pieces fallback, audited at `80a0b52d2` on 28 December 2026.
+The owner approved proceeding with the split in **P-20476**. Measurements
+still guide the cuts: a missed limit goes to yard's role to choose different
+cuts, rather than cancelling the split.
 **Do not extract store in one PR.** This is not just a move of row types:
 `Store` owns configured opening, a settings cache, loaded pipelines, live
 GitHub token state and branch-head callbacks. Reads interpret conductor
@@ -12,9 +15,33 @@ cycle. Separating these responsibilities changes interfaces in independently
 sensitive paths (migration backup, redaction, park release and job completion).
 They need separate reviews before a mechanical crate move.
 
-No code, Cargo settings, test selection or CI changes here. No split was
-built or measured. [compile-memory.md](compile-memory.md) retains the supplied
-Linux baseline and explicitly marks the unbuilt comparison. This design
+No Cargo settings, test selection or CI changes are authorized by this design.
+The first slice (t-2955) lowers shared identities, clocks, passive runner/git/
+GitHub records, port errors, reference names, role/permission vocabulary,
+job-key parsing and shared constants into `src/values/`, with old-path
+re-exports. `Cause`/`Causes` and the model-pin record move with runner results
+and quota inputs; runner request assembly stays upstairs. Config integration
+tests stay with config; self-contained value tests move with their definitions.
+Event payloads and their remaining passive closure now live in `values` too
+(t-2956): events, steps/waits/parks, evidence notes, merge-reset `Full`, and
+shared ticket rows/review kinds/event constants. Both the `ticket_state` and
+conductor paths remain re-exports of the same definitions. Park hint assembly
+and configured merge measurement stay above the leaf. The event serialization
+tests move unchanged to `values/event/tests.rs`; the moved modules and tests
+import only values and external libraries. Redaction and the token cache wait
+for the following slice. The current head already places some ticket values
+under `ticket_state`; those are not evidence that the whole leaf is closed.
+The t-2955 inventory was repeated against fetched main `10145ba3b`: the two
+scans below found 347 named upward references and 1,444 `crate::` references
+in store. The slice's worktree finds 347 and 1,445 respectively (old paths
+remain re-exports); every `crate::` path under `src/values/`, tests included,
+stays within `crate::values`. Relative module imports were also inspected.
+The t-2956 scan repeated on fetched main `7c7cfdcd7` finds 350 named upward
+references and 1,452 `crate::` references in store. These lexical counts remain
+unchanged by this slice because compatibility paths stay in use; the payload
+closure below them now has no reverse imports.
+No crate split has yet been built or measured. [compile-memory.md](compile-memory.md)
+retains the supplied Linux baseline and explicitly marks the unbuilt comparison. This design
 supersedes only the single-store preparation step of that study, not the
 full test-selection design in [crates.md](crates.md).
 
@@ -201,9 +228,10 @@ lands with all existing CI tests; none enables reduced checks.
    build inputs; re-export public paths. Update CI/local executable discovery,
    nextest/archive inputs, quarantine and source-tree guards so every test
    still runs, including privileged reruns if their owning binary changes.
-   No root/two-user filter may silently match zero tests. Then measure both
-   test compiles and all edit cases below. Keep the extraction only if the
-   ticket's limits pass; otherwise report the experiment and stop.
+   No root/two-user filter may silently match zero tests.
+   Then measure both test compiles and all edit cases below. If a limit is
+   missed, report it to yard's role to choose different cuts; the owner's
+   approval to split stands.
 
 Each piece must leave the library buildable; temporary re-exports point down,
 never back up. Tests move, not disappear or become mock-call assertions.
@@ -239,7 +267,8 @@ report GiB), and no measured one-line path over **1.20 times** its same-host
 unsplit wall time. A store edit must include recompilation of dependants:
 measuring only store would conceal the likely regression. Also report the
 remaining library's peak even if it still exceeds the budget. If either gate
-fails, publish the figures and stop; no automatic ports extraction. All tests
+fails, publish the figures and ask yard's role to choose different cuts; it
+does not cancel the owner-approved split. No automatic ports extraction. All tests
 remain mandatory regardless of the benchmark result.
 
 **Ports decision now: do not file an extraction ticket yet.** There is no

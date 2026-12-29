@@ -21,7 +21,7 @@ name = "yard-notify"
 path = "src/bin/notify.rs"
 
 [dependencies]
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "352b38464ed8e2f9352c64af7c07954a335f9069", default-features = false, features = ["markdown", "syntax", "swipe-row", "sortable", "extra-widgets", "shell-layout"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "352b38464ed8e2f9352c64af7c07954a335f9069", default-features = false, features = ["chart", "markdown", "syntax", "swipe-row", "sortable", "extra-widgets", "shell-layout"] }
 # Takes accented letters apart, so that Search finds a name with or without its accents.
 rune-unicode = { git = "https://github.com/anomalyco/rune", rev = "352b38464ed8e2f9352c64af7c07954a335f9069" }
 # The shelf reads a post as the rendered post is read, to find its links outside code.

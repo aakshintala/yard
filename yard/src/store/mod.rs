@@ -44,6 +44,8 @@ pub use decision_life::{
     Withheld, recorder_only_note,
 };
 mod decisions;
+mod host_label;
+pub(crate) use host_label::HostAsk;
 mod deploys;
 pub use deploys::{Deploy, DeployStep, Ending as DeployEnding, HostCaps, Stop as DeployStop};
 mod descriptions;
@@ -100,6 +102,8 @@ use migrate::{back_up_before_migrating, copy_name};
 mod model_pins;
 pub(crate) mod pace;
 pub(crate) use merge_holds::{MergeHold, MergeStop, TICKET_MERGE_HOLD};
+// Compatibility path; production runner records now use values directly.
+#[allow(unused_imports)]
 pub(crate) use model_pins::ModelPin;
 mod fuel;
 #[cfg(test)]
@@ -148,6 +152,7 @@ mod round_alerts;
 mod rounds;
 mod runs;
 mod search;
+pub use search::count_at;
 pub(crate) mod second_review;
 mod sends;
 mod service;
@@ -192,8 +197,12 @@ pub(crate) use standup::{
     FigureOf, LedgerEntry, Outcome, ProposedLesson, StandupState, number, standup_name,
 };
 mod hand_verdicts;
+mod thread_costs;
 mod thread_moves;
 mod thread_picks;
+#[cfg(test)]
+pub(crate) use thread_costs::ThreadRow;
+pub(crate) use thread_costs::{MOVE_REASONS, ThreadCosts};
 #[cfg(test)]
 pub(crate) use thread_moves::ThreadMove;
 pub(crate) use thread_picks::RunPicks;
@@ -432,6 +441,8 @@ pub struct Store {
     /// Each repo's `split_lines`: what a questions job's `estimate` is held
     /// against at `yard job end` (pipeline.md, "Splitting a big ticket").
     split_lines: std::collections::BTreeMap<String, u32>,
+    /// File config used to resolve operating split limits at each use.
+    split_config: Option<Arc<crate::config::Config>>,
     /// The pipelines config loaded and each repo's choice among them: what
     /// an unpark of a park past `max_round` reads the limit now in force
     /// from. Empty in a store opened without config.
@@ -603,6 +614,7 @@ impl Store {
             config.role_names().into_iter().map(String::from).collect(),
         )?;
         store.share = share;
+        store.split_config = Some(Arc::new(config.clone()));
         // Who gets each alert, as `yard set` left it
         // (`docs/design/settings.md`).
         let routing = match store.settings()?.iter().any(|row| row.ignored.is_none()) {
@@ -724,6 +736,7 @@ impl Store {
             hints: Default::default(),
             forms: Default::default(),
             split_lines: Default::default(),
+            split_config: None,
             pipelines: None,
             redactor: None,
             held: None,

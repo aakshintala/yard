@@ -1040,9 +1040,7 @@ impl LiveGit {
             // does. The new save is the worktree's files with it merged in.
             let files = self.snapshot(path, WIP_SUBJECT)?;
             let tree = self.merge_save(path, &files.0, &save)?;
-            let message = format!("{WIP_SUBJECT}\n\n{WIP_TRAILER}");
-            let args = ["commit-tree", &tree, "-p", &head.0, "-m", &message];
-            return self.git(path, &args).map(CommitSha);
+            return self.save_commit(path, &tree, &head);
         }
         let status = self.git(path, &["status", "--porcelain", "--untracked-files=all"])?;
         Ok(match status.is_empty() {
@@ -1068,15 +1066,45 @@ impl LiveGit {
                 let made = started
                     .and_then(|_| self.git_env(path, &["add", "--all"], &env))
                     .and_then(|_| self.git_env(path, &["write-tree"], &env))
-                    .and_then(|tree| {
-                        let message = format!("{WIP_SUBJECT}\n\n{WIP_TRAILER}");
-                        let args = ["commit-tree", &tree, "-p", &head.0, "-m", &message];
-                        self.git(path, &args)
-                    });
+                    .and_then(|tree| self.save_commit(path, &tree, &head));
                 let _ = fs::remove_file(&index);
-                CommitSha(made?)
+                made?
             }
         })
+    }
+
+    /// A stopped merge records its main only when rebuilding reproduces the
+    /// exact automatic merge. Saves keep one parent for older workers.
+    fn save_commit(
+        &self,
+        path: &Path,
+        tree: &str,
+        head: &CommitSha,
+    ) -> Result<CommitSha, PortError> {
+        let merge = self.run(path, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"])?;
+        let mut message = format!("{WIP_SUBJECT}\n\n{WIP_TRAILER}");
+        let mut args = vec!["commit-tree", tree, "-p", &head.0];
+        let other = merge.stdout.trim();
+        if merge.success {
+            if let (Ok(rebuilt), Some(automatic)) = (
+                self.original_merge(path, &head.0, other),
+                self.blob_named(path, "AUTO_MERGE")?,
+            ) && rebuilt == automatic
+            {
+                message.push_str(&format!("\nYard-Merge-Main: {other}"));
+            }
+        } else if merge.code != Some(1) {
+            return Err(merge.failure(&["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]));
+        }
+        for (name, blob) in self.recorded_beside(path)? {
+            if self.blob_named(path, &format!("{tree}:{name}"))?.as_ref() != Some(&blob) {
+                continue;
+            }
+            let encoded = serde_json::to_string(&name).map_err(|e| failed(e.to_string()))?;
+            message.push_str(&format!("\nYard-Beside: {blob} {encoded}"));
+        }
+        args.extend(["-m", &message]);
+        self.git(path, &args).map(CommitSha)
     }
 
     /// The commit [`Git::save_closed`] saves: the worktree's files as they
@@ -1173,6 +1201,132 @@ impl LiveGit {
         }
     }
 
+    /// Check the trailing index checksum, which `ls-files` may not verify.
+    /// Git permits an all-zero checksum when index.skipHash is enabled.
+    fn index_checksum_valid(&self, path: &Path, index: &Path) -> Result<bool, PortError> {
+        let bytes = match fs::read(index) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => {
+                return Err(failed(format!(
+                    "{}: cannot read index: {error}",
+                    path.display()
+                )));
+            }
+        };
+        let format = self.git(path, &["rev-parse", "--show-object-format=storage"])?;
+        let algorithm = match format.as_str() {
+            "sha1" => &ring::digest::SHA1_FOR_LEGACY_USE_ONLY,
+            "sha256" => &ring::digest::SHA256,
+            _ => {
+                return Err(failed(format!(
+                    "{}: unknown Git object format {format}",
+                    path.display()
+                )));
+            }
+        };
+        let Some(split) = bytes.len().checked_sub(algorithm.output_len()) else {
+            return Ok(false);
+        };
+        let (body, checksum) = bytes.split_at(split);
+        // Even when Git omits the checksum, every entry has a fixed stat
+        // block, object id, flags and at least two bytes for its name.
+        // This catches a truncated index whose tail happens to be all zero.
+        let Some(header) = body.get(..12) else {
+            return Ok(false);
+        };
+        let entries = u32::from_be_bytes([header[8], header[9], header[10], header[11]]) as usize;
+        let entry_min = 44 + algorithm.output_len();
+        let Some(minimum) = entries
+            .checked_mul(entry_min)
+            .and_then(|size| size.checked_add(12))
+        else {
+            return Ok(false);
+        };
+        if body.len() < minimum {
+            return Ok(false);
+        }
+        Ok(checksum.iter().all(|byte| *byte == 0)
+            || ring::digest::digest(algorithm, body).as_ref() == checksum)
+    }
+
+    /// Repair a corrupt lane index when Git reports an index format error or
+    /// its checksum does not match. Keep the original under a unique name.
+    pub(super) fn repair_index(&self, path: &Path) -> Result<(), PortError> {
+        let args = ["ls-files", "--stage"];
+        let output = self.run(path, &args)?;
+        let index = self.git(
+            path,
+            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        )?;
+        let index = PathBuf::from(index);
+        if output.success && self.index_checksum_valid(path, &index)? {
+            return Ok(());
+        }
+        let corrupt = [
+            "index file smaller than expected",
+            "index file corrupt",
+            "bad index file",
+            "bad signature",
+            "bad index version",
+            "unknown index entry format",
+        ];
+        if !output.success
+            && !corrupt
+                .iter()
+                .any(|message| output.stderr.contains(message))
+        {
+            return Err(failed(format!(
+                "{}: {}",
+                path.display(),
+                output.failure(&args)
+            )));
+        }
+        let mut n = 0u32;
+        let backup = loop {
+            let backup = index.with_file_name(format!("index.yard-corrupt-{n}"));
+            match fs::hard_link(&index, &backup) {
+                Ok(()) => break backup,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    n = n.checked_add(1).ok_or_else(|| {
+                        failed(format!(
+                            "{}: no index backup name available",
+                            path.display()
+                        ))
+                    })?;
+                }
+                Err(error) => {
+                    return Err(failed(format!(
+                        "{}: cannot preserve index: {error}",
+                        path.display()
+                    )));
+                }
+            }
+        };
+        fs::remove_file(&index).map_err(|error| {
+            failed(format!(
+                "{}: cannot move index aside: {error}",
+                path.display()
+            ))
+        })?;
+        if let Err(error) = self.git(path, &["reset", "--quiet", "HEAD"]) {
+            // Leave the corrupt index in place for the next attempt, too.
+            let _ = fs::remove_file(&index);
+            let _ = fs::hard_link(&backup, &index);
+            return Err(failed(format!(
+                "{}: cannot rebuild index (saved at {}): {error}",
+                path.display(),
+                backup.display()
+            )));
+        }
+        eprintln!(
+            "yard git: rebuilt unreadable index in {}; old index saved at {}",
+            path.display(),
+            backup.display()
+        );
+        Ok(())
+    }
+
     /// [`Git::worktree`], and with `restore` false [`Git::fresh_worktree`]:
     /// the ticket's [`wip_ref`] is then never read, so work a move gave up
     /// does not come back.
@@ -1187,6 +1341,7 @@ impl LiveGit {
         let Worktree { path, branch } = self.located(&relative, ticket);
 
         if path.exists() {
+            self.repair_index(&path)?;
             let current = self.git(&path, &["symbolic-ref", "--short", "HEAD"])?;
             if current != branch {
                 return Err(failed(format!(
@@ -1295,14 +1450,15 @@ impl LiveGit {
     }
 
     /// Whether `commit` is a save of uncommitted work, not an ordinary commit
-    /// that shares its subject: the trailer `save_wip` writes and a single
-    /// parent too.
+    /// that shares its subject: the trailer `save_wip` writes and one
+    /// parent, or a marked stopped-merge save with its original main parent.
     pub(super) fn is_save(&self, clone: &Path, commit: &str) -> Result<bool, PortError> {
         let message = self.git(clone, &["log", "-1", "--format=%B", commit])?;
         let parents = self.git(clone, &["log", "-1", "--format=%P", commit])?;
+        let count = parents.split_whitespace().count();
         Ok(message.lines().next() == Some(WIP_SUBJECT)
             && message.lines().any(|line| line == WIP_TRAILER)
-            && parents.split_whitespace().count() == 1)
+            && count == 1)
     }
 
     /// Removes a restore a crash cut short at `staging` ([`restoring`]): its
@@ -1375,14 +1531,56 @@ impl LiveGit {
         Ok(false)
     }
 
-    /// Lays the saved `tree` over a worktree whose merge is not yet committed,
-    /// without touching its index (the merge's resolution). A path the merge
-    /// has not touched takes the saved file; a path it has touched keeps the
-    /// merge's, and the saved file comes beside it as `<path>.yard-saved`
-    /// (`.yard-saved-deleted` for a deletion), unless the merge left the path
-    /// just as the save has it: a save of this merge, stopped before its
-    /// commit, holds all main changed.
-    pub(super) fn lay_beside_merge(&self, dir: &Path, tree: &str) -> Result<(), PortError> {
+    /// Lays `tree` over an unfinished merge without touching its index.
+    /// For a marked save, `tree` already carries just the job's own work onto
+    /// the new AUTO_MERGE, with raw saved bytes beside overlapping conflicts.
+    /// Older saves use the conservative rule: paths the merge touched keep
+    /// its bytes and take the saved bytes beside them unless identical.
+    pub(super) fn lay_beside_merge(
+        &self,
+        dir: &Path,
+        tree: &str,
+        save: &str,
+    ) -> Result<(), PortError> {
+        // Marked saves already merged only the job's changes onto AUTO_MERGE.
+        // Write those files in place while leaving the repair's index alone.
+        if self.saved_baseline(dir, save)?.is_some() {
+            let listed = self.git(
+                dir,
+                &[
+                    "diff-tree",
+                    "-r",
+                    "--no-renames",
+                    "--name-status",
+                    "-z",
+                    "AUTO_MERGE",
+                    tree,
+                ],
+            )?;
+            let mut fields = listed.split('\0');
+            while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+                if status.starts_with('D') {
+                    match fs::remove_file(dir.join(path)) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(failed(e.to_string())),
+                    }
+                } else if !path.is_empty() {
+                    self.git(
+                        dir,
+                        &[
+                            "restore",
+                            &format!("--source={tree}"),
+                            "--worktree",
+                            "--",
+                            path,
+                        ],
+                    )?;
+                }
+            }
+            return Ok(());
+        }
+
         let listed = self.git(
             dir,
             &[
@@ -1443,7 +1641,7 @@ impl LiveGit {
                 }
             }
         }
-        let made = (|| {
+        let made: Result<(), PortError> = (|| {
             for (name, blob) in &beside {
                 let entry = format!("100644,{blob},{name}");
                 self.git_env(dir, &["update-index", "--add", "--cacheinfo", &entry], &env)?;
@@ -1452,7 +1650,8 @@ impl LiveGit {
             Ok(())
         })();
         let _ = fs::remove_file(&index);
-        made
+        made?;
+        self.record_beside(dir, &beside)
     }
 
     /// A name for a kept file. Workflow sidecars live outside the workflows
@@ -1512,19 +1711,32 @@ impl LiveGit {
         made
     }
 
-    /// The tree of the change `save` made to its parent, merged onto the
-    /// commit `onto`. A conflict in a text file is written with its markers.
-    /// Git cannot mark a binary file or the like: the tree keeps `onto`'s
-    /// bytes there, and the save's come beside them as `<path>.yard-saved`,
-    /// so that no saved work is dropped without a trace.
+    /// The job's change in `save`, merged onto `onto`. A marked merge save
+    /// uses its rebuilt automatic merge as base; older saves use their parent.
+    /// During an unfinished merge, conflicts keep `onto`'s bytes with the
+    /// save's raw bytes beside them, never nested markers. Otherwise text
+    /// conflicts get markers; a file git cannot mark keeps `onto`'s bytes
+    /// with the save's beside them, so no saved work is dropped silently.
     pub(super) fn merge_save(
         &self,
         dir: &Path,
         onto: &str,
         save: &str,
     ) -> Result<String, PortError> {
-        let base = format!("--merge-base={save}^");
+        self.import_beside(dir, save)?;
+        let baseline = self.saved_baseline(dir, save)?;
+        let base_commit = baseline
+            .as_ref()
+            .map(|tree| self.tree_commit(dir, tree))
+            .transpose()?;
+        let base = format!(
+            "--merge-base={}",
+            base_commit.unwrap_or_else(|| format!("{save}^"))
+        );
+        let merging = baseline.is_some() && self.blob_named(dir, "MERGE_HEAD")?.is_some();
         let args = [
+            "-c",
+            "merge.conflictStyle=merge",
             "merge-tree",
             "--write-tree",
             "--name-only",
@@ -1544,17 +1756,14 @@ impl LiveGit {
         let tree = fields.next().unwrap_or_default().to_string();
         let mut beside: Vec<(String, String)> = Vec::new();
         for path in fields.take_while(|path| !path.is_empty()) {
-            let Some(merged) = self.blob_named(dir, &format!("{tree}:{path}"))? else {
-                continue;
-            };
+            let merged = self.blob_named(dir, &format!("{tree}:{path}"))?;
             let saved = self.blob_named(dir, &format!("{save}:{path}"))?;
             // Git writes markers into a text conflict, and the file then
             // differs from both sides. A file that kept `onto`'s bytes while
             // the save's differ was one git could not mark; so is a file the
             // save deleted and `onto` changed (a modify/delete conflict).
-            let kept_onto =
-                self.blob_named(dir, &format!("{onto}:{path}"))? == Some(merged.clone());
-            if !kept_onto || saved.as_ref() == Some(&merged) {
+            let kept_onto = self.blob_named(dir, &format!("{onto}:{path}"))? == merged;
+            if !merging && (!kept_onto || merged.is_none() || saved == merged) {
                 continue;
             }
             let (suffix, blob) = match saved {
@@ -1578,10 +1787,39 @@ impl LiveGit {
                     let entry = format!("100644,{blob},{path}");
                     self.git_env(dir, &["update-index", "--add", "--cacheinfo", &entry], &env)?;
                 }
+                if merging {
+                    // Conflicts keep the new merge's bytes, never nested markers.
+                    let output = self.run(dir, &args)?;
+                    for path in output
+                        .stdout
+                        .split('\0')
+                        .skip(1)
+                        .take_while(|p| !p.is_empty())
+                    {
+                        if let Some(blob) = self.blob_named(dir, &format!("{onto}:{path}"))? {
+                            let mode = self.git(dir, &["ls-tree", onto, "--", path])?;
+                            let mode = mode.split_whitespace().next().unwrap_or("100644");
+                            let entry = format!("{mode},{blob},{path}");
+                            self.git_env(
+                                dir,
+                                &["update-index", "--add", "--cacheinfo", &entry],
+                                &env,
+                            )?;
+                        } else {
+                            self.git_env(
+                                dir,
+                                &["update-index", "--force-remove", "--", path],
+                                &env,
+                            )?;
+                        }
+                    }
+                }
                 self.git_env(dir, &["write-tree"], &env)
             });
         let _ = fs::remove_file(&index);
-        made
+        let made = made?;
+        self.record_beside(dir, &beside)?;
+        Ok(made)
     }
 
     /// Lays the files saved in `files` over the worktree at `dir` as

@@ -73,6 +73,8 @@ pub(super) struct Taken {
     pub(super) waiting: HashMap<String, Need>,
     /// Disk-held builds, retained briefly after a timed-out ask for its retry.
     disk_waiting: HashMap<String, (Need, Option<Duration>)>,
+    /// Waits restored from an open condition until their next pass completes.
+    restored_disk: HashMap<TicketId, Need>,
     /// Each take's place in the order (`slots/order.rs`), kept across the
     /// takes that ran out of their bound, until the key gets its slot: the
     /// wait recorded for a build is all of it (repos.md section 6). In memory
@@ -165,6 +167,17 @@ struct Waiter {
 }
 
 impl Taken {
+    /// Whether actual free space, independent of slot and promise holds,
+    /// is below this repo's floor.
+    fn disk_shortage(&self, need: &Need) -> bool {
+        self.gauges
+            .as_ref()
+            .and_then(Gauges::lanes_disk)
+            .is_some_and(|disk| {
+                need.disk_gb > 0 && disk.free_gb < need.disk_gb.saturating_add(disk.min_free_gb)
+            })
+    }
+
     /// Forget disk waits which expired or whose actual shortage ended.
     fn prune_disk_waits(&mut self) {
         let now = self.monotonic();
@@ -174,6 +187,11 @@ impl Taken {
                 && disk.is_none_or(|disk| {
                     need.disk_gb > 0 && disk.free_gb < need.disk_gb.saturating_add(disk.min_free_gb)
                 })
+        });
+        self.restored_disk.retain(|_, need| {
+            disk.is_none_or(|disk| {
+                need.disk_gb > 0 && disk.free_gb < need.disk_gb.saturating_add(disk.min_free_gb)
+            })
         });
     }
 
@@ -952,6 +970,18 @@ impl BuildSlots {
         self.lock().guarded.remove(&limit);
     }
 
+    /// Restore a previously held ticket until its next pass establishes its wait.
+    pub(crate) fn restore_disk_wait(&self, need: Need) {
+        if let Some(ticket) = need.ticket {
+            self.lock().restored_disk.insert(ticket, need);
+        }
+    }
+
+    /// The next pass has established whether this ticket still waits.
+    pub(crate) fn clear_restored_disk_wait(&self, ticket: TicketId) {
+        self.lock().restored_disk.remove(&ticket);
+    }
+
     /// Build waits caused by actual free space, including a bounded retry gap.
     /// Promises are not subtracted; this is not a host-wide guard.
     pub fn disk_shortages(&self) -> Vec<(Option<TicketId>, String, u64, u64)> {
@@ -963,7 +993,14 @@ impl BuildSlots {
         let mut shortages: Vec<_> = taken
             .disk_waiting
             .values()
-            .map(|(need, _)| {
+            .map(|(need, _)| need)
+            .chain(
+                taken
+                    .restored_disk
+                    .values()
+                    .filter(|need| taken.disk_shortage(need)),
+            )
+            .map(|need| {
                 (
                     need.ticket,
                     need.repo.clone(),
@@ -1106,6 +1143,10 @@ impl BuildSlots {
             (Some((_, ledger)), Some(ticket)) => ledger.stops(ticket),
             _ => None,
         };
+        let left_merge = match (&self.ledger.get(), need.ticket) {
+            (Some((_, ledger)), Some(ticket)) if need.first => ledger.left_merge(ticket),
+            _ => None,
+        };
         let mut taken = self.lock();
         if taken.withdrawn.contains(key) {
             return Err(HeldBack::Stopped);
@@ -1121,7 +1162,7 @@ impl BuildSlots {
         taken.queued += 1;
         taken.refresh_started.get_or_insert_with(Instant::now);
         let now = taken.monotonic();
-        taken.arrive(key, &need, stops, now);
+        taken.arrive(key, &need, stops, left_merge, now);
         taken.waiting.insert(key.to_string(), need.clone());
         if need.fix {
             taken.fixes.insert(key.to_string(), need.clone());
@@ -1241,7 +1282,7 @@ impl BuildSlots {
                     match self.keep(key, number, &need) {
                         Ok(()) => {
                             let began = taken.turn(key).unwrap_or(now);
-                            taken.served(key, now);
+                            taken.served(key, need.first, now);
                             self.waited(key, now.saturating_sub(began));
                             break Ok(number);
                         }
@@ -1249,7 +1290,7 @@ impl BuildSlots {
                     }
                 }
             };
-            if matches!(why, HeldBack::Disk { .. }) {
+            if taken.disk_shortage(&need) {
                 taken
                     .disk_waiting
                     .insert(key.to_string(), (need.clone(), None));
@@ -1288,7 +1329,7 @@ impl BuildSlots {
             taken.refresh_started = None;
         }
         taken.waiting.remove(key);
-        if timed_out && matches!(granted, Err(HeldBack::Disk { .. })) {
+        if timed_out && taken.disk_shortage(&need) {
             let grace = Duration::from_secs(need.retry_secs.max(30)) + order::AWAY_PAST;
             let until = taken.monotonic().saturating_add(grace);
             taken

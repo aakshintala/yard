@@ -362,7 +362,7 @@ impl Conductor<'_> {
                 // so no other yard merge lands between them (t-473). A
                 // ticket that finds it held waits, and its next pass reads
                 // main and checks again.
-                let lock = match &self.settings().merge_check() {
+                let mut lock = match &self.settings().merge_check() {
                     Some(_) => Some(self.merge_lock(ticket)?),
                     None => None,
                 };
@@ -381,6 +381,15 @@ impl Conductor<'_> {
                     // is a wait, and the next pass checks the merge with the
                     // new base. The sliver after the second read is GitHub's.
                     let before = github.base_head(&ticket.repo)?;
+                    // Main moved since the last read, maybe with no yard
+                    // merge: an earlier ticket's check may now be stale, so
+                    // the turn is asked for again.
+                    if let Some(head) = &before
+                        && self.store.note_main_head(&ticket.repo, head)?
+                    {
+                        drop(lock.take());
+                        lock = Some(self.merge_lock(ticket)?);
+                    }
                     let check = (command.as_str(), before.as_ref());
                     if !self.merge_check(ticket, run, facts, head, check, step)? {
                         return Ok(());

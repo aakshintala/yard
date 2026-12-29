@@ -237,6 +237,26 @@ fn a_tick_samples_every_five_minutes_and_status_shows_it() {
     };
     rig.dispatcher.tick().unwrap();
     assert_eq!(rig.samples().len(), 1);
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // Missing accounting would leave the live memory excess unexplained.
+        let allocator = rig.samples()[0]
+            .allocator
+            .expect("five-minute samples keep allocator accounting");
+        assert!(allocator.in_use_bytes > 0);
+        assert!(allocator.arenas > Some(0));
+
+        let value = status(&rig);
+        let allocator = &value["memory"]["allocator"];
+        assert!(allocator["in_use_bytes"].as_u64().unwrap() > 0);
+        assert!(allocator["free_bytes"].as_u64().is_some());
+        assert!(allocator["arenas"].as_u64().unwrap() > 0);
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    {
+        assert_eq!(rig.samples()[0].allocator, None);
+        assert!(status(&rig)["memory"]["allocator"].is_null());
+    }
     assert_eq!(status(&rig)["cpu_percent"], serde_json::Value::Null);
     rig.clock.advance(Duration::from_secs(299));
     rig.dispatcher.tick().unwrap();

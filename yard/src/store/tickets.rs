@@ -450,6 +450,7 @@ impl Store {
         // the ticket and its labels as one write.
         let tx = self.join()?;
         let mut ticket = self.open_ticket(id)?;
+        let had = ticket.labels.iter().any(|have| have == label);
         ticket.labels.retain(|have| have != label);
         if !remove {
             ticket.labels.push(label.to_string());
@@ -458,6 +459,7 @@ impl Store {
             "UPDATE tickets SET labels = ?2 WHERE id = ?1",
             params![id.0, labels_text(&ticket.labels)?],
         )?;
+        self.record_host_label(id, label, remove, had)?;
         let action = match remove {
             true => format!("label {label} removed"),
             false => format!("label {label} added"),
@@ -920,6 +922,7 @@ impl Store {
             "UPDATE tickets SET host_mark = ?1 WHERE id = ?2",
             params![host, id.0],
         )?;
+        self.settle_host_labels(id)?;
         let row = self.append_event(
             id,
             TICKET_MARKED,
