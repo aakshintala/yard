@@ -940,6 +940,17 @@ impl Pipeline {
                 Some(false) => State::Done("findings"),
                 None => State::Run(Step::PlanVerify),
             },
+            // A fix must be checked even when it leaves the head unchanged.
+            // A failure of that check follows the normal fail edge.
+            NodeType::Check
+                if facts.fix_unverified && facts.check_before_fix && self.one_always_review() =>
+            {
+                if facts.failed_here(None) {
+                    State::Done("fail")
+                } else {
+                    State::Run(Step::Check)
+                }
+            }
             // A visit in a cycle is done by its own record: the k-th visit
             // needs the k-th check that ended on the head.
             NodeType::Check if !facts.check_results.is_empty() => {
@@ -1012,7 +1023,7 @@ impl Pipeline {
             // scoped verify is this node's job.
             NodeType::Review(_)
                 if facts.fix_unverified
-                    && (again || self.removed_review_was_read(facts))
+                    && (again || (self.one_always_review() && !facts.check_before_fix))
                     && self.owns_findings(node, facts) =>
             {
                 State::Run(Step::Verify)
@@ -1104,13 +1115,13 @@ impl Pipeline {
             .find(|node| matches!(node.kind, NodeType::Review(_)) && node.when.is_none())
     }
 
-    /// A removed review may have read the previous head before a fix.
-    fn removed_review_was_read(&self, facts: &Facts) -> bool {
-        self.first_always_review().is_some()
-            && facts
-                .reviewed_nodes
-                .iter()
-                .any(|name| self.node(name).is_none())
+    /// Whether the pipeline has exactly one unconditional review.
+    fn one_always_review(&self) -> bool {
+        self.nodes
+            .iter()
+            .filter(|node| matches!(node.kind, NodeType::Review(_)) && node.when.is_none())
+            .count()
+            == 1
     }
 
     /// Whether `node` has a finding of its own open. A fix with no finding

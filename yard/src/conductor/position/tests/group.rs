@@ -170,6 +170,46 @@ fn removing_a_review_keeps_tickets_moving_and_findings_verified() {
     }
 }
 
+/// A one-review round checks every fix before verifying it, even if the
+/// fix leaves the head unchanged or a removed review read the old head.
+#[test]
+fn one_review_checks_a_fix_before_its_verify() {
+    let text = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/deploy/pipelines/yard-one-review.toml"
+    ));
+    let loaded = crate::conductor::pipeline_load::load(text).unwrap();
+    let pipeline = loaded.get("yard").unwrap();
+    for switched in [false, true] {
+        for same_head in [false, true] {
+            let mut events = to_the_reviews();
+            events.push(reviewed(&[1]));
+            if switched {
+                events.push(review(ReviewKind::Behaviour, &[]));
+            }
+            assert_eq!(
+                pipeline.walk(TicketKind::Task.into(), &Facts::fold(&events)),
+                Step::Fix
+            );
+            let mut fixed = round(1).remove(0);
+            let head = if same_head { "c1" } else { "f1" };
+            if let Event::Fixed { commit, .. } = &mut fixed {
+                *commit = sha(head);
+            }
+            events.push(fixed);
+            assert_eq!(
+                pipeline.walk(TicketKind::Task.into(), &Facts::fold(&events)),
+                Step::Check
+            );
+            events.push(checked(head));
+            assert_eq!(
+                pipeline.walk(TicketKind::Task.into(), &Facts::fold(&events)),
+                Step::Verify
+            );
+        }
+    }
+}
+
 #[test]
 fn every_member_runs_in_order_before_the_group_passes() {
     let mut events = to_the_reviews();
