@@ -226,6 +226,19 @@ A table drawn from Markdown, wherever one is drawn (a thread, a channel entry, a
 
 This changes tables only. A code block that scrolls sideways, with its lines whole, still does, beside a table too.
 
+### Code blocks
+
+Every fenced or indented code block and every diff block drawn from Markdown, wherever a table is (above), has a Copy button. Inline code, tables and drawn diagrams have none, and so does an empty block and a `mermaid` fence.
+
+| | Rule |
+|---|---|
+| Where | Beside the block's top right corner, inside its frame, so it covers no code and stays put while the block scrolls sideways. Always shown |
+| The button | An icon named "Copy code", with that tooltip on the Mac, reached by the keyboard. Its target is 44 points on iPhone and iPad and 28 on the Mac |
+| What it copies | The block's source as written: every line with its indentation, no fence, no language name, no link marks, and no line break at its end, so a pasted command does not run by itself |
+| After a press | The icon is a check for 2 seconds, then Copy again, and a screen reader hears "Copied". Only the pressed block changes |
+| Nothing else | It opens no thread, answers no card, marks nothing and keeps any draft. Swipe right, long press and text selection on the rest of the block work as before |
+| A block cut short | A press never copies part of a block. In a channel entry whose root is cut it reads the whole post first, as Copy text does, and copies the whole block; if that read fails, nothing is copied and "Could not read the whole post" shows. A long post folded in a thread copies the whole block from the post |
+
 ## Accessibility
 
 - Every control has a name and a role in the accessibility tree. A test walks the tree of each screen and fails on an unnamed control.

@@ -1592,9 +1592,14 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
     };
     let known = links::Known::of(t.nav.as_ref(), ticket_repo, p.repo.as_deref());
     let shown = links::link(shown, &known);
+    let doc = super::code::Doc::new(format!("post-{}", p.id));
+    let doc = match cut(&p.text) {
+        Some(_) if !open => doc.cut_from(&p.text),
+        _ => doc,
+    };
     let tick = tick::Tick::of(tick::On::Thread(t.id), p);
     let (markdown, ticked) =
-        tick::drawn(shown, tick.as_ref(), image::has_tile(&p.files), k, |shown| {
+        tick::drawn(shown, tick.as_ref(), image::has_tile(&p.files), doc, k, |shown| {
             links::drawn(shown).highlights(marks(t, p, shown))
         });
     let mut out = col().w_full().min_w(0.0).gap(4.0).child(
