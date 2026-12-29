@@ -50,8 +50,9 @@ pub(crate) use edit::{
 #[cfg(test)]
 use helpers::{HELPER_START_GRACE, settle_started};
 pub(crate) use helpers::{
-    SlotPlace, cancel_helper, helper_output, helper_read, may_run_as_caller, poll_caller_helpers,
-    run_caller_helper, run_helper, run_slot_helper, sweep_slot_helpers, wait_helper,
+    SlotPlace, cancel_helper, helper_output, helper_read, may_run_as_caller, may_take_slot,
+    poll_caller_helpers, run_caller_helper, run_caller_slot_helper, run_helper, run_slot_helper,
+    sweep_slot_helpers, wait_helper,
 };
 use helpers::{cancel_helpers, poll_helpers};
 
@@ -805,6 +806,7 @@ fn start(
                 .as_deref()
                 .filter(|_| owner_cache.is_none()),
             &name,
+            choice.thread.is_some() && role.owner_threads.is_some(),
         )?),
         (Some(before), Some(aged), None) => Some(session_age(
             store,
@@ -817,6 +819,7 @@ fn start(
                 .as_deref()
                 .filter(|_| owner_cache.is_none()),
             &name,
+            choice.thread.is_some() && role.owner_threads.is_some(),
         )?),
         _ => None,
     };
