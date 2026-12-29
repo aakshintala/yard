@@ -1456,3 +1456,27 @@ fn asking_which_tickets_close_or_are_started_reads_no_ticket_record() {
     assert_eq!(started.into_iter().collect::<Vec<_>>(), [built]);
     assert!(steps <= 2, "{steps}k steps for 8,000 events of no interest");
 }
+
+/// `hold_why` records the reason, trimmed, with the start hold it names; a
+/// blank reason records none.
+#[test]
+fn start_hold_keeps_its_reason() {
+    let (store, _) = store();
+    let id = ticket(&store, "waiting", &[]).id;
+    store
+        .hold_why(id, &Hold::Sighting, Some("  waiting on a sighting "))
+        .unwrap();
+    let why = |store: &Store| -> Option<String> {
+        store
+            .conn
+            .query_row(
+                "SELECT why FROM holds WHERE ticket_id = ?1 AND kind = 'sighting'",
+                [id.0],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(why(&store).as_deref(), Some("waiting on a sighting"));
+    store.hold_why(id, &Hold::Sighting, Some("  ")).unwrap();
+    assert_eq!(why(&store), None);
+}
