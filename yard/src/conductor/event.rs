@@ -662,6 +662,9 @@ pub enum Event {
         /// Empty otherwise, and in records from before it.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         failed: Vec<String>,
+        /// Local check failures for which this merge was attempted.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        check_failed: Vec<String>,
     },
     /// Merging main conflicted in `files`, which the repo's `generated` does
     /// not match and which the pushed head of `behind`, an open ticket ahead of
