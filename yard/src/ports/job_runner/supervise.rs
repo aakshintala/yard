@@ -131,8 +131,7 @@ pub(crate) const BROKEN: i32 = 2;
 pub(crate) const TIMED_OUT: &str = "timeout";
 /// How often a supervisor with `--lease` reads the lease.
 pub(crate) const LEASE_CHECK: Duration = Duration::from_secs(10);
-/// How a job stopped at the end of its host's lease ended.
-pub(crate) const LOST: &str = "lost";
+pub(crate) use crate::values::constants::LOST;
 
 /// Whether the lease in `path` has ended: the time it holds, in ms since
 /// the epoch, is past, or the file cannot be read. A worker writes it before

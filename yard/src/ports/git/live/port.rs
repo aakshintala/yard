@@ -456,17 +456,24 @@ impl Git for LiveGit {
         let Some((kept, save)) = self.pending_save(path)? else {
             return Ok(None);
         };
-        // The save's change against its parent, merged onto the head as it is
-        // now.
-        let tree = self.merge_save(path, "HEAD", &save)?;
-        // A merge in progress (a repair job's) keeps the index its job
-        // resolves: the files go beside it, and what the merge touches comes
-        // as `.yard-saved` files.
+        // During a repair the new automatic merge, not HEAD, is the target.
+        let onto = if self.saved_baseline(path, &save)?.is_some()
+            && let Some(tree) = self.blob_named(path, "AUTO_MERGE")?
+            && self.blob_named(path, "MERGE_HEAD")?.is_some()
+        {
+            self.tree_commit(path, &tree)?
+        } else {
+            "HEAD".to_string()
+        };
+        let tree = self.merge_save(path, &onto, &save)?;
+        // A repair keeps the index its job resolves. Marked saves already
+        // carry the job's changes onto AUTO_MERGE; older saves use the
+        // conservative beside-file restore.
         let merging = self
             .run(path, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"])?
             .success;
         if merging {
-            self.lay_beside_merge(path, &tree)?;
+            self.lay_beside_merge(path, &tree, &save)?;
             fs::remove_file(&kept)
                 .map_err(|error| failed(format!("{}: {error}", kept.display())))?;
             return Ok(Some(CommitSha(save)));
@@ -518,6 +525,10 @@ impl Git for LiveGit {
             None => false,
         };
         Ok((!held).then_some(CommitSha(save)))
+    }
+
+    fn set_aside_saved_copies(&self, worktree: &Worktree) -> Result<(), PortError> {
+        self.set_aside_beside(&worktree.path)
     }
 
     fn changed(&self, worktree: &Worktree) -> Result<bool, PortError> {

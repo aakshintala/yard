@@ -155,7 +155,7 @@ For a verdict or local-test comparison, each read still lists main's commits, so
 
 Main's state is read on the head of the base branch: its checks once every push workflow run on that commit has finished. While one is queued, waiting or running, main is pending and keeps what it had, as with a check still running (repos.md section 4). Under yard's own light-gate trial a push to main waits for the run before it, and its jobs, and so their checks, do not exist until then; the head lists only the other workflows' checks, which may all have passed. So main's state is decided by the push run of the head commit once it has run, and not by checks of a workflow that finished while the run of the suite waited (t-717). A red read holds merges, so the head stays the same until a fix lands, and the run on it decides.
 
-With `red_main_holds_merges = false` merges go on, so a new commit often arrives before the head's runs finish and main seldom reads red. There a local check's comparison, its wait, and the "main's known failing tests" list read instead the newest finished, non-cancelled push run of each workflow, as the outside-main alert below does, counting the failed checks in `main_checks`. A newer unfinished run changes nothing. The conductor uses what the dispatcher last read and asks GitHub for nothing more; until a first read, the head decides. The wait is for the tests the local check failed: it ends when the newest finished runs' logs fail none of them, whatever the head's runs are doing and whatever else main fails. A check that failed them when the wait began, and now fails with no test named, keeps the wait. A finished run's failed logs are read once. The colour of main, its alerts and the merge hold are read from the head as above (t-2532).
+With `red_main_holds_merges = false` merges go on, so a new commit often arrives before the head's runs finish and main seldom reads red. There a local check's comparison, its wait, and the "main's known failing tests" list read instead the newest finished, non-cancelled push run of each workflow, as the outside-main alert below does, counting the failed checks in `main_checks`. A newer unfinished run changes nothing. The conductor uses what the dispatcher last read and asks GitHub for nothing more; until a first read, the head decides. The wait is for the tests the local check failed: it ends when the newest finished runs' logs fail none of them, whatever the head's runs are doing and whatever else main fails. If those logs already named other tests when the wait began, the wait instead holds until a newer finished result arrives, main's tip changes, or main turns green; an unchanged result cannot release the same head back into the same failing check (t-2935). A check that failed them when the wait began, and now fails with no test named, keeps the wait. A finished run's failed logs are read once. The colour of main, its alerts and the merge hold are read from the head as above (t-2532).
 
 Outside `main_checks`, the separate daily alert reads the newest finished push run for each workflow on the base branch among the most recent 10 pages, even behind a waiting head. Page 1 is read each minute; older pages, up to page 10 and stopping at a short page, are read at yardd's start and once an hour. Between those scans the newest finished run per workflow stays in memory; its failed checks are kept by run id and attempt, so a new completed attempt is read again. Cancelled runs give no result and are skipped; the alert names its commit and run. Failures with no known Actions run are also read on the head once no push run there is unfinished, including a head with no Actions runs; these alerts name the commit without a run. Each repo's main is read at most once a minute, measured from the start of the previous read: one head, then its push runs, then its checks, shared by colour, failure details and alerts. Each read runs on its own thread. The dispatcher starts first reads together and waits for them before launching or merging; a failed first read leaves the previous colour and lets the tick proceed. Later ticks take completed answers without waiting and use the last colour while a read is in flight. A merge already running beside a read can therefore see a colour older by up to that read's duration, in addition to the interval between reads. A read that runs longer than a minute delays only that repo's next read. A removed repo's answer is dropped; a changed base branch discards the old answer and starts a new read. Shutdown does not wait for reads. The outside-main read does not decide main's colour or hold merges (repos.md section 4). It reads push runs only, so a failed timed run, such as yard's `yard-macos`, reaches the role by the repo's `alert_workflows` instead (below, t-2337).
 
@@ -187,12 +187,20 @@ the live calm hour after deployment; the lane does not read allowance counts.
 
 The t-2396 follow-up found that forecast omitted per-ticket verdict reads of main's run lists. For the local two-PR fixture with two cancelled newer commits, the newest commit's list was requested five times before and once after the change. If that exact workload repeats once per minute with one page per list, this one commit saves 240 list requests per hour; an older cancelled commit, once warm, is listed six rather than 60 times per hour. This is not a production-hour measurement: caller-level counts, the number of waiting PRs, pagination and the distribution of cancelled commits are unknown. The merge and main-colour reads still need current checks, statuses and unfinished-run conclusions; those routes save zero from this change. The verdict still lists each PR head's runs and main's commit history, and those requests are not included in the saving. A calm-hour total and the amount above or below 1,487 remain unmeasured until a role reads `yard status` after deployment.
 
-Reads of one pull request are counted by the part of yard that made them
-(t-2742): the request record keeps a caller for a `GET` of `pulls/{n}`, and
-`yard status` and the low-allowance alert count each caller apart. A caller
-written as `module::function` is the function that wanted the read; a bare
-name such as `fetch_pr` is a read no function has named. A pass that waits on
-checks reads its pull request once: what keeps the `ci:<repo>` conditions
+GitHub requests keep the part of yard that asked when a caller is named
+(t-2855); requests with no named caller remain unnamed. The context follows
+nested requests and retries across routes, including token acquisition. A bare
+name such as `fetch_pr` is an adapter operation; `module::function` names the
+higher-level caller. `yard status` retains route counts and shows last-hour
+callers and tickets across apps and routes, with non-304 answers, 304s and
+unanswered requests separately. Non-304 answers are a conservative proxy for
+charges, not a reconstruction of the allowance. Token handouts are excluded.
+Roles can inspect the safe `github_call_log` view with `yard query --schema`
+and `yard query "SELECT * FROM github_call_log ORDER BY at DESC LIMIT 100"`.
+The view exposes request metadata and route templates, never tokens or bodies;
+it excludes token handout rows and denies direct reads of the underlying table.
+
+A pass that waits on checks reads its pull request once: what keeps the `ci:<repo>` conditions
 reuses the pass's own read, where it read the pull request and its checks a
 second time. Every pass still reads before it decides a merge, so a waiting
 ticket is still read once every `wait_secs`.
@@ -236,7 +244,7 @@ SELECT (at / 3600000) * 3600000 AS hour_ms,
        sum(status = 304) AS unchanged_304,
        sum(status IS NOT NULL AND status <> 304) AS charged_reads,
        sum(status IS NULL) AS no_answer
-FROM github_calls
+FROM github_call_log
 WHERE at >= (unixepoch('now') - 86400) * 1000
   AND method = 'GET' AND installation_token = 1
 GROUP BY hour_ms ORDER BY hour_ms;

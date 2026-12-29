@@ -307,8 +307,7 @@ pub(crate) fn check_host_name(host: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `[console] workflow_diff_max_lines` when none is given.
-pub(crate) const DEFAULT_WORKFLOW_DIFF_MAX_LINES: usize = 200;
+pub(crate) use crate::values::constants::DEFAULT_WORKFLOW_DIFF_MAX_LINES;
 
 fn workflow_diff_max_lines() -> usize {
     DEFAULT_WORKFLOW_DIFF_MAX_LINES

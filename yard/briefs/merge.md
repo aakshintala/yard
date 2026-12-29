@@ -32,6 +32,10 @@ Yard's check and review record for the pre-merge head is under "The pre-merge br
 
 Add `summary`: one line of at most 80 bytes saying what stopped you, for a reader who has not seen the ticket. Say the thing, not the category: "the box was overloaded", not "an environment problem".
 
+## Earlier saved work
+
+Files ending in `.yard-saved` or `.yard-saved-deleted` (including numbered copies) are earlier saved work. Take anything still missing from them into the resolution, then delete the copies before ending the repair.
+
 {{docs}}
 ## The conflict
 

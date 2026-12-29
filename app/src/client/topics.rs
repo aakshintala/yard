@@ -53,6 +53,15 @@ pub(crate) fn get(
     )
 }
 
+/// The owner's threads, including General and Direct, for an unaddressed send whose triage
+/// destination can be either. Ordered like the channel lists.
+pub(crate) fn owner_threads(fetch: &dyn Fetch, origin: &str) -> Result<Page, ReadError> {
+    super::read(
+        fetch,
+        &format!("{origin}/api/topics?state=any&order=started"),
+    )
+}
+
 /// A page of threads, as the channel and the role's page read them.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub(crate) struct Page {
@@ -123,6 +132,9 @@ pub(crate) struct Row {
     /// Who started it.
     #[serde(default)]
     pub(crate) from: Option<String>,
+    /// The root's channel, absent for General and Direct.
+    #[serde(default)]
+    pub(crate) work: Option<String>,
     #[serde(default)]
     pub(crate) replies: u32,
     #[serde(default)]

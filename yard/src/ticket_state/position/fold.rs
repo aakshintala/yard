@@ -480,6 +480,7 @@ impl Facts {
                     }
                     facts.diagnosis = Some(report.clone());
                     facts.verdict = verdict.clone();
+                    facts.diagnosis_built = false;
                     facts.cause_ruled = false;
                     // A host's local check proves the fix once the ticket is
                     // marked for it; refused, it is no proof.
@@ -566,6 +567,7 @@ impl Facts {
                     // Unlike a clean merge of main, that code needs review.
                     facts.clear_reviews();
                     facts.build_refresh_pending = false;
+                    facts.diagnosis_built = true;
                     facts.answering = None;
                     facts.rerun_unchanged = false;
                     facts.recheck = false;
@@ -781,10 +783,12 @@ impl Facts {
                     commit,
                     tests,
                     checks,
+                    snapshot,
                     ..
                 } => {
                     facts.main_red_tests = tests.clone();
                     facts.main_red_checks = checks.clone();
+                    facts.main_red_snapshot = snapshot.clone();
                     facts.check_failed = None;
                     facts.check_main_red = Some(commit.clone());
                     // What main is red on is named.
