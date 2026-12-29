@@ -22,7 +22,7 @@ const DEFAULT_SECS: u64 = 120;
 const STEP: Duration = Duration::from_millis(20);
 
 /// The bound on every wait: `YARD_TEST_WAIT_SECS`, or two minutes.
-pub fn bound() -> Duration {
+pub(crate) fn bound() -> Duration {
     // hermetic: the host's opt-in bound for a slow host, named above
     let secs = std::env::var("YARD_TEST_WAIT_SECS")
         .ok()
@@ -33,7 +33,7 @@ pub fn bound() -> Duration {
 
 /// Wait until `done` holds, looking every 20 ms; fail the test naming `what`
 /// once the bound passes.
-pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+pub(crate) fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Deadline::new(what);
     while !done() {
         std::thread::sleep(deadline.left().min(STEP));
@@ -42,13 +42,13 @@ pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 
 /// The bound on one wait that blocks some other way than sleeping, such as
 /// a socket read or a kernel watch: it hands out the time left.
-pub struct Deadline {
+pub(crate) struct Deadline {
     what: String,
     until: Instant,
 }
 
 impl Deadline {
-    pub fn new(what: impl Into<String>) -> Deadline {
+    pub(crate) fn new(what: impl Into<String>) -> Deadline {
         Deadline {
             what: what.into(),
             until: Instant::now() + bound(),
@@ -57,7 +57,7 @@ impl Deadline {
 
     /// The time left, never zero: fails the test naming the condition once
     /// the bound has passed.
-    pub fn left(&self) -> Duration {
+    pub(crate) fn left(&self) -> Duration {
         let left = self.until.saturating_duration_since(Instant::now());
         assert!(
             !left.is_zero(),

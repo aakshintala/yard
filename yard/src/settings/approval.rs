@@ -5,7 +5,7 @@ use super::*;
 
 /// Set a value with its ratified post, when the change needs one. Approval,
 /// replay protection and the write share one transaction.
-pub fn set_decided(
+pub(crate) fn set_decided(
     file: &Config,
     store: &Store,
     name: &str,
@@ -58,7 +58,7 @@ pub fn set_decided(
 
 /// Whether this validated change requires a ratified post. Admin and the
 /// owner need none; roles cannot use an `enforce` setting to bypass it.
-pub fn decision_needed(
+pub(crate) fn decision_needed(
     file: &Config,
     store: &Store,
     name: &str,

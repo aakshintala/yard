@@ -14,7 +14,7 @@ pub struct Generated {
 
 impl Generated {
     /// The first entry of `generated` whose glob matches `path`.
-    pub fn matching<'a>(generated: &'a [Generated], path: &str) -> Option<&'a Generated> {
+    pub(crate) fn matching<'a>(generated: &'a [Generated], path: &str) -> Option<&'a Generated> {
         generated.iter().find(|entry| entry.paths.matches(path))
     }
 }
@@ -31,7 +31,7 @@ pub struct Repo {
     /// it is missing or names no configured role. Read through
     /// [`crate::config::Config::repo_role`].
     #[serde(default)]
-    pub role: Option<String>,
+    pub(crate) role: Option<String>,
     /// The bare local check, run as a shell command in the worktree. Unset
     /// in a repo that splits its check into `check_build` and `check_test`;
     /// one of the two forms is required (ci-throughput.md section 5).
@@ -41,35 +41,35 @@ pub struct Repo {
     /// the test binaries at `{archive}`. Set with `check_test`, in place of
     /// `check`.
     #[serde(default)]
-    pub check_build: Option<String>,
+    pub(crate) check_build: Option<String>,
     /// The test half of a split check: it runs the tests from the archive at
     /// `{archive}` against the checkout at `{source}`, after `check_build`
     /// passed, under a timeout of its own.
     #[serde(default)]
-    pub check_test: Option<String>,
+    pub(crate) check_test: Option<String>,
     /// Optional: a shell command that runs the tests named in its arguments,
     /// as a failed check's failing tests run again on the base branch: the
     /// runner calls it as `sh -c '<check_tests> "$@"' sh <name>...`. Unset,
     /// a failed check gets no base run and names no test failing there.
     #[serde(default)]
-    pub check_tests: Option<String>,
+    pub(crate) check_tests: Option<String>,
     /// Optional: a shell command that writes the repo's formatting, such as
     /// `cargo fmt`. A build or fix job runs it in its worktree as it ends,
     /// before its change is committed, so the change is committed formatted
     /// (pipeline.md section 1). A run that fails logs one line in the job's
     /// log and fails nothing. Unset: nothing runs.
     #[serde(default)]
-    pub format: Option<String>,
+    pub(crate) format: Option<String>,
     /// This repo's check timeout. Unset: `[jobs] check_timeout_secs`.
     #[serde(default)]
-    pub check_timeout_secs: Option<u64>,
+    pub(crate) check_timeout_secs: Option<u64>,
     /// The base run's own timeout. Unset: this repo's check timeout.
     #[serde(default)]
-    pub base_timeout_secs: Option<u64>,
+    pub(crate) base_timeout_secs: Option<u64>,
     /// Environment names this repo's check inherits besides the built-in
     /// list. Unset: `[jobs] check_env`.
     #[serde(default)]
-    pub check_env: Option<Vec<String>>,
+    pub(crate) check_env: Option<Vec<String>>,
     /// A regex with one group, the test's name, matched against each line
     /// of a failed check's log, or a list of them, so one repo can read
     /// several runners: a line is read by the first that matches. Unset: the
@@ -83,7 +83,7 @@ pub struct Repo {
     /// names it so. Unset: the libtest line `test <name> ... ok`. Checked as
     /// `failed_test_pattern` is.
     #[serde(default)]
-    pub passed_test_pattern: Option<crate::ports::github::TestPatterns>,
+    pub(crate) passed_test_pattern: Option<crate::ports::github::TestPatterns>,
     /// Optional: the CI log lines only a change to the branch can clear, as
     /// `failed_test_pattern` is written: a regex with one group, the
     /// failure's name, or a list of them. A failed check whose log has a
@@ -108,6 +108,15 @@ pub struct Repo {
     /// 2). Empty: none.
     #[serde(default)]
     pub host_checks: Vec<crate::config::HostCheck>,
+    /// Hosts where CI covers every part of the local check: a ticket placed
+    /// on one runs no local check after a clean merge of main while it waits
+    /// for CI (repos.md section 2). Empty: the check runs.
+    #[serde(default)]
+    pub ci_covers_check_on: Vec<String>,
+    /// Also run none when CI's failure is why main was merged. Needs
+    /// `ci_covers_check_on`.
+    #[serde(default)]
+    pub skip_check_after_ci_failed: bool,
     /// How GitHub merges this repo's PRs: `squash` (default) or `merge`
     /// (repos.md section 2). `rebase` and `queue` fail config load.
     #[serde(default)]
@@ -133,14 +142,14 @@ pub struct Repo {
     /// `test <name> has been running for over 60 seconds`. Checked as
     /// `failed_test_pattern` is.
     #[serde(default)]
-    pub running_test_pattern: Option<String>,
+    pub(crate) running_test_pattern: Option<String>,
     /// The path, from the worktree root, of the JUnit XML file the check
     /// writes (cargo-nextest's, say). Set, the job runner reads a check
     /// run's failed and passed tests from it in place of
     /// `failed_test_pattern`; a run whose report is missing or does not
     /// parse names no test (repos.md section 2). Unset: the log is read.
     #[serde(default)]
-    pub test_report: Option<String>,
+    pub(crate) test_report: Option<String>,
     /// Path prefixes, relative to the repo root. A change to any file under
     /// one raises the ticket's review tier to deep.
     #[serde(default)]
@@ -151,7 +160,7 @@ pub struct Repo {
         default = "default_ci_start_minutes",
         deserialize_with = "at_least_one_minute"
     )]
-    pub ci_start_minutes: u32,
+    pub(crate) ci_start_minutes: u32,
     /// The checks every head gets, by check run name or status context. CI is
     /// green only once each has passed: one GitHub has not created yet is
     /// pending.
@@ -187,7 +196,7 @@ pub struct Repo {
         default = "default_split_lines",
         deserialize_with = "at_least_one_split_line"
     )]
-    pub split_lines: u32,
+    pub(crate) split_lines: u32,
     /// Files whose lines a resolution's counts leave out: lockfiles,
     /// snapshots, formatter output.
     #[serde(default)]
@@ -198,49 +207,49 @@ pub struct Repo {
     /// The issue labels a ticket carries (move.md section 2); `*` matches
     /// any run of characters.
     #[serde(default)]
-    pub labels: Vec<Glob>,
+    pub(crate) labels: Vec<Glob>,
     /// Labels a workflow of the repo reads. The import refuses to run when
     /// `labels` does not carry one.
     #[serde(default)]
-    pub ci_labels: Vec<String>,
+    pub(crate) ci_labels: Vec<String>,
     /// While set, the import takes only issues carrying this label (move.md
     /// section 3, the fence).
     #[serde(default)]
-    pub only_label: Option<String>,
+    pub(crate) only_label: Option<String>,
     /// GitHub logins of the owner, the yard Apps and the roles. An imported
     /// ticket whose issue, ruling or plan comment was written by any other
     /// login is `outside` (identities.md section 3). Unset, every author is
     /// outside.
     #[serde(default)]
-    pub team_logins: Vec<String>,
+    pub(crate) team_logins: Vec<String>,
     /// GitHub logins whose comment on a ticket's issue is a sighting: it
     /// ends the ticket's `sighting` hold (move.md section 3).
     #[serde(default)]
-    pub sighting_logins: Vec<String>,
+    pub(crate) sighting_logins: Vec<String>,
     /// `quiet_close = { days, base_runs }` (move.md section 4a): a ticket
     /// whose `sighting` hold has lasted both closes with reason `quiet`.
     /// Absent: no quiet close.
     #[serde(default)]
-    pub quiet_close: Option<QuietClose>,
+    pub(crate) quiet_close: Option<QuietClose>,
     /// The repo's milestones in release order, read once, by the store's
     /// first open after the `milestones` migration, to rank them first
     /// (order.md section 3). After that the `milestones` table orders work
     /// and this key is not read: it is accepted so an older file still
     /// loads, and `yard doctor` says so.
     #[serde(default)]
-    pub milestones: Vec<String>,
+    pub(crate) milestones: Vec<String>,
     /// `[repos.<repo>.import]`: how `yard import github` maps an issue.
     #[serde(default)]
-    pub import: Import,
+    pub(crate) import: Import,
     /// `[repos.<repo>.export]`: the process label `yard export github` and
     /// `yard ticket return` put back for a ticket's state (move.md section 8).
     #[serde(default)]
-    pub export: Export,
+    pub(crate) export: Export,
     /// `[repos.<repo>.release_hold]` (order.md, Amendment 2026-12-09): the
     /// workflow whose newest counting run, while red, holds the repo's
     /// merges. Absent: no release run holds anything, and none is read.
     #[serde(default)]
-    pub release_hold: Option<ReleaseHold>,
+    pub(crate) release_hold: Option<ReleaseHold>,
     /// `[[repos.<repo>.alert_workflows]]` (order.md, "A failed listed
     /// workflow starts the repo's role"): the workflows whose failed runs
     /// alert at once and hold no merge. Empty: none is read.
@@ -249,12 +258,15 @@ pub struct Repo {
     /// `[repos.<repo>.report]` (console-api.md, Standing reports): who
     /// writes the repo's standing report. Absent: it has none.
     #[serde(default)]
-    pub report: Option<ReportSetting>,
+    pub(crate) report: Option<ReportSetting>,
     /// Whether a red main holds the repo's merges, all but a `fixes_main`
     /// ticket's (order.md, Amendment 2026-12-12). `false` turns off the
     /// hold alone: main is still red by `main_checks`, alerts, orders its
     /// fix first and lets a head that fails only main's checks wait
     /// `main_red`. Default `true`.
+    /// Optional cap on open ticket PRs before new tickets stop starting.
+    #[serde(default, deserialize_with = "open_pr_limit")]
+    pub(crate) open_pr_limit: Option<u32>,
     #[serde(default = "default_red_main_holds_merges")]
     pub red_main_holds_merges: bool,
     /// What a check that failed and passed its rerun counts as (repos.md
@@ -277,7 +289,7 @@ pub struct Repo {
     /// which that group alerts no more (pipeline.md, "One failure on many
     /// tickets"). Default 24.
     #[serde(default = "default_failure_group_hours")]
-    pub failure_group_hours: u64,
+    pub(crate) failure_group_hours: u64,
     /// Whether yardd decides the repo's CI and posts it as `yard/ci`
     /// (ci-throughput.md section 1): unset, the checks decide as before;
     /// `known_failing`, failures main has now are forgiven; `strict`, any
@@ -320,7 +332,7 @@ pub struct Repo {
     /// and a ticket carrying none prefers the other kinds. A kind other
     /// than `mac` or `linux` fails load. Empty: placement ignores labels.
     #[serde(default)]
-    pub host_for_label: BTreeMap<String, HostKind>,
+    pub(crate) host_for_label: BTreeMap<String, HostKind>,
     /// `mac_checks = ["check-macos"]` (repos.md section 2; t-940): the CI
     /// checks that run only on macOS. A CI failure in these alone sends the
     /// next fix job to a connected Mac host. Empty: no check is.
@@ -328,25 +340,25 @@ pub struct Repo {
     pub mac_checks: Vec<String>,
     /// Optional: this repo's most builds at once on any one host.
     #[serde(default)]
-    pub builds: Option<u32>,
+    pub(crate) builds: Option<u32>,
     /// Available memory a build of this repo needs before it starts, in GB:
     /// its measured peak. 0 checks only the host's floor.
     #[serde(default)]
-    pub build_mem_gb: u64,
+    pub(crate) build_mem_gb: u64,
     /// Free space the lanes disk must have, over its floor, before a build
     /// of this repo starts, in GB: one cold build directory's size.
     #[serde(default)]
-    pub build_free_gb: u64,
+    pub(crate) build_free_gb: u64,
     /// Available memory a split check's `check_test` needs before it takes
     /// a test slot, in GB: its measured peak (ci-throughput.md section 5).
     /// 0 checks only the host's floor.
     #[serde(default)]
-    pub test_mem_gb: u64,
+    pub(crate) test_mem_gb: u64,
     /// Free space the lanes disk must have, over its floor, before a split
     /// check's `check_test` takes a test slot, in GB: its checkout and the
     /// archive.
     #[serde(default)]
-    pub test_free_gb: u64,
+    pub(crate) test_free_gb: u64,
     /// How many days a passed check's receipt answers a later check of the
     /// same tree on the same host (pipeline.md section 5). 0 uses none.
     #[serde(default = "default_receipt_days")]
@@ -355,7 +367,7 @@ pub struct Repo {
     /// before it repairs anyway (conductor-holes.md section 4, "Overlap
     /// waits for the ticket ahead"). Default 240.
     #[serde(default = "default_overlap_wait_minutes")]
-    pub overlap_wait_minutes: u64,
+    pub(crate) overlap_wait_minutes: u64,
     /// The pipeline its tickets run: a `[pipeline.<name>]`'s name, or one
     /// per kind (`{ task = "default", bug = "default", sweep = "sweep" }`).
     /// Unset, or a kind not named: the built-in `default`, or the
@@ -365,9 +377,9 @@ pub struct Repo {
     /// This repo's own `ticket.md` and `pr.md` (descriptions.md, section
     /// 7), each resolved as `[jobs] briefs` is. Unset: `[jobs] templates`'.
     #[serde(default)]
-    pub ticket_template: Option<PathBuf>,
+    pub(crate) ticket_template: Option<PathBuf>,
     #[serde(default)]
-    pub pr_template: Option<PathBuf>,
+    pub(crate) pr_template: Option<PathBuf>,
     /// The PR's title and the squash commit's subject (repos.md section
     /// 2), templates over `{id}`, `{title}` and `{issue}`. Unset: the
     /// ticket's title, and the PR's title.
@@ -379,55 +391,55 @@ pub struct Repo {
     /// resolved as `[jobs] briefs` is: a file in it wins over the same file
     /// in `[jobs] briefs` for jobs of this repo's tickets. Unset: none.
     #[serde(default)]
-    pub briefs: Option<PathBuf>,
+    pub(crate) briefs: Option<PathBuf>,
     /// Where a build a job runs through `yard slot run` keeps its output
     /// (repos.md section 3): `slot`, the slot's directory through
     /// `check_env`; `worktree`, the lane's worktree, taking only the slot;
     /// `slot_copy`, the slot's own copy of the job's files.
     #[serde(default)]
-    pub job_build_dir: JobBuildDir,
+    pub(crate) job_build_dir: JobBuildDir,
     /// The most a slot directory (`{slot_dir}`) may hold, in GB: one over it
     /// is removed before the next build in it. Unset: no cap.
     #[serde(default)]
-    pub cache_max_gb: Option<u64>,
+    pub(crate) cache_max_gb: Option<u64>,
     /// The build directories, relative to the worktree, an idle worktree
     /// loses (repos.md section 5). Unset: every cargo-tagged `target`
     /// directory at any depth, as before the key.
     #[serde(default)]
-    pub park_clean: Option<Vec<String>>,
+    pub(crate) park_clean: Option<Vec<String>>,
     /// How long a park keeps them. Default 24 hours.
     #[serde(default)]
-    pub park_clean_after: park_clean::ParkCleanAfter,
+    pub(crate) park_clean_after: park_clean::ParkCleanAfter,
     /// How long a red main's fix waits for a runner before yard cancels
     /// other PRs' runs for it, in seconds (ci-throughput.md, section 6).
     #[serde(default = "default_fix_cancel_after_secs")]
-    pub fix_cancel_after_secs: u64,
+    pub(crate) fix_cancel_after_secs: u64,
     /// The share of its workflow's median time past which a run is never
     /// cancelled for a fix.
     #[serde(default = "default_fix_cancel_max_fraction")]
-    pub fix_cancel_max_fraction: Fraction,
+    pub(crate) fix_cancel_max_fraction: Fraction,
     /// The milestones that get a share of this repo's lanes (order.md
     /// section 3, "A share of lanes for some milestones"). Empty: no share.
     #[serde(default)]
-    pub share_milestones: Vec<String>,
+    pub(crate) share_milestones: Vec<String>,
     /// That share, a percent of the lanes the repo's tickets hold, 0 to 90.
     /// 0: no share.
     #[serde(default, deserialize_with = "share_percent")]
-    pub share_percent: u32,
+    pub(crate) share_percent: u32,
 }
 
 /// A share, such as `fix_cancel_max_fraction`.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(transparent)]
-pub struct Fraction(pub f64);
+pub(crate) struct Fraction(pub f64);
 
 impl Eq for Fraction {}
 
 /// A repo's two keys on cancelling CI for a red main's fix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FixCancel {
-    pub after_secs: u64,
-    pub max_fraction: Fraction,
+pub(crate) struct FixCancel {
+    pub(crate) after_secs: u64,
+    pub(crate) max_fraction: Fraction,
 }
 
 impl Default for FixCancel {
@@ -441,11 +453,20 @@ impl Default for FixCancel {
 
 impl Repo {
     /// Its `fix_cancel_after_secs` and `fix_cancel_max_fraction`.
-    pub fn fix_cancel(&self) -> FixCancel {
+    pub(crate) fn fix_cancel(&self) -> FixCancel {
         FixCancel {
             after_secs: self.fix_cancel_after_secs,
             max_fraction: self.fix_cancel_max_fraction,
         }
+    }
+}
+
+fn open_pr_limit<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<u32>, D::Error> {
+    use serde::Deserialize;
+    use serde::de::Error;
+    match Option::<u32>::deserialize(de)? {
+        Some(0) => Err(D::Error::custom("open_pr_limit must be at least 1")),
+        value => Ok(value),
     }
 }
 
@@ -469,7 +490,7 @@ fn default_fix_cancel_max_fraction() -> Fraction {
 /// `[repos.<name>] job_build_dir`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum JobBuildDir {
+pub(crate) enum JobBuildDir {
     #[default]
     Slot,
     Worktree,
@@ -492,7 +513,7 @@ pub enum CloseIssue {
 
 impl CloseIssue {
     /// Whether a ticket closing, `merged` or not, closes its issue.
-    pub fn closes(self, merged: bool) -> bool {
+    pub(crate) fn closes(self, merged: bool) -> bool {
         match self {
             CloseIssue::Always => true,
             CloseIssue::Merged => merged,
@@ -524,7 +545,7 @@ pub enum HostKind {
 }
 
 impl HostKind {
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             HostKind::Mac => "mac",
             HostKind::Linux => "linux",
@@ -532,7 +553,7 @@ impl HostKind {
     }
 
     /// The kind `os`, as a worker reports it, names; `None` for any other.
-    pub fn of(os: &str) -> Option<HostKind> {
+    pub(crate) fn of(os: &str) -> Option<HostKind> {
         match os {
             "mac" => Some(HostKind::Mac),
             "linux" => Some(HostKind::Linux),
@@ -550,7 +571,7 @@ impl std::fmt::Display for HostKind {
 /// The OS this binary was built for, as a worker reports it in `capacity`
 /// and an in-process host is taken to run: `mac` for macOS, else the build
 /// target's own name (`linux`).
-pub fn own_os() -> &'static str {
+pub(crate) fn own_os() -> &'static str {
     match std::env::consts::OS {
         "macos" => "mac",
         other => other,
@@ -613,28 +634,28 @@ fn default_overlap_wait_minutes() -> u64 {
 /// `[repos.<repo>.report]` (console-api.md, Standing reports).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ReportSetting {
+pub(crate) struct ReportSetting {
     /// The role that writes it. Config load fails when it names no
     /// configured role.
-    pub owner: String,
+    pub(crate) owner: String,
     /// The report's name on the page.
-    pub title: String,
+    pub(crate) title: String,
 }
 
 /// `[repos.<repo>.release_hold]` (order.md, Amendment 2026-12-09).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ReleaseHold {
+pub(crate) struct ReleaseHold {
     /// The workflow's file name, such as `release.yml`. Required.
-    pub workflow: String,
+    pub(crate) workflow: String,
     /// The run events that may count. A run of any other event never does.
     #[serde(default = "default_release_events")]
-    pub events: Vec<String>,
+    pub(crate) events: Vec<String>,
     /// Job names: a run counts only when, for each, it has a job whose name
     /// is that name or begins with it and whose conclusion is not `skipped`.
     /// Empty: every run of a listed event counts.
     #[serde(default)]
-    pub jobs: Vec<String>,
+    pub(crate) jobs: Vec<String>,
 }
 
 /// One `[[repos.<repo>.alert_workflows]]` entry. Its keys are
@@ -643,15 +664,15 @@ pub struct ReleaseHold {
 #[serde(deny_unknown_fields)]
 pub struct AlertWorkflow {
     /// The workflow's file name, such as `scheduled.yml`. Required.
-    pub workflow: String,
+    pub(crate) workflow: String,
     /// The run events that may count.
     #[serde(default = "default_release_events")]
-    pub events: Vec<String>,
+    pub(crate) events: Vec<String>,
     /// Job names: a green run closes an alert only when, for each, it has a
     /// job whose name is that name or begins with it and was not skipped.
     /// A red run alerts whatever it skipped.
     #[serde(default)]
-    pub jobs: Vec<String>,
+    pub(crate) jobs: Vec<String>,
 }
 
 /// `[repos.<repo>.pull_requests]` (move.md, Amendment 2026-12-12, F9).
@@ -699,7 +720,7 @@ impl PullRequests {
     /// The checks a head is judged against: `draft_checks` while GitHub shows
     /// the PR as a draft, else `required`. A PR that is ready is judged on
     /// `required` however it became ready.
-    pub fn expected<'a>(&'a self, required: &'a [String], is_draft: bool) -> &'a [String] {
+    pub(crate) fn expected<'a>(&'a self, required: &'a [String], is_draft: bool) -> &'a [String] {
         match self.draft && is_draft {
             true => &self.draft_checks,
             false => required,
@@ -713,7 +734,7 @@ fn default_release_events() -> Vec<String> {
 
 impl Repo {
     /// Whether the dispatcher reads any workflow's runs for this repo.
-    pub fn reads_runs(&self) -> bool {
+    pub(crate) fn reads_runs(&self) -> bool {
         self.release_hold.is_some() || !self.alert_workflows.is_empty()
     }
 
@@ -816,13 +837,13 @@ impl SecondReview {
 }
 
 /// The prefix every repo's check-change gate holds: GitHub Actions workflows.
-pub const WORKFLOW_PATH: &str = ".github/workflows";
+pub(crate) const WORKFLOW_PATH: &str = ".github/workflows";
 
 /// The paths besides the workflows that decide a repo's CI verdict: a
 /// head that changes one is held as a workflow change is, for a repo that
 /// sets `ci_verdict`. Each is a prefix (`paths_under`), so the quarantine
 /// directory holds every entry file in it.
-pub const VERDICT_PATHS: [&str; 2] = [".config/nextest.toml", QUARANTINE_DIR];
+pub(crate) const VERDICT_PATHS: [&str; 2] = [".config/nextest.toml", QUARANTINE_DIR];
 
 /// The quarantine directory: one file per flaky test CI and the local check
 /// skip, named by the test's full name, whose first line is the ticket that
@@ -832,53 +853,53 @@ pub const QUARANTINE_DIR: &str = "yard/scripts/quarantine";
 
 /// The folders of the quarantine directory an entry file sits in: the
 /// directory itself (the old place) and the workspace folders (t-1228).
-pub const QUARANTINE_FOLDERS: [&str; 3] = ["", "yard", "app"];
+pub(crate) const QUARANTINE_FOLDERS: [&str; 3] = ["", "yard", "app"];
 
 /// What the conductor's merge step reads of a repo's `second_review`: the
 /// review paths, the paths that change what a required check does (the
 /// key's `check_paths` and the files the repo's commands name), and the
 /// role.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SecondReviewGate {
-    pub paths: Vec<String>,
-    pub check_paths: Vec<String>,
-    pub role: String,
+pub(crate) struct SecondReviewGate {
+    pub(crate) paths: Vec<String>,
+    pub(crate) check_paths: Vec<String>,
+    pub(crate) role: String,
 }
 
 /// `[repos.<repo>] quiet_close` (move.md section 4a). `days` is required;
 /// `base_runs` absent is 0, days alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct QuietClose {
+pub(crate) struct QuietClose {
     /// Whole days since the sighting hold was set.
-    pub days: u32,
+    pub(crate) days: u32,
     /// Different commits of the base branch with a workflow run on it that
     /// finished `success` or `failure` since the hold was set.
     #[serde(default)]
-    pub base_runs: u32,
+    pub(crate) base_runs: u32,
 }
 
 /// `[repos.<repo>.export]` (move.md section 8).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Export {
+pub(crate) struct Export {
     /// One process label per state. The import's map is many to one, so it
     /// cannot be read backwards.
     #[serde(default)]
-    pub state: BTreeMap<ExportState, String>,
+    pub(crate) state: BTreeMap<ExportState, String>,
 }
 
 /// The coarse state an export compares: never the taker (D-166-1, item 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ExportState {
+pub(crate) enum ExportState {
     Ready,
     Blocked,
     Parked,
 }
 
 impl ExportState {
-    pub fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             ExportState::Ready => "ready",
             ExportState::Blocked => "blocked",
@@ -889,7 +910,7 @@ impl ExportState {
 
 impl ImportState {
     /// The coarse state this import entry gives.
-    pub fn coarse(&self) -> ExportState {
+    pub(crate) fn coarse(&self) -> ExportState {
         match self {
             ImportState::Word(StateWord::Ready) => ExportState::Ready,
             ImportState::Word(StateWord::Blocked) => ExportState::Blocked,
@@ -901,55 +922,55 @@ impl ImportState {
 /// `[repos.<repo>.import]` (move.md section 3).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Import {
+pub(crate) struct Import {
     /// Label to kind.
     #[serde(default)]
-    pub kind: BTreeMap<String, crate::store::TicketKind>,
+    pub(crate) kind: BTreeMap<String, crate::store::TicketKind>,
     /// Rules that set `diagnose_first`.
     #[serde(default)]
-    pub diagnose_first: Vec<DiagnoseFirst>,
+    pub(crate) diagnose_first: Vec<DiagnoseFirst>,
     /// An issue with one of these is never imported.
     #[serde(default)]
-    pub skip_labels: Vec<String>,
+    pub(crate) skip_labels: Vec<String>,
     /// An issue with one of these is imported `low` (order.md section 5).
     #[serde(default)]
-    pub low_labels: Vec<String>,
+    pub(crate) low_labels: Vec<String>,
     /// An issue with one of these is imported marked `fixes_main`.
     #[serde(default)]
-    pub fixes_main_labels: Vec<String>,
+    pub(crate) fixes_main_labels: Vec<String>,
     /// The kind of an issue with no mapped label, or two that disagree.
     #[serde(default = "default_kind")]
-    pub default_kind: crate::store::TicketKind,
+    pub(crate) default_kind: crate::store::TicketKind,
     /// Process label to the state at import.
     #[serde(default)]
-    pub state: BTreeMap<String, ImportState>,
+    pub(crate) state: BTreeMap<String, ImportState>,
     /// What a blocking sentence that matches a pattern does, in order.
     #[serde(default)]
-    pub blockers: Vec<BlockerRule>,
+    pub(crate) blockers: Vec<BlockerRule>,
     /// Who takes the park of a blocked issue nothing else resolved; the
     /// triage role when unset.
     #[serde(default)]
-    pub unmapped_blocker: Option<String>,
+    pub(crate) unmapped_blocker: Option<String>,
     /// A regex over a comment: its first group is a ruling's id.
     #[serde(default)]
-    pub ruling_pattern: Option<String>,
+    pub(crate) ruling_pattern: Option<String>,
     /// A regex over a comment that marks it as a plan.
     #[serde(default)]
-    pub plan_pattern: Option<String>,
+    pub(crate) plan_pattern: Option<String>,
     /// A regex: a sentence or list item it matches is a blocking sentence.
     #[serde(default = "default_blocked_marker")]
-    pub blocked_marker: String,
+    pub(crate) blocked_marker: String,
     /// The role that triages the repo's imported issues: takes the parks of
     /// unmapped issues and gates and its bugs' milestone asks. Unset, the
     /// repo's `role` does; read it through
     /// [`crate::config::Config::repo_triage`] (D-741-1, D-1064-1).
     #[serde(default)]
-    pub triage: Option<String>,
+    pub(crate) triage: Option<String>,
     /// The role that takes a park file's park when it names none. Unset,
     /// the repo's `role` does; read it through
     /// [`crate::config::Config::repo_scheduler`] (D-1708-1).
     #[serde(default)]
-    pub scheduler: Option<String>,
+    pub(crate) scheduler: Option<String>,
 }
 
 impl Default for Import {
@@ -974,7 +995,7 @@ impl Default for Import {
 }
 
 /// The default `blocked_marker` (D-70-1).
-pub const DEFAULT_BLOCKED_MARKER: &str = r"(?i)\bblock(s|ed|er|ing)?\b";
+pub(crate) const DEFAULT_BLOCKED_MARKER: &str = r"(?i)\bblock(s|ed|er|ing)?\b";
 
 fn default_kind() -> crate::store::TicketKind {
     crate::store::TicketKind::Task
@@ -1013,21 +1034,21 @@ impl Import {
 /// diagnose step.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DiagnoseFirst {
-    pub title_prefix: String,
+pub(crate) struct DiagnoseFirst {
+    pub(crate) title_prefix: String,
 }
 
 /// A state map's value: `"ready"`, `"blocked"` or `{ park = "<taker>" }`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
-pub enum ImportState {
+pub(crate) enum ImportState {
     Word(StateWord),
     Park { park: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum StateWord {
+pub(crate) enum StateWord {
     Ready,
     Blocked,
 }
@@ -1035,16 +1056,16 @@ pub enum StateWord {
 /// `[[repos.<repo>.import.blockers]]`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BlockerRule {
-    pub pattern: String,
-    pub then: BlockerThen,
+pub(crate) struct BlockerRule {
+    pub(crate) pattern: String,
+    pub(crate) then: BlockerThen,
 }
 
 /// `{ hold = "date" }`, `{ hold = "sighting" }`, `{ gate = "<title>" }` or
 /// `{ park = "<taker>" }`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum BlockerThen {
+pub(crate) enum BlockerThen {
     Hold(HoldWord),
     Gate(String),
     Park(String),
@@ -1052,7 +1073,7 @@ pub enum BlockerThen {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum HoldWord {
+pub(crate) enum HoldWord {
     Date,
     Sighting,
 }
@@ -1078,14 +1099,14 @@ impl Default for MergeMeasure {
 }
 
 /// The default `merge_full_review_lines`.
-pub const DEFAULT_MERGE_FULL_REVIEW_LINES: u32 = 30;
+pub(crate) const DEFAULT_MERGE_FULL_REVIEW_LINES: u32 = 30;
 
 fn default_merge_full_review_lines() -> u32 {
     DEFAULT_MERGE_FULL_REVIEW_LINES
 }
 
 /// The default `split_lines`.
-pub const DEFAULT_SPLIT_LINES: u32 = 800;
+pub(crate) const DEFAULT_SPLIT_LINES: u32 = 800;
 
 fn default_split_lines() -> u32 {
     DEFAULT_SPLIT_LINES
@@ -1120,27 +1141,27 @@ fn at_least_one_line<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Resul
 pub struct Docs {
     /// Named to every job.
     #[serde(default)]
-    pub always: Vec<String>,
+    pub(crate) always: Vec<String>,
     /// Named to a job of the step, by job kind: `build`, `fix`, `review` and
     /// so on.
     #[serde(default)]
-    pub by_step: HashMap<JobKind, Vec<String>>,
+    pub(crate) by_step: HashMap<JobKind, Vec<String>>,
     /// Named when the ticket carries the label.
     #[serde(default)]
-    pub by_label: BTreeMap<String, Vec<String>>,
+    pub(crate) by_label: BTreeMap<String, Vec<String>>,
     /// Named to a fix, review or verify when the branch's diff touches a path
     /// under the key: a path prefix in which `*` matches one directory.
     #[serde(default)]
-    pub by_path: BTreeMap<String, Vec<String>>,
+    pub(crate) by_path: BTreeMap<String, Vec<String>>,
     /// A line given after the list.
     #[serde(default)]
-    pub rule: Option<String>,
+    pub(crate) rule: Option<String>,
 }
 
 impl Docs {
     /// Whether a job of `kind` is named the `by_path` lists: a fix, review
     /// or verify, which read a diff.
-    pub fn reads_diff(kind: JobKind) -> bool {
+    pub(crate) fn reads_diff(kind: JobKind) -> bool {
         matches!(
             kind,
             JobKind::Fix | JobKind::Review | JobKind::Behaviour | JobKind::Verify
@@ -1152,7 +1173,12 @@ impl Docs {
     /// list, the lists of the labels the ticket carries, then, for a job
     /// [`Docs::reads_diff`] holds for, the lists of the paths `changed`
     /// touches.
-    pub fn named(&self, kind: JobKind, labels: &[String], changed: &[String]) -> Vec<String> {
+    pub(crate) fn named(
+        &self,
+        kind: JobKind,
+        labels: &[String],
+        changed: &[String],
+    ) -> Vec<String> {
         let by_label = self
             .by_label
             .iter()
@@ -1231,11 +1257,11 @@ fn not_empty<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String
 }
 
 /// The default `ci_start_minutes`, and the window for a repo not in the config.
-pub const DEFAULT_CI_START_MINUTES: u32 = 15;
+pub(crate) const DEFAULT_CI_START_MINUTES: u32 = 15;
 
 /// How long a model job may run when `[jobs]` names no `job_timeout_secs`:
 /// four hours.
-pub const DEFAULT_JOB_TIMEOUT_SECS: u64 = 4 * 3600;
+pub(crate) const DEFAULT_JOB_TIMEOUT_SECS: u64 = 4 * 3600;
 
 pub(super) fn default_job_timeout_secs() -> u64 {
     DEFAULT_JOB_TIMEOUT_SECS
@@ -1253,7 +1279,7 @@ pub(super) fn at_least_one_second<'de, D: serde::Deserializer<'de>>(
 }
 
 /// The default `[jobs] session_keep_days`.
-pub const DEFAULT_SESSION_KEEP_DAYS: u64 = 60;
+pub(crate) const DEFAULT_SESSION_KEEP_DAYS: u64 = 60;
 
 pub(super) fn default_session_keep_days() -> u64 {
     DEFAULT_SESSION_KEEP_DAYS
@@ -1285,7 +1311,7 @@ fn at_least_one_minute<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Res
 
 impl Repo {
     /// The repo's split check, when it sets `check_build` and `check_test`.
-    pub fn check_split(&self) -> Option<crate::ports::job_runner::CheckSplit> {
+    pub(crate) fn check_split(&self) -> Option<crate::ports::job_runner::CheckSplit> {
         Some(crate::ports::job_runner::CheckSplit {
             build: self.check_build.clone()?,
             test: self.check_test.clone()?,
@@ -1295,7 +1321,7 @@ impl Repo {
     /// The check as one line: `check`, or for a split check its two
     /// commands joined by `&&`. It keys the check's receipt and is what a
     /// reader is shown; a split check's runner runs the two apart.
-    pub fn check_line(&self) -> String {
+    pub(crate) fn check_line(&self) -> String {
         match self.check_split() {
             Some(split) => split.line(),
             None => self.check.clone(),
@@ -1304,7 +1330,7 @@ impl Repo {
 
     /// Refuses a repo that sets neither form of the check, both, or one
     /// half of a split check, or a half that does not name `{archive}`.
-    pub fn check_form(&self) -> Result<(), String> {
+    pub(crate) fn check_form(&self) -> Result<(), String> {
         let set = !self.check.trim().is_empty();
         match (&self.check_build, &self.check_test) {
             (None, None) if set => Ok(()),
@@ -1333,18 +1359,18 @@ impl Repo {
     /// The table of a repo the config does not name: `main` its base
     /// branch, a check that fails, and every other key its default.
     #[allow(clippy::expect_used)] // a fixed table, parsed by a test
-    pub fn unnamed() -> Repo {
+    pub(crate) fn unnamed() -> Repo {
         toml::from_str("base_branch = \"main\"\ncheck = \"false\"\n")
             .expect("a repo table with only its two needed keys parses")
     }
 
     /// How long a PR at the pushed head may wait with no check started on it.
-    pub fn ci_start(&self) -> Duration {
+    pub(crate) fn ci_start(&self) -> Duration {
         Duration::from_secs(60 * u64::from(self.ci_start_minutes))
     }
 
     /// Part names must identify exactly one report job and never a job itself.
-    pub fn check_ci_test_parts(&self) -> Result<(), String> {
+    pub(crate) fn check_ci_test_parts(&self) -> Result<(), String> {
         let mut parts = std::collections::BTreeSet::new();
         for part in self.ci_test_jobs.iter().flat_map(|job| &job.parts) {
             if !parts.insert(part) {
@@ -1361,7 +1387,7 @@ impl Repo {
     /// job's report would be read and `yard/ci` could go green on nothing;
     /// without `second_review` nothing would hold a change to the files the
     /// verdict reads (`VERDICT_PATHS`).
-    pub fn check_ci_verdict(&self) -> Result<(), String> {
+    pub(crate) fn check_ci_verdict(&self) -> Result<(), String> {
         if self.ci_test_jobs.is_empty() {
             return Err("ci_verdict needs ci_test_jobs, at least one test job".to_string());
         }
@@ -1377,7 +1403,7 @@ impl Repo {
 
     /// The repo's verdict settings as the conductor reads them, or `None`
     /// when `ci_verdict` is unset.
-    pub fn ci_verdict_gate(&self) -> Option<CiVerdictGate> {
+    pub(crate) fn ci_verdict_gate(&self) -> Option<CiVerdictGate> {
         Some(CiVerdictGate {
             mode: self.ci_verdict?,
             test_jobs: self.ci_test_jobs.clone(),
@@ -1388,7 +1414,7 @@ impl Repo {
     /// it sets none. A command names a file when its first word holds a
     /// `/`: `scripts/check --all` names `scripts/check`. Yard reads no
     /// further into a command (D-630-1, item 2).
-    pub fn second_review_gate(&self) -> Option<SecondReviewGate> {
+    pub(crate) fn second_review_gate(&self) -> Option<SecondReviewGate> {
         let second = self.second_review.as_ref()?;
         // A workflow file defines the required checks: a change under it is
         // always a check change, listed or not (D-630-1, item 2 (a)).
@@ -1432,7 +1458,7 @@ impl Repo {
     }
 
     /// The repo's measure of a merge resolution.
-    pub fn merge_measure(&self) -> MergeMeasure {
+    pub(crate) fn merge_measure(&self) -> MergeMeasure {
         MergeMeasure {
             limit: self.merge_full_review_lines,
             uncounted: self.merge_uncounted.clone(),
@@ -1441,14 +1467,14 @@ impl Repo {
     }
 
     /// [`Repo::ci_start`] at the default window, for a repo not in the config.
-    pub fn default_ci_start() -> Duration {
+    pub(crate) fn default_ci_start() -> Duration {
         Duration::from_secs(60 * u64::from(DEFAULT_CI_START_MINUTES))
     }
 }
 
 /// The hints whose `pattern` is a case-sensitive substring of a park's text,
 /// in config order.
-pub fn environment_hints<'a>(hints: &'a [EnvironmentHint], text: &str) -> Vec<&'a str> {
+pub(crate) fn environment_hints<'a>(hints: &'a [EnvironmentHint], text: &str) -> Vec<&'a str> {
     hints
         .iter()
         .filter(|hint| text.contains(&hint.pattern))
@@ -1459,13 +1485,13 @@ pub fn environment_hints<'a>(hints: &'a [EnvironmentHint], text: &str) -> Vec<&'
 /// Whether any of `paths` is under one of `deep_paths`. A prefix matches
 /// whole path components: `yard/src/store` covers `yard/src/store/mod.rs`,
 /// not `yard/src/storefront.rs`.
-pub fn touches_deep(deep_paths: &[String], paths: &[String]) -> bool {
+pub(crate) fn touches_deep(deep_paths: &[String], paths: &[String]) -> bool {
     !paths_under(deep_paths, paths).is_empty()
 }
 
 /// The paths of `paths` under one of `prefixes`, in their order, matched as
 /// [`touches_deep`] matches.
-pub fn paths_under(prefixes: &[String], paths: &[String]) -> Vec<String> {
+pub(crate) fn paths_under(prefixes: &[String], paths: &[String]) -> Vec<String> {
     paths
         .iter()
         .filter(|path| {

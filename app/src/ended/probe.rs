@@ -10,7 +10,7 @@
 /// process pins so a replacement cannot take it, and the modification time, which a copy that
 /// keeps timestamps does not change alone. `None` when any of them cannot be read.
 #[cfg(unix)]
-pub fn copy() -> Option<String> {
+pub(crate) fn copy() -> Option<String> {
     copy_of(&std::env::current_exe().ok()?)
 }
 
@@ -34,12 +34,12 @@ fn copy_of(path: &std::path::Path) -> Option<String> {
 
 /// Without a Unix file identity no copy is named, so no install is ever told apart.
 #[cfg(not(unix))]
-pub fn copy() -> Option<String> {
+pub(crate) fn copy() -> Option<String> {
     None
 }
 
 /// The platform, device model and OS version, as one line: `iOS, device iPhone15,2, OS 18.2`.
-pub fn platform() -> String {
+pub(crate) fn platform() -> String {
     let platform = if cfg!(target_os = "ios") {
         "iOS"
     } else if cfg!(target_os = "macos") {
@@ -54,7 +54,7 @@ pub fn platform() -> String {
 
 /// The app's memory footprint in bytes: `phys_footprint` from `task_info` on Apple, the figure
 /// iOS ends an app by when it passes the device's limit; the resident size elsewhere.
-pub fn footprint() -> Option<u64> {
+pub(crate) fn footprint() -> Option<u64> {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         crate::platform::device::footprint()

@@ -489,6 +489,25 @@ fn an_absent_merge_check_keeps_the_slot_from_an_older_build() {
 }
 
 #[test]
+fn an_ineligible_queued_merge_check_does_not_hold_a_free_slot() {
+    let slots = Arc::new(BuildSlots::new(2));
+    let limited = Need {
+        builds: Some(1),
+        ..need("limited", 0, 0)
+    };
+    slots.reserve_with("holder", None, limited.clone());
+    let merge = Need {
+        first: true,
+        ..limited
+    };
+    let waiter = waiting(&slots, "merge", merge, 1);
+    let result = ask(&slots, "other", &need("other", 0, 0));
+    slots.withdraw("merge");
+    waiter.join().unwrap().unwrap_err();
+    assert_eq!(result, Ok(2));
+}
+
+#[test]
 fn an_absent_check_the_host_does_not_fit_holds_nobody_back() {
     let slots = BuildSlots::new(2);
     let large = Need {
@@ -1107,4 +1126,41 @@ fn a_waiting_fix_or_merge_check_takes_a_kept_slot() {
         assert_eq!(slots.kept(), Some((ahead, None)));
         assert_eq!(gate.keep_slot(host, &build), Some(false));
     }
+}
+
+/// A check that ended gives its build slot back with no pass reading it, so
+/// an earlier ticket's check starts; the ended check's result is still read
+/// (t-2753).
+#[test]
+fn an_ended_unread_check_frees_its_build_slot() {
+    let jobs = Held::default();
+    let slots = BuildSlots::new(1);
+    let (store, _) = store();
+    let earlier = ticket(&store, "earlier", &[]).id;
+    let later = ticket(&store, "later", &[]).id;
+    for id in [earlier, later] {
+        store.claim(id, HOLDER, LEASE).unwrap();
+    }
+    let gate = gate(&jobs, &slots, &store, Duration::ZERO);
+    let check = |ticket| JobSpec {
+        ticket,
+        command: Some(CheckCommand::new("true")),
+        ..spec(JobKind::Check)
+    };
+    let unread = gate.start("later.check", &check(later)).unwrap();
+    let free = || {
+        slots
+            .free_ended_check(&jobs, "later.check", &unread)
+            .unwrap()
+    };
+
+    free();
+    assert!(slots.holds_build("later.check"), "it still runs");
+    assert!(gate.start("earlier.check", &check(earlier)).is_err());
+
+    jobs.end("later.check");
+    free();
+    gate.start("earlier.check", &check(earlier)).unwrap();
+    assert_eq!(gate.wait(&unread).unwrap(), JobState::Succeeded);
+    assert!(slots.holds_build("earlier.check"));
 }

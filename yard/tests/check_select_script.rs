@@ -164,6 +164,75 @@ fn would_run(paths: &[&str]) -> String {
 }
 
 #[test]
+fn macos_clippy_follows_target_os_changes_on_linux() {
+    let part = "would run clippy-macos:";
+    let check = |path: &str, env: &[(&str, &str)]| run("local-check.sh", &["--dry-run", path], env);
+    assert!(check("yard/src/cpu_time.rs", &[("LOCAL_CHECK_OS", "Linux")]).contains(part));
+    for path in [
+        "yard/src/conductor/drive/checks.rs",
+        "yard/docs/design/pipeline.md",
+    ] {
+        assert!(!check(path, &[("LOCAL_CHECK_OS", "Linux")]).contains(part));
+    }
+    assert!(
+        check(
+            "README.md",
+            &[("LOCAL_CHECK_OS", "Linux"), ("CHECK_SCOPE", "all")]
+        )
+        .contains(part)
+    );
+    assert!(
+        !check(
+            "yard/src/cpu_time.rs",
+            &[("LOCAL_CHECK_OS", "Darwin"), ("CHECK_SCOPE", "all")]
+        )
+        .contains(part)
+    );
+}
+
+#[test]
+fn macos_clippy_sees_removed_deleted_and_untracked_files() {
+    let dir = hermetic::TempDir::new("check-select", "macos-diff");
+    let root = dir.path();
+    let scripts = root.join("yard/scripts");
+    std::fs::create_dir_all(scripts.join("quarantine/yard")).unwrap();
+    std::fs::create_dir_all(scripts.join("quarantine/app")).unwrap();
+    for script in ["local-check.sh", "check-select.sh", "quarantine-skips.sh"] {
+        std::fs::copy(
+            Path::new(CRATE).join("scripts").join(script),
+            scripts.join(script),
+        )
+        .unwrap();
+    }
+    git(root, &["init", "-q"]);
+    let file = root.join("yard/old.rs");
+    std::fs::write(&file, "#[cfg(target_os = \"linux\")]\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "base"]);
+    let check = || {
+        let output = hermetic::command("bash")
+            .arg(scripts.join("local-check.sh"))
+            .arg("--dry-run")
+            .env("CHECK_BASE", "HEAD")
+            .env("LOCAL_CHECK_OS", "Linux")
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("would run clippy-macos:")
+    };
+    std::fs::write(&file, "// removed cfg\n").unwrap();
+    assert!(check());
+    std::fs::remove_file(&file).unwrap();
+    assert!(check());
+    std::fs::write(&file, "#[cfg(target_os = \"linux\")]\n").unwrap();
+    std::fs::write(root.join("yard/new.rs"), "#[cfg(target_os = \"linux\")]\n").unwrap();
+    assert!(check());
+}
+
+#[test]
 fn app_target_is_inside_the_guarded_slot_target() {
     let text = run(
         "local-check.sh",

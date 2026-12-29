@@ -47,7 +47,8 @@ use http::{
     Answer, Incoming, Names, Request, Timed, bearer, peer_closed, query_of, read_request,
     refused_head, write,
 };
-pub use http::{MAX_BODY, MAX_HEAD};
+#[cfg(test)]
+pub(crate) use http::{MAX_BODY, MAX_HEAD};
 use places::{MAX_COMMANDS, MAX_CONNECTIONS, MAX_REQUESTS, MAX_WAITS};
 
 /// The enrol page's own meta tag allows inline styles and data images, and
@@ -63,7 +64,7 @@ const HOME: &str = include_str!("../../console/home.html");
 
 /// The network API: one `Request` per `POST`, with a bearer token
 /// (identities.md, section 2).
-pub const COMMAND: &str = "/v1/command";
+pub(crate) const COMMAND: &str = "/v1/command";
 
 /// The file a device reads to let the Yard app use the console's passkey.
 const APP_SITE_ASSOCIATION: &str = "/.well-known/apple-app-site-association";
@@ -123,6 +124,37 @@ pub fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
     TcpListener::bind(addr)
 }
 
+fn request_kind(method: &str, path: &str) -> Option<String> {
+    if method == "GET" || method == "HEAD" {
+        return get::Route::of(path).map(|route| format!("{method} {}", route.name()));
+    }
+    if !matches!(method, "POST" | "PUT" | "PATCH" | "DELETE") {
+        return None;
+    }
+    if let Some(route) = path.strip_prefix("/auth/")
+        && passkey::AUTH_ROUTES.contains(&route)
+    {
+        return Some(format!("{method} /auth/{route}"));
+    }
+    if path == FILES_BLOCKED {
+        return Some(format!("{method} files blocked"));
+    }
+    if let Some(target) = writes::Target::of(path) {
+        let name = format!("{target:?}");
+        let name = name.split(['(', ' ']).next()?;
+        return Some(format!("{method} {name}"));
+    }
+    if let Some(action) = path.strip_prefix("/api/actions/")
+        && actions::ACTIONS.contains(&action)
+    {
+        return Some(format!("{method} action {action}"));
+    }
+    if push::routed(path) {
+        return Some(format!("{method} push"));
+    }
+    None
+}
+
 impl Console {
     /// Answer connections until the listener fails.
     pub fn serve(self, listener: TcpListener) {
@@ -153,13 +185,14 @@ impl Console {
             let spawned = std::thread::Builder::new()
                 .name("console-request".to_string())
                 .spawn(move || {
+                    let mut measured = us.shared.requests.guard();
                     // The origin in force when the request arrives, so a reload
                     // of `console.origin` takes effect with no restart.
                     let config = us.config.get();
                     let origin = config.console.as_ref().and_then(|c| c.origin.clone());
                     let rp_id = config.console.as_ref().and_then(|c| c.rp_id.clone());
                     let names = Names::new(listen, origin.as_deref(), rp_id.as_deref());
-                    us.connection(&stream, &names);
+                    us.connection(&stream, &names, &mut measured);
                     // Before the stream closes, so a client that saw its answer
                     // end finds the place free.
                     drop(place);
@@ -172,7 +205,12 @@ impl Console {
         }
     }
 
-    fn connection(&self, stream: &TcpStream, names: &Names) {
+    fn connection(
+        &self,
+        stream: &TcpStream,
+        names: &Names,
+        measured: &mut super::requests::Guard<'_>,
+    ) {
         let peer = tcp_peer(stream);
         let dropped = |reason: &str| self.shared.drops.note(&peer, reason);
         timing::start();
@@ -241,6 +279,10 @@ impl Console {
                 return dropped("closed or fell silent before its request head was whole");
             }
         };
+        let path = target.split(['?', '#']).next().unwrap_or("");
+        if path == COMMAND {
+            measured.kind("command refused".into());
+        }
         // Read the whole body, also when no endpoint takes it, so closing
         // does not reset the connection before the client reads the answer.
         let length = body.len() + rest;
@@ -259,7 +301,6 @@ impl Console {
             );
             return;
         }
-        let path = target.split(['?', '#']).next().unwrap_or("");
         timing::mark("request");
         let api_read = path.starts_with("/api/") && (method == "GET" || method == "HEAD");
         let heavy = api_read && heavy::is(path);
@@ -304,11 +345,11 @@ impl Console {
                 .map_or_else(|_| "unknown".to_string(), |addr| addr.to_string());
             let answer = self.command(
                 &method,
-                content_type.as_deref(),
-                authorization.as_deref(),
+                (content_type.as_deref(), authorization.as_deref()),
                 &body,
                 &from,
                 &mut || peer_closed(stream),
+                measured,
             );
             // A write to a client that already left still succeeds here, so
             // that is asked first.
@@ -382,6 +423,9 @@ impl Console {
             dropped(&format!("{open} large reads are open: answered 503"));
             Answer::busy("too many large reads at once, retry")
         } else {
+            if let Some(kind) = request_kind(&method, path) {
+                measured.kind(kind);
+            }
             self.route(&Request {
                 method: &method,
                 path,
@@ -590,12 +634,13 @@ impl Console {
     fn command(
         &self,
         method: &str,
-        content_type: Option<&str>,
-        authorization: Option<&str>,
+        headers: (Option<&str>, Option<&str>),
         body: &[u8],
         from: &str,
         gone: &mut dyn FnMut() -> bool,
+        measured: &mut super::requests::Guard<'_>,
     ) -> Answer {
+        let (content_type, authorization) = headers;
         use super::server::{Request as Command, Response};
         // Every answer is a `Response`, so the client reads one shape.
         let error = |status: u16, message: &str| {
@@ -647,7 +692,13 @@ impl Console {
             return error(503, "busy: too many waits at once, retry");
         }
         let (accepted, response, read_job) =
-            self.server().answer_bearer(&request, bearer, from, gone);
+            self.server()
+                .answer_bearer_measured(&request, bearer, from, gone, &mut || {
+                    measured.kind(format!(
+                        "command {}",
+                        super::server::command_words_for_metrics(&request.command)
+                    ));
+                });
         drop(place);
         let status = match accepted {
             true => 200,
@@ -796,11 +847,20 @@ impl Console {
     }
 
     /// `GET /api/pictures/{name}?v=<hash>`: the picture's bytes as stored,
-    /// to any reader [`Console::reader`] lets past. Cached a year when `v`
-    /// is its hash, so a new picture is a new address.
+    /// to any reader [`Console::reader`] lets past; with `small=1`, its
+    /// close-up's. Cached a year when `v` is the hash of what is served, so
+    /// a new picture is a new address.
     fn picture(&self, request: &Request<'_>, name: &str) -> Answer {
-        let found = Store::open_configured(&self.config.get(), self.clock.clone())
-            .and_then(|store| store.picture(name));
+        let small = query_of(request.target)
+            .split('&')
+            .any(|pair| pair == "small=1");
+        let found =
+            Store::open_configured(&self.config.get(), self.clock.clone()).and_then(|store| {
+                match small {
+                    true => store.small_picture(name),
+                    false => store.picture(name),
+                }
+            });
         match found {
             Ok(Some(picture)) => {
                 let current = query_of(request.target)
@@ -915,6 +975,7 @@ fn one_segment(name: &str) -> bool {
 mod actions;
 mod activity;
 mod builds;
+mod comments;
 mod files;
 mod fuel;
 mod get;
@@ -942,7 +1003,7 @@ use system::recorded_row;
 pub(crate) mod shelf;
 #[cfg(test)]
 use passkey::CHALLENGE_LIFE;
-pub use passkey::relying_party;
+pub(crate) use passkey::relying_party;
 mod tickets;
 mod timing;
 /// A ticket event's activity line, for the CLI's tests of what a command

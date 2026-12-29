@@ -1,6 +1,7 @@
 //! The pull request: readiness, second review, briefs, body and the worktree's place.
 
 use super::*;
+use crate::ports::github::reader::reading;
 
 /// Where [`Conductor::fill_brief`] puts main's known failing tests and the
 /// work on the ticket's branch into the brief of a job that writes to it,
@@ -121,6 +122,7 @@ impl Conductor<'_> {
         pr: PrNumber,
         facts: &Facts,
     ) -> Result<(), Halt> {
+        let _reading = reading("conductor::mark_ready");
         let error = match self.code_host.for_ticket(ticket).mark_ready(repo, pr) {
             Ok(()) => {
                 self.append(ticket, &Event::PrMarkedReady { pr })?;
@@ -570,6 +572,7 @@ impl Conductor<'_> {
         // This lookup is for the ticket's own moved branch, which may have
         // existed before the ticket was filed; it must not use the lane-branch
         // creation-time cutoff used by close.rs.
+        let _reading = reading("conductor::existing_work");
         let open = match github.find_pr(&ticket.repo, branch, None)? {
             Some(pr) if github.fetch_pr(&ticket.repo, pr)?.state == PrState::Open => Some(pr),
             _ => None,
@@ -597,10 +600,28 @@ impl Conductor<'_> {
         &self,
         ticket: &Ticket,
         repairs: Option<&str>,
-    ) -> Result<String, ConductorError> {
-        self.with_pr_parts(ticket, repairs, |_, parts| {
-            describe::render(&self.started().pr_template(), parts)
+        open: Option<PrNumber>,
+    ) -> Result<(String, PrWritten), ConductorError> {
+        self.with_pr_parts(ticket, repairs, open, |_, parts, written| {
+            let body = describe::render(&self.started().pr_template(), parts);
+            (body, written)
         })
+    }
+
+    /// Write `pr`'s body, keeping the sections edited on it, and record
+    /// what the handoff gave for them.
+    pub(super) fn write_pr_body(
+        &self,
+        ticket: &Ticket,
+        pr: PrNumber,
+        repairs: Option<&str>,
+    ) -> Result<(), ConductorError> {
+        let (body, written) = self.pr_body(ticket, repairs, Some(pr))?;
+        self.code_host
+            .for_ticket(ticket.id)
+            .set_pr_body(&ticket.repo, pr, &body)?;
+        self.store.set_pr_written(ticket.id, &written)?;
+        Ok(())
     }
 
     /// The squash commit's title, `<PR title> (#N)`, and message, from the
@@ -616,14 +637,19 @@ impl Conductor<'_> {
         step: Step,
     ) -> Result<Squash, Halt> {
         let repairs = (!facts.repairs.is_empty()).then(|| merge_note(&facts.repairs));
-        let (current, body, message) =
-            self.with_pr_parts(ticket, repairs.as_deref(), |ticket, parts| {
+        let (current, body, message, written) = self.with_pr_parts(
+            ticket,
+            repairs.as_deref(),
+            Some(pr),
+            |ticket, parts, written| {
                 (
                     ticket.clone(),
                     describe::render(&self.started().pr_template(), parts),
                     describe::squash_message(&self.started().pr_template(), parts),
+                    written,
                 )
-            })?;
+            },
+        )?;
         let title = self.pr_title(&current, step)?;
         // The repo's `commit_message` is the whole subject; unset, it is
         // `<PR title> (#N)` (repos.md section 2, D-655-1).
@@ -634,6 +660,7 @@ impl Conductor<'_> {
         let github = self.code_host.for_ticket(ticket.id);
         github.set_pr_title(&ticket.repo, pr, &title)?;
         github.set_pr_body(&ticket.repo, pr, &body)?;
+        self.store.set_pr_written(ticket.id, &written)?;
         Ok(Squash {
             title: describe::unlink_closing(&subject).to_string(),
             message,
@@ -678,12 +705,16 @@ impl Conductor<'_> {
             })
     }
 
-    /// `make` given the ticket as stored now and the parts of its PR body.
+    /// `make` given the ticket as stored now, the parts of its PR body and
+    /// what the handoff gives for the sections a person may edit. A section
+    /// of the `open` PR stands while the handoff's text for it is the one
+    /// last written.
     pub(super) fn with_pr_parts<T>(
         &self,
         ticket: &Ticket,
         repairs: Option<&str>,
-        make: impl FnOnce(&Ticket, &describe::Parts<'_>) -> T,
+        open: Option<PrNumber>,
+        make: impl FnOnce(&Ticket, &describe::Parts<'_>, PrWritten) -> T,
     ) -> Result<T, ConductorError> {
         // The ticket read at the pass's start may be an edit behind.
         let ticket = &self.store.ticket(ticket.id)?;
@@ -703,18 +734,13 @@ impl Conductor<'_> {
                 return None;
             }
             let text: &str = newest.as_ref().map_or("", |handoff| handoff.text(field));
-            let lines: Vec<String> = text
-                .lines()
-                .filter(|line| !line.trim().is_empty())
-                .map(str::to_string)
-                .collect();
-            (!lines.is_empty()).then_some(lines)
+            block_lines(text)
         };
         let weakened = lines("weakened")
             .filter(|lines| !(lines.len() == 1 && lines[0].trim().eq_ignore_ascii_case("none")));
         let (changed, check) = (lines("changed"), lines("check"));
-        // A build's reason for no test stands after a fix's handoff
-        // replaces the rest.
+        // The newest author's reason takes precedence; a build's reason
+        // otherwise stands after a fix replaces the rest of its handoff.
         let why_of = |line: &str| {
             let line = line.trim_start().trim_start_matches(['-', '*', ' ']);
             line.strip_prefix(describe::WHY_NO_TEST)
@@ -728,15 +754,17 @@ impl Conductor<'_> {
                     .collect::<Vec<_>>()
             })
             .filter(|lines| !lines.is_empty());
-        let why_no_test = self
-            .store
-            .newest_build_handoff(ticket.id)?
-            .filter(|build| {
-                self.store
-                    .configured_fields(build, "pr")
-                    .is_none_or(|fields| fields.iter().any(|name| name == "left_out"))
-            })
-            .and_then(|build| build.text("left_out").lines().find_map(why_of));
+        let why_no_test = lines("left_out")
+            .and_then(|lines| lines.iter().find_map(|line| why_of(line)))
+            .or(self
+                .store
+                .newest_build_handoff(ticket.id)?
+                .filter(|build| {
+                    self.store
+                        .configured_fields(build, "pr")
+                        .is_none_or(|fields| fields.iter().any(|name| name == "left_out"))
+                })
+                .and_then(|build| build.text("left_out").lines().find_map(why_of)));
         let decisions = self.store.decisions(ticket.id)?;
         let decisions = decisions
             .iter()
@@ -768,6 +796,44 @@ impl Conductor<'_> {
             ..
         } = Facts::fold(&self.events(ticket.id)?);
         let forgiven = self.forgiven_note(ticket.id)?;
+        let written = PrWritten {
+            changed: describe::block(&changed),
+            check: describe::block(&check),
+        };
+        let (mut changed_edit, mut check_edit) = (None, None);
+        // A PR that cannot be read is written as if nobody had edited it.
+        if let Some(pr) = open
+            && let Ok(Some(body)) = self
+                .code_host
+                .for_ticket(ticket.id)
+                .pr_body(&ticket.repo, pr)
+        {
+            let template = self.started().pr_template();
+            let last = self.store.pr_written(ticket.id)?;
+            // A PR written before yardd kept what it wrote: a section that
+            // is no handoff's was edited.
+            let earlier = match last {
+                Some(_) => Vec::new(),
+                None => self.store.author_handoffs(ticket.id)?,
+            };
+            let kept = |name: &str, new: &str, last: Option<&String>| {
+                let section = template.section_in(&body, name)?;
+                let stands = match last {
+                    Some(last) => new == last,
+                    None => !earlier.iter().any(|handoff| {
+                        let block = describe::block(&block_lines(handoff.text(name)));
+                        !block.is_empty() && section == describe::unlink_closing(&block).trim_end()
+                    }),
+                };
+                stands.then_some(section)
+            };
+            changed_edit = kept(
+                "changed",
+                &written.changed,
+                last.as_ref().map(|l| &l.changed),
+            );
+            check_edit = kept("check", &written.check, last.as_ref().map(|l| &l.check));
+        }
         Ok(make(
             ticket,
             &describe::Parts {
@@ -775,6 +841,8 @@ impl Conductor<'_> {
                 ticket_body: &ticket.body,
                 changed,
                 check,
+                changed_edit,
+                check_edit,
                 left_out,
                 weakened,
                 why_no_test,
@@ -785,6 +853,7 @@ impl Conductor<'_> {
                 forgiven: forgiven.as_deref(),
                 note: None,
             },
+            written,
         ))
     }
 
@@ -795,11 +864,7 @@ impl Conductor<'_> {
             return Ok(());
         };
         let repairs = (!facts.repairs.is_empty()).then(|| merge_note(&facts.repairs));
-        let body = self.pr_body(ticket, repairs.as_deref())?;
-        self.code_host
-            .for_ticket(ticket.id)
-            .set_pr_body(&ticket.repo, pr, &body)?;
-        Ok(())
+        self.write_pr_body(ticket, pr, repairs.as_deref())
     }
 
     /// Whether the ticket has a role or owner decision, which its PR body
@@ -879,7 +944,11 @@ impl Conductor<'_> {
                 [tip, second] => second == replaced && self.siblings(worktree, tip, replaced),
                 _ => false,
             };
-            shape && self.git.tree(worktree, commit).ok() == self.git.tree(worktree, replaced).ok()
+            shape
+                && matches!(
+                    (self.git.tree(worktree, commit), self.git.tree(worktree, replaced)),
+                    (Ok(a), Ok(b)) if a == b
+                )
         };
         if &current != head && rebuilds(head, &current) {
             self.git.move_branch(worktree, &current, head)?;
@@ -937,7 +1006,7 @@ impl Conductor<'_> {
             Some(Some("none")) => Start::Base,
             Some(Some(commit)) if commit != "branch" => Start::Commit(CommitSha(commit.into())),
             _ if crate::dispatcher::saved_given_up(&events) => Start::Branch,
-            _ => Start::Wip,
+            _ => kept_save(&events).map_or(Start::Wip, Start::Kept),
         };
         let branch = ticket.branch.as_deref();
         let located = self
@@ -1062,6 +1131,9 @@ impl Conductor<'_> {
             }
             Located::Rerooted { .. } | Located::Missing => return Ok(false),
         }
+        if self.recover_placed_merge(ticket.id, facts, worktree, recorded)? {
+            return Ok(true);
+        }
         let ticket = ticket.id;
         let commit = self.git.current_head(worktree)?;
         if &commit == recorded || self.git.changed(worktree)? {
@@ -1071,6 +1143,7 @@ impl Conductor<'_> {
             true => {
                 let event = Event::MainMerged {
                     commit: commit.clone(),
+                    carried: false,
                 };
                 self.append_merge(ticket, worktree, event, &commit)?;
             }
@@ -1103,6 +1176,7 @@ impl Conductor<'_> {
                     commit: commit.clone(),
                     failed: Vec::new(),
                     check_failed: Vec::new(),
+                    carried: false,
                 };
                 self.append_merge(ticket, worktree, event, &commit)?;
             }
@@ -1110,4 +1184,21 @@ impl Conductor<'_> {
         }
         Ok(true)
     }
+}
+
+/// The newest save, when the remote refused it and yardd's host keeps it.
+fn kept_save(events: &[EventRow]) -> Option<CommitSha> {
+    let saved = events.iter().rev().find(|event| event.name == WIP_SAVED)?;
+    let commit = saved.payload["commit"].as_str()?;
+    (saved.payload["kept"] == true).then(|| CommitSha(commit.into()))
+}
+
+/// A handoff field's lines that say something.
+fn block_lines(text: &str) -> Option<Vec<String>> {
+    let lines: Vec<String> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(str::to_string)
+        .collect();
+    (!lines.is_empty()).then_some(lines)
 }
