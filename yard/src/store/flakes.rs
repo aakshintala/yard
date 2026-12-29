@@ -68,6 +68,17 @@ impl Store {
         repo: &str,
         test: &str,
     ) -> Result<Option<(TicketId, CommitSha)>, StoreError> {
+        Ok(self
+            .merged_fix_at(repo, test)?
+            .map(|(ticket, commit, _)| (ticket, commit)))
+    }
+
+    /// [`Store::merged_fix`], with when its merge was recorded.
+    pub(super) fn merged_fix_at(
+        &self,
+        repo: &str,
+        test: &str,
+    ) -> Result<Option<(TicketId, CommitSha, Timestamp)>, StoreError> {
         let Some(ticket) = self.flake_ticket_in(repo, test)? else {
             return Ok(None);
         };
@@ -97,9 +108,10 @@ impl Store {
                 })
                 .flatten()
         });
-        Ok(merged
-            .and_then(|event| event.payload.get("commit").and_then(Value::as_str))
-            .map(|commit| (ticket, CommitSha(commit.to_string()))))
+        Ok(merged.and_then(|event| {
+            let commit = event.payload.get("commit").and_then(Value::as_str)?;
+            Some((ticket, CommitSha(commit.to_string()), event.at))
+        }))
     }
 
     /// Record a pre-fix sighting once, without reopening or filing a ticket.

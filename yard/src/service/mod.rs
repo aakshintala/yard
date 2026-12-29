@@ -1085,6 +1085,17 @@ pub trait Lanes: Send + Sync {
         }))
     }
 
+    /// Whether `head` of `ticket` holds `commit` in its history, through
+    /// the git of the ticket's host. Lanes with no git know of none.
+    fn head_holds(
+        &self,
+        _ticket: TicketId,
+        _commit: &crate::types::CommitSha,
+        _head: &crate::types::CommitSha,
+    ) -> Result<bool, ConductorError> {
+        Ok(false)
+    }
+
     /// Delete the ref a close saved the ticket's work to, through the git of
     /// the ticket's host.
     fn delete_closed(&self, ticket: TicketId) -> Result<(), ConductorError> {
