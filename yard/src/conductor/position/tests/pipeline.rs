@@ -1197,6 +1197,17 @@ fn a_pushed_ticket_placed_at_build_runs_the_build_once() {
     assert_eq!(placing_decision(&events, Step::Check), None);
 }
 
+/// A rebuilt head must be reviewed even when the prior head was approved.
+#[test]
+fn a_placed_rebuild_cannot_merge_on_old_approvals() {
+    let mut events = up_to_review(&[]);
+    assert_eq!(walked(Pipeline::default_pipeline(), &events), Step::Merge);
+    events.push(placed_at("build"));
+    events.push(built("c2"));
+    events.extend(shipped("c2"));
+    assert_eq!(walked(Pipeline::default_pipeline(), &events), Step::Review);
+}
+
 /// t-1037: a pushed ticket whose reviews passed, placed at the fix with
 /// no open finding, runs the fix, told the decision; once a fix has ended
 /// the walk goes on.
