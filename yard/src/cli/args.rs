@@ -1710,9 +1710,15 @@ pub enum ActivationCommand {
         #[arg(long)]
         quality: bool,
         /// With --quality, only this day (`YYYY-MM-DD`), in place of
-        /// --days.
-        #[arg(long, requires = "quality")]
+        /// --days. With --threads, the last day of the --days span.
+        /// Default with --threads: today.
+        #[arg(long)]
         day: Option<String>,
+        /// Print the role's owner threads first posted in the span: what
+        /// they cost, their moves up and the owner's picks (roles.md
+        /// section 6).
+        #[arg(long, requires = "role", conflicts_with = "quality")]
+        threads: bool,
     },
 }
 
