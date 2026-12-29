@@ -554,6 +554,18 @@ mod tests {
     }
 
     #[test]
+    fn recent_needs_you_tag_fits_its_words_on_phone() {
+        let fake = Arc::new(Fake::console());
+        let mut page: serde_json::Value =
+            serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+        page["topics"][0]["owes"] = serde_json::json!(["owner"]);
+        fake.serve("/api/recent", page.to_string());
+        let rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+        let width = rect(&rt, "recent-needs-you-14")[2];
+        assert!(width < 100.0, "needs you tag is {width} points wide, expected a compact label");
+    }
+
+    #[test]
     fn recent_mac_first_row_is_inset_18_points_from_the_list() {
         let fake = Arc::new(Fake::console());
         let rt = open_page(&fake, MAC, rune::ColorScheme::Light);
