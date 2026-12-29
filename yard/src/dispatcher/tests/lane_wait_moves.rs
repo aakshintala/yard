@@ -477,6 +477,104 @@ fn urgent_waiter_precedes_old_waiter_and_shares_its_one_over_cap_place() {
     assert!(rig.lanes.kept.lock().unwrap().contains(&(urgent, urgent)));
 }
 
+#[test]
+fn a_drained_lane_host_does_not_admit_a_review_waiter_over_cap() {
+    let mut rig = slot_wait_rig("drained-review-slot", 2);
+    let host = rig.from.clone();
+    rig.filler(&host);
+    rig.store.set_job_cap(&host, 0).unwrap();
+    let id = ticket(&rig.store, "urgent review", &[]).id;
+    rig.store
+        .set_priority(id, crate::types::Priority::Urgent, "owner", Some("needed"))
+        .unwrap();
+    rig.store
+        .append_event(id, "placed", &json!({"host": host}))
+        .unwrap();
+    let who = holder(&host);
+    let lease = Duration::from_secs(30000);
+    rig.store.claim(id, &who, lease).unwrap();
+    let run = rig.store.start_run(id, &host).unwrap();
+    let job = rig.store.new_job(run, id, JobKind::Verify).unwrap();
+    rig.store
+        .order_review(&job.key, &crate::types::CommitSha("head".into()))
+        .unwrap();
+    rig.store.record_slot_wait(id, &job.key, "full").unwrap();
+    rig.store
+        .begin_slot_wait(crate::store::Held {
+            ticket: id,
+            holder: &who,
+            lease,
+        })
+        .unwrap();
+    rig.shared.slots(crate::store::REVIEW_WORKER).set_cap(1);
+    rig.tick();
+    assert!(rig.ran_on(id).is_empty());
+    assert!(
+        rig.shared
+            .slots(crate::store::REVIEW_WORKER)
+            .kept()
+            .is_none()
+    );
+}
+
+#[test]
+fn late_pause_releases_a_review_workers_unstarted_keep() {
+    struct PauseDuringKeep(Arc<Shared>);
+    impl Clock for PauseDuringKeep {
+        fn now(&self) -> Timestamp {
+            Timestamp(1_000)
+        }
+        fn monotonic(&self) -> Duration {
+            self.0.lock().paused = true;
+            Duration::ZERO
+        }
+    }
+    let rig = slot_wait_rig("late-pause-review-keep", 2);
+    let host = rig.from.clone();
+    rig.filler(&host);
+    let id = ticket(&rig.store, "urgent review", &[]).id;
+    rig.store
+        .set_priority(id, crate::types::Priority::Urgent, "owner", Some("needed"))
+        .unwrap();
+    rig.store
+        .append_event(id, "placed", &json!({"host": host}))
+        .unwrap();
+    let who = holder(&host);
+    let lease = Duration::from_secs(30000);
+    rig.store.claim(id, &who, lease).unwrap();
+    let run = rig.store.start_run(id, &host).unwrap();
+    let job = rig.store.new_job(run, id, JobKind::Verify).unwrap();
+    rig.store
+        .order_review(&job.key, &crate::types::CommitSha("head".into()))
+        .unwrap();
+    rig.store.record_slot_wait(id, &job.key, "full").unwrap();
+    rig.store
+        .begin_slot_wait(crate::store::Held {
+            ticket: id,
+            holder: &who,
+            lease,
+        })
+        .unwrap();
+    let review = rig.shared.slots(crate::store::REVIEW_WORKER);
+    review.set_cap(1);
+    review.set_clock(Arc::new(PauseDuringKeep(rig.shared.clone())));
+    let result = admission(
+        &rig.store,
+        &rig.dispatcher.config,
+        &*rig.lanes,
+        &rig.shared,
+        id,
+        Some(&host),
+        &mut Medians::new(),
+    )
+    .unwrap();
+    assert!(matches!(result, Err(Refusal::Paused)));
+    assert!(
+        review.kept().is_none(),
+        "a refused pass must not keep the review build slot"
+    );
+}
+
 const WAIT: u64 = 1800;
 
 pub(super) struct Rig {
