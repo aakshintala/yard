@@ -175,6 +175,15 @@ jobs:
           fi
           CHROME=google-chrome node web-test.mjs "$RUNNER_TEMP/web"
           echo "web: $(( $(date +%s) - start )) s"
+      # The release bundle that passed web-test.mjs, kept 30 days for download. Only a push to
+      # main uploads it: a PR's bundle is not kept. Nothing else publishes it.
+      - if: ${{ github.event_name == 'push' && steps.scope.outputs.skip != 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: yard-web
+          path: ${{ runner.temp }}/web
+          retention-days: 30
+          if-no-files-found: error
       # Keep the quick profile separate from release so main can cache both sets of dependencies.
       # Only main saves the cache, avoiding PR caches evicting it under the shared 10 GB limit.
       - if: ${{ github.event_name == 'push' && steps.scope.outputs.skip != 'true' }}

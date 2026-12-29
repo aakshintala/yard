@@ -560,22 +560,41 @@ impl LiveGitHub {
     /// Add to `tests` each test the logs of run `run`'s first attempt's
     /// failed jobs name, read with the repo's `failed_test_pattern`. A job
     /// whose log names no test, or cannot be had, is named itself, as
-    /// `job:<workflow>/<job>`, so a rerun it passes still sights a flake.
+    /// `job:<workflow>/<job>`, so a rerun it passes still sights a flake,
+    /// unless it failed only because a job named here did not succeed.
     pub(super) fn first_attempt_tests(
         &self,
         repo: &str,
         run: &CiRun,
         tests: &mut Vec<String>,
     ) -> Result<(), PortError> {
+        let mut failed = Vec::new();
         for job in self
             .jobs(repo, run.id, 1)?
             .iter()
             // The first attempt has finished: the run is past it or failed.
             .filter(|job| job.failed(true))
         {
-            for name in self.failed_job_names(repo, run, job)? {
-                if !tests.contains(&name) {
-                    tests.push(name);
+            let (names, log) = self.failed_job_names(repo, run, job)?;
+            failed.push((job.name.clone(), names, log));
+        }
+        let named: Vec<&str> = failed
+            .iter()
+            .filter(|(_, names, _)| !names.is_empty())
+            .map(|(job, _, _)| job.as_str())
+            .collect();
+        for (job, names, log) in &failed {
+            // An aggregate job that only repeats a needed job's failure is
+            // no flake of its own.
+            let own = format!("job:{}/{job}", run.name);
+            if names.as_slice() == [own]
+                && super::super::aggregate::only_needed_jobs_failed(log, &named)
+            {
+                continue;
+            }
+            for name in names {
+                if !tests.contains(name) {
+                    tests.push(name.clone());
                 }
             }
         }
@@ -584,13 +603,14 @@ impl LiveGitHub {
 
     /// What the failed `job` of `run` names: the tests its log does, or
     /// `job:<workflow>/<job>` when it names none or cannot be had, and
-    /// nothing when its build failed.
+    /// nothing when its build failed. With the names, the log, empty when
+    /// it cannot be had.
     fn failed_job_names(
         &self,
         repo: &str,
         run: &CiRun,
         job: &Job,
-    ) -> Result<Vec<String>, PortError> {
+    ) -> Result<(Vec<String>, String), PortError> {
         let log = self.call(
             App::Agents,
             repo,
@@ -602,7 +622,7 @@ impl LiveGitHub {
         // A failed build cannot establish that any test in this job is
         // flaky, even if the next attempt passes.
         if log.ok() && crate::ports::job_runner::test_report::build_failed_output(&log.body) {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), log.body));
         }
         let mut names = if log.ok() {
             self.log_tests(repo, &log.body)
@@ -612,7 +632,8 @@ impl LiveGitHub {
         if names.is_empty() && !job.name.is_empty() {
             names.push(format!("job:{}/{}", run.name, job.name));
         }
-        Ok(names)
+        let body = if log.ok() { log.body } else { String::new() };
+        Ok((names, body))
     }
 
     /// [`super::super::GitHub::job_failures`]. An attempt before the run's
@@ -656,7 +677,7 @@ impl LiveGitHub {
                 for job in failed {
                     found.push(JobFailure {
                         job: format!("{}/{}", run.name, job.name),
-                        names: self.failed_job_names(repo, &run, job)?,
+                        names: self.failed_job_names(repo, &run, job)?.0,
                         cancelled,
                     });
                 }

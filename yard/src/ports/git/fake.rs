@@ -60,6 +60,8 @@ pub struct FakeGit {
     /// The next `push` fails as a network error would, pushing nothing.
     fail_push: Cell<bool>,
     merge_main: RefCell<MergeMain>,
+    /// The next conflict probe fails with this error.
+    conflict_probe_error: RefCell<Option<PortError>>,
     /// How many `merge_main` calls still find main in the branch before
     /// `merge_main` holds; see [`FakeGit::set_merge_main_after`].
     merge_main_after: Cell<u32>,
@@ -326,6 +328,7 @@ impl FakeGit {
             fail_commit: Cell::new(false),
             fail_take_main: Cell::new(false),
             merge_main: RefCell::new(MergeMain::UpToDate),
+            conflict_probe_error: RefCell::new(None),
             merge_main_after: Cell::new(0),
             main_merges: RefCell::new(HashMap::new()),
             renumber: RefCell::new(Vec::new()),
@@ -905,6 +908,11 @@ impl FakeGit {
         self.renumber_calls.get()
     }
 
+    /// Fail the next conflict probe without changing the worktree.
+    pub fn fail_next_conflict_probe(&self, error: PortError) {
+        *self.conflict_probe_error.borrow_mut() = Some(error);
+    }
+
     pub fn set_merge_main(&self, result: MergeMain) {
         *self.merge_main.borrow_mut() = result;
     }
@@ -1214,6 +1222,10 @@ impl Default for FakeGit {
 }
 
 impl Git for FakeGit {
+    fn job_worktree_path(&self, repo: &str, job: i64) -> Result<PathBuf, PortError> {
+        self.job_dir(repo, job)
+    }
+
     fn job_worktree(&self, repo: &str, job: i64, _base: &str) -> Result<Worktree, PortError> {
         self.fake_job_worktree(repo, job)
     }
@@ -1878,6 +1890,20 @@ impl Git for FakeGit {
             *self.remote_head.borrow_mut() = Some(commit.clone());
         }
         Ok(EmptyPush::Pushed(commit))
+    }
+
+    fn conflicts_with_main(
+        &self,
+        _worktree: &Worktree,
+        _commit: &CommitSha,
+    ) -> Result<bool, PortError> {
+        if let Some(error) = self.conflict_probe_error.borrow_mut().take() {
+            return Err(error);
+        }
+        let result = self.merge_main.borrow();
+        Ok(self.merge_main_after.get() == 0
+            && !self.holds_main(&result)
+            && matches!(*result, MergeMain::Conflict { .. }))
     }
 
     /// A `Merged` commit already at the head is `UpToDate`: main is in it.
