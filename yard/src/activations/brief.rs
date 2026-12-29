@@ -207,6 +207,14 @@ pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, 
             .map_err(|error| error.to_string())?,
     ) {
         (false, _) => wake_model::NORMAL,
+        (true, Some(_))
+            if store
+                .run_picks(id)
+                .map_err(|error| error.to_string())?
+                .is_some_and(|picks| picks.picked) =>
+        {
+            wake_model::PICKED
+        }
         (true, Some(_)) => wake_model::OWNER_THREAD,
         (true, None) => "post",
     };
@@ -305,14 +313,16 @@ pub fn compaction_of(hook: &serde_json::Value) -> (Option<u64>, Option<u64>, Opt
 
 /// What the session-age rule says of resuming role session `session`, whose
 /// last turn ran on `was`, on the model `name` (`crate::session_age`).
-pub(super) fn session_age(
+#[allow(clippy::too_many_arguments)] // the previous and next turns and their scope
+pub(super) fn session_age<'a>(
     store: &Store,
     config: &Config,
     session: Option<&crate::store::RoleSession>,
     ended_at: Option<crate::types::Timestamp>,
-    was: Option<&str>,
+    was: Option<&'a str>,
     recorded: Option<&str>,
-    name: &str,
+    name: &'a str,
+    covered_owner_thread: bool,
 ) -> Result<Verdict, String> {
     let serving = |model: Option<&str>| model.and_then(|model| config.harness_for(model));
     let next = serving(Some(name));
@@ -326,9 +336,17 @@ pub(super) fn session_age(
             .map_err(|error| error.to_string())?,
         None => None,
     };
+    // Only covered owner threads can keep a conversation across effort changes.
+    let compare = |model: Option<&'a str>| {
+        if covered_owner_thread {
+            model.map(crate::ports::job_runner::live::model_id)
+        } else {
+            model
+        }
+    };
     Ok(crate::session_age::decide(
         &crate::session_age::LastTurn {
-            model: was,
+            model: compare(was),
             harness: serving(was).map(|(harness, _)| harness),
             at: session
                 .and_then(|session| session.last_ended_at)
@@ -337,7 +355,7 @@ pub(super) fn session_age(
             lifetime: crate::session_age::recorded_lifetime(recorded),
         },
         &crate::session_age::NextTurn {
-            model: Some(name),
+            model: compare(Some(name)),
             harness: next.map(|(harness, _)| harness),
             now: store.now(),
             ttl,
@@ -384,6 +402,14 @@ fn handed_over(
     let before = store.activation(from).map_err(|error| error.to_string())?;
     let (handoff, carried) = activation_handoff(store, &before)?;
     let hand = store.hand_over(from).map_err(|error| error.to_string())?;
+    if !hand.forces_normal() {
+        let (said, owner_posts) = repicked(store, config, from)?;
+        return Ok((
+            format!("{handoff}\n\n{said}").trim().to_string(),
+            carried,
+            owner_posts,
+        ));
+    }
     let mut parts = vec![handoff, read(crate::briefs::HANDED_UP_FILE)?];
     if let Some(why) = hand.hand_up {
         parts.push(read(crate::briefs::HANDED_UP_WHY_FILE)?.replace("{{why}}", &why));
@@ -418,6 +444,30 @@ fn handed_over(
     Ok((parts.join("\n\n"), carried, owner_posts))
 }
 
+/// What the run that follows `from`'s changed pick is told of the messages
+/// that run was sent and left, and the owner's posts among them.
+pub(super) fn repicked(
+    store: &Store,
+    config: &Config,
+    from: i64,
+) -> Result<(String, Vec<i64>), String> {
+    let mut posts: Vec<i64> = store
+        .handed_messages(from)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    posts.dedup();
+    let ids: Vec<String> = posts.iter().map(|id| format!("P-{id}")).collect();
+    let said = crate::briefs::shared(&config.jobs.briefs, crate::briefs::REPICKED_FILE)?;
+    Ok((
+        said.replace("{{posts}}", &ids.join(", "))
+            .trim_end()
+            .to_string(),
+        posts,
+    ))
+}
+
 /// The run a new one of `row` goes by, and the run it takes over from: the
 /// `unsettled` end it restarts, else its session's last, unless it starts
 /// fresh because it takes over from a cheaper run.
@@ -433,7 +483,14 @@ pub(super) fn run_before(
     let before = match unsettled {
         Some(earlier) => Some(earlier.clone()),
         // Its restart goes on from it, as any run's does.
-        None if handed_from.is_some() && row.retry_of.is_none() => None,
+        // One that follows a changed pick may resume it.
+        None if row.retry_of.is_none()
+            && wake_model::forced_from(store, row.id)
+                .map_err(|error| error.to_string())?
+                .is_some() =>
+        {
+            None
+        }
         None => store
             .session_before(row)
             .map_err(|error| error.to_string())?,

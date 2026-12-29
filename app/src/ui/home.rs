@@ -91,7 +91,7 @@ pub(crate) struct Home {
 #[derive(Default)]
 struct Early {
     needs: Option<Option<NeedsYou>>,
-    unread: Option<Option<Vec<Unread>>>,
+    unread: Option<Option<crate::client::inbox::Inbox>>,
 }
 
 // Home holds one; its size does not matter.
@@ -113,6 +113,7 @@ pub(crate) struct Lists {
     pub(crate) tickets: Option<u32>,
     /// Inbox's Unread: every other unread thread; the last list stays when a read fails.
     pub(crate) unread: Option<Vec<Unread>>,
+    pub(crate) unread_needs: Option<Vec<Unread>>,
 }
 
 impl Home {
@@ -155,6 +156,7 @@ impl Home {
             nav,
             needs: None,
             unread: None,
+            unread_needs: None,
         };
         Home::new(origin, Read::Ready(lists))
     }
@@ -478,6 +480,9 @@ pub(super) fn open_direct(
         }),
         None => Box::new(move |st: &mut State| {
             let place = super::channel::Place::Role(role.clone());
+            if matches!(st.top(), Screen::Recent(_)) && st.width.get() < super::WIDE {
+                return super::channel::open_over_at(st, place, last);
+            }
             match last {
                 Some(post) => super::channel::open_at(st, place, post),
                 None => super::channel::open(st, place),

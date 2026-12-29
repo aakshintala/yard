@@ -55,6 +55,9 @@ pub struct SharedCharter {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// Optional global work-in-progress limit; reporting only until admission is built.
+    #[serde(default)]
+    pub(crate) started_limit: Option<u32>,
     /// The store's database file.
     pub database: PathBuf,
     /// How long a conductor's claim lasts without renewal. It is renewed at

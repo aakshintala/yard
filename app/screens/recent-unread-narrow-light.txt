@@ -1,0 +1,40 @@
+recent-page "" 0 28 320 474 bg=#e0e0e0 ink=#202020
+back "" 16 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+recent-title "Recent" 68 42 47 21 bg=#e0e0e0 ink=#202020
+- "All" 28 92 13 12 bg=#e0e0e0 ink=#202020
+- "Unread 4" 73 92 49 12 bg=#e0e0e0 ink=#202020
+- "Mark all read" 211 88 81 20 bg=#e0e0e0 ink=#202020
+unread-50 "" 0 120 320 100 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "Surveyor" 78 132 56 20 bg=#e0e0e0 ink=#202020
+- "in #console" 138 137 100 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:43" 242 137 62 12 bg=#e0e0e0 ink=#808080
+- "Found it: the runner keeps /run between jobs." 78 154 226 40 bg=#e0e0e0 ink=#202020
+- "Replying to: Socket test fails on the box only" 78 196 226 12 bg=#e0e0e0 ink=#606060
+- "Switchyard" 78 233 69 20 bg=#e0e0e0 ink=#202020
+- "in General" 151 238 87 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:26" 243 238 62 12 bg=#e0e0e0 ink=#808080
+- "The queue runs on the box from tonight." 78 255 226 40 bg=#e0e0e0 ink=#202020
+- "Replying to: Moving the merge queue to the box" 78 297 226 12 bg=#e0e0e0 ink=#606060
+mark-owner "" 32 334 36 36 bg=#e0e0e0 ink=#202020
+- "Y" 46 346 8 12 bg=#e0e0e0 ink=#202020
+- "You" 78 334 24 20 bg=#e0e0e0 ink=#202020
+- "Direct" 106 339 135 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:10" 245 339 59 12 bg=#e0e0e0 ink=#808080
+- "Only for the signed writes." 78 356 226 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Touch ID on every answer" 78 378 226 12 bg=#e0e0e0 ink=#606060
+- "Design" 78 415 43 20 bg=#e0e0e0 ink=#202020
+- "Direct" 125 420 114 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 12:53" 243 420 61 12 bg=#e0e0e0 ink=#808080
+- "Filed t-1166: the Inbox row." 78 437 226 20 bg=#e0e0e0 ink=#202020
+home-bar "" 0 502 320 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 510 58 44 bg=#e0e0e0 ink=#606060 label="Home"
+- "Home" 29 537 31 12 bg=#e0e0e0 ink=#606060
+bar-inbox "" 74 510 58 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 118 511 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 88 537 29 12 bg=#e0e0e0 ink=#606060
+bar-recent "" 131 510 58 44 bg=#e0e0e0 ink=#2080e0 label="Recent"
+- "Recent" 142 537 36 12 bg=#e0e0e0 ink=#2080e0
+bar-tickets "" 189 510 58 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 199 537 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 246 510 58 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 257 537 37 12 bg=#e0e0e0 ink=#606060

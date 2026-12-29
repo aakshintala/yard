@@ -1198,6 +1198,9 @@ impl Config {
                 serde::de::Error::custom(format!("[session_log] remove {pattern:?}: {error}"))
             })?;
         }
+        if config.started_limit == Some(0) {
+            return Err(serde::de::Error::custom("started_limit must be at least 1"));
+        }
         if !(MIN_MERGE_LOCK_LEASE_SECS..=600).contains(&config.merge_lock_lease_secs) {
             return Err(serde::de::Error::custom(format!(
                 "merge_lock_lease_secs is {}: it is from {MIN_MERGE_LOCK_LEASE_SECS} to 600",
@@ -1541,6 +1544,19 @@ impl Config {
             .iter()
             .find(|(_, harness)| harness.serves(model))
             .map(|(name, harness)| (name.as_str(), harness))
+    }
+
+    /// Whether a ticket model list has an entry served by this harness.
+    pub(crate) fn carries_harness(&self, name: &str) -> bool {
+        self.models.steps().iter().any(|(_, step)| {
+            Tier::ALL
+                .iter()
+                .flat_map(|tier| step.get(*tier))
+                .any(|entry| {
+                    self.harness_for(&entry.model)
+                        .is_some_and(|(serving, _)| serving == name)
+                })
+        })
     }
 
     /// The entry named `model` that `[models]` lists or `[[models.pool]]`
