@@ -16,7 +16,7 @@ Whatever a line's grade, a wrong number, a wrong state, old information shown as
 
 - **Prefer a small, fast test in memory.** Odd cases, permission rules, state changes and wrong input go here.
 - **Use a start-to-finish test only to show that the whole path works**: one for each line, and a few more on a Thorough line where the parts could each be right and still fail together. It starts the real `yardd`, store and command line or app, with stand-ins only for GitHub and the models. An odd case that a small test can check does not get a start-to-finish test.
-- **Every test, of either kind, must be worth its running time and its upkeep.** Upkeep is the work it causes each time the code changes, even when nothing is broken.
+- **Every test, of either kind, must be worth its running time and its upkeep.** Upkeep is the work it causes each time the code changes, even when nothing is broken. Remove a duplicate only when another test checks the same behaviour the same way and catches the same fault; name both. A test through a different layer stays unless a scratch fault shows the faster test catches it too. A test that only pins code shape may go when a behaviour-preserving rewrite would otherwise fail it.
 - **A small test stays only if we can name the harm it prevents**, in the words of this list. No kind of test is kept just for being that kind: a test about locks or speed stays when it prevents lost work or stopped work, and goes when it only fixes how the code is written.
 
 The real-daemon memory test keeps its concurrent-read and backup memory limits and checks the diagnostic routes once in CI. Its serial timing sweep at the original and doubled history sizes is an ignored, manually run diagnostic; timings are not assertions.
