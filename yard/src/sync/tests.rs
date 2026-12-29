@@ -1332,7 +1332,7 @@ fn a_held_token_in_a_ticket_is_not_taken_for_an_edit_on_github() {
     publish(&store, &config(), &redacting, REPO, &clean).unwrap();
     let body = github.issue(IssueNumber(1)).unwrap().body;
     assert!(
-        body.contains("[redacted]") && !body.contains(TOKEN),
+        body.contains("[secret removed]") && !body.contains(TOKEN),
         "{body}"
     );
     poll(&store, &config(), &redacting, REPO, &clean).unwrap();
@@ -1380,7 +1380,7 @@ fn github_tokens_are_removed_by_shape_as_well_as_by_value_in_synced_issues() {
     poll(&store, &config(), &redacting, REPO, &clean).unwrap();
     let body = code_host.issue(IssueNumber(1)).unwrap().body;
     assert!(
-        body.contains("[redacted]") && !body.contains(&token),
+        body.contains("[secret removed]") && !body.contains(&token),
         "{body}"
     );
     assert!(code_host.issue_writes().is_empty());

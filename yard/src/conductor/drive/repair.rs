@@ -116,6 +116,7 @@ impl Conductor<'_> {
             false => brief,
         };
         let brief = self.with_answered_park(ticket.id, facts, brief)?;
+        let brief = self.with_rerun_first(facts, failure, brief)?;
         let brief = match host_note {
             Some(note) => format!("{brief}\n\n{note}"),
             None => brief,
@@ -209,6 +210,9 @@ impl Conductor<'_> {
         // the failure may have been the host's. A pass goes on; a failure
         // parks with no second repair (parks.md section 3a).
         let event = match commit == failure.commit {
+            true if self.passes_unchanged(facts, failure) => {
+                Event::CheckRerunPassed { job, commit }
+            }
             true => Event::CheckUnchanged { job, commit },
             false => Event::CheckRepaired {
                 job,

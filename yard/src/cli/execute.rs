@@ -257,7 +257,7 @@ pub(crate) fn execute_store_guarded(
 /// --not-a-gap` asks of the document it names.
 pub(crate) type OnBase<'a> = &'a dyn Fn(&str, &str) -> Result<bool, CliError>;
 
-fn page_check(stdin: &mut dyn Read) -> Result<Output, CliError> {
+fn page_check(stdin: &mut dyn Read, store: &Store, fill: bool) -> Result<Output, CliError> {
     let mut text = String::new();
     stdin.read_to_string(&mut text).map_err(CliError::Body)?;
     let page = crate::pages::parse(text.as_bytes()).map_err(|errors| {
@@ -269,6 +269,11 @@ fn page_check(stdin: &mut dyn Read) -> Result<Output, CliError> {
                 .join("\n"),
         )
     })?;
+    if fill {
+        let value = crate::pages::fill(&page, store).map_err(CliError::Service)?;
+        let text = serde_json::to_string_pretty(&value)?;
+        return Output::new(value, text);
+    }
     let text = crate::pages::plain_text(&page)?;
     Output::new(json!({"text": text}), text)
 }
@@ -285,7 +290,9 @@ pub(crate) fn execute_store_on(
 ) -> Result<Output, CliError> {
     match command {
         Command::Guide { topic } => guide::show(topic.as_deref()),
-        Command::Page { .. } => page_check(stdin),
+        Command::Page { command } => {
+            page_check(stdin, store, matches!(command, PageCommand::Fill { .. }))
+        }
         Command::Ticket { command } => ticket_command(command, store, config, stdin, guard),
         Command::Commitment { command } => commitment_command(command, store, config),
         Command::Lesson { command } => lessons::lesson_command(command, store, config),
