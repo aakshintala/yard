@@ -168,6 +168,11 @@ impl Known {
         Known::new(secrets, Some(&config.worktrees), hosts)
     }
 
+    /// Exact values for the job-output boundary; no host or path masks.
+    pub(crate) fn into_secrets(self) -> Vec<String> {
+        self.secrets
+    }
+
     /// `text` with every secret, every value in `held`, every GitHub token
     /// by its shape, each yard token `issued` accepts, worktree root, home
     /// path and host name replaced.

@@ -15,6 +15,7 @@ use crate::ui_tests::{
 };
 
 mod projections;
+mod stalled;
 
 /// Whether System has both its reads and nothing in flight.
 pub(crate) fn settled(st: &State) -> bool {
@@ -1233,6 +1234,14 @@ fn ignored_conditions_and_capacity_leave_attention_empty_but_fuel_keeps_runway()
     assert!(shows(&rt, "Yard is running."), "{:?}", texts(&rt));
     tab(&mut rt, "fuel");
     assert!(texts(&rt).iter().any(|t| t.contains("runs out")));
+}
+
+#[test]
+fn a_machine_says_how_many_tickets_wait_to_merge_without_a_lane() {
+    let body = edited(QUIET, |v| v["hosts"][0]["lanes_at_merge"] = 3.into());
+    let (_, mut rt) = system(&body, WIDE);
+    tab(&mut rt, "machines");
+    assert!(shows(&rt, "3 waiting to merge"), "{:?}", texts(&rt));
 }
 
 #[test]

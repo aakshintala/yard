@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{EventRow, OWNER, Store, StoreError, parsed, text};
+use crate::config::Limits;
+use crate::ticket_state::pipeline::Pipeline;
+use crate::ticket_state::position::Shape;
 use crate::types::{IssueNumber, Priority, TicketId, Tier, Timestamp};
 
 mod close;
@@ -30,15 +33,7 @@ pub enum TicketState {
     Closed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TicketKind {
-    Task,
-    /// The conductor diagnoses a bug before it builds.
-    Bug,
-    /// A scripted change across many files.
-    Sweep,
-}
+pub use crate::ticket_state::values::TicketKind;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Ticket {
@@ -225,12 +220,8 @@ pub const TICKET_BODY_CHANGED: &str = "ticket.body_changed";
 /// another is dated one later. The import sets it from a `fixes_main_labels`
 /// label with `by` `import` and `why` `label <name>`.
 pub const TICKET_FIXES_MAIN: &str = "ticket.fixes_main";
-/// Appended by `yard ticket mark`: `{by, host}`, `host` null when cleared. It
-/// set or cleared the ticket's `host:` mark, written on the ticket in the same
-/// transaction (`docs/design/identities.md`, section 3). Not a conductor event;
-/// like `ticket.fixes_main`, it annotates the record and is never its last
-/// record.
-pub const TICKET_MARKED: &str = "ticket.marked";
+pub use crate::ticket_state::values::TICKET_MARKED;
+
 /// Appended by `yard ticket mark` for a `not-harness:` mark: `{by, not_harness,
 /// cleared}`, `not_harness` the harness name. It added or removed one of the
 /// ticket's `not-harness:<name>` marks, written on the ticket in the same
@@ -1234,6 +1225,42 @@ impl Store {
         Ok(ids)
     }
 
+    /// Every open ticket with a job that actually started since it was last
+    /// reopened: its id, repo and whether it has merged since.
+    pub(crate) fn job_started(&self) -> Result<Vec<(TicketId, String, bool)>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT t.id, t.repo,
+                    EXISTS (SELECT 1 FROM events e WHERE e.ticket_id = t.id AND e.name = 'merge.done'
+                        AND e.seq > COALESCE((SELECT MAX(seq) FROM events WHERE ticket_id = t.id AND name = 'ticket.reopened'), 0))
+             FROM tickets t
+             WHERE t.state = 'open'
+               AND EXISTS (SELECT 1 FROM runs r JOIN jobs j ON j.run_id = r.id
+                   WHERE r.ticket_id = t.id
+                     AND COALESCE(r.after_seq, 0) >= COALESCE((SELECT MAX(seq) FROM events WHERE ticket_id = t.id AND name = 'ticket.reopened'), 0)
+                     AND (j.handle IS NOT NULL OR (j.state IS NOT NULL AND j.reason IS NOT 'not started'
+                          AND (j.log IS NULL OR substr(j.log, 1, length(?1)) != ?1))))",
+        )?;
+        let rows = statement.query_map(params![super::NOT_STARTED], |row| {
+            Ok((TicketId(row.get(0)?), row.get(1)?, row.get(2)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Open, unmerged tickets with a job that actually started, grouped by
+    /// repo. The caller excludes the currently parked tickets.
+    pub(crate) fn work_in_progress(
+        &self,
+        parked: &[super::Park],
+    ) -> Result<BTreeMap<String, usize>, StoreError> {
+        let mut counts = BTreeMap::new();
+        for (id, repo, merged) in self.job_started()? {
+            if !merged && !parked.iter().any(|park| park.ticket == id) {
+                *counts.entry(repo).or_insert(0) += 1;
+            }
+        }
+        Ok(counts)
+    }
+
     /// How many tickets are open, in every repo: the count Home draws beside
     /// Tickets (`GET /api/nav`, `open_tickets`).
     pub(crate) fn open_ticket_count(&self) -> Result<usize, StoreError> {
@@ -1287,3 +1314,16 @@ impl Store {
 
 #[cfg(test)]
 mod tests;
+
+impl From<&Ticket> for Shape {
+    fn from(ticket: &Ticket) -> Shape {
+        Shape {
+            kind: ticket.kind,
+            diagnose_first: ticket.diagnose_first,
+            rounds_before: ticket.rounds_before,
+            labels: crate::ticket_state::pipeline::Labels::of(&ticket.labels),
+            pipeline: Pipeline::default_pipeline(),
+            limits: Limits::DEFAULT,
+        }
+    }
+}

@@ -2,9 +2,12 @@
 //! retries, the call log, and the review gate's time bound.
 
 use super::*;
+use crate::ports::github::reader::reader;
 
 /// The route of the merge request, the one call whose lost answer matters
 /// after the call: see [`PortError::Unknown`].
+/// The route one pull request is read by.
+const PR_ROUTE: &str = "/repos/{owner}/{repo}/pulls/{pull_number}";
 pub(super) const MERGE_ROUTE: &str = "/repos/{owner}/{repo}/pulls/{pull_number}/merge";
 
 /// Only installation core responses describe the installation's allowance.
@@ -249,7 +252,10 @@ impl LiveGitHub {
                 )));
             }
             let sent = self.send_once(bearer, method, &url, body);
+            // Only a read of one pull request is counted by caller.
+            let reads_pr = method == "GET" && route == PR_ROUTE;
             self.log_call(GithubCall {
+                caller: reader().filter(|_| reads_pr).map(str::to_string),
                 app: app.name().to_string(),
                 method: method.to_string(),
                 route: route.to_string(),
