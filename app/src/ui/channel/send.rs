@@ -2,8 +2,6 @@
 //! does whether or not the channel is still open, and [`Unsure`], the send that got no answer,
 //! with the check that the read after it makes (D-298-1).
 
-use std::sync::Arc;
-
 use serde::{Deserialize, Serialize};
 
 use super::{Place, direct, find, keep, load, names_of};
@@ -12,7 +10,7 @@ use crate::client::picture::WriteError;
 use crate::client::thread::Post;
 use crate::client::topics::{self, Page, Row};
 use crate::ui::attach::{self, Target};
-use crate::ui::compose::{Draft, Named, Saved};
+use crate::ui::compose::{Draft, Saved};
 use crate::ui::{State, home, signin};
 
 /// Whether a send that got no answer went through, as the read after it says.
@@ -34,7 +32,8 @@ pub(super) enum Check {
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Unsure {
     pub(super) text: String,
-    /// Work slug sent to, or an empty string for General; absent in older saved sends.
+    /// Work slug, empty for General, `role:<id>` for Direct, or `owner:*` for an
+    /// unaddressed send that may appear in General or triage's Direct list. Absent on older sends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) destination: Option<String>,
     /// The files the send carried: they leave the draft if it went.
@@ -120,6 +119,19 @@ pub(super) fn now_ms() -> i64 {
     crate::profile::now_ms()
 }
 
+/// The list to read back, derived from the request actually sent, not the open page.
+pub(super) fn destination(new: &topics::NewThread) -> String {
+    if let Some(work) = &new.work {
+        work.clone()
+    } else if let Some(topics::To::One(role)) = &new.to {
+        format!("role:{role}")
+    } else if new.to.is_none() && new.tags.is_empty() {
+        "owner:*".into()
+    } else {
+        String::new()
+    }
+}
+
 /// Sends the box: uploads each file attached, then starts the thread its picks give with them
 /// once every upload has gone, then reads the list again. A failed upload leaves it unsent.
 pub(in crate::ui) fn send(st: &mut State) {
@@ -135,6 +147,10 @@ fn send_as(st: &mut State, again: bool) {
     let wake = attach::waker(Some(handle.clone()));
     let dir = st.attached.clone();
     super::rename(st);
+    let key = find(st).map(|c| (origin.clone(), c.place.key()));
+    if key.as_ref().is_some_and(|key| st.posting.contains(key)) {
+        return;
+    }
     let Some(c) = find(st) else {
         return;
     };
@@ -145,33 +161,37 @@ fn send_as(st: &mut State, again: bool) {
         return;
     }
     let mut new = c.draft.sending(&c.names);
-    let destination = new.work.clone().or_else(|| {
-        c.draft.named().contains(&Named::Channel(None)).then(String::new)
-    });
+    let destination = Some(destination(&new));
     c.sending = true;
     c.line = None;
     c.unsure = None;
     c.draft.panel = None;
     let place = c.place.clone();
     let files = c.files.clone();
+    let pending = (origin.clone(), place.key());
+    st.posting.insert(pending.clone());
+    let finished = pending.clone();
     let _ = st.prefs.remove(&place.unsure_key());
     let since = now_ms();
-    let fetch = Arc::clone(&st.fetch);
     let text = new.text.clone();
     let fallback_destination = destination.clone();
-    let spawned = rune::task::spawn("new-thread", move || {
-        let up = attach::upload(&*fetch, &origin, dir.as_deref(), &files, since, &wake);
+    let started = crate::ui::run(st, move |fetch| {
+        let up = attach::upload(fetch, &origin, dir.as_deref(), &files, since, &wake);
         let sent = match &up.failed {
             None => {
                 new.files = up.all();
-                Some(topics::start(&*fetch, &origin, &new))
+                Some(topics::start(fetch, &origin, &new))
             }
             Some((_, WriteError::SignIn)) => Some(Err(WriteError::SignIn)),
             Some(_) => None,
         };
-        handle.update(move |st, _| sent_landed(st, &place, (text, destination), since, up, sent, again));
+        (up, sent)
+    }, move |st, (up, sent), _| {
+        st.posting.remove(&finished);
+        sent_landed(st, &place, (text, destination), since, up, sent, again);
     });
-    if spawned.is_err() {
+    if !started {
+        st.posting.remove(&pending);
         // The box is read-only while it sends, so it still holds what was to be sent.
         let held = find(st).map(|c| (c.place.clone(), c.draft.sending(&c.names)));
         if let Some((place, new)) = held {

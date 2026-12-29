@@ -38,7 +38,9 @@ pub(super) struct Place {
 
 /// A ticket's place: its first unserved ask, whichever job or check made it,
 /// until one of its guards claims a slot or it parks, is unparked or closes
-/// (D-2218-1). No clock ends it. While the ticket asks for nothing a slot is
+/// (D-2218-1). A merge or host check's slot does not end it: the check may be
+/// discarded and started again, so the ticket keeps it until it leaves the
+/// merge step. No clock ends it. While the ticket asks for nothing a slot is
 /// kept for it only by the rules of `slots/kept.rs`.
 pub(super) struct TicketPlace {
     pub(super) began: Duration,
@@ -48,6 +50,10 @@ pub(super) struct TicketPlace {
     /// [`HoldLedger::stops`] when it was made: the place is over once that
     /// changes.
     stops: i64,
+    /// A merge or host check took a slot and the ticket has not asked since.
+    granted: bool,
+    /// [`HoldLedger::left_merge`] at the last merge or host check's ask.
+    left_merge: i64,
 }
 
 /// The job of a `yard slot run`'s key; `None` for a yardd check's.
@@ -109,9 +115,7 @@ impl BuildSlots {
         let mut taken = self.lock();
         taken.end_stopped_place(ticket, stops);
         let place = taken.tickets.get(&ticket)?;
-        place
-            .asked
-            .then(|| taken.monotonic().saturating_sub(place.began))
+        (place.asked && !place.granted).then(|| taken.monotonic().saturating_sub(place.began))
     }
 
     /// Give `ticket`, moved here after waiting `age` on another host, a place
@@ -180,7 +184,17 @@ impl BuildSlots {
 impl Taken {
     /// `key` starts to wait at `now`, in the place it has or a new one.
     /// `stops` is its ticket's [`HoldLedger::stops`], when it could be read.
-    pub(super) fn arrive(&mut self, key: &str, need: &Need, stops: Option<i64>, now: Duration) {
+    pub(super) fn arrive(
+        &mut self,
+        key: &str,
+        need: &Need,
+        stops: Option<i64>,
+        left_merge: Option<i64>,
+        now: Duration,
+    ) {
+        if let Some(ticket) = need.ticket {
+            self.end_left_place(ticket, need.first, left_merge);
+        }
         let recent = |place: &Place| now.saturating_sub(place.left) < PLACE_KEPT;
         // A job's place lasts while any run of the job asks.
         let asking: BTreeSet<String> = self
@@ -222,8 +236,12 @@ impl Taken {
                 began,
                 asked: true,
                 stops: stops.unwrap_or(0),
+                granted: false,
+                left_merge: 0,
             });
             ticket_place.asked = true;
+            ticket_place.granted = false;
+            ticket_place.left_merge = left_merge.unwrap_or(ticket_place.left_merge);
         }
     }
 
@@ -232,16 +250,32 @@ impl Taken {
     pub(super) fn place_of(
         &mut self,
         ticket: TicketId,
+        first: bool,
         stops: Option<i64>,
+        left_merge: Option<i64>,
         now: Duration,
     ) -> Duration {
+        self.end_left_place(ticket, first, left_merge);
         self.end_stopped_place(ticket, stops);
         let place = self.tickets.entry(ticket).or_insert(TicketPlace {
             began: now,
             asked: false,
             stops: stops.unwrap_or(0),
+            granted: false,
+            left_merge: left_merge.unwrap_or(0),
         });
         place.began
+    }
+
+    /// End the place a merge or host check was served in once its ticket has
+    /// left the merge step: it asks for another build, or `left_merge` says so.
+    fn end_left_place(&mut self, ticket: TicketId, first: bool, left_merge: Option<i64>) {
+        let left = |place: &TicketPlace| {
+            place.granted && (!first || left_merge.is_some_and(|left| left != place.left_merge))
+        };
+        if self.tickets.get(&ticket).is_some_and(left) {
+            self.end_ticket_place(ticket);
+        }
     }
 
     /// End `ticket`'s place when it was stopped or released since it was made.
@@ -312,14 +346,18 @@ impl Taken {
         }
     }
 
-    /// `key` got its slot at `now`. A check's place ends; a run's when its
+    /// `key` got its slot at `now`. A check's place ends, and so does its
+    /// ticket's unless it is a merge or host check (`first`); a run's when its
     /// guard claims the slot ([`Taken::claimed`]).
-    pub(super) fn served(&mut self, key: &str, now: Duration) {
+    pub(super) fn served(&mut self, key: &str, first: bool, now: Duration) {
         if job_of(key).is_none() {
             // A check has no guard: its grant is its claim.
             if let Some(ticket) = self.places.remove(key).and_then(|place| place.ticket) {
                 self.unkeep(ticket);
-                self.end_ticket_place(ticket);
+                match self.tickets.get_mut(&ticket) {
+                    Some(place) if first => place.granted = true,
+                    _ => self.end_ticket_place(ticket),
+                }
             }
         } else if let Some(place) = self.places.get_mut(key) {
             place.left = now;

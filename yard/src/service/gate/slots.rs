@@ -1113,6 +1113,10 @@ impl BuildSlots {
             (Some((_, ledger)), Some(ticket)) => ledger.stops(ticket),
             _ => None,
         };
+        let left_merge = match (&self.ledger.get(), need.ticket) {
+            (Some((_, ledger)), Some(ticket)) if need.first => ledger.left_merge(ticket),
+            _ => None,
+        };
         let mut taken = self.lock();
         if taken.withdrawn.contains(key) {
             return Err(HeldBack::Stopped);
@@ -1128,7 +1132,7 @@ impl BuildSlots {
         taken.queued += 1;
         taken.refresh_started.get_or_insert_with(Instant::now);
         let now = taken.monotonic();
-        taken.arrive(key, &need, stops, now);
+        taken.arrive(key, &need, stops, left_merge, now);
         taken.waiting.insert(key.to_string(), need.clone());
         if need.fix {
             taken.fixes.insert(key.to_string(), need.clone());
@@ -1248,7 +1252,7 @@ impl BuildSlots {
                     match self.keep(key, number, &need) {
                         Ok(()) => {
                             let began = taken.turn(key).unwrap_or(now);
-                            taken.served(key, now);
+                            taken.served(key, need.first, now);
                             self.waited(key, now.saturating_sub(began));
                             break Ok(number);
                         }

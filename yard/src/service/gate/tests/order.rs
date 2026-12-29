@@ -143,6 +143,72 @@ fn waiting(
     taking
 }
 
+/// A check discarded because main moved is stopped and another, under a new
+/// key, asks: its ticket keeps its first wait.
+#[test]
+fn a_discarded_merge_check_leaves_its_ticket_its_first_wait() {
+    let (slots, clock) = timed(1);
+    slots.reserve("occupied", None);
+    let merge = |ticket| Need {
+        first: true,
+        ticket: Some(TicketId(ticket)),
+        ..check()
+    };
+    assert!(ask(&slots, "first-1", &merge(1)).is_err());
+    clock.advance(Duration::from_secs(1));
+    assert!(ask(&slots, "later", &merge(2)).is_err());
+    slots.withdraw("first-1");
+    assert!(ask(&slots, "first-2", &merge(1)).is_err());
+    slots.withdraw("first-2");
+    assert!(ask(&slots, "first-3", &merge(1)).is_err());
+    slots.free_key("occupied");
+    assert_eq!(ask(&slots, "later", &merge(2)), QUEUED);
+    assert_eq!(ask(&slots, "first-3", &merge(1)), Ok(1));
+}
+
+/// A merge check which got its slot and was then discarded leaves its ticket
+/// its first wait too, until the ticket leaves the merge step: by a push, say,
+/// or by asking for another build.
+#[test]
+fn a_started_merge_check_leaves_its_ticket_its_first_wait_until_it_leaves() {
+    for (pushed, run_asked) in [(false, false), (true, false), (false, true)] {
+        let (slots, clock) = timed(1);
+        let ledger = Arc::new(Stops::default());
+        slots.keep_in("lane-host", ledger.clone());
+        let merge = |ticket| {
+            of(
+                ticket,
+                Need {
+                    first: true,
+                    ..check()
+                },
+            )
+        };
+        assert_eq!(ask(&slots, "first-1", &merge(1)), Ok(1));
+        clock.advance(Duration::from_secs(1));
+        assert!(ask(&slots, "later", &merge(2)).is_err());
+        slots.free_key("first-1");
+        clock.advance(Duration::from_secs(1));
+        if pushed {
+            ledger.1.fetch_add(1, Ordering::SeqCst);
+        }
+        if run_asked {
+            assert!(ask(&slots, "j.slot.1", &of(1, run())).is_err());
+            slots.withdraw("j.slot.1");
+        }
+        let got = ask(&slots, "first-2", &merge(1));
+        match pushed || run_asked {
+            true => assert_eq!(
+                got,
+                Err(HeldBack::Queued {
+                    ticket: Some(TicketId(2))
+                })
+            ),
+            false => assert_eq!(got, Ok(1)),
+        }
+    }
+}
+
 /// Urgency outranks merge checks and host marks, but not a red main's fix.
 #[test]
 fn urgent_build_takes_the_next_fitting_slot() {
@@ -729,10 +795,10 @@ fn an_absent_check_loses_a_rank_its_ticket_no_longer_has() {
     }
 }
 
-/// A ledger that answers only with each ticket's count of parks, unparks and
-/// closes.
+/// A ledger that answers only with ticket 1's count of parks, unparks and
+/// closes, and of the times it left the merge step.
 #[derive(Default)]
-struct Stops(std::sync::atomic::AtomicI64);
+struct Stops(std::sync::atomic::AtomicI64, std::sync::atomic::AtomicI64);
 impl HoldLedger for Stops {
     fn kept(&self, _: &crate::store::SlotHold) -> Result<(), String> {
         Ok(())
@@ -743,6 +809,9 @@ impl HoldLedger for Stops {
     fn dropped(&self, _: &str) {}
     fn stops(&self, ticket: TicketId) -> Option<i64> {
         (ticket == TicketId(1)).then(|| self.0.load(Ordering::SeqCst))
+    }
+    fn left_merge(&self, ticket: TicketId) -> Option<i64> {
+        (ticket == TicketId(1)).then(|| self.1.load(Ordering::SeqCst))
     }
 }
 

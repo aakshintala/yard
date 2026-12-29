@@ -88,9 +88,15 @@ Operating settings, the whole list:
 | `repos.<name>.close_issue` | The file's | `"always"`, `"merged"` or `"never"` |
 | `repos.<name>.split_lines`, `repos.<name>.merge_method` | The file's | As config load checks them |
 | `repos.<name>.alert_workflows` | The file's | A whole TOML array of inline tables, checked as config load checks it |
-| `started_limit` | Unset | Optional global work-in-progress limit, at least 1; a live change takes effect at the next tick. For now it is reported, not enforced: scheduling is unchanged. Work in progress is an open, unmerged ticket whose first job has started, across all repos and hosts, with or without a lane or PR. A parked ticket is excluded and counts again on return. `yard status` shows the total, counts per repo and the limit |
+| `started_limit` | Unset | Optional global work-in-progress limit, at least 1; a live change takes effect at the next tick. No unstarted ticket starts at or over it, and each repo keeps its minimum places (order.md section 3, Work in progress limits new starts). Work in progress is an open, unmerged ticket whose first job has started, across all repos and hosts, with or without a lane or PR. A parked ticket is excluded and counts again on return. `yard status` shows the total, counts per repo and the limit |
 | `repos.<name>.open_pr_limit` | The file's, or unset | At least 1. Caps open ticket PRs before new starts; the lower of this and the lane count is in force at the next tick (order.md section 3) |
 | `repos.<name>.share_percent` | 0 | 0 to 90. The share, as a percentage of the lanes the repo's tickets hold; 0, or an empty list above, is no share |
+
+The questions brief, split-form validation and pending-split check read the
+repo's `split_lines` in force at each use, including on an already open store.
+Clearing it restores the file's limit. A read error follows the settings
+last-good-value rule; with no last good value the operation fails rather than
+silently using a different limit.
 
 `[limits]` and `console.stuck_minutes` are new keys; today their values are constants. A key joins this list by a change to this page.
 

@@ -70,7 +70,12 @@ pub(crate) fn check(st: &mut State) {
         return;
     };
     // A kept page is drawn once before it is put where it was left.
-    if c.restore.is_none() && at_foot(c) && c.messages.last().map(|p| p.id) == c.foot.map(|(id, _)| id) {
+    let newest = c.messages.last().map(|p| p.id);
+    if c.restore.is_none()
+        && at_foot(c)
+        && newest == c.foot.map(|(id, _)| id)
+        && newest.is_some_and(|id| c.near.contains(&id))
+    {
         mark(st);
     }
 }
@@ -149,11 +154,16 @@ fn mark(st: &mut State) {
     }
     c.marking = true;
     let (place, origin) = (c.place.clone(), c.origin.clone());
+    let version = st.last.recent_unread_version(&origin, id);
+    let from = origin.clone();
     let started = crate::ui::run(
         st,
-        move |fetch| thread::seen(fetch, &origin, id, post, 0),
+        move |fetch| thread::seen(fetch, &from, id, post, 0),
         move |st, answer, _| {
             let ok = answer.is_ok();
+            if ok && st.last.recent_unread_version(&origin, id) == version {
+                crate::ui::recent::written(st, &origin, id, Some((post, false)));
+            }
             if let Some(c) = find(st).filter(|c| c.place == place) {
                 c.marking = false;
                 if ok {
@@ -223,6 +233,7 @@ fn as_row(p: &Post, t: &DmThread) -> Row {
         at: p.at,
         last_at: t.last_at,
         from: Some(p.sender.clone()),
+        work: None,
         replies: t.replies,
         owes: Vec::new(),
         root_text: p.text.clone(),

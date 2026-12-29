@@ -31,8 +31,7 @@ pub(crate) const TOOL_RESULT_MAX_LINES: usize = 20;
 pub(crate) const TOOL_RESULT_MAX_BYTES: usize = 2_000;
 /// The default of `[session_log] keep_days`.
 pub(crate) const KEEP_DAYS: u64 = 90;
-/// A run of a ticket is kept at least this long after the ticket closes.
-pub(crate) const KEEP_AFTER_CLOSE_DAYS: u64 = 30;
+pub(crate) use crate::values::constants::KEEP_AFTER_CLOSE_DAYS;
 
 /// What a supervisor applies to the events it writes: `[session_log]` as
 /// the order carries it.
@@ -177,7 +176,12 @@ impl Redactor {
 
     /// Output uses one marker, while session events retain their counted kinds.
     pub(crate) fn remove_output(&self, text: &str) -> String {
-        self.remove_marked(text, Some("[secret removed]")).0
+        self.remove_output_counted(text).0
+    }
+
+    /// The shared output removal, with the number of merged secret matches.
+    pub(crate) fn remove_output_counted(&self, text: &str) -> (String, u32) {
+        self.remove_marked(text, Some("[secret removed]"))
     }
 
     fn remove_marked(&self, text: &str, replacement: Option<&str>) -> (String, u32) {
