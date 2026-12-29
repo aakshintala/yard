@@ -143,6 +143,29 @@ fn waiting(
     taking
 }
 
+/// A check discarded because main moved is stopped and another, under a new
+/// key, asks: its ticket keeps its first wait.
+#[test]
+fn a_discarded_merge_check_leaves_its_ticket_its_first_wait() {
+    let (slots, clock) = timed(1);
+    slots.reserve("occupied", None);
+    let merge = |ticket| Need {
+        first: true,
+        ticket: Some(TicketId(ticket)),
+        ..check()
+    };
+    assert!(ask(&slots, "first-1", &merge(1)).is_err());
+    clock.advance(Duration::from_secs(1));
+    assert!(ask(&slots, "later", &merge(2)).is_err());
+    slots.withdraw("first-1");
+    assert!(ask(&slots, "first-2", &merge(1)).is_err());
+    slots.withdraw("first-2");
+    assert!(ask(&slots, "first-3", &merge(1)).is_err());
+    slots.free_key("occupied");
+    assert_eq!(ask(&slots, "later", &merge(2)), QUEUED);
+    assert_eq!(ask(&slots, "first-3", &merge(1)), Ok(1));
+}
+
 /// Urgency outranks merge checks and host marks, but not a red main's fix.
 #[test]
 fn urgent_build_takes_the_next_fitting_slot() {

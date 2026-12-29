@@ -238,3 +238,56 @@ fn an_unread_check_keeps_its_turn_but_not_after_its_ticket_leaves_merge() {
         }
     }
 }
+
+/// Each try at the merge step starts a check of its own, and main moving
+/// discards it: neither loses the ticket its place. A merge elsewhere leaves
+/// every check stale and unstarted, and the longest waiter still goes first.
+#[test]
+fn a_ticket_keeps_its_turn_through_discarded_checks() {
+    let lease = Duration::from_secs(60);
+    let (store, _) = store();
+    let repo = "example/widgets";
+    let [holder, first, later] =
+        ["holder", "first", "later"].map(|title| ticket(&store, title, &[]).id);
+    store.claim(first, "f", lease).unwrap();
+    store.claim(later, "l", lease).unwrap();
+    let run = store.start_run(first, "test-host").unwrap();
+    let take = |id, lane: &str| store.take_merge_lock(repo, id, lane, lease).unwrap();
+    let release = |id, lane: &str| store.release_merge_lock(repo, id, lane).unwrap();
+    assert_eq!(take(holder, "h"), None);
+    assert_eq!(take(first, "f"), Some(holder));
+    let others = ["merged-1", "merged-2"].map(|title| ticket(&store, title, &[]).id);
+    for other in others {
+        assert_eq!(take(other, "o"), Some(holder));
+    }
+    assert_eq!(take(later, "l"), Some(holder));
+    release(holder, "h");
+    assert_eq!(take(first, "f"), None);
+    for other in others {
+        // Reserved and started, but with no build slot: it stays unstarted
+        // and the turn is given up, to a later ticket which merges.
+        let job = store.new_job(run, first, JobKind::Check).unwrap();
+        store
+            .append_event(first, "job.started", &serde_json::json!({"job": job.id.0}))
+            .unwrap();
+        release(first, "f");
+        assert_eq!(take(other, "o"), None);
+        assert_eq!(take(later, "l"), Some(other));
+        store
+            .append_event(other, "merge.done", &serde_json::json!({}))
+            .unwrap();
+        release(other, "o");
+        // Main has moved: the check is stale, and first is next although it
+        // has not asked since.
+        assert_eq!(take(later, "l"), Some(first));
+        assert_eq!(take(first, "f"), None);
+        store
+            .finish_job(
+                job.id,
+                crate::ports::job_runner::JobState::Failed,
+                "discarded",
+                None,
+            )
+            .unwrap();
+    }
+}

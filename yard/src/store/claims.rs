@@ -26,6 +26,10 @@ struct MergeWaiter {
     ticket: TicketId,
     had_claim: bool,
     event_seq: i64,
+    /// It took the turn and has not asked since it gave it up, or lost it:
+    /// it keeps its place, and is not waited for unless it has a check
+    /// reserved which main has moved past.
+    away: bool,
 }
 
 pub(super) fn merge_waiters(conn: &Connection, instance: u64) -> Arc<Mutex<MergeWaiters>> {
@@ -50,6 +54,7 @@ pub(super) fn merge_waiters(conn: &Connection, instance: u64) -> Arc<Mutex<Merge
 impl Store {
     /// Whether an enqueued ticket is still on the same merge visit.
     /// Claim generations change between passes; they do not define a turn.
+    /// Nor does the start of a check, which each try at the merge step makes.
     fn merge_waiter_eligible(
         &self,
         waiter: &MergeWaiter,
@@ -58,7 +63,10 @@ impl Store {
         let valid: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM tickets t WHERE t.id = ?1 AND t.state = 'open'
                 AND NOT EXISTS (SELECT 1 FROM events e WHERE e.ticket_id = t.id
-                    AND e.seq > ?2 AND e.name IN ('parked', 'spend.stopped', 'check.failed',
+                    AND e.seq > ?2 AND NOT (e.name = 'job.started' AND EXISTS (
+                        SELECT 1 FROM jobs j WHERE j.id = json_extract(e.payload, '$.job')
+                            AND j.kind = 'check'))
+                    AND e.name IN ('merge.done', 'parked', 'spend.stopped', 'check.failed',
                         'job.started', 'push.done', 'head.adopted', 'ticket.closed',
                         'ticket.placed', 'review.asked_again', 'wait_ci.rerun',
                         'wait_ci.merged_main', 'wait_ci.merged_main_before_rerun',
@@ -108,6 +116,7 @@ impl Store {
             ticket,
             had_claim,
             event_seq,
+            away: false,
         })
     }
 }
@@ -594,6 +603,14 @@ impl Store {
             }
         }
         *queue = kept;
+        // The live lock is this ticket's under another holder: the pass which
+        // took it is lost or in its merge call, and if that ends with no
+        // merge, the tickets which waited go first.
+        if live == Some(ticket.0) {
+            queue.retain(|waiter| waiter.ticket != ticket);
+        } else if let Some(waiter) = queue.iter_mut().find(|waiter| waiter.ticket == ticket) {
+            waiter.away = false;
+        }
         if let Some(other) = live {
             if other != ticket.0 && !queue.iter().any(|waiter| waiter.ticket == ticket) {
                 queue.push_back(self.new_merge_waiter(ticket, now)?);
@@ -646,17 +663,23 @@ impl Store {
         }
         // Keep an expired waiter's place, but skip it until it has a live
         // lane again. Otherwise healthy lanes can all wait behind a ticket
-        // that cannot get a lane (or whose worker is disconnected).
+        // that cannot get a lane (or whose worker is disconnected). One which
+        // had the turn and gave it up is skipped likewise until it asks
+        // again, and so is one whose reserved check waits for a build slot.
+        // Once main moves, that check is stale and its ticket can act: it
+        // takes the turn to start a new one.
+        let merged = self.last_merge(repo)?;
         let mut first = None;
-        for waiter in queue.iter() {
-            let unstarted_check: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM jobs j JOIN runs r ON r.id = j.run_id
-                 WHERE r.ticket_id = ?1 AND j.kind = 'check'
-                   AND j.ended_at IS NULL AND j.handle IS NULL)",
-                [waiter.ticket.0],
-                |row| row.get(0),
-            )?;
-            if (!waiter.had_claim || self.is_claimed(waiter.ticket)?) && !unstarted_check {
+        for waiter in &*queue {
+            if waiter.had_claim && !self.is_claimed(waiter.ticket)? {
+                continue;
+            }
+            let cannot_act = waiter.ticket != ticket
+                && match self.check_reserved_at(waiter.ticket)? {
+                    Some(reserved) => reserved > merged,
+                    None => waiter.away,
+                };
+            if !cannot_act {
                 first = Some(waiter.ticket);
                 break;
             }
@@ -689,8 +712,38 @@ impl Store {
             params![repo, ticket.0, holder, now.plus(lease).0],
         )?;
         tx.commit()?;
-        queue.retain(|waiter| waiter.ticket != ticket);
+        // The turn's ticket keeps its place until it leaves the merge step.
+        match queue.iter_mut().find(|waiter| waiter.ticket == ticket) {
+            Some(waiter) => waiter.away = true,
+            None => queue.push_back(MergeWaiter {
+                away: true,
+                ..self.new_merge_waiter(ticket, now)?
+            }),
+        }
         Ok(None)
+    }
+
+    /// The event number of `repo`'s last merge, 0 before the first.
+    fn last_merge(&self, repo: &str) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(MAX(e.seq), 0) FROM events e JOIN tickets t ON t.id = e.ticket_id
+             WHERE e.name = 'merge.done' AND t.repo = ?1",
+            [repo],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The event number of the start of `ticket`'s check which is reserved
+    /// and has not started running, when it has one.
+    fn check_reserved_at(&self, ticket: TicketId) -> Result<Option<i64>, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT MAX(e.seq) FROM events e
+               JOIN jobs j ON j.id = json_extract(e.payload, '$.job')
+             WHERE e.ticket_id = ?1 AND e.name = 'job.started'
+               AND j.kind = 'check' AND j.handle IS NULL AND j.ended_at IS NULL",
+            [ticket.0],
+            |row| row.get(0),
+        )?)
     }
 
     /// Extend `ticket`'s live merge lock on `repo` to `lease` from now, as
@@ -927,18 +980,39 @@ mod tests {
         let first = ticket(&store, "first", &[]).id;
         let other = ticket(&store, "other", &[]).id;
         let later = ticket(&store, "later", &[]).id;
-        assert_eq!(store.take_merge_lock(repo, holder, "h", LEASE).unwrap(), None);
-        assert_eq!(store.take_merge_lock(repo, first, "f", LEASE).unwrap(), Some(holder));
+        assert_eq!(
+            store.take_merge_lock(repo, holder, "h", LEASE).unwrap(),
+            None
+        );
+        assert_eq!(
+            store.take_merge_lock(repo, first, "f", LEASE).unwrap(),
+            Some(holder)
+        );
         store.release_merge_lock(repo, holder, "h").unwrap();
-        assert_eq!(store.take_merge_lock(repo, first, "f", LEASE).unwrap(), None);
+        assert_eq!(
+            store.take_merge_lock(repo, first, "f", LEASE).unwrap(),
+            None
+        );
         // The first ticket yields because its check cannot get a slot.
         store.release_merge_lock(repo, first, "f").unwrap();
-        assert_eq!(store.take_merge_lock(repo, other, "o", LEASE).unwrap(), None);
-        assert_eq!(store.take_merge_lock(repo, later, "l", LEASE).unwrap(), Some(other));
-        assert_eq!(store.take_merge_lock(repo, first, "f", LEASE).unwrap(), Some(other));
+        assert_eq!(
+            store.take_merge_lock(repo, other, "o", LEASE).unwrap(),
+            None
+        );
+        assert_eq!(
+            store.take_merge_lock(repo, later, "l", LEASE).unwrap(),
+            Some(other)
+        );
+        assert_eq!(
+            store.take_merge_lock(repo, first, "f", LEASE).unwrap(),
+            Some(other)
+        );
         // The other ticket merges and moves main; first still arrived earlier.
         store.release_merge_lock(repo, other, "o").unwrap();
-        assert_eq!(store.take_merge_lock(repo, later, "l", LEASE).unwrap(), Some(first));
+        assert_eq!(
+            store.take_merge_lock(repo, later, "l", LEASE).unwrap(),
+            Some(first)
+        );
     }
 
     #[test]
