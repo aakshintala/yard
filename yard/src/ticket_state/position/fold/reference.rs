@@ -67,6 +67,10 @@ impl Facts {
                 // yardd's too. A lane capacity record is dispatch bookkeeping.
                 Event::Other { name, .. }
                     if crate::ticket_state::values::is_wip(name)
+                        || matches!(
+                            name.as_str(),
+                            "check_machine.reserved" | "check_machine.usage"
+                        )
                         || name == crate::ticket_state::values::BUILD_CLEARED
                         || name == crate::ticket_state::values::LANE_OVER_CAP
                         || crate::ticket_state::values::is_review_note(name)
@@ -120,6 +124,10 @@ impl Facts {
                 }
                 Event::Other { name, .. }
                     if crate::ticket_state::values::is_wip(name)
+                        || matches!(
+                            name.as_str(),
+                            "check_machine.reserved" | "check_machine.usage"
+                        )
                         || name == crate::ticket_state::values::BUILD_CLEARED
                         || name == crate::ticket_state::values::LANE_OVER_CAP
                         || crate::ticket_state::values::is_review_note(name)
