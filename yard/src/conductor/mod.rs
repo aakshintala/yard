@@ -52,5 +52,5 @@ pub(crate) use verdict::{
     identity as test_identity, is_stale_quarantine, is_target as is_main_fix_target, names_no_test,
 };
 pub(crate) use workflow_edit::{
-    WorkflowChange, WorkflowEdits, refused_for_workflows, workflow_edits,
+    WorkflowChange, WorkflowEdits, WorkflowRisk, refused_for_workflows, workflow_edits,
 };

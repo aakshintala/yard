@@ -59,6 +59,7 @@ pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
     display_names::set(home::nav_now(st));
     mark::set_retired(home::nav_now(st));
     post_actions::show(st);
+    super::code::show(st);
     // Text follows the device's text size times the app's own (app.md, Accessibility, Text size).
     let device_scale = cx.system_text_scale();
     text_size::set_plain(st.device.text_size as f32 / 100.0);
@@ -77,7 +78,6 @@ pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
     let width = cx.window_size().0 - left - right;
     st.width.set(width);
     thread::menu::window(width);
-    tables::window(width);
     let height = cx.window_size().1 - top - bottom.max(cx.keyboard_inset());
     let device = Device {
         pane: [width, height],
