@@ -23,6 +23,9 @@ fn bounded_jobs_keeps_unfinished_and_newest_ended() {
 #[test]
 fn edit_job_git_round_trips_without_a_ticket() {
     for call in [
+        JobGitCall::Path {
+            repo: "example/widgets".into(),
+        },
         JobGitCall::Worktree {
             repo: "example/widgets".into(),
             base: "main".into(),

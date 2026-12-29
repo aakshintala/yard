@@ -124,6 +124,37 @@ pub fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
     TcpListener::bind(addr)
 }
 
+fn request_kind(method: &str, path: &str) -> Option<String> {
+    if method == "GET" || method == "HEAD" {
+        return get::Route::of(path).map(|route| format!("{method} {}", route.name()));
+    }
+    if !matches!(method, "POST" | "PUT" | "PATCH" | "DELETE") {
+        return None;
+    }
+    if let Some(route) = path.strip_prefix("/auth/")
+        && passkey::AUTH_ROUTES.contains(&route)
+    {
+        return Some(format!("{method} /auth/{route}"));
+    }
+    if path == FILES_BLOCKED {
+        return Some(format!("{method} files blocked"));
+    }
+    if let Some(target) = writes::Target::of(path) {
+        let name = format!("{target:?}");
+        let name = name.split(['(', ' ']).next()?;
+        return Some(format!("{method} {name}"));
+    }
+    if let Some(action) = path.strip_prefix("/api/actions/")
+        && actions::ACTIONS.contains(&action)
+    {
+        return Some(format!("{method} action {action}"));
+    }
+    if push::routed(path) {
+        return Some(format!("{method} push"));
+    }
+    None
+}
+
 impl Console {
     /// Answer connections until the listener fails.
     pub fn serve(self, listener: TcpListener) {
@@ -154,13 +185,14 @@ impl Console {
             let spawned = std::thread::Builder::new()
                 .name("console-request".to_string())
                 .spawn(move || {
+                    let mut measured = us.shared.requests.guard();
                     // The origin in force when the request arrives, so a reload
                     // of `console.origin` takes effect with no restart.
                     let config = us.config.get();
                     let origin = config.console.as_ref().and_then(|c| c.origin.clone());
                     let rp_id = config.console.as_ref().and_then(|c| c.rp_id.clone());
                     let names = Names::new(listen, origin.as_deref(), rp_id.as_deref());
-                    us.connection(&stream, &names);
+                    us.connection(&stream, &names, &mut measured);
                     // Before the stream closes, so a client that saw its answer
                     // end finds the place free.
                     drop(place);
@@ -173,7 +205,12 @@ impl Console {
         }
     }
 
-    fn connection(&self, stream: &TcpStream, names: &Names) {
+    fn connection(
+        &self,
+        stream: &TcpStream,
+        names: &Names,
+        measured: &mut super::requests::Guard<'_>,
+    ) {
         let peer = tcp_peer(stream);
         let dropped = |reason: &str| self.shared.drops.note(&peer, reason);
         timing::start();
@@ -242,6 +279,10 @@ impl Console {
                 return dropped("closed or fell silent before its request head was whole");
             }
         };
+        let path = target.split(['?', '#']).next().unwrap_or("");
+        if path == COMMAND {
+            measured.kind("command refused".into());
+        }
         // Read the whole body, also when no endpoint takes it, so closing
         // does not reset the connection before the client reads the answer.
         let length = body.len() + rest;
@@ -260,7 +301,6 @@ impl Console {
             );
             return;
         }
-        let path = target.split(['?', '#']).next().unwrap_or("");
         timing::mark("request");
         let api_read = path.starts_with("/api/") && (method == "GET" || method == "HEAD");
         let heavy = api_read && heavy::is(path);
@@ -305,11 +345,11 @@ impl Console {
                 .map_or_else(|_| "unknown".to_string(), |addr| addr.to_string());
             let answer = self.command(
                 &method,
-                content_type.as_deref(),
-                authorization.as_deref(),
+                (content_type.as_deref(), authorization.as_deref()),
                 &body,
                 &from,
                 &mut || peer_closed(stream),
+                measured,
             );
             // A write to a client that already left still succeeds here, so
             // that is asked first.
@@ -383,6 +423,9 @@ impl Console {
             dropped(&format!("{open} large reads are open: answered 503"));
             Answer::busy("too many large reads at once, retry")
         } else {
+            if let Some(kind) = request_kind(&method, path) {
+                measured.kind(kind);
+            }
             self.route(&Request {
                 method: &method,
                 path,
@@ -591,12 +634,13 @@ impl Console {
     fn command(
         &self,
         method: &str,
-        content_type: Option<&str>,
-        authorization: Option<&str>,
+        headers: (Option<&str>, Option<&str>),
         body: &[u8],
         from: &str,
         gone: &mut dyn FnMut() -> bool,
+        measured: &mut super::requests::Guard<'_>,
     ) -> Answer {
+        let (content_type, authorization) = headers;
         use super::server::{Request as Command, Response};
         // Every answer is a `Response`, so the client reads one shape.
         let error = |status: u16, message: &str| {
@@ -648,7 +692,13 @@ impl Console {
             return error(503, "busy: too many waits at once, retry");
         }
         let (accepted, response, read_job) =
-            self.server().answer_bearer(&request, bearer, from, gone);
+            self.server()
+                .answer_bearer_measured(&request, bearer, from, gone, &mut || {
+                    measured.kind(format!(
+                        "command {}",
+                        super::server::command_words_for_metrics(&request.command)
+                    ));
+                });
         drop(place);
         let status = match accepted {
             true => 200,

@@ -12,6 +12,7 @@ use rune_kit::{InlineBoxItem, InlineDecorations, Kit, Markdown, TextRole};
 
 use super::{Read, Thread, hm, toggle};
 use crate::client::thread::{PickedUp, Post};
+use crate::ui::code::Doc;
 use crate::ui::{State, cards, home, tables};
 
 /// What stands in the source for the tick until the Markdown's text hook draws it there: the
@@ -95,10 +96,11 @@ impl Tick {
 
 /// The Markdown `md` makes of `shown`, with `tick` after its last word unless an image follows
 /// the text (`image`); and whether it went there. When it did not, it goes on [`Tick::own_line`].
-pub(crate) fn drawn(
+pub(in crate::ui) fn drawn(
     shown: String,
     tick: Option<&Tick>,
     image: bool,
+    doc: Doc,
     k: &Kit,
     md: impl FnOnce(&str) -> Markdown,
 ) -> (El, bool) {
@@ -109,9 +111,9 @@ pub(crate) fn drawn(
         Some((tick, (shown, mark))) => {
             let keep = !tables::fitted(&shown);
             let md = hook(md(&shown), tick, k, mark, keep);
-            (tables::build_hooked(md, &shown, k), true)
+            (tables::build_hooked(md, &shown, doc, k), true)
         }
-        None => (tables::build(md(&shown), &shown, k), false),
+        None => (tables::build(md(&shown), &shown, doc, k), false),
     };
     (built, inline)
 }

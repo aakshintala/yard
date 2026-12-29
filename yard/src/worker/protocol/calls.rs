@@ -132,6 +132,10 @@ pub enum CacheCall {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", content = "args", rename_all = "snake_case")]
 pub enum JobGitCall {
+    /// Where `Worktree` would make the job's worktree; makes nothing.
+    Path {
+        repo: String,
+    },
     Worktree {
         repo: String,
         base: String,

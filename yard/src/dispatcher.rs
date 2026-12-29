@@ -75,6 +75,7 @@ mod admits;
 mod backup;
 mod ci_ends;
 mod main_waits;
+mod merge_stall;
 mod run_waits;
 pub(crate) use backup::BackupRuns;
 pub(crate) use backup::{Made as BackupMade, now as backup_now};
@@ -317,6 +318,7 @@ impl Dispatcher {
         store.start_yardd_run()?;
         store.refresh_round_alerts()?;
         let started_at = clock.now().0;
+        shared.tick.mark_ended(clock.as_ref());
         let mut dispatcher = Dispatcher {
             live,
             config: crate::settings::in_force(&file, &store)?,
@@ -617,6 +619,11 @@ impl Dispatcher {
             // A hold past its deadline or whose command is gone is freed
             // here, so a restart's holds go at the first tick (t-848).
             self.shared.slots(host).sweep_holds();
+        }
+        // A check that ended gives its build slot back though no pass of its
+        // ticket reads it yet (t-2753).
+        if let Err(error) = self.lanes.free_ended_checks(&self.shared) {
+            eprintln!("yardd: freeing the slots of ended checks: {error}");
         }
         // A build directory set aside at a deadline goes once its survivors
         // have (D-848-1).
