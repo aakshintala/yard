@@ -539,7 +539,7 @@ pub(super) fn restore_slot_places(store: &Store, shared: &Shared) -> Result<(), 
         if slots.ticket_wait_age(id).is_some() || !waits_on(store, id, &host)? {
             continue;
         }
-        if let Some(age) = urgent::wait_age(store, shared, id, &host)? {
+        if let Some(age) = urgent::wait_age(store, Some(shared), id, &host)? {
             slots.carry_ticket_place(id, age);
         }
     }

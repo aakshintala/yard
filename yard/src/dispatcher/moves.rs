@@ -132,7 +132,7 @@ impl Dispatcher {
             let Some(from) = placed(&history).map(str::to_string) else {
                 continue;
             };
-            let age = urgent::wait_age(&self.store, &self.shared, id, &from)?;
+            let age = urgent::wait_age(&self.store, Some(&self.shared), id, &from)?;
             if let Some(age) = age.filter(|age| *age >= urgent::LONG_SLOT_WAIT) {
                 due.push((age, id, from));
             }
