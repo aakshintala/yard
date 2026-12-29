@@ -663,6 +663,53 @@ fn a_post_after_a_pass_wakes_again_but_a_later_declaration_settles_it() {
 }
 
 #[test]
+fn an_owner_post_still_exempts_a_timeout_follow_up_after_a_role_post() {
+    for pending in [false, true] {
+        let h = harness("");
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
+        h.jobs.hold(true);
+        let [first] = h.tick().try_into().unwrap();
+        h.post(ROLE, "", PostKind::Post, Some(root));
+        h.store
+            .declare_activation_end(first, &crate::store::Declare::Settled, "done")
+            .unwrap();
+        let owner = h.post("owner", ROLE, PostKind::Post, Some(root));
+        let send = h
+            .store
+            .pending_sends()
+            .unwrap()
+            .into_iter()
+            .find(|send| send.item == format!("P-{owner}"))
+            .unwrap();
+        h.store.answer_send(send.id, harness::Sent::Sent).unwrap();
+        let role_post = h.post("surveyor", ROLE, PostKind::Post, Some(root));
+        if !pending {
+            let send = h
+                .store
+                .pending_sends()
+                .unwrap()
+                .into_iter()
+                .find(|send| send.item == format!("P-{role_post}"))
+                .unwrap();
+            h.store.answer_send(send.id, harness::Sent::Sent).unwrap();
+        }
+        h.store
+            .end_activation(first, Exit::Timeout, &Ended::default())
+            .unwrap();
+        let next = h
+            .rows()
+            .into_iter()
+            .find(|row| row.id != first && row.state == ActivationState::Queued)
+            .unwrap();
+        assert!(next.uncapped, "pending={pending}");
+        assert!(
+            h.store.activation_owner_caused(next.id).unwrap(),
+            "pending={pending}"
+        );
+    }
+}
+
+#[test]
 fn delivered_owner_post_does_not_exempt_a_later_role_post() {
     for redeclare in [false, true] {
         let h = harness("");

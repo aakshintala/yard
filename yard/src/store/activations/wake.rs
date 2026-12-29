@@ -200,8 +200,8 @@ impl Store {
                              WHEN ?2 AND declared = 'settled' AND subject_kind IN ('post', 'topic')
                              THEN 1 ELSE post_after_settled END,
                          post_after_settled_owner = CASE
-                             WHEN ?2 AND declared = 'settled' AND subject_kind IN ('post', 'topic')
-                             THEN ?3 ELSE post_after_settled_owner END
+                             WHEN ?2 AND ?3 AND declared = 'settled' AND subject_kind IN ('post', 'topic')
+                             THEN 1 ELSE post_after_settled_owner END
                      WHERE id = ?1",
                     params![live, self.post_wake.get(), self.owner_wake.get()],
                 )?;

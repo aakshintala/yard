@@ -669,8 +669,8 @@ impl Store {
                     "UPDATE activations SET again = 1,
                          post_after_settled = CASE WHEN declared = 'settled'
                              AND subject_kind IN ('post', 'topic') THEN 1 ELSE post_after_settled END,
-                         post_after_settled_owner = CASE WHEN declared = 'settled'
-                             AND subject_kind IN ('post', 'topic') THEN ?2 ELSE post_after_settled_owner END
+                         post_after_settled_owner = CASE WHEN ?2 AND declared = 'settled'
+                             AND subject_kind IN ('post', 'topic') THEN 1 ELSE post_after_settled_owner END
                      WHERE id = ?1",
                     params![id, self.owner_wake.get()],
                 )?;
