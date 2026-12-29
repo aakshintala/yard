@@ -361,16 +361,18 @@ impl Conductor<'_> {
             Duration::from_secs(harness::Driver::default_cache_ttl_secs("")),
             |(name, harness)| harness.cache_ttl(name),
         );
+        // Lane sessions have always compared the underlying model, not its effort.
+        let model_id = crate::ports::job_runner::live::model_id;
         crate::session_age::decide(
             &LastTurn {
-                model: last,
+                model: last.map(model_id),
                 harness: serving(last).map(|(name, _)| name),
                 at,
                 size,
                 lifetime: None,
             },
             &NextTurn {
-                model,
+                model: model.map(model_id),
                 harness: next.map(|(name, _)| name),
                 now: self.store.now(),
                 ttl,

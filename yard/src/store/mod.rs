@@ -100,6 +100,8 @@ use migrate::{back_up_before_migrating, copy_name};
 mod model_pins;
 pub(crate) mod pace;
 pub(crate) use merge_holds::{MergeHold, MergeStop, TICKET_MERGE_HOLD};
+// Compatibility path; production runner records now use values directly.
+#[allow(unused_imports)]
 pub(crate) use model_pins::ModelPin;
 mod fuel;
 #[cfg(test)]

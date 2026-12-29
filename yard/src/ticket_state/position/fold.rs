@@ -480,6 +480,7 @@ impl Facts {
                     }
                     facts.diagnosis = Some(report.clone());
                     facts.verdict = verdict.clone();
+                    facts.diagnosis_built = false;
                     facts.cause_ruled = false;
                     // A host's local check proves the fix once the ticket is
                     // marked for it; refused, it is no proof.
@@ -566,6 +567,7 @@ impl Facts {
                     // Unlike a clean merge of main, that code needs review.
                     facts.clear_reviews();
                     facts.build_refresh_pending = false;
+                    facts.diagnosis_built = true;
                     facts.answering = None;
                     facts.rerun_unchanged = false;
                     facts.recheck = false;
