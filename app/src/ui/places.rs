@@ -45,7 +45,7 @@ impl Spot {
     }
 
     /// The same for two screens of one place: a channel by its slug, not the name it is shown by.
-    fn key(&self) -> String {
+    pub(super) fn key(&self) -> String {
         match self {
             Spot::Channel(Place::Channel(topics::Channel::General, _)) => "general".into(),
             Spot::Channel(Place::Channel(topics::Channel::Work(slug), _)) => format!("work:{slug}"),
