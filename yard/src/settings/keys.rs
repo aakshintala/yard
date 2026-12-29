@@ -24,7 +24,8 @@ pub(super) const STEPS: [&str; 7] = [
 ];
 
 /// The keys that are numbers or role names, with their bounds.
-const FIXED: [(&str, Bound); 26] = [
+const FIXED: [(&str, Bound); 27] = [
+    ("started_limit", Bound::AtLeast(1)),
     ("jobs.job_timeout_secs", Bound::Range(60, 86_400)),
     ("jobs.check_timeout_secs", Bound::Range(60, 86_400)),
     ("waits.alert_after_minutes", Bound::AtLeast(1)),
@@ -79,7 +80,7 @@ pub(super) const CONSOLE: [(&str, Bound); 7] = [
 ///
 /// These are the own-repo operating keys; approval depends on the change
 /// (`approval`, settings.md, Repo settings).
-pub(super) const REPO_KEYS: [(&str, Bound); 18] = [
+pub(super) const REPO_KEYS: [(&str, Bound); 19] = [
     ("open_pr_limit", Bound::AtLeast(1)),
     ("pr_title", Bound::Template),
     ("commit_message", Bound::Template),
@@ -96,6 +97,7 @@ pub(super) const REPO_KEYS: [(&str, Bound); 18] = [
     ("merge_method", Bound::RepoValue),
     ("close_issue", Bound::RepoValue),
     ("file_flake_tickets", Bound::RepoValue),
+    ("merge_skip_repeat", Bound::RepoValue),
     ("alert_workflows", Bound::RepoValue),
     ("deep_paths", Bound::Names),
 ];
@@ -111,7 +113,7 @@ pub(crate) const LIST: &str = "models.<step> and models.<step>.<small|normal|dee
      repos.<name>.failure_group_hours, repos.<name>.pull_requests.labels, \
      repos.<name>.pull_requests.draft, repos.<name>.pull_requests.draft_checks, \
      repos.<name>.split_lines, repos.<name>.merge_method, repos.<name>.close_issue, \
-     repos.<name>.file_flake_tickets, repos.<name>.alert_workflows, repos.<name>.deep_paths, \
+     repos.<name>.file_flake_tickets, repos.<name>.merge_skip_repeat, repos.<name>.alert_workflows, repos.<name>.deep_paths, \
      alerts.host, alerts.github_repo, \
      alerts.ci_queued, alerts.activation_failed, alerts.token_cap, alerts.yardd, alerts.owner_after_minutes, \
      alerts.present_minutes, store.wait_days, store.github_call_days, limits.pass_errors, \
@@ -119,7 +121,7 @@ pub(crate) const LIST: &str = "models.<step> and models.<step>.<small|normal|dee
      limits.git_timeout_secs, limits.github_timeout_secs, merge_lock_lease_secs, \
      console.stuck_minutes, console.silent_minutes, \
      console.yardd_replies_to, console.workflow_diff_max_lines, console.file_max_bytes, console.files_max_total_bytes, console.file_kinds, \
-     dispatch_stop_after";
+     dispatch_stop_after, started_limit";
 
 /// What a set value may be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -117,6 +117,11 @@ pub struct Repo {
     /// `ci_covers_check_on`.
     #[serde(default)]
     pub skip_check_after_ci_failed: bool,
+    /// A failed own check goes straight to the fix job, which first reruns
+    /// what failed (pipeline.md section 1). Off: main is merged and the
+    /// whole check runs again first.
+    #[serde(default)]
+    pub fix_before_full_check: bool,
     /// How GitHub merges this repo's PRs: `squash` (default) or `merge`
     /// (repos.md section 2). `rebase` and `queue` fail config load.
     #[serde(default)]
@@ -279,6 +284,13 @@ pub struct Repo {
     /// Default `true`.
     #[serde(default = "default_file_flake_tickets")]
     pub file_flake_tickets: bool,
+    /// Whether, after a repeat of the code and behaviour reviews that found
+    /// nothing blocking, a conflict repair gets the `merge` review alone
+    /// unless it adds over 100 lines, holds a binary conflict or changes a
+    /// `merge_always_full` file (conductor-holes.md section 4). Default
+    /// `false`.
+    #[serde(default)]
+    pub merge_skip_repeat: bool,
     /// CI jobs that fail on purpose, each as `<workflow>/<job>`, the name
     /// after `job:` in a flake's: a failed one is never sighted and never
     /// files or reopens a flake ticket. It fails CI all the same.

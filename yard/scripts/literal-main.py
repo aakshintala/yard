@@ -15,6 +15,7 @@ ALLOWED = (
     ("cli/live.rs", 'base_branch: "main".to_string()', "default without a repo"),
     ("worker/config.rs", 'base_branch: "main".to_string()', "order supplies branch"),
     ("service/workers.rs", 'base_branch: "main".to_string()', "unread on removal"),
+    ("conductor/drive/steps.rs", 'start.payload["main"]', "event payload key"),
     ("store/search.rs", '*db != "main"', "SQLite database"),
     ("store/work.rs", 'context.database_name == Some("main")', "SQLite database"),
     ("store/work.rs", 'c"main",', "SQLite database"),

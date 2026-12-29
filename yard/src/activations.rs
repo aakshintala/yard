@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use crate::brief::Owners;
 use crate::config::{Config, Model, Role};
+use crate::ports::job_runner::live::model_id;
 use crate::ports::job_runner::{ActivationJob, JobHandle, JobKind, JobRunner, JobSpec, JobState};
 use crate::service::actor::Kind;
 use crate::session_age::Verdict;
@@ -49,8 +50,9 @@ pub(crate) use edit::{
 #[cfg(test)]
 use helpers::{HELPER_START_GRACE, settle_started};
 pub(crate) use helpers::{
-    SlotPlace, cancel_helper, helper_output, helper_read, may_run_as_caller, poll_caller_helpers,
-    run_caller_helper, run_helper, run_slot_helper, sweep_slot_helpers, wait_helper,
+    SlotPlace, cancel_helper, helper_output, helper_read, may_run_as_caller, may_take_slot,
+    poll_caller_helpers, run_caller_helper, run_caller_slot_helper, run_helper, run_slot_helper,
+    sweep_slot_helpers, wait_helper,
 };
 use helpers::{cancel_helpers, poll_helpers};
 
@@ -374,6 +376,10 @@ fn note_cheaper(config: &Config, text: String, wake_key: &str) -> Result<String,
         return Ok(text);
     }
     let read = |name| crate::briefs::shared(&config.jobs.briefs, name);
+    if wake_key == wake_model::PICKED {
+        let note = read(crate::briefs::PICKED_RUN_FILE)?;
+        return Ok(format!("{}\n\n{note}", text.trim_end()));
+    }
     let mut note = read(crate::briefs::CHEAPER_RUN_FILE)?;
     if wake_key.starts_with(wake_model::OWNER_THREAD) {
         note = format!("{note}\n\n{}", read(crate::briefs::OWNER_THREAD_RUN_FILE)?);
@@ -402,6 +408,50 @@ fn moved_thread(
         .collect();
     let part = crate::briefs::shared(&config.jobs.briefs, crate::briefs::THREAD_MOVED_FILE)?;
     Ok(part.replace("{{posts}}", &posts.join("\n\n")))
+}
+
+/// Records what run `row` of the owner's thread of `root` keeps of it: the
+/// move up it was `required` to make, the picks it started on and the thread.
+fn record_thread(
+    store: &Store,
+    role: &Role,
+    row: &Activation,
+    (root, required): (i64, bool),
+    sessions: [Option<i64>; 2],
+    normal: &Model,
+) -> Result<(), String> {
+    let normal_name = normal.recorded();
+    if required {
+        store
+            .record_required_move(&row.role, root, row.id, &normal_name)
+            .map_err(|error| error.to_string())?;
+    }
+    if role.owner_threads.is_some() {
+        let picks = wake_model::run_picks(store, role, row, root, sessions, normal)
+            .map_err(|error| error.to_string())?;
+        store
+            .set_run_picks(row.id, &picks)
+            .map_err(|error| error.to_string())?;
+    }
+    store
+        .set_owner_thread(row.id, root, &normal_name)
+        .map_err(|error| error.to_string())
+}
+
+/// Ends the resume prompt of a run that follows run `from` for a changed
+/// pick with what it is told of it, and counts the posts that gives.
+fn say_repicked(
+    store: &Store,
+    config: &Config,
+    role: &str,
+    from: i64,
+    (prompt, owners): (&mut String, &mut Owners),
+) -> Result<(), String> {
+    let (said, posts) = brief::repicked(store, config, from)?;
+    *prompt = format!("{}\n\n{said}", prompt.trim_end());
+    owners
+        .also(store, role, &posts)
+        .map_err(|error| error.to_string())
 }
 
 /// The job of an activation: what it is told and nothing of a ticket's.
@@ -771,6 +821,23 @@ fn start(
         )?),
         _ => None,
     };
+    // The run this one follows because a message changed the pick.
+    let repick_from = match handed_from {
+        Some(from)
+            if wake_model::forced_from(store, row.id)
+                .map_err(|error| error.to_string())?
+                .is_none() =>
+        {
+            Some(from)
+        }
+        _ => None,
+    };
+    // A covered thread keeps its conversation through a change of effort.
+    let covered = choice.thread.is_some() && role.owner_threads.is_some();
+    let same_model = |was: Option<&str>| match covered {
+        true => was.map(model_id) == Some(model_id(&name)),
+        false => was == Some(name.as_str()),
+    };
     // The session-age rule decides: inside the TTL, or under the limit, a
     // session is resumed, whatever the window (D-tokens-1).
     let past_half = past_half && age != Some(Verdict::Resume);
@@ -823,6 +890,8 @@ fn start(
             };
             let ended_well = unsettled.is_some()
                 || stopped.is_some()
+                || (repick_from == Some(before.id)
+                    && before.end_reason == Some(EndReason::Unsettled))
                 || matches!(
                     before.end_reason,
                     Some(EndReason::Waiting | EndReason::Settled | EndReason::Interrupted)
@@ -830,7 +899,7 @@ fn start(
             let handle = before.handle.clone().map(JobHandle)?;
             (ended_well
                 && age == Some(Verdict::Resume)
-                && before.model.as_deref() == Some(name.as_str())
+                && same_model(before.model.as_deref())
                 && jobs.same_harness(&handle, &name)
                 && jobs.can_resume(&handle))
             .then_some((before, session, handle))
@@ -877,19 +946,12 @@ fn start(
     }
     let mut handoff = handoff;
     if let Some(root) = choice.thread {
-        let normal_name = normal.recorded();
         if wake_key == wake_model::NORMAL {
-            let part = moved_thread(store, config, &row.role, root, handed_from.is_some())?;
+            let taking_over = handed_from.is_some() && repick_from.is_none();
+            let part = moved_thread(store, config, &row.role, root, taking_over)?;
             handoff = format!("{handoff}\n\n{part}").trim().to_string();
         }
-        if choice.required {
-            store
-                .record_required_move(&row.role, root, row.id, &normal_name)
-                .map_err(|error| error.to_string())?;
-        }
-        store
-            .set_owner_thread(row.id, root, &normal_name)
-            .map_err(|error| error.to_string())?;
+        record_thread(store, &role, row, (root, choice.required), sessions, normal)?;
     }
     let text = start_text(config, &brief, &handoff, &wake_key)?;
     let owner_messages = brief.owners.texts();
@@ -1138,10 +1200,20 @@ fn start(
                                 store, &row.role, &role, &brief, subject, &last,
                             )
                             .map_err(|error| error.to_string())?;
-                            let prompt = match line {
+                            let mut prompt = match line {
                                 Some(line) => format!("{line}\n\n{prompt}"),
                                 None => prompt,
                             };
+                            let mut owners = owners;
+                            if let Some(from) = repick_from {
+                                say_repicked(
+                                    store,
+                                    config,
+                                    &row.role,
+                                    from,
+                                    (&mut prompt, &mut owners),
+                                )?;
+                            }
                             (close(&owners, prompt)?, listed, owners)
                         }
                     }

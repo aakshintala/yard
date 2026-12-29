@@ -119,6 +119,80 @@ fn a_temporary_merge_check_is_collected_without_remerging_unless_the_base_moved(
     }
 }
 
+/// A local merge check on the pushed head is resumed, not mistaken for an
+/// unrelated remote host check after the pass is interrupted.
+#[test]
+fn a_running_local_merge_check_is_not_discarded_as_a_host_check() {
+    let world = World::new();
+    let blocker = world.ticket(TicketKind::Task, &[]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let repo = repo_of(&world, ticket);
+    world.git.set_changed_paths(&["yard/src/lib.rs"]);
+    let configure = |conductor: &mut Conductor<'_>| {
+        conductor.repo_mut().host_checks = vec![yard::config::HostCheck {
+            name: "macos".into(),
+            host: "mac".into(),
+            paths: vec![Glob::parse("app/**").unwrap()],
+            command: "check-app".into(),
+            after: None,
+        }];
+    };
+    world
+        .store
+        .take_merge_lock(&repo, blocker, "blocker", MERGE_LOCK)
+        .unwrap();
+    let mut conductor = merge_checked(&world);
+    configure(&mut conductor);
+    assert!(waits_on_merge_lock(
+        &conductor.run(ticket).unwrap().outcome,
+        &repo,
+        blocker
+    ));
+    world
+        .store
+        .release_merge_lock(&repo, blocker, "blocker")
+        .unwrap();
+    let pushed = sha(&pushed_head(&world, ticket));
+    world.git.set_merge_main(MergeMain::UpToDate);
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &|_| Ok(()),
+        wait: &|| panic!("pass interrupted before collecting the merge check"),
+    };
+    let mut conductor = Conductor {
+        jobs: &jobs,
+        ..merge_checked(&world)
+    };
+    configure(&mut conductor);
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conductor.run(ticket))).is_err()
+    );
+    let unread = world
+        .store
+        .unfinished_job(ticket, JobKind::Check)
+        .unwrap()
+        .unwrap();
+    assert_eq!(unread.commit, Some(pushed));
+    assert_eq!(merge_checks(&world).len(), 1);
+    let mut resumed = merge_checked(&world);
+    configure(&mut resumed);
+    assert_eq!(resumed.run(ticket).unwrap().outcome, Outcome::Done);
+    let collected = world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|job| job.id == unread.id)
+        .unwrap();
+    assert_eq!(collected.state, Some(JobState::Succeeded));
+    assert_eq!(
+        merge_checks(&world).len(),
+        1,
+        "the local merge check ran again"
+    );
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+}
+
 /// A full build slot on one host must not hold another host's merge turn,
 /// until main moves, with no yard merge too: the longest waiter is then first.
 #[test]
@@ -247,6 +321,7 @@ fn a_merge_check_waiting_for_a_build_slot_yields_to_another_host() {
                 host: "check-host".into(),
                 paths: vec![Glob::parse("platform/**").unwrap()],
                 command: "check-platform".into(),
+                after: None,
             }];
             conductor.others = Some(&host);
         } else {

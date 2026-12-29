@@ -630,7 +630,7 @@ impl Conductor<'_> {
                 let generated = self.settings().generated();
                 let mut text = format!(
                     "\nThis repo's `split_lines` is {}.\n",
-                    self.store.split_lines(&self.store.ticket(ticket)?.repo)
+                    self.store.split_lines(&self.store.ticket(ticket)?.repo)?
                 );
                 if !generated.is_empty() {
                     text.push_str("Its generated paths, which the size does not count:\n");

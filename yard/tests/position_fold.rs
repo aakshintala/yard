@@ -1082,6 +1082,7 @@ impl World {
                         added: 0,
                         dropped: 0,
                         full: self.rng.chance(4).then_some(Full::Added),
+                        skipped: None,
                         merge_commit: None,
                         follow_ups: Vec::new(),
                     }
@@ -1504,6 +1505,7 @@ fn any_event(rng: &mut Rng) -> Event {
             added: 0,
             dropped: 0,
             full: None,
+            skipped: None,
             merge_commit: None,
             follow_ups: Vec::new(),
         },
