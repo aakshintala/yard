@@ -385,6 +385,8 @@ impl Checker<'_> {
             }
         } else if written == from {
             return Err(format!("{path}: provide figures or from, not both"));
+        } else if from && self.page.filled_at.is_some() {
+            return Err(format!("{path}: a filled page has figures, not from"));
         }
         Ok(())
     }
@@ -423,6 +425,11 @@ impl Checker<'_> {
                         for (j, item) in items.iter().enumerate() {
                             if let Figure::Query(q) = &item.value {
                                 queried += 1;
+                                if self.page.filled_at.is_some() {
+                                    return Err(format!(
+                                        "{p}.items[{j}].value: a filled page has figures, not a query"
+                                    ));
+                                }
                                 self.query(&q.query, &format!("{p}.items[{j}].value.query"))?;
                             }
                         }

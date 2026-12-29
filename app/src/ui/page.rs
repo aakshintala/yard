@@ -16,6 +16,9 @@ use crate::ui::theme::select_tree;
 /// Under this width, in points, bars lie flat.
 const NARROW: f32 = 500.0;
 
+/// What a chart shows when [`Draw::formatter`] cannot write its figures.
+const TOO_CLOSE: &str = "These figures are too close together to chart";
+
 /// A page and what the reader has done to it.
 pub(crate) struct PageView {
     page: Page,
@@ -141,10 +144,13 @@ impl<S: 'static> Draw<'_, S> {
                 (_, Some(error)) => titled(label, failed(error, k), k),
                 (None, None) => titled(label, unfilled(k), k),
                 (Some(bars), None) if bars.is_empty() => titled(label, weak("No figures", k), k),
-                (Some(bars), None) => {
+                (Some(bars), None) => 'chart: {
+                    let Some(format) = self.formatter(*format, bars.iter().map(|b| b.value)) else {
+                        break 'chart titled(label, failed(TOO_CLOSE, k), k);
+                    };
                     let mut chart = BarChart::new(at.clone())
                         .bars(bars.iter().map(|b| (b.name.clone(), b.value as f32)))
-                        .format(self.formatter(*format));
+                        .format(format);
                     if let Some(label) = label {
                         chart = chart.label(label.clone());
                     }
@@ -168,10 +174,14 @@ impl<S: 'static> Draw<'_, S> {
                 (Some((_, series)), None) if series.iter().all(|s| s.values.is_empty()) => {
                     titled(label, weak("No figures", k), k)
                 }
-                (Some((labels, series)), None) => {
+                (Some((labels, series)), None) => 'chart: {
+                    let values = series.iter().flat_map(|s| s.values.iter().copied());
+                    let Some(format) = self.formatter(*format, values) else {
+                        break 'chart titled(label, failed(TOO_CLOSE, k), k);
+                    };
                     let mut chart = LineChart::new(at.clone())
                         .labels(labels.clone())
-                        .format(self.formatter(*format));
+                        .format(format);
                     for s in series {
                         let values: Vec<f32> = s.values.iter().map(|v| *v as f32).collect();
                         chart = chart.series(s.name.clone(), values);
@@ -284,9 +294,26 @@ impl<S: 'static> Draw<'_, S> {
         all
     }
 
-    fn formatter(&self, format: Option<Format>) -> impl Fn(f32) -> String + 'static {
+    /// Writes a chart's figures. Rune's charts hold them as `f32`, too coarse for a time,
+    /// so each figure is written from the page's own number; `None` when two that read
+    /// differently become one `f32`.
+    fn formatter(
+        &self,
+        format: Option<Format>,
+        values: impl Iterator<Item = f64>,
+    ) -> Option<impl Fn(f32) -> String + 'static> {
         let zone = self.zone;
-        move |v| figure(f64::from(v), format, zone)
+        let mut own: HashMap<u32, f64> = HashMap::new();
+        for value in values {
+            let first = *own.entry((value as f32).to_bits()).or_insert(value);
+            if figure(first, format, zone) != figure(value, format, zone) {
+                return None;
+            }
+        }
+        Some(move |v: f32| {
+            let value = own.get(&v.to_bits()).copied();
+            figure(value.unwrap_or(f64::from(v)), format, zone)
+        })
     }
 }
 

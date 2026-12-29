@@ -133,6 +133,11 @@ fn every_part_draws_at_both_sizes_and_themes_with_errors_in_their_places() {
                 "Started",
                 "By the owner",
                 "Tables aren't drawn yet",
+                // Markdown, code and both sides of the diff.
+                "Bold",
+                "fn a_very_long_line",
+                "let a = 1;",
+                "let a = 2;",
             ] {
                 assert!(
                     seen.contains(expected),
@@ -140,6 +145,15 @@ fn every_part_draws_at_both_sizes_and_themes_with_errors_in_their_places() {
                 );
             }
             assert!(!seen.contains("Inside the fold"));
+            // The line chart's points, as each band of it is read out.
+            let read: Vec<String> = drawn(FILLED, size, dark)
+                .elements()
+                .into_iter()
+                .filter_map(|e| e.label)
+                .collect();
+            for point in ["Mon: runs 3", "Tue: runs 5"] {
+                assert!(read.iter().any(|l| l == point), "{size:?}: {read:?}");
+            }
         }
     }
 }
@@ -170,6 +184,21 @@ fn bars_lie_flat_only_under_500_points() {
 }
 
 #[test]
+fn a_chart_writes_each_time_exactly_or_says_it_cannot() {
+    let chart = |bars: &str| {
+        let page = format!(
+            r#"{{"v":1,"title":"T","filled_at":1,"parts":[{{"type":"bar_chart","id":"a","horizontal":true,"format":"time","bars":[{bars}]}}]}}"#
+        );
+        texts(&drawn(&page, MAC, false))
+    };
+    // As an `f32` this noon reads 11:59.
+    let seen = chart(r#"{"name":"noon","value":1796212800000}"#);
+    assert!(seen.contains("2 Dec 12:00"), "{seen}");
+    let seen = chart(r#"{"name":"a","value":1796212860000},{"name":"b","value":1796212920000}"#);
+    assert!(seen.contains("too close together to chart"), "{seen}");
+}
+
+#[test]
 fn invalid_pages_are_refused_with_their_reason() {
     let bad = Path::new(env!("CARGO_MANIFEST_DIR")).join("../yard/tests/pages/bad");
     for name in ["edge", "query"] {
@@ -197,5 +226,21 @@ fn invalid_pages_are_refused_with_their_reason() {
     ] {
         let refused = check(page(parts).as_bytes()).unwrap_err();
         assert!(refused.contains(reason), "{refused}");
+    }
+    // A filled page holds figures, never where they come from.
+    for (part, reason) in [
+        (
+            r#"{"type":"stats","items":[{"label":"n","value":{"query":"q","column":"n"}}]}"#,
+            "parts[0].items[0].value: a filled page has figures, not a query",
+        ),
+        (
+            r#"{"type":"timeline","from":{"query":"q","when":"w","title":"t"}}"#,
+            "parts[0]: a filled page has figures, not from",
+        ),
+    ] {
+        let filled = format!(
+            r#"{{"v":1,"title":"T","queries":{{"q":"SELECT 1"}},"filled_at":1,"parts":[{part}]}}"#
+        );
+        assert_eq!(check(filled.as_bytes()).unwrap_err(), reason);
     }
 }

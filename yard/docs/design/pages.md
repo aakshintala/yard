@@ -99,9 +99,9 @@ A role gets a short guide, `briefs/pages.md`, with worked examples.
 
 ## What the app checks and draws so far
 
-The app checks a filled page by the rules under "Version 1 format and validation", repeated in `app/src/client/page.rs` because the app shares no crate with `yardd`. Unlike `yard page check`, it takes what filling adds: `filled_at`, `errors`, a part's `error` in place of its figures, and empty charts and timelines. A page that was never filled is taken too, and each part that waits for a query says so.
+The app checks a filled page by the rules under "Version 1 format and validation", repeated in `app/src/client/page.rs` because the app shares no crate with `yardd`. Unlike `yard page check`, it takes what filling adds: `filled_at`, `errors`, a part's `error` in place of its figures, and empty charts and timelines. A page that was never filled is taken too, and each part that waits for a query says so. A filled page that still holds a query or `from` where a figure belongs is refused.
 
-Heading, text, note, Markdown, code, fold, diff, big numbers, timeline and both charts draw in the app's theme. Bars lie flat under 500 points wide, numbers wrap onto more rows and a diff wraps its lines. A table or diagram shows that it is not drawn yet, and a link opens nothing until the app can show its address and ask. No screen shows a page yet.
+Heading, text, note, Markdown, code, fold, diff, big numbers, timeline and both charts draw in the app's theme. Rune's charts hold figures as 32-bit numbers, too coarse for a time, so a chart writes each figure from the page's own number; one whose figures read differently but are the same in 32 bits shows an error instead. Bars lie flat under 500 points wide, numbers wrap onto more rows and a diff wraps its lines. A table or diagram shows that it is not drawn yet, and a link opens nothing until the app can show its address and ask. No screen shows a page yet.
 
 ## What the tests showed
 
