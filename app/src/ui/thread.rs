@@ -17,7 +17,7 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use rune::{Align, El, LocalTime, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{El, LocalTime, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::markdown::{Case, Dialect, Highlight};
 use rune_kit::search::Fold;
 use rune_kit::{Button, ButtonVariant, Kit};
@@ -1291,16 +1291,8 @@ pub(super) fn tick_mark(t: &Thread, p: &Post, k: &Kit) -> El {
 /// One post: the writer's mark, name and time over the text, or the text alone when it follows
 /// the same writer within five minutes.
 fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
-    let key = format!("post-{}", p.id);
     if p.kind == "event" {
-        return col().key(key).w_full().py(4.0).child(
-            text(p.text.clone())
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .wrap()
-                .w_full()
-                .align(Align::Center),
-        );
+        return super::conversation::event(p, k);
     }
     let extra = super::owner_cards::header(t, p, k);
     let (mut said, ticked) = match (&t.read, &p.question) {

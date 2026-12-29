@@ -1,7 +1,7 @@
 //! Shared conversation controls: the post row's author layout and the message box's
 //! platform-specific shell. Screens supply their own text, actions and send state.
 
-use rune::{El, TextEdit, col, el, row, text};
+use rune::{Align, El, TextEdit, col, el, row, text};
 use rune_kit::{Kit, TextArea};
 
 use super::{Device, home, image, mac_box, mark, phone_box};
@@ -12,6 +12,14 @@ use crate::client::thread::Post;
 pub(crate) fn hm(at: i64) -> String {
     let time = super::local(at);
     format!("{:02}:{:02}", time.hour, time.minute)
+}
+
+/// A thread event is a centered line rather than a message from an author.
+pub(crate) fn event(p: &Post, k: &Kit) -> El {
+    col().key(format!("post-{}", p.id)).w_full().py(4.0).child(
+        text(p.text.clone()).font(k.ty.small).color(k.c.text_faint)
+            .wrap().w_full().align(Align::Center),
+    )
 }
 
 /// A post's author, time and content; grouped posts omit the repeated author.

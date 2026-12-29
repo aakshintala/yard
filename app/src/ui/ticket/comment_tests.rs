@@ -120,6 +120,35 @@ fn sending_reads_the_new_row_and_a_refusal_keeps_the_draft_across_tabs_and_navig
 }
 
 #[test]
+fn cancelling_sign_in_keeps_the_comment_and_explains_why_it_was_not_sent() {
+    let f = fixture(0);
+    f.answer_each("/api/tickets/t-1/comments", &[(401, r#"{"ok":false,"error":"sign_in"}"#)]);
+    let mut rt = open(&f, MAC);
+    type_comment(&mut rt, "Keep my comment");
+    crate::ui_tests::click(&mut rt, "ticket-comment-send");
+    until(&mut rt, |st| st.signin.open);
+    crate::ui_tests::tap(&mut rt, "signin-cancel");
+    assert_eq!(read(&mut rt, draft), "Keep my comment");
+    assert!(texts(&rt).contains(&"Not sent: sign in to Yard first".to_owned()));
+}
+
+#[test]
+fn events_are_thread_lines_and_do_not_use_up_the_twenty_comment_limit() {
+    let f = fixture(20);
+    let mut thread: Value = serde_json::from_str(&posts(20)).unwrap();
+    thread["posts"].as_array_mut().unwrap().insert(1, json!({"id":900,"at":1742200000001_i64,"sender":"owner","kind":"event","text":"Thread renamed"}));
+    f.serve("/api/topics/800", thread.to_string());
+    let rt = open(&f, MAC);
+    assert!(has(&rt, "post-800"));
+    assert!(has(&rt, "post-900"));
+    assert!(!has(&rt, "ticket-comments-earlier"));
+    assert!(texts(&rt).contains(&"Thread renamed".to_owned()));
+    // Events have no author row, unlike comments.
+    let drawn = texts(&rt);
+    assert_eq!(drawn.iter().filter(|s| *s == "You").count(), 10);
+}
+
+#[test]
 fn replies_and_working_state_arrive_on_the_thread_schedule_without_manual_refresh() {
     let f = fixture(1);
     let mut rt = open(&f,MAC);

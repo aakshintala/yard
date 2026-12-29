@@ -94,6 +94,13 @@ fn send_as(st: &mut State, at: u64, again: bool) {
             Err(client::picture::WriteError::SignIn) if !again => {
                 crate::ui::signin::refused(st, Box::new(move |st, signed| {
                     if signed { send_as(st, at, true); }
+                    else {
+                        for page in pages {
+                            if let Some(t) = find(st, page) {
+                                t.comments.error = Some(client::picture::WriteError::SignIn.line());
+                            }
+                        }
+                    }
                 }));
             }
             Err(e) => {
@@ -188,15 +195,22 @@ pub(super) fn view(t: &Ticket, d: &client::ticket::Detail, k: &Kit, device: &Dev
             .role("link").label("Comments").key("ticket-comments-heading")
             .on_press(move |st: &mut State| open(st, at)),
     );
-    if meta.count > 20 || c.thread.as_ref().is_some_and(|th| th.posts.len() > 20) {
+    if meta.count > 20 || c.thread.as_ref().is_some_and(|th| th.posts.iter().filter(|p| p.kind != "event").count() > 20) {
         out = out.child(Button::new("Show earlier").variant(ButtonVariant::Ghost)
             .on_press(move |st: &mut State| open(st, at)).build(k).key("ticket-comments-earlier"));
     }
     if let Some(th) = &c.thread {
-        for p in th.posts.iter().skip(th.posts.len().saturating_sub(20)) {
-            let body = super::prose(format!("ticket-comment-{}", p.id), &p.text, &super::known(t, d), k);
+        let start = th.posts.iter().enumerate().rev().filter(|(_, p)| p.kind != "event")
+            .nth(20).map(|(i, _)| i + 1).unwrap_or(0);
+        for p in &th.posts[start..] {
             let post = p.id;
-            out = out.child(conversation::post(p, t.nav.as_ref(), false, None, body, k)
+            let row = if p.kind == "event" {
+                conversation::event(p, k)
+            } else {
+                let body = super::prose(format!("ticket-comment-{}", p.id), &p.text, &super::known(t, d), k);
+                conversation::post(p, t.nav.as_ref(), false, None, body, k)
+            };
+            out = out.child(row
                 .on_visible(move |st: &mut State, visible: bool, _: &mut Tx| {
                     if visible { seen(st, at, post); }
                 }));
