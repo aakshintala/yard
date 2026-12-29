@@ -341,6 +341,26 @@ pub(in crate::service::console) fn operations() -> Vec<&'static str> {
 }
 
 #[test]
+fn ticket_2616_reads_ignore_unrelated_history() {
+    let mut small = Fixture::new("t2616-small", SMALL);
+    let mut closed = Fixture::new("t2616-closed", History { closed: SMALL.closed * 10, ..SMALL });
+    let mut jobs = Fixture::new("t2616-jobs", History { jobs: SMALL.jobs * 10, ..SMALL });
+    let mut failures = Vec::new();
+    for (route, axis) in [
+        (Route::System, Axis::ClosedTickets),
+        (Route::Topic, Axis::ClosedTickets),
+        (Route::Status, Axis::EndedJobs),
+    ] {
+        let a = small.measure(route, None);
+        let b = if route == Route::Status { jobs.measure(route, None) } else { closed.measure(route, None) };
+        if let Err(why) = compare(&[], route.name(), axis, &a, &b) {
+            failures.push(format!("{why}\n1x: {a:?}\n10x: {b:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
 fn every_get_is_bounded_on_every_history_axis() {
     let started = Instant::now();
     let mut small = Fixture::new("get-cost-small", SMALL);
