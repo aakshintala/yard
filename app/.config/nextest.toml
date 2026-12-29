@@ -1,6 +1,7 @@
 # Limit tests using the live server to one process while the first Cargo build
 # runs under the existing lock. Other tests can run at the same time instead of
-# waiting for suite-wide setup; each live server still checks freshness.
+# waiting for suite-wide setup; each live server still checks freshness. The Mac's
+# real icon compiler tests share this group to avoid contention with that build.
 [test-groups]
 live-build = { max-threads = 1 }
 
@@ -21,6 +22,6 @@ filter = "test(/^ui::system_tests::each_read_is_drawn_on_the_(phone|mac)_/)"
 priority = 100
 
 [[profile.ci.overrides]]
-filter = "test(/^live_tests::/) | test(/^qa::tests::/)"
+filter = "test(/^live_tests::/) | test(/^qa::tests::/) | test(/^the_bundle_names_its_icon_and_holds_it$/) | test(/^the_mac_bundle_holds_a_dark_icon$/)"
 priority = 100
 test-group = "live-build"

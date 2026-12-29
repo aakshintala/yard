@@ -21,6 +21,8 @@ class WebBuild(unittest.TestCase):
         live = next(o for o in overrides if o.get('test-group') == 'live-build')
         self.assertIn('test(/^live_tests::/)', live['filter'])
         self.assertIn('test(/^qa::tests::/)', live['filter'])
+        self.assertIn('test(/^the_bundle_names_its_icon_and_holds_it$/)', live['filter'])
+        self.assertIn('test(/^the_mac_bundle_holds_a_dark_icon$/)', live['filter'])
         self.assertEqual(live['priority'], 100)
 
     def test_profiles(self):
