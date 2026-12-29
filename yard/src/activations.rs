@@ -805,6 +805,7 @@ fn start(
                 .as_deref()
                 .filter(|_| owner_cache.is_none()),
             &name,
+            choice.thread.is_some() && role.owner_threads.is_some(),
         )?),
         (Some(before), Some(aged), None) => Some(session_age(
             store,
@@ -817,6 +818,7 @@ fn start(
                 .as_deref()
                 .filter(|_| owner_cache.is_none()),
             &name,
+            choice.thread.is_some() && role.owner_threads.is_some(),
         )?),
         _ => None,
     };
