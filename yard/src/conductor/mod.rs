@@ -41,8 +41,8 @@ pub(crate) use drive::{
     ParkedJob, amendment_items, decision_amendment, overlap_open, overlap_stands, parked_job,
 };
 pub use event::{
-    CI_CANCELLED_FOR_FIX, CI_REQUEUED, Event, OverlapDone, TICKET_EVICTED, default_review_node,
-    is_fix_first_note, names_decision,
+    CI_CANCELLED_FOR_FIX, CI_CANCELLED_RERUN, CI_REQUEUED, Event, OverlapDone, TICKET_EVICTED,
+    default_review_node, is_fix_first_note, names_decision,
 };
 pub use hand_verdict::{HandVerdict, hand_verdicts};
 pub use measure::{Full, Measured, measure};

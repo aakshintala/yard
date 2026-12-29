@@ -14,7 +14,7 @@ use crate::store::{NewToken, Store};
 use crate::testing::TempDir;
 
 /// The keys a role sets alone.
-const ALONE: [&str; 15] = [
+const ALONE: [&str; 16] = [
     "open_pr_limit",
     "pr_title",
     "commit_message",
@@ -29,6 +29,7 @@ const ALONE: [&str; 15] = [
     "merge_method",
     "close_issue",
     "file_flake_tickets",
+    "merge_skip_repeat",
     "alert_workflows",
 ];
 

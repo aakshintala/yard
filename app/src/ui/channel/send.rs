@@ -81,6 +81,10 @@ impl Unsure {
 /// whether some such read failed.
 #[derive(Default)]
 pub(super) struct Proof {
+    /// The session generation the reads were made in.
+    pub session: u64,
+    /// The older pages read again after a return.
+    pub caught: Option<super::visit::Caught>,
     pub(super) full: Vec<u64>,
     pub(super) failed: bool,
     /// On a role's page, its standing topic as read with the newest page.

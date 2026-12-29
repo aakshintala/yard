@@ -84,7 +84,7 @@ Operating settings, the whole list:
 | `repos.<name>.failure_group_hours` | The file's | At least 0 |
 | `repos.<name>.share_milestones` | `[]` | A list of milestone names, each once, or `[]`. The milestones a share of the repo's lanes goes to (order.md section 3, A share of lanes for some milestones) |
 | `repos.<name>.pull_requests.labels`, `repos.<name>.pull_requests.draft_checks`, `repos.<name>.deep_paths` | The file's | Lists of exact strings; repo approval rules below apply |
-| `repos.<name>.pull_requests.draft`, `repos.<name>.file_flake_tickets` | The file's | Booleans; repo approval rules below apply |
+| `repos.<name>.pull_requests.draft`, `repos.<name>.file_flake_tickets`, `repos.<name>.merge_skip_repeat` | The file's | Booleans; repo approval rules below apply |
 | `repos.<name>.close_issue` | The file's | `"always"`, `"merged"` or `"never"` |
 | `repos.<name>.split_lines`, `repos.<name>.merge_method` | The file's | As config load checks them |
 | `repos.<name>.alert_workflows` | The file's | A whole TOML array of inline tables, checked as config load checks it |
@@ -111,7 +111,7 @@ For `repos.<name>.*`, the role must own the repo (`role` names it), irrespective
 
 | Group | Keys and bounds |
 |---|---|
-| Alone | `open_pr_limit`, `pr_title`, `commit_message`, `overlap_wait_minutes`, `failure_group_hours`, `ci_start_minutes`, `fix_cancel_after_secs`, `share_milestones`, `share_percent`, `pull_requests.labels`, `split_lines`, `merge_method`, `close_issue`, `file_flake_tickets`, `alert_workflows` |
+| Alone | `open_pr_limit`, `pr_title`, `commit_message`, `overlap_wait_minutes`, `failure_group_hours`, `ci_start_minutes`, `fix_cancel_after_secs`, `share_milestones`, `share_percent`, `pull_requests.labels`, `split_lines`, `merge_method`, `close_issue`, `file_flake_tickets`, `merge_skip_repeat`, `alert_workflows` |
 | Alone, unless it drops an entry | `deep_paths`; exact strings, preserving every entry of the file's list, with or without a decision. Dropping a file entry is the chief's to change in the file |
 | Ratified decision | `pull_requests.draft`, `pull_requests.draft_checks` |
 | Refused | Every other repo key, including `milestones`, `required_checks`, `added_checks`, `review`, `merge_approval`, `no_ci` and check commands |
