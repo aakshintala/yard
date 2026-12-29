@@ -5,7 +5,9 @@
 //! and `@<role>` open a channel or Direct the app knows of, and are text otherwise. [`drawn`]
 //! is the Markdown a post's text draws in, which the ticket page's text shares.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use rune::Tx;
 use rune_kit::Markdown;
@@ -105,6 +107,29 @@ pub(crate) fn drawn(shown: &str) -> Markdown {
         .selectable(true)
         .on_link_tx(press)
         .link_pill(pill)
+}
+
+/// The source of code block `index` of `text`, counted among its diffs or among its other
+/// blocks, as [`drawn`] parses them. Nothing built here is shown.
+pub fn block_source(text: &str, diff: bool, index: usize) -> Option<String> {
+    let found = Rc::new(RefCell::new(None));
+    let (code, patch) = (Rc::clone(&found), Rc::clone(&found));
+    Markdown::new(text)
+        .html_as_text(true)
+        .code_frame(move |card, f| {
+            if !diff && f.index == index {
+                code.replace(Some(f.source.to_owned()));
+            }
+            card
+        })
+        .diff_frame(move |card, f| {
+            if diff && f.index == index {
+                patch.replace(Some(f.source.to_owned()));
+            }
+            card
+        })
+        .build(&super::theme::kit(false));
+    found.take()
 }
 
 /// A role's link in a post draws as the pill the reply box shows for it (D-938-3), and stays a
