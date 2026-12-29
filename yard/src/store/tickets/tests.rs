@@ -953,6 +953,23 @@ fn urgency_and_a_red_main_fix_still_go_before_a_started_ticket() {
         (effective.level, effective.fixes_main_at),
         (Priority::Normal, None)
     );
+
+    // A red release keeps the fix urgent even after main turns green.
+    let repo = store.ticket(fix).unwrap().repo;
+    let release = format!("release:{repo}");
+    store.condition_open(&release, None).unwrap();
+    let effective = store.effective_priority(fix).unwrap();
+    assert_eq!(effective.level, Priority::Urgent);
+    assert_eq!(
+        effective.fixes_main_at,
+        store.ticket(fix).unwrap().fixes_main_at
+    );
+    assert_eq!(effective.from, None);
+    store.condition_close(&release).unwrap();
+    assert_eq!(
+        store.effective_priority(fix).unwrap().level,
+        Priority::Normal
+    );
 }
 
 #[test]
