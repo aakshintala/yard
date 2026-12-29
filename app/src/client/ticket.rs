@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::picture::{WriteError, read_reply};
-use super::{Fetch, Method, NoAnswer, ReadError, auth, signed};
+use super::{Fetch, NoAnswer, ReadError, signed};
 use crate::platform::Passkey as Signer;
 
 /// Whether `id` is a ticket id, `t-<digits>` with the number a positive `i64`, as the store
@@ -550,15 +550,7 @@ pub(crate) fn unpark(
     }
     let body = Value::Object(body).to_string();
     let path = format!("/api/tickets/{id}/unpark");
-    let (name, value) = auth::one_use(fetch, passkey, origin, &path, &body)?;
-    let answer = fetch
-        .send_with(
-            Method::Json,
-            &format!("{origin}{path}"),
-            body.as_bytes(),
-            &[(name, &value)],
-        )
-        .map_err(|NoAnswer| WriteError::NoAnswer)?;
+    let answer = signed::write_answer(fetch, passkey, origin, &path, body.as_bytes())?;
     if answer.status == 409
         && let Ok(v) = serde_json::from_str::<Value>(&answer.body)
         && v["error"] == "confirm"

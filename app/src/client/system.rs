@@ -279,16 +279,7 @@ pub(crate) fn resume(
     } else {
         b"{}"
     };
-    let (name, value) =
-        super::auth::one_use(fetch, passkey, origin, path, &String::from_utf8_lossy(body))?;
-    let answer = fetch
-        .send_with(
-            Method::Json,
-            &format!("{origin}{path}"),
-            body,
-            &[(name, &value)],
-        )
-        .map_err(|super::NoAnswer| WriteError::NoAnswer)?;
+    let answer = signed::write_answer(fetch, passkey, origin, path, body)?;
     if answer.status == 409 {
         let v: serde_json::Value = serde_json::from_str(&answer.body).unwrap_or_default();
         if v["error"] == "confirm" {

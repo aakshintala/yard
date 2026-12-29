@@ -11,6 +11,9 @@ use crate::client::rounds::Rounds;
 use crate::client::system::System;
 use crate::client::tickets::Ticket;
 
+/// Write serial and the accepted seen post (or an explicit unread mark).
+type RecentWrite = (u64, Option<(u64, bool)>);
+
 #[derive(Default)]
 pub(super) struct Last {
     /// System's page by origin, with when its read was asked for.
@@ -20,6 +23,14 @@ pub(super) struct Last {
     rounds: HashMap<String, (i64, bool, Box<Rounds>)>,
     tickets: HashMap<String, Vec<Ticket>>,
     recent: HashMap<String, crate::client::recent::Recent>,
+    /// Recent's local read and unread writes, ordered against in-flight reads.
+    recent_writes: HashMap<(String, u64), RecentWrite>,
+    recent_unread: HashMap<(String, u64), u64>,
+    recent_serial: u64,
+    recent_inbox_serial: u64,
+    recent_inbox_started: u64,
+    recent_inbox_generation: u64,
+    recent_inbox_landed: u64,
     /// The `owner/name` of each repository a ticket was read of, by origin.
     repos: HashMap<String, BTreeSet<String>>,
 }
@@ -54,6 +65,71 @@ impl Last {
         if let Some(kept) = self.rounds.get_mut(origin) {
             kept.1 = failed;
         }
+    }
+
+    pub(super) fn recent_serial(&self) -> u64 {
+        self.recent_serial
+    }
+
+    pub(super) fn recent_inbox_serial(&self) -> u64 {
+        self.recent_inbox_serial
+    }
+
+    pub(super) fn start_recent_inbox(&mut self) {
+        self.recent_inbox_started = self.recent_serial;
+        self.recent_inbox_generation += 1;
+    }
+
+    pub(super) fn finish_recent_inbox(&mut self) {
+        self.recent_inbox_serial = self.recent_inbox_started;
+        self.recent_inbox_landed = self.recent_inbox_generation;
+    }
+
+    pub(super) fn recent_inbox_landed(&self) -> u64 {
+        self.recent_inbox_landed
+    }
+
+    pub(super) fn recent_write(&mut self, origin: &str, id: u64, mut post: Option<(u64, bool)>) {
+        let key = (origin.to_owned(), id);
+        // Two open copies can finish seen writes out of order. Keep the greatest post the
+        // server accepted since the last explicit unread mark.
+        if let (Some((current, _)), Some((_, Some((previous, _))))) =
+            (&mut post, self.recent_writes.get(&key))
+        {
+            *current = (*current).max(*previous);
+        }
+        self.recent_serial += 1;
+        if post.is_none() {
+            self.recent_unread.insert(key.clone(), self.recent_serial);
+        }
+        self.recent_writes.insert(key, (self.recent_serial, post));
+    }
+
+    pub(super) fn recent_unread_version(&self, origin: &str, id: u64) -> u64 {
+        self.recent_unread
+            .get(&(origin.to_owned(), id))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    pub(super) fn recent_written(&self, origin: &str, id: u64) -> u64 {
+        self.recent_writes
+            .get(&(origin.to_owned(), id))
+            .map_or(0, |v| v.0)
+    }
+
+    pub(super) fn recent_changes(
+        &self,
+        origin: &str,
+        since: u64,
+    ) -> Vec<(u64, Option<(u64, bool)>)> {
+        self.recent_writes
+            .iter()
+            .filter_map(|((o, id), (serial, post))| {
+                (o == origin && *serial > since).then_some((*id, *post))
+            })
+            .collect()
     }
 
     pub(super) fn recent(&self, origin: &str) -> Option<crate::client::recent::Recent> {
@@ -93,6 +169,23 @@ impl Last {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_seen_answer_does_not_lower_the_known_post_or_cross_an_unread_mark() {
+        let mut last = Last::default();
+        last.recent_write("a", 11, Some((100, false)));
+        let before = last.recent_serial();
+        last.recent_write("a", 11, Some((90, false)));
+        assert_eq!(
+            last.recent_changes("a", before),
+            vec![(11, Some((100, false)))]
+        );
+        assert!(last.recent_changes("b", 0).is_empty());
+        last.recent_write("a", 11, None);
+        let mark = last.recent_unread_version("a", 11);
+        last.recent_write("a", 11, Some((91, true)));
+        assert_eq!(last.recent_changes("a", mark), vec![(11, Some((91, true)))]);
+    }
 
     #[test]
     fn a_read_of_one_origin_does_not_replace_another_origins() {
