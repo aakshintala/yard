@@ -73,7 +73,7 @@ fn a_held_or_overlapping_ticket_frees_its_lane_and_resumes_before_new_work() {
         // note of it.
         for _ in 0..2 {
             assert!(!take_lane_back(&rig.store, &rig.config, &rig.shared, id).unwrap());
-            assert_eq!(lanes(&rig), (vec![ahead, next], vec![]));
+            assert_eq!(lanes(&rig), (vec![ahead, next], vec![id]));
         }
         rig.free(ahead);
         rig.script(id, vec![job_cap(); 9]);
@@ -122,4 +122,35 @@ fn a_held_ticket_whose_work_is_not_saved_keeps_its_lane() {
     rig.advance(120);
     rig.tick();
     assert_eq!(lanes(&rig), (vec![], vec![id]));
+}
+
+/// A pass takes the ticket's lane back after the tick has begun to end its
+/// merge wait: the tick does not give that lane away again.
+#[test]
+fn ending_merge_waits_does_not_undo_a_lane_taken_back() {
+    let mut rig = rig_with("merge-released-retake", 1, |_| {});
+    let id = ticket(&rig.store, "a", &[]).id;
+    rig.store
+        .set_merge_hold(id, true, "admin", Some("ship order"))
+        .unwrap();
+    rig.script(id, vec![wait(Wait::MergeHeld("held".into())); 9]);
+    rig.tick();
+    assert_eq!(lanes(&rig), (vec![], vec![id]));
+    rig.store.set_merge_hold(id, false, "admin", None).unwrap();
+
+    let (config, shared, clock) = (rig.config.clone(), rig.shared.clone(), rig.clock.clone());
+    let admitting = rig.shared.admission();
+    let (done, ended) = std::sync::mpsc::channel();
+    let tick = std::thread::spawn(move || {
+        let store = Store::open_configured(&config, clock).unwrap();
+        end_merge_waits(&store, &config, &shared).unwrap();
+        done.send(()).unwrap();
+    });
+    // It waits for the lock: nothing it read before the retake is written.
+    assert!(ended.recv_timeout(Duration::from_millis(500)).is_err());
+    // What taking the lane back writes, under the same lock.
+    rig.store.wait_end(id).unwrap();
+    drop(admitting);
+    tick.join().unwrap();
+    assert!(rig.store.open_wait(id).unwrap().is_none());
 }

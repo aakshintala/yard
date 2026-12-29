@@ -476,8 +476,8 @@ pub struct LaneUse {
     /// The held tickets waiting on GitHub's checks without a lane, a pass
     /// that only reads GitHub running or not (worker.md section 6a).
     pub(crate) released: Vec<TicketId>,
-    /// Those of `released` that wait at merge, on a merge hold or an
-    /// overlapping ticket.
+    /// The held tickets waiting to merge without a lane: on a merge hold or
+    /// an overlapping ticket, or for a free lane since that wait ended.
     pub(crate) at_merge: Vec<TicketId>,
 }
 
@@ -505,6 +505,7 @@ pub(super) fn lanes_in_use(
             || lanes.taking.contains(other)
             || lanes.held_parked.contains(other)
             || lanes.released.contains(other)
+            || lanes.at_merge.contains(other)
         {
             continue;
         }
@@ -512,12 +513,19 @@ pub(super) fn lanes_in_use(
         if standing == Standing::Released {
             if waits_at_merge(store, *other)? {
                 lanes.at_merge.push(*other);
+            } else {
+                lanes.released.push(*other);
             }
-            lanes.released.push(*other);
         } else if running.contains(other)
             || (!resumed.contains(other) && standing == Standing::Taking)
         {
             lanes.taking.push(*other);
+        } else if standing == Standing::Waiting
+            && store.open_wait(*other)?.is_some_and(|open| {
+                !open.holds_lane && open.cause.as_deref() == Some(waits::HOLD_OVER)
+            })
+        {
+            lanes.at_merge.push(*other);
         } else {
             lanes.held_parked.push(*other);
         }

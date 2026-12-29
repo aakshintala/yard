@@ -467,16 +467,25 @@ fn keeps_lane(store: &Store, id: TicketId, waiting: &mut Waiting) -> Result<bool
 /// whose merge hold was cleared, or whose overlap wait is over, waits for a
 /// lane from now, ahead of the tickets not yet started (worker.md section
 /// 6a).
-pub(super) fn end_merge_waits(store: &Store, config: &Config) -> Result<(), StoreError> {
-    for open in store.open_waits()? {
-        if open.holds_lane || !waits::off_lane_at_merge(&open.reason, open.cause.as_deref()) {
-            continue;
+pub(super) fn end_merge_waits(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+) -> Result<(), StoreError> {
+    // The rows are read and replaced under one lock and transaction: a pass
+    // cannot take its lane back between the two.
+    let _admitting = shared.admission();
+    store.joined(|| {
+        for open in store.open_waits()? {
+            if open.holds_lane || !waits::off_lane_at_merge(&open.reason, open.cause.as_deref()) {
+                continue;
+            }
+            if !merge_wait_stands(store, config, &open)? {
+                wait_for_a_lane(store, open)?;
+            }
         }
-        if !merge_wait_stands(store, config, &open)? {
-            wait_for_a_lane(store, open)?;
-        }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Record why the ticket waits after its pass (worker.md section 6b): a

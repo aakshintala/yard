@@ -1654,6 +1654,8 @@ fn status_and_system_count_a_ticket_held_at_merge_as_waiting_to_merge() {
     };
     let checks = waits("checks", Reason::Ci, None, false);
     waits("held", Reason::Merge, Some("merge_hold"), false);
+    // Its hold cleared and no lane has been free since.
+    waits("cleared", Reason::Merge, Some("hold_over"), false);
     let unsaved = waits("unsaved", Reason::Merge, Some("merge_hold"), true);
 
     let system = json_of(&world, "/api/system");
@@ -1662,9 +1664,10 @@ fn status_and_system_count_a_ticket_held_at_merge_as_waiting_to_merge() {
         [
             &host["lanes_busy"],
             &host["lanes_released"],
-            &host["lanes_at_merge"]
+            &host["lanes_at_merge"],
+            &host["lanes_held_parked"]
         ],
-        [1, 1, 1]
+        [1, 1, 2, 0]
     );
     let running: Vec<&str> = system["running"]
         .as_array()
@@ -1680,15 +1683,15 @@ fn status_and_system_count_a_ticket_held_at_merge_as_waiting_to_merge() {
     for lanes in [&value["lanes"], &value["hosts"][0]["lanes"]] {
         assert_eq!(
             [&lanes["in_use"], &lanes["released"], &lanes["at_merge"]],
-            [1, 1, 1],
+            [1, 1, 2],
             "{lanes}"
         );
     }
     for line in [
         "\non checks without a lane: 1\n",
-        "\nwaiting to merge without a lane: 1",
+        "\nwaiting to merge without a lane: 2",
         "; on checks without a lane 1",
-        "; waiting to merge without a lane 1",
+        "; waiting to merge without a lane 2",
     ] {
         assert!(text.contains(line), "{line}: {text}");
     }

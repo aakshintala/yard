@@ -409,7 +409,7 @@ pub(crate) fn status(
         let host_slots = shared.slots(name);
         let here = host_lanes(&store, config, shared, name)?;
         // On GitHub's checks with no lane (worker.md section 6a).
-        let released = here.released.len() - here.at_merge.len();
+        let released = here.released.len();
         let at_merge = at_merge_text(here.at_merge.len());
         let taking = here.taking;
         let in_use = taking.len();
@@ -713,7 +713,7 @@ pub(crate) fn status(
             lanes.taking.len(),
             lane_cap,
             waiting(&lanes.taking, &slots),
-            lanes.released.len() - lanes.at_merge.len(),
+            lanes.released.len(),
             lanes.at_merge.len(),
         ),
         "job_slots": {"in_use": slots.jobs_in_use(), "cap": job_cap},
@@ -992,10 +992,7 @@ fn at_merge_text(count: usize) -> String {
 /// The global lines for the tickets without a lane (worker.md section 6a).
 fn without_lane_text(lanes: &LaneUse) -> String {
     let at_merge = lanes.at_merge.len();
-    let mut text = format!(
-        "\non checks without a lane: {}",
-        lanes.released.len() - at_merge
-    );
+    let mut text = format!("\non checks without a lane: {}", lanes.released.len());
     if at_merge > 0 {
         text += &format!("\nwaiting to merge without a lane: {at_merge}");
     }
