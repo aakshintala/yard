@@ -58,6 +58,8 @@ pub(crate) struct Parts {
     pub(crate) chips: Option<El>,
     /// The box holds an edit of a post: + is off, and Send is the word Save.
     pub(crate) editing: bool,
+    /// The model and effort picker, in the focused card just before Send.
+    pub(crate) picker: Option<El>,
 }
 
 /// The text field as the box's state wants it: one line while not focused; while focused,
@@ -88,7 +90,8 @@ pub(crate) fn area(field: TextArea, to: Target, device: &Device) -> TextArea {
 pub(crate) fn view(p: Parts, device: &Device, k: &Kit) -> El {
     let to = p.to;
     let focused = device.boxed.on == Some(to);
-    let plus = plus(to, device.boxed.menu == Some(to), p.sending || p.editing, k);
+    let plus = (!matches!(to, Target::Ticket(_)))
+        .then(|| plus(to, device.boxed.menu == Some(to), p.sending || p.editing, k));
     let send = send(&p, focused, k);
     let field = if focused || !p.full {
         p.field
@@ -128,8 +131,9 @@ pub(crate) fn view(p: Parts, device: &Device, k: &Kit) -> El {
             .w_full()
             .center_y()
             .gap(4.0)
-            .child(plus)
+            .children(plus)
             .child(el().grow(1.0))
+            .children(p.picker)
             .child(send);
         out.child(
             shell(col())
@@ -144,7 +148,7 @@ pub(crate) fn view(p: Parts, device: &Device, k: &Kit) -> El {
         )
     } else {
         // Send at the right once the box holds text or a file; nothing there while it is empty.
-        let send = p.full.then_some(send);
+        let send = (p.full || matches!(to, Target::Ticket(_))).then_some(send);
         out.child(
             shell(row())
                 // 51 points, as the box was before the capsule: the screens above keep their size.
@@ -154,7 +158,7 @@ pub(crate) fn view(p: Parts, device: &Device, k: &Kit) -> El {
                 .gap(4.0)
                 .center_y()
                 .radius(RESTING / 2.0)
-                .child(plus)
+                .children(plus)
                 .child(field)
                 .children(send),
         )
@@ -243,10 +247,11 @@ fn preview(p: &Parts, k: &Kit) -> El {
 }
 
 /// Focus leaving the box ends the card (a tap outside it, a scroll of the list, the keyboard's
-/// dismissal), unless it went to the + menu, which hands it back as it closes. Focus on + alone
+/// dismissal), unless it went to the + menu or the model menu, which hands it back as it closes. Focus on + alone
 /// does not make the card: the text field's focus does.
 fn within(st: &mut State, to: Target, on: bool) {
-    if !on && st.plus != Some(to) && st.boxed == Some(to) {
+    let picking = st.picking.as_ref().is_some_and(|p| p.to == to);
+    if !on && !picking && st.plus != Some(to) && st.boxed == Some(to) {
         st.boxed = None;
     }
 }
@@ -293,6 +298,7 @@ pub(crate) fn reply(t: &Thread, field: El, chips: Option<El>, ready: bool) -> Pa
         sending: t.sending,
         chips,
         editing,
+        picker: None,
     }
 }
 
@@ -303,6 +309,7 @@ pub(crate) fn channel(
     chips: Option<El>,
     hooks: compose::Hooks<State>,
     device: &Device,
+    picker: Option<El>,
     k: &Kit,
 ) -> El {
     let to = Target::NewThread;
@@ -324,6 +331,7 @@ pub(crate) fn channel(
         sending: c.sending,
         chips,
         editing: false,
+        picker,
     };
     view(parts, device, k)
 }

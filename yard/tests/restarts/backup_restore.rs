@@ -164,8 +164,13 @@ fn backup_restored_to_an_empty_home_keeps_ticket_posts_and_file() {
         "{shown}"
     );
     let ticket_after = yard(&restored, &["--json", "ticket", "show", &ticket]);
-    let ticket_before: serde_json::Value = serde_json::from_slice(&ticket_before.stdout).unwrap();
-    let ticket_after: serde_json::Value = serde_json::from_slice(&ticket_after.stdout).unwrap();
+    let mut ticket_before: serde_json::Value =
+        serde_json::from_slice(&ticket_before.stdout).unwrap();
+    let mut ticket_after: serde_json::Value = serde_json::from_slice(&ticket_after.stdout).unwrap();
+    // This is the last dispatcher's in-memory result, not saved ticket data;
+    // either daemon may not have completed its first tick yet.
+    ticket_before.as_object_mut().unwrap().remove("unplaced");
+    ticket_after.as_object_mut().unwrap().remove("unplaced");
     assert_eq!(ticket_after, ticket_before);
     let other_after = yard(&restored, &["--json", "read", "--id", &other]);
     let other_before: serde_json::Value = serde_json::from_slice(&other_before.stdout).unwrap();

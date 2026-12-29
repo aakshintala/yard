@@ -1405,6 +1405,7 @@ mod close;
 mod command;
 mod comments;
 mod cost;
+mod deploy;
 mod direct_threads;
 mod dismiss;
 mod drops;

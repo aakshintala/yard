@@ -72,7 +72,11 @@ impl Unsure {
         files.sort_unstable();
         mine.sort_unstable();
         // The ids are not kept yet (the app went away before the answer): the count stands in.
-        let same = if mine.is_empty() && self.attached > 0 { files.len() == self.attached } else { files == mine };
+        let same = if mine.is_empty() && self.attached > 0 {
+            files.len() == self.attached
+        } else {
+            files == mine
+        };
         p.sender == "owner" && p.at >= self.at && p.text.trim() == self.words && same
     }
 }

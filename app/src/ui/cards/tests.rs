@@ -686,6 +686,42 @@ fn with_card(card: Value) -> impl FnOnce(&mut Value) {
 }
 
 #[test]
+fn iphone_form_card_controls_have_44_point_targets() {
+    for time in [false, true] {
+        let fake = Arc::new(Fake::console());
+        let mut card = every_field();
+        card["fields"] = json!([{"key": "day", "type": "date", "label": "Day", "time": time}]);
+        card["values"]["day"] = if time {
+            json!("2026-12-10T09:00")
+        } else {
+            json!("2026-12-10")
+        };
+        serve(&fake, 10, with_card(card));
+        let mut rt = opened(&fake, PHONE, 10);
+        let keys = [
+            "button-18-go",
+            "button-18-skip",
+            "close-with-18",
+            "date-18-day",
+            "date-18-day-picker",
+        ];
+        let sizes: Vec<_> = keys.iter().map(|key| (*key, rect(&rt, key))).collect();
+        assert!(
+            sizes.iter().all(|(_, r)| r[3] >= 44.0),
+            "time={time}: {sizes:?}"
+        );
+        click(&mut rt, "close-with-18");
+        for key in ["cancel-note-18", "close-note-18"] {
+            assert!(
+                rect(&rt, key)[3] >= 44.0,
+                "time={time}, {key}: {:?}",
+                rect(&rt, key)
+            );
+        }
+    }
+}
+
+#[test]
 fn a_form_card_draws_each_field_kind_and_sends_its_values_with_the_button() {
     let fake = Arc::new(Fake::console());
     serve(&fake, 10, with_card(every_field()));

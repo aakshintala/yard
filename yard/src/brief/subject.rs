@@ -279,11 +279,18 @@ pub(super) fn subject_part(
             )
         }
         SubjectKind::Post => {
-            let post = store.post(id)?;
+            let posts = if with_earlier.is_some() {
+                owner::fresh_post_thread(store, id)?
+            } else {
+                vec![store.post(id)?]
+            };
             (
                 String::new(),
-                vec![post_entry(&post, since, owners)],
-                String::new(),
+                posts
+                    .iter()
+                    .map(|post| post_entry(post, since, owners))
+                    .collect(),
+                format!("posts left out; `yard read --topic {id}`"),
             )
         }
         SubjectKind::Park => {

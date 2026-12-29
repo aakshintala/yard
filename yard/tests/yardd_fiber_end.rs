@@ -35,13 +35,35 @@ const SESSION: &str = "s_yardd_fiber";
 
 /// A fake hub at `<home>/run/hub` that acks `start`, `subscribe`, `model`
 /// and `prompt`, sends the prompt and the token file's mode back, starts the
-/// turn and never ends it.
+/// turn and holds it until recovery closes the session on a new connection.
 fn hub(home: &Path, token_file: PathBuf) -> mpsc::Receiver<(String, Option<u32>)> {
     fs::create_dir_all(home.join("run")).unwrap();
     let listener = UnixListener::bind(home.join("run/hub")).unwrap();
     let (tx, rx) = mpsc::channel();
+    let home = home.to_path_buf();
     std::thread::spawn(move || {
         let (conn, _) = listener.accept().unwrap();
+        std::thread::spawn(move || {
+            let Ok((conn, _)) = listener.accept() else {
+                return;
+            };
+            let mut out = conn.try_clone().unwrap();
+            let hello =
+                json!({"kind":"hub_hello","schema_version":1,"payload":{"fiber_version":"0.0.0"}});
+            let _ = writeln!(out, "{hello}");
+            for line in BufReader::new(conn).lines() {
+                let Ok(line) = line else { return };
+                let cmd: Value = serde_json::from_str(&line).unwrap();
+                let accepted = json!({"kind":"command_accepted","payload":{"command_id":cmd["id"],"result":{}}});
+                let _ = writeln!(out, "{accepted}");
+                if cmd["command"] == "close" {
+                    fs::write(home.join("closed"), "").unwrap();
+                    let exited = json!({"kind":"fiber_exited","session_id":SESSION,"payload":{"exit_code":0}});
+                    let _ = writeln!(out, "{exited}");
+                    break;
+                }
+            }
+        });
         let mut out = conn.try_clone().unwrap();
         let mut seq = 0u64;
         let mut send = |out: &mut UnixStream, mut line: Value| {
@@ -141,18 +163,19 @@ fn a_fiber_job_under_yardd_names_the_yard_cli_and_its_killed_supervisors_token_g
     fs::write(dir.join("kind"), "review").unwrap();
     fs::write(dir.join("findings"), "[]").unwrap();
     fs::write(dir.join("prompt.md"), "# Review t-1\n\nReview it.\n").unwrap();
-    let order = json!({
+    let mut order = json!({
         "kind": "review", "ticket": "t-1", "worktree": root, "findings": [],
         "model": "fiber/m", "start_within_secs": null,
         "ending": include_str!("../briefs/ending.md"),
         "harness": {"name": "fiber", "program": "fiber", "model": "fiber/m",
             "idle_secs": 3600, "tool_idle_secs": 3600, "carries_env": false},
     });
-    fs::write(dir.join("order.json"), order.to_string()).unwrap();
     let token = dir.join("token");
     // A short home: a socket path has a 103-byte limit.
     let home = hermetic::temp_path("yyf");
     let _ = fs::remove_dir_all(&home);
+    order["env"] = json!([["FIBER_HOME", home]]);
+    fs::write(dir.join("order.json"), order.to_string()).unwrap();
     let seen = hub(&home, token.clone());
 
     let mut supervisor = hermetic::command(env!("CARGO_BIN_EXE_yardd"))
@@ -194,10 +217,12 @@ fn a_fiber_job_under_yardd_names_the_yard_cli_and_its_killed_supervisors_token_g
     let state = runner(&root).wait(&JobHandle(KEY.to_string()));
     let exit = fs::read_to_string(dir.join("exit"));
     let left = token.exists();
+    let closed = home.join("closed").exists();
     let _ = fs::remove_dir_all(&home);
     let _ = fs::remove_dir_all(&root);
     assert_eq!(state.unwrap(), JobState::Failed);
     assert_eq!(exit.unwrap(), "lost");
+    assert!(closed, "recovery must close the fake session");
     assert!(!left);
 }
 

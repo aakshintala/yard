@@ -11,7 +11,7 @@ use crate::client::thread::Post;
 use crate::client::topics::{self, Page, Row};
 use crate::ui::attach::{self, Target};
 use crate::ui::compose::{Draft, Saved};
-use crate::ui::{State, home, signin};
+use crate::ui::{State, home, model_pick, signin};
 
 /// Whether a send that got no answer went through, as the read after it says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -161,6 +161,12 @@ fn send_as(st: &mut State, again: bool) {
         return;
     }
     let mut new = c.draft.sending(&c.names);
+    // A pick the box no longer offers, such as after another role is named, is not sent.
+    if c.nav.is_some() {
+        let offer = model_pick::offer_new(&new, c.nav.as_ref());
+        let picked = offer.fit(&c.draft.picked);
+        (new.model, new.effort) = (picked.model, picked.effort);
+    }
     let destination = Some(destination(&new));
     c.sending = true;
     c.line = None;
@@ -175,21 +181,25 @@ fn send_as(st: &mut State, again: bool) {
     let since = now_ms();
     let text = new.text.clone();
     let fallback_destination = destination.clone();
-    let started = crate::ui::run(st, move |fetch| {
-        let up = attach::upload(fetch, &origin, dir.as_deref(), &files, since, &wake);
-        let sent = match &up.failed {
-            None => {
-                new.files = up.all();
-                Some(topics::start(fetch, &origin, &new))
-            }
-            Some((_, WriteError::SignIn)) => Some(Err(WriteError::SignIn)),
-            Some(_) => None,
-        };
-        (up, sent)
-    }, move |st, (up, sent), _| {
-        st.posting.remove(&finished);
-        sent_landed(st, &place, (text, destination), since, up, sent, again);
-    });
+    let started = crate::ui::run(
+        st,
+        move |fetch| {
+            let up = attach::upload(fetch, &origin, dir.as_deref(), &files, since, &wake);
+            let sent = match &up.failed {
+                None => {
+                    new.files = up.all();
+                    Some(topics::start(fetch, &origin, &new))
+                }
+                Some((_, WriteError::SignIn)) => Some(Err(WriteError::SignIn)),
+                Some(_) => None,
+            };
+            (up, sent)
+        },
+        move |st, (up, sent), _| {
+            st.posting.remove(&finished);
+            sent_landed(st, &place, (text, destination), since, up, sent, again);
+        },
+    );
     if !started {
         st.posting.remove(&pending);
         // The box is read-only while it sends, so it still holds what was to be sent.
@@ -201,7 +211,15 @@ fn send_as(st: &mut State, again: bool) {
                 failed: None,
             };
             let no = Some(Err(WriteError::NoAnswer));
-            sent_landed(st, &place, (new.text, fallback_destination), since, none, no, again);
+            sent_landed(
+                st,
+                &place,
+                (new.text, fallback_destination),
+                since,
+                none,
+                no,
+                again,
+            );
         }
     }
 }
@@ -220,11 +238,21 @@ fn sent_landed(
             matches!(st.screen(*id), crate::ui::Screen::Channel(c) if c.sending && c.place.key() == place.key())
         });
         let success = matches!(sent, Some(Ok(())));
-        left(st, place, text.clone(), destination.clone(), since, up, sent);
+        left(
+            st,
+            place,
+            text.clone(),
+            destination.clone(),
+            since,
+            up,
+            sent,
+        );
         if let Some(id) = retained {
             let files = attach::restored(st, &place.key());
             let unsure = crate::prefs::get::<Unsure>(&st.prefs, &place.unsure_key());
-            if let Some((_, crate::ui::Screen::Channel(c))) = st.screens.iter_mut().find(|(i, _)| *i == id) {
+            if let Some((_, crate::ui::Screen::Channel(c))) =
+                st.screens.iter_mut().find(|(i, _)| *i == id)
+            {
                 c.sending = false;
                 c.files = files;
                 c.unsure = unsure;

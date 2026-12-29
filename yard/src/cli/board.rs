@@ -185,7 +185,7 @@ pub(super) fn post_command(
             newest,
             newer,
         }) => return stale_output(store, seen, newest, &newer),
-        written => written?,
+        written => written.map_err(|error| in_no_topic(error, store))?,
     };
     let mut notes: Vec<String> = store
         .post_activations(&post)?
@@ -332,6 +332,42 @@ pub(super) fn recipients(
     Ok((addressee, tags, deprecated))
 }
 
+/// A reply to a post in no topic stays refused. A post on a ticket has no
+/// topic because it is a note, so the refusal names `yard note` for it.
+fn in_no_topic(error: StoreError, store: &Store) -> CliError {
+    if let StoreError::NotInTopic(id) = error
+        && let Ok(post) = store.post(id)
+        && let Some(ticket) = post.ticket
+    {
+        return CliError::Usage(format!(
+            "{error}; a post on {ticket} is a note: use `yard note {ticket} --text <text>`"
+        ));
+    }
+    error.into()
+}
+
+/// One post, picked up and given its files. `note` is a line printed after
+/// it, such as why a post read by id has no topic.
+fn one_post(store: &Store, id: i64, note: Option<String>) -> Result<Output, CliError> {
+    let mut post = store.post(id)?;
+    store.pick_up_as_caller(&[post.id])?;
+    store.mark_close_notes([&mut post])?;
+    let id = post.id;
+    // A post in no topic says so in the value too, since --json prints only
+    // the value: `topic` is null and `note` carries the explanation.
+    let output = match note {
+        Some(note) => {
+            let text = format!("{}\n{note}", post_text(&post));
+            Output::raw(
+                serde_json::json!({"topic": null, "note": note, "post": post}),
+                text,
+            )?
+        }
+        None => Output::raw(&post, post_text(&post))?,
+    };
+    file::with_files(store, output, &[id])
+}
+
 pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, CliError> {
     let Command::Read(ReadArgs {
         for_name,
@@ -376,14 +412,7 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
                 .join("\n");
             Output::new(topics, text)
         }
-        (Some(id), _, _) => {
-            let mut post = store.post(*id)?;
-            store.pick_up_as_caller(&[post.id])?;
-            store.mark_close_notes([&mut post])?;
-            let text = post_text(&post);
-            let id = post.id;
-            file::with_files(store, Output::raw(post, text)?, &[id])
-        }
+        (Some(id), _, _) => one_post(store, *id, None),
         (None, topic, name) if *owner => {
             // The socket skips clap's `requires` and conflicts.
             let alone = topic.is_none() && name.is_none() && ticket.is_none();
@@ -471,7 +500,13 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
             })
         }
         (None, Some(id), _) => {
-            let mut topic = store.topic(*id)?;
+            let mut topic = match store.topic(*id) {
+                Err(crate::store::StoreError::NotInTopic(_)) => {
+                    let note = format!("post {id} has no topic: a topic starts at a root post");
+                    return one_post(store, *id, Some(note));
+                }
+                topic => topic?,
+            };
             store.mark_close_notes(&mut topic.replies)?;
             let ids: Vec<i64> = std::iter::once(&topic.root)
                 .chain(&topic.replies)

@@ -21,7 +21,7 @@ name = "yard-notify"
 path = "src/bin/notify.rs"
 
 [dependencies]
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "352b38464ed8e2f9352c64af7c07954a335f9069", default-features = false, features = ["markdown", "syntax", "swipe-row", "sortable", "extra-widgets", "shell-layout"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "352b38464ed8e2f9352c64af7c07954a335f9069", default-features = false, features = ["chart", "markdown", "syntax", "swipe-row", "sortable", "extra-widgets", "shell-layout", "table", "zoom-pan"] }
 # Takes accented letters apart, so that Search finds a name with or without its accents.
 rune-unicode = { git = "https://github.com/anomalyco/rune", rev = "352b38464ed8e2f9352c64af7c07954a335f9069" }
 # The shelf reads a post as the rendered post is read, to find its links outside code.
@@ -45,6 +45,9 @@ hpke = { version = "0.15", default-features = false, features = ["alloc", "getra
 # Rune has no release. Pinned to one commit of its dev branch; a bump is its own pull request.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "352b38464ed8e2f9352c64af7c07954a335f9069" }
+# A page's diagrams (`src/ui/page/graph.rs`). Not in the web build, where Rune would fetch a
+# second wasm file to draw them: a page shows their text there.
+rune-mermaid = { git = "https://github.com/anomalyco/rune", rev = "352b38464ed8e2f9352c64af7c07954a335f9069" }
 # Not in the web build: a browser does its own HTTP, and ureq's TLS does not build for it.
 ureq = "3"
 

@@ -57,8 +57,14 @@ fn repo_choice_filters_written_reports_and_keeps_range() {
     }
     let answer = data.to_string();
     fake.serve("/api/reports?range=week", answer.clone());
-    fake.serve("/api/reports?range=week&repo=example%2Ffiber", answer.clone());
-    fake.serve("/api/reports?range=30d&repo=example%2Ffiber", answer.clone());
+    fake.serve(
+        "/api/reports?range=week&repo=example%2Ffiber",
+        answer.clone(),
+    );
+    fake.serve(
+        "/api/reports?range=30d&repo=example%2Ffiber",
+        answer.clone(),
+    );
     fake.serve("/api/reports?range=30d&repo=example%2Fempty", answer);
     let mut rt = list(&fake, PHONE);
     assert!(has(&rt, "reports-repos"));
@@ -68,7 +74,11 @@ fn repo_choice_filters_written_reports_and_keeps_range() {
     assert!(shows(&rt, "Fiber's health"));
     assert!(!shows(&rt, "Where yard stands"));
     range(&mut rt, "range-30d");
-    assert!(fake.asked().iter().any(|p| p.contains("range=30d&repo=example%2Ffiber")));
+    assert!(
+        fake.asked()
+            .iter()
+            .any(|p| p.contains("range=30d&repo=example%2Ffiber"))
+    );
     rt.update(|st, _| week::choose_repo(st, Some("example/empty".into())));
     until(&mut rt, report_read);
     assert!(!shows(&rt, "Standing"));
@@ -95,7 +105,14 @@ fn split() -> Arc<Fake> {
     fake
 }
 
-fn breakdown_draws(device: &str, size: (f32, f32), mode: &str, dark: bool, choice: &str, one: bool) {
+fn breakdown_draws(
+    device: &str,
+    size: (f32, f32),
+    mode: &str,
+    dark: bool,
+    choice: &str,
+    one: bool,
+) {
     let fake = split();
     let mut rt = list(&fake, size);
     rt.set_system_dark(dark);
@@ -116,7 +133,10 @@ fn breakdown_draws(device: &str, size: (f32, f32), mode: &str, dark: bool, choic
     show(&mut rt, "week-findings");
     assert!(said(&rt, "chart-spend-box").contains("Build $140"));
     assert_eq!(shows(&rt, "Not tied to a repo"), !one);
-    compare(&mut rt, &format!("reports-breakdown-{device}-{mode}-{choice}"));
+    compare(
+        &mut rt,
+        &format!("reports-breakdown-{device}-{mode}-{choice}"),
+    );
 }
 
 // The macro requires one name for every combination; omitting a case does not compile.
@@ -208,12 +228,17 @@ fn the_tab_opens_on_all_repos_each_time() {
 
 #[test]
 fn old_answers_need_no_new_fields() {
-    let week: Week = serde_json::from_str(r#"{"range":"week","days":[{"day":"2026-12-24","spend_usd":3.5}]}"#).unwrap();
+    let week: Week =
+        serde_json::from_str(r#"{"range":"week","days":[{"day":"2026-12-24","spend_usd":3.5}]}"#)
+            .unwrap();
     assert!(week.repos.is_empty());
     assert!(week.not_tied_usd.is_none());
     assert!(week.days[0].spend_by_kind.is_none());
     let fake = Arc::new(Fake::console());
-    fake.serve("/api/reports?range=week", r#"{"range":"week","days":[{"day":"2026-12-24","spend_usd":3.5}]}"#);
+    fake.serve(
+        "/api/reports?range=week",
+        r#"{"range":"week","days":[{"day":"2026-12-24","spend_usd":3.5}]}"#,
+    );
     let rt = list(&fake, PHONE);
     assert!(has(&rt, "chart-spend"));
     assert!(!has(&rt, "reports-repos"));

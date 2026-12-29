@@ -589,6 +589,16 @@ impl Lanes for LiveLanes {
         Ok(git.pushed_paths(&git.worktree(&repo, ticket)?, source)?)
     }
 
+    fn head_holds(
+        &self,
+        repo: &str,
+        commit: &crate::types::CommitSha,
+        head: &crate::types::CommitSha,
+    ) -> Result<bool, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.git.clone_holds(repo, commit, head)?)
+    }
+
     fn delete_closed(&self, ticket: TicketId) -> Result<(), ConductorError> {
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;

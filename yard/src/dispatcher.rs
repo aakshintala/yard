@@ -74,6 +74,7 @@ pub(crate) use wake::Wake;
 mod admits;
 mod backup;
 mod ci_ends;
+mod count_checks;
 mod main_waits;
 mod merge_stall;
 mod run_waits;
@@ -84,6 +85,7 @@ mod fix_first;
 mod github_usage;
 mod gone_close;
 mod hand_ci;
+mod host_label;
 mod hosts;
 mod kinds;
 mod launch;
@@ -186,6 +188,8 @@ pub struct Dispatcher {
     backup_write: Option<backup::TestWrite>,
     /// The hourly backup, while one runs on its own thread (t-1092).
     backup: Option<backup::Running>,
+    /// The `count:` commitments' checks, one at a time off the tick.
+    counts: count_checks::Checks,
     /// When the next backup is due, on the clock's monotonic reading: now
     /// when none was tried, `backup_secs` after one written,
     /// `backup_retry_secs` after one that failed.
@@ -291,6 +295,7 @@ impl Dispatcher {
             #[cfg(test)]
             backup_write: None,
             backup: None,
+            counts: count_checks::Checks::default(),
             next_backup: None,
             last_span_delete: None,
             last_output_delete: None,
@@ -318,6 +323,26 @@ impl Dispatcher {
             stop_target_reads: Default::default(),
             own: own_samples::Sampler::default(),
         };
+        for open in dispatcher.store.open_conditions()? {
+            for host in dispatcher.config.hosts.keys() {
+                if open.name != format!("host:{host}:disk") {
+                    continue;
+                }
+                for id in &open.tickets {
+                    let ticket = dispatcher.store.ticket(*id)?;
+                    if let Some(repo) = dispatcher.config.repos.get(&ticket.repo) {
+                        dispatcher.shared.slots(host).restore_disk_wait(
+                            crate::service::gate::Need {
+                                ticket: Some(*id),
+                                repo: ticket.repo,
+                                disk_gb: repo.build_free_gb,
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }
+            }
+        }
         dispatcher.delete_old_outputs(Timestamp(started_at));
         dispatcher.start_releases();
         Ok(dispatcher)
@@ -531,6 +556,10 @@ impl Dispatcher {
                 crate::memory::PASS_HISTORY_LIMIT_BYTES / (1024 * 1024)
             ));
         }
+        // Histories and the tick's other temporary allocations are gone.
+        // Worker-only traffic must give them back too, without waiting for
+        // a large console request to happen to trim the allocator.
+        crate::memory::trim_after_work();
         launched
     }
 
@@ -599,6 +628,9 @@ impl Dispatcher {
         if let Err(error) = self.store.fire_due() {
             eprintln!("yardd: firing timed commitments: {error}");
         }
+        if let Err(error) = self.counts.tick(&self.store, now) {
+            eprintln!("yardd: checking count commitments: {error}");
+        }
         let hosts: Vec<String> = self.config.hosts.keys().cloned().collect();
         if let Err(error) = self.store.settle_untils(&hosts) {
             eprintln!("yardd: settling the stops' --until triggers: {error}");
@@ -617,6 +649,8 @@ impl Dispatcher {
         self.sweep_check_worktrees();
         progress.step("closing tickets whose repo left the config");
         self.close_without_repos();
+        progress.step("marking tickets for their hosts");
+        self.mark_asked();
         progress.step("reading the wait conditions");
         if let Err(error) = self.release_idle_holders() {
             eprintln!("yardd: releasing idle condition holders: {error}");

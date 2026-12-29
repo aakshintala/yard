@@ -1,0 +1,451 @@
+//! A checked page's parts (`yard/docs/design/pages.md`), drawn in the app's theme. Generic over
+//! the state that holds the [`PageView`]; no screen of the app shows one yet. Tables are in
+//! `page/table.rs` and diagrams in `page/graph.rs`.
+
+use std::collections::HashMap;
+
+use rune::{El, col, row, text};
+use rune_kit::diff::{DiffState, DiffView, FileDiff};
+use rune_kit::markdown::MissingImage;
+use rune_kit::{BarChart, Callout, Collapsible, Kit, LineChart, Markdown, ZoomPan};
+
+use crate::client::page::{Figure, Format, Page, Part, Stat};
+use crate::profile::Zone;
+use crate::time::format_local;
+use crate::ui::theme::select_tree;
+
+mod graph;
+mod table;
+
+/// Under this width, in points, bars lie flat.
+const NARROW: f32 = 500.0;
+
+/// What a chart shows when [`Draw::formatter`] cannot write its figures.
+const TOO_CLOSE: &str = "These figures are too close together to chart";
+
+/// A page and what the reader has done to it.
+pub(crate) struct PageView {
+    page: Page,
+    /// The folds pressed, by their place in the page.
+    open: HashMap<String, bool>,
+    /// Each diff part's rows, by its place.
+    diffs: HashMap<String, DiffState>,
+    /// What the reader has done to each table, by its place.
+    tables: HashMap<String, table::TableUi>,
+    /// The place of the diagram that is full screen, and how it is zoomed.
+    full: Option<String>,
+    zoom: ZoomPan,
+}
+
+/// What every part is drawn with.
+struct Draw<'a, S> {
+    s: &'a S,
+    get: fn(&S) -> &PageView,
+    get_mut: fn(&mut S) -> &mut PageView,
+    k: &'a Kit,
+    width: f32,
+    zone: Zone,
+}
+
+impl PageView {
+    pub(crate) fn new(page: Page) -> PageView {
+        let mut view = PageView {
+            page,
+            open: HashMap::new(),
+            diffs: HashMap::new(),
+            tables: HashMap::new(),
+            full: None,
+            zoom: ZoomPan::default(),
+        };
+        view.prepare();
+        view
+    }
+
+    /// Shows `page`, new figures for the same page, keeping what the reader has done.
+    pub(crate) fn update(&mut self, page: Page) {
+        self.page = page;
+        self.prepare();
+    }
+
+    fn prepare(&mut self) {
+        self.diffs.clear();
+        prepare(&self.page.parts, "page", &mut self.diffs, &mut self.tables);
+    }
+
+    /// The diagram pressed, over the whole window of `size`: a layer for the host's root.
+    pub(crate) fn full_screen<S: 'static>(
+        s: &S,
+        get: fn(&S) -> &PageView,
+        get_mut: fn(&mut S) -> &mut PageView,
+        k: &Kit,
+        size: (f32, f32),
+    ) -> Option<El> {
+        let view = get(s);
+        let (nodes, edges) = graph::find(&view.page.parts, "page", view.full.as_deref()?)?;
+        Some(graph::full_screen(
+            nodes, edges, &view.zoom, get_mut, k, size,
+        ))
+    }
+
+    /// The page in `s`, `width` points wide.
+    pub(crate) fn view<S: 'static>(
+        s: &S,
+        get: fn(&S) -> &PageView,
+        get_mut: fn(&mut S) -> &mut PageView,
+        k: &Kit,
+        width: f32,
+        zone: Zone,
+    ) -> El {
+        let draw = Draw {
+            s,
+            get,
+            get_mut,
+            k,
+            width,
+            zone,
+        };
+        let page = &get(s).page;
+        let mut root = col().w_full().min_w(0.0).gap(12.0);
+        root = root.child(
+            wrapped(page.title.clone())
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base)
+                .role("heading"),
+        );
+        if let Some(note) = &page.note {
+            root = root.child(weak(note, k));
+        }
+        root.children(draw.parts(&page.parts, "page"))
+    }
+}
+
+/// Calls `each` with every part and its place, through folds and timelines.
+fn walk<'a>(parts: &'a [Part], at: &str, each: &mut impl FnMut(&'a Part, &str)) {
+    for (i, part) in parts.iter().enumerate() {
+        let at = format!("{at}.{i}");
+        each(part, &at);
+        match part {
+            Part::Fold { parts, .. } => walk(parts, &at, each),
+            Part::Timeline {
+                items: Some(items), ..
+            } => {
+                for (j, event) in items.iter().enumerate() {
+                    walk(&event.parts, &format!("{at}.{j}"), each);
+                }
+            }
+            _ => (),
+        }
+    }
+}
+
+/// Each diff part's rows, wrapped so a long line never widens the page, and a state for each
+/// table that has none yet.
+fn prepare(
+    parts: &[Part],
+    at: &str,
+    diffs: &mut HashMap<String, DiffState>,
+    tables: &mut HashMap<String, table::TableUi>,
+) {
+    walk(parts, at, &mut |part, at| match part {
+        Part::Diff { path, old, new, .. } => {
+            let path = path.clone().unwrap_or_else(|| "text".into());
+            let mut state = DiffState::new(vec![FileDiff::from_texts(path, old, new)]);
+            state.set_wrap(true);
+            diffs.insert(at.to_owned(), state);
+        }
+        Part::Table { .. } => {
+            tables.entry(at.to_owned()).or_default();
+        }
+        _ => (),
+    });
+}
+
+impl<S: 'static> Draw<'_, S> {
+    fn parts(&self, parts: &[Part], at: &str) -> Vec<El> {
+        parts
+            .iter()
+            .enumerate()
+            .map(|(i, part)| self.part(part, format!("{at}.{i}")))
+            .collect()
+    }
+
+    fn part(&self, part: &Part, at: String) -> El {
+        let k = self.k;
+        let el = match part {
+            Part::Heading { text: t } => wrapped(t.clone())
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base)
+                .role("heading"),
+            Part::Text { text: t } => wrapped(t.clone()).font(k.ty.body).color(k.c.text_base),
+            Part::Note { text: t } => weak(t, k),
+            Part::Markdown { text } => self.markdown(text),
+            Part::Code { text, lang } => self.markdown(&fenced(text, lang.as_deref())),
+            Part::Fold {
+                title, open, parts, ..
+            } => self.fold(title, open.unwrap_or(false), parts, &at),
+            Part::Stats { items, error } => match (items, error) {
+                (_, Some(error)) => failed(error, k),
+                (Some(items), None) => self.stats(items),
+                (None, None) => failed("No figures", k),
+            },
+            Part::BarChart {
+                label,
+                horizontal,
+                bars,
+                format,
+                error,
+                ..
+            } => match (bars, error) {
+                (_, Some(error)) => titled(label, failed(error, k), k),
+                (None, None) => titled(label, unfilled(k), k),
+                (Some(bars), None) if bars.is_empty() => titled(label, weak("No figures", k), k),
+                (Some(bars), None) => 'chart: {
+                    let Some(format) = self.formatter(*format, bars.iter().map(|b| b.value)) else {
+                        break 'chart titled(label, failed(TOO_CLOSE, k), k);
+                    };
+                    let mut chart = BarChart::new(at.clone())
+                        .bars(bars.iter().map(|b| (b.name.clone(), b.value as f32)))
+                        .format(format);
+                    if let Some(label) = label {
+                        chart = chart.label(label.clone());
+                    }
+                    if horizontal == &Some(true) || self.width < NARROW {
+                        chart = chart.horizontal();
+                    }
+                    // Rune's chart only speaks its label.
+                    titled(label, chart.build(k), k)
+                }
+            },
+            Part::LineChart {
+                label,
+                labels,
+                series,
+                format,
+                error,
+                ..
+            } => match (labels.as_ref().zip(series.as_ref()), error) {
+                (_, Some(error)) => titled(label, failed(error, k), k),
+                (None, None) => titled(label, unfilled(k), k),
+                (Some((_, series)), None) if series.iter().all(|s| s.values.is_empty()) => {
+                    titled(label, weak("No figures", k), k)
+                }
+                (Some((labels, series)), None) => 'chart: {
+                    let values = series.iter().flat_map(|s| s.values.iter().copied());
+                    let Some(format) = self.formatter(*format, values) else {
+                        break 'chart titled(label, failed(TOO_CLOSE, k), k);
+                    };
+                    let mut chart = LineChart::new(at.clone())
+                        .labels(labels.clone())
+                        .format(format);
+                    for s in series {
+                        let values: Vec<f32> = s.values.iter().map(|v| *v as f32).collect();
+                        chart = chart.series(s.name.clone(), values);
+                    }
+                    if let Some(label) = label {
+                        chart = chart.label(label.clone());
+                    }
+                    // Rune's chart only speaks its label.
+                    titled(label, chart.build(k), k)
+                }
+            },
+            Part::Diff { .. } => {
+                let (get, get_mut) = (self.get, self.get_mut);
+                let (read, write) = (at.clone(), at.clone());
+                DiffView::new(
+                    move |s: &S| &get(s).diffs[&read],
+                    move |s: &mut S| {
+                        get_mut(s)
+                            .diffs
+                            .get_mut(&write)
+                            .expect("every diff part has its rows")
+                    },
+                )
+                .key(at.clone())
+                .whole(true)
+                .build(self.s, k)
+            }
+            Part::Timeline { items, error, .. } => match (items, error) {
+                (_, Some(error)) => failed(error, k),
+                (None, None) => unfilled(k),
+                (Some(items), None) if items.is_empty() => weak("No events", k),
+                (Some(items), None) => {
+                    let mut list = col().w_full().gap(10.0).role("list");
+                    for (j, event) in items.iter().enumerate() {
+                        let mut entry = col()
+                            .w_full()
+                            .min_w(0.0)
+                            .gap(4.0)
+                            .role("listitem")
+                            .child(weak(&event.when, k))
+                            .child(
+                                wrapped(event.title.clone())
+                                    .font(k.ty.body)
+                                    .color(k.c.text_base),
+                            );
+                        entry = entry.children(self.parts(&event.parts, &format!("{at}.{j}")));
+                        list = list.child(entry);
+                    }
+                    list
+                }
+            },
+            Part::Table { error, rows, .. } => match (rows, error) {
+                (_, Some(error)) => failed(error, k),
+                (None, None) => unfilled(k),
+                (Some(_), None) => self.table(part, &at),
+            },
+            Part::Graph { nodes, edges, .. } => self.graph(nodes, edges, &at),
+        };
+        col().key(at).w_full().min_w(0.0).child(el)
+    }
+
+    fn markdown(&self, source: &str) -> El {
+        // Links open nothing until the page can show an address and ask first.
+        let markdown = Markdown::new(source)
+            .scroll_wide(true)
+            .html_as_text(true)
+            .wrap_anywhere(true)
+            .missing_image(MissingImage::AltText)
+            .selectable(true)
+            .on_link_tx(|_: &mut S, _, _| {})
+            .build(self.k);
+        select_tree(markdown, self.k)
+    }
+
+    fn fold(&self, title: &str, open: bool, parts: &[Part], at: &str) -> El {
+        let open = *(self.get)(self.s).open.get(at).unwrap_or(&open);
+        let get_mut = self.get_mut;
+        let pressed = at.to_owned();
+        let mut fold = Collapsible::new(title.to_owned(), open)
+            .key(format!("fold.{at}"))
+            .wrap()
+            .on_toggle(move |s: &mut S| {
+                get_mut(s).open.insert(pressed.clone(), !open);
+            });
+        if open {
+            let inner = col().w_full().min_w(0.0).gap(12.0);
+            fold = fold.child(inner.children(self.parts(parts, at)));
+        }
+        fold.build(self.k)
+    }
+
+    fn stats(&self, items: &[Stat]) -> El {
+        let k = self.k;
+        let mut all = row().w_full().flex_wrap().gap(12.0);
+        for item in items {
+            let value = match &item.value {
+                Figure::Text(t) => t.clone(),
+                Figure::Number(n) => figure(*n, item.format, self.zone),
+                Figure::Query(_) => "not filled".into(),
+            };
+            let mut stat = col()
+                .min_w(0.0)
+                .grow(1.0)
+                .gap(2.0)
+                .child(weak(&item.label, k))
+                .child(wrapped(value).font(k.ty.ui_medium).color(k.c.text_base));
+            if let Some(hint) = &item.hint {
+                stat = stat.child(weak(hint, k));
+            }
+            all = all.child(stat);
+        }
+        all
+    }
+
+    /// Writes a chart's figures. Rune's charts hold them as `f32`, too coarse for a time,
+    /// so each figure is written from the page's own number; `None` when two that read
+    /// differently become one `f32`.
+    fn formatter(
+        &self,
+        format: Option<Format>,
+        values: impl Iterator<Item = f64>,
+    ) -> Option<impl Fn(f32) -> String + 'static> {
+        let zone = self.zone;
+        let mut own: HashMap<u32, f64> = HashMap::new();
+        for value in values {
+            let first = *own.entry((value as f32).to_bits()).or_insert(value);
+            if figure(first, format, zone) != figure(value, format, zone) {
+                return None;
+            }
+        }
+        Some(move |v: f32| {
+            let value = own.get(&v.to_bits()).copied();
+            figure(value.unwrap_or(f64::from(v)), format, zone)
+        })
+    }
+}
+
+/// Text that wraps to the width it has, so it never runs off a phone.
+fn wrapped(t: impl Into<String>) -> El {
+    text(t.into()).wrap()
+}
+
+fn weak(t: &str, k: &Kit) -> El {
+    wrapped(t.to_owned()).font(k.ty.small).color(k.c.text_weak)
+}
+
+/// What a part shows in its own place when it cannot be drawn.
+fn failed(reason: &str, k: &Kit) -> El {
+    Callout::danger().description(reason.to_owned()).build(k)
+}
+
+fn unfilled(k: &Kit) -> El {
+    failed("No figures: this page has not been filled", k)
+}
+
+/// `body` under a chart's label.
+fn titled(label: &Option<String>, body: El, k: &Kit) -> El {
+    let mut all = col().w_full().gap(4.0);
+    if let Some(label) = label {
+        all = all.child(weak(label, k));
+    }
+    all.child(body)
+}
+
+/// `code` as a Markdown block, fenced by more backticks than it holds in a row.
+fn fenced(code: &str, lang: Option<&str>) -> String {
+    let longest = code.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest.max(2) + 1);
+    let lang: String = lang
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || "+-#".contains(*c))
+        .collect();
+    format!("{fence}{lang}\n{code}\n{fence}")
+}
+
+/// A number as its format reads: money in US dollars, percent of 100, duration in
+/// milliseconds, and time in epoch milliseconds, shown in the device's zone.
+fn figure(n: f64, format: Option<Format>, zone: Zone) -> String {
+    match format {
+        Some(Format::Money) => {
+            let sign = if n < 0.0 { "-" } else { "" };
+            format!("{sign}${:.2}", n.abs())
+        }
+        Some(Format::Percent) => format!("{}%", plain(n)),
+        Some(Format::Duration) => duration(n),
+        Some(Format::Time) => format_local(zone(n as i64)),
+        Some(Format::Number) | None => plain(n),
+    }
+}
+
+/// `n` to two places at most.
+fn plain(n: f64) -> String {
+    let s = format!("{n:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+fn duration(ms: f64) -> String {
+    if ms.abs() < 1000.0 {
+        return format!("{} ms", plain(ms));
+    }
+    let sign = if ms < 0.0 { "-" } else { "" };
+    let s = (ms.abs() / 1000.0).round() as u64;
+    match s {
+        0..60 => format!("{sign}{s} s"),
+        60..3600 => format!("{sign}{} min {} s", s / 60, s % 60),
+        _ => format!("{sign}{} h {} min", s / 3600, s % 3600 / 60),
+    }
+}
+
+#[cfg(test)]
+mod tests;
