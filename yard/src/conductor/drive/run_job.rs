@@ -25,6 +25,29 @@ impl Conductor<'_> {
         Ok(Box::new(Facts::fold(&self.events(ticket)?)))
     }
 
+    /// Which source a review may use for its ordered head, read from one history.
+    #[inline(never)]
+    fn review_head_sources(
+        &self,
+        ticket: TicketId,
+        head: &CommitSha,
+    ) -> Result<(bool, bool), ConductorError> {
+        let events = self.events(ticket)?;
+        let published = Facts::fold(&events).pushed_all.contains(head);
+        let kept = !published
+            && events
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    Event::Other { name, payload } if name == WIP_SAVED => Some(payload),
+                    _ => None,
+                })
+                .is_some_and(|saved| {
+                    saved["kept"] == true && saved["commit"].as_str() == Some(head.0.as_str())
+                });
+        Ok((published, kept))
+    }
+
     /// Record the first build's baseline outside the large job runner frame.
     #[inline(never)]
     fn ensure_build_baseline(&self, step: Step, spec: &JobSpec) -> Result<(), Halt> {
@@ -254,7 +277,8 @@ impl Conductor<'_> {
         if is_reviewer(kind)
             && let Some(head) = &filled.head
         {
-            filled.lane.head_published = self.folded(spec.ticket)?.pushed_all.contains(head);
+            (filled.lane.head_published, filled.lane.head_kept) =
+                self.review_head_sources(spec.ticket, head)?;
         }
         // The turn after one that recorded no result: a job told what the
         // first left uncommitted and the way to end. On a `continue` node the

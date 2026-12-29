@@ -64,6 +64,7 @@ fn a_review_runner_fetches_the_head_into_a_private_checkout_of_its_own() {
             commit: CommitSha(sha.to_string()),
             base_branch: "main".to_string(),
             wip_ref: None,
+            bundle: None,
             published: true,
             fetch_token: Some(LaneToken("yard-test-fetch-token".to_string())),
             nonce: None,
@@ -169,6 +170,7 @@ fn a_review_runner_reads_an_unpushed_head_from_its_wip_ref_only_when_it_is_the_o
                 commit: CommitSha(sha.to_string()),
                 base_branch: "main".to_string(),
                 wip_ref: wip_ref.map(str::to_string),
+                bundle: None,
                 published,
                 fetch_token: None,
                 nonce: None,
@@ -219,36 +221,99 @@ fn a_review_runner_reads_an_unpushed_head_from_its_wip_ref_only_when_it_is_the_o
 /// A kept workflow save is reviewable even when no wip ref was pushed.
 #[test]
 fn review_reads_a_kept_head_without_a_remote_wip_ref() {
-    use base64::{Engine, engine::general_purpose::STANDARD};
     use crate::ports::job_runner::live::ReviewOrder;
+    use base64::{Engine, engine::general_purpose::STANDARD};
     let temp = temp_dir("review-kept");
     let dir = &temp.0;
     let origin = dir.join("remote/o/r");
     fs::create_dir_all(&origin).unwrap();
     git(&origin, &["init", "--quiet", "-b", "main"]);
     let commit = |repo: &Path, message: &str| {
-        git(repo, &["-c", "user.name=yard test", "-c", "user.email=yard-test@example.invalid", "commit", "--quiet", "--allow-empty", "-m", message]);
+        git(
+            repo,
+            &[
+                "-c",
+                "user.name=yard test",
+                "-c",
+                "user.email=yard-test@example.invalid",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "-m",
+                message,
+            ],
+        );
         head_of(repo)
     };
     commit(&origin, "base");
     let kept = dir.join("kept");
-    git(dir, &["clone", "--quiet", origin.to_str().unwrap(), kept.to_str().unwrap()]);
+    git(
+        dir,
+        &[
+            "clone",
+            "--quiet",
+            origin.to_str().unwrap(),
+            kept.to_str().unwrap(),
+        ],
+    );
     let head = commit(&kept, "workflow change");
     git(&kept, &["update-ref", "refs/yard/bundle/t-1", &head]);
     let bundle = dir.join("kept.bundle");
-    git(&kept, &["bundle", "create", bundle.to_str().unwrap(), "refs/yard/bundle/t-1"]);
+    git(
+        &kept,
+        &[
+            "bundle",
+            "create",
+            bundle.to_str().unwrap(),
+            "refs/yard/bundle/t-1",
+        ],
+    );
     let review: ReviewOrder = serde_json::from_value(serde_json::json!({
         "repo": "o/r", "commit": head, "base_branch": "main",
         "wip_ref": "refs/yard/wip/yard/t-1", "published": false,
         "bundle": STANDARD.encode(fs::read(&bundle).unwrap())
-    })).unwrap();
+    }))
+    .unwrap();
     let mut config = worker_config(dir, "127.0.0.1:1", RIGHT);
     config.review = true;
     config.remote = Some(dir.join("remote").display().to_string());
     let runner = runner::Runner::new(config);
-    let order = Order { kind: JobKind::Review, check: None, review: Some(review), ..check_order(Path::new("")) };
-    let made = runner.review_checkout(&order, order.review.as_ref().unwrap()).unwrap();
+    let order = Order {
+        kind: JobKind::Review,
+        check: None,
+        review: Some(review),
+        ..check_order(Path::new(""))
+    };
+    let made = runner
+        .review_checkout(&order, order.review.as_ref().unwrap())
+        .unwrap();
     assert_eq!(head_of(&made.worktree), head);
+    // A corrupt or different bundle must stop before any review starts.
+    let mut bad = order.clone();
+    bad.review.as_mut().unwrap().bundle = Some(STANDARD.encode(b"not a bundle"));
+    assert!(
+        runner
+            .review_checkout(&bad, bad.review.as_ref().unwrap())
+            .is_err()
+    );
+    let other = commit(&kept, "another commit");
+    git(&kept, &["update-ref", "refs/yard/bundle/t-1", &other]);
+    fs::remove_file(&bundle).unwrap();
+    git(
+        &kept,
+        &[
+            "bundle",
+            "create",
+            bundle.to_str().unwrap(),
+            "refs/yard/bundle/t-1",
+        ],
+    );
+    bad.review.as_mut().unwrap().bundle = Some(STANDARD.encode(fs::read(&bundle).unwrap()));
+    assert!(
+        runner
+            .review_checkout(&bad, bad.review.as_ref().unwrap())
+            .is_err()
+    );
 }
 
 /// `docs/design/pipeline.md`, P4: a review job the review worker's runner
@@ -323,6 +388,7 @@ fn a_review_job_holds_its_reviewer_token_and_never_the_review_workers() {
             commit: CommitSha(sha),
             base_branch: "main".to_string(),
             wip_ref: None,
+            bundle: None,
             published: true,
             fetch_token: Some(LaneToken("yard-test-fetch-token".to_string())),
             nonce: None,
@@ -457,7 +523,7 @@ fn a_review_order_names_the_wip_ref_the_head_is_saved_under() {
     };
     let (store, _clock) = crate::store::testing::store();
     let id = crate::store::testing::ticket(&store, "t", &[]).id;
-    let spec = JobSpec {
+    let mut spec = JobSpec {
         edit: false,
         models: None,
         command: None,
@@ -494,6 +560,76 @@ fn a_review_order_names_the_wip_ref_the_head_is_saved_under() {
     runner.for_review(&mut order, &spec, "key").unwrap();
     let review = order.review.unwrap();
     assert_eq!(review.wip_ref, Some(format!("refs/yard/wip/yard/{id}")));
+    assert!(review.bundle.is_none());
+
+    // A kept save is sent only for its unpublished head; a lost ref fails
+    // with its name rather than silently sending an unusable wip order.
+    let origin = dir.0.join("remote/example/widgets");
+    fs::create_dir_all(&origin).unwrap();
+    git(&origin, &["init", "--quiet", "-b", "main"]);
+    git(
+        &origin,
+        &[
+            "-c",
+            "user.name=yard test",
+            "-c",
+            "user.email=yard-test@example.invalid",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "base",
+        ],
+    );
+    let clone = config.clones.join("example/widgets");
+    fs::create_dir_all(clone.parent().unwrap()).unwrap();
+    git(
+        &dir.0,
+        &[
+            "clone",
+            "--quiet",
+            origin.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    git(
+        &clone,
+        &[
+            "-c",
+            "user.name=yard test",
+            "-c",
+            "user.email=yard-test@example.invalid",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "kept",
+        ],
+    );
+    let head = head_of(&clone);
+    let kept_ref = format!("refs/yard/kept/yard/{id}");
+    git(&clone, &["update-ref", &kept_ref, &head]);
+    spec.head = Some(crate::types::CommitSha(head.clone()));
+    spec.lane.head_kept = true;
+    let mut order = check_order(Path::new("lane"));
+    runner.for_review(&mut order, &spec, "key").unwrap();
+    assert!(order.review.as_ref().unwrap().bundle.is_some());
+    let mut worker = worker_config(&dir.0, "127.0.0.1:1", RIGHT);
+    worker.review = true;
+    worker.remote = Some(dir.0.join("remote").display().to_string());
+    let checkout = runner::Runner::new(worker)
+        .review_checkout(&order, order.review.as_ref().unwrap())
+        .unwrap();
+    assert_eq!(head_of(&checkout.worktree), head);
+    git(&clone, &["update-ref", "-d", &kept_ref]);
+    let error = runner
+        .for_review(&mut order, &spec, "key")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(&kept_ref), "{error}");
+    spec.lane.head_published = true;
+    runner.for_review(&mut order, &spec, "key").unwrap();
+    assert!(order.review.unwrap().bundle.is_none());
 }
 
 /// Identities 6: the router says what its lane runner says of ending a job
@@ -833,6 +969,63 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
     launched.recv().unwrap();
     assert!(store.review_grant(&repo, Some(&job.key)).unwrap().is_err());
     assert_eq!(store.review_receipt(job.id).unwrap(), None);
+
+    // Trust routes a kept workflow save through the actual review order; the
+    // remote has only the base branch and no wip ref.
+    let origin = dir.0.join("remote/example/widgets");
+    fs::create_dir_all(&origin).unwrap();
+    git(&origin, &["init", "--quiet", "-b", "main"]);
+    let commit = |repo: &Path, message: &str| {
+        git(
+            repo,
+            &[
+                "-c",
+                "user.name=yard test",
+                "-c",
+                "user.email=yard-test@example.invalid",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "-m",
+                message,
+            ],
+        );
+        head_of(repo)
+    };
+    commit(&origin, "base");
+    let clone = config.clones.join("example/widgets");
+    fs::create_dir_all(clone.parent().unwrap()).unwrap();
+    git(
+        &dir.0,
+        &[
+            "clone",
+            "--quiet",
+            origin.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let head = commit(&clone, "kept workflow");
+    git(
+        &clone,
+        &[
+            "update-ref",
+            &format!("refs/yard/kept/yard/{ticket}"),
+            &head,
+        ],
+    );
+    let mut kept = spec(JobKind::Review);
+    kept.ticket = ticket;
+    kept.head = Some(crate::types::CommitSha(head.clone()));
+    kept.lane.head_kept = true;
+    router.start("t-1-review-1000-4", &kept).unwrap();
+    let (order, _) = launched.recv().unwrap();
+    let mut worker = worker_config(&dir.0, "127.0.0.1:1", RIGHT);
+    worker.review = true;
+    worker.remote = Some(dir.0.join("remote").display().to_string());
+    let checkout = runner::Runner::new(worker)
+        .review_checkout(&order, order.review.as_ref().unwrap())
+        .unwrap();
+    assert_eq!(head_of(&checkout.worktree), head);
 }
 
 /// A host whose `capacity` refuses a harness is offered no job on it:
