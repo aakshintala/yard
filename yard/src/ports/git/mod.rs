@@ -562,7 +562,10 @@ pub trait Git {
     /// files, and amend `merge`, the merge commit, with it when it is the
     /// head, or, when commits sit above it, commit it on top of the head
     /// with [`RENUMBER_MESSAGE`] (t-802). The branch's migrations are those
-    /// at the head and not at `merge`'s second parent. A migration main has
+    /// at the head and not at the newest main merged on the first-parent
+    /// path above `merge`, or `merge`'s second parent when there is none.
+    /// Later merges on that path must already have been validated as main.
+    /// A migration main has
     /// is never renamed. `None`, with nothing changed, when no renumber is
     /// needed or one cannot be done mechanically: the worktree has
     /// uncommitted changes, a version does not read as the format, or a
