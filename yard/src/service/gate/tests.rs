@@ -1294,6 +1294,37 @@ fn a_global_pause_between_two_jobs_holds_the_second_until_resume() {
             },
         )
         .unwrap();
+    let check = store.new_job(run, ticket, JobKind::Check).unwrap();
+    let second = JobSpec {
+        ticket,
+        ..spec(JobKind::Check)
+    };
+    // A pause that arrives after the check takes its build slot must also
+    // hold the launch, and release the slot for another ticket.
+    let pause_at_start = |_: &mut JobSpec| {
+        store
+            .set_pause(&crate::store::Pause {
+                by: "owner".into(),
+                reason: None,
+                since: crate::types::Timestamp(0),
+            })
+            .unwrap();
+        Ok(())
+    };
+    assert!(matches!(
+        gated.start_filled(&check.key, &second, None, &pause_at_start),
+        Err(PortError::RateLimited {
+            held_by: HeldBy::Paused,
+            ..
+        })
+    ));
+    assert_eq!(jobs.running.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        slots.in_use(),
+        0,
+        "the paused check releases its build slot"
+    );
+    store.clear_pause().unwrap();
     store
         .set_pause(&crate::store::Pause {
             by: "owner".into(),
@@ -1302,11 +1333,6 @@ fn a_global_pause_between_two_jobs_holds_the_second_until_resume() {
         })
         .unwrap();
     repo_paused.set(true);
-    let check = store.new_job(run, ticket, JobKind::Check).unwrap();
-    let second = JobSpec {
-        ticket,
-        ..spec(JobKind::Check)
-    };
     match gated.start(&check.key, &second) {
         Err(PortError::RateLimited {
             held_by, message, ..
@@ -1330,6 +1356,45 @@ fn a_global_pause_between_two_jobs_holds_the_second_until_resume() {
         .start(&check.key, &second)
         .expect("resume lets the check start");
     assert_eq!(jobs.running.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_check_queued_for_a_build_slot_does_not_start_after_pause() {
+    let dir = crate::testing::TempDir::new("gate", "pause-queued");
+    let database = dir.path().join("yard.db");
+    let clock: Arc<dyn crate::ports::clock::Clock> = Arc::new(
+        crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1_000)),
+    );
+    let store = Store::open(&database, clock.clone()).unwrap();
+    let id = ticket(&store, "queued check", &[]).id;
+    store.claim(id, HOLDER, LEASE).unwrap();
+    let jobs = Held::default();
+    let slots = BuildSlots::new(1);
+    slots.reserve("full", None);
+    std::thread::scope(|scope| {
+        let task = scope.spawn(|| {
+            let connection = Store::open(&database, clock).unwrap();
+            gate(&jobs, &slots, &connection, FOREVER).start(
+                "check",
+                &JobSpec {
+                    ticket: id,
+                    ..spec(JobKind::Check)
+                },
+            )
+        });
+        slots.until(|taken| taken.queued == 1);
+        store.pause_as_owner("pause while queued").unwrap();
+        slots.free_key("full");
+        assert!(matches!(
+            task.join().unwrap(),
+            Err(PortError::RateLimited {
+                held_by: HeldBy::Paused,
+                ..
+            })
+        ));
+    });
+    assert_eq!(jobs.running.load(Ordering::SeqCst), 0);
+    assert_eq!(slots.in_use(), 0);
 }
 
 /// A repo paused while its build runs (settings.md, "A pause for one repo"):
