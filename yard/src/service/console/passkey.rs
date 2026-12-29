@@ -292,6 +292,16 @@ fn new_session_value() -> Result<String, Refusal> {
     Ok(base64url(&bytes))
 }
 
+/// Fixed passkey write routes, without their `/auth/` prefix.
+pub(super) const AUTH_ROUTES: [&str; 6] = [
+    "enrol/options",
+    "enrol",
+    "login/options",
+    "login",
+    "logout",
+    "challenge",
+];
+
 impl Console {
     fn webauthn(&self) -> Option<Webauthn> {
         // The service checked the config at start, so an error here is none.
@@ -620,15 +630,7 @@ impl Console {
         if route == "origin" {
             return self.origin(request.method);
         }
-        const ROUTES: [&str; 6] = [
-            "enrol/options",
-            "enrol",
-            "login/options",
-            "login",
-            "logout",
-            "challenge",
-        ];
-        if !ROUTES.contains(&route) {
+        if !AUTH_ROUTES.contains(&route) {
             return Answer::error(404, true);
         }
         if request.method != "POST" {

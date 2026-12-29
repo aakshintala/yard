@@ -1222,6 +1222,10 @@ impl Default for FakeGit {
 }
 
 impl Git for FakeGit {
+    fn job_worktree_path(&self, repo: &str, job: i64) -> Result<PathBuf, PortError> {
+        self.job_dir(repo, job)
+    }
+
     fn job_worktree(&self, repo: &str, job: i64, _base: &str) -> Result<Worktree, PortError> {
         self.fake_job_worktree(repo, job)
     }

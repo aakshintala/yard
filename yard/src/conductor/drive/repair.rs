@@ -318,20 +318,21 @@ impl Conductor<'_> {
         // starts, or the merge when nothing conflicts any more.
         if pending.rerooted && finished.is_none() && !running {
             let failed = pending.failed.clone();
+            let check_failed = pending.check_failed.clone();
             if !self.merge_main_before_rerun(
                 ticket.id,
                 Step::MergeMain,
                 worktree,
                 head,
                 failed.clone(),
-                Vec::new(),
+                check_failed.clone(),
             )? {
                 // The head holds main already, as when the stopped job had
                 // committed the merge: nothing is left to repair.
                 let event = Event::MainMergedBeforeRerun {
                     commit: head.clone(),
                     failed,
-                    check_failed: Vec::new(),
+                    check_failed,
                     carried: false,
                 };
                 self.append(ticket.id, &event)?;

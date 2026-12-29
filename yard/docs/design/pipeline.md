@@ -174,7 +174,7 @@ When a failure verdict is newer than the PR's checks, wait_ci may see only its s
 
 A merge made for a rerun is saved to the WIP ref before its head is recorded, so relocation can restore it before any later check or push (t-1293). If a relocation nevertheless returns to the original failed head, the recorded merge attempt still counts: the same failure goes to the fix, not another merge.
 
-The local check before the push has the same rule (contracts.md has the whole path of a failed check). On a branch that lacks main's head, a failed check merges main once and runs again, and what fails again on that merge goes to the repair with no second merge. A failed scan is named like a test, `scan:<name>`, from the line `<script>: failed: scan:<a> scan:<b>` that `repo-checks.sh` and `console/contract.sh` end with (t-1531, P-11557):
+The local check before the push has the same rule (contracts.md has the whole path of a failed check). On a branch that lacks main's head, a failed check merges main once and runs again, and what fails again on that merge goes to the repair with no second merge. This holds when the merge conflicts and needs a repair too: `merge.repair_started` carries the local failures through the repair, including when it starts over in a new worktree. A different failure may still merge main once. A failed scan is named like a test, `scan:<name>`, from the line `<script>: failed: scan:<a> scan:<b>` that `repo-checks.sh` and `console/contract.sh` end with (t-1531, P-11557):
 
 - When a scan and a test fail together, the same-head rerun runs the whole check, not just the named tests: a passing test-only rerun cannot clear the scan.
 - One scan of the same name failing again after the merge is a repeat, whatever the other scans do.
