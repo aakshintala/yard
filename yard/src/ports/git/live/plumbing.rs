@@ -1427,8 +1427,14 @@ impl LiveGit {
                 (true, true) if fs::symlink_metadata(dir.join(path)).is_err() => {}
                 (true, true) => {
                     let note = self.deleted_note(dir)?;
-                    let name =
-                        self.beside_name(dir, &["HEAD"], &beside, path, ".yard-saved-deleted")?;
+                    let name = self.beside_name(
+                        dir,
+                        &["HEAD"],
+                        &beside,
+                        path,
+                        ".yard-saved-deleted",
+                        true,
+                    )?;
                     beside.push((name, note));
                 }
                 (false, true) => {
@@ -1438,7 +1444,7 @@ impl LiveGit {
                         continue;
                     }
                     let name =
-                        self.beside_name(dir, &["HEAD", tree], &beside, path, ".yard-saved")?;
+                        self.beside_name(dir, &["HEAD", tree], &beside, path, ".yard-saved", true)?;
                     beside.push((name, blob));
                 }
             }
@@ -1465,6 +1471,7 @@ impl LiveGit {
         taken: &[(String, String)],
         path: &str,
         suffix: &str,
+        worktree: bool,
     ) -> Result<String, PortError> {
         let mut n = 0;
         loop {
@@ -1490,11 +1497,28 @@ impl LiveGit {
                         .strip_prefix(taken)
                         .is_some_and(|rest| rest.starts_with('/'))
             }) && !self.occupied(dir, at, &name)?
+                && !(worktree && Self::worktree_occupied(dir, &name)?)
             {
                 return Ok(name);
             }
             n += 1;
         }
+    }
+
+    /// A merge can put paths in the worktree that neither tree contains.
+    fn worktree_occupied(dir: &Path, path: &str) -> Result<bool, PortError> {
+        let mut prefix = dir.to_path_buf();
+        let mut parts = path.split('/').peekable();
+        while let Some(part) = parts.next() {
+            prefix.push(part);
+            match fs::symlink_metadata(&prefix) {
+                Ok(metadata) if parts.peek().is_none() || !metadata.is_dir() => return Ok(true),
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(error) => return Err(failed(format!("{}: {error}", prefix.display()))),
+            }
+        }
+        Ok(false)
     }
 
     /// The blob of the note kept where the save deleted a file that the head
@@ -1561,7 +1585,8 @@ impl LiveGit {
                 Some(saved) => (".yard-saved", saved),
                 None => (".yard-saved-deleted", self.deleted_note(dir)?),
             };
-            let target = self.beside_name(dir, &[&tree, onto, save], &beside, path, suffix)?;
+            let target =
+                self.beside_name(dir, &[&tree, onto, save], &beside, path, suffix, false)?;
             beside.push((target, blob));
         }
         if beside.is_empty() {

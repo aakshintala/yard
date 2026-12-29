@@ -578,10 +578,24 @@ fn merge_repair_avoids_workflow_sidecar_added_by_main() {
     sandbox.push_to_main("sidecar", sidecar, "main sidecar\n");
     sandbox.push_to_main("second", workflow, "main\n");
     let worktree = locate_wip(&sandbox);
-    assert!(matches!(sandbox.git.merge_main(&worktree), Ok(MergeMain::Conflict { .. })));
+    assert!(matches!(
+        sandbox.git.merge_main(&worktree),
+        Ok(MergeMain::Conflict { .. })
+    ));
     sandbox.git.restore_saved(&worktree).unwrap();
-    assert_eq!(fs::read(worktree.path.join(sidecar)).unwrap(), b"main sidecar\n");
-    assert_eq!(fs::read(worktree.path.join(".github/yard-saved-workflows.1/app.yml.yard-saved")).unwrap(), b"saved\n");
+    assert_eq!(
+        fs::read(worktree.path.join(sidecar)).unwrap(),
+        b"main sidecar\n"
+    );
+    assert_eq!(
+        fs::read(
+            worktree
+                .path
+                .join(".github/yard-saved-workflows.1/app.yml.yard-saved")
+        )
+        .unwrap(),
+        b"saved\n"
+    );
 }
 
 #[test]
