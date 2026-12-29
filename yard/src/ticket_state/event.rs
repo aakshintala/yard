@@ -25,6 +25,10 @@ use crate::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, ReviewId,
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MainRedSnapshot {
     pub head: Option<CommitSha>,
+    /// Whether main was green when the wait began; older snapshots read as
+    /// not green, so a green read can release them once.
+    #[serde(default)]
+    pub green: bool,
     pub runs: Vec<(CommitSha, Option<i64>, Vec<RunAttempt>)>,
 }
 

@@ -815,7 +815,9 @@ impl Conductor<'_> {
         let Some(runs) = self.finished_red(ticket)? else {
             return Ok(None);
         };
-        let head = self.main_state(ticket)?.head;
+        let reading = self.main_state(ticket)?;
+        let head = reading.head;
+        let green = reading.ci == BaseCi::Green;
         let mut runs: Vec<_> = runs
             .into_iter()
             .map(|run| {
@@ -827,7 +829,7 @@ impl Conductor<'_> {
             })
             .collect();
         runs.sort_by(|a, b| a.0.0.cmp(&b.0.0).then(a.1.cmp(&b.1)));
-        Ok(Some(MainRedSnapshot { head, runs }))
+        Ok(Some(MainRedSnapshot { head, green, runs }))
     }
 
     /// The `check.main_red` of a check on `commit` that failed `tests`.
@@ -887,13 +889,18 @@ impl Conductor<'_> {
                 || ((checks.is_empty() || checks.contains(&f.check))
                     && (tests.is_empty() || f.tests.is_empty()))
         });
-        if failures.is_empty()
-            && !original.is_empty()
-            && facts.main_red_snapshot.is_some()
-            && self.main_state(ticket)?.ci != BaseCi::Green
-            && self.main_red_snapshot(ticket)? == facts.main_red_snapshot
-        {
-            failures = original;
+        if failures.is_empty() && !original.is_empty() {
+            let unchanged = match (&facts.main_red_snapshot, self.main_red_snapshot(ticket)?) {
+                (Some(before), Some(now)) => {
+                    before.head == now.head
+                        && before.runs == now.runs
+                        && (before.green || !now.green)
+                }
+                _ => false,
+            };
+            if unchanged {
+                failures = original;
+            }
         }
         let Some(first) = failures.first() else {
             return Ok(None);
