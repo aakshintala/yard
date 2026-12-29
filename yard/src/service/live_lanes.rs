@@ -15,9 +15,9 @@ use crate::ports::git::remote::RemoteGit;
 use crate::ports::github::live::TokenCache;
 use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::github::{BaseCi, Check, GitHub};
-use crate::ports::job_runner::JobRunner;
 use crate::ports::job_runner::live::LiveJobRunner;
 use crate::ports::job_runner::remote::{LaneToken, RemoteJobRunner, ReviewRouter, Workers};
+use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
 use crate::store::{EventRow, Store, StoreError};
 use crate::types::TicketId;
 
@@ -51,6 +51,46 @@ impl Lanes for LiveLanes {
         // again, and a job already running keeps what it started with
         // (`docs/design/settings.md`).
         self.pass_through(ticket, shared, None, &|jobs| Box::new(jobs))
+    }
+
+    fn free_ended_checks(&self, shared: &Shared) -> Result<(), ServiceError> {
+        let config = self.config.get();
+        let held = |host: &&String| !shared.slots(host).numbers().is_empty();
+        let hosts: Vec<&String> = config.hosts.keys().filter(held).collect();
+        if hosts.is_empty() {
+            return Ok(());
+        }
+        let store = Store::open(&config.database, Arc::new(SystemClock))?;
+        let running = shared.lock().running.clone();
+        for host in hosts {
+            let slots = shared.slots(host);
+            for job in store.unfinished_jobs_placed_on(host)? {
+                let Some(handle) = job.handle.map(JobHandle) else {
+                    continue;
+                };
+                if job.kind != JobKind::Check
+                    || running.contains(&job.ticket)
+                    || !slots.holds_build(&job.key)
+                {
+                    continue;
+                }
+                let repo = store.ticket(job.ticket)?.repo;
+                if !config.repos.contains_key(&repo) {
+                    continue;
+                }
+                let freed = live_ports(&config, &self.yard, Some(&repo), &self.tokens)
+                    .map_err(ConductorError::from)
+                    .and_then(|live| {
+                        let jobs = self.jobs(host, live.jobs)?;
+                        Ok(slots.free_ended_check(&*jobs, &job.key, &handle)?)
+                    });
+                // One host or check that cannot be read holds back no other.
+                if let Err(error) = freed {
+                    eprintln!("yardd: reading whether check {} ended: {error}", job.key);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn stop_jobs(
@@ -462,20 +502,31 @@ impl Lanes for LiveLanes {
             role_of: Box::new(move |key| roles.role_of_job(key).map_err(failed)),
         });
         // A `--slot` helper runs on the host it was placed on, so every call
-        // about it goes there (harness.md, section 1).
+        // about it goes there (harness.md, section 1). An edit job runs on
+        // the service host, whose worker's account owns its worktree
+        // (harness.md, Edit mode).
         let store =
             Store::open_configured(&self.config.get(), Arc::new(SystemClock)).map_err(failed)?;
         let helpers = store.running_slot_helpers().map_err(failed)?;
-        if helpers.is_empty() {
+        let service_host = &config.service.host;
+        if helpers.is_empty() && !config.remote(service_host) {
             return Ok(home);
         }
         let mut placed = Vec::new();
         for helper in helpers {
             placed.push((helper.key, runner(&helper.host)?));
         }
+        let edits = match config.remote(service_host) {
+            true => Some(crate::ports::job_runner::placed::EditRoute {
+                is_edit: Box::new(move |key| store.is_edit_job(key).map_err(failed)),
+                runner: runner(service_host)?,
+            }),
+            false => None,
+        };
         Ok(Box::new(crate::ports::job_runner::placed::PlacedRouter {
             home,
             placed,
+            edits,
         }))
     }
 

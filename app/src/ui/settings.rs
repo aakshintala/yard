@@ -1235,6 +1235,7 @@ pub(super) mod tests {
         click(&mut rt, "passkey-remove");
         assert!(fake.written().is_empty());
         assert!(texts(&rt).contains(&"Your only passkey cannot be removed".to_owned()));
+        assert!(!texts(&rt).iter().any(|t| t.contains("Other devices may need Yard opened")));
     }
 
     #[test]

@@ -1059,12 +1059,14 @@ impl Serving {
         open.into_iter().find(|c| c.name == name)
     }
 
-    /// yardd's posts to the coordinator.
+    /// yardd's posts to the configured host-alert role.
     fn alerts(&self) -> Vec<crate::store::Post> {
         let posts = self.rig.store.posts_since(Timestamp(0)).unwrap();
         posts
             .into_iter()
-            .filter(|p| p.sender == "yardd" && p.addressee == "coordinator")
+            .filter(|p| {
+                p.sender == "yardd" && p.addressee == self.rig.dispatcher.config.alerts.host.first()
+            })
             .collect()
     }
 }

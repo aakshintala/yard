@@ -88,7 +88,7 @@ pub(super) fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
     if let Some(s) = second {
         let quiet = MarkdownStyle::from_kit(k).body_font(k.ty.small).text(k.c.text_muted);
         let s = links::link(&s, &known(t, d));
-        let s = crate::ui::tables::build_styled(links::drawn(&s), &s, quiet, k);
+        let s = crate::ui::tables::build_styled(links::drawn(&s), &s, quiet, crate::ui::code::Doc::new(format!("{}-since", t.id)), k);
         let s = crate::ui::theme::select_tree(s, k);
         words = words.child(el().key("ticket-since").w_full().min_w(0.0).child(s));
     }

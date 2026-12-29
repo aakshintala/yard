@@ -711,11 +711,13 @@ impl Conductor<'_> {
             });
         };
         let run = self.store.start_run(id, &self.host)?;
-        let result = self.drive(&ticket, run);
+        // The last read of the PR, so keeping the conditions reads it no more.
+        let mut read = None;
+        let result = self.drive(&ticket, run, &mut read);
         // A failure to keep the conditions is not the pass failing: the next
         // pass keeps them again.
         if let Ok(report) = &result
-            && let Err(error) = self.track_conditions(&ticket, &report.outcome)
+            && let Err(error) = self.track_conditions(&ticket, &report.outcome, read)
         {
             eprintln!("yardd: conditions of {id}: {error}");
         }
@@ -726,7 +728,12 @@ impl Conductor<'_> {
         result
     }
 
-    fn drive(&self, ticket: &Ticket, run: RunId) -> Result<Report, ConductorError> {
+    fn drive(
+        &self,
+        ticket: &Ticket,
+        run: RunId,
+        last_read: &mut Option<PrRead>,
+    ) -> Result<Report, ConductorError> {
         let mut alerts = Vec::new();
         // Whether this pass has found the worktree where the record has it.
         let mut located = false;
@@ -762,6 +769,7 @@ impl Conductor<'_> {
                 }
                 Err(error) => return Err(error.into()),
             };
+            last_read.clone_from(&pr);
             // A stale head is judged against the worktree's history, which
             // may not be where the record has it: find it, or re-root it
             // from the pushed branch, before git is asked anything there.
@@ -835,14 +843,65 @@ impl Conductor<'_> {
                 } => match self.overlap_holds(ticket.id, step)? {
                     Some(position) => position,
                     None if step == Step::WaitCi => {
-                        match self.park_ci_missing(ticket.id, &facts, mergeable)? {
-                            Some(report) => {
+                        match self.park_ci_missing(ticket, &facts, mergeable, &mut located) {
+                            Ok((Some(report), _)) => {
                                 return Ok(Report {
                                     outcome: Outcome::Park(report),
                                     alerts,
                                 });
                             }
-                            None => derived.position,
+                            Ok((None, true)) => Position::Run(Step::MergeMain),
+                            Ok((None, false)) => derived.position,
+                            Err(Halt::Superseded) => continue,
+                            Err(Halt::Park(report)) => Position::Park(report),
+                            Err(Halt::Parked(report)) => {
+                                return Ok(Report {
+                                    outcome: Outcome::Park(report),
+                                    alerts,
+                                });
+                            }
+                            Err(Halt::Wait(step, on)) => {
+                                return Ok(Report {
+                                    outcome: Outcome::Wait { step, on },
+                                    alerts,
+                                });
+                            }
+                            Err(Halt::Error(ConductorError::Port(PortError::HostDown {
+                                host,
+                            }))) => {
+                                return Ok(Report {
+                                    outcome: Outcome::Wait {
+                                        step,
+                                        on: Wait::HostDown(host),
+                                    },
+                                    alerts,
+                                });
+                            }
+                            Err(Halt::Error(ConductorError::Port(PortError::NoTools { host }))) => {
+                                return Ok(Report {
+                                    outcome: Outcome::Wait {
+                                        step,
+                                        on: Wait::NoTools(host),
+                                    },
+                                    alerts,
+                                });
+                            }
+                            Err(Halt::Error(ConductorError::Port(PortError::RateLimited {
+                                port,
+                                wait,
+                                held_by,
+                                ..
+                            }))) => {
+                                return Ok(Report {
+                                    outcome: Outcome::Wait {
+                                        step,
+                                        on: limited(port, wait, held_by),
+                                    },
+                                    alerts,
+                                });
+                            }
+                            Err(Halt::Error(error)) => return Err(error),
+                            Err(Halt::Running) => return Err(NO_MEMBER),
                         }
                     }
                     None => derived.position,
@@ -906,7 +965,7 @@ impl Conductor<'_> {
                         .and_then(|moved| match moved {
                             true => Ok(true),
                             false => self
-                                .host_checks(ticket, run, &facts, Step::WaitCi)
+                                .host_checks(ticket, run, &facts, Step::WaitCi, pr.as_ref())
                                 .map(|()| false),
                         }) {
                         Ok(true) => continue,

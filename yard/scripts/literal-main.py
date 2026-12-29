@@ -15,6 +15,7 @@ ALLOWED = (
     ("cli/live.rs", 'base_branch: "main".to_string()', "default without a repo"),
     ("worker/config.rs", 'base_branch: "main".to_string()', "order supplies branch"),
     ("service/workers.rs", 'base_branch: "main".to_string()', "unread on removal"),
+    ("conductor/drive/steps.rs", 'start.payload["main"]', "event payload key"),
     ("store/search.rs", '*db != "main"', "SQLite database"),
     ("store/work.rs", 'context.database_name == Some("main")', "SQLite database"),
     ("store/work.rs", 'c"main",', "SQLite database"),
@@ -26,7 +27,7 @@ ALLOWED = (
     ("config/routes.rs", '"main" => return Some(of_repo(&self.main,', "config key"),
     ("service/console/activity.rs", 'yardd(change.at, "main"', "activity label"),
     ("service/console/activity.rs", '(HOLD_PASSED, "main", false)', "activity label"),
-    ("store/commitments.rs", '(Some("main"), (Some("green")', "trigger word"),
+    ("store/commitments/trigger.rs", '(Some("main"), (Some("green")', "trigger word"),
 )
 
 

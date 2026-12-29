@@ -4,13 +4,16 @@
 //!
 //! The check stands after the last word, or on a line of its own after a block.
 
+use std::collections::HashSet;
+
 use rune::{El, InlineBox, icon, row, text};
 use rune_kit::markdown::{Block, Dialect, parse_with};
 use rune_kit::{InlineBoxItem, InlineDecorations, Kit, Markdown, TextRole};
 
 use super::{Read, Thread, hm, toggle};
-use crate::client::thread::Post;
-use crate::ui::{State, cards, home};
+use crate::client::thread::{PickedUp, Post};
+use crate::ui::code::Doc;
+use crate::ui::{State, cards, home, tables};
 
 /// What stands in the source for the tick until the Markdown's text hook draws it there: the
 /// first private-use character the post does not carry, so the post's own text is never taken
@@ -30,15 +33,89 @@ const GAP: f32 = 0.28;
 
 /// What the tick says: "Sent" while it is grey, and once every role has it (blue), who picked
 /// the post up and when, one line per role: the state that chooses the colour chooses the words.
-pub(crate) fn label(p: &Post) -> String {
-    if !p.picked_up_by_all || p.picked_up.is_empty() {
+fn words(picked_up: &[PickedUp], by_all: bool) -> String {
+    if !by_all || picked_up.is_empty() {
         return "Sent".to_owned();
     }
-    p.picked_up
+    picked_up
         .iter()
         .map(|u| format!("Picked up by {}, {}", home::name(&u.role), hm(u.at)))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The screen a tick is drawn on, which holds whether its words are open.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum On {
+    Thread(u64),
+    Channel,
+}
+
+/// One post's tick: in an open thread, on a channel's entry, or on a Direct message.
+pub(crate) struct Tick {
+    on: On,
+    post: u64,
+    by_all: bool,
+    said: String,
+}
+
+impl Tick {
+    pub(crate) fn new(on: On, post: u64, picked_up: &[PickedUp], by_all: bool) -> Tick {
+        let said = words(picked_up, by_all);
+        Tick { on, post, by_all, said }
+    }
+
+    /// The tick of `p`, when it carries one.
+    pub(crate) fn of(on: On, p: &Post) -> Option<Tick> {
+        carries(p).then(|| Tick::new(on, p.id, &p.picked_up, p.picked_up_by_all))
+    }
+
+    /// The tick as a bare mark, to stand in a row of its own making (a folded question's answer).
+    pub(crate) fn glyph(&self, k: &Kit) -> El {
+        let glyph = icon(k.glyph.check, k.ty.body.size * X_HEIGHT).color(ink(self.by_all, k));
+        mark(self.on, self.post, &self.said, glyph)
+    }
+
+    /// The tick on a line of its own, at its start, after a post that ends in a block that is not
+    /// text, or in an image file.
+    pub(crate) fn own_line(&self, k: &Kit) -> El {
+        row().w_full().child(self.glyph(k))
+    }
+
+    /// The tick's words under the post, while a long press holds them open.
+    pub(crate) fn said(&self, open: &HashSet<u64>, k: &Kit) -> Option<El> {
+        open.contains(&self.post).then(|| {
+            text(self.said.clone())
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap()
+                .key(format!("tick-said-{}", self.post))
+        })
+    }
+}
+
+/// The Markdown `md` makes of `shown`, with `tick` after its last word unless an image follows
+/// the text (`image`); and whether it went there. When it did not, it goes on [`Tick::own_line`].
+pub(in crate::ui) fn drawn(
+    shown: String,
+    tick: Option<&Tick>,
+    image: bool,
+    doc: Doc,
+    k: &Kit,
+    md: impl FnOnce(&str) -> Markdown,
+) -> (El, bool) {
+    let ticked = tick
+        .filter(|_| !image)
+        .and_then(|t| after_last_word(&shown).map(|placed| (t, placed)));
+    let (built, inline) = match ticked {
+        Some((tick, (shown, mark))) => {
+            let keep = !tables::fitted(&shown);
+            let md = hook(md(&shown), tick, k, mark, keep);
+            (tables::build_hooked(md, &shown, doc, k), true)
+        }
+        None => (tables::build(md(&shown), &shown, doc, k), false),
+    };
+    (built, inline)
 }
 
 /// Whether the post carries a tick: the owner's own posts do.
@@ -88,9 +165,9 @@ fn ends_in_mark(blocks: &[Block], mark: char) -> bool {
 /// width along as its own padding.
 /// With `keep` false the hook has no key, so the library builds the table rows every frame
 /// (ui/tables.rs).
-pub(crate) fn hook(md: Markdown, t: &Thread, p: &Post, k: &Kit, mark: char, keep: bool) -> Markdown {
-    let (thread, post, glyph, ink, said) = (t.id, p.id, k.glyph.check, ink(p, k), label(p));
-    let key = (post, mark, p.picked_up_by_all, said.clone(), [ink.r, ink.g, ink.b, ink.a].map(f32::to_bits));
+fn hook(md: Markdown, t: &Tick, k: &Kit, mark: char, keep: bool) -> Markdown {
+    let (on, post, glyph, ink, said) = (t.on, t.post, k.glyph.check, ink(t.by_all, k), t.said.clone());
+    let key = (post, mark, t.by_all, said.clone(), [ink.r, ink.g, ink.b, ink.a].map(f32::to_bits));
     let md = md.on_inline_text(move |ctx, content| {
         let Some(at) = content.rfind(mark) else {
             return InlineDecorations::new();
@@ -98,7 +175,7 @@ pub(crate) fn hook(md: Markdown, t: &Thread, p: &Post, k: &Kit, mark: char, keep
         let start = at - NBSP.len_utf8();
         let size = ctx.font().size * X_HEIGHT;
         let gap = ctx.font().size * GAP;
-        let tick = row().pl(gap).child(self::mark(thread, post, &said, icon(glyph, size).color(ink)));
+        let tick = row().pl(gap).child(self::mark(on, post, &said, icon(glyph, size).color(ink)));
         InlineDecorations::new().with_inline_box(
             InlineBoxItem::replace(start..at + mark.len_utf8(), InlineBox::new(size + gap, size), tick)
                 .copy_replaced(false)
@@ -112,63 +189,49 @@ pub(crate) fn hook(md: Markdown, t: &Thread, p: &Post, k: &Kit, mark: char, keep
     }
 }
 
-/// The tick as a bare mark, to stand in a row of its own making (a folded question's answer).
-pub(crate) fn glyph(t: &Thread, p: &Post, k: &Kit) -> El {
-    mark(t.id, p.id, &label(p), icon(k.glyph.check, k.ty.body.size * X_HEIGHT).color(ink(p, k)))
-}
-
-/// The tick on a line of its own, at its start, after a post that ends in a block that is not
-/// text, or in an image file.
-pub(crate) fn own_line(t: &Thread, p: &Post, k: &Kit) -> El {
-    row().w_full().child(glyph(t, p, k))
-}
-
-/// The tick's words under the post, while a long press holds them open.
-pub(crate) fn said(t: &Thread, p: &Post, k: &Kit) -> Option<El> {
-    t.ticks.contains(&p.id).then(|| {
-        text(label(p))
-            .font(k.ty.small)
-            .color(k.c.text_muted)
-            .wrap()
-            .key(format!("tick-said-{}", p.id))
-    })
-}
-
 /// The words of the ticks a post draws under it: its own, and the one on an owner's answer
 /// folded into its question card, which has no post to draw them under.
 pub(crate) fn saids(t: &Thread, p: &Post, k: &Kit) -> Vec<El> {
     let folded = match (&t.read, &p.question) {
         (Read::Ready(thread), Some(q)) => cards::answer_of(p, q, &thread.posts)
             .filter(|a| a.opt.is_some() && a.post.sender == "owner")
-            .and_then(|a| said(t, a.post, k)),
+            .and_then(|a| Tick::of(On::Thread(t.id), a.post)?.said(&t.ticks, k)),
         _ => None,
     };
-    said(t, p, k).into_iter().chain(folded).collect()
+    let own = Tick::of(On::Thread(t.id), p).and_then(|tick| tick.said(&t.ticks, k));
+    own.into_iter().chain(folded).collect()
 }
 
 /// Whether a key is a tick the drawings keep: the posts the thread-tick screens and tests draw.
 #[cfg(test)]
 pub(crate) fn is_tick(key: &str) -> bool {
-    ["tick-10", "tick-13", "tick-801", "tick-802", "tick-803", "tick-804", "tick-805", "tick-810"].contains(&key)
+    [
+        "tick-10", "tick-13", "tick-30", "tick-70", "tick-75", "tick-80", "tick-85", "tick-90",
+        "tick-91", "tick-92", "tick-100", "tick-101", "tick-102", "tick-103", "tick-801",
+        "tick-802", "tick-803", "tick-804", "tick-805", "tick-810",
+    ]
+    .contains(&key)
 }
 
 /// Grey while stored, blue once picked up by all: the same mark, so nothing moves.
-fn ink(p: &Post, k: &Kit) -> rune::Color {
-    if p.picked_up_by_all {
+fn ink(by_all: bool, k: &Kit) -> rune::Color {
+    if by_all {
         k.role_color(TextRole::Link)
     } else {
         k.c.text_muted
     }
 }
 
-fn mark(thread: u64, post: u64, said: &str, glyph: El) -> El {
-    let open = toggle(|t| &mut t.ticks, thread, post);
+fn mark(on: On, post: u64, said: &str, glyph: El) -> El {
     glyph
         .key(format!("tick-{post}"))
         .role("image")
         .label(said)
         .help(said)
-        .on_long_press(move |st: &mut State, _, _| open(st))
+        .on_long_press(move |st: &mut State, _, _| match on {
+            On::Thread(thread) => toggle(|t| &mut t.ticks, thread, post)(st),
+            On::Channel => crate::ui::channel::toggle_tick(st, post),
+        })
 }
 
 #[cfg(test)]
