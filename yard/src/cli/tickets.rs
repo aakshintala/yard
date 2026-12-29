@@ -823,6 +823,7 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
             format!("no tools version is installed on {host} yet: run `yard tools deploy <sha>`")
         }
         Wait::Lane => "its merge wait ended: it waits for a free lane".to_string(),
+        Wait::Moving => "its host's own work waits: it is to move".to_string(),
         Wait::PassRunning => "another pass over the ticket is running on this host".to_string(),
         Wait::CiHistoryRead => {
             "the CI failure's git history could not be read; retrying".to_string()

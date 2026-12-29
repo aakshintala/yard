@@ -227,6 +227,11 @@ impl Conductor<'_> {
         host_check: Option<&str>,
     ) -> Result<Option<Box<Running>>, Halt> {
         let now = member.is_some() || (step == Step::Merge && spec.kind == JobKind::Check);
+        if let Some(others) = self.others
+            && others.yields(spec.ticket)?
+        {
+            return Err(Halt::Wait(step, Wait::Moving));
+        }
         let turn = self.continue_slot_wait(step, spec, now)?;
         let kind = spec.kind;
         let node = member.filter(|_| matches!(kind, JobKind::Review | JobKind::Behaviour));

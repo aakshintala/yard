@@ -91,7 +91,7 @@ A host that takes unmarked work (`only_marked = false`) serves its marked ticket
 
 ### Ordinary work on a host with work of its own
 
-On a host named by any repo's `host_checks`, or whose kind any repo's `host_for_label` names, an ordinary ticket is one neither marked for that host nor labelled for its kind. While the host has work of its own of at least the ordinary ticket's effective priority, do not place the ordinary ticket there or move it there after a lane, job or build-slot wait. An effective-urgent ticket and a red main's fix are exempt. A ticket already placed there is unchanged.
+On a host named by any repo's `host_checks`, or whose kind any repo's `host_for_label` names, an ordinary ticket is one neither marked for that host nor labelled for its kind. While the host has work of its own of at least the ordinary ticket's effective priority, do not place the ordinary ticket there or move it there after a lane, job or build-slot wait. An effective-urgent ticket and a red main's fix are exempt. A ticket already placed there moves off before its next job or check once that work waits (parks.md section 3, Moved for a host's own work).
 
 Work of its own means a ticket marked or labelled for it that is ready, waiting for a lane, job slot or build slot there, or running a job or check there; or a host check running there or waiting for a build slot there. A parked, held, blocked, CI-waiting or merge-waiting ticket does not count. A ticket kept off the host with no other host free says so in its wait detail. With no such work, ordinary tickets use its lanes and build slots as before; no build slot is kept empty by this rule. Other hosts are unchanged.
 

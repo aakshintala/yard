@@ -33,6 +33,12 @@ pub trait OtherHosts {
         run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
     ) -> Result<(), PortError>;
 
+    /// Whether `ticket` is to start no further job where it is placed, so
+    /// that `yardd` can move it.
+    fn yields(&self, _ticket: TicketId) -> Result<bool, StoreError> {
+        Ok(false)
+    }
+
     /// Whether `host` is in the fleet, connected or not.
     fn in_fleet(&self, _host: &str) -> bool {
         true
@@ -175,6 +181,10 @@ impl Conductor<'_> {
                     step,
                 }));
             };
+            // A ticket that is to move starts no check either.
+            if others.yields(ticket.id)? {
+                return Err(Halt::Wait(step, Wait::Moving));
+            }
             // The check is work: the ticket counts before any of it starts.
             if !self.takes_lane_back().map_err(Halt::Error)? {
                 return Err(Halt::Wait(step, Wait::Lane));

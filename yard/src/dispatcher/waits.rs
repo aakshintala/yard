@@ -685,6 +685,8 @@ pub(crate) fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Wai
             .on(host.clone())
             .cause("full"),
         Wait::NoTools(on_host) => Waiting::new(Reason::NoTools).on(on_host.clone()),
+        // `record_wait` writes no row for it.
+        Wait::Moving => Waiting::new(Reason::Backoff),
         Wait::Lane => Waiting::new(Reason::Merge).cause(HOLD_OVER).holding(false),
         Wait::PassRunning | Wait::Fenced => Waiting::new(Reason::Pass),
         Wait::NoModel(why) => Waiting::new(Reason::NoModel).detail(why.clone()),

@@ -197,16 +197,19 @@ impl Store {
     /// transaction, with no post (console-api.md, What `yardd` posts).
     /// Work the record does not show saved is never given up:
     /// [`LaneMove::NoSave`], and nothing is written.
-    pub(crate) fn move_after_lane_wait(
+    /// `why` names which of `yardd`'s rules moves it.
+    pub(crate) fn move_off(
         &self,
         ticket: TicketId,
         from: &str,
         to: &str,
+        why: MoveWhy,
     ) -> Result<LaneMove, StoreError> {
-        self.move_ticket(ticket, from, to, YARDD, Mover::LaneWait { dry: false })
+        let mover = Mover::LaneWait { why, dry: false };
+        self.move_ticket(ticket, from, to, YARDD, mover)
     }
 
-    /// Whether [`Store::move_after_lane_wait`] would give no work up for
+    /// Whether [`Store::move_off`] would give no work up for
     /// `ticket`: [`LaneMove::Ready`], or [`LaneMove::NoSave`]. Writes nothing,
     /// so the dispatcher can say why a ticket stays before any host is chosen.
     pub(crate) fn lane_move_saved(
@@ -214,7 +217,8 @@ impl Store {
         ticket: TicketId,
         from: &str,
     ) -> Result<LaneMove, StoreError> {
-        let mover = Mover::LaneWait { dry: true };
+        let why = MoveWhy::LaneWait;
+        let mover = Mover::LaneWait { why, dry: true };
         self.move_ticket(ticket, from, "", YARDD, mover)
     }
 
@@ -335,8 +339,11 @@ impl Store {
         self.conn
             .execute("DELETE FROM claims WHERE ticket_id = ?1", [ticket.0])?;
         let mut payload = serde_json::json!({ "from": from, "to": to, "by": by, "saved": saved });
-        if let Mover::LaneWait { .. } = mover {
-            payload["why"] = serde_json::json!("lane_wait");
+        if let Mover::LaneWait { why, .. } = mover {
+            payload["why"] = serde_json::json!(match why {
+                MoveWhy::LaneWait => "lane_wait",
+                MoveWhy::OwnWork => "own_work",
+            });
         }
         let saved_after_last = events
             .iter()
@@ -362,14 +369,24 @@ impl Store {
     }
 }
 
-/// Who moves a placed ticket: a role's mark, or `yardd` after a lane wait.
+/// Why `yardd` moves a placed ticket.
+#[derive(Debug, Clone, Copy)]
+pub enum MoveWhy {
+    /// It waited for a lane or a job slot.
+    LaneWait,
+    /// Its host's own work waits.
+    OwnWork,
+}
+
+/// Who moves a placed ticket: a role's mark, or `yardd` for one of
+/// [`MoveWhy`].
 #[derive(Debug, Clone, Copy)]
 enum Mover {
     Mark { from_branch: bool },
-    LaneWait { dry: bool },
+    LaneWait { why: MoveWhy, dry: bool },
 }
 
-/// What [`Store::move_after_lane_wait`] did.
+/// What [`Store::move_off`] did.
 #[derive(Debug)]
 pub enum LaneMove {
     /// Moved: the `placement.moved` row.

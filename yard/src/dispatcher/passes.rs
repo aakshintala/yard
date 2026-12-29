@@ -516,7 +516,7 @@ fn record_wait(
         Ok(Report {
             outcome:
                 Outcome::Wait {
-                    on: Wait::PassRunning | Wait::Lane,
+                    on: Wait::PassRunning | Wait::Lane | Wait::Moving,
                     ..
                 }
                 | Outcome::Park(_),

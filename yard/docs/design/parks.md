@@ -342,6 +342,17 @@ Rejected:
 - A cap on open pull requests. The waiting is for lanes, not caused by how many pull requests are open, and a cap also stops work a free host could do.
 - Moving at the unpark, with no wait. A move costs about 5 minutes of check, and the old host's lane may free sooner than that.
 
+Moved for a host's own work (t-2908). Ordinary tickets already on a host with work of its own would otherwise keep taking its lanes and build slots for every later fix and check. "Ordinary", "work of its own" and the hosts covered are as in order.md section 3, "Ordinary work on a host with work of its own":
+
+| Rule | Detail |
+|---|---|
+| When | A covered host has work of its own of at least the ticket's effective priority waiting for a lane, job slot or build slot (a host check's included). Work only running or ready does not move anyone. There is no wait: `service.lane_wait_move_secs` sets no delay here, though 0, which turns moves by `yardd` off, turns this off too, as does a launch pause |
+| Which tickets | An open ordinary ticket placed there, claimed or ready, with no host mark, not parked, held or blocked, and with no active build-slot wait of its own. An effective-urgent ticket and a red main's fix are not moved |
+| When it moves | Before its next job or check. A running job or check is never stopped: the ticket's pass starts nothing after it, and a later tick moves the ticket |
+| Where it goes, saved work | As for a lane wait above: only to a host that would take it now, and only when no work would be given up. With no such host, or no save, it stays and carries on |
+| What is written | As for a lane wait, with `why: "own_work"` |
+| Moving back | Not while the host has work of its own: order.md section 3 keeps ordinary tickets from being placed or moved there |
+
 UNVERIFIED: that an installation token with `contents` write may push to a ref under `refs/yard/`, and that no workflow starts for it. No ruleset can target such a ref, and a workflow whose `push` trigger filters on `branches` cannot match it; a workflow with a bare `on: push` is the open case. Both are settled by hand on the scratch repo before the rule is relied on: push a saved ref with the token, list it with `git/matching-refs/yard/wip/`, and find no run for its commit.
 
 Not yet done: the by-hand check above. The build of the saved ref could not run it, because it needs the agents App's installation token. The code saves to the ref, and a worktree made with no local branch starts from it; until this check passes, neither has run against GitHub.

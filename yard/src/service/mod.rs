@@ -303,6 +303,11 @@ pub struct State {
     /// ticket's start does. Memory only.
     #[serde(skip)]
     pub(crate) harness_resumed: BTreeSet<TicketId>,
+    /// Tickets running where their host's own work waits, which another host
+    /// would take: each pass starts no further job, so the dispatcher can
+    /// move it (parks.md section 3). Set by each tick. Memory only.
+    #[serde(skip)]
+    pub(crate) yielding: BTreeSet<TicketId>,
     /// The repos with a ticket waiting for a lane, each with a host it could
     /// start on: a repo's
     /// held lanes on a host are lent while it is not here for that host

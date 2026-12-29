@@ -1,8 +1,9 @@
 //! Moving a placed ticket to a free host after a long wait for a lane or
-//! a job slot (parks.md section 3, "Moved after a lane wait").
+//! a job slot (parks.md section 3, "Moved after a lane wait"), and off a
+//! host whose own work waits ("Moved for a host's own work").
 
 use super::*;
-use crate::store::LaneMove;
+use crate::store::{LaneMove, MoveWhy};
 
 /// The wait row's `detail` of a ticket a move would give work up for.
 pub(crate) const NO_SAVE: &str = "not moved: no save after the last job";
@@ -35,6 +36,81 @@ struct Gate {
 }
 
 impl Dispatcher {
+    /// Move every ordinary ticket placed on a host whose own work waits,
+    /// before its next job or check. One whose pass is running or has a job
+    /// is noted in `yielding`: its pass stops before starting another, and a
+    /// later tick moves it. One no other host takes now is left to go on.
+    pub(super) fn move_for_own_work(&mut self) -> Result<(), StoreError> {
+        self.shared.lock().yielding.clear();
+        if self.config.service.lane_wait_move_secs == 0 || self.shared.lock().paused {
+            return Ok(());
+        }
+        let mut plan: Option<Plan> = None;
+        let hosts: Vec<String> = self.config.host_order().into_iter().cloned().collect();
+        for from in &hosts {
+            // Claimed there, or ready to be claimed there again, as after
+            // an unpark: `stays_movable` keeps only those placed there.
+            let mut there: BTreeSet<_> = self.store.held_by(&holder(from))?.into_iter().collect();
+            there.extend(self.store.ready_ordered()?.into_iter().map(|(t, _)| t.id));
+            for id in there {
+                let ticket = self.store.ticket(id)?;
+                if self.shared.lock().launch_paused(&ticket.repo)
+                    || !self.stays_movable(id, from)?
+                    || !super::own_work::own_work_waits(
+                        &self.store,
+                        &self.config,
+                        &self.shared,
+                        &ticket,
+                        from,
+                    )?
+                {
+                    continue;
+                }
+                let busy = self.shared.lock().running.contains(&id)
+                    || !self.store.unfinished_jobs(id)?.is_empty();
+                if !busy && !matches!(self.store.lane_move_saved(id, from), Ok(LaneMove::Ready)) {
+                    continue;
+                }
+                let plan = match &mut plan {
+                    Some(plan) => plan,
+                    none => none.insert(self.plan()?),
+                };
+                let Some(to) = self.move_target(&ticket, from, plan)? else {
+                    continue;
+                };
+                if busy {
+                    self.shared.lock().yielding.insert(id);
+                } else {
+                    self.move_to(&ticket, from, to, MoveWhy::OwnWork, plan);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Move `ticket` from `from` to `to`, count its lane there and remove its
+    /// worktree on `from`.
+    fn move_to(&self, ticket: &Ticket, from: &str, to: String, why: MoveWhy, plan: &mut Plan) {
+        let id = ticket.id;
+        match self.store.move_off(id, from, &to, why) {
+            Ok(LaneMove::Moved(_)) => {
+                // The lane it takes on `to` is counted once, from here on.
+                plan.reserved.entry(from.to_string()).and_modify(|held| {
+                    held.retain(|other| other.id != id);
+                });
+                *plan.jobs_taken.entry(to.clone()).or_default() += 1;
+                plan.in_flight.push((to, ticket.clone()));
+                if connected(&self.config, &self.shared, from)
+                    && let Err(err) = self.lanes.remove_worktree(from, &ticket.repo, id)
+                {
+                    eprintln!("yardd: removing {id}'s worktree on {from}: {err}");
+                }
+            }
+            Ok(_) => {}
+            Err(err) => eprintln!("yardd: moving {id} from {from} to {to}: {err}"),
+        }
+    }
+
     /// Move every placed ticket that has waited `service.lane_wait_move_secs`
     /// for a lane or a job slot on its host to the host with the most free
     /// lanes. Runs
@@ -100,23 +176,7 @@ impl Dispatcher {
             let Some(to) = self.move_target(&ticket, from, plan)? else {
                 continue;
             };
-            match self.store.move_after_lane_wait(id, from, &to) {
-                Ok(LaneMove::Moved(_)) => {
-                    // The lane it takes on `to` is counted once, from here on.
-                    plan.reserved.entry(from.to_string()).and_modify(|held| {
-                        held.retain(|other| other.id != id);
-                    });
-                    *plan.jobs_taken.entry(to.clone()).or_default() += 1;
-                    plan.in_flight.push((to, ticket.clone()));
-                    if connected(&self.config, &self.shared, from)
-                        && let Err(err) = self.lanes.remove_worktree(from, &ticket.repo, id)
-                    {
-                        eprintln!("yardd: removing {id}'s worktree on {from}: {err}");
-                    }
-                }
-                Ok(_) => {}
-                Err(err) => eprintln!("yardd: moving {id} from {from} to {to}: {err}"),
-            }
+            self.move_to(&ticket, from, to, MoveWhy::LaneWait, plan);
         }
         Ok(())
     }
@@ -125,6 +185,13 @@ impl Dispatcher {
     /// tickets" row moves: open, placed on `from`, a host that is up, with no
     /// host mark, no job running or pending, and not parked, held or blocked.
     fn may_move(&self, id: TicketId, from: &str) -> Result<bool, StoreError> {
+        Ok(self.stays_movable(id, from)?
+            && !self.shared.lock().running.contains(&id)
+            && self.store.unfinished_jobs(id)?.is_empty())
+    }
+
+    /// [`Self::may_move`] but for its pass and jobs.
+    fn stays_movable(&self, id: TicketId, from: &str) -> Result<bool, StoreError> {
         let ticket = self.store.ticket(id)?;
         if ticket.state != TicketState::Open || ticket.host_mark.is_some() {
             return Ok(false);
@@ -145,9 +212,6 @@ impl Dispatcher {
             return Ok(false);
         }
         if placed(&self.store.history(id)?) != Some(from) {
-            return Ok(false);
-        }
-        if self.shared.lock().running.contains(&id) || !self.store.unfinished_jobs(id)?.is_empty() {
             return Ok(false);
         }
         Ok(!stands_down(&self.store, id, false)?)

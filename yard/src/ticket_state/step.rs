@@ -93,6 +93,9 @@ pub enum Wait {
     BuildSlot(String),
     /// Another pass over the ticket holds its pass lock on this host.
     PassRunning,
+    /// Its host's own work waits, so the ticket starts nothing more there:
+    /// `yardd` moves it (parks.md section 3).
+    Moving,
     /// The merge hold or overlap this pass read the ticket without a lane
     /// for has ended: its work starts once it is let into a free lane
     /// (worker.md section 6a).
