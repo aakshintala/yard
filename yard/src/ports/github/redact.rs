@@ -894,6 +894,14 @@ impl GitHub for Redacting<'_> {
         self.code_host.workflow_runs(repo, workflow, branch)
     }
 
+    fn releases(&self, repo: &str) -> Result<Vec<crate::ports::github::Release>, PortError> {
+        self.code_host.releases(repo)
+    }
+
+    fn commit_contains(&self, repo: &str, tag: &str, commit: &str) -> Result<bool, PortError> {
+        self.code_host.commit_contains(repo, tag, commit)
+    }
+
     fn workflow_run(
         &self,
         repo: &str,
