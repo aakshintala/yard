@@ -447,6 +447,29 @@ mod tests {
     }
 
     #[test]
+    fn seen_write_updates_recent_row_before_refresh() {
+        let fake = Arc::new(Fake::console());
+        fake.answer_writes(200, r#"{"ok":true}"#);
+        let mut page: serde_json::Value =
+            serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+        page["topics"][3]["unread"] = true.into();
+        fake.serve("/api/recent", page.to_string());
+        let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+        assert!(has(&rt, "recent-unread-11"));
+        fake.hold_reads("/api/recent");
+        click(&mut rt, "unread-11");
+        until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 11));
+        until(&mut rt, |_| fake.written().iter().any(|(_, url, _)| url.ends_with("/api/topics/11/seen")));
+        for _ in 0..100 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.update(|st, _| super::super::back(st));
+        until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+        assert!(!has(&rt, "recent-unread-11"), "seen write succeeded but Recent is still unread");
+        fake.release_reads();
+    }
+
+    #[test]
     fn unread_filter_combines_needs_without_counting_parks_twice() {
         let fake = Arc::new(Fake::console());
         fake.serve("/api/inbox", r##"{"mark":0,"unread":[{"id":14,"title":"Other","last_at":10,"last_id":14,"last":{"by":"design","line":"Other"}}],"needs":[{"id":11,"title":"Need","kind":"question","unread":true,"last_at":20,"last_id":11,"last":"Need","last_from":"design"},{"kind":"park","title":"Park","unread":true},{"id":14,"title":"Other","unread":true,"last_at":10,"last_id":14,"last":"Other","last_from":"design"}]}"##);
