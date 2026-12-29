@@ -63,7 +63,7 @@ Example: t-59 (normal) is ready. t-132 (urgent) waits on t-140 (normal), which i
 
 What the order does not touch:
 
-- A running ticket is never stopped or held for another. Once a ticket holds a claim it keeps its lane (but while it waits for a build slot or on GitHub's checks, next), its place at a build slot, its model entries and its turn to merge, whatever starts after it.
+- A running ticket is never stopped or held for another. Once a ticket holds a claim it keeps its lane (but while it waits for a build slot, at its merge on a merge hold or an overlapping ticket (worker.md section 6a), or on GitHub's checks, next), its place at a build slot, its model entries and its turn to merge, whatever starts after it.
 - A ticket whose job ended because it could get no build slot gives up its lane until a slot is its to use (parks.md section 1). An `urgent` one, or one with an active slot wait at least two hours old, then goes on over the cap if need be (section 4). A red main's fix goes first, then urgent work, then eligible long waiters by their first unserved slot ask; the build-slot order itself is unchanged.
 - A ticket waiting on GitHub's checks with no job running gives up its lane, up to the host's `ci_released` (worker.md section 6a), so new work can start meanwhile. When its checks end it goes on at once, over the cap if need be, and no new work starts on the host until the lanes in use are back under the cap: it is ahead of every ready ticket.
 - One exception, for a ticket that is not running (ci-throughput.md section 6). When a red main's fix cannot start because no host that can run it has a free lane, yardd parks one ticket on such a host with reason `evicted` to free a lane: a ticket in `wait_ci` with no job running that holds a lane, the last of them in this order, never another `fixes_main` ticket. It keeps its claim, takes no lane while parked, and is unparked when a lane frees on that host or when the fix merges or closes. The park records `ticket.evicted` {`by`, `for`}. A running ticket is never evicted.
@@ -89,6 +89,12 @@ A host that takes unmarked work (`only_marked = false`) serves its marked ticket
 - With no marked ticket waiting, unmarked work fills H as before.
 - A ticket passed over for this waits `outranked` with key `marked` for a lane or job slot, and a build waits `build_slot` with cause `marked` (worker.md section 6b).
 
+### Ordinary work on a host with work of its own
+
+On a host named by any repo's `host_checks`, or whose kind any repo's `host_for_label` names, an ordinary ticket is one neither marked for that host nor labelled for its kind. While the host has work of its own of at least the ordinary ticket's effective priority, do not place the ordinary ticket there or move it there after a lane, job or build-slot wait. An effective-urgent ticket and a red main's fix are exempt. A ticket already placed there is unchanged.
+
+Work of its own means a ticket marked or labelled for it that is ready, waiting for a lane, job slot or build slot there, or running a job or check there; or a host check running there or waiting for a build slot there. A parked, held, blocked, CI-waiting or merge-waiting ticket does not count. A ticket kept off the host with no other host free says so in its wait detail. With no such work, ordinary tickets use its lanes and build slots as before; no build slot is kept empty by this rule. Other hosts are unchanged.
+
 ### A share of lanes for some milestones
 
 Milestone rank alone would leave every other milestone waiting while the top ones have ready tickets. So a repo can name a set of milestones and a share of its lanes for them, and neither side can stop the other. Two operating settings, changed with `yard set` by the role that owns the repo (or admin or the owner) and read at the next tick, with no release or restart (settings.md): `repos.<name>.share_milestones`, the names (for yard, `app` and `upkeep`), and `repos.<name>.share_percent`, 0 to 90 (for yard, 25). With no name, or 0, the order is as above.
@@ -113,6 +119,22 @@ A parked ticket gives up its lane and keeps its pull request open, so the lane c
 - While its repo's main is red, a ticket marked `fixes_main` (section 4) is not held. A red release run does not make main red: it lifts no limit (section 4 lets it past a lane cap only).
 - A held ticket waits with `open_prs` (worker.md section 6b), its `detail` the count and the limit. It keeps its place in the order.
 - `yard status` shows `open PRs: <n> of <limit>` for each repo.
+
+### Work in progress limits new starts
+
+The open pull request limit does not see a ticket that is being written or checked and has no pull request yet. The optional `started_limit` (settings.md), one for the whole of yard and not per repo, bounds all of them: the most tickets in progress at once. It is at least 1; unset, there is no limit. A live change takes effect at the next tick.
+
+A ticket is in progress when it is open, its first job has started, and it has not merged or closed, on any host, with or without a lane or a pull request. A parked ticket is not; one that comes back counts again at once. No unstarted ticket starts while the count is at or over the limit. A ticket let into a pass counts from that moment, so free lanes in one tick never pass the limit; if its pass ends with no job started, its place is free again. Which ticket starts next follows the order and the milestone shares above, and a start must pass the open pull request limit too.
+
+Each repo has a minimum: what the hosts' lane reserves for it add up to (`[hosts.<name>] reserve`, or `yard caps --reserve`). While a repo has a ticket ready to start and is in fewer places than its minimum, another repo's unstarted ticket does not take the places it is still owed. With nothing ready, its places are free. Two points keep this simple:
+
+- When the free places are too few for every repo under its minimum, they go to the repo furthest below its own: a repo is kept off them only by what another ready repo is short beyond its own shortfall (a repo at or over its minimum is short nothing). Repos equally short take them in the order. So the repo furthest below is never held this way, and minimums that add up to more than the limit stall nothing.
+- Which repos have a ticket ready is read once a tick, so a repo whose last ready ticket has just started keeps its owed places until the next tick.
+
+- Started tickets are never held, and lowering the limit stops nothing running.
+- An effective-`urgent` ticket, and a `fixes_main` ticket while its repo's main is red, start anyway, and count. A red release run lifts no limit.
+- A held ticket keeps its place in the order and waits with `started_limit` (worker.md section 6b), its `detail` the count, the limit and any places owed to other repos.
+- `yard status` shows one total and the limit, with the count per repo.
 
 ## 4. The ticket that fixes a red main
 
@@ -386,7 +408,7 @@ Config load fails on a table with a blank `workflow` or one holding `:`, an empt
 
 ### Waits at merge
 
-A ticket that reaches its merge waits there, keeping its lane, while any of these applies; when several do, it shows the first as its reason:
+A ticket that reaches its merge waits there while any of these applies; when several do, it shows the first as its reason. It keeps its lane, except on a merge hold (worker.md section 6a, A ticket held at its merge):
 
 1. A merge hold (move.md, section 3, Merge holds). It always wins: a `fixes_main` ticket with one does not merge through a red main or a red release run.
 2. A red main, which a `fixes_main` ticket passes as above.
