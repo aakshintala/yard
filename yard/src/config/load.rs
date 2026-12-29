@@ -964,6 +964,13 @@ impl Config {
                  outside yard"
             )));
         }
+        super::rentals::validate(
+            &mut config.rentals,
+            &mut config.check_machines,
+            &config.repos,
+            base,
+        )
+        .map_err(serde::de::Error::custom)?;
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
         for path in [

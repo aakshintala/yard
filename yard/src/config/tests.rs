@@ -6,6 +6,7 @@ mod ci_verdict;
 mod generated;
 mod models_and_roles;
 mod owner_threads;
+mod rentals;
 mod sections;
 mod shared_charter;
 mod split_check;
