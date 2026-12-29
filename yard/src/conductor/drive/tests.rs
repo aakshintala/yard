@@ -1601,7 +1601,7 @@ fn ci_note() -> String {
 fn the_verify_brief_takes_a_p1_on_a_line_a_ci_fix_deleted() {
     let brief = include_str!("../../../briefs/verify.md");
     for part in [
-        "on a line the fix diff added or changed, or on a line a CI fix in it deleted.",
+        "on a line the fix diff added or changed, or on a line a CI fix or check repair in it deleted.",
         "a new P1 on a line it deleted",
     ] {
         assert!(brief.contains(part), "briefs/verify.md lacks: {part}");

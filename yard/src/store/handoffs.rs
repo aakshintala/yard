@@ -1087,7 +1087,7 @@ impl Store {
             let repo = self.ticket(ticket)?.repo;
             faults.extend(super::split_faults(
                 &form,
-                self.split_lines(&repo),
+                self.split_lines(&repo)?,
                 self.is_slice(ticket)?,
             ));
         }
@@ -1545,7 +1545,7 @@ mod tests {
         let first = store
             .end_job_with_form(ticket, Some(&key), &key, "done", form)
             .unwrap();
-        assert_eq!(first.text("changed"), "- Used [redacted] on [host]");
+        assert_eq!(first.text("changed"), "- Used [secret removed] on [host]");
         assert_eq!(first.text("check"), "- read ~/notes");
         assert_ne!(first.form, serde_json::from_str::<Value>(form).unwrap());
         let writes = || {
@@ -1739,7 +1739,7 @@ mod tests {
             .end_job_with_form(ticket, Some(&key), &key, "done", form)
             .unwrap();
         let stored = store.handoff(job).unwrap().unwrap();
-        assert_eq!(stored.text("changed"), "- Used [redacted] on [host]");
+        assert_eq!(stored.text("changed"), "- Used [secret removed] on [host]");
         assert_eq!(stored.text("check"), "- read ~/notes");
         assert_eq!(stored.text("traps"), "[host] is slow");
     }
@@ -1777,7 +1777,7 @@ mod tests {
             .unwrap();
         let stored = store.handoff(job).unwrap().unwrap().form.to_string();
         assert!(!stored.contains("ghp_loadedsecret1234"), "{stored}");
-        assert!(stored.contains("[redacted]"), "{stored}");
+        assert!(stored.contains("[secret removed]"), "{stored}");
     }
 
     /// P4: a reviewer is sent the four PR fields and a bug's diagnosis, and
