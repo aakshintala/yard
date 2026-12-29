@@ -493,7 +493,7 @@ pub(crate) fn question(
     // A withdrawn or dismissed card shows its resolution line in place of its form and buttons
     // (console-cards.md, a card's ending); an answered card keeps its read-only form.
     if let Some(card) = form.filter(|_| withdrawn.is_none()) {
-        tail.push(form_card(t, thread, p, card, k));
+        tail.push(form_card(t, thread, p, card, k, phone));
     }
     // A close `yardd` refused on a question already settled: the note stays to be read, with no
     // controls.
@@ -559,7 +559,7 @@ fn close_button(t: &Thread, post: u64, k: &Kit) -> El {
 }
 
 /// A form card's way out while its note is open: the field, Cancel and Close with note.
-fn closing(t: &Thread, p: &Post, k: &Kit) -> El {
+fn closing(t: &Thread, p: &Post, k: &Kit, phone: bool) -> El {
     let (id, post) = (t.id, p.id);
     let off = out_for(t, post);
     let cancel = crate::ui::wrapping("Cancel".into(), k, |button| {
@@ -568,6 +568,7 @@ fn closing(t: &Thread, p: &Post, k: &Kit) -> El {
             .disabled(off)
             .on_press(move |st: &mut State| cancel_note(st, id, post))
     })
+    .min_h(k.text_size(24.0).max(if phone { 44.0 } else { 0.0 }))
     .key(format!("cancel-note-{post}"));
     col()
         .w_full()
@@ -581,25 +582,39 @@ fn closing(t: &Thread, p: &Post, k: &Kit) -> El {
                 .flex_wrap()
                 .child(cancel)
                 .child(el().grow(1.0))
-                .child(close_button(t, post, k)),
+                .child(
+                    close_button(t, post, k).min_h(k.text_size(24.0).max(if phone {
+                        44.0
+                    } else {
+                        0.0
+                    })),
+                ),
         )
 }
 
 /// The quiet "Close with a note" of a form card.
-fn close_opener(t: &Thread, post: u64, k: &Kit) -> El {
+fn close_opener(t: &Thread, post: u64, k: &Kit, phone: bool) -> El {
     let id = t.id;
     crate::ui::wrapping("Close with a note".into(), k, |button| {
         button
             .variant(ButtonVariant::Ghost)
             .on_press(move |st: &mut State, tx: &mut Tx| open_note(st, tx, id, post))
     })
+    .min_h(k.text_size(24.0).max(if phone { 44.0 } else { 0.0 }))
     .key(format!("close-with-{post}"))
 }
 
 /// A form card: its fields top to bottom and its buttons. Answered, or in a closed thread, it
 /// is read-only with the values sent and the button pressed named; one the app does not draw
 /// shows its text form. One that waits for the owner can be closed with a note instead.
-fn form_card(t: &Thread, thread: &client::Thread, p: &Post, card: &Value, k: &Kit) -> El {
+fn form_card(
+    t: &Thread,
+    thread: &client::Thread,
+    p: &Post,
+    card: &Value,
+    k: &Kit,
+    phone: bool,
+) -> El {
     let closable =
         p.answered.is_none() && thread.state == "open" && p.to.as_deref() == Some("owner");
     let noting = closable && t.cards.noting.contains(&p.id);
@@ -623,8 +638,8 @@ fn form_card(t: &Thread, thread: &client::Thread, p: &Post, card: &Value, k: &Ki
             .key(format!("card-newer-{}", p.id)),
         );
         return match (noting, closable) {
-            (true, _) => out.child(closing(t, p, k)),
-            (false, true) => out.child(row().w_full().child(close_opener(t, p.id, k))),
+            (true, _) => out.child(closing(t, p, k, phone)),
+            (false, true) => out.child(row().w_full().child(close_opener(t, p.id, k, phone))),
             (false, false) => out,
         };
     };
@@ -649,7 +664,14 @@ fn form_card(t: &Thread, thread: &client::Thread, p: &Post, card: &Value, k: &Ki
     let (id, post) = (t.id, p.id);
     let mut out = col().key(format!("form-{post}")).w_full().gap(10.0);
     for f in &card.fields {
-        out = out.child(field(f, form, on, id, post, k));
+        let touch_kit;
+        let field_kit = if phone && matches!(f, Field::Date { .. }) {
+            touch_kit = k.with_touch_controls(true);
+            &touch_kit
+        } else {
+            k
+        };
+        out = out.child(field(f, form, on, id, post, field_kit));
     }
     let mut buttons = row().w_full().gap(8.0).flex_wrap();
     for b in &card.buttons {
@@ -666,12 +688,20 @@ fn form_card(t: &Thread, thread: &client::Thread, p: &Post, card: &Value, k: &Ki
                 false => button.disabled(true),
             }
         });
-        buttons = buttons.child(button.key(format!("button-{post}-{}", b.id)));
+        buttons = buttons.child(
+            button
+                .min_h(k.text_size(24.0).max(if phone { 44.0 } else { 0.0 }))
+                .key(format!("button-{post}-{}", b.id)),
+        );
     }
     if closable {
-        buttons = buttons.child(close_opener(t, post, k));
+        buttons = buttons.child(close_opener(t, post, k, phone));
     }
-    out = out.child(if noting { closing(t, p, k) } else { buttons });
+    out = out.child(if noting {
+        closing(t, p, k, phone)
+    } else {
+        buttons
+    });
     if let Some(b) = sent.and_then(|s| card.buttons.iter().find(|b| b.id == s.source)) {
         out =
             out.child(line(format!("You pressed {}.", b.label), k).key(format!("pressed-{post}")));
