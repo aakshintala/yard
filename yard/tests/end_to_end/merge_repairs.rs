@@ -1609,24 +1609,42 @@ fn a_stopped_merge_repair_gets_a_new_job_after_the_unpark() {
 /// A stopped repair may already have committed its resolution before the stop.
 #[test]
 fn a_stopped_merge_repair_with_a_committed_merge_recovers_without_a_conflict_park() {
-    let world = World::new();
-    let ticket = stop_merge_repair(&world);
-    world
-        .git
-        .reset(&world.worktree(ticket), &sha("c1"))
-        .unwrap();
-    world.git.resolve_merge_by_hand(sha("resolved"));
-    world.git.set_parents("resolved", &["c1", "main1"]);
-    world.git.set_merge_main(MergeMain::UpToDate);
-    world.git.track_changes();
-    let report = world.run(ticket);
-    assert!(
-        !matches!(report.outcome, Outcome::Park(_)),
-        "{report:?}: {:?}",
-        world.record(ticket)
-    );
-    assert_eq!(times(&world, ticket, "wait_ci.merged_main"), 1);
-    assert_eq!(times(&world, ticket, "merge.repaired"), 1);
+    for later_merge in [false, true] {
+        let world = World::new();
+        let ticket = stop_merge_repair(&world);
+        world
+            .git
+            .reset(&world.worktree(ticket), &sha("c1"))
+            .unwrap();
+        world.git.resolve_merge_by_hand(sha("resolved"));
+        world.git.set_parents("resolved", &["c1", "main1"]);
+        if later_merge {
+            world.git.merge_main_by_hand(sha("later"));
+            world.git.set_parents("later", &["resolved", "main1"]);
+            world.git.set_merge_base(Some("main1"));
+        }
+        world.git.set_merge_main(MergeMain::UpToDate);
+        world.git.track_changes();
+        let report = world.run(ticket);
+        assert!(
+            !matches!(report.outcome, Outcome::Park(_)),
+            "later_merge={later_merge}: {report:?}: {:?}",
+            world.record(ticket)
+        );
+        assert_eq!(
+            times(
+                &world,
+                ticket,
+                if later_merge {
+                    "worktree.moved"
+                } else {
+                    "wait_ci.merged_main"
+                }
+            ),
+            1
+        );
+        assert_eq!(times(&world, ticket, "merge.repaired"), 1);
+    }
 }
 
 /// t-1510: the same, with the ticket placed at fix after the unpark.

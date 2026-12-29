@@ -387,24 +387,21 @@ impl Conductor<'_> {
                 .rposition(|event| matches!(event, Event::MergeRepairStarted { .. }))
                 && let Some(before) = Facts::fold(&events[..start]).head
                 && &before != head
+                && let Some((merge, _, _)) = self.repair_lineage(worktree, &before, main, head)?
             {
                 let mut at = head.clone();
-                let mut adopted = false;
                 loop {
-                    adopted |= events[start + 1..].iter().any(|event| {
+                    if events[start + 1..].iter().any(|event| {
                         matches!(event, Event::WorktreeMoved { commit } | Event::MainMerged { commit, .. } if commit == &at)
-                    });
+                    }) {
+                        original_head = Some(before);
+                        break;
+                    }
+                    if at == merge {
+                        break;
+                    }
                     match &self.git.parents(worktree, &at)?[..] {
-                        [first, second]
-                            if adopted
-                                && first == &before
-                                && (second == main
-                                    || self.git.is_ancestor(worktree, main, second)?) =>
-                        {
-                            original_head = Some(before);
-                            break;
-                        }
-                        [only] if only != &before => at = only.clone(),
+                        [first, ..] => at = first.clone(),
                         _ => break,
                     }
                 }
