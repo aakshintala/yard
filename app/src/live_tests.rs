@@ -694,6 +694,21 @@ fn two_stores_in_one_process_have_different_folders() {
     assert_ne!(first.dir, second.dir);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_busy_program_starts_after_its_writer_closes() {
+    let stub = std::env::temp_dir().join(format!("yard-live-busy-{}", std::process::id()));
+    std::fs::copy("/bin/true", &stub).unwrap();
+    let writer = std::fs::OpenOptions::new().write(true).open(&stub).unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(writer);
+    });
+    assert_eq!(run(&stub, |command| command), "");
+    release.join().unwrap();
+    std::fs::remove_file(stub).unwrap();
+}
+
 /// A `yardd` that exits before it answers fails each start, and the panic shows the stderr of the
 /// last start (t-1375).
 #[test]
