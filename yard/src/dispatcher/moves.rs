@@ -41,10 +41,13 @@ impl Dispatcher {
     /// is noted in `yielding`: its pass stops before starting another, and a
     /// later tick moves it. One no other host takes now is left to go on.
     pub(super) fn move_for_own_work(&mut self) -> Result<(), StoreError> {
-        self.shared.lock().yielding.clear();
         if self.shared.lock().paused {
+            self.shared.lock().yielding.clear();
             return Ok(());
         }
+        // Passes read `yielding` while this runs, so a note from the last
+        // tick stands until this one has read every ticket.
+        let mut noted = BTreeSet::new();
         let mut plan: Option<Plan> = None;
         let hosts: Vec<String> = self.config.host_order().into_iter().cloned().collect();
         for from in &hosts {
@@ -79,12 +82,14 @@ impl Dispatcher {
                     continue;
                 };
                 if busy {
+                    noted.insert(id);
                     self.shared.lock().yielding.insert(id);
                 } else {
                     self.move_to(&ticket, from, to, MoveWhy::OwnWork, plan);
                 }
             }
         }
+        self.shared.lock().yielding.retain(|id| noted.contains(id));
         Ok(())
     }
 
