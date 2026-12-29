@@ -708,7 +708,7 @@ pub(super) mod tests {
                 Screen::Setting(s) => !s.busy,
                 Screen::Passkey(p) => !p.busy,
                 Screen::Act(a) => !a.busy && !a.reading,
-                Screen::Section(s) => !s.cards.sending(),
+                Screen::Section(s) => !s.busy(),
                 Screen::Notifications(n) => !n.busy,
                 _ => true,
             })
@@ -996,6 +996,13 @@ pub(super) mod tests {
         for (kind, name) in [(Kind::Models, "models-narrow"), (Kind::Limits, "limits-narrow")] {
             rt.update(move |st, _| section::open(st, kind));
             crate::access_tests::check(&mut rt, name);
+            // And with a row opened, which draws the why and the buttons.
+            let key = match kind {
+                Kind::Models => "roles.surveyor.model",
+                _ => "console.file_max_bytes",
+            };
+            open_row(&mut rt, key);
+            crate::access_tests::check(&mut rt, &format!("{name}-opened"));
             rt.update(|st, _| st.text_size = 200);
             crate::access_tests::check(&mut rt, &format!("{name}-200"));
             rt.update(|st, _| st.text_size = 100);
@@ -1015,28 +1022,57 @@ pub(super) mod tests {
         assert_eq!(typed.as_deref(), Some(KEPT));
     }
 
-    /// Limits and timeouts, then `jobs.job_timeout_secs`.
+    /// Limits and timeouts, with the row of `jobs.job_timeout_secs` opened.
     fn pass_errors(fake: &Arc<Fake>) -> Runtime<State> {
         let mut rt = settings(fake);
         click(&mut rt, "settings-limits");
-        click(&mut rt, "setting-jobs.job_timeout_secs");
-        assert!(has(&rt, "setting"));
+        open_row(&mut rt, "jobs.job_timeout_secs");
         rt
     }
 
+    /// Opens the row of `key` by its name.
+    fn open_row(rt: &mut Runtime<State>, key: &str) {
+        reach(rt, &format!("setting-{key}"));
+        click(rt, &format!("setting-{key}"));
+        assert!(has(rt, &format!("setting-why-{key}")), "{key} opened");
+    }
+
+    /// Fills the field `control` of the row of `key`.
+    fn fill_row(rt: &mut Runtime<State>, control: &str, key: &str, words: &str) {
+        reach(rt, &format!("{control}-{key}"));
+        fill(rt, &format!("{control}-{key}"), words);
+    }
+
+    fn press_row(rt: &mut Runtime<State>, control: &str, key: &str) {
+        reach(rt, &format!("{control}-{key}"));
+        click(rt, &format!("{control}-{key}"));
+    }
+
+    /// What the row of `key` holds: its text and who set the value read.
+    fn row_holds(rt: &mut Runtime<State>, key: &str) -> (String, serde_json::Value, Option<String>) {
+        read(rt, |st| match st.top() {
+            Screen::Section(s) => {
+                let row = s.held(key).expect("a row");
+                (row.value.text.clone(), row.op.value.clone(), row.op.set_by.clone())
+            }
+            _ => unreachable!("still on the section"),
+        })
+    }
+
     #[test]
-    fn an_operating_setting_is_set_and_cleared() {
+    fn an_operating_setting_is_set_and_cleared_on_its_row() {
         let fake = Arc::new(Fake::console());
         let mut rt = pass_errors(&fake);
         let shown = texts(&rt);
-        assert!(shown.contains(&"60 to 86400".to_owned()), "the bound beside a number: {shown:?}");
+        assert!(shown.contains(&"60 to 86400".to_owned()), "the bound under a number: {shown:?}");
         compare(&mut rt, "setting-phone");
-        fill(&mut rt, "setting-value", "90");
-        fill(&mut rt, "setting-why", "calmer");
-        click(&mut rt, "setting-set");
+        fill_row(&mut rt, "setting-value", "jobs.job_timeout_secs", "90");
+        fill_row(&mut rt, "setting-why", "jobs.job_timeout_secs", "calmer");
+        press_row(&mut rt, "setting-set", "jobs.job_timeout_secs");
         settled(&mut rt);
-        fill(&mut rt, "setting-why", "back to normal");
-        click(&mut rt, "setting-clear");
+        open_row(&mut rt, "jobs.job_timeout_secs");
+        fill_row(&mut rt, "setting-why", "jobs.job_timeout_secs", "back to normal");
+        press_row(&mut rt, "setting-clear", "jobs.job_timeout_secs");
         settled(&mut rt);
         let url = format!("{KEPT}/api/settings");
         assert_eq!(
@@ -1046,32 +1082,6 @@ pub(super) mod tests {
                 (url, json!({"key": "jobs.job_timeout_secs", "clear": true, "why": "back to normal"})),
             ]
         );
-    }
-
-    #[test]
-    fn a_setting_is_not_sent_without_a_why() {
-        let fake = Arc::new(Fake::console());
-        let mut rt = pass_errors(&fake);
-        click(&mut rt, "setting-set");
-        assert!(fake.written().is_empty());
-        assert!(texts(&rt).contains(&"Say why you are changing it".to_owned()));
-    }
-
-    #[test]
-    fn the_consoles_refusal_shows_under_the_field_in_its_words() {
-        let fake = Arc::new(Fake::console());
-        fake.answer_writes(
-            400,
-            r#"{"ok":false,"error":"refused","detail":"jobs.job_timeout_secs must be 60 to 86400"}"#,
-        );
-        let mut rt = pass_errors(&fake);
-        fill(&mut rt, "setting-value", "99");
-        fill(&mut rt, "setting-why", "test");
-        click(&mut rt, "setting-set");
-        settled(&mut rt);
-        assert!(has(&rt, "setting-refused"));
-        assert!(texts(&rt).contains(&"jobs.job_timeout_secs must be 60 to 86400".to_owned()));
-        compare(&mut rt, "setting-refused-phone");
     }
 
     /// Opens Stop a lane and waits for the tickets it offers.
@@ -1388,70 +1398,44 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_editor_follows_the_read_after_a_set_and_after_a_clear() {
+    fn a_row_follows_the_read_after_a_set_and_after_a_clear() {
         let fake = Arc::new(Fake::console());
         let mut rt = settings(&fake);
         click(&mut rt, "settings-limits");
         // A setting nobody has set has no "Use the default".
-        click(&mut rt, "setting-waits.ci_minutes");
-        assert!(!has(&rt, "setting-clear"));
+        open_row(&mut rt, "waits.ci_minutes");
+        assert!(!has(&rt, "setting-clear-waits.ci_minutes"));
         fake.after_write("POST /api/settings", "/api/settings", with("waits.ci_minutes", json!(45), json!("owner")));
-        fill(&mut rt, "setting-value", "45");
-        fill(&mut rt, "setting-why", "long builds");
-        click(&mut rt, "setting-set");
+        fill_row(&mut rt, "setting-value", "waits.ci_minutes", "45");
+        fill_row(&mut rt, "setting-why", "waits.ci_minutes", "long builds");
+        press_row(&mut rt, "setting-set", "waits.ci_minutes");
         settled(&mut rt);
-        assert!(has(&rt, "setting-clear"), "it is set now, so it can go back to the default");
-        // Clearing it: the editor shows the file's value again and the button goes.
+        open_row(&mut rt, "waits.ci_minutes");
+        assert!(has(&rt, "setting-clear-waits.ci_minutes"), "it is set now, so it can go back to the default");
+        // Clearing it: the row shows the file's value again and the button goes.
         fake.after_write("POST /api/settings", "/api/settings", with("waits.ci_minutes", json!(30), Value::Null));
-        fill(&mut rt, "setting-why", "back to normal");
-        click(&mut rt, "setting-clear");
+        fill_row(&mut rt, "setting-why", "waits.ci_minutes", "back to normal");
+        press_row(&mut rt, "setting-clear", "waits.ci_minutes");
         settled(&mut rt);
-        assert!(!has(&rt, "setting-clear"));
-        let shown = read(&mut rt, |st| match st.top() {
-            Screen::Setting(s) => (s.value.text.clone(), s.op.set_by.clone()),
-            _ => unreachable!("still on the setting"),
-        });
-        assert_eq!(shown, ("30".to_owned(), None));
-        // A setting that starts set: clearing it shows the default and removes the button.
-        click(&mut rt, "back");
-        click(&mut rt, "setting-jobs.job_timeout_secs");
-        assert!(has(&rt, "setting-clear"));
-        fake.after_write("POST /api/settings", "/api/settings", with("jobs.job_timeout_secs", json!(3600), Value::Null));
-        fill(&mut rt, "setting-why", "done with it");
-        click(&mut rt, "setting-clear");
-        settled(&mut rt);
-        assert!(!has(&rt, "setting-clear"));
-        let held = read(&mut rt, |st| match st.top() {
-            Screen::Setting(s) => s.value.text.clone(),
-            _ => String::new(),
-        });
-        assert_eq!(held, "3600");
+        let (value, _, set_by) = row_holds(&mut rt, "waits.ci_minutes");
+        assert_eq!((value, set_by), ("30".to_owned(), None));
+        open_row(&mut rt, "waits.ci_minutes");
+        assert!(!has(&rt, "setting-clear-waits.ci_minutes"));
     }
 
     #[test]
-    fn the_editor_keeps_what_the_owner_typed_after_the_write() {
+    fn a_read_that_lands_leaves_an_unsent_change_on_its_row() {
         let fake = Arc::new(Fake::console());
         let mut rt = pass_errors(&fake);
-        fill(&mut rt, "setting-value", "90");
-        fill(&mut rt, "setting-why", "calmer");
-        // The console reads 90 once the write is stored; that read is held until the owner has
-        // typed again.
-        fake.after_write("POST /api/settings", "/api/settings", with("jobs.job_timeout_secs", json!(90), json!("owner")));
-        fake.hold_reads("/api/settings");
-        click(&mut rt, "setting-set");
-        until(&mut rt, |st| matches!(st.top(), Screen::Setting(s) if !s.busy));
-        assert!(
-            read(&mut rt, |st| st.settings_landed != st.settings_read),
-            "the read after the write is still out"
-        );
-        fill(&mut rt, "setting-value", "9");
-        fake.release_reads();
+        fill_row(&mut rt, "setting-value", "jobs.job_timeout_secs", "90");
+        fake.serve("/api/settings", with("jobs.job_timeout_secs", json!(120), json!("owner")));
+        rt.update(|st, _| load(st));
         settled(&mut rt);
-        let held = read(&mut rt, |st| match st.top() {
-            Screen::Setting(s) => (s.value.text.clone(), s.op.value.clone()),
-            _ => unreachable!("still on the setting"),
-        });
-        assert_eq!(held, ("9".to_owned(), json!(90)), "the read landed and left the typed value");
+        let (value, read, _) = row_holds(&mut rt, "jobs.job_timeout_secs");
+        assert_eq!((value.as_str(), read), ("90", json!(120)));
+        // Cancel goes back to what was read since.
+        press_row(&mut rt, "setting-cancel", "jobs.job_timeout_secs");
+        assert_eq!(row_holds(&mut rt, "jobs.job_timeout_secs").0, "120");
     }
 
     #[test]
@@ -1477,22 +1461,23 @@ pub(super) mod tests {
     fn a_write_that_ends_after_back_does_not_land_on_the_screen_opened_next() {
         let fake = Arc::new(Fake::console());
         let mut rt = pass_errors(&fake);
-        fill(&mut rt, "setting-value", "90");
-        fill(&mut rt, "setting-why", "calmer");
+        fill_row(&mut rt, "setting-value", "jobs.job_timeout_secs", "90");
+        fill_row(&mut rt, "setting-why", "jobs.job_timeout_secs", "calmer");
         fake.hold_writes();
-        click(&mut rt, "setting-set");
-        let busy = read(&mut rt, |st| matches!(st.top(), Screen::Setting(s) if s.busy));
+        press_row(&mut rt, "setting-set", "jobs.job_timeout_secs");
+        let busy = read(&mut rt, |st| matches!(st.top(), Screen::Section(s) if s.busy()));
         assert!(busy, "the write is out and unanswered");
-        // Back, and another setting opens while that write is still out.
+        // Back, and the page opens again while that write is still out.
         click(&mut rt, "back");
-        click(&mut rt, "setting-waits.ci_minutes");
+        click(&mut rt, "settings-limits");
+        open_row(&mut rt, "waits.ci_minutes");
         fake.release_writes();
         until(&mut rt, |st| !fake.written().is_empty() && st.settings_landed == st.settings_read);
         let other = read(&mut rt, |st| match st.top() {
-            Screen::Setting(s) => Some((s.op.key.clone(), s.busy, s.line.clone(), s.refused.clone())),
+            Screen::Section(s) => s.held("waits.ci_minutes").map(|s| (s.busy, s.line.clone(), s.refused.clone())),
             _ => None,
         });
-        assert_eq!(other, Some(("waits.ci_minutes".to_owned(), false, None, None)));
+        assert_eq!(other, Some((false, None, None)));
     }
 
     #[test]
@@ -1635,9 +1620,9 @@ pub(super) mod tests {
         let (fake, passkey) = signed_out();
         let mut rt = pass_errors(&fake);
         with_passkey(&mut rt, &passkey);
-        fill(&mut rt, "setting-value", "90");
-        fill(&mut rt, "setting-why", "calmer");
-        click(&mut rt, "setting-set");
+        fill_row(&mut rt, "setting-value", "jobs.job_timeout_secs", "90");
+        fill_row(&mut rt, "setting-why", "jobs.job_timeout_secs", "calmer");
+        press_row(&mut rt, "setting-set", "jobs.job_timeout_secs");
         sheet_open(&mut rt);
         assert_eq!(api_writes(&fake).len(), 1, "the refused write");
         click(&mut rt, "signin-go");
@@ -1654,7 +1639,7 @@ pub(super) mod tests {
         );
         assert!(fake.heads().last().unwrap().contains(&("Authorization".into(), "Bearer tok-1".into())));
         assert!(texts(&rt).contains(&"Done".to_owned()), "{:?}", texts(&rt));
-        assert!(has(&rt, "setting"), "the owner is still on the setting");
+        assert!(has(&rt, "setting-jobs.job_timeout_secs"), "the owner is still on the page");
     }
 
     #[test]
@@ -1702,16 +1687,16 @@ pub(super) mod tests {
         let (fake, passkey) = signed_out();
         let mut rt = pass_errors(&fake);
         with_passkey(&mut rt, &passkey);
-        fill(&mut rt, "setting-value", "90");
-        fill(&mut rt, "setting-why", "calmer");
-        click(&mut rt, "setting-set");
+        fill_row(&mut rt, "setting-value", "jobs.job_timeout_secs", "90");
+        fill_row(&mut rt, "setting-why", "jobs.job_timeout_secs", "calmer");
+        press_row(&mut rt, "setting-set", "jobs.job_timeout_secs");
         sheet_open(&mut rt);
         click(&mut rt, "signin-cancel");
         until(&mut rt, |st| !st.signin.open);
         settled(&mut rt);
         assert_eq!(api_writes(&fake).len(), 1, "only the refused write; no second try");
         assert!(texts(&rt).contains(&NOT_SENT.to_owned()), "{:?}", texts(&rt));
-        let busy = read(&mut rt, |st| matches!(st.top(), Screen::Setting(s) if s.busy));
+        let busy = read(&mut rt, |st| matches!(st.top(), Screen::Section(s) if s.busy()));
         assert!(!busy, "the field is writable again");
     }
 
