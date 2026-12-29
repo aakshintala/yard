@@ -231,6 +231,7 @@ mod follow_up;
 mod jobs;
 mod kept;
 mod merge;
+mod merge_saves;
 mod patch;
 mod renumber;
 mod reset_keep;

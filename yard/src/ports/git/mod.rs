@@ -477,6 +477,13 @@ pub trait Git {
     /// deleted file.
     fn changed(&self, worktree: &Worktree) -> Result<bool, PortError>;
 
+    /// After a successful repair's lineage and marker checks, move only
+    /// recorded, unchanged, untracked yard copies into its git directory.
+    /// Edited copies and user files remain changes and still park the lane.
+    fn set_aside_saved_copies(&self, _worktree: &Worktree) -> Result<(), PortError> {
+        Ok(())
+    }
+
     /// Commit every change in the worktree and return the branch head. Fails
     /// when nothing changed; ask [`Git::changed`] first.
     fn commit(&self, worktree: &Worktree, message: &str) -> Result<CommitSha, PortError>;

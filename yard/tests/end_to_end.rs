@@ -79,6 +79,8 @@ mod merge_lock;
 mod merge_overlap;
 #[path = "end_to_end/merge_repairs.rs"]
 mod merge_repairs;
+#[path = "end_to_end/merge_saved_copies.rs"]
+mod merge_saved_copies;
 #[path = "end_to_end/models_and_titles.rs"]
 mod models_and_titles;
 #[path = "end_to_end/no_verdict_retries.rs"]

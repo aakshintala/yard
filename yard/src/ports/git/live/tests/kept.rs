@@ -144,11 +144,10 @@ fn a_merge_repair_with_a_kept_save_keeps_its_merge_and_gets_the_save_beside_it()
     assert!(sandbox.git.pending_save(&worktree.path).unwrap().is_none());
 }
 
-/// t-1510: a merge repair stopped before its commit is saved with all that
-/// main changed. The merge made again in the new worktree brings main's
-/// files itself, so only the job's own text comes beside it.
+/// t-2902: a stopped merge's save includes main's changes, but the new
+/// worktree takes those from its new merge and restores only the job's work.
 #[test]
-fn a_save_of_a_stopped_merge_comes_beside_the_same_merge_made_again() {
+fn a_save_of_a_stopped_merge_restores_only_the_jobs_work_over_the_new_merge() {
     let sandbox = Sandbox::new();
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
     sandbox.write(&worktree.path, "committed", "one\n");
@@ -176,17 +175,12 @@ fn a_save_of_a_stopped_merge_comes_beside_the_same_merge_made_again() {
     ));
     assert!(sandbox.git.restore_saved(&worktree).unwrap().is_some());
     let read = |name: &str| fs::read_to_string(worktree.path.join(name)).unwrap();
-    assert!(read("committed").contains("<<<<<<<"));
-    assert_eq!(read("committed.yard-saved"), "half resolved\n");
+    assert_eq!(read("committed"), "half resolved\n");
+    assert!(!worktree.path.join("committed.yard-saved").exists());
     assert_eq!(read("clean"), "newer main\n");
     assert!(!worktree.path.join("clean.yard-saved").exists());
     // A repair can consume the real saved work, commit the merge, and leave
     // no yard-written file to park the ticket again.
-    fs::rename(
-        worktree.path.join("committed.yard-saved"),
-        worktree.path.join("committed"),
-    )
-    .unwrap();
     sandbox.run(&worktree.path, &["add", "committed"]);
     sandbox.run(&worktree.path, &["commit", "--quiet", "--no-edit"]);
     assert!(!sandbox.git.changed(&worktree).unwrap());
