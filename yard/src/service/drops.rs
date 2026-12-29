@@ -16,13 +16,13 @@ use crate::store::format_stamp;
 use crate::types::Timestamp;
 
 /// How long one line stands for every drop of its peer and reason.
-pub const WINDOW: Duration = Duration::from_secs(60);
+pub(crate) const WINDOW: Duration = Duration::from_secs(60);
 
 /// The maximum number of peer and reason windows retained.
 const KEPT: usize = 1024;
 
 /// The open windows, by peer and reason, and where the lines go.
-pub struct Drops {
+pub(crate) struct Drops {
     windows: Mutex<HashMap<(String, String), Window>>,
     reported: Mutex<HashMap<(String, String), (Timestamp, u64)>>,
     now: Box<dyn Fn() -> Timestamp + Send + Sync>,
@@ -58,7 +58,7 @@ impl Default for Drops {
 
 impl Drops {
     /// Drops that read the time from `now`.
-    pub fn with_clock(now: impl Fn() -> Timestamp + Send + Sync + 'static) -> Drops {
+    pub(crate) fn with_clock(now: impl Fn() -> Timestamp + Send + Sync + 'static) -> Drops {
         Drops {
             windows: Mutex::new(HashMap::new()),
             reported: Mutex::new(HashMap::new()),
@@ -75,7 +75,7 @@ impl Drops {
     /// for the same peer and reason was written less than [`WINDOW`] ago.
     /// The reason is matched up to its first `: `, so a detail after it (a
     /// size, a parse error) does not split the count.
-    pub fn note(&self, peer: &str, reason: &str) {
+    pub(crate) fn note(&self, peer: &str, reason: &str) {
         self.note_key(peer, reason, peer, reason);
     }
 
@@ -164,21 +164,21 @@ impl Drops {
 
     /// Move the clock on by `by`, for a test that cannot hold the clock.
     #[cfg(test)]
-    pub fn skip(&self, by: Duration) {
+    pub(crate) fn skip(&self, by: Duration) {
         self.skew
             .fetch_add(by.as_millis() as i64, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Every line written so far.
     #[cfg(test)]
-    pub fn lines(&self) -> Vec<String> {
+    pub(crate) fn lines(&self) -> Vec<String> {
         self.lines.lock().unwrap().clone()
     }
 }
 
 /// A peer on a TCP listener by its address alone: the port changes with
 /// each connection, so a peer that reconnects is still one peer.
-pub fn tcp_peer(stream: &std::net::TcpStream) -> String {
+pub(crate) fn tcp_peer(stream: &std::net::TcpStream) -> String {
     stream
         .peer_addr()
         .map_or_else(|_| "unknown".to_string(), |addr| addr.ip().to_string())

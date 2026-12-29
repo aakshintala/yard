@@ -210,12 +210,8 @@ pub(super) fn missing_parts_note(
     ))
 }
 
-/// A build's brief: the ticket's, then the confirmed cause's file, line and
-/// reproduction, which the build must make pass, then the diagnosis report's
-/// text, read here, so a build on another host does not need this host's
-/// files (review-rounds.md, section 2a). With `ask_test`, the build of a
-/// `bug` ticket whose diagnosis wrote no test is told what commit holds the
-/// failing test (section 2e).
+/// A build's brief, including the diagnosis when present and the request
+/// for a separate failing-test commit when needed (review-rounds.md, 2e).
 pub(super) fn with_diagnosis(
     brief: String,
     facts: &Facts,
@@ -223,7 +219,13 @@ pub(super) fn with_diagnosis(
     ask_test: bool,
 ) -> String {
     let Some(path) = &facts.diagnosis else {
-        return brief;
+        return match ask_test {
+            true => format!(
+                "{brief}\n\n## Failing test first\n\n{}",
+                ASK_TEST.replace("{seen}", "")
+            ),
+            false => brief,
+        };
     };
     let cause = match &facts.verdict {
         Some(Diagnosis::Confirmed {
@@ -280,14 +282,23 @@ pub(super) fn with_diagnosis(
     format!("{brief}{cause}\n\n## Diagnosis report\n\n{report}")
 }
 
-/// What a build is told when a bug's diagnosis wrote no test
+/// Whether the ticket is a bug, by kind or repo label. A test-only task
+/// without either is not asked for a red commit.
+pub(super) fn bug_ticket(ticket: &Ticket) -> bool {
+    ticket.kind == TicketKind::Bug || ticket.labels.iter().any(|label| label == "bug")
+}
+
+/// What either author job is told when no diagnosis test shows the bug
 /// (review-rounds.md, section 2e); `{seen}` is how to see the bug.
 const ASK_TEST: &str = "The diagnosis wrote no test.{seen} Before any fix, write a test that \
     fails because of the bug, run it and see it fail, then commit it alone with `git commit`: \
-    this one commit is yours to make, and the rest of your change stays uncommitted. If no test \
-    can show the bug, make no test commit and say why, in one or two sentences, on one line of \
-    your form's `left_out` that starts `Why no test:`. Never make an empty commit, or one of a \
-    test that does not fail without the fix, to fill the place.";
+    this one commit is yours to make, and the rest of your change stays uncommitted. This \
+    overrides the build or fix brief's instruction to leave changes uncommitted for that one \
+    commit only. Include only the failing test and any seam it needs, never the fix. If an \
+    existing test already reproduces the bug, make no test-only commit and make that test pass. \
+    If no test can show the bug, make no test commit and say why, in one or two sentences, on \
+    one line of your form's `left_out` that starts `Why no test:`. Never make an empty commit, \
+    or one of a test that does not fail without the fix, to fill the place.";
 
 /// The node of the author's job `spec` starts, whose form it ends with
 /// through `yard job end`: `repair` for a check repair and `merge` for a
@@ -437,11 +448,11 @@ pub(super) fn free_evidence_note(free: Option<&(JobId, String)>) -> String {
 /// gives each job's failed checks and handoff.
 pub(super) fn ci_verify_note(range: &str, fixes: &[(JobId, &[String], Option<Handoff>)]) -> String {
     let mut note = format!(
-        "CI failed and a fix job changed the branch. No reviewer has read that change. Its \
-         lines are those of `git diff {range}`: the CI fix and any repair of it. On a line \
+        "A local check or CI failed and a fix or repair job changed the branch. No reviewer has read that change. Its \
+         lines are those of `git diff {range}`: the check repair or CI fix and any repair of it. On a line \
          that diff added, changed or deleted, and on no other line, give in `new`:\n\n\
          1. a new P1 (wrong results, a crash, lost data or a security hole);\n\
-         2. a change that gets CI to pass by weakening, skipping or deleting a test or \
+         2. a change that gets the check or CI to pass by weakening, skipping or deleting a test or \
          check, or by hiding the failure instead of fixing its cause, unless the ticket or \
          a recorded decision asks for it.\n\n\
          A defect on any other line goes in `elsewhere`. Do not judge the whole ticket \
@@ -449,7 +460,7 @@ pub(super) fn ci_verify_note(range: &str, fixes: &[(JobId, &[String], Option<Han
     );
     for (job, checks, handoff) in fixes {
         note.push_str(&format!(
-            "\n\n### CI fix job {job}\n\nThe failed checks it answers:\n"
+            "\n\n### Check repair or CI fix job {job}\n\nThe failed checks it answers:\n"
         ));
         if checks.is_empty() {
             note.push_str("\n(the record names none)");
@@ -689,6 +700,7 @@ pub(super) fn resolved_at(resolved: Event, head: &CommitSha) -> Event {
             added,
             dropped,
             full,
+            skipped,
             merge_commit,
             follow_ups,
             ..
@@ -699,6 +711,7 @@ pub(super) fn resolved_at(resolved: Event, head: &CommitSha) -> Event {
             added,
             dropped,
             full,
+            skipped,
             merge_commit,
             follow_ups,
         },

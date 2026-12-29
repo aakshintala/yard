@@ -15,7 +15,7 @@ pub(super) fn check_state(ended: &str) -> JobState {
 /// repair's end form. A repair resumes the session that wrote the code, so
 /// its rules are a section and not a brief of their own
 /// (`docs/design/pipeline.md`, section 5).
-pub const REPAIR_BRIEF: &str = "repair.md";
+pub(crate) const REPAIR_BRIEF: &str = "repair.md";
 
 /// The heading a brief's ending lines start under.
 pub(super) const HOW_TO_END: &str = "## How to end";
@@ -65,7 +65,7 @@ pub(super) fn put_rules(template: &mut String, rules: &str) {
 /// What a resumed session is told in place of the ticket, in the briefs
 /// dir: `{{news}}` is what is new on it since the session's last prompt,
 /// empty when nothing is.
-pub const RESUMED_BRIEF: &str = "resumed.md";
+pub(crate) const RESUMED_BRIEF: &str = "resumed.md";
 
 pub(super) fn resumed_brief(
     briefs: &crate::briefs::Briefs,
@@ -80,56 +80,57 @@ pub(super) fn resumed_brief(
 /// What a session that does not get the job's environment is told so it
 /// can end its job, in the briefs dir: `{{about}}`, `{{facts}}`, `{{command}}`
 /// and `{{build}}` are filled in by the supervisor (`builtin.rs`).
-pub const ENDING_BRIEF: &str = "ending.md";
+pub(crate) const ENDING_BRIEF: &str = "ending.md";
 
 /// What every model session's prompt ends with, in the briefs dir, on every
 /// harness: run each command in the foreground and never end a turn waiting
 /// on a background task, which a non-interactive session stops.
-pub const EVERY_JOB_BRIEF: &str = "every-job.md";
+pub(crate) const EVERY_JOB_BRIEF: &str = "every-job.md";
 /// The rule against loading the host's CPU on purpose (t-979): read from
 /// `[jobs] briefs` alone, so a repo's own `every-job.md` cannot drop it.
-pub const HOST_CPU_BRIEF: &str = "host-cpu.md";
+pub(crate) const HOST_CPU_BRIEF: &str = "host-cpu.md";
 /// The worktree and scratch permission for ticket authors, including resumes.
 /// Shared rather than repo-overridable, like the CPU rule.
-pub const JOB_WORKTREE_BRIEF: &str = "job-worktree.md";
+pub(crate) const JOB_WORKTREE_BRIEF: &str = "job-worktree.md";
 
 /// Shared test guidance at the start of build and fix briefs, read from
 /// `[jobs] briefs` alone (t-1832).
-pub const TESTS_BRIEF: &str = "tests.md";
+pub(crate) const TESTS_BRIEF: &str = "tests.md";
 
 /// The code-review method (t-1210): the one copy of the `code-review`
 /// skill's text, which leads a first review's brief (a `review` job with no
 /// merge review). Read from `[jobs] briefs` alone and put ahead of the
 /// review brief, so a repo's own `review.md` cannot drop it and, coming
 /// after it, wins where the two speak to the same thing.
-pub const CODE_REVIEW_BRIEF: &str = "code-review.md";
+pub(crate) const CODE_REVIEW_BRIEF: &str = "code-review.md";
 
 /// What a fix job sent a finding an earlier fix did not close is told ahead
 /// of its findings (t-1816). Read from `[jobs] briefs` alone, so a repo's
 /// own `fix.md` cannot drop it.
-pub const FIX_AGAIN_BRIEF: &str = "fix-again.md";
+pub(crate) const FIX_AGAIN_BRIEF: &str = "fix-again.md";
 
 /// The most bytes a first review's static text may hold, filled: the
 /// code-review method and `review.md` up to `{{docs}}`. Raised from the
 /// review brief's own 4,500 by 11,500 for the method (t-1210).
-pub const REVIEW_STATIC_BUDGET: usize = 16_000;
+#[cfg(test)]
+pub(crate) const REVIEW_STATIC_BUDGET: usize = 16_000;
 
 /// The section a `task` ticket's question brief gets, in the briefs dir.
-pub const TASK_QUESTIONS_BRIEF: &str = "questions-task.md";
+pub(crate) const TASK_QUESTIONS_BRIEF: &str = "questions-task.md";
 
 /// The brief of a fix job sent a merge of main that conflicts, in the briefs
 /// dir, in place of the fix brief.
-pub const MERGE_BRIEF: &str = "merge.md";
+pub(crate) const MERGE_BRIEF: &str = "merge.md";
 
 /// The section of the merge brief, in the briefs dir, that names the
 /// generated files a merge took from main's copy and the commands that
 /// write them again; its `{{regenerate}}` lists them. A merge with none
 /// leaves the merge brief's `{{generated}}` empty.
-pub const MERGE_GENERATED_BRIEF: &str = "merge-generated.md";
+pub(crate) const MERGE_GENERATED_BRIEF: &str = "merge-generated.md";
 
 /// The brief of the review of a merge of main's resolution, in the briefs
 /// dir, in place of the review brief.
-pub const MERGE_REVIEW_BRIEF: &str = "review-merge.md";
+pub(crate) const MERGE_REVIEW_BRIEF: &str = "review-merge.md";
 
 /// How many lines from the end of the check's output a repair brief quotes.
 pub(super) const REPAIR_LINES: usize = 200;
@@ -212,11 +213,15 @@ pub(crate) fn job_log(state: &Path, log: &str) -> io::Result<PathBuf> {
 /// job dirs. `yardd` never opens a path a worker could have named: a log
 /// anywhere else, such as a key or the store, is not read. Before them, each
 /// failed scan's own lines, which other checks' output may follow (t-1531).
-pub(super) fn check_output(state: &Path, log: &str) -> String {
+pub(super) fn check_output(
+    state: &Path,
+    log: &str,
+    redactor: &super::super::output::Redactor,
+) -> String {
     job_log(state, log)
         .and_then(|log| fs::read(&log))
         .map(|bytes| {
-            let text = String::from_utf8_lossy(&bytes);
+            let text = redactor.text(&String::from_utf8_lossy(&bytes));
             let lines: Vec<&str> = text.lines().collect();
             let tail = lines[lines.len().saturating_sub(REPAIR_LINES)..].join("\n");
             let scans: String = failed_scans(&text)

@@ -15,6 +15,7 @@
 //! Select draws none: a click on a row there chooses it.
 
 mod read_all;
+pub(super) use read_all::{through as read_through, recent_control};
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -23,6 +24,7 @@ use std::sync::Arc;
 use rune::{El, GesturePhase, ScrollPos, ScrollSpec, Tx, WheelEvent, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, Kit, SwipeAction, SwipeEvent, SwipeRow, SwipeSide, SwipeState,
+    TextRole,
 };
 
 use super::card;
@@ -40,13 +42,13 @@ use crate::client::system::Recorded;
 /// How long a dismissed row shows "Dismissed" before it leaves.
 const SHOWN: f64 = 1.0;
 
-pub struct Needs {
-    pub owed: Vec<Owed>,
+pub(crate) struct Needs {
+    pub(crate) owed: Vec<Owed>,
     /// The recorded answers that wait to be confirmed.
-    pub recorded: Vec<Recorded>,
+    pub(crate) recorded: Vec<Recorded>,
     /// `GET /api/inbox`'s unread threads, as Home last read them.
     /// `None` while no read of it has landed: unknown, not empty.
-    pub unread: Option<Vec<Unread>>,
+    pub(crate) unread: Option<Vec<Unread>>,
     pub(super) unread_pending: bool,
     /// The nav read with them: the marks and the channels' names.
     nav: Nav,
@@ -58,7 +60,7 @@ pub struct Needs {
 }
 
 impl Needs {
-    pub fn new(owed: Vec<Owed>, nav: Nav) -> Needs {
+    pub(crate) fn new(owed: Vec<Owed>, nav: Nav) -> Needs {
         let dismiss = Dismissing::default();
         Needs {
             owed,
@@ -73,7 +75,8 @@ impl Needs {
         }
     }
 
-    pub fn with_unread(mut self, unread: Vec<Unread>) -> Needs {
+    #[cfg(test)]
+    pub(crate) fn with_unread(mut self, unread: Vec<Unread>) -> Needs {
         self.unread = Some(unread);
         self
     }
@@ -83,7 +86,7 @@ impl Needs {
 /// them: leaving Needs you and opening it again finds the write still out, and its answer lands.
 /// Each screen draws its own copy of them (`Dismissing::writes`), made by [`sync`].
 #[derive(Default, Clone, PartialEq)]
-pub struct Writes {
+pub(crate) struct Writes {
     /// The topics whose write is out, and whether Select's bar sent it.
     sending: Vec<u64>,
     batch: bool,
@@ -106,7 +109,7 @@ pub struct Writes {
 /// Needs you's Dismiss on one screen: the row swiped open, Select's chosen rows and bar, and the
 /// writes as they were at the last [`sync`].
 #[derive(Default)]
-pub struct Dismissing {
+pub(crate) struct Dismissing {
     /// Select is on: circles on the alerts' rows, and the bar with "Dismiss <n>".
     selecting: bool,
     chosen: Vec<u64>,
@@ -162,6 +165,7 @@ pub(super) fn sync(st: &mut State) {
         let d = match s {
             Screen::Needs(n) => &mut n.dismiss,
             Screen::Home(h) => &mut h.dismiss,
+            Screen::Recent(r) => &mut r.dismiss,
             _ => continue,
         };
         if d.writes != *writes {
@@ -707,11 +711,12 @@ fn two_lines(t: El, k: &Kit) -> El {
 
 /// One unread thread's latest post, with its writer, place and time. The row keeps the
 /// existing thread or Direct conversation action and accessible name (app.md, Inbox rows).
-pub(super) fn unread_entry(u: &Unread, nav: &Nav, k: &Kit) -> El {
-    latest_entry(u, Some(nav), k, true, false, false)
+pub(super) fn unread_entry(u: &Unread, nav: &Nav, k: &Kit, wide: bool) -> El {
+    latest_entry(u, Some(nav), k, true, false, false, wide)
 }
 
-/// The same row on Recent, which also lists read threads and threads needing the owner.
+/// The same row on Recent, which also lists read threads and threads needing the owner. From
+/// 900 points (`wide`) it has 18 points above and below and 6 between its lines, else 12 and 2.
 pub(super) fn latest_entry(
     u: &Unread,
     nav: Option<&Nav>,
@@ -719,6 +724,7 @@ pub(super) fn latest_entry(
     unread: bool,
     needs_you: bool,
     show_sign: bool,
+    wide: bool,
 ) -> El {
     type Open = dyn Fn(&mut State);
     let id = u.id;
@@ -749,9 +755,10 @@ pub(super) fn latest_entry(
             (place, label, Box::new(open))
         }
     };
+    let (pad, gap) = if wide { (18.0, 6.0) } else { (12.0, 2.0) };
     let press = home::press_row(format!("unread-{id}"), label, open)
         .items_start()
-        .py(12.0);
+        .py(pad);
     let menu = unread_menu(u);
     let press = match menu {
         Some((tid, title, inside)) => {
@@ -768,11 +775,13 @@ pub(super) fn latest_entry(
         None => press,
     };
     let is_root = u.last_id == Some(id);
-    let latest = if is_root && !u.root_text.trim().is_empty() && u.direct().is_none() {
+    let markdown = if is_root && !u.root_text.trim().is_empty() && u.direct().is_none() {
         &u.root_text
     } else {
         &u.last.line
     };
+    let latest = super::row_text::line(markdown);
+    let link = k.role_color(TextRole::Link);
     let reply = if let Some(thread) = &u.direct_thread {
         (u.last_id != Some(thread.id)).then_some(thread.title.as_str())
     } else if u.direct().is_none() && !is_root {
@@ -800,13 +809,14 @@ pub(super) fn latest_entry(
         .shrink_by(0.0);
     // At the plain size, allocate the writer's natural width first and give the place only
     // what remains. At larger sizes the parts reflow by fit and long words can break.
+    // At the plain size the writer, place and time share a baseline; wrapped, the parts reflow.
     let header = if super::text_size::larger_than_plain(k) {
         row()
             .w_full()
             .min_w(0.0)
             .gap(4.0)
             .flex_wrap()
-            .items_start()
+            .items_baseline()
             .child(name_text.max_w_full().shrink_by(0.0).wrap_anywhere())
             .child(place_text.max_w_full().shrink_by(0.0).wrap_anywhere())
             .child(time)
@@ -815,9 +825,11 @@ pub(super) fn latest_entry(
             .w_full()
             .min_w(0.0)
             .gap(4.0)
+            .items_baseline()
             .child(name_text.min_w(0.0).shrink_by(1.0).truncate())
             .child(place_text.grow(1.0).flex_basis(0.0).min_w(0.0).truncate())
             .child(time)
+            .key(format!("unread-head-{id}"))
     };
     press
         .children((unread && show_sign).then(|| {
@@ -831,7 +843,7 @@ pub(super) fn latest_entry(
         .child(
             super::mark::view(
                 nav.and_then(|n| n.mark(&u.last.by)),
-                nav.and_then(|n| n.picture(&u.last.by)),
+                nav.and_then(|n| n.drawn(&u.last.by)),
                 &u.last.by,
                 36.0,
                 false,
@@ -844,7 +856,7 @@ pub(super) fn latest_entry(
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(2.0)
+                .gap(gap)
                 .child(header)
                 .children(needs_you.then(|| {
                     el().key(format!("recent-needs-you-{id}"))
@@ -859,19 +871,29 @@ pub(super) fn latest_entry(
                         )
                 }))
                 .child(two_lines(
-                    text(latest.clone())
+                    text(latest.text.clone())
                         .font(if unread && show_sign {
                             k.ty.ui_medium
                         } else {
                             k.ty.ui
                         })
-                        .color(k.c.text_base),
+                        .color(if unread {
+                            k.c.text_base
+                        } else {
+                            k.c.text_muted
+                        })
+                        .spans(latest.spans(link))
+                        .strikes(latest.strikes())
+                        .key(format!("unread-latest-{id}")),
                     k,
                 ))
                 .children(reply.map(|title| {
-                    text(format!("Replying to: {title}"))
+                    let line = super::row_text::line(&format!("Replying to: {title}"));
+                    text(line.text.clone())
                         .font(k.ty.small)
                         .color(k.c.text_muted)
+                        .spans(line.spans(link))
+                        .strikes(line.strikes())
                         .fit(k)
                 }))
                 .children(
@@ -911,6 +933,7 @@ fn list(
     d: &Dismissing,
     mac: bool,
     k: &Kit,
+    wide: bool,
     pull: Option<(Rc<Cell<f32>>, bool)>,
 ) -> El {
     let owed = &drawn(owed, &d.writes.held);
@@ -960,7 +983,7 @@ fn list(
     finish(
         rows.children(unread.into_iter().enumerate().map(|(i, u)| {
             col()
-                .child(unread_entry(u, nav, k))
+                .child(unread_entry(u, nav, k, wide))
                 .children((i + 1 < count).then(|| {
                     el().pl(62.0).pr(16.0).child(
                         el().w_full()
@@ -1165,6 +1188,7 @@ fn screen(
                 d,
                 !device.phone,
                 k,
+                wide,
                 pull,
             )
             .pr(if card::on(device) { 1.0 } else { 0.0 }),
@@ -1173,7 +1197,7 @@ fn screen(
         .children((wide && d.selecting).then(|| bar(owed, d, false, k)))
 }
 
-pub fn view(n: &Needs, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(n: &Needs, k: &Kit, back: bool, device: &Device) -> El {
     let wide = device.pane[0] >= super::WIDE;
     screen(
         &n.owed,
@@ -1193,7 +1217,7 @@ pub fn view(n: &Needs, k: &Kit, back: bool, device: &Device) -> El {
 /// The main column on the Mac before a place is picked: Needs you, from Home's read, in the
 /// main card `device` carries. While the read is not in, or failed, the card still has its
 /// header: the title and one quiet line saying so.
-pub fn view_home(home: &Home, k: &Kit, device: &Device) -> El {
+pub(crate) fn view_home(home: &Home, k: &Kit, device: &Device) -> El {
     match &home.read {
         Read::Ready(lists) => match &lists.needs {
             Some(n) => {

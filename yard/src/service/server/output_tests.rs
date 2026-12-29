@@ -107,7 +107,6 @@ fn job_run_resolves_slot_output_limits_into_worker_orders() {
         Activating {
             wake_on: Vec::new(),
             max_parallel: 4,
-            max_minutes: 60,
             max_tokens_per_day: None,
             improve_every_hours: 0,
             always_max_bytes: 8000,
@@ -195,7 +194,8 @@ fn job_run_resolves_slot_output_limits_into_worker_orders() {
         .unwrap();
     let job = crate::types::JobId(out.text.parse().unwrap());
     let commitment = store.kept_commitment(job).unwrap().unwrap();
-    assert_eq!(out.notes.len(), 1);
+    assert_eq!(out.notes.len(), 2);
+    assert_eq!(out.notes[1], format!("job {} is placed on box", job.0));
     assert!(
         out.notes[0].contains(&format!("C-{} is recorded", commitment.id)),
         "{:?}",

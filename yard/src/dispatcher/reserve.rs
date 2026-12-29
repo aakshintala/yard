@@ -9,7 +9,7 @@ use super::*;
 /// The lanes held on `host`, by repo: `[hosts.<host>] reserve`, each repo a
 /// role set with `yard caps --reserve` taking that value instead. A repo
 /// held 0 is left out.
-pub fn reserves(
+pub(crate) fn reserves(
     store: &Store,
     config: &Config,
     host: &str,
@@ -27,15 +27,15 @@ pub fn reserves(
 /// One repo's hold on a host, for `yard status`: the lanes `held` for it
 /// and the lanes its tickets take there now (`used`, which may pass `held`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReserveUse {
-    pub repo: String,
-    pub held: u32,
-    pub used: u32,
+pub(crate) struct ReserveUse {
+    pub(crate) repo: String,
+    pub(crate) held: u32,
+    pub(crate) used: u32,
 }
 
 /// Each hold on `host` with the lanes its repo's tickets in `taking` (the
 /// host's tickets taking a lane) use.
-pub fn reserve_use(
+pub(crate) fn reserve_use(
     store: &Store,
     config: &Config,
     host: &str,
@@ -98,7 +98,11 @@ impl Dispatcher {
     /// its own lane ceiling. Only the repos holding lanes on some host are looked at. A ticket
     /// stopped, held or blocked, of a paused repo, or new while its repo's
     /// open ticket PRs are at their limit (and not the fix for its main),
-    /// could not start, so it keeps no hold.
+    /// could not start, so it keeps no hold; nor does one with no job started
+    /// while work in progress is at `started_limit`.
+    ///
+    /// Also sets `place_wanted`: the repos with a ticket ready to start, which
+    /// the limit keeps their minimum places for.
     pub(super) fn lane_wanted(
         &self,
         ordered: &[(TicketId, Option<String>, LaneKey)],
@@ -108,10 +112,13 @@ impl Dispatcher {
             holding.extend(reserves(&self.store, &self.config, host)?.into_keys());
         }
         let mut wanted = BTreeSet::new();
+        let mut ready = BTreeSet::new();
         if holding.is_empty() {
             return Ok(wanted);
         }
         let started = self.store.started()?;
+        let limit = self.config.started_limit;
+        let places = wip::Places::count(&self.store, &self.shared, None)?;
         let paused = self.shared.lock().paused_repos.clone();
         let mut full: BTreeMap<String, bool> = BTreeMap::new();
         let mut fits = HashMap::new();
@@ -186,12 +193,22 @@ impl Dispatcher {
                         .collect()
                 }
             };
+            let at_limit = limit.is_some_and(|limit| places.full(limit))
+                && !places.started(*id)
+                && !wip::exempt(&self.store, &self.shared, &ticket)?;
             for host in hosts {
                 if under_ceiling(&host) {
+                    if !places.started(*id) {
+                        ready.insert(ticket.repo.clone());
+                    }
+                    if at_limit {
+                        continue;
+                    }
                     wanted.insert((host, ticket.repo.clone()));
                 }
             }
         }
+        self.shared.lock().place_wanted = ready;
         Ok(wanted)
     }
 }

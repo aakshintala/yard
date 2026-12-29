@@ -211,9 +211,9 @@ Only 3 keys qualify, so all are listed, not ten. A key stays in group 2 whenever
 | `status.every_hours` | 4 | activations.rs:57 | 2 | A team that wants status less often; a spend control. |
 | `tickets.unknown_filer` | required (load fails when empty) | store/activations/end.rs:744 | 1 | Set in our live files. |
 | `tickets.title_max` | 80 (at least 2) | cli/tickets.rs:133 | 3 | It is the title length yard's own ticket format asks for (descriptions.md, section 7); a longer imported title is kept. About 22 product and 28 test lines go. |
-| `questions.design` | the built-in routing | store/parks.rs:359 | 2 | A new project with other roles to ask. |
-| `questions.process` | the built-in routing | store/parks.rs:359 | 2 | A new project with other roles to ask. |
-| `questions.tools` | the built-in routing | store/parks.rs:359 | 2 | A new project with other roles to ask. |
+| `questions.design` | the built-in routing | store/parks/routing.rs:184 | 2 | A new project with other roles to ask. |
+| `questions.process` | the built-in routing | store/parks/routing.rs:184 | 2 | A new project with other roles to ask. |
+| `questions.tools` | the built-in routing | store/parks/routing.rs:184 | 2 | A new project with other roles to ask. |
 
 ## [alerts]
 
@@ -366,6 +366,7 @@ Only 3 keys qualify, so all are listed, not ten. A key stays in group 2 whenever
 | `repos.<name>.format` | none | cli/live.rs:63 | 1 | Set in our live files. |
 | `repos.<name>.generated.[].paths` | required in an entry | conductor/drive/generated.rs:20 | 1 | Set in our live files. |
 | `repos.<name>.generated.[].regenerate` | required in an entry | conductor/drive/generated.rs:20 | 1 | Set in our live files. |
+| `repos.<name>.host_checks.[].after` | none; nonblank when set | conductor/drive/host_checks.rs | 1 | Wait for the named CI check at wait_ci; merge still requires the host check. |
 | `repos.<name>.host_checks.[].command` | required in an entry | conductor/drive/host_checks.rs:88 | 1 | Set in our live files. |
 | `repos.<name>.host_checks.[].host` | required in an entry | conductor/drive/host_checks.rs:88 | 1 | Set in our live files. |
 | `repos.<name>.host_checks.[].name` | required in an entry | conductor/drive/host_checks.rs:88 | 1 | Set in our live files. |
@@ -430,6 +431,7 @@ Only 3 keys qualify, so all are listed, not ten. A key stays in group 2 whenever
 | `repos.<name>.report.owner` | required in the table | cli/report.rs:68 | 2 | A project with a standing report. |
 | `repos.<name>.report.title` | required in the table | cli/report.rs:75 | 2 | A project with a standing report. |
 | `repos.<name>.file_flake_tickets` | true | conductor/drive/checks.rs:192 | 2 | A repo that does not want flake tickets; weakens a check. |
+| `repos.<name>.merge_skip_repeat` | false | conductor/drive/merging.rs | 2 | A repo whose repeat reviews after conflict repairs find nothing; loosens a check. |
 | `repos.<name>.failure_group_hours` | 24 | dispatcher/upkeep.rs:28 | 2 | A repo whose failures recur at another pace; an operating setting. |
 | `repos.<name>.ci_test_jobs.[].parts` | none | config/repo.rs:1344 | 2 | A repo that splits a test job into parts. |
 | `repos.<name>.rerun_failed_checks` | true | conductor/drive/steps.rs:664 | 2 | A repo where reruns cost too much; a check. |

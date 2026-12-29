@@ -5,7 +5,7 @@
 
 /// identities' shelf: a pinned link, the running t-44 and the done t-42, and thread 10's files,
 /// newest first.
-pub const IDENTITIES: &str = r#"{
+pub(crate) const IDENTITIES: &str = r#"{
   "pinned": [
     {"id": 7, "kind": "link", "ref": "https://example.com/passkeys/rollout", "title": "Passkey rollout checklist",
      "by": "owner", "at": 1796200000000, "topic": null, "pinned_by": "owner", "pinned_at": 1796200060000}
@@ -31,7 +31,7 @@ pub const IDENTITIES: &str = r#"{
 }"#;
 
 /// design's Direct shelf: a pinned link and a file it sent there.
-pub const DESIGN: &str = r#"{
+pub(crate) const DESIGN: &str = r#"{
   "pinned": [
     {"id": 21, "kind": "link", "ref": "https://example.com/design/tokens", "title": "Design tokens",
      "by": "owner", "at": 1796200000000, "topic": null, "pinned_by": "owner", "pinned_at": 1796200060000}
@@ -46,9 +46,9 @@ pub const DESIGN: &str = r#"{
 }"#;
 
 /// An empty shelf.
-pub const EMPTY: &str = r#"{"pinned": [], "tickets": [], "items": []}"#;
+pub(crate) const EMPTY: &str = r#"{"pinned": [], "tickets": [], "items": []}"#;
 
-pub fn serve(path: &str) -> Option<&'static str> {
+pub(crate) fn serve(path: &str) -> Option<&'static str> {
     match path {
         "/api/works/identities/shelf" => Some(IDENTITIES),
         "/api/general/shelf" => Some(EMPTY),

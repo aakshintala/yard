@@ -6,7 +6,7 @@ use super::*;
 /// triage like any other.
 /// Every this many repaired merges of main on a ticket, a `report` names it
 /// to the role that takes `merge_conflict` parks.
-pub const REPAIRS_REPORTED: usize = 3;
+pub(crate) const REPAIRS_REPORTED: usize = 3;
 
 /// The sender of the posts the conductor writes.
 pub(super) const REPORT_SENDER: &str = "yardd";
@@ -50,8 +50,15 @@ pub(super) fn merge_note(repairs: &[Repaired]) -> String {
                 full.describe()
             ),
         };
+        let skipped = repair.skipped.map_or_else(String::new, |measure| {
+            format!(
+                " The full repeat of the code and behaviour reviews was skipped after a clean \
+                 repeat (`merge_skip_repeat`), though {}.",
+                measure.describe()
+            )
+        });
         note.push_str(&format!(
-            "\n\n- main {main}, conflicted in {}, repaired as {repaired}: {review}.",
+            "\n\n- main {main}, conflicted in {}, repaired as {repaired}: {review}.{skipped}",
             repair.files.join(", ")
         ));
     }
@@ -264,13 +271,13 @@ pub(super) fn workflow_edit(
     };
     if let Some(question) = question {
         seen.push_str(&format!(
-            "\nIt changes the `permissions:` of {}: push only after the owner approves \
+            "\nIt can give a job more than reading in {}: push only after the owner approves \
              question {question}; the unpark waits for that answer.",
             edits.permissions.join(", ")
         ));
     } else {
         seen.push_str(
-            "\nNo owner answer is needed; after the push, `yard unpark` waits for no answer.",
+            "\nNo owner answer is needed (reads only); after the push, `yard unpark` waits for no answer.",
         );
     }
     ParkReport {
@@ -673,7 +680,10 @@ mod workflow_edit_text_tests {
             seen.contains("`yard park bundle <ticket> --out <file>`"),
             "{seen}"
         );
-        assert!(seen.contains("No owner answer is needed"), "{seen}");
+        assert!(
+            seen.contains("No owner answer is needed (reads only)"),
+            "{seen}"
+        );
         assert!(seen.contains("waits for no answer"), "{seen}");
         assert!(seen.contains("`yard gh-token --workflows`"), "{seen}");
         assert!(seen.contains("your own clone"), "{seen}");

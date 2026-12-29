@@ -1,0 +1,748 @@
+//! The version-one page format and its validation, without running queries.
+//!
+//! The app and future page commands share these structures. See
+//! `docs/design/pages.md` for the approved format and limits.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    pub v: u8,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub queries: BTreeMap<String, String>,
+    pub parts: Vec<Part>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Format {
+    Money,
+    Number,
+    Percent,
+    Duration,
+    Time,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Figure {
+    Text(String),
+    Number(f64),
+    Query(QueryColumn),
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryColumn {
+    pub query: String,
+    pub column: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stat {
+    pub label: String,
+    pub value: Figure,
+    pub hint: Option<String>,
+    pub format: Option<Format>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bar {
+    pub name: String,
+    pub value: f64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Series {
+    pub name: String,
+    pub values: Vec<f64>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuerySeries {
+    pub name: String,
+    pub column: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BarFrom {
+    pub query: String,
+    pub name: String,
+    pub value: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LineFrom {
+    pub query: String,
+    pub label: String,
+    pub series: Vec<QuerySeries>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TableFrom {
+    pub query: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimelineFrom {
+    pub query: String,
+    pub when: String,
+    pub title: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColumnKind {
+    Text,
+    Number,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Column {
+    pub id: String,
+    pub title: String,
+    pub kind: Option<ColumnKind>,
+    pub width: Option<f64>,
+    pub format: Option<Format>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Cell {
+    String(String),
+    Number(f64),
+    Bool(bool),
+    Null(()),
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Row {
+    Array(Vec<Cell>),
+    Object(BTreeMap<String, Cell>),
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Event {
+    pub when: String,
+    pub title: String,
+    #[serde(default)]
+    pub parts: Vec<Part>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    pub id: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Edge {
+    pub from: String,
+    pub to: String,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Part {
+    Heading {
+        text: String,
+    },
+    Text {
+        text: String,
+    },
+    Note {
+        text: String,
+    },
+    Markdown {
+        text: String,
+    },
+    Code {
+        text: String,
+        lang: Option<String>,
+    },
+    Fold {
+        id: String,
+        title: String,
+        open: Option<bool>,
+        parts: Vec<Part>,
+    },
+    Stats {
+        items: Vec<Stat>,
+    },
+    BarChart {
+        id: String,
+        label: Option<String>,
+        horizontal: Option<bool>,
+        bars: Option<Vec<Bar>>,
+        from: Option<BarFrom>,
+        format: Option<Format>,
+    },
+    LineChart {
+        id: String,
+        label: Option<String>,
+        labels: Option<Vec<String>>,
+        series: Option<Vec<Series>>,
+        from: Option<LineFrom>,
+        format: Option<Format>,
+    },
+    Table {
+        id: String,
+        columns: Vec<Column>,
+        rows: Option<Vec<Row>>,
+        from: Option<TableFrom>,
+        search: Option<bool>,
+        filters: Option<Vec<String>>,
+        sort: Option<bool>,
+        group: Option<String>,
+        totals: Option<Vec<String>>,
+    },
+    Diff {
+        id: String,
+        path: Option<String>,
+        old: String,
+        new: String,
+    },
+    Timeline {
+        items: Option<Vec<Event>>,
+        from: Option<TimelineFrom>,
+    },
+    Graph {
+        id: String,
+        nodes: Vec<Node>,
+        edges: Vec<Edge>,
+    },
+}
+
+/// A refusal with a location in the input and a reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub path: String,
+    pub reason: String,
+}
+
+#[cfg(test)]
+mod fill_tests;
+
+mod fill;
+mod text;
+pub use fill::fill;
+pub use text::plain_text;
+
+/// Parse and validate a page without evaluating its queries.
+pub fn parse(input: &[u8]) -> Result<Page, Vec<Refusal>> {
+    if input.len() > 512 * 1024 {
+        return Err(vec![refusal("$", "file exceeds 512 KiB")]);
+    }
+    let value: serde_json::Value = serde_json::from_slice(input)
+        .map_err(|e| vec![refusal("$", &format!("invalid JSON: {e}"))])?;
+    let mut errors = Vec::new();
+    strings(&value, "$", &mut errors);
+    if let Some(parts) = value.get("parts").and_then(|p| p.as_array()) {
+        structural_parts(parts, "parts", &mut errors);
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    let page: Page = serde_json::from_value(value)
+        .map_err(|e| vec![refusal("$", &format!("invalid page: {e}"))])?;
+    if page.v != 1 {
+        errors.push(refusal("v", "version must be 1"));
+    }
+    if page.queries.len() > 10 {
+        errors.push(refusal("queries", "at most 10 queries"));
+    }
+    for (name, query) in &page.queries {
+        if !one_select(query) {
+            errors.push(refusal(
+                &format!("queries.{name}"),
+                "query must be one SELECT",
+            ));
+        }
+    }
+    let mut count = 0;
+    validate_parts(
+        &page.parts,
+        "parts",
+        1,
+        &page.queries,
+        &mut count,
+        &mut errors,
+    );
+    if count > 256 {
+        errors.push(refusal("parts", "at most 256 parts"));
+    }
+    if errors.is_empty() {
+        Ok(page)
+    } else {
+        Err(errors)
+    }
+}
+// A semicolon in a quoted SQLite string or identifier is not a statement separator.
+// Queries are still run through the normal read-only query path when filling.
+fn one_select(query: &str) -> bool {
+    let q = query.trim();
+    if !q.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("select"))
+        || !q
+            .get(6..7)
+            .is_some_and(|s| s.chars().all(char::is_whitespace))
+    {
+        return false;
+    }
+    let bytes = q.as_bytes();
+    let mut quote = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(end) = quote {
+            if b == end {
+                if end != b']' && bytes.get(i + 1) == Some(&end) {
+                    i += 1;
+                } else {
+                    quote = None;
+                }
+            }
+        } else {
+            match b {
+                b'\'' | b'"' | b'`' => quote = Some(b),
+                b'[' => quote = Some(b']'),
+                b';' => return q[i + 1..].trim().is_empty(),
+                _ => (),
+            }
+        }
+        i += 1;
+    }
+    quote.is_none()
+}
+fn structural_parts(parts: &[serde_json::Value], path: &str, out: &mut Vec<Refusal>) {
+    for (i, part) in parts.iter().enumerate() {
+        let loc = format!("{path}[{i}]");
+        let before = out.len();
+        if let Some(children) = part.get("parts").and_then(|v| v.as_array()) {
+            structural_parts(children, &format!("{loc}.parts"), out);
+        }
+        if let Some(items) = part.get("items").and_then(|v| v.as_array()) {
+            for (j, item) in items.iter().enumerate() {
+                if let Some(children) = item.get("parts").and_then(|v| v.as_array()) {
+                    structural_parts(children, &format!("{loc}.items[{j}].parts"), out);
+                }
+            }
+        }
+        if out.len() == before
+            && let Err(e) = serde_json::from_value::<Part>(part.clone())
+        {
+            out.push(refusal(&loc, &format!("invalid part: {e}")));
+        }
+    }
+}
+fn refusal(path: &str, reason: &str) -> Refusal {
+    Refusal {
+        path: path.into(),
+        reason: reason.into(),
+    }
+}
+fn strings(v: &serde_json::Value, path: &str, out: &mut Vec<Refusal>) {
+    match v {
+        serde_json::Value::String(s) if s.len() > 16384 => {
+            out.push(refusal(path, "string exceeds 16 KiB"))
+        }
+        serde_json::Value::Array(a) => {
+            for (i, v) in a.iter().enumerate() {
+                strings(v, &format!("{path}[{i}]"), out);
+            }
+        }
+        serde_json::Value::Object(m) => {
+            for (k, v) in m {
+                if k.len() > 16384 {
+                    out.push(refusal(path, "string exceeds 16 KiB"));
+                }
+                strings(v, &format!("{path}.{k}"), out);
+            }
+        }
+        _ => (),
+    }
+}
+fn valid_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+fn id(s: &str, path: &str, out: &mut Vec<Refusal>) {
+    if !valid_id(s) {
+        out.push(refusal(path, "invalid id"));
+    }
+}
+fn query(q: &str, path: &str, queries: &BTreeMap<String, String>, out: &mut Vec<Refusal>) {
+    if !queries.contains_key(q) {
+        out.push(refusal(path, "unknown query"));
+    }
+}
+fn size(n: usize, min: usize, max: usize, path: &str, out: &mut Vec<Refusal>) {
+    if n < min || n > max {
+        out.push(refusal(path, &format!("must contain {min} to {max} items")));
+    }
+}
+fn source(a: bool, b: bool, path: &str, out: &mut Vec<Refusal>) {
+    if a == b {
+        out.push(refusal(path, "provide figures or from, not both"));
+    }
+}
+fn validate_parts(
+    parts: &[Part],
+    path: &str,
+    depth: usize,
+    queries: &BTreeMap<String, String>,
+    count: &mut usize,
+    out: &mut Vec<Refusal>,
+) {
+    if depth > 8 && !parts.is_empty() {
+        out.push(refusal(path, "parts exceed 8 levels"));
+    }
+    *count += parts.len();
+    let mut ids = HashSet::new();
+    for (i, part) in parts.iter().enumerate() {
+        let p = format!("{path}[{i}]");
+        let part_id = match part {
+            Part::Fold { id, .. }
+            | Part::BarChart { id, .. }
+            | Part::LineChart { id, .. }
+            | Part::Table { id, .. }
+            | Part::Diff { id, .. }
+            | Part::Graph { id, .. } => Some(id),
+            _ => None,
+        };
+        if let Some(name) = part_id {
+            id(name, &format!("{p}.id"), out);
+            if !ids.insert(name) {
+                out.push(refusal(&format!("{p}.id"), "duplicate id"));
+            }
+        }
+        match part {
+            Part::Fold { parts, .. } => {
+                validate_parts(parts, &format!("{p}.parts"), depth + 1, queries, count, out)
+            }
+            Part::Stats { items } => {
+                let written = items
+                    .iter()
+                    .any(|item| !matches!(item.value, Figure::Query(_)));
+                let queried = items
+                    .iter()
+                    .any(|item| matches!(item.value, Figure::Query(_)));
+                if written && queried {
+                    out.push(refusal(&p, "provide figures or queries, not both"));
+                }
+                size(items.len(), 1, 8, &format!("{p}.items"), out);
+                for (j, item) in items.iter().enumerate() {
+                    if let Figure::Query(q) = &item.value {
+                        query(
+                            &q.query,
+                            &format!("{p}.items[{j}].value.query"),
+                            queries,
+                            out,
+                        );
+                    }
+                }
+            }
+            Part::BarChart { bars, from, .. } => {
+                source(bars.is_some(), from.is_some(), &p, out);
+                if let Some(bars) = bars {
+                    size(bars.len(), 1, 64, &format!("{p}.bars"), out);
+                }
+                if let Some(f) = from {
+                    query(&f.query, &format!("{p}.from.query"), queries, out);
+                }
+            }
+            Part::LineChart {
+                labels,
+                series,
+                from,
+                ..
+            } => {
+                let written = labels.is_some() || series.is_some();
+                source(written, from.is_some(), &p, out);
+                if written && (labels.is_none() || series.is_none()) {
+                    out.push(refusal(&p, "labels and series are required together"));
+                }
+                if let Some(labels) = labels {
+                    size(labels.len(), 0, 64, &format!("{p}.labels"), out);
+                }
+                if let Some(series) = series {
+                    size(series.len(), 1, 8, &format!("{p}.series"), out);
+                    for (j, s) in series.iter().enumerate() {
+                        size(
+                            s.values.len(),
+                            0,
+                            64,
+                            &format!("{p}.series[{j}].values"),
+                            out,
+                        );
+                        if labels
+                            .as_ref()
+                            .is_some_and(|l| !l.is_empty() && l.len() != s.values.len())
+                        {
+                            out.push(refusal(
+                                &format!("{p}.series[{j}].values"),
+                                "values must match labels",
+                            ));
+                        }
+                    }
+                }
+                if let Some(f) = from {
+                    query(&f.query, &format!("{p}.from.query"), queries, out);
+                    size(f.series.len(), 1, 8, &format!("{p}.from.series"), out);
+                }
+            }
+            Part::Table {
+                columns,
+                rows,
+                from,
+                filters,
+                group,
+                totals,
+                ..
+            } => {
+                source(rows.is_some(), from.is_some(), &p, out);
+                size(columns.len(), 1, 16, &format!("{p}.columns"), out);
+                let mut names = HashSet::new();
+                for (j, c) in columns.iter().enumerate() {
+                    let loc = format!("{p}.columns[{j}].id");
+                    id(&c.id, &loc, out);
+                    if !names.insert(c.id.as_str()) {
+                        out.push(refusal(&loc, "duplicate id"));
+                    }
+                }
+                if let Some(rows) = rows {
+                    size(rows.len(), 0, 2000, &format!("{p}.rows"), out);
+                    for (j, row) in rows.iter().enumerate() {
+                        match row {
+                            Row::Array(a) if a.len() != columns.len() => out
+                                .push(refusal(&format!("{p}.rows[{j}]"), "row must match columns")),
+                            Row::Object(m) if m.keys().any(|k| !names.contains(k.as_str())) => {
+                                out.push(refusal(&format!("{p}.rows[{j}]"), "unknown column"))
+                            }
+                            _ => (),
+                        }
+                    }
+                }
+                if let Some(f) = from {
+                    query(&f.query, &format!("{p}.from.query"), queries, out);
+                }
+                for (key, refs) in [("filters", filters.as_ref()), ("totals", totals.as_ref())] {
+                    if let Some(refs) = refs {
+                        for (j, r) in refs.iter().enumerate() {
+                            if !names.contains(r.as_str()) {
+                                out.push(refusal(&format!("{p}.{key}[{j}]"), "unknown column"));
+                            } else if key == "totals"
+                                && !columns.iter().any(|c| {
+                                    c.id == *r && matches!(c.kind, Some(ColumnKind::Number))
+                                })
+                            {
+                                out.push(refusal(
+                                    &format!("{p}.{key}[{j}]"),
+                                    "total requires a number column",
+                                ));
+                            }
+                        }
+                    }
+                }
+                if let Some(g) = group
+                    && !names.contains(g.as_str())
+                {
+                    out.push(refusal(&format!("{p}.group"), "unknown column"));
+                }
+            }
+            Part::Timeline { items, from } => {
+                source(items.is_some(), from.is_some(), &p, out);
+                if let Some(items) = items {
+                    size(items.len(), 1, 40, &format!("{p}.items"), out);
+                    for (j, e) in items.iter().enumerate() {
+                        validate_parts(
+                            &e.parts,
+                            &format!("{p}.items[{j}].parts"),
+                            depth + 1,
+                            queries,
+                            count,
+                            out,
+                        );
+                    }
+                }
+                if let Some(f) = from {
+                    query(&f.query, &format!("{p}.from.query"), queries, out);
+                }
+            }
+            Part::Graph { nodes, edges, .. } => {
+                size(nodes.len(), 1, 12, &format!("{p}.nodes"), out);
+                size(edges.len(), 0, 18, &format!("{p}.edges"), out);
+                let mut names = HashSet::new();
+                for (j, n) in nodes.iter().enumerate() {
+                    let loc = format!("{p}.nodes[{j}].id");
+                    id(&n.id, &loc, out);
+                    if !names.insert(n.id.as_str()) {
+                        out.push(refusal(&loc, "duplicate id"));
+                    }
+                }
+                for (j, e) in edges.iter().enumerate() {
+                    for (key, end) in [("from", &e.from), ("to", &e.to)] {
+                        if !names.contains(end.as_str()) {
+                            out.push(refusal(&format!("{p}.edges[{j}].{key}"), "unknown node"));
+                        }
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn text_form_includes_written_figures_and_query_names() {
+        let input = br#"{"v":1,"title":"Spending","queries":{"cost":"SELECT 1"},"parts":[{"type":"text","text":"Report"},{"type":"stats","items":[{"label":"Total","value":{"query":"cost","column":"amount"}}]},{"type":"bar_chart","id":"written","bars":[{"name":"A","value":12}]}]}"#;
+        let text = plain_text(&parse(input).unwrap()).unwrap();
+        for expected in [
+            "Spending",
+            "Report",
+            "Total",
+            "Filled by query: cost",
+            "A",
+            "12",
+        ] {
+            assert!(text.contains(expected), "{text}");
+        }
+        assert!(!text.contains("SELECT"));
+    }
+    #[test]
+    fn table_cells_named_query_and_type_are_not_query_sources() {
+        let input = br#"{"v":1,"title":"Report","parts":[{"type":"fold","id":"f","title":"Nested","parts":[{"type":"table","id":"t","columns":[{"id":"type","title":"Type"},{"id":"query","title":"Query"}],"rows":[{"type":"alpha","query":"words"},{"type":12,"query":23},{"type":true,"query":false}]}]}]}"#;
+        let text = plain_text(&parse(input).unwrap()).unwrap();
+        for expected in ["alpha | words", "12 | 23", "true | false"] {
+            assert!(text.contains(expected), "{text}");
+        }
+        assert!(!text.contains("Filled by query:"), "{text}");
+    }
+    #[test]
+    fn shared_examples() {
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages");
+        for entry in std::fs::read_dir(base.join("good")).unwrap() {
+            let path = entry.unwrap().path();
+            let input = std::fs::read(&path).unwrap();
+            assert!(
+                parse(&input).is_ok(),
+                "{}: {:?}",
+                path.display(),
+                parse(&input)
+            );
+        }
+        for entry in std::fs::read_dir(base.join("bad")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            let reason = std::fs::read_to_string(path.with_extension("reason")).unwrap();
+            let errors = parse(&std::fs::read(&path).unwrap()).unwrap_err();
+            assert!(
+                errors.iter().any(|e| e.reason.contains(reason.trim())),
+                "{}: {errors:?}",
+                path.display()
+            );
+        }
+    }
+    #[test]
+    fn rejects_bad_parts_with_locations_and_limits() {
+        let cases = [
+            (
+                r#"{"v":1,"title":"x","parts":[{"type":"fold","id":"f","title":"F","parts":[{"type":"text","text":"x","oops":true}]}]}"#,
+                "parts[0].parts[0]",
+                "unknown field",
+            ),
+            (
+                r#"{"v":1,"title":"x","parts":[{"type":"graph","id":"g","nodes":[{"id":"a","title":"A","x":1}],"edges":[]}]}"#,
+                "parts[0]",
+                "unknown field",
+            ),
+            (
+                r#"{"v":1,"title":"x","queries":{"q":"SELECT 1"},"parts":[{"type":"stats","items":[{"label":"A","value":1},{"label":"B","value":{"query":"q","column":"b"}}]}]}"#,
+                "parts[0]",
+                "not both",
+            ),
+            (
+                r#"{"v":1,"title":"x","parts":[{"type":"line_chart","id":"g","labels":["a","b"],"series":[{"name":"s","values":[1]}]}]}"#,
+                "parts[0].series[0].values",
+                "match labels",
+            ),
+            (
+                r#"{"v":1,"title":"x","parts":[{"type":"table","id":"t","columns":[{"id":"a","title":"A"}],"rows":[],"filters":["b"]}]}"#,
+                "parts[0].filters[0]",
+                "unknown column",
+            ),
+        ];
+        for (input, path, reason) in cases {
+            let errors = parse(input.as_bytes()).unwrap_err();
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.path == path && e.reason.contains(reason)),
+                "{errors:?}"
+            );
+        }
+        let mut nested = r#"{"type":"text","text":"x"}"#.to_string();
+        for _ in 0..8 {
+            nested = format!(r#"{{"type":"fold","id":"f","title":"F","parts":[{nested}]}}"#);
+        }
+        let input = format!(r#"{{"v":1,"title":"x","parts":[{nested}]}}"#);
+        assert!(
+            parse(input.as_bytes())
+                .unwrap_err()
+                .iter()
+                .any(|e| e.reason.contains("8 levels"))
+        );
+        let input = format!(
+            r#"{{"v":1,"title":"x","parts":[{{"type":"graph","id":"g","nodes":[{}],"edges":[]}}]}}"#,
+            (0..13)
+                .map(|i| format!(r#"{{"id":"n{i}","title":"N"}}"#))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert!(
+            parse(input.as_bytes())
+                .unwrap_err()
+                .iter()
+                .any(|e| e.reason.contains("12 items"))
+        );
+        assert!(one_select("SELECT ';' AS value;"));
+        assert!(!one_select("SELECT 1; SELECT 2"));
+    }
+    #[test]
+    fn limits_and_unknown_properties() {
+        assert!(parse(br#"{"v":1,"title":"x","parts":[],"extra":1}"#).is_err());
+        assert!(parse(br#"{"v":1,"title":"x","parts":[{"type":"bar_chart","id":"x","bars":[],"from":{"query":"q","name":"n","value":"v"}}]}"#).is_err());
+        let page = format!(
+            "{{\"v\":1,\"title\":\"{}\",\"parts\":[]}}",
+            "x".repeat(16385)
+        );
+        assert!(
+            parse(page.as_bytes())
+                .unwrap_err()
+                .iter()
+                .any(|e| e.reason.contains("16 KiB"))
+        );
+        let page = format!(
+            "{{\"v\":1,\"title\":\"x\",\"parts\":[{}]}}",
+            std::iter::repeat_n("{\"type\":\"text\",\"text\":\"x\"}", 257)
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert!(
+            parse(page.as_bytes())
+                .unwrap_err()
+                .iter()
+                .any(|e| e.reason.contains("256 parts"))
+        );
+    }
+}

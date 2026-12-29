@@ -1,0 +1,74 @@
+# Yard's reviews-first trial (P-18467). Adding this file changes no live
+# settings; yard's role selects it after deployment.
+[pipeline.yard]
+rounds_node = "fix"
+
+[pipeline.yard.questions]
+type = "job"
+brief = "questions"
+done = "diagnose"
+
+[pipeline.yard.diagnose]
+type = "job"
+brief = "diagnose"
+when = "diagnose_first"
+done = "build"
+
+[pipeline.yard.build]
+type = "job"
+brief = "build"
+done = "code_review"
+
+[pipeline.yard.check]
+type = "check"
+pass = "publish"
+fail = "repair"
+
+[pipeline.yard.repair]
+type = "job"
+brief = "repair"
+limit = { park = 2, reason = "job_failed" }
+done = "code_review"
+
+[pipeline.yard.code_review]
+type = "review"
+kind = "code"
+approved = "behaviour_review"
+findings = "behaviour_review"
+
+[pipeline.yard.behaviour_review]
+type = "review"
+kind = "behaviour"
+approved = "second_review"
+findings = "fix"
+
+[pipeline.yard.second_review]
+type = "review"
+kind = "code"
+when = "second_review"
+approved = "check"
+findings = "fix"
+
+[pipeline.yard.fix]
+type = "job"
+brief = "fix"
+limit = { alert = 4, park = 6, reason = "round_limit" }
+done = "code_review"
+
+[pipeline.yard.fix_ci]
+type = "job"
+brief = "fix-ci"
+limit = { alert = 3, park = 5, reason = "ci_failed" }
+done = "code_review"
+
+[pipeline.yard.publish]
+type = "publish"
+done = "wait_ci"
+
+[pipeline.yard.wait_ci]
+type = "wait_ci"
+pass = "merge"
+fail = "fix_ci"
+
+[pipeline.yard.merge]
+type = "merge"

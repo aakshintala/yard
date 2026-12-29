@@ -13,9 +13,9 @@ recent "" 0 145 300 36 bg=#e0e0e0 ink=#202020 label="Recent"
 - "Channels" 0 181 300 32 bg=#e0e0e0 ink=#808080
 - "General" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "Identities" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "Eval" 48 293 221 20 bg=#e0e0e0 ink=#202020
+- "Identities" 48 293 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 297 5 12 bg=#e0e0e0 ink=#202020
 - "Fiber cutover" 48 329 236 20 bg=#e0e0e0 ink=#202020
 - "Release notes" 48 365 236 20 bg=#e0e0e0 ink=#202020
@@ -45,14 +45,14 @@ channel "" 301 36 322 756 bg=#e0e0e0 ink=#202020
 channel-counts "4 threads, 1 needs you" 400 50 103 24 bg=#e0e0e0 ink=#808080
 channel-shelf "" 511 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 301 89 322 506 bg=#e0e0e0 ink=#202020
-- "2 Dec" 447 -331 30 12 empty
 - "Reply" 324 -247 29 12 empty
 mark-owner "" 317 -307 28 28 empty
 - "Y" 327 -299 8 12 empty
 - "You" 355 -307 24 20 empty
 - "needs you" 393 -303 55 12 empty
 - "11:10" 461 -303 24 12 empty
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 355 -283 252 67 empty
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 355 -283 252 67 empty
+tick-10 "" 407 -230 8 8 empty label="Picked up by Surveyor, 11:11"
 - "+3" 431 -206 14 12 empty
 - "8 replies" 451 -206 45 12 empty
 - "Last reply 12:06" 502 -206 83 12 empty
@@ -61,7 +61,8 @@ mark-owner "" 317 -160 28 28 empty
 - "Y" 327 -152 8 12 empty
 - "You" 355 -160 24 20 empty
 - "11:50" 387 -156 26 12 empty
-- "If I answer in two places, which counts?" 355 -136 252 45 empty
+- "If I answer in two places, which counts?\u{a0}\u{e000}" 355 -136 252 45 empty
+tick-75 "" 411 -105 8 8 empty label="Sent"
 - "2 replies" 387 -81 44 12 empty
 - "Last reply 12:01" 437 -81 80 12 empty
 - "29 Nov" 443 -43 38 12 empty
@@ -70,7 +71,8 @@ mark-owner "" 317 -19 28 28 under the header
 - "Y" 327 -11 8 12 under the header
 - "You" 355 -19 24 20 under the header
 - "18:20" 387 -15 28 12 empty
-- "The sign-in page reads like a legal notice." 355 5 252 45 under the header
+- "The sign-in page reads like a legal notice.\u{a0}\u{e000}" 355 5 252 45 under the header
+tick-80 "" 404 36 8 8 under the header label="Picked up by Surveyor, 18:21"
 mark-owner "" 387 58 16 16 under the header
 - "Y" 391 60 8 12 under the header
 - "2 replies" 409 60 44 12 under the header
@@ -83,7 +85,8 @@ mark-owner "" 317 122 28 28 bg=#e0e0e0 ink=#202020
 - "12:40" 387 126 28 12 bg=#e0e0e0 ink=#808080
 - "The page on localhost still talks about passkeys that can't work there." 355 146 252 45 bg=#e0e0e0 ink=#202020
 - "On localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is." 355 203 252 179 bg=#e0e0e0 ink=#202020
-- "Also check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.…" 355 394 252 157 bg=#e0e0e0 ink=#202020
+- "Also check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.…\u{a0}\u{e000}" 355 394 252 157 bg=#e0e0e0 ink=#202020
+tick-85 "" 460 537 8 8 bg=#e0e0e0 ink=#606060 label="Sent"
 - "Show more" 367 557 70 20 bg=#e0e0e0 ink=#202020
 new-replies "" 337 101 137 24 bg=#e0e0e0 ink=#202020 label="1 unread thread"
 - "1 unread thread" 366 103 96 20 bg=#e0e0e0 ink=#202020

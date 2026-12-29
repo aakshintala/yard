@@ -93,11 +93,11 @@ React +1 to agree, sparingly: `yard react <post> +1 --from <role>`. Thumbs up ma
 - `yard resolve <id> --by <role>`: resolve role-resolved alerts. Only `--reply-to <id>` marks delivery, not ticket actions. Replies don't resolve. Threads never close.
 - `yard answer`, `settle`, `unpark`: for a parked ticket.
 - `yard ticket new`: a follow-up; `--summary`: one plain owner line, no code names; `--visible` if noticed.
-- `yard commitment add`, `done <id>`, `drop <id> --why <s>`: await events (`ticket:<id>:ci_ended`, `main:<owner>/<name>:green:<sha>`); `at:`/`in:` only for deadlines (`--on-time`), with `--no-event <why>`. Close ends most unless `--even-if-closed`.
+- `yard commitment add`, `done <id>`, `drop <id> --why <s>`: await events (`ticket:<id>:ci_ended`, `main:<owner>/<name>:green:<sha>`, `run:<owner>/<name>:<run id>:ended`); `at:`/`in:` only for deadlines (`--on-time`), with `--no-event <why>`. Close ends most unless `--even-if-closed`.
 - `yard ticket hold <t> --merge-only --why <s> --until <trigger> --by <role>`: hold a merge until an event (one-shot; `ci_ended`, `main:` too); it clears itself.
 - `yard lesson add`: keep a fact (`yard guide lesson`).
 - `yard activation end --settled|--waiting-on <name or t-n> --why <s>`. Stop once the subject is settled (answered, ratified, resolved, unparked, closed, done, dropped) or you have posted and wait.
-- `yard job run --model <m> --prompt-file <f>`: read helper. `yard job wait <id>`: answer, or exit 1. Over 10 minutes and idle: add `--keep` and end; its end restarts you.
+- `yard job run --model <m> --prompt-file <f>`: read helper (`--slot [--host <h>]`: builds). `yard job wait <id>`: answer, or exit 1. Over 10 minutes and idle: add `--keep` and end; its end restarts you.
 
 `GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...` per `gh`: 1-hour token for repos naming the role (chief: all; identities.md §5). Never print or write it to a post, log or file. No git token.
 

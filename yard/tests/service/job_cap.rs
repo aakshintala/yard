@@ -79,7 +79,7 @@ fn with_lanes_4_and_jobs_2_four_tickets_are_claimed_and_two_jobs_run() {
     assert_eq!(status.value["job_slots"], json!({"in_use": 2, "cap": 2}));
     assert_eq!(
         status.value["lanes"],
-        json!({"in_use": 4, "cap": 4, "waiting": 2, "released": 0})
+        json!({"in_use": 4, "cap": 4, "waiting": 2, "released": 0, "at_merge": 0})
     );
     assert!(
         status
@@ -114,7 +114,7 @@ fn with_lanes_4_and_jobs_2_four_tickets_are_claimed_and_two_jobs_run() {
     let status = world.ask(&["status"]);
     assert_eq!(
         status.value["lanes"],
-        json!({"in_use": 4, "cap": 4, "waiting": 4, "released": 0})
+        json!({"in_use": 4, "cap": 4, "waiting": 4, "released": 0, "at_merge": 0})
     );
 }
 
@@ -965,6 +965,7 @@ fn with_main_red_an_unplaced_fix_goes_before_a_placed_urgent_ticket() {
     world.lanes.green.store(false, Ordering::SeqCst);
     world.store.record_main("example/widgets", true).unwrap();
     world.clock.advance(WAIT);
+    world.observe_main(true);
     assert_eq!(world.tick(), [fix]);
 }
 
@@ -1067,7 +1068,7 @@ fn a_lane_whose_job_runs_on_the_review_worker_is_not_waiting() {
     let status = world.ask(&["status"]);
     assert_eq!(
         status.value["lanes"],
-        json!({"in_use": 2, "cap": 2, "waiting": 1, "released": 0})
+        json!({"in_use": 2, "cap": 2, "waiting": 1, "released": 0, "at_merge": 0})
     );
 }
 

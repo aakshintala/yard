@@ -20,12 +20,15 @@ pub struct HostCheck {
     pub paths: Vec<Glob>,
     /// The shell command, run from the checkout's root.
     pub command: String,
+    /// Optional CI check that must pass before this check starts at wait_ci.
+    #[serde(default)]
+    pub after: Option<String>,
 }
 
 impl HostCheck {
     /// Whether a ticket built on `built_on` whose diff with main is
     /// `changed` runs this check: built elsewhere, and a path matches.
-    pub fn applies(&self, built_on: &str, changed: &[String]) -> bool {
+    pub(crate) fn applies(&self, built_on: &str, changed: &[String]) -> bool {
         self.host != built_on
             && changed
                 .iter()
@@ -47,6 +50,13 @@ impl HostCheck {
             }
             if check.paths.is_empty() {
                 return Err(format!("host check {:?} names no paths", check.name));
+            }
+            if check
+                .after
+                .as_ref()
+                .is_some_and(|after| after.trim().is_empty())
+            {
+                return Err(format!("host check {:?} has an empty after", check.name));
             }
             if check.command.trim().is_empty() {
                 return Err(format!("host check {:?} has an empty command", check.name));
@@ -142,6 +152,16 @@ mod tests {
         let check = &checks[0];
         assert_eq!((check.name.as_str(), check.host.as_str()), ("macos", "mac"));
         assert_eq!(check.command, "cd app && cargo test");
+        assert_eq!(check.after, None);
+        let configured = Config::parse(&with(r#"[{ name = "macos", host = "mac", paths = ["app/**"], command = "make", after = "app" }]"#), Path::new("")).unwrap();
+        assert_eq!(
+            configured.repos["example/widgets"].host_checks[0]
+                .after
+                .as_deref(),
+            Some("app")
+        );
+        let error = Config::parse(&with(r#"[{ name = "macos", host = "mac", paths = ["app/**"], command = "make", after = " " }]"#), Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("after"), "{error}");
         let app = [
             "yard/src/lib.rs".to_string(),
             "app/Sources/main.rs".to_string(),

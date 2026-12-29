@@ -32,7 +32,7 @@ use crate::types::{JobId, TicketId, Tier};
 /// job timeout, and its commitment is recorded with it. Refused, starting
 /// nothing, for a model no harness serves or one whose harness does not
 /// carry the environment, since `YARD_DELEGATED` is a helper's one safeguard.
-pub fn run_helper(
+pub(crate) fn run_helper(
     store: &Store,
     config: &Config,
     jobs: &dyn JobRunner,
@@ -49,7 +49,7 @@ pub fn run_helper(
 /// the chief, the role whose table says `chief = true` (and so
 /// `activations = false`), or the `owner` identity. Any other role, a
 /// non-activating one too, needs an activation.
-pub fn may_run_as_caller(config: &Config, name: &str) -> bool {
+pub(crate) fn may_run_as_caller(config: &Config, name: &str) -> bool {
     name == OWNER_IDENTITY
         || config
             .roles
@@ -67,7 +67,7 @@ pub fn may_run_as_caller(config: &Config, name: &str) -> bool {
 /// `max_tokens_per_day` when one is set, and a chief at its cap is refused;
 /// the owner's are uncapped, and both are counted.
 #[allow(clippy::too_many_arguments)]
-pub fn run_caller_helper(
+pub(crate) fn run_caller_helper(
     store: &Store,
     config: &Config,
     jobs: &dyn JobRunner,
@@ -75,14 +75,7 @@ pub fn run_caller_helper(
     model: &str,
     prompt: &str,
     cwd: Option<&Path>,
-    slot: bool,
 ) -> Result<Helper, String> {
-    if slot {
-        return Err(
-            "--slot needs an activation: the chief and an owner token run helpers without one"
-                .to_string(),
-        );
-    }
     admit_caller(store, config, caller, model, prompt)?;
     let helper = store
         .new_caller_helper(caller, model)
@@ -100,6 +93,39 @@ pub fn run_caller_helper(
         worktree,
         caller_timeout_ms(config),
     )
+}
+
+/// Refuse `yard job run --slot` to the owner token outside an activation:
+/// of the callers, only the chief has it.
+pub(crate) fn may_take_slot(caller: &str) -> Result<(), String> {
+    match caller {
+        OWNER_IDENTITY => Err(
+            "--slot needs an activation or the chief's token: the owner \
+             token runs helpers without it"
+                .to_string(),
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// [`run_slot_helper`] for the chief outside any activation: a caller's job,
+/// admitted as [`run_caller_helper`]'s is before any worktree is made, placed
+/// and given a token as an activation's `--slot` helper is, bound to none.
+pub(crate) fn run_caller_slot_helper(
+    store: &Store,
+    config: &Config,
+    caller: &str,
+    place: &SlotPlace<'_>,
+    model: &str,
+    prompt: &str,
+) -> Result<Helper, String> {
+    may_take_slot(caller)?;
+    admit_caller(store, config, caller, model, prompt)?;
+    let helper = store
+        .new_caller_helper(caller, model)
+        .map_err(|error| error.to_string())?;
+    let start = Start::Placed(place);
+    start_recorded(store, config, start, model, prompt, &helper)
 }
 
 /// A caller's job and a kept helper run until the normal job timeout
@@ -158,21 +184,21 @@ fn own_dir(config: &Config, name: &str) -> std::path::PathBuf {
 /// Where a `yard job run --slot` helper is placed (`docs/design/harness.md`,
 /// section 1): `repo` on `host`, a host that builds it, and how to make its
 /// fresh worktree there and reach that host's job runner.
-pub struct SlotPlace<'a> {
+pub(crate) struct SlotPlace<'a> {
     /// Limits resolved by yardd for --output; none otherwise.
-    pub outputs: Option<crate::ports::job_runner::live::OutputLimits>,
-    pub repo: String,
-    pub host: String,
+    pub(crate) outputs: Option<crate::ports::job_runner::live::OutputLimits>,
+    pub(crate) repo: String,
+    pub(crate) host: String,
     /// A fresh worktree of the repo's base branch on `host`, named by the
     /// ticket number [`slot_checkout`] gives, and the runner of `host`.
     #[allow(clippy::type_complexity)]
-    pub ready: &'a dyn Fn(TicketId) -> Result<(PathBuf, Box<dyn JobRunner>), String>,
+    pub(crate) ready: &'a dyn Fn(TicketId) -> Result<(PathBuf, Box<dyn JobRunner>), String>,
 }
 
 /// The ticket number a `--slot` helper's worktree is named by: no ticket's,
 /// far above any a store gives, so it names the helper's checkout alone.
 /// The job's key still names ticket 0, as every helper's does.
-pub fn slot_checkout(helper: JobId) -> TicketId {
+pub(crate) fn slot_checkout(helper: JobId) -> TicketId {
     TicketId(SLOT_CHECKOUTS + helper.0)
 }
 
@@ -184,7 +210,7 @@ const SLOT_CHECKOUTS: i64 = 1_000_000_000_000;
 /// (`yard slot run`, with `YARD_JOB` set to its key), but cannot push.
 /// The runner must not hold a push credential. The worktree is removed once
 /// the job ended ([`sweep_slot_helpers`]).
-pub fn run_slot_helper(
+pub(crate) fn run_slot_helper(
     store: &Store,
     config: &Config,
     place: &SlotPlace<'_>,
@@ -206,7 +232,7 @@ enum Start<'a> {
 /// Remove the worktree of each `--slot` helper that ended, through
 /// `remove(host, repo, ticket)`, and record it removed. One that fails is
 /// tried again on the next call.
-pub fn sweep_slot_helpers(
+pub(crate) fn sweep_slot_helpers(
     store: &Store,
     remove: &dyn Fn(&str, &str, TicketId) -> Result<(), String>,
 ) -> Vec<String> {
@@ -268,19 +294,21 @@ fn start_recorded(
     prompt: &str,
     helper: &Helper,
 ) -> Result<Helper, String> {
-    let row = store
-        .activation(helper.parent.ok_or("a helper of an activation names it")?)
-        .map_err(|error| error.to_string())?;
-    let role = config.role(&row.role);
-    // What is left of the activation's own time, and at least a minute:
-    // the engine stops the helper when the activation ends in any case.
-    let limit_ms = role.activation_max_minutes as i64 * 60_000;
-    let left = row
-        .started_at
-        .map_or(limit_ms, |started| started.0 + limit_ms - store.now().0);
-    let timeout_ms = match helper.keep {
-        true => caller_timeout_ms(config),
-        false => u64::try_from(left.max(60_000)).unwrap_or(60_000),
+    // What is left of the activation's own time, and at least a minute: the
+    // engine stops the helper when the activation ends in any case. A kept
+    // helper and a caller's job have the normal job timeout.
+    let timeout_ms = match helper.parent.filter(|_| !helper.keep) {
+        None => caller_timeout_ms(config),
+        Some(parent) => {
+            let row = store
+                .activation(parent)
+                .map_err(|error| error.to_string())?;
+            let limit_ms = config.role(&row.role).activation_max_minutes as i64 * 60_000;
+            let left = row
+                .started_at
+                .map_or(limit_ms, |started| started.0 + limit_ms - store.now().0);
+            u64::try_from(left.max(60_000)).unwrap_or(60_000)
+        }
     };
     let failed = |reason: String| -> String {
         let reason = format!("failed: it could not start: {reason}");
@@ -299,7 +327,7 @@ fn start_recorded(
         Start::Here { cwd, .. } => {
             let worktree = match cwd {
                 Some(cwd) => cwd.to_path_buf(),
-                None => own_dir(config, &row.role),
+                None => own_dir(config, &helper.role),
             };
             (worktree, None, None)
         }
@@ -546,7 +574,7 @@ pub(super) fn poll_helpers(
 /// Record the end of each job a caller ran outside any activation, and of
 /// each kept helper whose activation is over, that has ended: nobody need
 /// wait for one for its usage to count.
-pub fn poll_caller_helpers(store: &Store, jobs: &dyn JobRunner) -> Result<(), String> {
+pub(crate) fn poll_caller_helpers(store: &Store, jobs: &dyn JobRunner) -> Result<(), String> {
     for helper in store
         .running_caller_helpers()
         .map_err(|error| error.to_string())?
@@ -576,13 +604,25 @@ fn poll_helper(
                 if age < HELPER_START_GRACE.as_millis() as i64 {
                     return Ok(helper.clone());
                 }
+                let mut reason =
+                    "failed: its start was interrupted, no job was ever started".to_string();
+                if let (Some(edit), _) = store
+                    .job_edit(helper.id)
+                    .map_err(|error| error.to_string())?
+                    && edit.preparing
+                {
+                    reason.push_str(&format!(
+                        "; its folder {}, if made, is left as it is",
+                        edit.worktree
+                    ));
+                }
                 return store
                     .finish_helper(
                         helper.id,
                         JobState::Failed,
                         "",
                         (None, &Default::default()),
-                        Some("failed: its start was interrupted, no job was ever started"),
+                        Some(&reason),
                     )
                     .map_err(|error| error.to_string());
             }
@@ -674,7 +714,7 @@ pub(super) fn cancel_helpers(
 /// (D-1211-1, 2). One that already ended is returned as it ended. A kept
 /// helper its own role cancels is done with and starts nothing, also when it
 /// ended by itself first; one that admin cancelled still starts the role.
-pub fn cancel_helper(
+pub(crate) fn cancel_helper(
     store: &Store,
     jobs: &dyn JobRunner,
     id: JobId,
@@ -754,7 +794,7 @@ fn stop_helper(
 /// the wake, past the end too, until the answer is delivered and
 /// [`helper_read`] closes the commitment; a reader that never gets the
 /// answer lets the hold run out, and the end starts the role.
-pub fn wait_helper(
+pub(crate) fn wait_helper(
     store: &Store,
     jobs: &dyn JobRunner,
     id: JobId,
@@ -801,7 +841,7 @@ pub fn wait_helper(
 /// kept one's commitment is done, so the end starts nothing. Called only once
 /// the answer is written, so a result nobody got still starts the role.
 /// Nothing for a helper that is not kept.
-pub fn helper_read(store: &Store, id: JobId) -> Result<(), String> {
+pub(crate) fn helper_read(store: &Store, id: JobId) -> Result<(), String> {
     store
         .settle_kept(id, CommitmentState::Done, "its role read it")
         .map_err(|error| error.to_string())
@@ -824,7 +864,7 @@ const HELPER_SLICE: Duration = Duration::from_secs(1);
 /// final text on stdout and exit 0, with a note on stderr when it has
 /// none; failed or cancelled, nothing on stdout, exit 1 and one line on
 /// stderr with the state and the reason.
-pub fn helper_output(helper: &Helper) -> Result<crate::cli::Output, String> {
+pub(crate) fn helper_output(helper: &Helper) -> Result<crate::cli::Output, String> {
     let value = serde_json::to_value(helper).map_err(|error| error.to_string())?;
     let output = |text: String, code: u8, note: Option<String>| crate::cli::Output {
         value: value.clone(),

@@ -28,6 +28,7 @@ fn status_includes_github_allowance_until_expiry() {
             ticket: None,
             actor: None,
             outcome: None,
+            caller: None,
         })
         .unwrap();
     let shared = Shared::new(1);
@@ -396,7 +397,7 @@ fn a_token_gh_token_issued_is_redacted_from_a_pr_body_the_conductor_sends() {
         .find(|sent| sent.line == "PATCH /repos/example/widgets/pulls/7")
         .unwrap();
     let body: Value = serde_json::from_str(&patch.body).unwrap();
-    assert_eq!(body["body"], "the job used [redacted] to push");
+    assert_eq!(body["body"], "the job used [secret removed] to push");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -653,6 +654,49 @@ fn helper_reads_are_held_to_the_table_under_every_enforce_mode() {
     }
 }
 
+/// identities.md, section 1: the owner token writes no role's status and
+/// withdraws no card, under every `enforce` value; its plain `status` and
+/// `card check` still pass the server's guard.
+#[test]
+fn owner_token_status_and_card_writes_are_refused_by_the_server_under_every_enforce_mode() {
+    let caller = actor::Caller {
+        actor: actor::Actor::Identity(actor::OWNER_IDENTITY.to_string()),
+        token: Presented::None,
+    };
+    for enforce in [Enforce::Off, Enforce::Warn, Enforce::On] {
+        let mut server = quiet_server();
+        let mut config = server.config.get().as_ref().clone();
+        config.identity.enforce = enforce;
+        server.config = config.into();
+        for args in [
+            &["status", "--role", "surveyor", "--doing", "working"][..],
+            &["card", "withdraw", "1", "--by", "surveyor", "--why", "moot"],
+        ] {
+            let command = crate::cli::Cli::try_parse_from(
+                std::iter::once("yard").chain(args.iter().copied()),
+            )
+            .unwrap()
+            .command;
+            let refused = server.admit(&command, "", &caller);
+            assert!(
+                matches!(&refused, Err(CliError::Service(text)) if text.contains("may not")),
+                "{enforce:?} {args:?}: {refused:?}"
+            );
+        }
+        for args in [&["status"][..], &["card", "check", "card.json"]] {
+            let command = crate::cli::Cli::try_parse_from(
+                std::iter::once("yard").chain(args.iter().copied()),
+            )
+            .unwrap()
+            .command;
+            assert!(
+                server.admit(&command, "", &caller).is_ok(),
+                "{enforce:?} {args:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn status_activation_token_is_held_to_its_note_by_the_server() {
     use crate::store::Activating;
@@ -672,7 +716,6 @@ fn status_activation_token_is_held_to_its_note_by_the_server() {
             Activating {
                 wake_on: Vec::new(),
                 max_parallel: 4,
-                max_minutes: 60,
                 max_tokens_per_day: None,
                 improve_every_hours: 0,
                 always_max_bytes: 8000,
@@ -1369,6 +1412,69 @@ fn an_entry_write_as_admin_naming_a_role_is_held_to_that_roles_scope() {
 
 /// t-1436: the chief has no activation, and writes its journal with its role
 /// token; every other role still needs one.
+#[test]
+fn restart_role_command_stops_a_running_activation_and_queues_its_subject() {
+    let dir = crate::testing::TempDir::new("restart-role", "command");
+    let mut server = quiet_server();
+    let config =
+        crate::service::activation_test::activation_config(dir.path(), &dir.join("yard.db"));
+    server.config = config.clone().into();
+    let store = Store::open(&config.database, server.clock.clone())
+        .unwrap()
+        .with_routing(config.park_routing());
+    let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
+    jobs.hold(true);
+    let command = |role| Request {
+        command: crate::cli::Cli::try_parse_from([
+            "yard", "--config", "c", "restart", "role", role,
+        ])
+        .unwrap()
+        .command,
+        stdin: String::new(),
+        token: None,
+    };
+    let respond = |role| {
+        server.respond_as(
+            &command(role),
+            Ok(actor::Caller {
+                actor: actor::Actor::Admin,
+                token: actor::Presented::None,
+            }),
+            None,
+            &mut || false,
+        )
+    };
+    assert!(
+        matches!(respond("nobody"), Response::Error(e) if e.contains("no role is named nobody"))
+    );
+    assert!(
+        matches!(respond("flywheel"), Response::Error(e) if e.contains("flywheel has nothing running"))
+    );
+    let subject = crate::store::Subject::parse("improve").unwrap();
+    let run = store
+        .start_activation("flywheel", subject, "owner")
+        .unwrap();
+    assert_eq!(
+        crate::activations::tick(&store, &config, &jobs).unwrap(),
+        vec![run.id]
+    );
+    let response = respond("flywheel");
+    assert!(matches!(response, Response::Ok(_)), "{response:?}");
+    let next = crate::activations::tick(&store, &config, &jobs).unwrap();
+    assert_eq!(
+        store.activation(run.id).unwrap().end_reason,
+        Some(crate::store::EndReason::Stopped)
+    );
+    let [next] = next.as_slice() else {
+        panic!("{next:?}")
+    };
+    assert_eq!(store.activation(*next).unwrap().subject, "improve");
+    assert_eq!(
+        store.activation(*next).unwrap().state,
+        crate::store::ActivationState::Running
+    );
+}
+
 #[test]
 fn only_the_chiefs_role_token_writes_a_journal_line_outside_an_activation() {
     let command = |args: &[&str]| {

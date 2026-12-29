@@ -1,7 +1,8 @@
 //! The dispatcher: the part of `yardd` that launches conductor passes.
 //!
 //! Each tick it starts a backup on its own thread when one is due, fires the commitments whose
-//! time has come, reads main's CI for every repo, then, unless launching is paused, launches a pass on its own thread
+//! time has come, starts and collects main's CI reads (waiting only for each repo's first read),
+//! then, unless launching is paused, launches a pass on its own thread
 //! for each ticket that may run (below). Between ticks it pauses `tick_secs`, or less
 //! when the [`Wake`] signal is raised (`docs/design/pipeline.md`, "Tick cadence").
 //! The tickets that may run:
@@ -46,7 +47,7 @@ use serde_json::json;
 use crate::conductor::pipeline::NodeType;
 use crate::conductor::{
     ConductorError, Event, Facts, Outcome, ParkReason, ParkReport, Position, Report, Shape, Step,
-    Wait, place,
+    Wait, overlap_stands, place,
 };
 use crate::config::Config;
 use crate::gauges::Limit;
@@ -55,26 +56,28 @@ use crate::ports::github::{BaseCi, main_counted};
 use crate::ports::job_runner::JobKind;
 use crate::service::{Lanes, ServiceError, Shared, State, holder};
 use crate::store::{
-    BrakeSpend, Caps, EventRow, Reason, RepoSpends, Store, StoreError, Ticket, TicketKind,
-    TicketState, Waiting,
+    BrakeSpend, Caps, EventRow, OpenWait, Reason, RepoSpends, Store, StoreError, Ticket,
+    TicketKind, TicketState, Waiting,
 };
 use crate::types::{TicketId, Timestamp};
 
-pub mod builds;
+pub(crate) mod builds;
 mod cpu;
-pub mod quota_feed;
+pub(crate) mod quota_feed;
 pub mod release;
 mod waits;
-pub mod wake;
+pub(crate) mod wake;
 mod workflow_alerts;
-pub use waits::{HeldFor, LaneKey, OVERLAP, Refusal, Unplaced, placed_word, wait_waiting};
-pub use wake::Wake;
+pub(crate) use waits::{HeldFor, LaneKey, OVERLAP, Refusal, Unplaced, placed_word, wait_waiting};
+pub(crate) use wake::Wake;
 
 mod admits;
 mod backup;
 mod ci_ends;
 mod main_waits;
-pub use backup::{BackupRun, BackupRuns};
+mod merge_stall;
+mod run_waits;
+pub(crate) use backup::BackupRuns;
 pub(crate) use backup::{Made as BackupMade, now as backup_now};
 mod fit;
 mod fix_first;
@@ -88,18 +91,24 @@ mod main_fix;
 mod main_read;
 mod moves;
 mod own_samples;
+mod own_work;
 mod passes;
 mod progress;
+#[cfg(test)]
+pub(crate) use progress::LONG_TICK_MINUTES;
+pub(crate) use progress::TickProgress;
 use progress::TickRunning;
 pub(crate) use progress::counts;
-pub use progress::{LONG_TICK_MINUTES, LongTick, TickProgress};
 mod quarantine_read;
 mod reserve;
 mod serving;
 mod share;
-pub use share::{Place, Queue, Share, Shares};
+mod wip;
+pub(crate) use share::{Queue, Share, Shares};
 mod upkeep;
+mod urgent;
 mod watch;
+use admits::waits_at_merge;
 pub use admits::{
     HOST_LOST, LaneUse, admission, admit, forgotten, host_lanes, parked, placed, saved_given_up,
     stopped, takes_lane, unrooted_move,
@@ -117,21 +126,21 @@ pub use hosts::{
     open_prs, pinned, place_ready, placement, running_jobs, serves,
 };
 use hosts::{PIPELINE, Tiers, pipeline_rank, repo_lanes, resume_harness_wait};
-pub use kinds::{KindRule, host_kind, kind_rule};
-pub use main_fix::{Filed, GREEN_LOOKBACK, MainRun, read_main_run, read_main_run_at};
+pub(crate) use kinds::{KindRule, host_kind, kind_rule};
+pub(crate) use main_fix::{Filed, GREEN_LOOKBACK, MainRun, read_main_run, read_main_run_at};
 pub use passes::{Medians, brake, brake_noting, note_stop, park_here, park_stopped, pass};
 pub(crate) use passes::{admitted_row, take_lane_back, write_wait};
-use passes::{cut_name, stands_down, stop_jobs, sweep_conflict};
+use passes::{cut_name, end_merge_waits, stands_down, stop_jobs, sweep_conflict};
 #[cfg(test)]
 use passes::{median, no_model_notice};
 use reserve::held_from;
-pub use reserve::{reserve_use, reserves};
+pub(crate) use reserve::{reserve_use, reserves};
 
 /// Event names that stop a ticket until one of [`RELEASES`] follows.
-pub const STOPS: [&str; 2] = ["parked", SPEND_STOPPED];
+pub(crate) const STOPS: [&str; 2] = ["parked", SPEND_STOPPED];
 /// Event names that release a stop: an unpark, or a close request, which
 /// must run.
-pub const RELEASES: [&str; 2] = [UNPARKED, "close.requested"];
+pub(crate) const RELEASES: [&str; 2] = [UNPARKED, "close.requested"];
 /// Appended by `yardd`, not the conductor, when the spend brake stopped the
 /// ticket, at launch or before one of its jobs starts. `measure` is always
 /// `cost`. `cost_usd` is the ticket's cost and `median_cost_usd` the upper
@@ -153,13 +162,13 @@ pub const RELEASES: [&str; 2] = [UNPARKED, "close.requested"];
 /// round, `(was about to send a CI fix round for <checks>)`, which the console
 /// adds to the park's `seen` (t-847). The store call that appends it sets
 /// `for`, the taker, as for `parked`.
-pub const SPEND_STOPPED: &str = "spend.stopped";
+pub(crate) const SPEND_STOPPED: &str = "spend.stopped";
 /// Appended by `yard unpark`: the ticket may run again.
-pub const UNPARKED: &str = "unparked";
+pub(crate) const UNPARKED: &str = "unparked";
 /// Appended by the Claim step under the claim, before the worktree is made,
 /// when the record does not already place the ticket there: `{host}`, the host
 /// the ticket runs on from then on. One with none runs on `[service] host`.
-pub const PLACED: &str = "placed";
+pub(crate) const PLACED: &str = "placed";
 /// Appended by `yard ticket mark <id> host:<name>` on a placed ticket, in one
 /// transaction with the mark and the release of every claim on the ticket; or
 /// by `yardd` after a wait for a lane (`by: "yardd"`, `why: "lane_wait"`, no
@@ -174,19 +183,23 @@ pub const PLACED: &str = "placed";
 /// `workflow_edit` park, and, without `--from-branch`, unless a `wip.saved`
 /// follows the last job's end. A parked ticket stays parked, and its topic gets
 /// "Moved from <from> to <to> by <by>". Like `park.moved`, an annotation.
-pub const PLACEMENT_MOVED: &str = "placement.moved";
+pub(crate) const PLACEMENT_MOVED: &str = "placement.moved";
+pub(crate) use crate::ticket_state::values::LANE_OVER_CAP;
 /// The brake needs this many merged tickets before a median means anything.
-pub const MIN_MERGED: usize = 3;
+pub(crate) const MIN_MERGED: usize = 3;
 
 /// The tests' pass-error limit: the default, which their configs keep.
 #[cfg(test)]
 pub(crate) const MAX_ERRORS: u32 = crate::config::Limits::DEFAULT.pass_errors;
 
 /// How long the ref a close saved unmerged work to is kept: 30 days.
-pub const SAVED_WORK_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+pub(crate) const SAVED_WORK_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// A full host's slot numbers, holder keys and recorded start times.
 type BuildSlotSnapshot = BTreeMap<u32, (String, Option<i64>)>;
+
+/// Successful ticket stop targets, independent of the candidate host.
+type StopTargets = HashMap<TicketId, Option<(JobKind, String)>>;
 
 pub struct Dispatcher {
     /// The config file in force, which a reload replaces.
@@ -233,8 +246,7 @@ pub struct Dispatcher {
     log_read: std::cell::RefCell<HashMap<String, (u64, u64)>>,
     /// Last periodic refresh of externally closed and reopened PRs.
     last_pr_refresh: Option<Duration>,
-    last_main_read:
-        std::cell::RefCell<HashMap<String, (Duration, crate::ports::github::MainReading)>>,
+    main_reads: std::cell::RefCell<HashMap<String, main_read::ReadState>>,
     /// When each connected host's free-lane count last rose from 0, as the
     /// end of a tick or the watch saw it; no entry while the host is full or
     /// out of `[hosts]` (t-1235).
@@ -267,6 +279,10 @@ pub struct Dispatcher {
     /// When this run of yardd made its dispatcher (ms): an edit job's
     /// finish claimed before it is no thread's now (`finish_edits`).
     started_at: i64,
+    /// Successful stop targets shared by every host read in this tick.
+    stop_targets: std::cell::RefCell<Option<StopTargets>>,
+    #[cfg(test)]
+    stop_target_reads: std::cell::Cell<usize>,
     /// What the last sample of this process read (`own_samples`).
     own: own_samples::Sampler,
 }
@@ -301,6 +317,7 @@ impl Dispatcher {
         store.start_yardd_run()?;
         store.refresh_round_alerts()?;
         let started_at = clock.now().0;
+        shared.tick.mark_ended(clock.as_ref());
         let mut dispatcher = Dispatcher {
             live,
             config: crate::settings::in_force(&file, &store)?,
@@ -324,7 +341,7 @@ impl Dispatcher {
             last_watch: None,
             log_read: Default::default(),
             last_pr_refresh: None,
-            last_main_read: std::cell::RefCell::new(HashMap::new()),
+            main_reads: std::cell::RefCell::new(HashMap::new()),
             lanes_free_since: HashMap::new(),
             build_blockages: HashMap::new(),
             idle_pending: BTreeSet::new(),
@@ -338,6 +355,9 @@ impl Dispatcher {
             check_sweep_failed: BTreeSet::new(),
             update: crate::service::deploy::Watch::new(crate::service::deploy::result_file()),
             started_at,
+            stop_targets: Default::default(),
+            #[cfg(test)]
+            stop_target_reads: Default::default(),
             own: own_samples::Sampler::default(),
         };
         dispatcher.delete_old_outputs(Timestamp(started_at));
@@ -441,14 +461,15 @@ impl Dispatcher {
     }
 
     /// Read the `[quota] feed` through `fetch` instead of over HTTP.
-    pub fn read_quota_feed_with(&mut self, fetch: quota_feed::Fetch) {
+    #[cfg(test)]
+    pub(crate) fn read_quota_feed_with(&mut self, fetch: quota_feed::Fetch) {
         self.quota_feed = quota_feed::Reader::new(fetch);
     }
 
     /// Tick forever: `tick_secs` apart, or sooner when the wake signal is
     /// raised (pipeline.md, "Tick cadence"). A tick that panics is logged
     /// and the next tick runs as usual.
-    pub fn run(mut self) {
+    pub(crate) fn run(mut self) {
         hold_first_tick();
         let shared = self.shared.clone();
         loop {
@@ -541,8 +562,10 @@ impl Dispatcher {
     /// One look for work. Returns the tickets it launched a pass for. Its
     /// steps share one load of each ticket's history.
     pub fn tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
+        *self.stop_targets.get_mut() = Some(HashMap::new());
         self.store.keep_histories();
         let launched = self.run_tick();
+        *self.stop_targets.get_mut() = None;
         let too_large = self.store.drop_histories();
         if too_large > 0 {
             (self.unplaced_log)(&format!(
@@ -595,6 +618,11 @@ impl Dispatcher {
             // A hold past its deadline or whose command is gone is freed
             // here, so a restart's holds go at the first tick (t-848).
             self.shared.slots(host).sweep_holds();
+        }
+        // A check that ended gives its build slot back though no pass of its
+        // ticket reads it yet (t-2753).
+        if let Err(error) = self.lanes.free_ended_checks(&self.shared) {
+            eprintln!("yardd: freeing the slots of ended checks: {error}");
         }
         // A build directory set aside at a deadline goes once its survivors
         // have (D-848-1).
@@ -695,6 +723,10 @@ impl Dispatcher {
             .alert_stale_parks(parks.stale_hours, parks.absent_minutes)
         {
             eprintln!("yardd: sending the owner the parks nobody acts on: {error}");
+        }
+        progress.step("pruning stale live roots");
+        if let Err(error) = self.store.prune_live_roots() {
+            eprintln!("yardd: pruning stale live roots: {error}");
         }
         progress.step("deleting old records");
         self.delete_old_saves(now);

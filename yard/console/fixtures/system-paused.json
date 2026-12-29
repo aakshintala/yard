@@ -1,4 +1,5 @@
 {
+  "ready_any_lane": 0,
   "hosts": [
     {
       "name": "box",
@@ -6,6 +7,7 @@
       "lanes_busy": 0,
       "lanes_held_parked": 2,
       "lanes_released": 0,
+      "lanes_at_merge": 0,
       "builds": 2,
       "builds_busy": 1,
       "gauges": {
@@ -51,6 +53,7 @@
       "lanes_busy": 0,
       "lanes_held_parked": 0,
       "lanes_released": 0,
+      "lanes_at_merge": 0,
       "builds": 0,
       "builds_busy": 0,
       "gauges": null,
@@ -84,6 +87,7 @@
     "reason": "Upgrading the box tonight",
     "since": 1796218800000
   },
+  "stalled": null,
   "paused_repos": [
     {"repo": "example/other", "by": "owner", "since": 1796218800000, "reason": "backing out"}
   ],

@@ -88,7 +88,7 @@ The conductor writes a PR's body from the ticket (the open-PR step and every lat
 | `## What changed` | The newest author handoff's `changed` (pipeline.md, section 3): at most 5 lines, each one change in plain words. The newest `done` handoff from a build, fix or check repair replaces the one before; nothing is appended, so the text cannot describe an earlier round's code |
 | `## How to check` | The same handoff's `check`: at most 5 lines, each a command to run with the result to expect, or a thing to look at with what it should show. "Run the tests" is not one |
 | `## Left out` | The same handoff's `left_out`: what the ticket asked for that the change does not do. Absent when it is empty |
-| `## Why no test` | The `Why no test:` lines of the newest build handoff's `left_out`, which "Left out" does not repeat (review-rounds.md, section 2e). Absent when there are none. A `pr_template` without `{why_no_test}` keeps the reason under `## Left out` |
+| `## Why no test` | The first `Why no test:` line of the newest author handoff's `left_out`, or of the newest build handoff's `left_out` if the author gives none. "Left out" does not repeat it (review-rounds.md, section 2e). Absent when there is none. A `pr_template` without `{why_no_test}` keeps the reason under `## Left out` |
 | `## Weakened tests` | The same handoff's `weakened`: each test deleted, skipped or made to assert less. Absent when it is `none` |
 | `## Done when` | The ticket's |
 | `## Decisions` | The ticket's role decisions, each with its id and who made it |
@@ -103,15 +103,17 @@ Redaction. One pass runs at the GitHub port, over every free-text field yard sen
 
 | Removed | Replaced by |
 |---|---|
-| Every secret yardd holds: each token it has loaded or issued, and the App keys' text | `[redacted]` |
-| Every GitHub token, whole, by its shape as well as by its value | `[redacted]` |
+| Every secret yardd holds: each token it has loaded or issued, and the App keys' text (exact values under 8 characters are skipped) | `[secret removed]` |
+| Known shapes: GitHub tokens, provider API keys, Bearer values, PEM private keys and AWS access keys | `[secret removed]` |
 | A path inside a worktree | The path from the repo's root |
 | A home path, `/Users/<x>` or `/home/<x>` from any host | `~`. A user name outside a path is not matched: it is an ordinary word, and may be the repository owner's name |
 | A configured host name or address of 4 or more characters, as a whole word, any case; and any name ending `.ts.net` | `[host]` |
 
-Apart from the shapes of a GitHub token and a home path, and `.ts.net`, it works on values yardd knows, not on patterns for what a secret looks like, so it cannot be told what it missed. That is why a lane's brief still says to write no path or host name.
+Posts and GitHub text use `session_log::Redactor::remove_output` (its counted variant for sender notices), the same secret removal as job output, before the separate host and path masks. It matches known values, including their JSON-escaped spelling, and built-in token shapes; runtime held tokens and issued-token checks remain covered. Unknown passwords and encoded secrets are not covered. Existing saved logs are not rewritten, and no unredacted copy is kept by this pass. A lane's brief still says to write no path or host name.
 
 When the body is written. The conductor writes the PR's body when it opens the PR and again at every push step, whatever the ticket's decisions, so a fix's `changed` reaches it at that push.
+
+An edit on the pull request. `## What changed` and `## How to check` may be corrected on GitHub. An edited section stays, in every later body and in the squash message (section 4a), until a later `done` handoff gives different text for that section than the one yardd last wrote there from a handoff. yardd keeps that text for each ticket (`pr_written`); the other section and a section nobody edited are written from the handoff. Every other section is written over. A section emptied on the PR stays empty: its heading stays in the body, over an HTML comment that does not show, and the squash message leaves the section out. A heading inside a fenced code block is part of the section. A PR with nothing kept for it, one last written before yardd kept the text, counts a section as edited when it is not the text of any of the ticket's `done` handoffs. A section is written from the handoff when the PR cannot be read, when its heading is gone, or when the repo's `pr.md` gives it no section of its own: the placeholder alone under a heading, with the next heading or nothing after it.
 
 The build, fix and repair jobs give the fields in the form each ends with through `yard job end` (pipeline.md, section 3). A ticket whose jobs all ended before handoffs reads `CHANGED:` and `CHECK:` blocks from the jobs' text, by the cases below. The fields are information. No review reads them for findings, no gate reads them, and nothing about them holds a merge.
 
@@ -119,7 +121,7 @@ The build, fix and repair jobs give the fields in the form each ends with throug
 |---|---|
 | A job gives neither block | It writes no handoff, so the parts come from the handoff before it, or are absent from the PR body. The job is not failed |
 | A block longer than 5 lines | Cut at 5, with a last line saying how many were left out. Not refused |
-| A path, host name or token in a block | Removed by the redaction above before the body is sent, as far as its rules reach: a home path becomes `~`, a configured host name `[host]`, a token yardd holds `[redacted]`. A user name outside a path stays |
+| A path, host name or token in a block | Removed by the redaction above before the body is sent, as far as its rules reach: a home path becomes `~`, a configured host name `[host]`, a token yardd holds `[secret removed]`. A user name outside a path stays |
 | A closing keyword before an issue reference ("fixes #12") | The reference is written as plain text, not a link GitHub acts on. A lane's prose must not close an issue; only the conductor's link line does |
 
 The GitHub issue of an imported ticket is not rewritten by yard. The triage role edits it when it triages, by that repo's own workflow.
@@ -132,7 +134,7 @@ A PR merges by its repo's `merge_method` (repos.md section 2): by default as one
 |---|---|
 | Title | `<PR title> (#N)`: the ticket's title as the PR shows it, and the PR's number. Closing keywords in the title are made plain text as in the body. A repo's `pr_title` changes the PR title's text before ` (#N)`; its `commit_message`, when set, is the whole subject, with no ` (#N)` added (repos.md section 2) |
 | Message | The PR body's template filled with the link line, the `CHANGED:` block and the `CHECK:` block only, so each shows where and under what text the PR body shows it (with the shipped template: the link line, `## What changed`, `## How to check`). A template that omits a block, or puts text around it on its line, does the same in the commit; text the template holds on lines of its own, or under another part's heading, is not sent. Nothing else: no problem text, Done when, decisions, notes or evidence (section 8) |
-| Source | The parts the PR is written from at the merge: the conductor writes the PR's title and body from them just before it merges, then sends the commit from the same parts, so a ticket edit made while CI ran cannot make the commit differ from the PR. A body edited by hand on GitHub is not sent |
+| Source | The parts the PR is written from at the merge: the conductor writes the PR's title and body from them just before it merges, then sends the commit from the same parts, so a ticket edit made while CI ran cannot make the commit differ from the PR. A body edited by hand on GitHub is not sent, except an edited `## What changed` or `## How to check` (section 4) |
 
 Only the link line can close an issue, in the commit as in the body: closing keywords in the blocks are made plain text the same way, and under `squash` no branch commit's message reaches main's log. Both texts go through the redaction of section 4.
 

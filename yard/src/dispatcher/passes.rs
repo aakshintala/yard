@@ -109,6 +109,9 @@ pub fn pass(
             slots.end_pass(id);
         } else {
             slots.forget_job_waiter(id);
+            // Admission may have kept a slot for a job this pass never
+            // started (order.md section 4).
+            slots.drop_unstarted(id);
         }
     }
     let now = clock.monotonic();
@@ -255,10 +258,12 @@ impl Dispatcher {
             let mut out: Vec<String> = Vec::new();
             let mut free = false;
             for entry in list {
-                let marked = entry
-                    .harness
-                    .as_ref()
-                    .is_some_and(|harness| ticket.not_harness.contains(harness));
+                let marked = self
+                    .config
+                    .harness_for(&entry.model)
+                    .is_some_and(|(harness, _)| {
+                        ticket.not_harness.iter().any(|mark| mark == harness)
+                    });
                 match (
                     marked,
                     quota.bar(&entry.provider(), entry.quota_key.as_deref()),
@@ -342,6 +347,15 @@ pub(crate) fn write_wait(
         if standing(store, id)? == Standing::Released {
             return Ok(());
         }
+        // One whose merge hold or overlap ended still waits to merge while
+        // admission refuses it a lane.
+        if row.is_some_and(|row| !row.holds_lane)
+            && store.open_wait(id)?.is_some_and(|open| {
+                !open.holds_lane && open.cause.as_deref() == Some(waits::HOLD_OVER)
+            })
+        {
+            return Ok(());
+        }
         match row {
             Some(waiting) => store.wait_set(id, waiting)?,
             None => store.wait_end(id)?,
@@ -353,21 +367,66 @@ pub(crate) fn write_wait(
 /// End the row of a ticket waiting on GitHub's checks without a lane, so it
 /// counts against its host's lanes again from now: over the cap, its repo's
 /// `lanes` and other repos' holds if need be, since its pass goes on to work
-/// (worker.md section 6a). It never refuses, and does nothing for a ticket
-/// that is not [`Standing::Released`]. The caller holds neither the state
-/// lock nor a store transaction.
+/// (worker.md section 6a). It does nothing for a ticket that is not
+/// [`Standing::Released`], and so does a ticket at a merge hold or overlap
+/// wait that still stands. One whose hold or overlap has ended is not let
+/// back here: it waits for a free lane, and `false` tells its pass to stop.
+/// The caller holds neither the state lock nor a store transaction.
 pub(crate) fn take_lane_back(
     store: &Store,
+    config: &Config,
     shared: &Shared,
     id: TicketId,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
     let _admitting = shared.admission();
     store.joined(|| {
-        if standing(store, id)? == Standing::Released {
-            store.wait_end(id)?;
+        let Some(open) = store.open_wait(id)?.filter(|open| !open.holds_lane) else {
+            return Ok(true);
+        };
+        // The tick ended the wait while this pass ran.
+        if open.cause.as_deref() == Some(waits::HOLD_OVER) {
+            return Ok(false);
         }
-        Ok(())
+        if standing(store, id)? != Standing::Released {
+            return Ok(true);
+        }
+        if waits::off_lane_at_merge(&open.reason, open.cause.as_deref())
+            && !merge_wait_stands(store, config, &open)?
+        {
+            wait_for_a_lane(store, open)?;
+            return Ok(false);
+        }
+        store.wait_end(id)?;
+        Ok(true)
     })
+}
+
+/// Whether the merge hold or overlap a lane-less row waits on still stands.
+fn merge_wait_stands(store: &Store, config: &Config, open: &OpenWait) -> Result<bool, StoreError> {
+    let id = open.ticket;
+    Ok(match open.cause.as_deref() {
+        Some(waits::OVERLAP) => {
+            let repo = store.ticket(id)?.repo;
+            let minutes = config
+                .repos
+                .get(&repo)
+                .map_or(240, |repo| repo.overlap_wait_minutes);
+            overlap_stands(store, id, Duration::from_secs(minutes.saturating_mul(60)))?
+        }
+        _ => store.merge_hold(id)?.is_some(),
+    })
+}
+
+/// From now `open`'s ticket waits for a lane, ahead of the tickets not yet
+/// started (worker.md section 6a).
+fn wait_for_a_lane(store: &Store, open: OpenWait) -> Result<(), StoreError> {
+    let mut row = Waiting::new(Reason::Merge)
+        .cause(waits::HOLD_OVER)
+        .holding(false);
+    row.host = open.host;
+    row.detail = open.detail;
+    store.wait_set(open.ticket, &row)?;
+    Ok(())
 }
 
 /// Whether `id`, whose pass on `host` ended waiting on GitHub's checks, waits
@@ -389,11 +448,53 @@ fn releases(
     let most = crate::config::Host::ci_released_of(config, host, lanes) as usize;
     let mut others = 0;
     for other in held {
-        if other != id && standing(store, other)? == Standing::Released {
+        if other != id
+            && standing(store, other)? == Standing::Released
+            && !waits_at_merge(store, other)?
+        {
             others += 1;
         }
     }
     Ok(others < most)
+}
+
+/// Whether a ticket at a merge hold or overlap wait keeps its lane: a job of
+/// it has not ended, or its work is not saved, which the row then says.
+fn keeps_lane(store: &Store, id: TicketId, waiting: &mut Waiting) -> Result<bool, StoreError> {
+    let unsaved = store.unsaved_work(id)?;
+    if unsaved {
+        let why = "keeps its lane: its work is not saved";
+        waiting.detail = Some(match waiting.detail.take() {
+            Some(detail) => format!("{detail}; {why}"),
+            None => why.to_string(),
+        });
+    }
+    Ok(unsaved || !store.unfinished_jobs(id)?.is_empty())
+}
+
+/// Before lanes are counted: a ticket that waits at merge without a lane and
+/// whose merge hold was cleared, or whose overlap wait is over, waits for a
+/// lane from now, ahead of the tickets not yet started (worker.md section
+/// 6a).
+pub(super) fn end_merge_waits(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+) -> Result<(), StoreError> {
+    // The rows are read and replaced under one lock and transaction: a pass
+    // cannot take its lane back between the two.
+    let _admitting = shared.admission();
+    store.joined(|| {
+        for open in store.open_waits()? {
+            if open.holds_lane || !waits::off_lane_at_merge(&open.reason, open.cause.as_deref()) {
+                continue;
+            }
+            if !merge_wait_stands(store, config, &open)? {
+                wait_for_a_lane(store, open)?;
+            }
+        }
+        Ok(())
+    })
 }
 
 /// Record why the ticket waits after its pass (worker.md section 6b): a
@@ -415,7 +516,7 @@ fn record_wait(
         Ok(Report {
             outcome:
                 Outcome::Wait {
-                    on: Wait::PassRunning,
+                    on: Wait::PassRunning | Wait::Lane,
                     ..
                 }
                 | Outcome::Park(_),
@@ -445,6 +546,21 @@ fn record_wait(
             }
         }
     };
+    // A job slot can refuse a new ticket before it is placed, too. Its
+    // structured refusal knows whether it was placed; do not infer that
+    // from the selected host or rewrite placed waits.
+    if matches!(
+        result,
+        Ok(Report {
+            outcome: Outcome::Wait {
+                on: Wait::Held(_, crate::ports::HeldBy::JobCap { placed: false, .. }),
+                ..
+            },
+            ..
+        })
+    ) {
+        waiting.host = hosts::sole_host(config, shared, &store.ticket(id)?);
+    }
     // The pass took time: its ticket may have been held, blocked or parked
     // since, and its record ended the row. Checked and written together, and
     // no admission or other pass counts lanes in between.
@@ -472,22 +588,23 @@ fn record_wait(
             return Ok(());
         }
         // A `no_model` wait gives its lane up (models.md section 4), and so
-        // does a `dispatch_stopped` one (amendment 2026-12-11) and an
-        // overlap wait (conductor-holes.md section 4).
-        let overlap = matches!(
-            waiting.cause.as_deref(),
-            Some(super::waits::OVERLAP | "blocker")
-        );
-        let holds = !matches!(waiting.reason, Reason::NoModel | Reason::DispatchStopped)
-            && !overlap
-            && store.is_claimed(id)?
-            && matches!(standing(&store, id)?, Standing::Taking | Standing::Released)
-            && !match host {
-                Some(host) if waits::on_checks(waiting.reason.name()) => {
-                    releases(&store, config, shared, host, id)?
-                }
-                _ => false,
-            };
+        // does a `dispatch_stopped` one (amendment 2026-12-11) and a blocker.
+        // A merge hold or an overlap wait gives it up too, unless a job runs
+        // or the work is not saved (worker.md section 6a).
+        let at_merge = waits::off_lane_at_merge(waiting.reason.name(), waiting.cause.as_deref());
+        let kept = at_merge && keeps_lane(&store, id, &mut waiting)?;
+        let holds = kept
+            || !matches!(waiting.reason, Reason::NoModel | Reason::DispatchStopped)
+                && !at_merge
+                && waiting.cause.as_deref() != Some("blocker")
+                && store.is_claimed(id)?
+                && matches!(standing(&store, id)?, Standing::Taking | Standing::Released)
+                && !match host {
+                    Some(host) if waits::on_checks(waiting.reason.name()) => {
+                        releases(&store, config, shared, host, id)?
+                    }
+                    _ => false,
+                };
         store.wait_set(id, &waiting.holding(holds))?;
         Ok(())
     })

@@ -18,6 +18,8 @@ mod output_tests {
             |extra: &[&str]| Cli::try_parse_from(base.iter().copied().chain(extra.iter().copied()));
         assert!(parse(&["--output"]).is_err());
         assert!(parse(&["--edit", "--repo", "o/r", "--output"]).is_err());
+        assert!(parse(&["--host", "h"]).is_err());
+        assert!(parse(&["--edit", "--repo", "o/r", "--host", "h"]).is_err());
         let command = parse(&["--slot", "--output"]).unwrap().command;
         assert!(matches!(
             command,
@@ -181,12 +183,25 @@ pub enum CheckCommand {
 #[derive(Debug, Clone, clap::Args, Serialize, Deserialize)]
 pub struct CardArgs {
     #[command(subcommand)]
-    pub command: CardCommand,
+    pub(crate) command: CardCommand,
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum CardCommand {
+pub enum PageCommand {
+    /// Validate a page and print its text form without running queries.
+    Check { file: PathBuf },
+    /// Fill a checked page with current figures, without storing it.
+    Fill {
+        file: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CardCommand {
     /// Run the checks `yard post --card` runs on a card file, posting
     /// nothing, and print the card's text form.
     Check {
@@ -243,7 +258,7 @@ pub enum PipelineCommand {
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ExportCommand {
+pub(crate) enum ExportCommand {
     /// For each open ticket of the repo: push its saved head to its branch,
     /// write its blockers, park, decisions and notes as one comment on its
     /// issue, and put back a process label the old tools read. Refuses, and
@@ -308,6 +323,10 @@ pub enum MilestoneCommand {
         /// Only this repo, as `<owner>/<name>`.
         #[arg(long)]
         repo: Option<String>,
+        /// Print finished milestones too: those with no open ticket.
+        #[arg(long)]
+        #[serde(default)]
+        all: bool,
     },
 }
 
@@ -446,6 +465,21 @@ pub enum JobCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Print the output of a check or build job, whichever host ran it: the
+    /// end of its log and the tests it names as failed. The role that owns
+    /// the ticket's repo, the chief and the owner may read it.
+    Log {
+        /// The job's id.
+        job: i64,
+        /// Write the whole log to this file instead.
+        #[arg(long)]
+        #[serde(default)]
+        out: Option<PathBuf>,
+        /// The client's own: where the next chunk for `--out` starts.
+        #[arg(skip)]
+        #[serde(default)]
+        offset: Option<u64>,
+    },
     /// A job's record: its ticket, host, state and tools version.
     Show {
         /// The job's id.
@@ -483,6 +517,9 @@ pub enum JobCommand {
     /// ends, with `YARD_JOB` set to its key so `yard slot run` builds in that
     /// host's build slots. Its token runs those builds and reads, and
     /// nothing else; it is given no credential to push or open a PR.
+    /// The chief may use `--slot` outside any activation; the owner token
+    /// may not. It goes to the host with the most free build slots, or to
+    /// `--host`, which also takes an `only_marked` host; stderr names it.
     /// With `--keep`, from an activation only, it goes on running when the
     /// activation ends, until the job timeout, and a commitment on its end
     /// is recorded: the end starts your role on the same subject again.
@@ -504,6 +541,11 @@ pub enum JobCommand {
         #[arg(long, conflicts_with = "edit")]
         #[serde(default)]
         slot: bool,
+        /// The host a `--slot` job runs on, refused when it cannot run it.
+        /// Default: the host with the most free build slots.
+        #[arg(long, requires = "slot", conflicts_with = "edit")]
+        #[serde(default)]
+        host: Option<String>,
         /// Keep bounded files written to YARD_OUTPUT_DIR.
         #[arg(long, requires = "slot", conflicts_with = "edit")]
         #[serde(default)]
@@ -587,9 +629,9 @@ pub enum SlotCommand {
     /// gone.
     Run {
         /// The job it runs for, by the key it was started under. Default:
-        /// `YARD_JOB`.
+        /// `YARD_JOB`, then the Fiber session's job file.
         #[arg(long, env = "YARD_JOB")]
-        job: String,
+        job: Option<String>,
         /// Give up, exit 75 and say to run it again, past this many seconds
         /// waiting before the command starts; 0: no cap (repos.md section 3).
         #[arg(long, env = "CARGO_SLOT_MAX_WAIT", default_value_t = super::slot_run::MAX_WAIT_SECS)]
@@ -896,15 +938,24 @@ pub enum CommitmentCommand {
         /// topic:<id>:closed, live:<ticket> (its merge is in the running
         /// yardd), job:<id>:ended, ticket:<id>:job_ended,
         /// ticket:<id>:ci_ended, main:<owner>/<name>:green:<sha> (main has
-        /// passed at that commit or a later one), host:<name>:free,
+        /// passed at that commit or a later one),
+        /// run:<owner>/<name>:<run id>:ended (a workflow run), host:<name>:free,
         /// deploy:done, or, for a deadline only and with --no-event,
         /// at:<YYYY-MM-DDTHH:MM> (the owner's time zone; with a final Z,
         /// UTC), in:<n>m, in:<n>h, in:<n>d (stored as at:...Z). With --repeat:
         /// ticket:*:new, ticket:*:closed, ticket:*:merged,
         /// ticket:*:parked[:<reason>], post:<kind> (not post:due),
-        /// every:<n>h or every:<n>d.
+        /// every:<n>h or every:<n>d. count:<n>, with --query, once or with
+        /// --repeat: waits for a number to reach n (registered and listed;
+        /// not checked yet).
         #[arg(long)]
         when: String,
+        /// For count:<n> only: one SELECT of one whole number (NULL is 0),
+        /// reading what `yard query` lets the role read, in at most 1
+        /// second. At most 10 open count: ones per role.
+        #[arg(long)]
+        #[serde(default)]
+        query: Option<String>,
         /// What to do when it fires, at most 400 bytes.
         #[arg(long)]
         then: String,
@@ -1197,7 +1248,9 @@ pub enum RoleCommand {
     /// Set the caller's own picture from a PNG, JPEG or WebP file, or clear
     /// it with `--clear`. The file is told by its leading bytes, not its
     /// name; at most 512 KB, 64 to 1024 pixels a side. The console draws it
-    /// in place of the mark.
+    /// in place of the mark. With `--small` it is the close-up of that
+    /// picture, drawn at small sizes; a new picture clears the close-up,
+    /// and `--clear` alone clears both.
     #[command(group(clap::ArgGroup::new("picture").required(true).args(["file", "clear"])))]
     Picture {
         /// The picture file; `-` reads it from stdin.
@@ -1205,6 +1258,9 @@ pub enum RoleCommand {
         /// Clear the picture: the console draws the mark again.
         #[arg(long)]
         clear: bool,
+        /// Set or clear the close-up, not the full picture.
+        #[arg(long)]
+        small: bool,
         /// Whose picture: the caller's own name, checked against its token.
         /// Default: the caller.
         #[arg(long)]

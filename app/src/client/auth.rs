@@ -11,13 +11,13 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 
-use super::picture::{self, WriteError, Written};
+use super::picture::{WriteError, Written};
 use super::{Fetch, Method, NoAnswer};
 use crate::platform::{Passkey, PasskeyError};
 
 /// Why sign-in did not give a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Failed {
+pub(crate) enum Failed {
     /// The owner closed the device's prompt.
     Cancelled,
     /// `yardd` has no passkey registered (409).
@@ -32,7 +32,7 @@ pub enum Failed {
 
 impl Failed {
     /// The line the sign-in sheet shows.
-    pub fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         match self {
             Failed::Cancelled => "Sign-in was cancelled.".into(),
             Failed::NoPasskey => "No passkey is registered for Yard yet.".into(),
@@ -88,7 +88,11 @@ fn assert(passkey: &dyn Passkey, options: &Value) -> Result<Value, Failed> {
 /// Signs in at `origin` with the device's passkey and gives the session's token. The token
 /// `fetch` held is dropped first: it was refused, and a token that is no live session is
 /// refused on every request.
-pub fn sign_in(fetch: &dyn Fetch, passkey: &dyn Passkey, origin: &str) -> Result<String, Failed> {
+pub(crate) fn sign_in(
+    fetch: &dyn Fetch,
+    passkey: &dyn Passkey,
+    origin: &str,
+) -> Result<String, Failed> {
     fetch.set_token(origin, None);
     let from = [("Origin", origin)];
     let (status, options) = post(
@@ -117,7 +121,7 @@ pub fn sign_in(fetch: &dyn Fetch, passkey: &dyn Passkey, origin: &str) -> Result
 
 /// Why enrolling did not add a passkey (app.md, Enrol with a code).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EnrolFailed {
+pub(crate) enum EnrolFailed {
     /// 401: the code is unknown, used or expired; `yardd` does not say which.
     WrongCode,
     /// 400: the new passkey did not verify. The code is still good.
@@ -135,7 +139,7 @@ pub enum EnrolFailed {
 impl EnrolFailed {
     /// The line under the sheet's field; none for a cancelled prompt, which leaves the sheet
     /// as it was.
-    pub fn line(&self) -> Option<String> {
+    pub(crate) fn line(&self) -> Option<String> {
         Some(match self {
             EnrolFailed::Cancelled => return None,
             EnrolFailed::WrongCode => {
@@ -160,11 +164,9 @@ fn enrol_refused(status: u16, answer: &Value) -> EnrolFailed {
     }
 }
 
-/// Trades the one-time `code` from `yard owner enroll` for a passkey made on this device, as
-/// the enrol page does: `POST /auth/enrol/options`, the device's create call, `POST /auth/enrol`
-/// (console-api.md, Enrol). Both requests carry the console's own origin in `Origin`. Enrolling
-/// does not sign in: the token `fetch` holds, if any, is left as it was.
-pub fn enrol(
+/// [`enrol_while`] with nobody to cancel it.
+#[cfg(test)]
+pub(crate) fn enrol(
     fetch: &dyn Fetch,
     passkey: &dyn Passkey,
     origin: &str,
@@ -173,9 +175,13 @@ pub fn enrol(
     enrol_while(fetch, passkey, origin, code, &|| true)
 }
 
-/// [`enrol`] that stops, as a cancelled prompt does, once `live` says the owner has cancelled:
-/// before the device prompt, and before the write that spends the code.
-pub fn enrol_while(
+/// Trades the one-time `code` from `yard owner enroll` for a passkey made on this device, as
+/// the enrol page does: `POST /auth/enrol/options`, the device's create call, `POST /auth/enrol`
+/// (console-api.md, Enrol). Both requests carry the console's own origin in `Origin`. Enrolling
+/// does not sign in: the token `fetch` holds, if any, is left as it was. Stops, as a cancelled
+/// prompt does, once `live` says the owner has cancelled: before the device prompt, and before
+/// the write that spends the code.
+pub(crate) fn enrol_while(
     fetch: &dyn Fetch,
     passkey: &dyn Passkey,
     origin: &str,
@@ -219,7 +225,7 @@ pub fn enrol_while(
 /// The header that makes the write of `body` to `path` one-use: a fresh challenge from
 /// `POST /auth/challenge` and, when `yardd` asks for one (`[console] signed_writes` on), a fresh
 /// assertion over it (console-api.md, Each signed write). Each write asks again.
-pub fn one_use(
+pub(crate) fn one_use(
     fetch: &dyn Fetch,
     passkey: &dyn Passkey,
     origin: &str,
@@ -249,22 +255,14 @@ pub fn one_use(
 }
 
 /// A signed write: `POST <origin><path>` with JSON `body`, carrying its [`one_use`] header.
-pub fn signed(
+pub(crate) fn signed(
     fetch: &dyn Fetch,
     passkey: &dyn Passkey,
     origin: &str,
     path: &str,
     body: &Value,
 ) -> Result<Written, WriteError> {
-    let text = body.to_string();
-    let (name, value) = one_use(fetch, passkey, origin, path, &text)?;
-    picture::write_with(
-        fetch,
-        Method::Json,
-        &format!("{origin}{path}"),
-        text.as_bytes(),
-        &[(name, &value)],
-    )
+    super::signed::write(fetch, passkey, origin, path, body.to_string().as_bytes())
 }
 
 #[cfg(test)]

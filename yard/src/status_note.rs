@@ -13,15 +13,15 @@ use crate::config::Role;
 use crate::store::{OWNER, PostKind, StatusNote, Store, status_slug};
 
 /// The run's preamble, in the briefs dir, and its budget.
-pub const PREAMBLE_FILE: &str = "status.md";
-pub const PREAMBLE_MAX_BYTES: usize = 6000;
+pub(crate) const PREAMBLE_FILE: &str = "status.md";
+pub(crate) const PREAMBLE_MAX_BYTES: usize = 6000;
 
 /// The facts pack's budget. Every line is cut to a few hundred bytes, and a
 /// pack past this leaves lines out in `status_notes/trim.rs`'s order.
-pub const PACK_MAX_BYTES: usize = 24_000;
+pub(crate) const PACK_MAX_BYTES: usize = 24_000;
 
 /// `briefs/status.md` from `[jobs] briefs`, filled for `note`.
-pub fn preamble(shared: &std::path::Path, note: &StatusNote) -> Result<String, String> {
+pub(crate) fn preamble(shared: &std::path::Path, note: &StatusNote) -> Result<String, String> {
     crate::briefs::Briefs::from(shared.to_path_buf()).fill(
         PREAMBLE_FILE,
         &[
@@ -35,7 +35,7 @@ pub fn preamble(shared: &std::path::Path, note: &StatusNote) -> Result<String, S
 /// The `status` brief of note `id`: the preamble with the role names part
 /// after it, the authority file, the role's charter, then the facts pack.
 /// Reads only.
-pub fn build(
+pub(crate) fn build(
     store: &Store,
     shared: &std::path::Path,
     role: &Role,
@@ -82,6 +82,7 @@ pub fn build(
     Ok(Brief {
         parts,
         stable_bytes,
+        cache_bytes: None,
         lessons_applied: Vec::new(),
         lessons_left_out: Vec::new(),
         lessons_always: Vec::new(),
@@ -97,7 +98,7 @@ pub fn build(
 /// Why a `status` activation on note `id` may not run `command`, if it may
 /// not: it reads, posts its note as a topic root to `owner` in the repo's
 /// status channel, and runs the hooks of its own session, and nothing else.
-pub fn refusal(store: &Store, id: i64, command: &Command) -> Option<String> {
+pub(crate) fn refusal(store: &Store, id: i64, command: &Command) -> Option<String> {
     match command {
         Command::Events(_)
         | Command::Read(_)

@@ -24,15 +24,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// The default of `[session_log] tool_input_max_bytes`.
-pub const TOOL_INPUT_MAX_BYTES: usize = 2_000;
+pub(crate) const TOOL_INPUT_MAX_BYTES: usize = 2_000;
 /// The default of `[session_log] tool_result_max_lines`.
-pub const TOOL_RESULT_MAX_LINES: usize = 20;
+pub(crate) const TOOL_RESULT_MAX_LINES: usize = 20;
 /// A tool result's kept lines are cut at this many bytes.
-pub const TOOL_RESULT_MAX_BYTES: usize = 2_000;
+pub(crate) const TOOL_RESULT_MAX_BYTES: usize = 2_000;
 /// The default of `[session_log] keep_days`.
-pub const KEEP_DAYS: u64 = 90;
+pub(crate) const KEEP_DAYS: u64 = 90;
 /// A run of a ticket is kept at least this long after the ticket closes.
-pub const KEEP_AFTER_CLOSE_DAYS: u64 = 30;
+pub(crate) const KEEP_AFTER_CLOSE_DAYS: u64 = 30;
 
 /// What a supervisor applies to the events it writes: `[session_log]` as
 /// the order carries it.
@@ -41,11 +41,11 @@ pub struct LogRules {
     /// Regular expressions whose matches are removed, beside the built-in
     /// shapes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub remove: Vec<String>,
+    pub(crate) remove: Vec<String>,
     #[serde(default = "default_input_max")]
-    pub tool_input_max_bytes: usize,
+    pub(crate) tool_input_max_bytes: usize,
     #[serde(default = "default_result_lines")]
-    pub tool_result_max_lines: usize,
+    pub(crate) tool_result_max_lines: usize,
 }
 
 fn default_input_max() -> usize {
@@ -100,7 +100,7 @@ const SHAPES: &[(&str, &str, bool)] = &[
 
 /// Removes secrets from a text.
 #[derive(Debug, Clone)]
-pub struct Redactor {
+pub(crate) struct Redactor {
     /// Every exact secret, as one alternation, the longest first.
     secrets: Option<Regex>,
     /// Kind, pattern, and whether only its first group is removed.
@@ -112,7 +112,7 @@ impl Redactor {
     /// One for `rules`, with `secrets` the exact values to remove and
     /// `home` the job's user's home directory. A pattern of `rules` that is
     /// not a regular expression is an error (config load checks them).
-    pub fn new(
+    pub(crate) fn new(
         rules: &LogRules,
         secrets: Vec<String>,
         home: Option<String>,
@@ -171,7 +171,21 @@ impl Redactor {
     /// merged, so one removal cannot break the prefix another looks for: a
     /// short exact secret inside a token removes the whole token. A merged
     /// range is one removal, named for the widest range in it.
-    pub fn remove(&self, text: &str) -> (String, u32) {
+    pub(crate) fn remove(&self, text: &str) -> (String, u32) {
+        self.remove_marked(text, None)
+    }
+
+    /// Output uses one marker, while session events retain their counted kinds.
+    pub(crate) fn remove_output(&self, text: &str) -> String {
+        self.remove_output_counted(text).0
+    }
+
+    /// The shared output removal, with the number of merged secret matches.
+    pub(crate) fn remove_output_counted(&self, text: &str) -> (String, u32) {
+        self.remove_marked(text, Some("[secret removed]"))
+    }
+
+    fn remove_marked(&self, text: &str, replacement: Option<&str>) -> (String, u32) {
         // Start, end and kind of each range to remove.
         let mut found: Vec<(usize, usize, &str)> = Vec::new();
         if let Some(secrets) = &self.secrets {
@@ -211,7 +225,11 @@ impl Redactor {
         let mut at = 0;
         for (start, end, kind) in &merged {
             out.push_str(&text[at..*start]);
-            out.push_str(&marker(kind));
+            out.push_str(
+                &replacement
+                    .map(str::to_string)
+                    .unwrap_or_else(|| marker(kind)),
+            );
             at = *end;
         }
         out.push_str(&text[at..]);
@@ -248,7 +266,7 @@ fn portable_home(text: &str, home: &str) -> String {
 /// The values of the environment that are secrets: the lane's token and
 /// the git and GitHub tokens yard sets, and any variable whose name says it
 /// holds a token, key, secret or password.
-pub fn secret_values<'a>(env: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<String> {
+pub(crate) fn secret_values<'a>(env: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<String> {
     env.into_iter()
         .filter(|(name, _)| secret_name(name))
         .map(|(_, value)| value.to_string())
@@ -257,7 +275,7 @@ pub fn secret_values<'a>(env: impl IntoIterator<Item = (&'a str, &'a str)>) -> V
 }
 
 /// Whether an environment variable's name marks its value secret.
-pub fn secret_name(name: &str) -> bool {
+pub(crate) fn secret_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     [
         "TOKEN",
@@ -275,7 +293,7 @@ pub fn secret_name(name: &str) -> bool {
 /// `text` cut to at most `max` bytes, never inside a character or a
 /// `[removed:<kind>]` marker: a cut that would fall inside one falls before
 /// it. Returns what is kept.
-pub fn cut_bytes(text: &str, max: usize) -> &str {
+pub(crate) fn cut_bytes(text: &str, max: usize) -> &str {
     if text.len() <= max {
         return text;
     }
@@ -296,7 +314,7 @@ pub fn cut_bytes(text: &str, max: usize) -> &str {
 
 /// The first `lines` lines of `text`, then cut at `max` bytes as
 /// [`cut_bytes`] cuts.
-pub fn cut_lines(text: &str, lines: usize, max: usize) -> &str {
+pub(crate) fn cut_lines(text: &str, lines: usize, max: usize) -> &str {
     let mut end = text.len();
     if lines == 0 {
         end = 0;
@@ -309,15 +327,15 @@ pub fn cut_lines(text: &str, lines: usize, max: usize) -> &str {
 /// Writes a run's events as lines of `events.jsonl`, each with its secrets
 /// removed before it exists anywhere but in memory.
 #[derive(Debug, Clone)]
-pub struct Writer {
+pub(crate) struct Writer {
     redactor: Redactor,
     rules: LogRules,
     /// Markers left over the run so far.
-    pub removed: u64,
+    pub(crate) removed: u64,
 }
 
 impl Writer {
-    pub fn new(redactor: Redactor, rules: LogRules) -> Writer {
+    pub(crate) fn new(redactor: Redactor, rules: LogRules) -> Writer {
         Writer {
             redactor,
             rules,
@@ -333,7 +351,7 @@ impl Writer {
 
     /// The line for `event`, written at `at` (ms since the epoch). None for
     /// an event the log does not keep: the session id is on the job.
-    pub fn line(&mut self, event: &harness::Event, at: i64) -> Option<Value> {
+    pub(crate) fn line(&mut self, event: &harness::Event, at: i64) -> Option<Value> {
         let mut removed = 0;
         let line = match event {
             harness::Event::Session(_) => return None,
@@ -432,7 +450,7 @@ impl Writer {
 
     /// The run's `end`: its outcome, and the harness's own error or limit
     /// message with its secrets removed.
-    pub fn end(&mut self, at: i64, outcome: Value, message: Option<&str>) -> Value {
+    pub(crate) fn end(&mut self, at: i64, outcome: Value, message: Option<&str>) -> Value {
         let mut removed = 0;
         let text = message
             .map(|m| self.clean(m, &mut removed))

@@ -181,12 +181,82 @@ fn three_open_ticket_prs_on_three_lanes_hold_an_unstarted_ticket() {
     assert_eq!(rig.admit(new), Ok(rig.config.service.host.clone()));
 }
 
+/// The repo cap is applied to live settings, but never exceeds lane count.
+#[test]
+fn a_live_repo_limit_holds_new_starts_and_can_be_lowered() {
+    let rig = rig("open-prs-repo-limit", |_| {});
+    rig.with_pr("a", 1);
+    rig.with_pr("b", 2);
+    let new = ticket(&rig.store, "new", &[]).id;
+    assert_eq!(rig.open_prs(), OpenPrs { open: 2, limit: 3 });
+    let key = format!("repos.{REPO}.open_pr_limit");
+    crate::settings::set(
+        &rig.config,
+        &rig.store,
+        &key,
+        Some("2"),
+        crate::store::ADMIN,
+        "pace starts",
+    )
+    .unwrap();
+    let mut config = crate::settings::in_force(&rig.config, &rig.store).unwrap();
+    config
+        .hosts
+        .get_mut(&rig.config.service.host)
+        .unwrap()
+        .lanes = 3;
+    assert_eq!(
+        open_prs(&rig.store, &config, &rig.shared, REPO).unwrap(),
+        OpenPrs { open: 2, limit: 2 }
+    );
+    assert_eq!(
+        admission(
+            &rig.store,
+            &config,
+            &Failing,
+            &rig.shared,
+            new,
+            None,
+            &mut Default::default()
+        )
+        .unwrap(),
+        Err(held(2, 2))
+    );
+    config.repos.get_mut(REPO).unwrap().open_pr_limit = Some(1);
+    assert_eq!(
+        open_prs(&rig.store, &config, &rig.shared, REPO)
+            .unwrap()
+            .limit,
+        1
+    );
+    config.repos.get_mut(REPO).unwrap().open_pr_limit = Some(5);
+    assert_eq!(
+        open_prs(&rig.store, &config, &rig.shared, REPO)
+            .unwrap()
+            .limit,
+        3
+    );
+    assert!(
+        crate::settings::set(
+            &rig.config,
+            &rig.store,
+            &key,
+            Some("0"),
+            crate::store::ADMIN,
+            "invalid"
+        )
+        .is_err()
+    );
+}
+
 /// A started ticket (its build done) is not held: finishing it is what
 /// lowers the count.
 #[test]
 fn a_started_ticket_still_runs_at_the_limit() {
-    let rig = rig("open-prs-started", |_| {});
-    for (title, pr) in [("a", 1), ("b", 2), ("c", 3)] {
+    let rig = rig("open-prs-started", |config| {
+        config.repos.get_mut(REPO).unwrap().open_pr_limit = Some(2);
+    });
+    for (title, pr) in [("a", 1), ("b", 2)] {
         rig.with_pr(title, pr);
     }
     let started = ticket(&rig.store, "started", &[]).id;
@@ -366,5 +436,51 @@ fn status_shows_open_prs_of_the_limit_for_each_repo() {
         .find(|row| row["repo"] == REPO)
         .unwrap();
     assert_eq!(row["open"], 1);
+    assert_eq!(row["limit"], 3);
+
+    let key = format!("repos.{REPO}.open_pr_limit");
+    crate::settings::set(
+        &rig.config,
+        &rig.store,
+        &key,
+        Some("1"),
+        crate::store::ADMIN,
+        "pace starts",
+    )
+    .unwrap();
+    let (value, text) =
+        crate::service::server::status(&rig.config, &rig.clock, &rig.shared).unwrap();
+    assert!(
+        text.contains(&format!("repo {REPO}:\n  open PRs: 1 of 1")),
+        "{text}"
+    );
+    let row = value["open_prs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["repo"] == REPO)
+        .unwrap();
+    assert_eq!(row["limit"], 1);
+    crate::settings::set(
+        &rig.config,
+        &rig.store,
+        &key,
+        None,
+        crate::store::ADMIN,
+        "restore",
+    )
+    .unwrap();
+    let (value, text) =
+        crate::service::server::status(&rig.config, &rig.clock, &rig.shared).unwrap();
+    assert!(
+        text.contains(&format!("repo {REPO}:\n  open PRs: 1 of 3")),
+        "{text}"
+    );
+    let row = value["open_prs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["repo"] == REPO)
+        .unwrap();
     assert_eq!(row["limit"], 3);
 }

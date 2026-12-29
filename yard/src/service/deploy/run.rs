@@ -46,7 +46,7 @@ const CHECK_LIMIT: Duration = Duration::from_secs(60);
 type Check = Box<dyn Fn(&Path) -> Result<(), String> + Send>;
 
 /// What runs a deploy, on a thread of its own.
-pub struct Engine {
+pub(crate) struct Engine {
     config: Live,
     clock: Arc<dyn Clock>,
     shared: Arc<Shared>,
@@ -74,7 +74,12 @@ enum Fetched {
 
 impl Engine {
     /// The engine of a yardd that reads its config at `path`.
-    pub fn new(config: Live, path: PathBuf, clock: Arc<dyn Clock>, shared: Arc<Shared>) -> Engine {
+    pub(crate) fn new(
+        config: Live,
+        path: PathBuf,
+        clock: Arc<dyn Clock>,
+        shared: Arc<Shared>,
+    ) -> Engine {
         let check = move |yard: &Path| config_check(yard, &path, CHECK_LIMIT);
         Engine {
             config,
@@ -96,7 +101,7 @@ impl Engine {
     }
 
     /// Look at the deploy until yardd ends.
-    pub fn run(mut self) {
+    pub(crate) fn run(mut self) {
         let mut store = None;
         loop {
             if store.is_none() {
@@ -117,7 +122,7 @@ impl Engine {
     /// Take the deploy that runs, if one does, as far as it goes now. Each
     /// move is recorded by itself, so it can be made again after a restart
     /// at any point.
-    pub fn turn(&mut self, store: &Store) -> Result<(), StoreError> {
+    pub(crate) fn turn(&mut self, store: &Store) -> Result<(), StoreError> {
         let config = self.config.get();
         let Some(deploy) = store.deploy()? else {
             // The watch may have ended it: its old caps go into force.
@@ -506,7 +511,7 @@ fn end_and_tell(
 }
 
 /// Put every host's caps in the store into force.
-pub fn apply_all(store: &Store, config: &Config, shared: &Shared) -> Result<(), StoreError> {
+pub(crate) fn apply_all(store: &Store, config: &Config, shared: &Shared) -> Result<(), StoreError> {
     for host in config.hosts.keys() {
         apply_caps(store, config, shared, host)?;
     }
@@ -771,6 +776,76 @@ mod tests {
         std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    #[test]
+    fn workers_deadline_keeps_a_reconnected_fallback_but_undoes_a_missing_host() {
+        use crate::ports::job_runner::remote::Connection;
+        use crate::store::testing::store;
+        use crate::testing::TempDir;
+        use crate::update_helper::Helper;
+        use std::net::{TcpListener, TcpStream};
+
+        for (connected, expected) in [(true, DeployEnding::Keep), (false, DeployEnding::Undo)] {
+            let dir = TempDir::new("deploy-run", if connected { "back" } else { "missing" });
+            let mut config =
+                Config::parse(&crate::config::testing::full("yard.db"), dir.path()).unwrap();
+            let host = config.hosts.keys().next().unwrap().clone();
+            config.hosts.get_mut(&host).unwrap().worker_token = Some(PathBuf::from("token"));
+            config.service.host = "own-host".to_string();
+            let (store, clock) = store();
+            let deploy = store
+                .begin_deploy("abc123", std::slice::from_ref(&host))
+                .unwrap()
+                .unwrap();
+            store.deploy_step(deploy.id, DeployStep::Workers).unwrap();
+            let id = store.deploy_request(deploy.id).unwrap().unwrap();
+            let helper = Helper {
+                dir: dir.path().to_path_buf(),
+                ..Helper::default()
+            };
+            let answer = |id: &str, action: &str, outcome: &str| {
+                serde_json::json!({
+                    "id": id, "action": action, "commit": "abc123", "outcome": outcome,
+                    "reason": "", "running": "abc123", "from": null, "to": null,
+                })
+            };
+            std::fs::write(
+                helper.result_file(),
+                answer(&id, "previous", "answering").to_string(),
+            )
+            .unwrap();
+            let shared = Arc::new(Shared::new(1));
+            shared.helpers.set(helper, "abc123", "token");
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut peer = None;
+            if connected {
+                let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+                peer = Some(listener.accept().unwrap());
+                assert!(
+                    shared
+                        .workers
+                        .insert(Arc::new(Connection::new(&host, stream)))
+                );
+            }
+            let fallback: Answer =
+                serde_json::from_value(answer(&format!("{id}-install"), "install", "installed"))
+                    .unwrap();
+            shared.helpers.registered_install(&host, fallback.clone());
+            shared.helpers.registered_install(&host, fallback);
+            clock.advance(Duration::from_secs(301));
+            let engine = Engine::new(
+                Live::from(config.clone()),
+                dir.path().join("yard.toml"),
+                clock,
+                shared,
+            );
+            engine
+                .workers(&store, &config, &store.deploy().unwrap().unwrap())
+                .unwrap();
+            assert_eq!(store.deploy().unwrap().unwrap().ending, Some(expected));
+            drop(peer);
+        }
     }
 
     #[test]
