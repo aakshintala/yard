@@ -94,6 +94,7 @@ pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
         formatting: st.formatting,
         new_thread: st.new_thread,
         system_panel: st.system_panel.shown(),
+        picking: st.picking.as_ref().map(|p| p.to),
         boxed: phone_box::Focus {
             on: st.boxed,
             menu: st.plus,
@@ -162,6 +163,7 @@ pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
     tickets::picker(st, &k, width, cx, &mut layer);
     phone_box::menu(st, &k, &mut layer);
     mac_box::layer(st, &k, cx, &mut layer);
+    model_pick::menu(st, &k, &mut layer);
     pause::layer(st, &k, width, &mut layer);
     hide::layer(st, &k, &mut layer);
     new_thread::layer(st, &k, &mut layer);

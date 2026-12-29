@@ -11,7 +11,7 @@ use crate::client::thread::Post;
 use crate::client::topics::{self, Page, Row};
 use crate::ui::attach::{self, Target};
 use crate::ui::compose::{Draft, Saved};
-use crate::ui::{State, home, signin};
+use crate::ui::{State, home, model_pick, signin};
 
 /// Whether a send that got no answer went through, as the read after it says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -161,6 +161,12 @@ fn send_as(st: &mut State, again: bool) {
         return;
     }
     let mut new = c.draft.sending(&c.names);
+    // A pick the box no longer offers, such as after another role is named, is not sent.
+    if c.nav.is_some() {
+        let offer = model_pick::offer_new(&new, c.nav.as_ref());
+        let picked = offer.fit(&c.draft.picked);
+        (new.model, new.effort) = (picked.model, picked.effort);
+    }
     let destination = Some(destination(&new));
     c.sending = true;
     c.line = None;

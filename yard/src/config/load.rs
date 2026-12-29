@@ -1154,8 +1154,21 @@ impl Config {
             .activating_roles()
             .first()
             .map(|(name, _)| name.to_string());
-        super::auto_mode::check(&config.authority, activating.as_deref())
-            .map_err(serde::de::Error::custom)?;
+        let on_claude = config
+            .activating_roles()
+            .iter()
+            .find(|(_, role)| {
+                super::role_tools::reached(&config, role)
+                    .iter()
+                    .any(|(harness, _)| *harness == "claude")
+            })
+            .map(|(name, _)| name.to_string());
+        super::auto_mode::check(
+            &config.authority,
+            activating.as_deref(),
+            on_claude.as_deref(),
+        )
+        .map_err(serde::de::Error::custom)?;
         config
             .models
             .check_families()
@@ -1298,6 +1311,10 @@ impl Config {
                 config.identity.worker_token_days
             )));
         }
+        // Before the account checks of `enforce = "on"`, so a role on a tool
+        // with no reviewer is told everything it is missing.
+        super::role_tools::check(&config, &super::role_tools::declared)
+            .map_err(serde::de::Error::custom)?;
         if config.identity.enforce == Enforce::On && in_process {
             return Err(serde::de::Error::custom(format!(
                 "[identity] enforce = \"on\" while yardd runs jobs and checks as its own \

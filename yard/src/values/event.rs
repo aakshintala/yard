@@ -22,6 +22,18 @@ use crate::values::ids::{
 use crate::values::runner::{Description, Diagnosis, JobKind};
 use crate::values::ticket::{Cause, Causes, EventRow, ReviewKind};
 
+/// The main head and finished results seen when a local check began waiting.
+/// Run attempts distinguish a completed rerun from the earlier result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MainRedSnapshot {
+    pub head: Option<CommitSha>,
+    /// Whether main was green when the wait began; older snapshots read as
+    /// not green, so a green read can release them once.
+    #[serde(default)]
+    pub green: bool,
+    pub runs: Vec<(CommitSha, Option<i64>, Vec<RunAttempt>)>,
+}
+
 /// A step that finishes appends `<step>.done`. A name this build does not know
 /// reads as [`Event::Other`], which the fold skips but for the no-progress
 /// rule, so other modules can add events to a ticket's record without breaking
@@ -426,6 +438,10 @@ pub enum Event {
         /// they failed when no log named one. Empty where the head decides.
         #[serde(default)]
         checks: Vec<String>,
+        /// Main and its finished results at the start of this wait. Absent
+        /// for older records and where main's head decides the wait.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snapshot: Option<MainRedSnapshot>,
     },
     /// A build's preflight records the clean merge, or its starting head
     /// before a conflicted merge repair. This is not a build result.
