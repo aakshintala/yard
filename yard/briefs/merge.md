@@ -17,7 +17,9 @@ End the job with `yard job end <outcome> --form <file>`, where the file holds a 
 
 The entire JSON form, including field names and punctuation, must be at most 16,384 bytes. Keep it concise without dropping required evidence.
 
-`done`, when the merge is committed, the check (fmt and clippy) and the tests for the files the conflict touched pass, or fail only in code identical to main's, named in `traps`. The form may be `{}`, or give `traps` (what misled you, for the next job) and `state` (anything left half done).
+Yard's check and review record for the pre-merge head is under "The pre-merge branch" below. If this branch has not yet passed its check, no reviews are recorded, and a build or fix still has its unfinished work to do, a failure only in that unfinished branch work need not stop the merge. Establish that it is the branch's own unfinished work, not a failure caused by your conflict resolution; if you cannot establish that, do not treat it as unfinished work. Name each such failure and its evidence in `state` for the build or fix. A failure caused by your conflict resolution is yours to fix. This exception does not apply to a reviewed branch: its repair keeps the existing check and test rule. No check, review or test before the final merge is skipped.
+
+`done`, when the merge is committed, the check (fmt and clippy) and the tests for the files the conflict touched pass, fail only in code identical to main's, named in `traps`, or fail only in the unchecked branch's own unfinished work as described above, named with evidence in `state`. The form may be `{}`, or give `traps` (what misled you, for the next job) and `state` (anything left half done).
 
 `question`, when you cannot go on without an answer no doc gives: `question` (the question, with what you would do under each answer), `kind` (`design`, `process` or `tools`) and `checked` (what you read before asking).
 
@@ -29,6 +31,10 @@ The entire JSON form, including field names and punctuation, must be at most 16,
 - `other` for anything else, with `details` saying what stops you.
 
 Add `summary`: one line of at most 80 bytes saying what stopped you, for a reader who has not seen the ticket. Say the thing, not the category: "the box was overloaded", not "an environment problem".
+
+## Earlier saved work
+
+Files ending in `.yard-saved` or `.yard-saved-deleted` (including numbered copies) are earlier saved work. Take anything still missing from them into the resolution, then delete the copies before ending the repair.
 
 {{docs}}
 ## The conflict

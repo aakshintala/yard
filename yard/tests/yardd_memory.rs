@@ -141,6 +141,13 @@ fn sample(pid: u32, stage: &str) {
     );
 }
 
+fn allocator_sample(listen: &str, phase: &str) {
+    let response = get(listen, "/api/status");
+    let body = response.split_once("\r\n\r\n").unwrap().1;
+    let value: serde_json::Value = serde_json::from_str(body).unwrap();
+    eprintln!("allocator {phase}: {}", value["memory"]);
+}
+
 struct Worker {
     stream: TcpStream,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -148,7 +155,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn connect(listen: &str, token: &str) -> Self {
+    fn connect(listen: &str, token: &str, host: &str) -> Self {
         use yard::worker::protocol::{BUILD, JobDirState, JobEntry, Message, VERSION};
         let deadline = Instant::now() + Duration::from_secs(30);
         let mut stream = loop {
@@ -161,10 +168,10 @@ impl Worker {
             }
         };
         stream
-            .set_read_timeout(Some(Duration::from_secs(1)))
+            .set_read_timeout(Some(Duration::from_secs(60)))
             .unwrap();
         let register = Message::Register {
-            host: "lane-host".to_string(),
+            host: host.to_string(),
             token: token.to_string(),
             version: VERSION.to_string(),
             build: BUILD.to_string(),
@@ -175,7 +182,7 @@ impl Worker {
             pinned: false,
             tools: None,
             scope: Default::default(),
-            jobs: (31679..=31700)
+            jobs: (31679..=if host == "lane-host" { 31700 } else { 31678 })
                 .map(|id| JobEntry {
                     key: format!("k{id}"),
                     state: JobDirState::Running,
@@ -207,6 +214,9 @@ impl Worker {
                 .line()
                 .as_bytes(),
             )
+            .unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(1)))
             .unwrap();
         let sends = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let count = sends.clone();
@@ -288,7 +298,7 @@ fn fixture() -> (
     yard::config::Config,
     Daemon,
     String,
-    Option<Worker>,
+    Vec<Worker>,
 ) {
     let root = hermetic::TempDir::new("yardd", "memory");
     for sub in [
@@ -335,7 +345,15 @@ fn fixture() -> (
             "briefs = \"briefs\"",
             &format!("briefs = {:?}", briefs.display().to_string()),
         );
-    let text = format!("{text}\n[console]\nlisten = \"{listen}\"\n");
+    let scaled = hermetic::opt_in("YARD_MEMORY_LIVE_SCALE").is_some();
+    let mut text = format!("{text}\n[console]\nlisten = \"{listen}\"\n");
+    if scaled {
+        for n in 1..=32 {
+            text += &format!(
+                "\n[hosts.worker-{n}]\nlanes = 2\nbuilds = 1\nworker_token = \"keys/lane-host.token\"\n"
+            );
+        }
+    }
     std::fs::write(root.join("yard.toml"), &text).unwrap();
     const TOKEN: &str = "memory-fixture-worker-token-0000000000";
     std::fs::write(root.join("keys/lane-host.token"), TOKEN).unwrap();
@@ -343,6 +361,16 @@ fn fixture() -> (
     drop(Store::open(&config.database, Arc::new(SystemClock)).unwrap());
     let db = rusqlite::Connection::open(&config.database).unwrap();
     db.execute_batch(ROWS).unwrap();
+    if scaled {
+        db.execute_batch(
+            "UPDATE tickets SET state = 'open' WHERE id > 900;
+             INSERT INTO events (ticket_id, name, payload, at)
+                 SELECT ticket_id, name, payload, at FROM events;
+             INSERT INTO events (ticket_id, name, payload, at)
+                 SELECT ticket_id, name, payload, at FROM events;",
+        )
+        .unwrap();
+    }
     // The bulk order must still leave the same page cursors as incremental
     // inserts. The endpoint reads these cached facts under load below.
     let stale: i64 = db
@@ -391,10 +419,22 @@ fn fixture() -> (
 
     let pid = daemon.0.id();
     sample(pid, "started");
-    let worker = (!console_only && !no_worker).then(|| Worker::connect(&worker_listen, TOKEN));
+    let mut worker = Vec::new();
+    if !console_only && !no_worker {
+        worker.push(Worker::connect(&worker_listen, TOKEN, "lane-host"));
+        if scaled {
+            for n in 1..=32 {
+                worker.push(Worker::connect(
+                    &worker_listen,
+                    TOKEN,
+                    &format!("worker-{n}"),
+                ));
+            }
+        }
+    }
     // Observe real delivery rather than assuming a fixed number of turns
     // is enough when the host is busy.
-    if let Some(worker) = &worker {
+    if let Some(worker) = worker.first() {
         let deadline = Instant::now() + Duration::from_secs(60);
         while worker.sends.load(std::sync::atomic::Ordering::Relaxed) == 0 {
             assert!(Instant::now() < deadline, "worker received no delivery");
@@ -468,6 +508,7 @@ fn yardd_stays_within_its_memory_limits_under_concurrent_console_reads() {
     let pid = daemon.0.id();
     let started = Instant::now();
     sample(pid, "dispatcher-deliverer-workers");
+    allocator_sample(&listen, "dispatcher-deliverer-workers");
     let no_console = hermetic::opt_in("YARD_MEMORY_NO_CONSOLE").is_some();
     let paths = ["/api/tickets", "/api/system", "/api/inbox", "/api/topics"];
     if !no_console {
@@ -489,11 +530,13 @@ fn yardd_stays_within_its_memory_limits_under_concurrent_console_reads() {
         });
     }
     sample(pid, "console-ended");
+    allocator_sample(&listen, "console-ended");
     // Continue the non-console loads after requests stop. Freed pools in
     // worker-link and deliverer must not rely on a console request to trim.
     for _ in 0..8 {
         std::thread::sleep(Duration::from_secs(1));
         sample(pid, "workers-only");
+        allocator_sample(&listen, "workers-only");
     }
 
     eprintln!(
@@ -531,7 +574,7 @@ fn yardd_stays_within_its_memory_limits_under_concurrent_console_reads() {
         status_kb(pid, "Threads:")
     );
     sample(pid, "settled");
-    if let Some(worker) = &worker {
+    if let Some(worker) = worker.first() {
         assert!(
             worker.sends.load(std::sync::atomic::Ordering::Relaxed) > 0,
             "the deliverer sent no decision to the fake worker"
