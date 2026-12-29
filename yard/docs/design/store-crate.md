@@ -28,8 +28,16 @@ shared ticket rows/review kinds/event constants. Both the `ticket_state` and
 conductor paths remain re-exports of the same definitions. Park hint assembly
 and configured merge measurement stay above the leaf. The event serialization
 tests move unchanged to `values/event/tests.rs`; the moved modules and tests
-import only values and external libraries. Redaction and the token cache wait
-for the following slice. The current head already places some ticket values
+import only values and external libraries. Redaction and token holdings now live below storage and the GitHub adapter
+(t-2957): `values::redact` takes explicit secrets, paths and hosts, and
+`values::secret_removal` owns the shared secret shapes and log rules. Config
+assembly and GitHub write wrappers stay upstairs. `values::tokens` owns the
+shared cache primitive and its live holdings; the adapter specializes its
+opaque state parameter for HTTP/workflow caches. Storage retains only a clone
+of the live holdings, never a snapshot, and redacts at the final write boundary.
+Old redaction paths re-export the same definitions; the old adapter TokenCache
+path specializes the same lower primitive, not a copied definition.
+The current head already places some ticket values
 under `ticket_state`; those are not evidence that the whole leaf is closed.
 The t-2955 inventory was repeated against fetched main `10145ba3b`: the two
 scans below found 347 named upward references and 1,444 `crate::` references
@@ -40,6 +48,11 @@ The t-2956 scan repeated on fetched main `7c7cfdcd7` finds 350 named upward
 references and 1,452 `crate::` references in store. These lexical counts remain
 unchanged by this slice because compatibility paths stay in use; the payload
 closure below them now has no reverse imports.
+The t-2957 inventory repeated on fetched main `8dc21fca8` finds 353 named
+upward references and 1,464 `crate::` references in store. This slice's
+worktree has 344 and 1,463 respectively. Lower redaction and token holdings
+import only values and external libraries, tests included;
+configured assembly and token fetching remain above them.
 No crate split has yet been built or measured. [compile-memory.md](compile-memory.md)
 retains the supplied Linux baseline and explicitly marks the unbuilt comparison. This design
 supersedes only the single-store preparation step of that study, not the

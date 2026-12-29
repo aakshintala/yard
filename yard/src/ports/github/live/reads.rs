@@ -63,7 +63,7 @@ impl LiveGitHub {
     /// The caches, for one lookup or update: never held across a request.
     pub(super) fn caches(&self) -> MutexGuard<'_, Caches> {
         self.cache
-            .0
+            .state
             .caches
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
