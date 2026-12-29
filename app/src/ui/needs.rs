@@ -15,6 +15,7 @@
 //! Select draws none: a click on a row there chooses it.
 
 mod read_all;
+pub(super) use read_all::{through as read_through, recent_control};
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -164,6 +165,7 @@ pub(super) fn sync(st: &mut State) {
         let d = match s {
             Screen::Needs(n) => &mut n.dismiss,
             Screen::Home(h) => &mut h.dismiss,
+            Screen::Recent(r) => &mut r.dismiss,
             _ => continue,
         };
         if d.writes != *writes {
