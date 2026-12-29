@@ -58,13 +58,13 @@ fn failed(message: String) -> PortError {
 
 /// The account a role runs in and the socket of its runner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoleAccount {
-    pub account: String,
-    pub socket: PathBuf,
+pub(crate) struct RoleAccount {
+    pub(crate) account: String,
+    pub(crate) socket: PathBuf,
 }
 
 /// The runner of every role in `config` that sets an account, by role name.
-pub fn accounts(config: &crate::config::Config) -> BTreeMap<String, RoleAccount> {
+pub(crate) fn accounts(config: &crate::config::Config) -> BTreeMap<String, RoleAccount> {
     let roles = config.roles.iter().flatten();
     roles
         .filter_map(|(name, role)| {
@@ -91,7 +91,7 @@ struct Mark {
 
 /// One account's runner. `policy` picks the model and fills the order, and
 /// its state dir holds `yardd`'s copies of what the runner's jobs left.
-pub struct RoleJobRunner<'a> {
+pub(crate) struct RoleJobRunner<'a> {
     to: RoleAccount,
     policy: &'a LiveJobRunner,
     send_mid_run: bool,
@@ -552,19 +552,19 @@ impl JobRunner for RoleJobRunner<'_> {
 }
 
 /// The role a key's activation or helper is of; `None` for a job of no role.
-pub type RoleOf = Box<dyn Fn(&str) -> Result<Option<String>, PortError>>;
+pub(crate) type RoleOf = Box<dyn Fn(&str) -> Result<Option<String>, PortError>>;
 
 /// The activations' runner: `home`, `yardd`'s own, and the runners of the
 /// roles in `accounts`. A job goes where its mark says; one with an order in
 /// `home`'s state ran there, before its role had an account; a new one goes
 /// where its role's account says.
-pub struct RoleRouter {
-    pub home: LiveJobRunner,
+pub(crate) struct RoleRouter {
+    pub(crate) home: LiveJobRunner,
     /// Whether this host's sessions take messages while they run.
-    pub send_mid_run: bool,
+    pub(crate) send_mid_run: bool,
     /// By role name.
-    pub accounts: BTreeMap<String, RoleAccount>,
-    pub role_of: RoleOf,
+    pub(crate) accounts: BTreeMap<String, RoleAccount>,
+    pub(crate) role_of: RoleOf,
 }
 
 enum Place<'a> {
@@ -604,6 +604,10 @@ impl RoleRouter {
 }
 
 impl JobRunner for RoleRouter {
+    fn await_stop(&self, ticket: crate::types::TicketId) {
+        self.home.await_stop(ticket);
+    }
+
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         self.home.pick(spec)
     }

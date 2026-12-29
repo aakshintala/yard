@@ -1438,6 +1438,26 @@ fn the_repairs_of_a_failed_check_and_of_a_conflicting_merge_are_told_of_the_exis
     assert!(fixes[0].brief.contains(&told), "{}", fixes[0].brief);
 }
 
+/// An imported ticket's kept save is under its own branch, not the imported
+/// one, and the close removes it all the same (parks.md section 3).
+#[test]
+fn closing_an_imported_ticket_removes_its_kept_save() {
+    let world = World::new();
+    world.git.fail_next_wip_saves(u32::MAX);
+    world.git.keep_refused_saves();
+    let ticket = world.moved(Moved {
+        branch: Some("fix/widget-count".to_string()),
+        ..Moved::default()
+    });
+    // A failed local check sends a build, whose job-end save is kept.
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    assert_eq!(world.run(ticket), done());
+    let events = world.store.events(ticket).unwrap();
+    assert!(events.iter().any(|event| event.payload["kept"] == true));
+    assert_eq!(world.git.kept_saves(), []);
+}
+
 #[test]
 fn a_moved_ticket_closed_before_its_first_claim_closes_the_pr_its_branch_already_has() {
     let world = World::new();
