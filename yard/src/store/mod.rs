@@ -27,7 +27,12 @@ pub use pr_written::PrWritten;
 mod brief_facts;
 mod builds;
 pub mod cards;
+mod check_machines;
 mod check_sightings;
+pub use check_machines::{
+    CHECK_MACHINE_RESERVED, CHECK_MACHINE_USAGE, CheckMachineReservation, CheckMachineResult,
+    CheckMachineUsage,
+};
 mod claims;
 mod close_note;
 mod close_now;
