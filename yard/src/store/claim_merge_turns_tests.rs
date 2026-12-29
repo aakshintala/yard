@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::store::testing::{store, ticket};
+use crate::store::{Reason, Waiting};
 
 /// Restarting the daemon must not let a later arrival overtake ready work.
 #[test]
@@ -330,4 +331,25 @@ fn an_unread_check_keeps_its_turn_but_not_after_its_ticket_leaves_merge() {
             );
         }
     }
+}
+
+#[test]
+fn a_waiter_without_a_lane_does_not_hold_the_turn() {
+    let (store, _clock) = store();
+    store.start_yardd_run().unwrap();
+    store.yardd_ticked().unwrap();
+    let lease = Duration::from_secs(60);
+    let [first, waits, healthy] = ["first", "waits", "healthy"].map(|title| {
+        let id = ticket(&store, title, &[]).id;
+        store.claim(id, title, lease).unwrap();
+        id
+    });
+    let take = |id, holder| store.take_merge_lock("r", id, holder, lease).unwrap();
+    assert_eq!(take(first, "first"), None);
+    assert_eq!(take(waits, "waits"), Some(first));
+    assert_eq!(take(healthy, "healthy"), Some(first));
+    store.release_merge_lock("r", first, "first").unwrap();
+    let row = Waiting::new(Reason::Merge).cause("overlap").holding(false);
+    store.wait_set(waits, &row).unwrap();
+    assert_eq!(take(healthy, "healthy"), None);
 }

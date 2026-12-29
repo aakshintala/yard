@@ -493,6 +493,9 @@ impl JobRunner for LiveJobRunner {
             Some(note) => format!("{kept}\n{note}"),
             None => kept,
         };
+        let kept = super::super::output::Redactor::new(self.output_secrets())
+            .map_err(|error| failed(error.to_string()))?
+            .text(&kept);
         // Through a temp file renamed into place: a concurrent `result` or a
         // worker's `fetch` never sees `text` cut short.
         static COUNT: AtomicUsize = AtomicUsize::new(0);

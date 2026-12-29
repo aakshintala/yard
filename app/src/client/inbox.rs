@@ -20,9 +20,42 @@ pub(crate) struct Inbox {
     /// Every other thread the owner is subscribed to that holds an unread post, the latest post
     /// first.
     pub(crate) unread: Vec<Unread>,
+    /// Unread threads that also need the owner. Parks do not appear here.
+    #[serde(default, deserialize_with = "needs_threads")]
+    pub(crate) needs: Vec<Unread>,
     /// The number of the newest unread mark this read saw, which Mark all read sends.
     #[serde(default)]
     pub(crate) mark: u64,
+}
+
+/// Needs-you entries use the topic summary's string `last`, unlike unread rows.
+fn needs_threads<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Unread>, D::Error> {
+    let entries = Vec::<serde_json::Value>::deserialize(d)?;
+    Ok(entries
+        .into_iter()
+        .filter_map(|mut entry| {
+            if entry.get("kind").and_then(|v| v.as_str()) == Some("park")
+                || !(entry
+                    .get("unread")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                    || entry
+                        .get("marked")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false))
+            {
+                return None;
+            }
+            let last = entry.get("last")?.as_str()?.to_owned();
+            let by = entry
+                .get("last_from")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned();
+            entry["last"] = serde_json::json!({"by": by, "line": last});
+            serde_json::from_value(entry).ok()
+        })
+        .collect())
 }
 
 /// One unread thread: an entry as a channel's read gives it, with its place and latest post.

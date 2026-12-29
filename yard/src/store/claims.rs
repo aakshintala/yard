@@ -525,7 +525,12 @@ impl Store {
         // that cannot get a lane (or whose worker is disconnected).
         let mut first = None;
         for waiter in queue.iter() {
-            if self.merge_waiter_ready(waiter)? {
+            // One that gave its lane up, or waits for one, never holds the
+            // turn: it keeps its place and takes it once it has a lane.
+            let off_lane = self
+                .open_wait(waiter.ticket)?
+                .is_some_and(|open| !open.holds_lane);
+            if !off_lane && self.merge_waiter_ready(waiter)? {
                 first = Some(waiter.ticket);
                 break;
             }

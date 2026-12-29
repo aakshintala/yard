@@ -778,8 +778,9 @@ pub enum Event {
     /// red main (`check.main_red`) waited for main to be green and main was
     /// merged: `commit` is the new head. Unlike [`Event::MainMerged`] it keeps
     /// the lane's last build or fix as the head's job, with one check repair of
-    /// its own, separate from the round's. A repair made when no verify is
-    /// pending is code no review read: both reviews run again on it (#89).
+    /// its own, separate from the round's. A changed repair after any review
+    /// is read by one scoped verify, preserving those readings; a pending
+    /// verify includes the repair in its existing diff (t-2764).
     /// `failed` names what failed in CI on the head merged onto, each a test
     /// or `job:<check>` for a failed check whose log names no test, when CI's
     /// failure was the reason: a failure on `commit` that names one of them
