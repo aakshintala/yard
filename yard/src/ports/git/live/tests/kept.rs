@@ -560,6 +560,31 @@ fn a_saved_deletion_of_a_file_main_changed_is_kept_beside_main() {
 }
 
 #[test]
+fn merge_repair_avoids_workflow_sidecar_added_by_main() {
+    let sandbox = Sandbox::new();
+    let workflow = ".github/workflows/app.yml";
+    let sidecar = ".github/yard-saved-workflows/app.yml.yard-saved";
+    sandbox.push_to_main("first", workflow, "base\n");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, workflow, "branch\n");
+    sandbox.git.commit(&worktree, "t-7: work").unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
+    sandbox.write(&worktree.path, workflow, "saved\n");
+    sandbox.git.save_wip(&worktree).unwrap();
+    let clone = sandbox.git.clones.join(REPO);
+    let path = worktree.path.to_str().unwrap().to_string();
+    sandbox.run(&clone, &["worktree", "remove", "--force", &path]);
+    sandbox.run(&clone, &["branch", "-D", "yard/t-7"]);
+    sandbox.push_to_main("sidecar", sidecar, "main sidecar\n");
+    sandbox.push_to_main("second", workflow, "main\n");
+    let worktree = locate_wip(&sandbox);
+    assert!(matches!(sandbox.git.merge_main(&worktree), Ok(MergeMain::Conflict { .. })));
+    sandbox.git.restore_saved(&worktree).unwrap();
+    assert_eq!(fs::read(worktree.path.join(sidecar)).unwrap(), b"main sidecar\n");
+    assert_eq!(fs::read(worktree.path.join(".github/yard-saved-workflows.1/app.yml.yard-saved")).unwrap(), b"saved\n");
+}
+
+#[test]
 fn workflow_sidecar_during_merge_repair_stays_outside_workflows() {
     let sandbox = Sandbox::new();
     let workflow = ".github/workflows/app.yml";
