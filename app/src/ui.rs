@@ -352,6 +352,8 @@ pub struct State {
     card_writes: HashMap<(String, u64, u64), String>,
     /// The tab open on each ticket's page, by the ticket's id (`ticket/tabs.rs`).
     ticket_tabs: HashMap<String, ticket::Tab>,
+    /// Ticket comments on their way, also before their thread exists.
+    comment_sends: HashSet<(String, String)>,
     /// System's open tab and fold.
     system_kept: system_tabs::Kept,
     /// Bumped by each reply sent.
@@ -566,6 +568,7 @@ impl State {
             going: HashMap::new(),
             card_writes: HashMap::new(),
             ticket_tabs: HashMap::new(),
+            comment_sends: HashSet::new(),
             system_kept: system_tabs::Kept::default(),
             sends: 0,
             saving: HashSet::new(),
@@ -762,11 +765,12 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         st.thread_due = Some(now + thread::EVERY);
         changed = true;
     }
-    if thread(st.top()) {
+    if thread(st.top()) || matches!(st.top(), Screen::Ticket(_)) {
         match st.thread_due {
             Some(due) if now >= due => {
                 st.thread_due = Some(now + thread::EVERY);
                 changed |= thread::tick(st);
+                changed |= ticket::comments::tick(st);
             }
             None => st.thread_due = Some(now + thread::EVERY),
             Some(_) => {}

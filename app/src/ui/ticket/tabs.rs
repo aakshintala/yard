@@ -62,6 +62,11 @@ impl Tab {
 /// Keeps a new measure of the page at `at`. The page is built again only when the window becomes
 /// short or stops being so: the handler runs on every frame of a scroll.
 fn measured(st: &mut State, at: u64, m: Measure, tx: &mut Tx) {
+    // A keyboard resize changes the viewport, not the box's own layout. Reveal the whole
+    // focused composer, including Send, rather than only Rune's focused caret.
+    if st.boxed == Some(crate::ui::attach::Target::Ticket(at)) && matches!(m, Measure::Area { .. }) {
+        tx.scroll_into_view("ticket-comment-send");
+    }
     let Some(t) = find(st, at) else { return tx.live_only() };
     if !t.room.take(m) {
         return tx.live_only();
@@ -85,6 +90,7 @@ pub(super) fn select(st: &mut State, at: u64, tab: Tab, tx: &mut Tx) {
     t.sought = None;
     tx.scroll_to_instant(MAIN, 0.0, y);
     keep(st, &id, tab);
+    if tab == Tab::Overview { super::comments::refresh(st, at); }
 }
 
 /// Keeps `tab` as ticket `id`'s open one, for as long as the app runs.
