@@ -874,9 +874,32 @@ fn a_blocked_merge_repair_whose_save_failed_is_not_reset() {
 
     unpark(&world, ticket);
     conflict_against(&world, 1);
+    world.git.set_repair(FakeRepair::Markers);
+    let report = world.run(ticket);
+    let Outcome::Park(park) = &report.outcome else {
+        panic!("a repair with markers must park: {report:?}");
+    };
+    assert_eq!(park.reason, ParkReason::MergeConflict);
+    assert!(
+        park.seen
+            .contains("the repair left conflict markers in src/widget.rs"),
+        "{park:?}"
+    );
+    let events = world.store.events(ticket).unwrap();
+    let resumed = events
+        .iter()
+        .rev()
+        .find(|event| event.name == "merge.repair_started")
+        .unwrap();
+    assert_eq!(resumed.payload["files"], serde_json::json!([]));
+    assert_eq!(times(&world, ticket, "merge.repaired"), 0);
+
+    unpark(&world, ticket);
+    world.git.set_repair(FakeRepair::Merged);
+    conflict_against(&world, 1);
     let report = world.run(ticket);
     assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
-    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 2);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 3);
     assert_eq!(times(&world, ticket, "merge.repaired"), 1);
 }
 

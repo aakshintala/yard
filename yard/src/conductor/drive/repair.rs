@@ -482,10 +482,16 @@ impl Conductor<'_> {
             {
                 commit = job;
             }
-            // Generated files are main's copy or written again: a drawing's
-            // own lines are not read as markers.
-            let markers = self.git.conflict_markers(worktree, &text)?;
             let merged = self.repair_lineage(worktree, head, main, &commit)?;
+            // Generated files are not read as markers. A resumed merge has
+            // no recorded paths, so reconstruct them without changing files.
+            let markers = match &merged {
+                Some((merge, _, _)) if pending.files.is_empty() => {
+                    let paths = self.repair_marker_paths(worktree, merge, &text)?;
+                    self.git.conflict_markers(worktree, &paths)?
+                }
+                _ => self.git.conflict_markers(worktree, &text)?,
+            };
             match merged {
                 None => Some(format!(
                     "the repair made no merge commit: the head {commit} is not a merge commit \

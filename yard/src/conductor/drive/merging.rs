@@ -561,6 +561,33 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// Paths to inspect for markers after a repair. A resumed merge records no
+    /// paths so that its unsaved generated files are not replaced. Recreate
+    /// its conflict list from the repair merge's parents only for judgment.
+    pub(super) fn repair_marker_paths(
+        &self,
+        worktree: &Worktree,
+        merge: &CommitSha,
+        files: &[String],
+    ) -> Result<Vec<String>, PortError> {
+        if !files.is_empty() {
+            return Ok(files.to_vec());
+        }
+        let parents = self.git.parents(worktree, merge)?;
+        let [ours, theirs] = &parents[..] else {
+            return Err(PortError::Failed {
+                port: "git",
+                message: format!("repair merge {merge} does not have two parents"),
+            });
+        };
+        let paths = self.git.merge_tree(worktree, ours, theirs)?.conflicted;
+        let generated = self.generated_files(&paths);
+        Ok(paths
+            .into_iter()
+            .filter(|path| !generated.contains(path))
+            .collect())
+    }
+
     /// [`Conductor::append_merge`] with the `merge.resolved` already worked
     /// out by [`Conductor::merge_resolved`].
     pub(super) fn append_merge_resolved(
