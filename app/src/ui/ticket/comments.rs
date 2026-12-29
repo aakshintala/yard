@@ -244,13 +244,13 @@ pub(super) fn view(t: &Ticket, d: &client::ticket::Detail, k: &Kit, device: &Dev
         conversation::BoxParts::Phone(phone_box::Parts {
             to, field, field_key: "ticket-comment", label: "Comment", text: c.draft.text.clone(),
             full: !c.draft.text.trim().is_empty(), ready, send_key: "ticket-comment-send", send_label: "Send",
-            sending: c.sending, chips: None, editing: false,
+            sending: c.sending, chips: None, editing: false, picker: None,
         })
     } else {
         conversation::BoxParts::Mac(mac_box::Parts {
             to, edit: &c.draft, field,
             send: crate::ui::icons::send("Send").disabled(!ready).on_press(move |st: &mut State| send(st, at)).build(k).key("ticket-comment-send"),
-            sending: c.sending, attach: false,
+            sending: c.sending, attach: false, picker: None,
         })
     };
     Some(out.child(conversation::box_view(parts, device, k))
