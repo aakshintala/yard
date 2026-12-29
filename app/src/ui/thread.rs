@@ -758,14 +758,14 @@ fn show(t: &mut Thread, post: u64) {
         t.more.insert(post);
         return;
     };
+    if thread.posts.iter().any(|p| p.id == post && cut(&p.text).is_some()) {
+        t.more.insert(post);
+    }
     if let Some(folded) = standup::apart(thread, post) {
         t.roles_open |= folded;
         return;
     }
     let posts = &thread.posts;
-    if posts.iter().any(|p| p.id == post && cut(&p.text).is_some()) {
-        t.more.insert(post);
-    }
     let Some(at) = posts.iter().position(|p| p.id == post) else {
         return;
     };
