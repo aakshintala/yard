@@ -3,12 +3,13 @@
 //! confirm cards (`answers.rs`), and Backups. Each is drawn from the reads Settings made, and
 //! drawn again when Settings reads again.
 
-use rune::{El, ScrollSpec, col, text};
+use rune::{El, ScrollSpec, col, row, text};
+use std::collections::BTreeMap;
 use rune_kit::Kit;
 
 use super::answers::{self, Cards};
 use super::setting::Setting;
-use super::settings::{self, line, note, size};
+use super::settings::{self, note, size};
 use super::{Device, Screen, State};
 use crate::client::settings::{self as client, Settings as Read};
 use crate::client::system::{Backup, System};
@@ -51,6 +52,7 @@ pub(crate) struct Section {
     system: Option<System>,
     /// A read of Settings has landed: until then it says "Loading".
     loaded: bool,
+    names: BTreeMap<String, String>,
     /// The confirm cards Answers draws.
     pub(crate) cards: Cards,
 }
@@ -79,20 +81,43 @@ impl Section {
 pub(crate) fn open(st: &mut State, kind: Kind) {
     let (read, system) = settings::last(st);
     let loaded = st.screens.iter().any(|(_, s)| matches!(s, Screen::Settings(p) if p.read.is_some()));
-    let section = Section { kind, read, system, loaded, cards: Cards::default() };
+    let names = super::home::nav(st).map(|nav| nav.display_names()).unwrap_or_default();
+    let section = Section { kind, read, system, loaded, names, cards: Cards::default() };
     super::push(st, Screen::Section(section));
 }
 
-/// The longest a value is drawn on its row: a long list would leave the key no room. The editor
-/// shows all of it.
-const ROW_VALUE_MAX: usize = 24;
+fn title(word: &str) -> String {
+    let mut chars = word.chars();
+    chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
+}
 
-fn short(value: &str) -> String {
-    if value.chars().count() <= ROW_VALUE_MAX {
-        return value.to_owned();
+fn display(value: &serde_json::Value, input: Option<&client::Input>, names: &BTreeMap<String, String>) -> String {
+    use client::Input;
+    let model_choices = match input {
+        Some(Input::Models { choices, .. } | Input::Model { choices }) => Some(choices),
+        _ => None,
+    };
+    let one = |v: &serde_json::Value| -> String {
+        match v {
+            serde_json::Value::String(s) => {
+                if let Some(choices) = model_choices {
+                    choices.iter().find(|c| c.name == *s).map(|c| c.display.clone()).unwrap_or_else(|| s.clone())
+                } else if matches!(input, Some(Input::Role { .. })) {
+                    names.get(s).cloned().unwrap_or_else(|| s.clone())
+                } else { s.clone() }
+            }
+            serde_json::Value::Null => "None".into(),
+            _ => v.to_string(),
+        }
+    };
+    if let Some(items) = value.as_array() {
+        return items.iter().map(one).collect::<Vec<_>>().join(if model_choices.is_some() { ", then " } else { ", " });
     }
-    let head: String = value.chars().take(ROW_VALUE_MAX - 1).collect();
-    format!("{head}…")
+    match input {
+        Some(Input::Bytes { .. }) => value.as_u64().map(size).unwrap_or_else(|| one(value)),
+        Some(Input::Int { unit, .. }) if unit != "count" => format!("{} {unit}", one(value)),
+        _ => one(value),
+    }
 }
 
 /// A tier of a tiered step (`models.<step>.small`, `.normal`, `.deep`): the step and the tier.
@@ -112,52 +137,46 @@ pub(crate) fn rows(read: &Read, kind: Kind) -> impl Iterator<Item = &client::Ope
 }
 
 fn operating(s: &Section, read: &Read, k: &Kit) -> El {
-    let mut out = col().w_full();
-    let mut group = None;
+    let mut groups: Vec<(String, Vec<El>)> = Vec::new();
     for o in rows(read, s.kind) {
-        let label = match tier(&o.key) {
-            Some((step, tier)) => {
-                if group != Some(step) {
-                    group = Some(step);
-                    out = out.child(
-                        text(step)
-                            .font(k.ty.ui_medium)
-                            .color(k.c.text_base)
-                            .px(16.0)
-                            .pt(8.0)
-                            .key(format!("setting-group-{step}")),
-                    );
-                }
-                tier
+        let (group, label) = if s.kind == Kind::Limits {
+            match o.key.rsplit_once('.') {
+                Some((prefix, name)) => (prefix.to_owned(), name.to_owned()),
+                None => ("Other".to_owned(), o.key.clone()),
             }
-            None => {
-                group = None;
-                &o.key
-            }
-        };
-        let who = match (&o.set_by, &o.why) {
-            (Some(by), Some(why)) => format!("Set by {by}: {why}"),
-            (Some(by), None) => format!("Set by {by}"),
-            _ => "The file's value".to_owned(),
+        } else if let Some((step, tier)) = tier(&o.key) {
+            (title(step.trim_start_matches("models.")), title(tier))
+        } else if let Some(role) = o.key.strip_prefix("roles.").and_then(|s| s.strip_suffix(".model")) {
+            ("Roles".to_owned(), s.names.get(role).cloned().unwrap_or_else(|| title(role)))
+        } else {
+            ("Steps".to_owned(), title(o.key.strip_prefix("models.").unwrap_or(&o.key)))
         };
         let held = o.clone();
-        out = out
-            .child(
-                line(format!("setting-{}", o.key), label, Some(short(&client::typed(&o.value))), false, k)
-                    .on_press(move |st: &mut State| {
-                        super::push(st, Screen::Setting(Setting::new(&held)))
-                    }),
-            )
-            .child(
-                text(format!("Default {}. {who}", client::typed(&o.default)))
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .wrap()
-                    .px(16.0)
-                    .pb(8.0),
-            );
+        let mut content = col().grow(1.0).min_w(0.0).gap(4.0)
+            .child(text(label).font(k.ty.ui).color(k.c.text_base).wrap())
+            .child(text(display(&o.value, o.input.as_ref(), &s.names)).font(k.ty.small).color(k.c.text_muted).wrap());
+        if o.value != o.default || o.is_set() {
+            let mut detail = format!("Default {}", display(&o.default, o.input.as_ref(), &s.names));
+            if let Some(by) = &o.set_by {
+                detail.push_str(&format!(". Set by {}", s.names.get(by).unwrap_or(by)));
+                if let Some(why) = &o.why { detail.push_str(&format!(": {why}")); }
+            }
+            content = content.child(text(detail).font(k.ty.small).color(k.c.text_muted).wrap());
+        }
+        let item = row().key(format!("setting-{}", o.key)).label(o.key.clone()).role("button")
+            .w_full().px(16.0).py(10.0).gap(8.0).center_y().child(content)
+            .child(super::icons::mark(&super::icons::OPENS, super::icons::GLYPH, k.c.text_faint))
+            .on_press(move |st: &mut State| super::push(st, Screen::Setting(Setting::new(&held))));
+        if let Some((_, items)) = groups.iter_mut().find(|(name, _)| *name == group) {
+            items.push(item);
+        } else {
+            groups.push((group, vec![item]));
+        }
     }
-    out
+    if s.kind == Kind::Limits {
+        groups.sort_by_key(|(name, _)| name == "Other");
+    }
+    groups.into_iter().fold(col().w_full(), |out, (name, items)| out.child(settings::group(&name, items, k)))
 }
 
 fn files(read: &Read, k: &Kit) -> El {
@@ -233,20 +252,6 @@ pub(crate) fn view(s: &Section, k: &Kit, back: bool, device: &Device) -> El {
                 .scroll(ScrollSpec::default())
                 .child(super::settings::column(list, k, device)),
         )
-}
-
-#[cfg(test)]
-mod short_tests {
-    use super::*;
-
-    #[test]
-    fn a_long_value_is_cut_on_its_row_so_the_key_keeps_its_room() {
-        assert_eq!(short("7200"), "7200");
-        let kinds = r#"["png","jpeg","webp","gif","pdf","html","svg","markdown","csv","json","text"]"#;
-        let shown = short(kinds);
-        assert_eq!(shown.chars().count(), ROW_VALUE_MAX);
-        assert!(shown.ends_with('…'));
-    }
 }
 
 #[cfg(test)]

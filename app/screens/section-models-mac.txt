@@ -1,0 +1,59 @@
+home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 567 bg=#e0e0e0 ink=#202020
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
+- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
+recent "" 0 145 300 36 bg=#e0e0e0 ink=#202020 label="Recent"
+- "Recent" 16 153 43 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 181 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "Identities" 48 293 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 297 5 12 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 401 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 429 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 483 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 470 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 474 5 12 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 521 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 508 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 559 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 546 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 597 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 584 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 622 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 651 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 691 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 695 9 12 bg=#e0e0e0 ink=#e0e0e0
+home-system "" 0 719 300 36 bg=#e0e0e0 ink=#e0e0e0 label="System"
+- "System" 16 727 268 20 empty
+side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+side-glance "" 49 676 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
+main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
+section "" 300 36 792 676 bg=#e0e0e0 ink=#202020
+back "" 316 38 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Models" 368 50 708 21 bg=#e0e0e0 ink=#202020
+- "Steps" 356 92 680 42 bg=#e0e0e0 ink=#202020
+- "Fix" 388 144 588 20 bg=#e0e0e0 ink=#202020
+- "GPT-6.1 Terra, then Claude Sonnet 5.5" 388 168 588 12 bg=#e0e0e0 ink=#606060
+- "Default Claude Sonnet 5.5. Set by flywheel: claude weekly at 9%, resets Thursday" 388 184 588 12 bg=#e0e0e0 ink=#606060
+- "Review" 356 206 680 42 bg=#e0e0e0 ink=#202020
+- "Small" 388 258 588 20 bg=#e0e0e0 ink=#202020
+- "Gemini 4 Pro" 388 282 588 12 bg=#e0e0e0 ink=#606060
+- "Normal" 388 315 588 20 bg=#e0e0e0 ink=#202020
+- "Gemini 4 Pro" 388 339 588 12 bg=#e0e0e0 ink=#606060
+- "Deep" 388 372 588 20 bg=#e0e0e0 ink=#202020
+- "GPT-6.1 Terra, then Gemini 4 Pro" 388 396 588 12 bg=#e0e0e0 ink=#606060
+- "Roles" 356 418 680 42 bg=#e0e0e0 ink=#202020
+- "Surveyor" 388 470 588 20 bg=#e0e0e0 ink=#202020
+- "Claude Opus 5.5" 388 494 588 12 bg=#e0e0e0 ink=#606060

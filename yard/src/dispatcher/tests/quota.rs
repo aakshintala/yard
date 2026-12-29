@@ -186,8 +186,8 @@ fn a_marked_off_entry_with_a_depleted_one_leaves_no_entry_and_no_pass_runs() {
         equal: false,
     };
     let list = vec![
-        entry("marked", "p-free", Some("claude")),
-        entry("depleted", "p-out", None),
+        entry("model-a", "p-free", None),
+        entry("fiber/model-b", "p-out", None),
     ];
     config.models.build = crate::config::Step(crate::config::Tiers {
         small: list.clone(),

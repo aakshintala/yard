@@ -2,13 +2,14 @@
 
 use super::*;
 
-const NO_CONTROL: [&str; 12] = [
+const NO_CONTROL: [&str; 13] = [
     "share_milestones",
     "pr_title",
     "commit_message",
     "pull_requests.labels",
     "pull_requests.draft",
     "pull_requests.draft_checks",
+    "merge_skip_repeat",
     "split_lines",
     "merge_method",
     "close_issue",

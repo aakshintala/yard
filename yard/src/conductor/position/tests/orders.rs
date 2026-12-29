@@ -444,6 +444,7 @@ fn step_moves(shape: Shape, events: &[Event], facts: &Facts, run: Step) -> Vec<M
                     added: 1,
                     dropped: 0,
                     full,
+                    skipped: None,
                     merge_commit: None,
                     follow_ups: Vec::new(),
                 };

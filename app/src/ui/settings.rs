@@ -357,7 +357,7 @@ fn hairline(k: &Kit) -> El {
 }
 
 /// One of Settings' groups: its heading above a bordered box of its rows.
-fn group(title: &str, rows: Vec<El>, k: &Kit) -> El {
+pub(super) fn group(title: &str, rows: Vec<El>, k: &Kit) -> El {
     let mut held = col().w_full().radius(8.0).border(1.0, k.c.border_muted);
     for (i, row) in rows.into_iter().enumerate() {
         if i > 0 {
@@ -653,19 +653,16 @@ pub(super) mod tests {
 
     /// Scrolls the list the row `key` is in (Settings', or a section's) until the row shows.
     pub(crate) fn reach(rt: &mut Runtime<State>, key: &str) {
-        for _ in 0..8 {
+        for _ in 0..24 {
             let Some(e) = crate::ui_tests::element(rt, key) else {
                 return;
             };
-            if e.visible[3] >= e.rect[3] {
+            let screen = crate::ui_tests::element(rt, "kit-root").expect("the kit's root").rect;
+            if e.visible[3] >= e.rect[3] && e.rect[1] >= 0.0 && e.rect[1] + e.rect[3] <= screen[3] - 66.0 {
                 return;
             }
-            // Over the row's list: what shows of the row, else the middle of the screen.
-            let screen = crate::ui_tests::element(rt, "kit-root").expect("the kit's root").rect;
-            let (x, y) = match e.visible[3] > 0.0 {
-                true => (e.visible[0] + e.visible[2] / 2.0, e.visible[1] + e.visible[3] / 2.0),
-                false => (screen[2] / 2.0, screen[3] / 2.0),
-            };
+            // Wheel over the list, even when the row is entirely outside the window.
+            let (x, y) = (screen[2] / 2.0, screen[3] / 2.0);
             rt.wheel(x, y, if e.rect[1] < y { 300.0 } else { -300.0 });
             for _ in 0..40 {
                 rt.frame(1.0 / 60.0);
@@ -995,6 +992,15 @@ pub(super) mod tests {
         // And at the app's own largest step on top of it.
         rt.update(|st, _| st.text_size = 200);
         crate::access_tests::check(&mut rt, "settings-narrow-200");
+        rt.update(|st, _| st.text_size = 100);
+        for (kind, name) in [(Kind::Models, "models-narrow"), (Kind::Limits, "limits-narrow")] {
+            rt.update(move |st, _| section::open(st, kind));
+            crate::access_tests::check(&mut rt, name);
+            rt.update(|st, _| st.text_size = 200);
+            crate::access_tests::check(&mut rt, &format!("{name}-200"));
+            rt.update(|st, _| st.text_size = 100);
+            click(&mut rt, "back");
+        }
     }
 
     #[test]
@@ -1232,6 +1238,7 @@ pub(super) mod tests {
         click(&mut rt, "passkey-remove");
         assert!(fake.written().is_empty());
         assert!(texts(&rt).contains(&"Your only passkey cannot be removed".to_owned()));
+        assert!(!texts(&rt).iter().any(|t| t.contains("Other devices may need Yard opened")));
     }
 
     #[test]
@@ -1264,12 +1271,31 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn operating_rows_show_readable_values_and_keep_their_editors() {
+        let fake = Arc::new(Fake::console());
+        let mut data: Value = serde_json::from_str(crate::fixtures::settings::SETTINGS).unwrap();
+        data["operating"][0]["value"] = json!(["fiber/codex/gpt-6.1-terra", "unknown-model"]);
+        fake.serve("/api/settings", data.to_string());
+        let mut rt = settings(&fake);
+        click(&mut rt, "settings-models");
+        let shown = texts(&rt);
+        assert!(shown.contains(&"GPT-6.1 Terra, then unknown-model".to_owned()), "{shown:?}");
+        assert!(shown.iter().any(|s| s.starts_with("Default Claude Sonnet 5.5. Set by")), "{shown:?}");
+        assert!(shown.iter().all(|s| !s.contains('[') && !s.contains('"')), "{shown:?}");
+        assert!(!shown.iter().any(|s| s == "Default Gemini 4 Pro"), "{shown:?}");
+        let item = crate::ui_tests::element(&rt, "setting-models.fix").unwrap();
+        assert_eq!(item.label.as_deref(), Some("models.fix"));
+        click(&mut rt, "setting-models.fix");
+        assert!(has(&rt, "setting"));
+    }
+
+    #[test]
     fn each_section_draws_what_the_reads_gave() {
         let fake = Arc::new(Fake::console());
         let mut rt = settings(&fake);
         for (row, name, words) in [
-            ("settings-models", "section-models-phone", "roles.surveyor.model"),
-            ("settings-limits", "section-limits-phone", "jobs.job_timeout_secs"),
+            ("settings-models", "section-models-phone", "Fix"),
+            ("settings-limits", "section-limits-phone", "job_timeout_secs"),
             ("settings-files", "section-files-phone", "240 MB of 4.7 GB used"),
             ("settings-answers", "section-answers-phone", "Not what I said"),
             ("settings-backups", "section-backups-phone", "Copies go to"),
@@ -1283,6 +1309,15 @@ pub(super) mod tests {
             );
             compare(&mut rt, name);
             click(&mut rt, "back");
+        }
+        let mut mac = home(&fake, MAC);
+        mac.update(open_from_menu);
+        until(&mut mac, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
+        for (row, drawing) in [("settings-models", "section-models-mac"), ("settings-limits", "section-limits-mac")] {
+            reach(&mut mac, row);
+            click(&mut mac, row);
+            compare(&mut mac, drawing);
+            click(&mut mac, "back");
         }
     }
 
