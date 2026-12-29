@@ -9,6 +9,34 @@ use crate::ports::job_runner::JobState;
 use crate::ports::job_runner::remote::Connection;
 use crate::worker::protocol::Message;
 
+#[test]
+fn failed_over_cap_write_does_not_strand_a_waiter() {
+    let mut rig = rig("over-cap-write-fails", |config| {
+        let host = config.hosts.get_mut(&config.service.host).unwrap();
+        host.lanes = 2;
+        host.builds = 1;
+    });
+    rig.store.set_caps(&rig.from, crate::store::Caps { lanes: 1, builds: 1 }).unwrap();
+    rig.shared.slots(&rig.from).set_cap(1);
+    rig.filler(&rig.from);
+    let id = ticket(&rig.store, "slot waiter", &[]).id;
+    rig.store.set_priority(id, crate::types::Priority::Urgent, "chief", Some("urgent")).unwrap();
+    rig.store.append_event(id, "placed", &json!({"host": rig.from})).unwrap();
+    let who = holder(&rig.from);
+    let lease = Duration::from_secs(3600);
+    rig.store.claim(id, &who, lease).unwrap();
+    rig.store.record_slot_wait(id, "job", "full").unwrap();
+    rig.store.begin_slot_wait(crate::store::Held { ticket: id, holder: &who, lease }).unwrap();
+    let db = rusqlite::Connection::open(&rig.dispatcher.config.database).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_over_cap BEFORE INSERT ON events WHEN NEW.name = 'lane.over_cap' BEGIN SELECT RAISE(ABORT, 'injected over-cap write failure'); END;").unwrap();
+    assert!(rig.dispatcher.tick().is_err(), "injected write must fail");
+    db.execute_batch("DROP TRIGGER fail_over_cap;").unwrap();
+    rig.tick();
+    let running = rig.shared.lock().running.contains(&id);
+    let kept = rig.shared.slots(&rig.from).kept();
+    assert_eq!(rig.ran_on(id), [rig.from.clone()], "failed admission must be retried; running={running}, kept={kept:?}");
+}
+
 pub(super) type OnPass = Box<dyn Fn(TicketId, &str, &Shared, &Store) + Send>;
 
 /// Each pass claims its ticket on the host it runs on, as the conductor's
