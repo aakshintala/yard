@@ -1022,6 +1022,10 @@ impl<'a> FreshJobs<'a> {
 }
 
 impl JobRunner for FreshJobs<'_> {
+    fn await_stop(&self, ticket: TicketId) {
+        self.held().await_stop(ticket);
+    }
+
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         self.fresh().ok()?.pick(spec)
     }

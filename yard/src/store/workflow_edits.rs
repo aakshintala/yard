@@ -1,8 +1,8 @@
 //! A push that edits a workflow (`docs/design/identities.md`, section 5,
 //! D-161-1). The conductor records the head it held back as `push.held`
-//! before it parks with `workflow_edit`, and a head whose permissions are not
-//! provably at most contents read also
-//! asks the owner, as a question with `keep_list` set. An unpark of that park
+//! before it parks with `workflow_edit`. New write access, secret use,
+//! environments, triggers, repository defaults or uncertainty also ask
+//! the owner, as a question with `keep_list` set. An unpark of that park
 //! records the push the role made: yardd reads the remote branch's head with
 //! its own token, and when it is the held head appends `push.done` before
 //! `unparked`. The unpark is refused while the remote branch is elsewhere,

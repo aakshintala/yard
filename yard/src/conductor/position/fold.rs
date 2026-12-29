@@ -1459,7 +1459,9 @@ impl Facts {
                 Event::WorktreeRemoved { .. } => facts.worktree_removed = true,
                 Event::CheckWorktreeMade { .. } => {}
                 // The host check reads these itself.
-                Event::HostCheckLost { .. } | Event::HostCheckCompleted { .. } => {}
+                Event::HostCheckLost { .. }
+                | Event::HostCheckCompleted { .. }
+                | Event::HostCheckFailed { .. } => {}
                 Event::CheckWorktreeRemoved { host } => {
                     facts.check_worktrees_removed.push(host.clone());
                 }
@@ -1832,6 +1834,11 @@ impl Facts {
                 }
                 Event::CheckFailed { commit, .. } if Some(commit) == facts.head.as_ref() => {
                     facts.check_results.push(false);
+                }
+                // The host check's failure is the check's result on the head:
+                // the local pass before it must not carry the walk past it.
+                Event::HostCheckFailed { commit, .. } if Some(commit) == facts.head.as_ref() => {
+                    facts.check_results = vec![false];
                 }
                 _ => {}
             }

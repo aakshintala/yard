@@ -36,6 +36,47 @@ pub(super) struct Histories {
 }
 
 impl Store {
+    /// Tickets whose latest placement on this host was followed by host loss.
+    pub fn forgotten_on(&self, host: &str) -> Result<Vec<TicketId>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT lost.ticket_id FROM events AS lost INDEXED BY events_host_lost
+             JOIN events AS placement ON placement.seq = (
+                 SELECT seq FROM events
+                 WHERE ticket_id = lost.ticket_id AND name IN ('placed', 'placement.moved')
+                 ORDER BY seq DESC LIMIT 1)
+             WHERE lost.name = 'parked' AND json_extract(lost.payload, '$.reason') = 'host_lost'
+               AND lost.seq > placement.seq
+               AND CASE placement.name WHEN 'placed' THEN json_extract(placement.payload, '$.host')
+                   ELSE json_extract(placement.payload, '$.to') END = ?1
+             ORDER BY lost.ticket_id",
+        )?;
+        Ok(stmt
+            .query_map([host], |row| Ok(TicketId(row.get(0)?)))?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Tickets ever moved off this host, except those currently placed on it.
+    pub fn moved_from(&self, host: &str) -> Result<Vec<TicketId>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT moved.ticket_id FROM events AS moved
+             WHERE moved.name = 'placement.moved' AND json_extract(moved.payload, '$.from') = ?1
+             AND NOT EXISTS (
+               SELECT 1 FROM events AS placement
+               WHERE placement.seq = (SELECT seq FROM events
+                   WHERE ticket_id = moved.ticket_id AND name IN ('placed', 'placement.moved')
+                   ORDER BY seq DESC LIMIT 1)
+                 AND CASE placement.name WHEN 'placed' THEN json_extract(placement.payload, '$.host')
+                     ELSE json_extract(placement.payload, '$.to') END = ?1
+                 AND NOT EXISTS (SELECT 1 FROM events AS lost WHERE lost.ticket_id = moved.ticket_id
+                     AND lost.name = 'parked' AND json_extract(lost.payload, '$.reason') = 'host_lost'
+                     AND lost.seq > placement.seq)
+             ) ORDER BY moved.ticket_id",
+        )?;
+        Ok(stmt
+            .query_map([host], |row| Ok(TicketId(row.get(0)?)))?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// Keep each history read from here on, up to
     /// [`PASS_HISTORY_LIMIT_BYTES`], until
     /// [`Store::drop_histories`]. A kept history is never stale: the record is
