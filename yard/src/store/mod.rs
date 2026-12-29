@@ -192,8 +192,10 @@ pub(crate) use standup::{
     FigureOf, LedgerEntry, Outcome, ProposedLesson, StandupState, number, standup_name,
 };
 mod hand_verdicts;
+mod thread_costs;
 mod thread_moves;
 mod thread_picks;
+pub(crate) use thread_costs::{MOVE_REASONS, ThreadCosts};
 #[cfg(test)]
 pub(crate) use thread_moves::ThreadMove;
 pub(crate) use thread_picks::RunPicks;
