@@ -159,6 +159,7 @@ fn corpus() -> Vec<Event> {
             what: "sample".into(),
             tests: Default::default(),
             checks: Default::default(),
+            snapshot: None,
         },
         Event::BuildMainRefreshed {
             commit: CommitSha("head".into()),
