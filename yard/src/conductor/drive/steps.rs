@@ -391,6 +391,33 @@ impl Conductor<'_> {
         if self.unrecorded_head(ticket.id, worktree, need(&facts.head, "a commit")?)? {
             return Ok(());
         }
+        // No Actions run could be rerun for the suspected flake. A fresh
+        // failure is still a failure, but another fix round could only make
+        // the same request and loop. Leave the failed check for the taker.
+        if let Some(commit) = facts
+            .flake_no_runs
+            .as_ref()
+            .filter(|commit| Some(*commit) == facts.pushed.as_ref())
+        {
+            let github = self.code_host.for_ticket(ticket.id);
+            match github.failed_runs(&ticket.repo, commit)? {
+                crate::ports::github::FailedRuns::NotDone => {
+                    return Err(Halt::Wait(Step::WaitCi, Wait::FailedRunNotDone));
+                }
+                crate::ports::github::FailedRuns::Done(runs) if runs.is_empty() => {
+                    return Err(Halt::Park(ParkReport {
+                        step: Step::WaitCi,
+                        reason: ParkReason::CiFailed,
+                        seen: format!(
+                            "CI still failed on {} after no failed Actions run was available to rerun",
+                            failed_names(pr).join(", ")
+                        ),
+                        logs: Vec::new(),
+                    }));
+                }
+                crate::ports::github::FailedRuns::Done(_) => {}
+            }
+        }
         // On a red main, a head that fails only what fails on main
         // waits for main, with no rerun, fix or park: once main is
         // green the merge below takes its fix in and CI runs again.

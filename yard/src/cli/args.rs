@@ -18,6 +18,8 @@ mod output_tests {
             |extra: &[&str]| Cli::try_parse_from(base.iter().copied().chain(extra.iter().copied()));
         assert!(parse(&["--output"]).is_err());
         assert!(parse(&["--edit", "--repo", "o/r", "--output"]).is_err());
+        assert!(parse(&["--host", "h"]).is_err());
+        assert!(parse(&["--edit", "--repo", "o/r", "--host", "h"]).is_err());
         let command = parse(&["--slot", "--output"]).unwrap().command;
         assert!(matches!(
             command,
@@ -515,6 +517,9 @@ pub enum JobCommand {
     /// ends, with `YARD_JOB` set to its key so `yard slot run` builds in that
     /// host's build slots. Its token runs those builds and reads, and
     /// nothing else; it is given no credential to push or open a PR.
+    /// The chief may use `--slot` outside any activation; the owner token
+    /// may not. It goes to the host with the most free build slots, or to
+    /// `--host`, which also takes an `only_marked` host; stderr names it.
     /// With `--keep`, from an activation only, it goes on running when the
     /// activation ends, until the job timeout, and a commitment on its end
     /// is recorded: the end starts your role on the same subject again.
@@ -536,6 +541,11 @@ pub enum JobCommand {
         #[arg(long, conflicts_with = "edit")]
         #[serde(default)]
         slot: bool,
+        /// The host a `--slot` job runs on, refused when it cannot run it.
+        /// Default: the host with the most free build slots.
+        #[arg(long, requires = "slot", conflicts_with = "edit")]
+        #[serde(default)]
+        host: Option<String>,
         /// Keep bounded files written to YARD_OUTPUT_DIR.
         #[arg(long, requires = "slot", conflicts_with = "edit")]
         #[serde(default)]
@@ -935,9 +945,17 @@ pub enum CommitmentCommand {
         /// UTC), in:<n>m, in:<n>h, in:<n>d (stored as at:...Z). With --repeat:
         /// ticket:*:new, ticket:*:closed, ticket:*:merged,
         /// ticket:*:parked[:<reason>], post:<kind> (not post:due),
-        /// every:<n>h or every:<n>d.
+        /// every:<n>h or every:<n>d. count:<n>, with --query, once or with
+        /// --repeat: waits for a number to reach n (registered and listed;
+        /// not checked yet).
         #[arg(long)]
         when: String,
+        /// For count:<n> only: one SELECT of one whole number (NULL is 0),
+        /// reading what `yard query` lets the role read, in at most 1
+        /// second. At most 10 open count: ones per role.
+        #[arg(long)]
+        #[serde(default)]
+        query: Option<String>,
         /// What to do when it fires, at most 400 bytes.
         #[arg(long)]
         then: String,
