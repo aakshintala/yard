@@ -283,6 +283,28 @@ fn a_run_hands_one_stop_up_by_its_ticket() {
 }
 
 #[test]
+fn an_old_takers_note_does_not_cancel_a_park_moved_back() {
+    let h = shared("", 10);
+    let (t, seq) = stopped(&h, "moved back", "job_failed");
+    h.store.note(t, ROLE, "Earlier note", None).unwrap();
+    h.store
+        .move_park(t, "owner", "chief", Some("theirs"), || Ok(()))
+        .unwrap();
+    h.store
+        .move_park(t, ROLE, "chief", Some("back"), || Ok(()))
+        .unwrap();
+    let [id] = boundary(&h).try_into().unwrap();
+    assert!(brief(&h, 0).contains(&format!("Park E-{seq}")));
+    assert!(
+        h.store
+            .current_sweep_items(batch(&h, id))
+            .unwrap()
+            .iter()
+            .any(|item| item.name() == t.to_string())
+    );
+}
+
+#[test]
 fn a_moved_stop_leaves_the_sweep_and_one_moved_in_waits_for_it() {
     let h = shared("", 10);
     let (away, _) = stopped(&h, "away", "job_failed");

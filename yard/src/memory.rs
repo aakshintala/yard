@@ -57,6 +57,61 @@ pub(crate) fn own() -> Option<Own> {
     None
 }
 
+/// glibc's allocation accounting, not a resident-memory measurement.
+/// In-use includes thread caches; mmap allocations are counted separately
+/// by glibc and included in `in_use_bytes` here. Free bytes may already
+/// have been returned to the kernel by `malloc_trim`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Allocator {
+    pub(crate) in_use_bytes: u64,
+    pub(crate) free_bytes: u64,
+    pub(crate) arenas: Option<u64>,
+}
+
+/// Read the allocator without changing its policy or trimming it.
+pub(crate) fn allocator() -> Option<Allocator> {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: mallinfo2 returns a value and synchronizes its own access.
+        let info = unsafe { libc::mallinfo2() };
+        Some(Allocator {
+            in_use_bytes: (info.uordblks + info.hblkhd) as u64,
+            free_bytes: info.fordblks as u64,
+            arenas: arena_count(),
+        })
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    None
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn arena_count() -> Option<u64> {
+    let mut buffer = std::ptr::null_mut();
+    let mut length = 0;
+    // SAFETY: the stream owns its buffer until fclose; after fclose the
+    // caller owns it and must free it. Both output pointers remain valid.
+    unsafe {
+        let stream = libc::open_memstream(&mut buffer, &mut length);
+        if stream.is_null() {
+            return None;
+        }
+        let read = libc::malloc_info(0, stream);
+        let closed = libc::fclose(stream);
+        let count = if read == 0 && closed == 0 && !buffer.is_null() {
+            let xml = std::slice::from_raw_parts(buffer.cast::<u8>(), length);
+            Some(
+                xml.windows(b"<heap nr=".len())
+                    .filter(|part| *part == b"<heap nr=")
+                    .count() as u64,
+            )
+        } else {
+            None
+        };
+        libc::free(buffer.cast());
+        count
+    }
+}
+
 /// Have glibc give freed memory back to the kernel. Left alone, it raises
 /// both thresholds as large blocks are freed, and each of its per-thread
 /// pools then keeps what it freed: `yardd` held over 500 MB with a few MB in
@@ -86,6 +141,27 @@ pub(crate) fn trim() {
     }
 }
 
+/// Trim at a dispatcher boundary, including when no app is reading.
+/// An over-limit boundary logs allocator accounting and resident memory
+/// before and after; other threads can allocate between these readings.
+pub(crate) fn trim_after_work() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        let before = own().filter(|own| own.now_bytes >= NOW_LIMIT_MB << 20);
+        let allocated = before.and_then(|_| allocator());
+        trim();
+        if let Some(before) = before {
+            eprintln!(
+                "yardd: memory at dispatcher end: before={before:?} allocator={allocated:?}; after={:?} allocator={:?}",
+                own(),
+                allocator(),
+            );
+        }
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    trim();
+}
+
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     #[test]
@@ -94,6 +170,12 @@ mod tests {
         let own = super::own().expect("the system says");
         assert!(own.now_bytes >= 32 << 20, "{own:?}");
         assert!(own.peak_bytes >= 32 << 20, "{own:?}");
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        {
+            let allocator = super::allocator().expect("glibc accounts for allocations");
+            assert!(allocator.in_use_bytes >= 32 << 20, "{allocator:?}");
+            assert!(allocator.arenas > Some(0), "{allocator:?}");
+        }
         drop(std::hint::black_box(held));
     }
 }

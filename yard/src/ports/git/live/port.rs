@@ -215,6 +215,9 @@ impl Git for LiveGit {
         let relative = repo_path(repo)?;
         let clone = self.clones.join(&relative);
         let located = self.located(&relative, ticket);
+        if located.path.exists() {
+            self.repair_index(&located.path)?;
+        }
         let local = format!("refs/heads/{}", located.branch);
         {
             let _clone = self.lock_clone(&relative)?;
@@ -318,10 +321,12 @@ impl Git for LiveGit {
                 && self.registered(&clone, path)?)
         };
         if usable(&recorded.path)? {
+            self.repair_index(&recorded.path)?;
             return Ok(Located::Here);
         }
         let located = self.located(&relative, ticket);
         if usable(&located.path)? {
+            self.repair_index(&located.path)?;
             // An earlier call made it, and its pass ended before recording it.
             self.set_credentials(&relative, &clone, &located.path)?;
             let commit = self.head(&located.path)?;

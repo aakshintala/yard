@@ -8,6 +8,8 @@ use crate::ports::job_runner::{Diagnosis, JobKind};
 use crate::ticket_state::values::{Cause, ReviewKind};
 use crate::types::{CommitSha, FindingId, Tier};
 
+mod collections;
+
 #[cfg(test)]
 mod reference;
 #[cfg(test)]
@@ -250,24 +252,6 @@ impl Facts {
     fn end_repeats(&mut self) {
         self.repeat_due = false;
         self.clean_repeats.clear();
-    }
-
-    /// Record `node` as the one that raised each of `findings` it has not
-    /// already raised under another.
-    fn raise(&mut self, node: &str, findings: &[FindingId]) {
-        for id in findings {
-            if !self.raised_under.iter().any(|(_, known)| known == id) {
-                self.raised_under.push((node.to_string(), *id));
-            }
-        }
-    }
-
-    /// Record `cause` as `finding`'s current cause.
-    fn set_cause(&mut self, finding: FindingId, cause: Cause) {
-        match self.causes.iter_mut().find(|(known, _)| *known == finding) {
-            Some(entry) => entry.1 = cause,
-            None => self.causes.push((finding, cause)),
-        }
     }
 
     /// The park member `node` of a group recorded on the head.
@@ -1476,10 +1460,7 @@ impl EventState {
                     facts.fix_ended(node.as_deref());
                 }
                 Event::FindingEvidence { job, finding, text } => {
-                    match facts.evidence.iter_mut().find(|(of, ..)| of == finding) {
-                        Some(entry) => *entry = (*finding, *job, text.clone()),
-                        None => facts.evidence.push((*finding, *job, text.clone())),
-                    }
+                    facts.set_evidence(*finding, *job, text);
                 }
                 Event::FixEvidence { job, text } => {
                     facts.free_evidence = Some((*job, text.clone()));
