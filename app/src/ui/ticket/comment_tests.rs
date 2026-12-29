@@ -99,14 +99,14 @@ fn sending_reads_the_new_row_and_a_refusal_keeps_the_draft_across_tabs_and_navig
     f.after_write("POST /api/tickets/t-1/comments", "/api/tickets/t-1", detail(Some(800),1).to_string());
     f.after_write("POST /api/tickets/t-1/comments", "/api/topics/800", posts(1));
     let mut rt = open(&f,MAC);
-    type_comment(&mut rt,"First comment");
+    type_comment(&mut rt,"First **comment**");
     send(&mut rt);
     until(&mut rt, |st| matches!(st.top(),Screen::Ticket(t) if t.comments.thread.is_some()));
     assert!(has(&rt,"post-800"));
     assert_eq!(read(&mut rt,draft),"");
     let wrote: Vec<_> = f.written().into_iter().filter(|(_,p,_)| p.ends_with("/comments")).collect();
     assert_eq!(wrote.len(),1);
-    assert_eq!(serde_json::from_slice::<Value>(&wrote[0].2).unwrap(),json!({"text":"First comment"}));
+    assert_eq!(serde_json::from_slice::<Value>(&wrote[0].2).unwrap(),json!({"text":"First **comment**"}));
     f.answer_each("/api/tickets/t-1/comments", &[(409,r#"{"ok":false,"error":"The role is unavailable"}"#)]);
     type_comment(&mut rt,"Keep these words");
     send(&mut rt);

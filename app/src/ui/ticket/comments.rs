@@ -11,6 +11,7 @@ use crate::ui::{Device, State, attach::Target, conversation, mac_box, phone_box,
 #[derive(Default)]
 pub(super) struct Comments {
     pub(super) draft: TextEdit,
+    before: String,
     pub(super) thread: Option<thread::Thread>,
     pub(super) sending: bool,
     pub(super) reading: bool,
@@ -29,7 +30,8 @@ fn key(origin: &str, id: &str) -> String {
 pub(super) fn restored(st: &State, origin: &str, id: &str) -> Comments {
     let key = key(origin, id);
     let words = crate::prefs::get::<String>(&st.prefs, &key).unwrap_or_default();
-    Comments { draft: mac_box::restore(st, &key, &words, st.device.phone),
+    let draft = mac_box::restore(st, &key, &words, st.device.phone);
+    Comments { before: draft.text.clone(), draft,
         sending: st.comment_sends.contains(&(origin.to_owned(), id.to_owned())), ..Comments::default() }
 }
 
@@ -43,8 +45,11 @@ pub(in crate::ui) fn busy(st: &mut State, at: u64) -> bool {
 
 pub(in crate::ui) fn changed(st: &mut State, at: u64) {
     let Some(t) = find(st, at) else { return };
+    let c = &mut t.comments;
+    rich::typed(&mut c.draft, &c.before, &[], &Default::default(), None);
+    c.before = c.draft.text.clone();
     let key = key(&t.origin, &t.id);
-    let words = rich::to_markdown(&t.comments.draft);
+    let words = rich::to_markdown(&c.draft);
     st.put(&key, &words);
 }
 
@@ -87,6 +92,7 @@ fn send_as(st: &mut State, at: u64, again: bool) {
                     if let Some(t) = find(st, page)
                         && rich::to_markdown(&t.comments.draft) == sent {
                         t.comments.draft = TextEdit::default();
+                        t.comments.before.clear();
                     }
                     if st.nav.entries().contains(&page) { super::refresh(st, page); }
                 }
