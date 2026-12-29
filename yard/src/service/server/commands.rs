@@ -1266,9 +1266,15 @@ impl Server {
             from.parse::<std::net::SocketAddr>()
                 .map_or_else(|_| from.to_string(), |addr| addr.ip().to_string())
         });
-        let waiter = store.waiter_opened(for_name, addr.as_deref())?;
+        let waiter = if store.unconfirmed_deploy()?.is_none() {
+            Some(store.waiter_opened(for_name, addr.as_deref())?)
+        } else {
+            None
+        };
         let output = wait_output(&store, &pace, for_name, *after, *timeout, gone);
-        if let Err(error) = store.waiter_closed(waiter) {
+        if let Some(waiter) = waiter
+            && let Err(error) = store.waiter_closed(waiter)
+        {
             eprintln!("yardd: recording that a wait for {for_name} returned: {error}");
         }
         output
