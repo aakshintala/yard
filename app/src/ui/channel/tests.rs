@@ -2181,26 +2181,47 @@ fn keyboard_moves_go_through_every_loaded_thread_in_order() {
     assert_eq!(reached, (1..=300).rev().collect::<Vec<u64>>());
 }
 
-#[test]
-fn voiceover_scrolling_the_list_reaches_every_loaded_row() {
-    use rune::rune_a11y::{Action, ActionData, ScrollUnit};
-    let mut rt = three_hundred();
-    let mut reached = std::collections::BTreeSet::new();
-    for _ in 0..200 {
-        reached.extend(rt.accessibility_tree().nodes.iter().filter_map(|(_, n)| {
-            n.author_id()?
-                .strip_prefix("replies-")?
-                .parse::<u64>()
-                .ok()
-        }));
-        rt.accessibility_action(
-            "channel-list",
-            Action::ScrollUp,
-            Some(ActionData::ScrollUnit(ScrollUnit::Page)),
-        );
-        frames(&mut rt, 4);
+/// The threads whose reply buttons the accessibility tree holds, in reading order.
+fn read_aloud(rt: &Runtime<State>) -> Vec<u64> {
+    let tree = rt.accessibility_tree();
+    let nodes: std::collections::HashMap<_, _> = tree.nodes.iter().map(|(id, n)| (id, n)).collect();
+    let mut left = vec![tree.tree.as_ref().expect("a whole tree").root];
+    let mut order = Vec::new();
+    while let Some(node) = left.pop().and_then(|id| nodes.get(&id)) {
+        let reply = node.author_id().and_then(|k| k.strip_prefix("replies-"));
+        order.extend(reply.and_then(|id| id.parse::<u64>().ok()));
+        left.extend(node.children().iter().rev());
     }
-    assert_eq!(reached, (1..=300).collect());
+    order
+}
+
+/// A VoiceOver swipe moves to the neighbouring element of the tree, and Rune then asks
+/// that element to scroll into view and take focus (its iOS adapter's `focus_actions`).
+#[test]
+fn voiceover_swipes_reach_every_loaded_row_past_the_built_ones() {
+    use rune::rune_a11y::Action;
+    let mut rt = three_hundred();
+    let swipe = |rt: &mut Runtime<State>, to: u64| {
+        let key = format!("replies-{to}");
+        assert!(rt.accessibility_action(&key, Action::ScrollIntoView, None));
+        rt.accessibility_action(&key, Action::Focus, None);
+        frames(rt, 4);
+    };
+    assert!(!read_aloud(&rt).contains(&1));
+    swipe(&mut rt, 300);
+    // Back through the list to the oldest thread, then forward again.
+    for (from, to) in (2..=300).rev().map(|n| (n, n - 1)) {
+        let order = read_aloud(&rt);
+        let at = order.iter().position(|&id| id == from).expect("focused");
+        assert_eq!(at.checked_sub(1).map(|i| order[i]), Some(to), "{order:?}");
+        swipe(&mut rt, to);
+    }
+    for (from, to) in (1..300).map(|n| (n, n + 1)) {
+        let order = read_aloud(&rt);
+        let at = order.iter().position(|&id| id == from).expect("focused");
+        assert_eq!(order.get(at + 1), Some(&to), "{order:?}");
+        swipe(&mut rt, to);
+    }
 }
 
 #[test]

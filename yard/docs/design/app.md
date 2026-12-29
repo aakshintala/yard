@@ -65,7 +65,7 @@ A channel, a role's page and a Direct conversation build and lay out only the ro
 - An older page lands above with what is on screen unmoved.
 - Only a row that is built and on screen is read: an entry after its second there, a Direct conversation's newest post once it is in view.
 - Tab and Shift-Tab go on from row to row through every loaded thread.
-- The accessibility tree holds the built rows. VoiceOver reaches the others by scrolling the list, which builds them. UNVERIFIED on a device: that VoiceOver's swipe past the last built row scrolls on by itself.
+- The accessibility tree holds the built rows and some beyond the screen. A VoiceOver swipe moves to the next of them, and Rune scrolls what VoiceOver focuses into view, which builds the rows after it; a page scroll builds them too. UNVERIFIED on a device: a test covers the swipe with those same requests, without VoiceOver itself.
 
 Rejected: a plain column of every loaded row, whose cost per redraw grew with each page read; a list of our own.
 
