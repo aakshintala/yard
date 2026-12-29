@@ -540,6 +540,8 @@ pub(crate) struct CiFixVerify {
     pub(crate) from: CommitSha,
     /// No other fix waits on the same verify.
     pub(crate) alone: bool,
+    /// At least one CI fix is included and must be verified before push.
+    pub(crate) has_ci_fix: bool,
     /// Each fix's job, with the failed checks it answered.
     pub(crate) fixes: Vec<(JobId, Vec<String>)>,
 }

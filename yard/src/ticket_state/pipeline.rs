@@ -997,7 +997,10 @@ impl Pipeline {
             NodeType::Publish
                 if facts.pushed.as_ref() != head
                     && facts.fix_unverified
-                    && facts.ci_fix_verify.is_some() =>
+                    && facts
+                        .ci_fix_verify
+                        .as_ref()
+                        .is_some_and(|verify| verify.has_ci_fix) =>
             {
                 State::Run(Step::Verify)
             }
@@ -1258,7 +1261,10 @@ impl Pipeline {
             Some(Step::Check)
         } else if facts.pushed.as_ref() != head
             && facts.fix_unverified
-            && facts.ci_fix_verify.is_some()
+            && facts
+                .ci_fix_verify
+                .as_ref()
+                .is_some_and(|verify| verify.has_ci_fix)
         {
             Some(Step::Verify)
         } else if self.reviews_before_publish() {
