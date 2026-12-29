@@ -758,8 +758,9 @@ be 15 minutes more for each full brief.
 `drop`, an alert or role ask is answered in its own thread with `--reply-to`, a stopped ticket is unparked,
 answered, moved or closed, or left with the reason written on it, and what it decides about a
 ticket is written on that ticket. A stopped ticket is handled for this sweep once its
-current taker writes a `yard note` on it after the current stop began. A note by
-another role or from before that stop does not count; a new stop needs a new note.
+current taker writes a `yard note` on it after the current stop began or, if it
+was moved since, after its latest move. A note by another role or from before
+that stop or move does not count; a new stop needs a new note.
 The ticket stays parked and visible in status and parked lists, and a note is no
 wait for the status note's preparation run (The status note, below). A session is
 never resumed or restarted. After a compaction the part is put back whole.
@@ -1419,7 +1420,7 @@ A session is a role's memory of one subject: one conversation in the harness tha
 
 Table `sessions`: `id`, `role`, `kind` (`ticket`, `topic`, `post`, `dm`, `due`, `improve`, `alerts`; and `lane`, a lane's author session with no role, pipeline.md section 4), `key`, `job` (the harness conversation, or NULL before the first activation), `fixed_hash`, `shown_seq` (the store sequence number the session's last prompt was built at), `shown_event` (the newest ticket event seq the session's last prompt listed, kept as it was by a prompt that lists none; events keep their own sequence, apart from the store's writes), `shown_action` (the newest ticket action seq when the session's last prompt was built; actions too keep their own sequence), `last_ended_at`, `transcript_tokens` and `transcript_estimated` (the session-age rule's size), `compactions`, `reset_at`, `reset_why`. `activations` gains `session_id`. Activations of one session run one at a time (section 5).
 
-- A session's first activation starts a conversation in the harness with the full brief (section 6).
+- A session's first activation starts a conversation in the harness with the full brief (section 6). A fresh brief on a post includes that post and the later posts in its thread, including the owner's words as their own messages, so a restart does not lose a follow-up.
 - Every later activation resumes that conversation when the session-age rule allows it (pipeline.md section 4, "The session-age rule": a different model or harness goes fresh; inside the harness's cache TTL it resumes, whatever its size; past it, only under `[jobs] role_resume_max_tokens` (default 40,000), and over it the activation starts fresh with the earlier activation's final text whole and its ticket's unsettled findings, the brief leaving out the 1,500-byte copy of that text (section 3, "A returning subject")). The limit is a role's own and lower than a lane's `resume_max_tokens`: past the cache's lifetime a resumed session is written again in full, at about twice the input price, and the first paragraph of this section says what that costs. Its prompt is the boundary prompt below.
 - A session starts a new conversation from a full brief only when the harness cannot resume the old one, when its model changed (the role's `model` or a `wake_models` entry was edited, or the session moved up, below), or after `yard session reset <id> --by <role|owner> --why <s>`. Work built in parts, each with its own pull request, is not one session: the ticket is split into one ticket per part, and the original stays open as their tracker, blocked by each of them. Each part then has a session of its own, and the blocker edges put the decisions of the parts that block it first in its headlines. Every slice's first brief also carries every decision recorded on its split parent, marked with the parent's ticket id, just as its own decisions are carried. A decision recorded on the parent after the split reaches every open slice at its next boundary, including a running model job's delivery boundary; the parent need not be a blocker. The full brief carries the returning-subject block (section 3) and, as every brief does, the session's posts in part 6; for a `dm` session part 6 is the newest posts to its budget, since the oldest are the least likely to matter. A failed resume should not show in the reply.
 
@@ -1441,7 +1442,7 @@ The owner's own threads have their own setting ("Owner threads", below). Elsewhe
 
 Always on `model`: a preparation run that includes a refused command, a wake the owner's words bring (below), a decision to ratify, a second-review alert or its late reminder, `improve`, a stand-up, a marked reminder, and a reminder batch (not a part of the shared sweep) holding one.
 
-A part of the shared sweep runs on a `wake_models` entry only when every member's key names the same model, and on `model` otherwise, a missing key included (P-14338). A marked reminder does not count: it leaves a cheaper part for a further one on `model` (section 3, The shared sweep), so one that needs judgement does not raise the cost of the rest.
+A part of the shared sweep runs on a `wake_models` entry only when every member's key names the same model, and on `model` otherwise, a missing key included (P-14338). A role's thread post uses `topic`, or `post` when `topic` is absent, just as it does with the sweep off. A marked reminder does not count: it leaves a cheaper part for a further one on `model` (section 3, The shared sweep), so one that needs judgement does not raise the cost of the rest.
 
 Three rules say when a session moves up and which owner posts count (D-1795-1):
 
