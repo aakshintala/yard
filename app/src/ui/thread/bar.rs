@@ -63,35 +63,33 @@ pub(super) fn bar(
         // At a large text size the rail's control takes a line of its own, not the side.
         .flex_wrap();
     if back && !wide {
-        bar = bar.child(
-            icons::back(k),
-        );
+        bar = bar.child(icons::back(k));
     }
-    bar = bar.child(
-        card::title("Thread", device, k).key("thread-heading"),
-    );
+    bar = bar.child(card::title("Thread", device, k).key("thread-heading"));
     if let Some(thread) = thread {
         let (shown, to) = place(t, thread);
-        bar = bar.child(el().grow(1.0).min_w(0.0).child(
-            text(shown.clone())
-                .font(k.ty.ui)
-                .color(k.c.text_muted)
-                .min_w(0.0)
-                .fit(k)
-                .key("thread-place")
-                .role("link")
-                .label(shown)
-                .on_press(move |st: &mut State| {
-                    // Under 900 points the thread is drawn alone: it closes so the place shows.
-                    if st.width.get() < crate::ui::WIDE {
-                        crate::ui::back(st);
-                    }
-                    // The thread's own home: from 900 it stays beside it.
-                    if !crate::ui::places::go(st, to.clone()) {
-                        channel::open(st, to.clone());
-                    }
-                }),
-        ));
+        bar = bar.child(
+            el().grow(1.0).min_w(0.0).child(
+                text(shown.clone())
+                    .font(k.ty.ui)
+                    .color(k.c.text_muted)
+                    .min_w(0.0)
+                    .fit(k)
+                    .key("thread-place")
+                    .role("link")
+                    .label(shown)
+                    .on_press(move |st: &mut State| {
+                        // Under 900 points the thread is drawn alone: it closes so the place shows.
+                        if st.width.get() < crate::ui::WIDE {
+                            crate::ui::back(st);
+                        }
+                        // The thread's own home: from 900 it stays beside it.
+                        if !crate::ui::places::go(st, to.clone()) {
+                            channel::open(st, to.clone());
+                        }
+                    }),
+            ),
+        );
     }
     // The place takes the room left, so the controls stay at the end at every text size.
     if thread.is_none() {
@@ -114,7 +112,6 @@ pub(super) fn bar(
         .w_full()
         .child(bar)
         .children(card::on(device).then(|| card::rule(device, k)))
-
 }
 
 /// Expand, from 900 points: the thread covers the channel, and the button reads "Collapse
@@ -179,11 +176,23 @@ mod tests {
             assert!(bar.contains(&"Thread".to_owned()), "{bar:?}");
             assert!(bar.contains(&"#identities".to_owned()), "{bar:?}");
             let title = "Touch ID on every answer";
-            assert!(!bar.iter().any(|t| t.contains(title)), "the bar holds no title: {bar:?}");
-            assert!(!has(&rt, "thread-whole-title"), "the first block holds no title");
+            assert!(
+                !bar.iter().any(|t| t.contains(title)),
+                "the bar holds no title: {bar:?}"
+            );
+            assert!(
+                !has(&rt, "thread-whole-title"),
+                "the first block holds no title"
+            );
             let top = rect(&rt, "thread-top");
-            assert!(top[1] < rect(&rt, "day-10")[1], "the first block comes first");
-            assert!(!has(&rt, "thread-members"), "the first block holds no members");
+            assert!(
+                top[1] < rect(&rt, "day-10")[1],
+                "the first block comes first"
+            );
+            assert!(
+                !has(&rt, "thread-members"),
+                "the first block holds no members"
+            );
         }
     }
 
@@ -198,11 +207,16 @@ mod tests {
             crate::ui_tests::tap(&mut rt, "thread-place");
             rt.frame(1.0 / 60.0);
             let (channel, thread) = read(&mut rt, |st| {
-                let channel = st.open().any(|s| matches!(s, Screen::Channel(c) if c.place == identities));
+                let channel = st
+                    .open()
+                    .any(|s| matches!(s, Screen::Channel(c) if c.place == identities));
                 (channel, matches!(st.top(), Screen::Thread(_)))
             });
             assert!(channel, "the channel opens at {size:?}");
-            assert_eq!(thread, rail, "the thread stays in the rail only from 900: {size:?}");
+            assert_eq!(
+                thread, rail,
+                "the thread stays in the rail only from 900: {size:?}"
+            );
         }
         let base = serde_json::json!({"id": 500, "title": "T", "state": "open", "posts": []});
         let mut direct = base.clone();
@@ -220,10 +234,16 @@ mod tests {
             let mut rt = opened(&fake, PHONE, 500);
             assert!(bar_texts(&rt).contains(&shown.to_owned()), "{shown}");
             assert!(texts(&rt).contains(&"About t-9.".to_owned()));
-            assert!(!has(&rt, "thread-members"), "the first block holds no members");
+            assert!(
+                !has(&rt, "thread-members"),
+                "the first block holds no members"
+            );
             crate::ui_tests::tap(&mut rt, "thread-place");
             rt.frame(1.0 / 60.0);
-            let opened = read(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Channel(c) if c.place == to)));
+            let opened = read(&mut rt, |st| {
+                st.open()
+                    .any(|s| matches!(s, Screen::Channel(c) if c.place == to))
+            });
             assert!(opened, "{shown} opens {to:?}");
         }
     }
@@ -237,7 +257,11 @@ mod tests {
         body["members"] = serde_json::json!(["owner", "design", "flywheel"]);
         fake.serve("/api/topics/500", body.to_string());
         let rt = opened(&fake, PHONE, 500);
-        assert!(bar_texts(&rt).contains(&"Design".to_owned()), "{:?}", bar_texts(&rt));
+        assert!(
+            bar_texts(&rt).contains(&"Design".to_owned()),
+            "{:?}",
+            bar_texts(&rt)
+        );
     }
 
     /// A reply addressed `all` in a standing topic's message thread: the read's `direct_role`
@@ -262,7 +286,10 @@ mod tests {
             crate::ui_tests::tap(&mut rt, "thread-place");
             rt.frame(1.0 / 60.0);
             let to = Place::Role("design".into());
-            let opened = read(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Channel(c) if c.place == to)));
+            let opened = read(&mut rt, |st| {
+                st.open()
+                    .any(|s| matches!(s, Screen::Channel(c) if c.place == to))
+            });
             assert!(opened, "the place opens the conversation at {size:?}");
         }
     }
@@ -284,11 +311,17 @@ mod tests {
             let mut rt = opened(&fake, size, 80);
             let bar = bar_texts(&rt);
             assert!(bar.contains(&"Design".to_owned()), "{size:?}: {bar:?}");
-            assert!(!bar.iter().any(|t| t.contains("General")), "{size:?}: {bar:?}");
+            assert!(
+                !bar.iter().any(|t| t.contains("General")),
+                "{size:?}: {bar:?}"
+            );
             crate::ui_tests::tap(&mut rt, "thread-place");
             rt.frame(1.0 / 60.0);
             let to = Place::Role("design".into());
-            let opened = read(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Channel(c) if c.place == to)));
+            let opened = read(&mut rt, |st| {
+                st.open()
+                    .any(|s| matches!(s, Screen::Channel(c) if c.place == to))
+            });
             assert!(opened, "the place opens the conversation at {size:?}");
         }
     }
@@ -298,16 +331,30 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, WIDE, 10);
         let beside = rect(&rt, "rail");
-        assert!(beside[0] > rect(&rt, "main")[0] + 300.0, "beside the channel: {beside:?}");
+        assert!(
+            beside[0] > rect(&rt, "main")[0] + 300.0,
+            "beside the channel: {beside:?}"
+        );
         assert!(bar_texts(&rt).contains(&"Expand".to_owned()));
         rt.click("thread-expand");
         rt.frame(1.0 / 60.0);
-        assert_eq!(rect(&rt, "rail")[0], rect(&rt, "main")[0], "it covers the channel");
+        assert_eq!(
+            rect(&rt, "rail")[0],
+            rect(&rt, "main")[0],
+            "it covers the channel"
+        );
         assert!(bar_texts(&rt).contains(&"Collapse thread".to_owned()));
         rt.click("thread-expand");
         rt.frame(1.0 / 60.0);
-        assert_eq!(rect(&rt, "rail"), beside, "the channel is back at its width");
-        assert!(!has(&opened(&fake, PHONE, 10), "thread-expand"), "under 900 a thread is alone");
+        assert_eq!(
+            rect(&rt, "rail"),
+            beside,
+            "the channel is back at its width"
+        );
+        assert!(
+            !has(&opened(&fake, PHONE, 10), "thread-expand"),
+            "under 900 a thread is alone"
+        );
     }
 
     #[test]
@@ -319,7 +366,10 @@ mod tests {
         let more = rect(&rt, "thread-more");
         let expand = rect(&rt, "thread-expand");
         let close = rect(&rt, "thread-close");
-        assert!(more[0] < expand[0] && expand[0] < close[0], "{more:?} {expand:?} {close:?}");
+        assert!(
+            more[0] < expand[0] && expand[0] < close[0],
+            "{more:?} {expand:?} {close:?}"
+        );
         rt.click("thread-close");
         rt.frame(1.0 / 60.0);
         assert!(!has(&rt, "thread-bar"), "Close closes the thread");
@@ -333,22 +383,39 @@ mod tests {
         let fake = Arc::new(Fake::console());
         for width in [900.0, 1000.0] {
             let mut rt = opened(&fake, (width, 800.0), 10);
-            assert_eq!(rect(&rt, "rail")[0], rect(&rt, "main")[0], "it covers at {width}");
+            assert_eq!(
+                rect(&rt, "rail")[0],
+                rect(&rt, "main")[0],
+                "it covers at {width}"
+            );
             let keys = ["thread-more", "thread-expand", "thread-close"];
             let left = keys.map(|k| rect(&rt, k)[0]);
-            assert!(left.is_sorted_by(|a, b| a < b), "{width}: {keys:?} {left:?}");
+            assert!(
+                left.is_sorted_by(|a, b| a < b),
+                "{width}: {keys:?} {left:?}"
+            );
             rt.click("thread-expand");
             rt.frame(1.0 / 60.0);
             assert!(bar_texts(&rt).contains(&"Collapse thread".to_owned()));
             rt.set_viewport((1400.0, 800.0), 2.0);
             rt.frame(1.0 / 60.0);
-            assert_eq!(rect(&rt, "rail")[0], rect(&rt, "main")[0], "still by itself");
+            assert_eq!(
+                rect(&rt, "rail")[0],
+                rect(&rt, "main")[0],
+                "still by itself"
+            );
             rt.click("thread-expand");
             rt.frame(1.0 / 60.0);
-            assert!(rect(&rt, "rail")[0] > rect(&rt, "main")[0], "beside the channel");
+            assert!(
+                rect(&rt, "rail")[0] > rect(&rt, "main")[0],
+                "beside the channel"
+            );
             rt.click("thread-close");
             rt.frame(1.0 / 60.0);
-            assert!(!has(&rt, "thread-bar"), "Close closes the thread at {width}");
+            assert!(
+                !has(&rt, "thread-bar"),
+                "Close closes the thread at {width}"
+            );
         }
     }
 
@@ -361,7 +428,12 @@ mod tests {
         });
         fake.serve("/api/topics/500", body.to_string());
         let rt = opened(&fake, WIDE, 500);
-        let keys = ["thread-move", "thread-more", "thread-expand", "thread-close"];
+        let keys = [
+            "thread-move",
+            "thread-more",
+            "thread-expand",
+            "thread-close",
+        ];
         let left = keys.map(|k| rect(&rt, k)[0]);
         assert!(left.is_sorted_by(|a, b| a < b), "{keys:?} {left:?}");
     }
@@ -372,7 +444,10 @@ mod tests {
         let mut rt = opened(&fake, WIDE, 10);
         crate::ui_tests::tap(&mut rt, "thread-place");
         rt.frame(1.0 / 60.0);
-        assert!(has(&rt, "thread-bar"), "a thread is open beside its channel");
+        assert!(
+            has(&rt, "thread-bar"),
+            "a thread is open beside its channel"
+        );
         rt.key(rune::KeyEvent {
             key: rune::Key::Escape,
             mods: Default::default(),
@@ -392,7 +467,10 @@ mod tests {
         crate::ui::icons::assert_glyph(&rt, "thread-close", "Close");
         rt.click("thread-close");
         rt.frame(1.0 / 60.0);
-        assert!(!has(&rt, "thread-bar") && !has(&rt, "rail"), "the thread is closed");
+        assert!(
+            !has(&rt, "thread-bar") && !has(&rt, "rail"),
+            "the thread is closed"
+        );
         let (channel, solo) = read(&mut rt, |st| {
             (matches!(st.top(), Screen::Channel(_)), crate::ui::solo(st))
         });
@@ -419,13 +497,16 @@ mod tests {
                 crate::ui::thread::open(st, "http://yard.test".into(), 500, "T".into());
             });
         });
-        crate::ui_tests::until(&mut rt, |st| {
-            matches!(st.top(), Screen::Thread(t) if t.id == 500 && t.idle())
-        });
+        crate::ui_tests::until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Thread(t) if t.id == 500 && t.idle()),
+        );
         rt.frame(1.0 / 60.0);
         rt.click("thread-close");
         rt.frame(1.0 / 60.0);
-        assert!(!has(&rt, "thread-bar"), "no thread is left beside the channel");
+        assert!(
+            !has(&rt, "thread-bar"),
+            "no thread is left beside the channel"
+        );
     }
-
 }
