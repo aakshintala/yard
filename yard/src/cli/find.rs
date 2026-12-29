@@ -236,6 +236,7 @@ struct Source {
 
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let output = Process::new("git")
+        .args(["-c", "core.fsync=committed", "-c", "core.fsyncMethod=batch"])
         .arg("-C")
         .arg(dir)
         .args(args)

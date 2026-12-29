@@ -729,27 +729,24 @@ impl LiveGit {
     /// and ref namespaces, with their paths intact, before one retry.
     fn fetch_bare(&self, bare: &Path, args: &[&str]) -> Result<String, PortError> {
         let first = self.run(bare, args)?;
-        if first.success {
-            return Ok(first.stdout.trim().to_string());
-        }
-        if !first.stderr.contains("is empty")
-            && !first.stderr.contains("bad object")
-            && !first.stderr.contains("bad ref")
-        {
-            return Err(first.failure(args));
-        }
         let mut empty = Vec::new();
+        let head = bare.join("HEAD");
+        if fs::symlink_metadata(&head).is_ok_and(|m| m.is_file() && m.len() == 0) {
+            empty.push(head.clone());
+        }
         collect_empty(&bare.join("objects"), &mut empty, true)?;
         collect_empty(&bare.join("refs"), &mut empty, false)?;
         if empty.is_empty() {
-            return Err(first.failure(args));
+            return if first.success {
+                Ok(first.stdout.trim().to_string())
+            } else {
+                Err(first.failure(args))
+            };
         }
         static REPAIR: AtomicU32 = AtomicU32::new(0);
-        let n = REPAIR.fetch_add(1, Ordering::Relaxed);
         let root = bare.join("yard-repair");
         fs::create_dir_all(&root).map_err(|e| failed(format!("{}: {e}", root.display())))?;
-        let saved = root.join(format!("{}-{n}", std::process::id()));
-        fs::create_dir(&saved).map_err(|e| failed(format!("{}: {e}", saved.display())))?;
+        let saved = repair_dir(&root, std::process::id(), &REPAIR)?;
         for path in &empty {
             let relative = path.strip_prefix(bare).map_err(|e| failed(e.to_string()))?;
             let target = saved.join(relative);
@@ -764,7 +761,22 @@ impl LiveGit {
                 target.display()
             );
         }
-        self.git(bare, args).map_err(|error| {
+        if empty.contains(&head) {
+            use std::io::Write;
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&head)
+                .map_err(|e| failed(format!("{}: {e}", head.display())))?;
+            writeln!(file, "ref: refs/heads/{}", self.main)
+                .and_then(|()| file.sync_all())
+                .map_err(|e| failed(format!("{}: {e}", head.display())))?;
+        }
+        // Git may have reported success while an ancestor object was empty.
+        // A normal negotiation can omit it again, so request the whole pack.
+        let mut retry = args.to_vec();
+        retry.insert(1, "--refetch");
+        self.git(bare, &retry).map_err(|error| {
             failed(format!(
                 "fetch retry after preserving {} failed: {error}",
                 empty
@@ -789,11 +801,28 @@ impl LiveGit {
             let text = super::path_text(&path)?;
             self.git(parent, &["init", "--quiet", "--bare", text])?;
         }
+        // An empty HEAD makes even `remote get-url` refuse the repository.
+        // Leave it for fetch_bare to preserve and restore under this lock.
+        if fs::symlink_metadata(path.join("HEAD")).is_ok_and(|m| m.is_file() && m.len() == 0) {
+            return Ok(path);
+        }
         if !self.run(&path, &["remote", "get-url", REMOTE])?.success {
             let url = format!("https://github.com/{repo}.git");
             self.git(&path, &["remote", "add", REMOTE, &url])?;
         }
         Ok(path)
+    }
+}
+
+fn repair_dir(root: &Path, pid: u32, sequence: &AtomicU32) -> Result<PathBuf, PortError> {
+    loop {
+        let n = sequence.fetch_add(1, Ordering::Relaxed);
+        let candidate = root.join(format!("{pid}-{n}"));
+        match fs::create_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(failed(format!("{}: {e}", candidate.display()))),
+        }
     }
 }
 
@@ -993,6 +1022,79 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn repairs_a_blob_even_when_fetch_succeeds() {
+        let stand = Stand::new("silent-empty");
+        fs::write(stand.lane.join("content"), "important content\n").unwrap();
+        run(&stand.lane, &["add", "content"]);
+        run(&stand.lane, &["commit", "-qm", "add content"]);
+        run(
+            &stand.lane,
+            &[
+                "push",
+                "-q",
+                stand.dir.join("remote.git").to_str().unwrap(),
+                "HEAD:main",
+            ],
+        );
+        let blob = run(&stand.lane, &["rev-parse", "HEAD:content"]);
+        let bare = stand.git.clones.join(REPO);
+        let args = [
+            "fetch",
+            "--quiet",
+            "--prune",
+            "origin",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ];
+        stand.git.fetch_bare(&bare, &args).unwrap();
+        let object = bare.join("objects").join(&blob[..2]).join(&blob[2..]);
+        fs::remove_file(&object).unwrap();
+        fs::write(&object, []).unwrap();
+        assert!(
+            stand.git.run(&bare, &args).unwrap().success,
+            "fixture must reproduce a silent successful fetch"
+        );
+        stand.git.fetch_bare(&bare, &args).unwrap();
+        assert_eq!(run(&bare, &["cat-file", "-p", &blob]), "important content");
+    }
+
+    #[test]
+    fn empty_head_is_preserved_and_push_continues() {
+        let stand = Stand::new("empty-head");
+        let bare = stand.git.clones.join(REPO);
+        fs::write(bare.join("HEAD"), []).unwrap();
+        let [_, two] = &stand.commits;
+        let bundle = stand.bundle(&[("refs/yard/bundle/t-1", two)]);
+        stand.push(two, bundle).unwrap();
+        assert_eq!(stand.remote_branch(), *two);
+        let saved = fs::read_dir(bare.join("yard-repair"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(fs::metadata(saved.join("HEAD")).unwrap().len(), 0);
+        assert_eq!(
+            fs::read_to_string(bare.join("HEAD")).unwrap(),
+            "ref: refs/heads/main\n"
+        );
+    }
+
+    #[test]
+    fn repair_directory_survives_process_id_reuse() {
+        let stand = Stand::new("repair-collision");
+        let root = stand.dir.join("repairs");
+        fs::create_dir(&root).unwrap();
+        let first = repair_dir(&root, 123, &AtomicU32::new(0)).unwrap();
+        fs::write(first.join("kept"), "do not overwrite").unwrap();
+        let second = repair_dir(&root, 123, &AtomicU32::new(0)).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            fs::read_to_string(first.join("kept")).unwrap(),
+            "do not overwrite"
+        );
     }
 
     #[test]

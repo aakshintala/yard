@@ -22,7 +22,7 @@ Rejected: keeping worktrees on yardd's host and syncing the lane host through Gi
 
 ## Git durability and bare-store repair
 
-Yard's Git writes set `core.fsync=committed` and `core.fsyncMethod=batch` on the command, independently of host and repository settings. When a fetch in the worker's credential-holding bare store fails on an empty loose object or ref, the worker, under that store's lock, moves empty files aside with their original paths recorded, then retries the fetch once. It never moves non-empty files. A failed retry reports the affected paths and parks as before. Lane worktree clones are never repaired this way: they may hold the only copy of work.
+Yard's Git writes set `core.fsync=committed` and `core.fsyncMethod=batch` on the command, independently of host and repository settings. After a fetch in the worker's credential-holding bare store, even one Git says succeeded, the worker checks for empty loose objects, refs and HEAD under that store's lock. It moves empty files aside with their original paths recorded, restores an empty HEAD to the configured main branch, and retries the fetch once with a fresh pack so negotiation cannot omit damaged ancestors. Repair directories do not overwrite earlier repairs, even after a worker restart. It never moves non-empty files. A failed retry reports the affected paths and parks as before. Lane worktree clones are never repaired this way: they may hold the only copy of work.
 
 ## Role machines — decided, not built (t-2809)
 
