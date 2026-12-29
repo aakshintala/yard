@@ -52,7 +52,7 @@ mod pass_ends;
 #[path = "restarts/passes.rs"]
 mod passes;
 #[path = "restarts/signed_answer.rs"]
-mod signed_answer;
+pub(crate) mod signed_answer;
 #[path = "restarts/worker.rs"]
 pub(crate) mod worker;
 #[path = "restarts/worker_cases.rs"]

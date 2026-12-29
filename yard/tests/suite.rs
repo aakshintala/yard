@@ -57,6 +57,7 @@ mod service;
 mod slot_restart_window;
 mod slow_job_script;
 mod test_isolated_script;
+mod ticket_journeys;
 mod time_zone;
 mod tools_gone;
 mod unit_file;
