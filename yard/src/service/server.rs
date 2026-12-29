@@ -41,6 +41,7 @@ mod backup;
 mod checks;
 mod client;
 mod commands;
+mod deploy_gate;
 mod failure;
 mod status;
 mod status_history;
@@ -270,6 +271,9 @@ impl Server {
         peer: u32,
         gone: &mut dyn FnMut() -> bool,
     ) -> (Response, Option<String>, Option<JobId>) {
+        if let Some(refusal) = self.deploy_refusal(&request.command) {
+            return (refusal, None, None);
+        }
         if let Some(released) = self.release(request, request.token.as_deref()) {
             return (released, None, None);
         }
@@ -307,13 +311,21 @@ impl Server {
         gone: &mut dyn FnMut() -> bool,
         accepted: &mut dyn FnMut(),
     ) -> (bool, Response, Option<JobId>) {
-        if let Some(released) = self.release(request, Some(bearer)) {
+        let refusal = self.deploy_refusal(&request.command);
+        if refusal.is_none()
+            && let Some(released) = self.release(request, Some(bearer))
+        {
             accepted();
             return (true, released, None);
         }
         let caller = self.authenticating(bearer, || {
-            Store::open_configured(&self.config.get(), self.clock.clone())
-                .and_then(|store| actor::resolve_bearer(&store, bearer, from))
+            if refusal.is_some() {
+                Store::open_read_only(&self.config.get().database, self.clock.clone())
+                    .and_then(|store| actor::resolve_bearer_unmarked(&store, bearer))
+            } else {
+                Store::open_configured(&self.config.get(), self.clock.clone())
+                    .and_then(|store| actor::resolve_bearer(&store, bearer, from))
+            }
         });
         let caller = match caller {
             Ok(Some(caller)) => caller,
@@ -325,6 +337,9 @@ impl Server {
             Err(error) => return (true, Response::Error(error.to_string().into()), None),
         };
         accepted();
+        if let Some(refusal) = refusal {
+            return (true, refusal, None);
+        }
         let word = command_word(&request.command);
         eprintln!(
             "yardd: {word} from {} over the network",
@@ -334,6 +349,23 @@ impl Server {
         let response = self.respond_as(request, Ok(caller), Some(from), gone);
         let read_job = waited.filter(|_| matches!(response, Response::Ok(_)));
         (true, response, read_job)
+    }
+
+    /// Refuse before authentication can mark a token used, or a slot's
+    /// release can write. A refused command leaves no store record.
+    fn deploy_refusal(&self, command: &Command) -> Option<Response> {
+        if !needs_confirmed(command) {
+            return None;
+        }
+        let result = Store::open_read_only(&self.config.get().database, self.clock.clone())
+            .and_then(|store| store.unconfirmed_deploy());
+        match result {
+            Ok(None) => None,
+            Ok(Some(deploy)) => Some(Response::Error(Failure::from(&CliError::Deploying(
+                deploying_text(&deploy),
+            )))),
+            Err(error) => Some(Response::Error(error.to_string().into())),
+        }
     }
 
     /// `from` is the network peer's address; `None` for the socket.
@@ -376,6 +408,13 @@ impl Server {
                     .drops
                     .note(&peer, &format!("refused {word}: {refusal}"));
             };
+            if needs_confirmed(&request.command) {
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                if let Some(deploy) = store.unconfirmed_deploy()? {
+                    deploying = true;
+                    return Err(CliError::Deploying(deploying_text(&deploy)));
+                }
+            }
             refuse_reserved(&request.command).inspect_err(refused)?;
             if let Err(refusal) = self.admit(&request.command, &request.stdin, &caller) {
                 refused(&refusal);
@@ -385,13 +424,6 @@ impl Server {
                     let _ = record_gh_token(&self.config.get(), &caller.actor, repo, "refused");
                 }
                 return Err(refusal);
-            }
-            if needs_confirmed(&request.command) {
-                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
-                if let Some(deploy) = store.unconfirmed_deploy()? {
-                    deploying = true;
-                    return Err(CliError::Deploying(deploying_text(&deploy)));
-                }
             }
             // The record names the actor, never a name the caller typed.
             let mut request = request.clone();
@@ -436,11 +468,14 @@ impl Server {
                 if let Some(activation) = activation.filter(|_| !deploying) {
                     let recorded = Store::open_configured(&self.config.get(), self.clock.clone())
                         .and_then(|store| {
-                            store.record_refusal(
-                                activation,
-                                &command_words(&request.command),
-                                &error,
-                            )
+                            if store.unconfirmed_deploy()?.is_none() {
+                                store.record_refusal(
+                                    activation,
+                                    &command_words(&request.command),
+                                    &error,
+                                )?;
+                            }
+                            Ok(())
                         });
                     if let Err(failed) = recorded {
                         eprintln!("yardd: recording A-{activation}'s refusal: {failed}");
@@ -1304,6 +1339,8 @@ fn peer_closed(stream: &UnixStream) -> bool {
 
 #[cfg(test)]
 mod bound_token_tests;
+#[cfg(test)]
+mod deploy_gate_tests;
 #[cfg(test)]
 mod deploy_start_tests;
 #[cfg(test)]
