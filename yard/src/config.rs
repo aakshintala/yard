@@ -24,6 +24,7 @@ pub(crate) mod limits;
 pub(crate) mod live;
 mod load;
 pub(crate) mod park_clean;
+mod rentals;
 mod repo;
 mod role;
 pub(crate) mod role_tools;
@@ -93,6 +94,11 @@ pub struct Config {
     pub worktrees: PathBuf,
     /// The repos yard serves, by `owner/name`.
     pub repos: BTreeMap<String, Repo>,
+    /// Rental accounts and optional check-machine configuration.
+    #[serde(default)]
+    pub(crate) rentals: BTreeMap<String, rentals::Rental>,
+    #[serde(default)]
+    pub(crate) check_machines: rentals::CheckMachines,
     /// The hosts lanes run on, by name.
     pub(crate) hosts: BTreeMap<String, Host>,
     /// The `[hosts.<name>]` names in the order the file gives them: ties in

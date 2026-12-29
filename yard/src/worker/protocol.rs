@@ -17,10 +17,7 @@ fn is_zero(value: &u64) -> bool {
 mod calls;
 pub use calls::{CacheCall, CallError, GitCall, JobGitCall, TestCall};
 
-/// The version both sides must run: a skewed worker is refused. The package
-/// version and the commit built, or a hash of the sources when there is no
-/// git checkout (`build.rs`), so it differs between builds of different code.
-pub const VERSION: &str = env!("YARD_VERSION");
+pub use crate::values::constants::VERSION;
 
 /// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
