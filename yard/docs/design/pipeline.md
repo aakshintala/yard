@@ -280,7 +280,7 @@ The fold stays keyed on the branch's newest commit where it is today: `check`, `
 
 A placement drops a send-back from an earlier answer.
 
-A pending `close.requested` comes before the walk: the position is `after_merge`, so the pass runs the close's steps and starts no job and no merge of main, on any pass, an unpark's included. A park after the request ends it only when it is the close's own (at `after_merge`) or the owner's Stop (parks.md, t-895). A reopening ends an earlier run's close request: it cannot stop a worker or close the new run.
+A pending `close.requested` comes before the walk: the position is `after_merge`, so the pass runs the close's steps and starts no job and no merge of main, on any pass, an unpark's included. A close requested by `yardd` follows the same steps after a config reload; `yardd` is the requester, not a configured role. If its worktree save fails, the `job_failed` park goes through normal park routing rather than being addressed to `yardd`. A park after the request ends it only when it is the close's own (at `after_merge`) or the owner's Stop (parks.md, t-895). A reopening ends an earlier run's close request: it cannot stop a worker or close the new run.
 
 A change of a repo's rules (repo-policy.md section 3; **not built**) is not a change of the pipeline and never parks a ticket `pipeline_changed`: each step, and the merge, reads the rules then in force.
 
