@@ -650,9 +650,7 @@ impl Store {
                 continue;
             }
             self.conn.execute(
-                "UPDATE activations SET again = 0,
-                     owner_again = CASE WHEN post_after_settled = 1 THEN owner_again ELSE 0 END
-                 WHERE id = ?1",
+                "UPDATE activations SET again = 0, owner_again = 0 WHERE id = ?1",
                 [activation],
             )?;
             self.conn
@@ -667,8 +665,15 @@ impl Store {
         let activation = self.activation(id)?;
         match activation.state {
             ActivationState::Running => {
-                self.conn
-                    .execute("UPDATE activations SET again = 1 WHERE id = ?1", [id])?;
+                self.conn.execute(
+                    "UPDATE activations SET again = 1,
+                         post_after_settled = CASE WHEN declared = 'settled'
+                             AND subject_kind IN ('post', 'topic') THEN 1 ELSE post_after_settled END,
+                         post_after_settled_owner = CASE WHEN declared = 'settled'
+                             AND subject_kind IN ('post', 'topic') THEN ?2 ELSE post_after_settled_owner END
+                     WHERE id = ?1",
+                    params![id, self.owner_wake.get()],
+                )?;
                 if self.owner_wake.get() {
                     self.mark_owner_caused(id)?;
                 }

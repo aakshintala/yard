@@ -255,7 +255,7 @@ impl Store {
         self.conn.execute(
             "UPDATE activations SET declared = ?2, declared_on = ?3, declared_why = ?4,
                  declared_at = ?5, pass_post = ?6, post_after_settled = 0,
-                 wait_ticket = NULL, wait_why = NULL
+                 post_after_settled_owner = 0, wait_ticket = NULL, wait_why = NULL
              WHERE id = ?1",
             params![id, text(&end)?, on, why, self.now().0, pass],
         )?;
@@ -613,15 +613,21 @@ impl Store {
         let over = reason.retried()
             && !handed_failure
             && self.subject_settled(&row, subject, reason == EndReason::Timeout)?;
+        let mut settled_post_owner = false;
         if over {
-            // A declaration settles the old work, not a post that subsequently
-            // woke this subject, whether or not the session received that post.
+            // A declaration does not settle a later wake, but a closed ticket
+            // or resolved thread still suppresses the follow-up.
+            let mut without_declaration = row.clone();
+            without_declaration.declared = None;
+            let (post_wake, owner): (bool, bool) = self.conn.query_row(
+                "SELECT post_after_settled, post_after_settled_owner FROM activations WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
             follow_up = reason == EndReason::Timeout
-                && self.conn.query_row(
-                    "SELECT post_after_settled FROM activations WHERE id = ?1",
-                    [id],
-                    |row| row.get(0),
-                )?;
+                && post_wake
+                && !self.subject_settled(&without_declaration, subject, true)?;
+            settled_post_owner = follow_up && owner;
         } else if reason.retried() {
             // A restart of a resume that failed is the activation's first
             // fresh start, not a second try: it gets its own restart. The
@@ -722,12 +728,17 @@ impl Store {
                 &row.role,
                 subject,
                 row.ticket,
-                (restart_unanswered && row.uncapped) || self.owner_post_uncapped(None, Some(id))?,
+                (restart_unanswered && row.uncapped)
+                    || settled_post_owner
+                    || self.owner_post_uncapped(None, Some(id))?,
                 YARDD,
                 None,
                 row.standup,
             )?;
             self.carry_owner_cause(id, next, restart_unanswered)?;
+            if settled_post_owner {
+                self.mark_owner_caused(next)?;
+            }
             if hand.moves() {
                 self.set_handed_from(next, id)?;
             }
