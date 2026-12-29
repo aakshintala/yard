@@ -93,6 +93,10 @@ pub enum Wait {
     BuildSlot(String),
     /// Another pass over the ticket holds its pass lock on this host.
     PassRunning,
+    /// The merge hold or overlap this pass read the ticket without a lane
+    /// for has ended: its work starts once it is let into a free lane
+    /// (worker.md section 6a).
+    Lane,
     /// A shared-failure history comparison failed and will be retried.
     CiHistoryRead,
     /// CI was asked to rerun the failed jobs, and the PR still shows the

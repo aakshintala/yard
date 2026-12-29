@@ -26,6 +26,7 @@ mod main_read;
 mod main_red;
 mod main_waits;
 mod mark_refusals;
+mod merge_released;
 mod open_prs;
 mod output_retention;
 mod outside_main;
