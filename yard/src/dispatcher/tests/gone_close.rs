@@ -276,7 +276,7 @@ fn a_job_on_a_host_that_left_the_config_ends_lost_and_the_ticket_closes() {
 }
 
 /// yardd's own lanes, so a stop is routed to a host as it is in service.
-fn live_lanes(config: &Config) -> Arc<crate::service::LiveLanes> {
+pub(super) fn live_lanes(config: &Config) -> Arc<crate::service::LiveLanes> {
     Arc::new(crate::service::LiveLanes {
         config: config.clone().into(),
         yard: std::path::PathBuf::from("yard"),
