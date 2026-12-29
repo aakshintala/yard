@@ -341,8 +341,22 @@ fn app_at(http: Arc<Http>, origin: &str, size: (f32, f32), phone: bool) -> Runti
     rt
 }
 
+// A parallel fork can briefly inherit a writer for a program before it execs.
+fn retry_busy<T>(mut start: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for _ in 0..100 {
+        match start() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+    start()
+}
+
 fn spawn_daemon(yardd: &Path, dir: &Path) -> Child {
-    Command::new(yardd)
+    let mut command = Command::new(yardd);
+    command
         .arg("--config")
         .arg(dir.join("yard.toml"))
         .env_clear()
@@ -351,9 +365,8 @@ fn spawn_daemon(yardd: &Path, dir: &Path) -> Child {
         .env("TZ", "UTC")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::from(File::create(dir.join("yardd.err")).unwrap()))
-        .spawn()
-        .unwrap()
+        .stderr(Stdio::from(File::create(dir.join("yardd.err")).unwrap()));
+    retry_busy(|| command.spawn()).unwrap()
 }
 
 fn now() -> i64 {
@@ -371,7 +384,8 @@ fn run(program: &Path, args: impl FnOnce(&mut Command) -> &mut Command) -> Strin
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .stdin(Stdio::null());
-    let out = args(&mut command).output().unwrap();
+    args(&mut command);
+    let out = retry_busy(|| command.output()).unwrap();
     assert!(
         out.status.success(),
         "{command:?} ended with {}: {}",
@@ -692,6 +706,23 @@ fn two_stores_in_one_process_have_different_folders() {
     let first = Live::start("twice");
     let second = Live::start("twice");
     assert_ne!(first.dir, second.dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_busy_program_starts_after_its_writer_closes() {
+    let dir = std::env::temp_dir().join(format!("yard-live-busy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let stub = dir.join("true");
+    std::fs::copy("/bin/true", &stub).unwrap();
+    let writer = std::fs::OpenOptions::new().write(true).open(&stub).unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(writer);
+    });
+    assert_eq!(run(&stub, |command| command), "");
+    release.join().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A `yardd` that exits before it answers fails each start, and the panic shows the stderr of the
