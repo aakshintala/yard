@@ -166,6 +166,14 @@ impl Facts {
 
     /// No review has read the head: every `review` node runs again.
     fn clear_reviews(&mut self) {
+        // A repeat that recorded both kinds is over. Until the reset, every
+        // review counts in it, a second node of a kind too.
+        if [ReviewKind::Code, ReviewKind::Behaviour]
+            .iter()
+            .all(|kind| self.clean_repeats.iter().any(|(known, _)| known == kind))
+        {
+            self.repeat_due = false;
+        }
         self.reviewed.clear();
         self.clean_repeats.clear();
         self.reviewed_nodes.clear();
@@ -193,12 +201,6 @@ impl Facts {
         {
             Some(entry) => entry.1 &= clean,
             None => self.clean_repeats.push((kind, clean)),
-        }
-        if [ReviewKind::Code, ReviewKind::Behaviour]
-            .iter()
-            .all(|kind| self.clean_repeats.iter().any(|(known, _)| known == kind))
-        {
-            self.repeat_due = false;
         }
     }
 

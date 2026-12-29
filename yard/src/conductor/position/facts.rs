@@ -185,8 +185,8 @@ pub struct Facts {
     /// The kinds of review recorded: the first review is done once both the
     /// code (Standards and Spec) and the behaviour review are.
     pub reviewed: Vec<ReviewKind>,
-    /// A conflict repair reset the reviews, and the code and behaviour
-    /// reviews of its head are not both recorded yet.
+    /// A conflict repair reset the reviews: those recorded now repeat them,
+    /// until a later reset finds both kinds recorded.
     pub(crate) repeat_due: bool,
     /// Per review kind recorded since the reviews were last reset, whether
     /// it was such a repeat and had no blocking finding.

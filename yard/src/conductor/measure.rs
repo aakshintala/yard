@@ -221,26 +221,25 @@ mod tests {
             // Past the repo's limit, dropped and unconflicted: no repeat.
             (
                 resolution(vec![file("a", true, 100, 500), file("b", false, 0, 1)], &[]),
-                None,
+                (None, Some(Full::Unconflicted)),
             ),
             (
                 resolution(vec![file("a", true, 101, 0)], &[]),
-                Some(Full::Added),
+                (Some(Full::Added), None),
             ),
-            // Named past an earlier measure, which hides neither.
+            // An earlier measure hides neither a binary nor an always-full file.
             (
                 resolution(vec![file("a", true, 0, 500)], &["img.png"]),
-                Some(Full::Binary),
+                (Some(Full::Dropped), None),
             ),
             (
                 resolution(vec![file("docs/a.md", false, 1, 0)], &[]),
-                Some(Full::AlwaysFull),
+                (Some(Full::Unconflicted), None),
             ),
         ];
-        for (resolution, full) in cases {
+        for (resolution, repaired) in cases {
             let measured = measure(&resolution, &[], &config);
-            assert!(measured.full.is_some());
-            assert_eq!(measured.full_after_clean_repeat, full);
+            assert_eq!(measured.after_repeat(true), repaired);
         }
     }
 

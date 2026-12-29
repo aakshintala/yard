@@ -434,6 +434,26 @@ fn only_a_clean_repeat_after_a_conflict_repair_counts_as_one() {
     assert!(!after(&events));
     clean(&mut events);
     assert!(after(&events));
+    // A second code node may finish after both kinds: it is part of the
+    // same repeat, clean or blocking.
+    for (findings, counts) in [(&[][..], true), (&[1][..], false)] {
+        let mut second = events.clone();
+        second.push(review(ReviewKind::Code, findings));
+        assert_eq!(after(&second), counts);
+    }
+    // Reviews after a reset by a clean merge are no repeat.
+    let mut merged = events.clone();
+    merged.push(Event::MainMerged {
+        commit: sha("h1"),
+        carried: false,
+    });
+    let mut full = resolved("h1", &[], &["src/a.rs"]);
+    if let Event::MergeResolved { full, .. } = &mut full {
+        *full = Some(Full::Added);
+    }
+    merged.push(full);
+    clean(&mut merged);
+    assert!(!after(&merged));
     // A hand commit and an adopted head end it.
     for by_hand in [
         Event::WorktreeMoved { commit: sha("h1") },
