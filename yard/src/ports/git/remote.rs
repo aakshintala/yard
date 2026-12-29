@@ -690,6 +690,12 @@ impl Git for RemoteGit {
         )))
     }
 
+    fn commit_on_base(&self, repo: &str, commit: &str) -> Result<bool, PortError> {
+        // Main is read in yardd's clone: after fetching it contains every
+        // commit on main, even when a worker's branch commit is absent here.
+        self.home.commit_on_base(repo, commit)
+    }
+
     fn ahead_of_main(&self, worktree: &Worktree) -> Result<bool, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::AheadOfMain { worktree })
     }
