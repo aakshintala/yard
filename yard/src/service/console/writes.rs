@@ -62,6 +62,8 @@ pub(crate) enum Target {
     ParkMove(String),
     /// `POST /api/tickets/{id}/comments` ([`super::comments`]).
     Comment(String),
+    /// Owner's revision-checked ticket text edit.
+    TicketEdit(String),
     /// `POST /api/decisions/{id}/retract`: `id` is the decision's name.
     Retract(String),
     /// `POST /api/decisions/{id}/confirm`: the owner confirms a pending
@@ -157,6 +159,7 @@ impl Target {
             ("tickets", "unpark") => Some(Target::Unpark(id)),
             ("tickets", "park-move") => Some(Target::ParkMove(id)),
             ("tickets", "comments") => Some(Target::Comment(id)),
+            ("tickets", "edit") => Some(Target::TicketEdit(id)),
             ("decisions", "retract") => Some(Target::Retract(id)),
             ("decisions", "confirm") => Some(Target::Confirm(id)),
             ("decisions", "end") => Some(Target::End(id)),
@@ -930,6 +933,7 @@ pub(crate) fn run(
         }
         Target::Unpark(id) => unpark_write(store, id, body),
         Target::Comment(id) => super::comments::write(store, id, body, by),
+        Target::TicketEdit(id) => super::tickets::edit(store, id, body),
         Target::ParkMove(id) => {
             let ParkMove { to, why, topic } = parse(body)?;
             let ticket = ticket_id(id)?;

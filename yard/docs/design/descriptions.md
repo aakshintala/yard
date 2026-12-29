@@ -183,12 +183,12 @@ A title must fit a row of the Tickets list (console-api.md). Without a limit, a 
 
 | Item | Rule |
 |---|---|
-| Who | Any configured role or `admin`, whoever filed the ticket. A lane token is refused. `filed_by` decides only who is asked first about a missing part |
+| Who | Any configured role or `admin`, whoever filed the ticket, and the owner through the console's session-authenticated title and body edit. A lane or worker is refused; the socket still refuses `owner` as actor. `filed_by` decides only who is asked first about a missing part |
 | The record | An event holding the old text and naming the editor |
 | Revision | A ticket has a `revision`, starting at 1 and raised by each edit. An edit naming an older revision, or none, is refused, naming the current one, so two editors cannot both win. `yard ticket show`, its JSON and the console's ticket read give `revision` |
 | A job's brief | Every job's start event records the ticket revision its brief was built from. When the conductor appends that event it reads the revision again, in the same transaction; if it differs from the one the brief was built from, the brief is built once more from the new text before the job runs. So an edit lands wholly before a job's brief or wholly after its start. A merge review's section holds no title, so the brief is the one place the reviewer reads it. An edit made while the conductor opens the PR is set on the PR's title as well as its body |
 | A job in flight | While a job of the ticket has not ended, an edit is refused unless `--running` is given, and the refusal names the job and the flag: the job's brief was built from the old text. With it, the running job keeps its brief and the next job reads the new text; the edit stops nothing and posts nothing. A ticket with no job in flight, parked or not, needs no flag |
-| What it changes | Text only. Blockers, holds and marks keep their own commands, each of which already reruns the readiness test |
+| What it changes | Text only. Blockers, holds and marks keep their own commands, each of which already reruns the readiness test. A console edit that changes neither title nor body is a no-op: no revision or event |
 
 ## 8. The other text yard sends to GitHub
 

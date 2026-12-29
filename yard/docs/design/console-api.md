@@ -455,7 +455,11 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `intro` | string or null | The body's text before `## Done when` (all of it without that heading); `null` when blank. The page shows it only when `problem` and `after` are both `null` and `has_done_when` is false ("Overview" under "The ticket page") | tickets.body |
 | `sections[]` | `{title, text}` | The body's other `## ` sections in its order: every one but Problem, After this and Done when. A line inside a code fence is text, never a heading; `[]` with none | tickets.body |
 | `filed_by` | string or null | Who filed it: a role, the owner, a lane, or `yardd`; `null` when nobody was recorded (`unknown` in the store) | tickets.filed_by |
-| `revision` | integer | The ticket's revision: 1 when filed, raised by each `yard ticket edit`, which names it in `--at` | tickets.revision |
+| `body` | string | The whole ticket text as stored | tickets.body |
+| `hold` | object or null | The first active start hold, or null: `{kind: "date", until: <timestamp>}`, `{kind: "sighting"}` or `{kind: "issue", issue: <number>}` | holds |
+| `holds[]` | object[] | All active start holds in date, sighting, then issue order; empty with none | holds |
+| `repo_milestones`, `repo_labels` | string[] | The repo's milestone names in rank order and its labels in use in name order | milestones, tickets.labels |
+| `revision` | integer | The ticket's revision: 1 when filed, raised by each text edit, which names it in `at` | tickets.revision |
 | `review` | object or null | The review, once one is recorded; `null` before | see below |
 | `review.tier` | `small`, `standard`, `deep` | The review's tier | tickets.tier, `tier.raised` |
 | `review.tier_words` | string | The tier as the page shows it: `quick`, `standard`, `thorough` | fixed map |
@@ -642,12 +646,12 @@ Today's record: yardd's events and roles' decisions and alerts, newest first, wi
 |---|---|---|---|
 | `items[].at` | ms | When | events.at or posts.at |
 | `items[].source` | string | `yardd` for its own record, else the posting role | posts.sender |
-| `items[].kind` | `merge`, `park`, `main`, `button`, `decision`, `alert`; `ci` only with `?all=1` | Row label and filter | see below |
+| `items[].kind` | `merge`, `park`, `main`, `ticket`, `button`, `decision`, `alert`; `ci` only with `?all=1` | Row label and filter | see below |
 | `items[].ticket` | string or null | The row opens this ticket | events.ticket_id or posts.ticket |
 | `items[].text` | string or null | One line, for a yardd row | written by yardd from the event |
 | `items[].post` | object or null | For a role's post: the post, as in `roles/{name}`.posts | posts |
 
-yardd rows come from: `merge.done` (merge); `after_merge.save_unused`, a save on the branch no job laid over, noted when the branch is deleted (merge, t-697); `parked`, `unparked`, `spend.stopped` (park); main turning red or green (main; from the `main_states` record, so it survives a restart); `main.hold_passed`, a marked fix merged through a red main or release run, with who marked it and why (main); `push.done`, `wait_ci.done`, `wait_ci.rerun`, `ci_fix.sent` (ci, with `?all=1` only); and the owner's own writes: posts, answers and button presses (button).
+yardd rows come from: owner `ticket.edited` (ticket, naming its editor); `merge.done` (merge); `after_merge.save_unused`, a save on the branch no job laid over, noted when the branch is deleted (merge, t-697); `parked`, `unparked`, `spend.stopped` (park); main turning red or green (main; from the `main_states` record, so it survives a restart); `main.hold_passed`, a marked fix merged through a red main or release run, with who marked it and why (main); `push.done`, `wait_ci.done`, `wait_ci.rerun`, `ci_fix.sent` (ci, with `?all=1` only); and the owner's own writes: posts, answers and button presses (button).
 
 A role's row is one of its `decision` or `alert` posts, and yardd's own alert posts to `owner` show the same way, with source `yardd`; other posts by roles are on the board, not in the activity. A decision post's `decision` is the first `D-<ticket>-<n>` its body names that the store has, with every field `null` when it names none.
 
@@ -849,6 +853,7 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | Endpoint | Body | Effect |
 |---|---|---|
 | `POST /api/topics/{id}/reply` | `{"text": "..."}` | Writes a `post` from `owner` in the thread of post `{id}`. The app sends it without a confirm sheet; an answer asks first. With `signed_writes` off, a reply of only yes or no also answers the open keep-list question it replies to, in the same transaction (identities.md section 4); `text` then says so. Takes optional `model` and `effort` (Model picks). Replies `{"ok": true, "text": ..., "post": <id>}` |
+| `POST /api/tickets/{id}/edit` | `{"at": <revision>, "title"?: "...", "body"?: "...", "running"?: true}` | Session write: edit the open ticket as `owner`, with the CLI's title limit. Replies with `revision` and `text`; a no-op records nothing. A stale revision answers 409 `stale` with current `revision`, `title`, and `body`; a running job answers 409 `confirm` unless `running` is true, warning that the job keeps its old text. A closed ticket answers 409 `closed`. A change records one `ticket.edited` event shown in Activity. |
 | `POST /api/tickets/{id}/comments` | `{"text": "...", "seen": <post id> or absent}` | A session write (Comments on a ticket): a `post` from `owner`, carrying the ticket, to the role of the ticket's repo, in the ticket's one comment thread. Replies `{"ok": true, "text": ..., "topic": <root>, "post": <id>}` |
 | `POST /api/topics/{id}/model` | `{"model": "...", "effort": "..."}`, either or both | Changes the thread's pick with no post (Model picks). A session write |
 | `POST /api/questions/{id}/answer` | `{"option": "A"}` | Answers a question with one of its options: writes an `answer` from `owner` to the asker whose text is the option's key and label. The role records the decision (`yard answer`), which unparks the ticket. An answer in words is a post in the thread, and only a typed yes or no is recorded as an answer (the reply row above) |
@@ -911,7 +916,7 @@ Tiers of the board writes (identities.md section 4):
 
 | Tier | Writes | Why |
 |---|---|---|
-| Session | `POST /api/topics`, `POST /api/tickets/{id}/comments`, a reply with `tags`, `POST /api/works` with no keeper, `POST /api/works/{slug}` whose body names no `keeper`, `POST /api/topics/{id}/place`, the shelf writes, `POST /api/topics/{id}/title`, `POST /api/topics/{id}/model`, `POST /api/topics/{id}/seen`, `POST /api/topics/{id}/unread`, `POST /api/seen`, `POST /api/works/{slug}/hidden`, `POST /api/needs-you/dismiss`, `POST /api/questions/{id}/close`, `POST /api/app-reports` | Words on the board and a label on a thread. What each can spend is capped (the role's daily budget), and a placement is undone by placing again |
+| Session | `POST /api/tickets/{id}/edit`, `POST /api/topics`, `POST /api/tickets/{id}/comments`, a reply with `tags`, `POST /api/works` with no keeper, `POST /api/works/{slug}` whose body names no `keeper`, `POST /api/topics/{id}/place`, the shelf writes, `POST /api/topics/{id}/title`, `POST /api/topics/{id}/model`, `POST /api/topics/{id}/seen`, `POST /api/topics/{id}/unread`, `POST /api/seen`, `POST /api/works/{slug}/hidden`, `POST /api/needs-you/dismiss`, `POST /api/questions/{id}/close`, `POST /api/app-reports` | Words on the board and a label on a thread. What each can spend is capped (the role's daily budget), and a placement is undone by placing again |
 | Action | `POST /api/works` with a keeper, `POST /api/works/{slug}` whose body names `keeper` | Each takes the one-use challenge, and with `[console] signed_writes` on a fresh assertion, as the action buttons do |
 
 Each button press that took effect is recorded on the board as a post from `owner` to `all` (contracts.md, Board), carrying the ticket when the press names one, with one plain line saying what it did ("Paused launching: <reason>"). It opens no thread. `yard pause` writes the same post from its actor. Activity shows it as a `button` row naming who pressed it ("You paused launching: <reason>", "Flywheel paused launching: <reason>"). A press that changes nothing writes none.

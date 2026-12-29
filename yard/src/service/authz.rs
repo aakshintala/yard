@@ -255,7 +255,7 @@ pub(crate) fn authorize(
             // Any role edits any open ticket, whoever filed it: the event
             // keeps the text it replaced (descriptions.md D3, D-88-1).
             TicketCommand::Edit(crate::cli::EditArgs { .. }) => match who {
-                Admin => Ok(()),
+                Owner | Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("edit a ticket: only a role or admin may"),
             },
