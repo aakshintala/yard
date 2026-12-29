@@ -37,6 +37,7 @@ use crate::ui::{self, Screen, State, home};
 use crate::ui_tests::{MAC, PHONE, device, has, headless, home_settled, inbox, kept, texts, until};
 
 mod journey;
+mod message_journeys;
 
 /// `yardd`, `yard` and the example: this process's own, built once for its tests.
 struct Built {
@@ -140,6 +141,7 @@ pub(crate) struct Live {
     pub(crate) http: Arc<Http>,
     /// Flywheel's token, which `yard post` sends.
     role: String,
+    session: String,
     daemon: Child,
 }
 
@@ -203,6 +205,7 @@ impl Live {
             origin,
             http,
             role: role.into(),
+            session: session.into(),
             daemon,
         };
         let start = Instant::now();
@@ -349,6 +352,7 @@ fn spawn_daemon(yardd: &Path, dir: &Path) -> Child {
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", dir)
         .env("TZ", "UTC")
+        .env("YARD_TEST_PUSH_CAPTURE", dir.join("push.jsonl"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::from(File::create(dir.join("yardd.err")).unwrap()))

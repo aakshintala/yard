@@ -257,6 +257,8 @@ Every fenced or indented code block and every diff block drawn from Markdown, wh
 
 ## How it is checked
 
+- The real-daemon message journeys (`app/src/live_tests/message_journeys.rs`, t-2646 including t-2647) edit a post, attach and open unchanged text, keep a refused send unsent, find a thread behind newer conversations, and open a post's delivered notification. The app's live build alone enables yard's `app-live-tests` feature: the daemon's push Transport captures Apple's payload instead of sending it, and the existing platform stand-in delivers its click. No shipping setting, trust root or endpoint check changes; `journey-tests.md` owns the coverage list.
+
 - Every screen has a test that renders it with no window from the console's fixtures and compares the result. A test that presses, types or scrolls replays that input with no window too. These run on any lane host, Mac or Linux, and in CI, and they are the whole of what a lane must pass.
 - No done-when line needs a real window from a lane: a lane's shell may have no screen to open one on. A real window is looked at in an owner step, or by a role in its own session.
 - The repository's check command covers `app/` as well as `yard/`, so a lane's gate compiles and tests the app. The CI job for `app/` runs on every pull request and is a required check; it ends early only when nothing under `app/`, `yard/`, or its workflow changed, since its tests build the server from `yard/`.
