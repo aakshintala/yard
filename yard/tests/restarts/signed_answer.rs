@@ -23,14 +23,14 @@ const ORIGIN: &str = "http://localhost";
 const WORDS: &str = "Drop the oldest item;  never refuse the fourth one.";
 
 /// The owner's device: a software passkey.
-struct Passkey {
+pub(crate) struct Passkey {
     key: EcdsaKeyPair,
     rng: SystemRandom,
     id: [u8; 16],
 }
 
 impl Passkey {
-    fn new() -> Passkey {
+    pub(crate) fn new() -> Passkey {
         let rng = SystemRandom::new();
         let alg = &ECDSA_P256_SHA256_ASN1_SIGNING;
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(alg, &rng).unwrap();
@@ -66,7 +66,7 @@ impl Passkey {
     }
 
     /// A new credential, with no attestation.
-    fn create(&self, options: &Value) -> Value {
+    pub(crate) fn create(&self, options: &Value) -> Value {
         let point = self.key.public_key().as_ref();
         // 0x40: attested credential data follows.
         let mut data = Self::data(&options["publicKey"]["rp"]["id"], 0x40);
@@ -89,7 +89,7 @@ impl Passkey {
         }))
     }
 
-    fn assert(&self, options: &Value) -> Value {
+    pub(crate) fn assert(&self, options: &Value) -> Value {
         let data = Self::data(&options["publicKey"]["rpId"], 0);
         let client = Self::client_data("webauthn.get", options);
         let mut signed = data.clone();
@@ -106,7 +106,7 @@ impl Passkey {
 
 /// What the console page sends: a POST with the session cookie and the
 /// assertion header when given. The status, the cookie set and the body.
-fn post(
+pub(crate) fn post(
     base: &str,
     session: &str,
     path: &str,

@@ -279,6 +279,13 @@ pub struct Repo {
     /// Default `true`.
     #[serde(default = "default_file_flake_tickets")]
     pub file_flake_tickets: bool,
+    /// Whether, after a repeat of the code and behaviour reviews that found
+    /// nothing blocking, a conflict repair gets the `merge` review alone
+    /// unless it adds over 100 lines, holds a binary conflict or changes a
+    /// `merge_always_full` file (conductor-holes.md section 4). Default
+    /// `false`.
+    #[serde(default)]
+    pub merge_skip_repeat: bool,
     /// CI jobs that fail on purpose, each as `<workflow>/<job>`, the name
     /// after `job:` in a flake's: a failed one is never sighted and never
     /// files or reopens a flake ticket. It fails CI all the same.

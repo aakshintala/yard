@@ -527,20 +527,29 @@ impl Conductor<'_> {
                                 added,
                                 dropped,
                                 full: Some(super::super::measure::Full::MultipleMerges),
+                                skipped: None,
                                 merge_commit: Some(merge.clone()),
                                 follow_ups: self.git.follow_up(worktree, &merge, &commit)?.commits,
                             })
                         } else {
-                            self.merge_resolved_to(worktree, &merge, &commit)?
-                                .map(|resolved| resolved_at(resolved, &head))
+                            self.merge_resolved_to(
+                                worktree,
+                                &merge,
+                                &commit,
+                                facts.after_clean_repeat(),
+                            )?
+                            .map(|resolved| resolved_at(resolved, &head))
                         };
                         let merge_commit = (merge != commit).then_some(merge);
                         let commit = head.clone();
-                        let (full, follow_ups) = match &resolved {
+                        let (full, skipped, follow_ups) = match &resolved {
                             Some(Event::MergeResolved {
-                                full, follow_ups, ..
-                            }) => (*full, follow_ups.clone()),
-                            _ => (None, Vec::new()),
+                                full,
+                                skipped,
+                                follow_ups,
+                                ..
+                            }) => (*full, *skipped, follow_ups.clone()),
+                            _ => (None, None, Vec::new()),
                         };
                         let mut repairs = facts.repairs.clone();
                         repairs.push(Repaired {
@@ -548,6 +557,7 @@ impl Conductor<'_> {
                             files: pending.files.clone(),
                             commit: commit.clone(),
                             full,
+                            skipped,
                             merge_commit,
                             follow_ups,
                         });

@@ -744,6 +744,11 @@ pub enum Event {
         dropped: u32,
         #[serde(default)]
         full: Option<Full>,
+        /// The measure past which a conflict repair was, when the repo's
+        /// `merge_skip_repeat` sent it to the `merge` review alone after a
+        /// clean repeat review; `full` is then null.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skipped: Option<Full>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         merge_commit: Option<CommitSha>,
         /// The job's commits after the merge, oldest first, so the PR note
@@ -1929,10 +1934,23 @@ pub const CI_CANCELLED_FOR_FIX: &str = "ci.cancelled_for_fix";
 /// refused cancel removes no-verdict protection for that attempt.
 pub const CI_REQUEUED: &str = "ci.requeued";
 
-/// Whether `name` is one of yardd's notes on a red main's fix going first.
+/// The one rerun yard asked of a PR run that ended `cancelled`: `{run,
+/// attempt}`, the attempt that was cancelled. Written before the request. The
+/// run ended `cancelled` on a later attempt parks the ticket; an unpark
+/// forgets the record.
+pub const CI_CANCELLED_RERUN: &str = "ci.cancelled_rerun";
+
+/// Whether `name` is one of yardd's notes on a red main's fix going first, or
+/// on the rerun of a cancelled run.
 /// They are yardd's, not the ticket's: they neither join nor break a run.
 pub fn is_fix_first_note(name: &str) -> bool {
-    [TICKET_EVICTED, CI_CANCELLED_FOR_FIX, CI_REQUEUED].contains(&name)
+    [
+        TICKET_EVICTED,
+        CI_CANCELLED_FOR_FIX,
+        CI_REQUEUED,
+        CI_CANCELLED_RERUN,
+    ]
+    .contains(&name)
 }
 
 /// The host and source of a sighting CI made, and of one recorded before
