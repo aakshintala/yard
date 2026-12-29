@@ -1,5 +1,12 @@
 use super::*;
 
+#[test]
+fn start_hold_accepts_a_reason() {
+    let world = World::new("start-hold-reason");
+    world.new_ticket("First", &[]);
+    world.yard(&["ticket", "hold", "t-1", "--sighting", "--why", "waiting"]).unwrap();
+}
+
 /// `unpark --note` records one `role` decision and one `unparked`; the
 /// next build brief and the PR it opens carry the note.
 #[test]
