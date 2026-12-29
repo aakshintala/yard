@@ -74,9 +74,8 @@ impl Store {
             .is_some())
     }
 
-    /// Refuse an external hold on a closed ticket, or on one a job may be
-    /// running: a live claim ([`StoreError::AlreadyClaimed`]) on a ticket
-    /// that is not parked. A parked ticket keeps its claim and runs no job.
+    /// Refuse an external hold on a closed ticket or one with a live claim
+    /// unless it is parked or already held and has no unfinished job.
     pub fn external_holdable(&self, id: TicketId) -> Result<(), StoreError> {
         self.open_ticket(id)?;
         let live = self
@@ -87,11 +86,18 @@ impl Store {
                 |row| Ok((row.get(0)?, Timestamp(row.get(1)?))),
             )
             .optional()?;
+        let running = !self.unfinished_jobs(id)?.is_empty();
         match live {
-            Some((holder, expires_at)) if !self.parked(id)? => Err(StoreError::AlreadyClaimed {
+            Some((holder, expires_at)) if (!(self.parked(id)? || self.is_held(id)?) || running) => {
+                Err(StoreError::AlreadyClaimed {
+                    ticket: id,
+                    holder,
+                    expires_at,
+                })
+            }
+            _ if running => Err(StoreError::Refused {
                 ticket: id,
-                holder,
-                expires_at,
+                reason: format!("{id} has a job running: hold it once it stops"),
             }),
             _ => Ok(()),
         }

@@ -47,7 +47,7 @@ fn filter(value: String, key: String, kind: Kind, k: &Kit) -> El {
 /// The Overview: what changes, the problem, Done when, "For the builder" folded, then Details. A
 /// ticket whose text has none of the headings shows it whole, as written, and one with any of them
 /// leaves out what stands before the first (D-1493-1).
-pub(super) fn overview(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
+pub(super) fn overview(t: &Ticket, d: &Detail, at: u64, k: &Kit, device: &crate::ui::Device) -> El {
     let known = known(t, d);
     let mut out = col().key("ticket-overview").w_full().gap(28.0);
     let said = |s: &Option<String>| s.clone().filter(|s| !s.trim().is_empty());
@@ -96,6 +96,7 @@ pub(super) fn overview(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
         facts(t, d, k),
         k,
     )))
+    .children(super::comments::view(t, d, k, device))
 }
 
 fn done_when(d: &Detail, known: &links::Known, k: &Kit) -> El {

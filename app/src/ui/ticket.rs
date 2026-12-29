@@ -10,6 +10,7 @@
 //! "No ticket t-<n>" page. The Unpark and Move to a role sheets are in `ticket_sheet.rs`; the
 //! Tickets list is `tickets.rs`.
 
+pub(super) mod comments;
 mod activity;
 mod decisions;
 mod head;
@@ -73,6 +74,7 @@ pub(crate) struct Ticket {
     room: super::tabbed::Room,
     /// Opened from the Tickets list as the second card beside it, not as a page.
     card: bool,
+    comments: comments::Comments,
 }
 
 pub(crate) enum Read {
@@ -136,7 +138,9 @@ fn open_as(st: &mut State, id: String, card: bool, decision: Option<String>) {
     }
     let nav = home::nav(st).cloned();
     let tab = st.ticket_tabs.get(&id).copied().unwrap_or_default();
+    let comments = comments::restored(st, &origin, &id);
     let page = Ticket {
+        comments,
         id,
         at: 0,
         origin,
@@ -292,6 +296,7 @@ fn landed(
         None if matches!(t.read, Read::Ready(_)) => {}
         None => t.read = Read::Failed,
     }
+    comments::refresh(st, at);
 }
 
 /// The role a park waits on: the first role its `who` names, else surveyor, which takes a park
@@ -537,7 +542,7 @@ pub(crate) fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
     };
     let at = t.at;
     let body = match t.tab {
-        Tab::Overview => overview::overview(t, d, at, k),
+        Tab::Overview => overview::overview(t, d, at, k, device),
         Tab::Activity => activity::activity(t, d, at, k),
         Tab::Decisions => decisions::decisions(t, d, at, k),
         Tab::Runs => runs::runs(t, d, (device.now)(), k),
@@ -646,6 +651,10 @@ fn prose_in(id: String, words: &str, known: &links::Known, ink: Color, k: &Kit) 
 #[cfg(test)]
 #[path = "ticket_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ticket/comment_tests.rs"]
+mod comment_tests;
 
 #[cfg(test)]
 #[path = "ticket/tab_tests.rs"]

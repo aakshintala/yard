@@ -12,6 +12,19 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class WebBuild(unittest.TestCase):
+    def test_live_build_does_not_block_other_tests(self):
+        config = tomllib.loads((ROOT / 'app/.config/nextest.toml').read_text())
+        self.assertNotIn('scripts', config['profile']['ci'])
+        group = config['test-groups']['live-build']
+        self.assertEqual(group['max-threads'], 1)
+        overrides = config['profile']['ci']['overrides']
+        live = next(o for o in overrides if o.get('test-group') == 'live-build')
+        self.assertIn('test(/^live_tests::/)', live['filter'])
+        self.assertIn('test(/^qa::tests::/)', live['filter'])
+        self.assertIn('test(/^the_bundle_names_its_icon_and_holds_it$/)', live['filter'])
+        self.assertIn('test(/^the_mac_bundle_holds_a_dark_icon$/)', live['filter'])
+        self.assertEqual(live['priority'], 100)
+
     def test_profiles(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
