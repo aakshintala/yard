@@ -58,8 +58,8 @@ pub struct FindArgs {
 }
 
 impl FindArgs {
-    pub(super) fn only_reads(&self) -> bool {
-        self.uses || self.may
+    pub(crate) fn only_reads(&self) -> bool {
+        self.record.is_none() && (self.uses || self.may)
     }
 
     /// Whether this is a question the client answers, before anything is
