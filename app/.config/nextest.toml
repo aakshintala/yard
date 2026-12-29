@@ -22,7 +22,7 @@ path = "junit.xml"
 # The longest tests start first, so the rest run beside them. Priorities need
 # nextest 0.9.91.
 [[profile.ci.overrides]]
-filter = "test(/^ui::system_tests::each_read_is_drawn_on_the_phone_and_the_mac_/)"
+filter = "test(/^ui::system_tests::each_read_is_drawn_on_the_(phone|mac)_/)"
 priority = 100
 
 [[profile.ci.overrides]]
