@@ -159,7 +159,11 @@ fn corpus() -> Vec<Event> {
             what: "sample".into(),
             tests: Default::default(),
             checks: Default::default(),
-            snapshot: None,
+            snapshot: Some(crate::ticket_state::event::MainRedSnapshot {
+                head: Some(CommitSha("main-head".into())),
+                green: false,
+                runs: Vec::new(),
+            }),
         },
         Event::BuildMainRefreshed {
             commit: CommitSha("head".into()),
