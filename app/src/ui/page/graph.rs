@@ -100,9 +100,13 @@ mod drawn {
             out.push('\u{200b}');
         }
         for c in text.chars() {
+            // Mermaid reads a number sign as the start of an entity.
+            if c == '#' {
+                out.push_str("#35;");
+                continue;
+            }
             match c {
                 '"' => out.push_str("#quot;"),
-                '#' => out.push_str("#35;"),
                 '&' => out.push_str("&amp;"),
                 '<' => out.push_str("&lt;"),
                 '>' => out.push_str("&gt;"),
