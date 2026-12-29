@@ -453,6 +453,28 @@ fn a_triage_brief_keeps_every_role_and_shares_its_room_between_the_lists_so_none
 }
 
 #[test]
+fn triage_brief_fits_many_open_owner_threads() {
+    let (store, _) = store();
+    let owner_note = |body: String| NewPost {
+        sender: "owner".into(), addressee: Some(ROLE.into()), kind: PostKind::Post,
+        ticket: None, reply_to: None, body,
+    };
+    for n in 0..370 {
+        store.new_post(&owner_note(format!("Thread {n} {}", "x".repeat(100)))).unwrap();
+    }
+    let note = store.new_post(&owner_note("New thread".into())).unwrap();
+    store.mark_triage(note.id).unwrap();
+    let triage = Triage { text: include_str!("../../../briefs/triage.md").into(), roles: vec![] };
+    let role = Role { subject_max_bytes: crate::config::MIN_TRIAGE_SUBJECT_BYTES, ..Role::default() };
+    let subject = Subject::parse(&format!("post:{}", note.id)).unwrap();
+    let built = build(&store, ROLE, &role, subject, PREAMBLE, AUTHORITY, CHARTER, &triage)
+        .expect("a brief should fit by omitting quiet threads");
+    let text = part(&built, "Subject");
+    assert!(text.len() <= role.subject_max_bytes);
+    assert!(text.contains("left out"));
+}
+
+#[test]
 fn a_briefs_dir_without_triage_md_serves_every_other_activation() {
     let (store, _) = store();
     let config = crate::config::Config::parse(
