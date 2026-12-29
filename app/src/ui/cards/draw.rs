@@ -559,7 +559,7 @@ fn close_button(t: &Thread, post: u64, k: &Kit) -> El {
 }
 
 /// A form card's way out while its note is open: the field, Cancel and Close with note.
-fn closing(t: &Thread, p: &Post, k: &Kit) -> El {
+fn closing(t: &Thread, p: &Post, k: &Kit, phone: bool) -> El {
     let (id, post) = (t.id, p.id);
     let off = out_for(t, post);
     let cancel = crate::ui::wrapping("Cancel".into(), k, |button| {
@@ -568,6 +568,7 @@ fn closing(t: &Thread, p: &Post, k: &Kit) -> El {
             .disabled(off)
             .on_press(move |st: &mut State| cancel_note(st, id, post))
     })
+    .min_h(k.text_size(24.0).max(if phone { 44.0 } else { 0.0 }))
     .key(format!("cancel-note-{post}"));
     col()
         .w_full()
@@ -581,7 +582,13 @@ fn closing(t: &Thread, p: &Post, k: &Kit) -> El {
                 .flex_wrap()
                 .child(cancel)
                 .child(el().grow(1.0))
-                .child(close_button(t, post, k)),
+                .child(
+                    close_button(t, post, k).min_h(k.text_size(24.0).max(if phone {
+                        44.0
+                    } else {
+                        0.0
+                    })),
+                ),
         )
 }
 
@@ -631,7 +638,7 @@ fn form_card(
             .key(format!("card-newer-{}", p.id)),
         );
         return match (noting, closable) {
-            (true, _) => out.child(closing(t, p, k)),
+            (true, _) => out.child(closing(t, p, k, phone)),
             (false, true) => out.child(row().w_full().child(close_opener(t, p.id, k, phone))),
             (false, false) => out,
         };
@@ -690,7 +697,11 @@ fn form_card(
     if closable {
         buttons = buttons.child(close_opener(t, post, k, phone));
     }
-    out = out.child(if noting { closing(t, p, k) } else { buttons });
+    out = out.child(if noting {
+        closing(t, p, k, phone)
+    } else {
+        buttons
+    });
     if let Some(b) = sent.and_then(|s| card.buttons.iter().find(|b| b.id == s.source)) {
         out =
             out.child(line(format!("You pressed {}.", b.label), k).key(format!("pressed-{post}")));
