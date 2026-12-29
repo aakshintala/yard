@@ -19,6 +19,9 @@ pub(crate) const UNTRIAGED_AFTER_MS: i64 = 60 * 60 * 1000;
 /// How far back a finished piece of work is listed in the triage brief.
 pub(crate) const FINISHED_LISTED_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
+/// Only recently active owner threads are listed in the triage brief.
+const THREAD_LISTED_MS: i64 = 2 * 24 * 60 * 60 * 1000;
+
 /// Headlines listed per piece of work in the triage brief.
 const HEADLINES: i64 = 3;
 
@@ -67,8 +70,10 @@ pub(crate) struct TriageFacts {
     /// Pieces of work finished within the last 30 days, the latest finished
     /// first.
     pub(crate) finished: Vec<Work>,
-    /// The owner's other open threads, oldest first.
+    /// The owner's other recently active open threads, quietest first.
     pub(crate) threads: Vec<Topic>,
+    /// Older open threads omitted from the brief.
+    pub(crate) older_threads: usize,
 }
 
 impl Store {
@@ -165,6 +170,7 @@ impl Store {
             streams: Vec::new(),
             finished: Vec::new(),
             threads: Vec::new(),
+            older_threads: 0,
         };
         let mut finished = Vec::new();
         for work in self.works()? {
@@ -209,11 +215,26 @@ impl Store {
         }
         finished.sort_by_key(|(at, _)| std::cmp::Reverse(at.0));
         facts.finished = finished.into_iter().map(|(_, work)| work).collect();
-        facts.threads = self
+        let newest = |topic: &Topic| {
+            topic
+                .replies
+                .iter()
+                .map(|post| post.at.0)
+                .chain(std::iter::once(topic.root.at.0))
+                .max()
+                .unwrap_or(now)
+        };
+        let mut threads: Vec<_> = self
             .open_topics(OWNER)?
             .into_iter()
             .filter(|topic| topic.root.id != root)
             .collect();
+        threads.sort_by_key(|topic| (newest(topic), topic.root.id));
+        facts.older_threads = threads
+            .iter()
+            .filter(|topic| now - newest(topic) > THREAD_LISTED_MS)
+            .count();
+        facts.threads = threads.into_iter().skip(facts.older_threads).collect();
         Ok(facts)
     }
 }
