@@ -2,8 +2,6 @@
 //! does whether or not the channel is still open, and [`Unsure`], the send that got no answer,
 //! with the check that the read after it makes (D-298-1).
 
-use std::sync::Arc;
-
 use serde::{Deserialize, Serialize};
 
 use super::{Place, direct, find, keep, load, names_of};
@@ -135,6 +133,10 @@ fn send_as(st: &mut State, again: bool) {
     let wake = attach::waker(Some(handle.clone()));
     let dir = st.attached.clone();
     super::rename(st);
+    let key = find(st).map(|c| (origin.clone(), c.place.key()));
+    if key.as_ref().is_some_and(|key| st.posting.contains(key)) {
+        return;
+    }
     let Some(c) = find(st) else {
         return;
     };
@@ -154,24 +156,30 @@ fn send_as(st: &mut State, again: bool) {
     c.draft.panel = None;
     let place = c.place.clone();
     let files = c.files.clone();
+    let pending = (origin.clone(), place.key());
+    st.posting.insert(pending.clone());
+    let finished = pending.clone();
     let _ = st.prefs.remove(&place.unsure_key());
     let since = now_ms();
-    let fetch = Arc::clone(&st.fetch);
     let text = new.text.clone();
     let fallback_destination = destination.clone();
-    let spawned = rune::task::spawn("new-thread", move || {
-        let up = attach::upload(&*fetch, &origin, dir.as_deref(), &files, since, &wake);
+    let started = crate::ui::run(st, move |fetch| {
+        let up = attach::upload(fetch, &origin, dir.as_deref(), &files, since, &wake);
         let sent = match &up.failed {
             None => {
                 new.files = up.all();
-                Some(topics::start(&*fetch, &origin, &new))
+                Some(topics::start(fetch, &origin, &new))
             }
             Some((_, WriteError::SignIn)) => Some(Err(WriteError::SignIn)),
             Some(_) => None,
         };
-        handle.update(move |st, _| sent_landed(st, &place, (text, destination), since, up, sent, again));
+        (up, sent)
+    }, move |st, (up, sent), _| {
+        st.posting.remove(&finished);
+        sent_landed(st, &place, (text, destination), since, up, sent, again);
     });
-    if spawned.is_err() {
+    if !started {
+        st.posting.remove(&pending);
         // The box is read-only while it sends, so it still holds what was to be sent.
         let held = find(st).map(|c| (c.place.clone(), c.draft.sending(&c.names)));
         if let Some((place, new)) = held {

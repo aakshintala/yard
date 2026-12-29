@@ -187,6 +187,9 @@ pub enum StoreError {
     /// A limit on repeating commitments (roles.md section 2a) refused it.
     #[error("{0}")]
     Repeat(String),
+    /// A rule of `count:` commitments (roles.md section 2a) refused it.
+    #[error("{0}")]
+    Count(String),
 
     /// `--on-time` on a trigger that is not `at:` or `in:` (D-1476-1).
     #[error("{0}")]

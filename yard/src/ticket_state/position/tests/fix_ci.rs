@@ -78,6 +78,22 @@ fn a_ci_failure_runs_fix_ci_at_once_and_its_fix_goes_back_through_check() {
 }
 
 #[test]
+fn an_unavailable_flake_rerun_clears_the_failure_without_losing_its_round() {
+    let mut events = waiting_for_ci();
+    events.extend([
+        rerun("c1", 1),
+        ci_failed("c1", false),
+        flake("c1"),
+        Event::FlakeRerunUnavailable { commit: sha("c1") },
+    ]);
+    let facts = Facts::fold(&events);
+    assert_eq!(facts.fix_ci_rounds, 1);
+    assert!(facts.ci_failure.is_none());
+    assert!(facts.flake_owed.is_none());
+    assert_eq!(facts.flake_no_runs, Some(sha("c1")));
+}
+
+#[test]
 fn a_suspected_flake_counts_a_round_and_waits_on_the_rerun() {
     let mut events = waiting_for_ci();
     events.push(rerun("c1", 1));
@@ -285,16 +301,15 @@ fn a_waiting_ci_fix_keeps_its_base_over_a_repair_and_another_ci_fix() {
         node: None,
     });
     events.push(checked("r1"));
-    assert_eq!(
-        owed(&events),
-        Some((sha("c1"), ci_verify("c1", true, &[4])))
-    );
+    let mut expected = ci_verify("c1", true, &[4]);
+    expected
+        .fixes
+        .push((JobId(5), vec!["widgets::a".to_string()]));
+    assert_eq!(owed(&events), Some((sha("c1"), expected.clone())));
     assert_eq!(at(&events, None), Position::Run(Step::Verify));
     events.extend([ci_failed("r1", false), fixed_ci(6, "f2", 2)]);
-    assert_eq!(
-        owed(&events),
-        Some((sha("c1"), ci_verify("c1", true, &[4, 6])))
-    );
+    expected.fixes.push((JobId(6), vec!["check-1".to_string()]));
+    assert_eq!(owed(&events), Some((sha("c1"), expected)));
 }
 
 fn failed_check(commit: &str) -> Event {

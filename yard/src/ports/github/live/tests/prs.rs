@@ -194,7 +194,7 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
     let closed = h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap();
     assert_eq!(closed.state, PrState::Closed);
     assert_eq!(closed.merge_commit, None);
-    // The record names who read each pull, and no one for any other request.
+    // The record names the caller on every route reached by each read.
     let calls = h.store.github_calls(Timestamp(0)).unwrap();
     let (pulls, others): (Vec<_>, Vec<_>) = calls
         .iter()
@@ -213,7 +213,12 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
             Some("fetch_pr")
         ]
     );
-    assert!(others.iter().all(|(_, caller)| caller.is_none()));
+    assert!(
+        others
+            .iter()
+            .any(|(_, caller)| *caller == Some("conductor::read_pr"))
+    );
+    assert!(others.iter().any(|(_, caller)| *caller == Some("fetch_pr")));
 }
 
 #[test]

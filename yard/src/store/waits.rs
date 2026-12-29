@@ -21,6 +21,9 @@ pub enum Reason {
     /// The repo's open ticket pull requests are at its lane count (order.md
     /// section 3, Open pull requests limit new starts).
     OpenPrs,
+    /// Work in progress is at `started_limit` (order.md section 3, Work in
+    /// progress limits new starts).
+    StartedLimit,
     JobCap,
     BuildSlot,
     Memory,
@@ -49,11 +52,12 @@ pub enum Reason {
 
 impl Reason {
     #[cfg(test)]
-    pub(crate) const ALL: [Reason; 26] = [
+    pub(crate) const ALL: [Reason; 27] = [
         Reason::LaneCap,
         Reason::Outranked,
         Reason::RepoLanes,
         Reason::OpenPrs,
+        Reason::StartedLimit,
         Reason::JobCap,
         Reason::BuildSlot,
         Reason::Memory,
@@ -85,6 +89,7 @@ impl Reason {
             Reason::Outranked => "outranked",
             Reason::RepoLanes => "repo_lanes",
             Reason::OpenPrs => "open_prs",
+            Reason::StartedLimit => "started_limit",
             Reason::JobCap => "job_cap",
             Reason::BuildSlot => "build_slot",
             Reason::Memory => "memory",

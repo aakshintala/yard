@@ -125,6 +125,27 @@ pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
         Some(notice) => body.child(notice),
         None => body,
     };
+    let body = if st.updating > 0 {
+        body.child(
+            col().pin(Some(16.0), None, Some(16.0), Some(24.0)).child(
+                text(crate::client::updating::LINE)
+                    .w_full()
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .wrap()
+                    .min_w(0.0)
+                    .px(14.0)
+                    .py(10.0)
+                    .radius(10.0)
+                    .fill(k.c.bg_deep)
+                    .border(1.0, k.c.border_muted)
+                    .role("status")
+                    .key("updating"),
+            ),
+        )
+    } else {
+        body
+    };
     let mut layer = Vec::new();
     if !full && band > 0.0 {
         // Nothing is drawn in the band; a press there moves the window, even when the safe

@@ -13,6 +13,29 @@ pub(super) struct FinishedFailure {
     pub(super) tests: Vec<String>,
 }
 
+/// Tell a pre-build merge repair about the test committed by diagnosis.
+fn with_pending_diagnosis_test(brief: String, facts: &Facts) -> String {
+    if !facts.build_refresh_pending || facts.diagnosis_built {
+        return brief;
+    }
+    let Some(Diagnosis::Confirmed {
+        test: Some(test),
+        test_patch: Some(_),
+        ..
+    }) = &facts.verdict
+    else {
+        return brief;
+    };
+    format!(
+        "{brief}\n\n## Expected diagnosis test failure\n\n\
+         The diagnosis added `{test}` and saw it fail; it is expected to fail until the build fixes the bug. \
+         Run the required checks and tests, including this test when they select it. \
+         If this test is the only failure apart from failures in code identical to main's, \
+         commit the merge and end `done`, naming this test in `traps`. \
+         Any other failure still requires `blocked`. Do not change or weaken the test."
+    )
+}
+
 impl Conductor<'_> {
     /// Start the job that made the head again, with its brief and the failed
     /// check, and record its commit as `check.repaired`. A repair that leaves
@@ -118,6 +141,7 @@ impl Conductor<'_> {
             false => brief,
         };
         let brief = self.with_answered_park(ticket.id, facts, brief)?;
+        let brief = self.with_rerun_first(facts, failure, brief)?;
         let brief = match host_note {
             Some(note) => format!("{brief}\n\n{note}"),
             None => brief,
@@ -211,6 +235,9 @@ impl Conductor<'_> {
         // the failure may have been the host's. A pass goes on; a failure
         // parks with no second repair (parks.md section 3a).
         let event = match commit == failure.commit {
+            true if self.passes_unchanged(facts, failure) => {
+                Event::CheckRerunPassed { job, commit }
+            }
             true => Event::CheckUnchanged { job, commit },
             false => Event::CheckRepaired {
                 job,
@@ -400,6 +427,7 @@ impl Conductor<'_> {
                     self.git.take_main(worktree, &generated_paths)?;
                 }
                 let brief = self.with_answered_park(ticket.id, facts, brief)?;
+                let brief = with_pending_diagnosis_test(brief, facts);
                 let spec = JobSpec {
                     edit: false,
                     models: None,
