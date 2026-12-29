@@ -1085,6 +1085,28 @@ fn a_docs_path_key_is_a_prefix_in_which_a_star_is_one_directory() {
     assert!(!under("crates/*", "crates/README.md"));
 }
 
+/// An unset cap keeps the lane limit; zero cannot be loaded.
+#[test]
+fn open_pr_limit_is_optional_and_positive() {
+    let text = testing::full("yard.db");
+    let path = std::path::Path::new("/srv/yard");
+    assert_eq!(
+        Config::parse(&text, path).unwrap().repos["example/widgets"].open_pr_limit,
+        None
+    );
+    let zero = text.replacen(
+        "[repos.\"example/widgets\"]",
+        "[repos.\"example/widgets\"]\nopen_pr_limit = 0",
+        1,
+    );
+    assert!(
+        Config::parse(&zero, path)
+            .unwrap_err()
+            .to_string()
+            .contains("open_pr_limit")
+    );
+}
+
 #[test]
 fn split_lines_defaults_to_800_and_is_at_least_1() {
     let text = testing::full("yard.db");
@@ -1354,6 +1376,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         environment_hints: Vec::new(),
         docs: Default::default(),
         merge_full_review_lines: DEFAULT_MERGE_FULL_REVIEW_LINES,
+        open_pr_limit: None,
         split_lines: DEFAULT_SPLIT_LINES,
         merge_uncounted: Vec::new(),
         merge_always_full: Vec::new(),

@@ -127,6 +127,7 @@ mod pull;
 mod reports;
 pub(crate) mod rich;
 mod rounds;
+mod row_text;
 pub(crate) mod signin;
 pub(crate) mod split;
 mod system_fuel;

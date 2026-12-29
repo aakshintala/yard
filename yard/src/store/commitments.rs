@@ -7,28 +7,38 @@
 //! call that appends the matching event or writes the matching post, on ticket
 //! close, and on the dispatcher's tick for `at:`. The triggers on what
 //! `yardd` itself knows (`live:`, job end, host free, deploy) are parsed
-//! here and fired in `fact_triggers.rs`.
+//! in `trigger.rs` and fired in `fact_triggers.rs`. Date and time utilities
+//! live in `time.rs`.
 //!
 //! Commitment tests and their shared helpers live in `commitments/tests/`.
 //!
-//! Edit it for: `yard commitment`, triggers (`docs/design/roles.md`).
+//! Edit it for: `yard commitment` store operations (`docs/design/roles.md`).
 
 use rusqlite::{OptionalExtension, Row, params};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 mod ci_ended;
 mod main_green;
 mod reminders;
 mod run_ended;
+mod time;
+mod trigger;
 
 pub use ci_ended::CiEnd;
+pub use time::{
+    age_words, days_from_civil, format_at, format_stamp, parse_at, parse_day, parse_stamp,
+    stamp_before,
+};
+pub(super) use time::{civil_from_days, file_stamp, parse_file_stamp};
+use trigger::Repeating;
+pub use trigger::{CommitmentState, Trigger};
 
-use super::activations::WakeOn;
 use super::posts::check_sender;
 use super::{
     EventRow, Post, PostKind, Store, StoreError, Subject, SubjectKind, Ticket, TicketState, Wake,
     parsed, text,
 };
+#[cfg(test)]
 use crate::conductor::ParkReason;
 use crate::types::{TicketId, Timestamp};
 
@@ -60,229 +70,6 @@ pub(crate) const REPEAT_MAX: usize = 10;
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
 const DAY_MS: i64 = 24 * HOUR_MS;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CommitmentState {
-    Open,
-    Fired,
-    Done,
-    Dropped,
-    /// Closed by yardd when its ticket closed: what it waited for no longer
-    /// needs a run (section 2a).
-    Met,
-}
-
-/// What a commitment waits for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Trigger {
-    /// `after_merge.done` on the ticket.
-    Closed(TicketId),
-    /// `merge.done` on the ticket.
-    Merged(TicketId),
-    /// The next `parked` on the ticket, with that reason when one is named.
-    Parked(TicketId, Option<ParkReason>),
-    /// The next post of that kind addressed to the role or `all`, about
-    /// that ticket when one is named.
-    Post(PostKind, Option<TicketId>),
-    /// The post that closes the topic with this root: its `answer` or its
-    /// `closed` post.
-    TopicClosed(i64),
-    /// The dispatcher's first tick at or after that time.
-    At(Timestamp),
-    /// The ticket's merge commit is in the running `yardd`'s build: at the
-    /// start of a run whose build is at or after it on its repo's main.
-    Live(TicketId),
-    /// The end of the job with this id.
-    JobEnded(i64),
-    /// The end of the next job on the ticket.
-    TicketJobEnded(TicketId),
-    /// CI has ended on the ticket's head (`ci_ended.rs`).
-    CiEnded(TicketId),
-    /// The repo's main has passed at this commit, a prefix of its id, or a
-    /// later one (`main_green.rs`).
-    MainGreen { repo: String, sha: String },
-    /// The repo's workflow run with this id has ended (`run_ended.rs`).
-    RunEnded { repo: String, run: i64 },
-    /// The dispatcher's tick that finds a lane or build slot free on the
-    /// connected host with this name.
-    HostFree(String),
-    /// The start of a `yardd` run on another version than the last run's.
-    DeployDone,
-}
-
-impl Trigger {
-    /// Parse a trigger in its stored form: any form but `in:`. A ticket is
-    /// `t-<n>` or `<n>`. Any other form is refused with the list of forms.
-    pub(crate) fn parse(written: &str) -> Result<Trigger, StoreError> {
-        let bad = || StoreError::BadTrigger(written.to_string());
-        if let Some(at) = written.strip_prefix("at:") {
-            return parse_at(at).map(Trigger::At).ok_or_else(bad);
-        }
-        let mut parts = written.split(':');
-        let (head, id) = (parts.next(), parts.next().ok_or_else(bad)?);
-        let rest = (parts.next(), parts.next(), parts.next());
-        let ticket = |id: &str| {
-            id.parse::<TicketId>()
-                .or_else(|_| format!("t-{id}").parse())
-                .map_err(|_| bad())
-        };
-        let trigger = match (head, rest) {
-            (Some("ticket"), (Some("closed"), None, _)) => Trigger::Closed(ticket(id)?),
-            (Some("ticket"), (Some("merged"), None, _)) => Trigger::Merged(ticket(id)?),
-            (Some("ticket"), (Some("parked"), None, _)) => Trigger::Parked(ticket(id)?, None),
-            (Some("ticket"), (Some("parked"), Some(reason), None)) => {
-                let reason = serde_json::from_value(serde_json::Value::String(reason.into()))
-                    .map_err(|_| bad())?;
-                Trigger::Parked(ticket(id)?, Some(reason))
-            }
-            (Some("post"), (on, None, _)) => {
-                let kind = serde_json::from_value(serde_json::Value::String(id.into()))
-                    .map_err(|_| bad())?;
-                Trigger::Post(kind, on.map(ticket).transpose()?)
-            }
-            (Some("topic"), (Some("closed"), None, _)) => {
-                Trigger::TopicClosed(id.parse().ok().filter(|id| *id > 0).ok_or_else(bad)?)
-            }
-            (Some("ticket"), (Some("job_ended"), None, _)) => Trigger::TicketJobEnded(ticket(id)?),
-            (Some("ticket"), (Some("ci_ended"), None, _)) => Trigger::CiEnded(ticket(id)?),
-            (Some("main"), (Some("green"), Some(sha), None))
-                if id.split('/').filter(|part| !part.is_empty()).count() == 2
-                    && (7..=40).contains(&sha.len())
-                    && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
-            {
-                Trigger::MainGreen {
-                    repo: id.to_string(),
-                    sha: sha.to_string(),
-                }
-            }
-            (Some("run"), (Some(run), Some("ended"), None))
-                if id.split('/').filter(|part| !part.is_empty()).count() == 2 =>
-            {
-                Trigger::RunEnded {
-                    repo: id.to_string(),
-                    run: run.parse().ok().filter(|run| *run > 0).ok_or_else(bad)?,
-                }
-            }
-            (Some("live"), (None, _, _)) => Trigger::Live(ticket(id)?),
-            (Some("job"), (Some("ended"), None, _)) => {
-                Trigger::JobEnded(id.parse().ok().filter(|id| *id > 0).ok_or_else(bad)?)
-            }
-            (Some("host"), (Some("free"), None, _)) if !id.is_empty() => {
-                Trigger::HostFree(id.to_string())
-            }
-            (Some("deploy"), (None, _, _)) if id == "done" => Trigger::DeployDone,
-            _ => return Err(bad()),
-        };
-        Ok(trigger)
-    }
-
-    /// The ticket the trigger names, if any.
-    pub(crate) fn ticket(&self) -> Option<TicketId> {
-        match self {
-            Trigger::Closed(ticket)
-            | Trigger::Merged(ticket)
-            | Trigger::Parked(ticket, _)
-            | Trigger::Live(ticket)
-            | Trigger::TicketJobEnded(ticket)
-            | Trigger::CiEnded(ticket) => Some(*ticket),
-            Trigger::Post(_, ticket) => *ticket,
-            Trigger::TopicClosed(_)
-            | Trigger::At(_)
-            | Trigger::JobEnded(_)
-            | Trigger::MainGreen { .. }
-            | Trigger::RunEnded { .. }
-            | Trigger::HostFree(_)
-            | Trigger::DeployDone => None,
-        }
-    }
-
-    /// Whether `event`, on this trigger's ticket, is what it waits for.
-    pub(super) fn matches(&self, event: &EventRow) -> bool {
-        if self.ticket() != Some(event.ticket) {
-            return false;
-        }
-        match self {
-            Trigger::Closed(_) => event.name == "after_merge.done",
-            Trigger::Merged(_) => event.name == "merge.done",
-            Trigger::Parked(_, None) => event.name == "parked",
-            Trigger::Parked(_, Some(reason)) => {
-                event.name == "parked"
-                    && serde_json::from_value::<ParkReason>(event.payload["reason"].clone())
-                        .is_ok_and(|seen| seen == *reason)
-            }
-            _ => false,
-        }
-    }
-
-    /// Whether `post` is what this trigger waits for, for `role`.
-    pub(super) fn matches_post(&self, role: &str, post: &Post) -> bool {
-        match self {
-            Trigger::Post(kind, ticket) => {
-                post.kind == *kind
-                    && (post.addressee == role || post.addressee == "all")
-                    && ticket.is_none_or(|ticket| post.ticket == Some(ticket))
-            }
-            Trigger::TopicClosed(root) => {
-                post.topic == Some(*root)
-                    && (post.kind == PostKind::Answer || super::resolves(post))
-            }
-            _ => false,
-        }
-    }
-}
-
-/// What a repeating commitment waits for: a `wake_on` form with `*` for the
-/// ticket or `post:<kind>`, or `every:`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Repeating {
-    Wake(WakeOn),
-    /// Every this many ms from add time.
-    Every(i64),
-}
-
-impl Repeating {
-    /// Parse a repeating trigger. Refused, naming the limit: `post:due`,
-    /// `every:` under one hour, and any form that could match only once.
-    fn parse(written: &str) -> Result<Repeating, StoreError> {
-        let forms = || {
-            StoreError::Repeat(format!(
-                "\"{written}\" is not a repeating trigger; the forms are: {REPEAT_FORMS}"
-            ))
-        };
-        if let Some(span) = written.strip_prefix("every:") {
-            let unit = match span.chars().last() {
-                Some('m') => MINUTE_MS,
-                Some('h') => HOUR_MS,
-                Some('d') => DAY_MS,
-                _ => return Err(forms()),
-            };
-            let digits = &span[..span.len() - 1];
-            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(forms());
-            }
-            let every = digits
-                .parse::<i64>()
-                .ok()
-                .and_then(|n| n.checked_mul(unit))
-                .filter(|every| *every < MAX_AT)
-                .ok_or_else(forms)?;
-            if unit == MINUTE_MS || every < HOUR_MS {
-                return Err(StoreError::Repeat(format!(
-                    "\"{written}\" is under the limit: every: is at least 1 hour, \
-                     written every:<n>h or every:<n>d"
-                )));
-            }
-            return Ok(Repeating::Every(every));
-        }
-        match WakeOn::parse(written) {
-            Ok(wake @ (WakeOn::NewTicket | WakeOn::AnyTicket(_))) => Ok(Repeating::Wake(wake)),
-            Ok(WakeOn::Trigger(Trigger::Post(PostKind::Due, None))) => Err(due_refused()),
-            Ok(wake @ WakeOn::Trigger(Trigger::Post(_, None))) => Ok(Repeating::Wake(wake)),
-            _ => Err(forms()),
-        }
-    }
-}
 
 /// `post:due` names a post no commitment matches.
 pub(super) fn due_refused() -> StoreError {
@@ -329,181 +116,6 @@ pub(super) fn resolve_in(written: &str, now: Timestamp) -> Result<String, StoreE
 
 /// The first instant of year 10000: `at:` has four year digits.
 const MAX_AT: i64 = 253_402_300_800_000;
-
-/// `YYYY-MM-DDTHH:MMZ`, UTC, to ms. None when malformed or not a real date.
-pub fn parse_at(text: &str) -> Option<Timestamp> {
-    let b = text.as_bytes();
-    let shape = b.len() == 17
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && b[10] == b'T'
-        && b[13] == b':'
-        && b[16] == b'Z';
-    if !shape {
-        return None;
-    }
-    let number = |range: std::ops::Range<usize>| -> Option<i64> {
-        let digits = &text[range];
-        digits
-            .bytes()
-            .all(|b| b.is_ascii_digit())
-            .then(|| digits.parse().ok())
-            .flatten()
-    };
-    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
-    let (hour, minute) = (number(11..13)?, number(14..16)?);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
-        return None;
-    }
-    let days = days_from_civil(year, month, day);
-    // A day past the month's end lands in the next month.
-    if civil_from_days(days) != (year, month, day) {
-        return None;
-    }
-    Some(Timestamp(days * DAY_MS + (hour * 60 + minute) * MINUTE_MS))
-}
-
-/// `YYYY-MM-DD` to 00:00 UTC of that day, in ms. None when malformed or
-/// not a real date.
-pub fn parse_day(text: &str) -> Option<Timestamp> {
-    (text.len() == 10)
-        .then(|| parse_at(&format!("{text}T00:00Z")))
-        .flatten()
-}
-
-/// `at` as `YYYY-MM-DDTHH:MMZ`, UTC, seconds dropped.
-pub fn format_at(at: Timestamp) -> String {
-    let days = at.0.div_euclid(DAY_MS);
-    let minutes = at.0.rem_euclid(DAY_MS) / MINUTE_MS;
-    let (year, month, day) = civil_from_days(days);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}Z",
-        minutes / 60,
-        minutes % 60
-    )
-}
-
-/// A GitHub timestamp (`YYYY-MM-DDTHH:MM:SSZ`) `seconds` earlier, in the
-/// same form; `None` for text that is not one.
-pub fn stamp_before(text: &str, seconds: i64) -> Option<String> {
-    let b = text.as_bytes();
-    let shape = b.len() == 20
-        && [
-            (4, b'-'),
-            (7, b'-'),
-            (10, b'T'),
-            (13, b':'),
-            (16, b':'),
-            (19, b'Z'),
-        ]
-        .iter()
-        .all(|(at, byte)| b[*at] == *byte);
-    let field = |from: usize, to: usize| -> Option<i64> {
-        let digits = &text[from..to];
-        digits
-            .bytes()
-            .all(|byte| byte.is_ascii_digit())
-            .then(|| digits.parse().ok())
-            .flatten()
-    };
-    if !shape {
-        return None;
-    }
-    let days = days_from_civil(field(0, 4)?, field(5, 7)?, field(8, 10)?);
-    let second_of_day = field(11, 13)? * 3_600 + field(14, 16)? * 60 + field(17, 19)?;
-    let at = days * 86_400 + second_of_day - seconds;
-    let (year, month, day) = civil_from_days(at.div_euclid(86_400));
-    let of_day = at.rem_euclid(86_400);
-    Some(format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        of_day / 3_600,
-        of_day / 60 % 60,
-        of_day % 60
-    ))
-}
-
-/// A GitHub timestamp (`YYYY-MM-DDTHH:MM:SSZ`) as a time, or `None` for text
-/// that is not one.
-pub fn parse_stamp(text: &str) -> Option<Timestamp> {
-    let minute = text.get(..16)?;
-    let (seconds, tail) = (text.get(17..19)?, text.get(19..)?);
-    if tail != "Z" || text.as_bytes().get(16) != Some(&b':') {
-        return None;
-    }
-    let seconds: i64 = seconds
-        .bytes()
-        .all(|b| b.is_ascii_digit())
-        .then(|| seconds.parse().ok())
-        .flatten()
-        .filter(|seconds| *seconds < 60)?;
-    let at = parse_at(&format!("{minute}Z"))?;
-    Some(Timestamp(at.0 + seconds * 1_000))
-}
-
-/// `at` as GitHub's `YYYY-MM-DDTHH:MM:SSZ`, UTC, milliseconds dropped.
-pub fn format_stamp(at: Timestamp) -> String {
-    let seconds = at.0.rem_euclid(DAY_MS) / 1_000 % 60;
-    let minute = format_at(at);
-    format!("{}:{seconds:02}Z", minute.trim_end_matches('Z'))
-}
-
-/// `at` as `YYYYMMDDTHHMMSSZ`, UTC: a timestamp for a file name, which
-/// sorts by time.
-pub(super) fn file_stamp(at: Timestamp) -> String {
-    let days = at.0.div_euclid(DAY_MS);
-    let seconds = at.0.rem_euclid(DAY_MS) / 1_000;
-    let (year, month, day) = civil_from_days(days);
-    format!(
-        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}Z",
-        seconds / 3_600,
-        seconds / 60 % 60,
-        seconds % 60
-    )
-}
-
-/// The time a [`file_stamp`] names, or `None` for text that is not one.
-pub(super) fn parse_file_stamp(text: &str) -> Option<Timestamp> {
-    let bytes = text.as_bytes();
-    let shape = bytes.len() == 16
-        && bytes[8] == b'T'
-        && bytes[15] == b'Z'
-        && bytes[..8]
-            .iter()
-            .chain(&bytes[9..15])
-            .all(u8::is_ascii_digit);
-    if !shape {
-        return None;
-    }
-    let field = |from: usize, to: usize| text[from..to].parse::<i64>().ok();
-    let days = days_from_civil(field(0, 4)?, field(4, 6)?, field(6, 8)?);
-    let seconds = field(9, 11)? * 3_600 + field(11, 13)? * 60 + field(13, 15)?;
-    Some(Timestamp(days * DAY_MS + seconds * 1_000))
-}
-
-/// Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's
-/// algorithm).
-pub fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let yoe = year - era * 400;
-    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-/// The date `days` after 1970-01-01, the inverse of [`days_from_civil`].
-pub(super) fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    (year, month, day)
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Commitment {
@@ -596,21 +208,6 @@ fn check_text(text: &str) -> Result<(), StoreError> {
         return Err(StoreError::CommitmentTextTooLong(text.len()));
     }
     Ok(())
-}
-
-/// An age in words, as the console prints one: "1 minute", "2 hours",
-/// "3 days", in the largest whole unit.
-pub fn age_words(ms: i64) -> String {
-    let minutes = (ms / 60_000).max(1);
-    let (n, unit) = match minutes {
-        m if m < 60 => (m, "minute"),
-        m if m < 24 * 60 => (m / 60, "hour"),
-        m => (m / (24 * 60), "day"),
-    };
-    match n {
-        1 => format!("1 {unit}"),
-        n => format!("{n} {unit}s"),
-    }
 }
 
 impl Store {
