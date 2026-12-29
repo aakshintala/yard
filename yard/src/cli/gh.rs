@@ -140,11 +140,34 @@ between requests
 * Request took 1ms
 a word from gh
 END
+printf '* Request took 5ms\nthe answer\n'
 echo "$GH_TOKEN $GH_DEBUG" > "$1"
 exit 3"#;
 
     #[test]
     fn a_failing_recorder_leaves_gh_alone_and_is_given_no_secret() {
+        // Runs again in a child whose caller set `GH_DEBUG=api`, so that
+        // gh's stdout, which it inherits, can be read.
+        const CHILD: &str = "YARD_TEST_GH_CHILD";
+        // hermetic: CHILD is set by this test, for its second copy only.
+        if std::env::var_os(CHILD).is_none() {
+            let module = module_path!().split_once("::").unwrap().1;
+            let name =
+                format!("{module}::a_failing_recorder_leaves_gh_alone_and_is_given_no_secret");
+            let output = crate::testing::command(std::env::current_exe().unwrap())
+                .args([name.as_str(), "--exact"])
+                .env(CHILD, "1")
+                .env("GH_DEBUG", "api")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{stdout}");
+            assert!(
+                stdout.contains("* Request took 5ms\nthe answer\n"),
+                "{stdout}"
+            );
+            return;
+        }
         let ran = crate::testing::temp_path("yard-gh-ran");
         let args = ["-c", GH, "gh", ran.to_str().unwrap()].map(String::from);
         let sent = std::cell::RefCell::new(String::new());

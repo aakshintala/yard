@@ -46,6 +46,30 @@ fn status_includes_github_allowance_until_expiry() {
         json!([{"name":"7", "charged":1, "unchanged":0, "unanswered":0}])
     );
     assert!(text.contains("github agents: 900 of 5000 remaining; resets 3600"));
+    // A fall of two with one row to account for it leaves one unrecorded.
+    store
+        .record_github_call(&GithubCall {
+            app: "agents".into(),
+            method: "GET".into(),
+            route: "/a".into(),
+            status: Some(200),
+            remaining: Some(898),
+            rate_limit: Some(5000),
+            rate_reset: Some(3600),
+            rate_resource: Some("core".into()),
+            installation_token: Some(true),
+            ticket: None,
+            actor: None,
+            outcome: None,
+            caller: None,
+        })
+        .unwrap();
+    let (value, text) = status(&config, &clock, &shared).unwrap();
+    assert_eq!(
+        value["github_unrecorded"],
+        json!([{"app":"agents", "reset":3600, "unrecorded":1}])
+    );
+    assert!(text.contains("agents: 1 unrecorded in the window that resets 3600"));
     fake.advance(Duration::from_secs(3600));
     let (value, text) = status(&config, &clock, &shared).unwrap();
     assert!(value["github"][0]["allowance"].is_null());
