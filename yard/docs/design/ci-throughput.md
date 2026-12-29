@@ -203,7 +203,7 @@ The local check runs, on the slot's checkout of the head:
 - the build of every test target;
 - the tests of the modules the change touches, chosen from the diff by a script in the repo;
 - every build-script test when `build.rs` or `build_version.rs` changes;
-- the app's live tests when the change touches yard's service or wire types (`yard/src/service`, `yard/src/types`);
+- the app's live tests when the change touches yard's service or wire types (`yard/src/service`, `yard/src/types`, or the shared identities now defined in `yard/src/values/ids.rs`);
 - the console check when `console/`, `console-api.md` or `app.md` change, the eval unit tests when `eval/` changes, and the Python tests in `deploy/` and `deploy/setup/` when any `deploy/` file changes; either deploy test part failing fails the check.
 
 A changed path the script cannot map selects the whole crate's tests. The choice is a script in the repo, not yard config, so yard stays ignorant of cargo, as repos.md section 3 holds.
