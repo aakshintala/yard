@@ -325,11 +325,39 @@ fn a_store_opened_uses_the_set_split_lines() {
     );
     let repo = "example/widgets";
     let store = Store::open_configured(&file, clock.clone()).unwrap();
-    assert_eq!(store.split_lines(repo), file.repos[repo].split_lines);
-    set(&file, &store, "repos.example/widgets.split_lines", Some("1600"), "flywheel", "larger changes").unwrap();
-    assert_eq!(in_force(&file, &store).unwrap().repos[repo].split_lines, 1600);
+    assert_eq!(
+        store.split_lines(repo).unwrap(),
+        file.repos[repo].split_lines
+    );
+    set(
+        &file,
+        &store,
+        "repos.example/widgets.split_lines",
+        Some("1600"),
+        "flywheel",
+        "larger changes",
+    )
+    .unwrap();
+    assert_eq!(
+        in_force(&file, &store).unwrap().repos[repo].split_lines,
+        1600
+    );
+    assert_eq!(store.split_lines(repo).unwrap(), 1600);
     let again = Store::open_configured(&file, clock).unwrap();
-    assert_eq!(again.split_lines(repo), 1600);
+    assert_eq!(again.split_lines(repo).unwrap(), 1600);
+    set(
+        &file,
+        &store,
+        "repos.example/widgets.split_lines",
+        None,
+        "flywheel",
+        "restore file",
+    )
+    .unwrap();
+    assert_eq!(
+        again.split_lines(repo).unwrap(),
+        file.repos[repo].split_lines
+    );
 }
 
 /// The store each request and pass opens routes alerts by the value

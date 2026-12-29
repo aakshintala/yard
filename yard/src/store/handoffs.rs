@@ -1087,7 +1087,7 @@ impl Store {
             let repo = self.ticket(ticket)?.repo;
             faults.extend(super::split_faults(
                 &form,
-                self.split_lines(&repo),
+                self.split_lines(&repo)?,
                 self.is_slice(ticket)?,
             ));
         }
