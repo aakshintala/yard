@@ -245,7 +245,7 @@ impl Alerts {
     /// The roles condition `name` goes to, or `None` for a condition no
     /// key routes: the owner takes it. `repo_role` names the role of the
     /// repo a condition is about, which takes `main:<repo>`,
-    /// `release:<repo>`, `workflow:<repo>:...`, `ci:<repo>`, `stall:<ticket>`
+    /// `release:<repo>`, `merge-stall:<repo>`, `workflow:<repo>:...`, `ci:<repo>`, `stall:<ticket>`
     /// and `churn:<ticket>` when their key is unset.
     pub(crate) fn condition(
         &self,
@@ -263,6 +263,7 @@ impl Alerts {
             "ci" => return Some(of_repo(&self.ci, || repo_role(RepoOf::Repo(rest)))),
             "main" => return Some(of_repo(&self.main, || repo_role(RepoOf::Repo(rest)))),
             "release" => return Some(of_repo(&self.release, || repo_role(RepoOf::Repo(rest)))),
+            "merge-stall" => return Some(of_repo(&None, || repo_role(RepoOf::Repo(rest)))),
             "workflow" => {
                 let repo = rest.split(':').next().unwrap_or_default();
                 return Some(of_repo(&self.workflow_failed, || {

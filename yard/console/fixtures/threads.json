@@ -38,6 +38,8 @@
       "closed_post": null,
       "root_text": "Create the 22 eval repos now?",
       "root_more": false,
+      "root_picked_up": [],
+      "root_picked_up_by_all": false,
       "root_edited": false,
       "root_files": [],
       "repliers": [],
@@ -88,6 +90,13 @@
       "closed_post": null,
       "root_text": "Touch ID needed for every decision I send is ridiculous. What's the threat model?",
       "root_more": false,
+      "root_picked_up": [
+        {
+          "at": 1796209860000,
+          "role": "surveyor"
+        }
+      ],
+      "root_picked_up_by_all": true,
       "root_edited": false,
       "root_files": [],
       "repliers": [
@@ -143,6 +152,8 @@
       "closed_post": null,
       "root_text": "Can the merge queue run on the box now, or is the box still too small?",
       "root_more": false,
+      "root_picked_up": [],
+      "root_picked_up_by_all": false,
       "root_edited": false,
       "root_files": [],
       "repliers": [
@@ -202,6 +213,8 @@
       "closed_post": null,
       "root_text": "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac.",
       "root_more": false,
+      "root_picked_up": [],
+      "root_picked_up_by_all": false,
       "root_edited": false,
       "root_files": [],
       "repliers": [
@@ -248,6 +261,8 @@
       "closed_post": null,
       "root_text": "One sighting so far. Watching it.",
       "root_more": false,
+      "root_picked_up": [],
+      "root_picked_up_by_all": false,
       "root_edited": false,
       "root_files": [],
       "repliers": [],
@@ -291,6 +306,8 @@
       "closed_post": null,
       "root_text": "Fixed by pinning the time zone.",
       "root_more": false,
+      "root_picked_up": [],
+      "root_picked_up_by_all": false,
       "root_edited": false,
       "root_files": [],
       "repliers": [],
@@ -338,6 +355,8 @@
       "closed_post": null,
       "root_text": "The failing check is the socket test on Linux. It started with the merge at 15:37.",
       "root_more": false,
+      "root_picked_up": [],
+      "root_picked_up_by_all": false,
       "root_edited": false,
       "root_files": [],
       "repliers": [
@@ -387,6 +406,13 @@
       "closed_post": null,
       "root_text": "Nothing has merged since noon. What's stuck?",
       "root_more": false,
+      "root_picked_up": [
+        {
+          "at": 1796214660000,
+          "role": "surveyor"
+        }
+      ],
+      "root_picked_up_by_all": true,
       "root_edited": false,
       "root_files": [],
       "repliers": [
@@ -432,6 +458,8 @@
       "closed_post": null,
       "root_text": "If I answer in two places, which counts?",
       "root_more": false,
+      "root_picked_up": [],
+      "root_picked_up_by_all": false,
       "root_edited": false,
       "root_files": [],
       "repliers": [
@@ -478,6 +506,13 @@
       "closed_post": 82,
       "root_text": "The sign-in page reads like a legal notice.",
       "root_more": false,
+      "root_picked_up": [
+        {
+          "at": 1795976460000,
+          "role": "surveyor"
+        }
+      ],
+      "root_picked_up_by_all": true,
       "root_edited": false,
       "root_files": [],
       "repliers": [
@@ -526,6 +561,8 @@
       "closed_post": null,
       "root_text": "The page on localhost still talks about passkeys that can't work there.\n\nOn localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is.\n\nAlso check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.\n\nW",
       "root_more": true,
+      "root_picked_up": [],
+      "root_picked_up_by_all": false,
       "root_edited": false,
       "root_files": [],
       "repliers": [],
@@ -576,6 +613,13 @@
       "closed_post": null,
       "root_text": "How long until the Touch ID prompt is gone?",
       "root_more": false,
+      "root_picked_up": [
+        {
+          "at": 1796214060000,
+          "role": "coordinator"
+        }
+      ],
+      "root_picked_up_by_all": true,
       "root_edited": false,
       "root_files": [
         {

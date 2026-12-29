@@ -94,6 +94,7 @@ fn new_alone_keys_set_and_clear_at_next_use_without_touching_the_file() {
             ("merge_method", "'merge'"),
             ("close_issue", "'never'"),
             ("file_flake_tickets", "false"),
+            ("merge_skip_repeat", "true"),
             (
                 "alert_workflows",
                 "[{ workflow = 'nightly.yml', events = ['schedule'], jobs = ['tests'] }]",
@@ -111,6 +112,7 @@ fn new_alone_keys_set_and_clear_at_next_use_without_touching_the_file() {
                 }
                 "close_issue" => assert_eq!(after.close_issue, crate::config::CloseIssue::Never),
                 "file_flake_tickets" => assert!(!after.file_flake_tickets),
+                "merge_skip_repeat" => assert!(after.merge_skip_repeat),
                 "alert_workflows" => assert_eq!(after.alert_workflows[0].workflow, "nightly.yml"),
                 _ => unreachable!(),
             }

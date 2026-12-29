@@ -43,10 +43,10 @@ impl Conductor<'_> {
     /// Run each of the repo's host checks the pushed head's diff with main
     /// calls for, and that has no receipt for the head and its base, on
     /// its host. `Ok` once every one due has passed. A failure reads as a
-    /// failed local check: `check.failed` is recorded and the ticket is
-    /// marked for the check's host as a diagnosis marks it (t-823), so the
-    /// fix round runs where the failure reproduces; a host that cannot be
-    /// marked parks `ci_failed`. A host whose worker is not connected, or
+    /// failed local check: `check.failed` is recorded and the first fix runs
+    /// on the ticket's own host; if the same check fails again after it, the
+    /// ticket is marked for the check's host as a diagnosis marks it (t-823),
+    /// and one that cannot be marked parks `ci_failed`. A host whose worker is not connected, or
     /// was refused, is a wait on the host, as is a wait for its build slot
     /// (parks.md section 1, t-1471). A host lost while the check ran waits
     /// too, and parks `environment` the second time in a row on one head;
@@ -57,6 +57,7 @@ impl Conductor<'_> {
         run: RunId,
         facts: &Facts,
         step: Step,
+        pr: Option<&PrRead>,
     ) -> Result<(), Halt> {
         let host_checks = self.settings().host_checks();
         if host_checks.is_empty() {
@@ -67,10 +68,70 @@ impl Conductor<'_> {
         // The pushed head's own diff, not the worktree's: the worktree may
         // have moved off what was pushed, and the check judges the push.
         let changed = self.git.pushed_paths(worktree, &pushed.0)?;
-        let due: Vec<&HostCheck> = host_checks
-            .iter()
-            .filter(|check| check.applies(&self.host, &changed))
-            .collect();
+        let running = self.store.unfinished_job(ticket.id, JobKind::Check)?;
+        let mut running_check = None;
+        if let Some(job) = &running
+            && job.handle.is_some()
+            && job.commit.as_ref() == Some(pushed)
+            // A local merge check is not a remote host check to adopt or stop.
+            && self.store.job_host(&job.key)?.as_deref() != Some(self.host.as_str())
+        {
+            let host = self.store.job_host(&job.key)?;
+            let producer = self.store.job_producer(job.id)?;
+            let candidates: Vec<_> = host_checks
+                .iter()
+                .filter(|check| {
+                    Some(check.host.as_str()) == host.as_deref()
+                        && check.applies(&self.host, &changed)
+                        && producer
+                            .as_ref()
+                            .is_none_or(|id| *id == host_check_identity(check))
+                })
+                .collect();
+            if candidates.len() == 1 {
+                running_check = Some(candidates[0]);
+            } else if let (Some(others), Some(host)) = (self.others, host) {
+                // An older unlabelled job or changed configuration must not
+                // give an arbitrary check a receipt. Stop it and rerun safely.
+                self.takes_lane_back().map_err(Halt::Error)?;
+                let mut stopped = None;
+                others
+                    .on_host(&host, "", &mut |_, jobs| {
+                        stopped = Some(jobs.stop(&job.key));
+                    })
+                    .map_err(|error| Halt::Error(error.into()))?;
+                stopped.ok_or(Halt::Error(ConductorError::Missing("a host check runner")))??;
+                self.finish_stopped(
+                    job.id,
+                    &job.key,
+                    "discarded: host check identity is ambiguous",
+                )?;
+            } else {
+                return Err(Halt::Error(ConductorError::Missing(
+                    "a runner or host for the running host check",
+                )));
+            }
+        }
+        let mut due = Vec::new();
+        for check in &host_checks {
+            if !check.applies(&self.host, &changed) {
+                continue;
+            }
+            let adopting = running_check.is_some_and(|running| std::ptr::eq(running, check));
+            let ready = check.after.as_ref().is_none_or(|name| {
+                matches!(pr, Some(PrRead::Ready(snapshot)) if snapshot.head == *pushed && {
+                    let mut named = snapshot.checks.iter().filter(|ci| ci.name == *name).peekable();
+                    named.peek().is_some() && named.all(|ci| ci.state == CheckState::Passed)
+                })
+            });
+            if step != Step::WaitCi || adopting || ready {
+                if adopting {
+                    due.insert(0, check);
+                } else {
+                    due.push(check);
+                }
+            }
+        }
         if due.is_empty() {
             return Ok(());
         }
@@ -407,7 +468,8 @@ impl Conductor<'_> {
             failed_first: Vec::new(),
             compare_base: false,
         };
-        let (job, state, result, _) = self.run_job(step, run, &spec, Some(pushed), false)?;
+        let (job, state, result, _) =
+            self.run_host_check_job(step, run, &spec, pushed, &host_check_identity(check))?;
         // Before the job's end and its receipt: a pass stopped after either
         // is not run again for this check, so a loss still counted then
         // would stay counted. Stopped before this, the job is unfinished
@@ -427,14 +489,70 @@ impl Conductor<'_> {
         }))
     }
 
+    /// Whether a build or fix job ended done after a failure of the host
+    /// check `name`, on a head other than `head`, recorded since the last unpark with a ruling: the one
+    /// fix made without the check's host has been tried.
+    fn fixed_since_failure(
+        &self,
+        ticket: TicketId,
+        name: &str,
+        head: &CommitSha,
+    ) -> Result<bool, Halt> {
+        let mut first = None;
+        for event in self.events(ticket)? {
+            match event {
+                Event::HostCheckFailed {
+                    job, commit, check, ..
+                } if check == name && commit != *head => {
+                    first.get_or_insert(job);
+                }
+                Event::Unparked {
+                    ruling: Some(_), ..
+                } => first = None,
+                _ => {}
+            }
+        }
+        let Some(first) = first else {
+            return Ok(false);
+        };
+        Ok(self.store.jobs(ticket)?.iter().any(|job| {
+            matches!(job.kind, JobKind::Build | JobKind::Fix)
+                && job.id > first
+                && job.state == Some(JobState::Succeeded)
+        }))
+    }
+
+    /// What the fix of `failure` is told when it is a host check's: the check,
+    /// its host, and that it may not reproduce here. `None` for any other
+    /// failed check, and on the check's host itself.
+    pub(super) fn host_failure_note(
+        &self,
+        ticket: TicketId,
+        failure: &CheckFailed,
+    ) -> Result<Option<String>, Halt> {
+        let events = self.events(ticket)?;
+        Ok(events.into_iter().find_map(|event| match event {
+            Event::HostCheckFailed {
+                job, check, host, ..
+            } if job == failure.job && host != self.host => Some(format!(
+                "## The failed check ran on another host\n\nIt is the host check `{check}`, run \
+                 on the host `{host}`, not the local check here, and the failure may not \
+                 reproduce on this host. Fix it from the output given with the failed check, and \
+                 do not spend your time trying to reproduce it."
+            )),
+            _ => None,
+        }))
+    }
+
     /// A host check that ended failed on `pushed`. One that did not run to
     /// a result parks `job_failed`. A failure reads as a failed local check:
-    /// `check.failed` is recorded with the ticket marked for the check's
-    /// host in one write, so the job that made the head runs again there,
-    /// where it reproduces, and the next pass takes the check's own local
-    /// run on that host as the proof. A host the ticket cannot be marked
-    /// for, or a head no job made, parks `ci_failed` with the last 20 lines
-    /// of the output.
+    /// `check.failed` is recorded, with `host_check.failed`. The first one of
+    /// this check sets no mark: the job that made the head fixes it on the
+    /// ticket's own host from the output. One after that fix, or of a ticket
+    /// already marked for the host, is recorded with the ticket marked for the
+    /// check's host in one write, so the fix runs there, where it reproduces.
+    /// A host the ticket cannot be marked for then parks `ci_failed` with the
+    /// last 20 lines of the output.
     fn host_check_failed(
         &self,
         ticket: &Ticket,
@@ -495,6 +613,19 @@ impl Conductor<'_> {
             running,
             log: result.log.clone(),
         };
+        let recorded = Event::HostCheckFailed {
+            job,
+            commit: pushed.clone(),
+            check: name.clone(),
+            host: host.clone(),
+        };
+        let marked = ticket.host_mark.as_deref() == Some(host.as_str());
+        if !marked && !self.fixed_since_failure(ticket.id, name, pushed)? {
+            let rows = [row(&failed)?, row(&recorded)?];
+            self.store.append_held_all(self.held(ticket.id), &rows)?;
+            return Ok(Halt::Superseded);
+        }
+        self.append(ticket.id, &recorded)?;
         let names = format!("the host check {name} failed on {host}");
         match self.mark_placed(ticket, host, &names, |refusal| {
             refusal.is_none().then(|| failed.clone())
@@ -527,6 +658,14 @@ fn unreachable(step: Step, check: &HostCheck, why: String) -> Halt {
         ),
         logs: Vec::new(),
     })
+}
+
+/// Identify an in-flight host check independently of its CI dependency.
+fn host_check_identity(check: &HostCheck) -> String {
+    format!(
+        "host_check:{}",
+        command_hash(&[check.name.clone(), check.command.clone()])
+    )
 }
 
 /// The receipt of `check` passed on `head` over `base`: on the head's tree,
@@ -568,6 +707,7 @@ mod tests {
             host: "mac".into(),
             paths: Vec::new(),
             command: "cargo test".into(),
+            after: None,
         }
     }
 
