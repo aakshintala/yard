@@ -158,7 +158,13 @@ impl BuildSlots {
         for (id, stops) in stops {
             taken.end_stopped_place(id, stops);
         }
-        let mut tickets: BTreeSet<TicketId> = taken.tickets.keys().copied().collect();
+        // A granted place is kept for its order; its ticket waits for nothing.
+        let mut tickets: BTreeSet<TicketId> = taken
+            .tickets
+            .iter()
+            .filter(|(_, place)| !place.granted)
+            .map(|(id, _)| *id)
+            .collect();
         let mut others = 0;
         for need in taken.waiting.values() {
             match need.ticket {

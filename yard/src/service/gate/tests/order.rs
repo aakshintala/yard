@@ -285,7 +285,7 @@ fn urgent_builds_keep_first_wait_order() {
     clock.advance(Duration::from_secs(1));
     assert!(ask(&slots, "merge", &merge).is_err());
     slots.free_key("occupied");
-    assert_eq!(ask(&slots, "merge", &merge), QUEUED);
+    assert!(ask(&slots, "merge", &merge).is_err());
     assert_eq!(ask(&slots, "older", &urgent), Ok(1));
 }
 
@@ -1096,6 +1096,23 @@ fn two_waiting_tickets_take_two_free_slots_in_turn() {
         assert!(ask(&slots, &key, &of(id, run())).is_ok());
         assert_eq!(slots.claim(&key, None), Ok(true));
     }
+}
+
+/// t-2804: a merge check that has its slot keeps its ticket's place, but no
+/// longer counts in the host's queue.
+#[test]
+fn a_granted_merge_check_is_not_in_the_waiting_queue() {
+    let (slots, _) = timed(1);
+    slots.reserve("busy", None);
+    let merge = Need {
+        first: true,
+        ..of(1, check())
+    };
+    assert!(ask(&slots, "merge", &merge).is_err());
+    assert_eq!(slots.waiting_tickets().0, [TicketId(1)].into());
+    slots.free_key("busy");
+    assert!(ask(&slots, "merge", &merge).is_ok());
+    assert_eq!(slots.waiting_tickets().0, [].into());
 }
 
 /// The gate's own path, from the pass that asks to the started job: a full
