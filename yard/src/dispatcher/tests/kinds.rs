@@ -145,6 +145,17 @@ impl Rig {
     }
 }
 
+#[test]
+fn parked_tickets_are_counted_when_placing_new_work() {
+    let mut rig = mac_and_rh2("kind-parked-placement");
+    rig.config.repos.get_mut(&rig.repo).unwrap().host_for_label.clear();
+    let parked = rig.ticket(&[]);
+    rig.store.append_event(parked.id, "placed", &serde_json::json!({"host": "mac"})).unwrap();
+    rig.store.claim(parked.id, &holder("mac"), Duration::from_secs(3600)).unwrap();
+    rig.store.append_event(parked.id, "parked", &serde_json::json!({"step": "build", "reason": "environment"})).unwrap();
+    assert_eq!(rig.place(&rig.ticket(&[])), Ok("rh2".to_string()));
+}
+
 /// A labelled ticket goes to the Mac, and stays there with its lane taken
 /// while rh2 has one free; a tick gives it the lane wait with the rule.
 #[test]
