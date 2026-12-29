@@ -32,5 +32,46 @@ pub(in crate::cli) fn run(
         };
         send_within(config, &request, within)
     };
-    super::run(job, command, *max_wait, cli.config.as_deref(), &mut bounded)
+    let job = resolve_job(
+        job.as_deref(),
+        std::env::var_os("YARD_SLOT_JOB_FILE")
+            .as_deref()
+            .map(std::path::Path::new),
+    )?;
+    super::run(
+        &job,
+        command,
+        *max_wait,
+        cli.config.as_deref(),
+        &mut bounded,
+    )
+}
+
+fn resolve_job(job: Option<&str>, file: Option<&std::path::Path>) -> Result<String, CliError> {
+    match job {
+        Some(job) => Ok(job.to_string()),
+        None => {
+            let path =
+                file.ok_or_else(|| CliError::Usage("slot run needs --job or YARD_JOB".into()))?;
+            std::fs::read_to_string(path)
+                .map_err(|error| CliError::Usage(format!("cannot read slot job file: {error}")))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn job_file_follows_resume_and_explicit_job_wins() {
+        let root = crate::testing::TempDir::new("slot-job", "resolve");
+        let file = root.join("job");
+        std::fs::write(&file, "first").unwrap();
+        assert_eq!(resolve_job(None, Some(&file)).unwrap(), "first");
+        std::fs::write(&file, "second").unwrap();
+        assert_eq!(resolve_job(None, Some(&file)).unwrap(), "second");
+        assert_eq!(resolve_job(Some("ended"), Some(&file)).unwrap(), "ended");
+        assert!(resolve_job(None, None).is_err());
+    }
 }
