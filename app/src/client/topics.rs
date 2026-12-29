@@ -11,13 +11,13 @@ use super::{Fetch, Method, ReadError};
 
 /// The channel a list is read for: General, or a piece of work or stream by its slug.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Channel {
+pub(crate) enum Channel {
     General,
     Work(String),
 }
 
 /// The query of a channel's threads, by when each started, closed ones too.
-pub fn query(channel: &Channel, before: Option<i64>) -> String {
+pub(crate) fn query(channel: &Channel, before: Option<i64>) -> String {
     let mut q = match channel {
         Channel::General => "general=1".to_owned(),
         Channel::Work(slug) => format!("work={}", escape(slug)),
@@ -41,7 +41,7 @@ pub(crate) fn escape(s: &str) -> String {
 }
 
 /// `GET <origin>/api/topics?<query>`: one page, 30 threads, the oldest first.
-pub fn get(
+pub(crate) fn get(
     fetch: &dyn Fetch,
     origin: &str,
     channel: &Channel,
@@ -55,143 +55,149 @@ pub fn get(
 
 /// A page of threads, as the channel and the role's page read them.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Page {
-    pub topics: Vec<Row>,
+pub(crate) struct Page {
+    pub(crate) topics: Vec<Row>,
     /// Pass as `before` for the page of older threads; none on the last.
     #[serde(default)]
-    pub next_before: Option<i64>,
+    pub(crate) next_before: Option<i64>,
     /// Every thread the owner shares with a role, on every page: only on
     /// `?state=any&role=<name>`.
     #[serde(default)]
-    pub total: Option<u64>,
+    pub(crate) total: Option<u64>,
     /// On a role's Direct page, the standing topic with the owner (console-api.md, `GET
     /// /api/direct/{role}`): its posts are the conversation, not a thread. None on a channel.
     #[serde(default)]
-    pub standing: Option<u64>,
+    pub(crate) standing: Option<u64>,
     /// A channel's unread threads over every page (console-api.md, `GET /api/topics`); none
     /// from a console that does not say, and on a read that is not a channel's.
     #[serde(default)]
-    pub unread: Option<Unread>,
+    pub(crate) unread: Option<Unread>,
     /// On a role's Direct page, each top-level message of the standing topic that has a thread
     /// (console-api.md, `GET /api/direct/{role}`, D-998-1). Empty on a channel.
     #[serde(default)]
-    pub threads: Vec<DmThread>,
+    pub(crate) threads: Vec<DmThread>,
     /// On a role's Direct page, the messages that hold the owner's unread mark, one with no
     /// reply too. Empty on a channel.
     #[serde(default)]
-    pub marked: Vec<u64>,
+    pub(crate) marked: Vec<u64>,
 }
 
 /// A thread inside the Direct conversation, rooted at one of its messages.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct DmThread {
+pub(crate) struct DmThread {
     /// The message it is rooted at.
-    pub root: u64,
-    pub replies: u32,
-    pub last_at: i64,
+    pub(crate) root: u64,
+    pub(crate) replies: u32,
+    pub(crate) last_at: i64,
     /// Up to three senders other than the owner, the latest first.
     #[serde(default)]
-    pub repliers: Vec<String>,
+    pub(crate) repliers: Vec<String>,
     /// Its posts the owner has not seen.
     #[serde(default)]
-    pub unread: u32,
+    pub(crate) unread: u32,
     /// It holds the owner's unread mark.
     #[serde(default)]
-    pub marked: bool,
+    pub(crate) marked: bool,
 }
 
 /// The unread threads of a whole channel: how many, and the root of the oldest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-pub struct Unread {
-    pub count: u32,
-    pub oldest: Option<u64>,
+pub(crate) struct Unread {
+    pub(crate) count: u32,
+    pub(crate) oldest: Option<u64>,
 }
 
 /// One thread as an entry draws it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Row {
-    pub id: u64,
+pub(crate) struct Row {
+    pub(crate) id: u64,
     /// The root's reactions, as a post's.
     #[serde(default)]
-    pub reactions: Vec<super::reactions::Reaction>,
-    pub title: String,
+    pub(crate) reactions: Vec<super::reactions::Reaction>,
+    pub(crate) title: String,
     /// `open` or `closed`. The app draws both alike: threads never close in it (app.md).
-    pub state: String,
+    pub(crate) state: String,
     /// When it started, in milliseconds since 1970 UTC.
-    pub at: i64,
-    pub last_at: i64,
+    pub(crate) at: i64,
+    pub(crate) last_at: i64,
     /// Who started it.
     #[serde(default)]
-    pub from: Option<String>,
+    pub(crate) from: Option<String>,
     #[serde(default)]
-    pub replies: u32,
+    pub(crate) replies: u32,
     #[serde(default)]
-    pub owes: Vec<String>,
+    pub(crate) owes: Vec<String>,
     #[serde(default)]
-    pub root_text: String,
+    pub(crate) root_text: String,
     #[serde(default)]
-    pub root_more: bool,
+    pub(crate) root_more: bool,
+    /// On the owner's root, each role that has picked it up (console-api.md,
+    /// `topics[].root_picked_up`); none from a server without the field.
+    #[serde(default)]
+    pub(crate) root_picked_up: Option<Vec<super::thread::PickedUp>>,
+    #[serde(default)]
+    pub(crate) root_picked_up_by_all: bool,
     /// The root has been edited (console-api.md, `topics[].root_edited`).
     #[serde(default)]
-    pub root_edited: bool,
+    pub(crate) root_edited: bool,
     /// The root's files, in the shape of a post's (console-api.md, `topics[].root_files`).
     #[serde(default)]
-    pub root_files: Vec<super::files::File>,
+    pub(crate) root_files: Vec<super::files::File>,
     /// Who is subscribed to the thread, the owner included: the marks of its reply line.
     #[serde(default)]
-    pub subscribers: Vec<String>,
+    pub(crate) subscribers: Vec<String>,
     #[serde(default)]
-    pub unread: bool,
+    pub(crate) unread: bool,
     /// It holds the owner's unread mark, which reading it on screen never clears.
     #[serde(default)]
-    pub marked: bool,
+    pub(crate) marked: bool,
     /// The newest post's id, which Mark read sends as seen.
     #[serde(default)]
-    pub last_id: Option<u64>,
+    pub(crate) last_id: Option<u64>,
     /// Where the thread is placed, as the thread read's `place` (console-api.md, `topics[].place`);
     /// `Direct` for a Direct conversation itself, `Direct · <role>` for a thread inside one.
     #[serde(default)]
-    pub place: Option<String>,
+    pub(crate) place: Option<String>,
     /// On a stand-up's thread, where its text is from (console-api.md, Stand-ups).
     #[serde(default)]
-    pub standup: Option<RowStandup>,
+    pub(crate) standup: Option<RowStandup>,
     /// The ticket its root is about.
     #[serde(default)]
-    pub ticket: Option<String>,
+    pub(crate) ticket: Option<String>,
     /// The current title of the root's ticket; none without a ticket the console can read.
     #[serde(default)]
-    pub ticket_title: Option<String>,
+    pub(crate) ticket_title: Option<String>,
 }
 
 /// The `standup` of a stand-up's entry.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct RowStandup {
+pub(crate) struct RowStandup {
     /// The post `root_text` is from; none while it is a fixed line.
     #[serde(default)]
-    pub post: Option<u64>,
+    pub(crate) post: Option<u64>,
     /// That post's sender and time; none with no post, or from a server without them.
     #[serde(default)]
-    pub post_sender: Option<String>,
+    pub(crate) post_sender: Option<String>,
     #[serde(default)]
-    pub post_at: Option<i64>,
+    pub(crate) post_at: Option<i64>,
 }
 
 impl Row {
     /// The post its text is from, when the read names one: a stand-up's entry does, and any
     /// other's is its thread's first.
-    pub fn text_post(&self) -> Option<u64> {
+    pub(crate) fn text_post(&self) -> Option<u64> {
         self.standup.as_ref().and_then(|s| s.post)
     }
 
     /// Who wrote the text its entry shows: a stand-up's names them, and any other's is the
     /// root's.
-    pub fn text_sender(&self) -> &str {
+    pub(crate) fn text_sender(&self) -> &str {
         let named = self.standup.as_ref().and_then(|s| s.post_sender.as_deref());
         named.or(self.from.as_deref()).unwrap_or("owner")
     }
 
     /// When that text was written.
-    pub fn text_at(&self) -> i64 {
+    pub(crate) fn text_at(&self) -> i64 {
         self.standup
             .as_ref()
             .and_then(|s| s.post_at)
@@ -199,26 +205,26 @@ impl Row {
     }
 
     /// The owner owes in it.
-    pub fn needs_you(&self) -> bool {
+    pub(crate) fn needs_you(&self) -> bool {
         self.owes.iter().any(|o| o == "owner")
     }
 
     /// It holds posts the owner has not seen.
-    pub fn new_replies(&self) -> bool {
+    pub(crate) fn new_replies(&self) -> bool {
         self.unread
     }
 }
 
 /// `POST <origin>/api/seen?in=<within>`: marks every thread in a channel or role's page read.
 /// `within` is a work's slug, `general`, or `role:<name>`.
-pub fn seen(fetch: &dyn Fetch, origin: &str, within: &str) -> Result<(), WriteError> {
+pub(crate) fn seen(fetch: &dyn Fetch, origin: &str, within: &str) -> Result<(), WriteError> {
     let url = format!("{origin}/api/seen?in={}", escape(within));
     picture::write(fetch, Method::Post, &url, &[]).map(|_| ())
 }
 
 /// `POST <origin>/api/seen?in=inbox`: marks every thread of the Inbox's Unread list read, up
 /// to the post `through`. `mark` is the Inbox read's: unread marks made since that read stay.
-pub fn seen_inbox(
+pub(crate) fn seen_inbox(
     fetch: &dyn Fetch,
     origin: &str,
     through: u64,
@@ -231,7 +237,7 @@ pub fn seen_inbox(
 
 /// `to` of a new thread: one role, or several.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum To {
+pub(crate) enum To {
     One(String),
     Many(Vec<String>),
 }
@@ -239,18 +245,18 @@ pub enum To {
 /// The body of `POST /api/topics`, as the picks in the box give it (console-api.md, Amendment
 /// 2026-12-07 (17), "Where a new thread goes").
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct NewThread {
-    pub text: String,
-    pub work: Option<String>,
-    pub to: Option<To>,
-    pub tags: Vec<String>,
-    pub cc: Vec<String>,
+pub(crate) struct NewThread {
+    pub(crate) text: String,
+    pub(crate) work: Option<String>,
+    pub(crate) to: Option<To>,
+    pub(crate) tags: Vec<String>,
+    pub(crate) cc: Vec<String>,
     /// The ids of the files uploaded for it.
-    pub files: Vec<u64>,
+    pub(crate) files: Vec<u64>,
 }
 
 impl NewThread {
-    pub fn body(&self) -> Value {
+    pub(crate) fn body(&self) -> Value {
         let to = match &self.to {
             None => Value::Null,
             Some(To::One(role)) => json!(role),
@@ -267,7 +273,7 @@ impl NewThread {
 }
 
 /// `POST <origin>/api/topics`: starts the thread.
-pub fn start(fetch: &dyn Fetch, origin: &str, new: &NewThread) -> Result<(), WriteError> {
+pub(crate) fn start(fetch: &dyn Fetch, origin: &str, new: &NewThread) -> Result<(), WriteError> {
     let body = new.body().to_string();
     picture::write(
         fetch,

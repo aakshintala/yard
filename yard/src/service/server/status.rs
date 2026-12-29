@@ -25,7 +25,7 @@ use crate::store::{Store, StoreError, TicketState};
 /// `github_calls` row with the actor, the repo and how it ended, refused or
 /// not. A token whose row cannot be written is withheld. The text is the
 /// bare token; the value is `{token, expires_at}`.
-pub fn gh_token(
+pub(crate) fn gh_token(
     config: &Config,
     actor: &actor::Actor,
     repo: &str,
@@ -70,6 +70,7 @@ pub(super) fn record_gh_token(
         ticket: None,
         actor: Some(actor.name()),
         outcome: Some(outcome.to_string()),
+        caller: None,
     })?;
     Ok(())
 }
@@ -131,7 +132,7 @@ pub(super) fn test_threads_of(config: &Config, shared: &Shared, name: &str) -> O
 /// `register` and latest `capacity` gave them, and its `test_threads`
 /// (`docs/design/settings.md`, "Worker files"). A worker not connected has
 /// no version or ceilings to show.
-pub fn settings(config: &Config, shared: &Shared) -> (Value, String) {
+pub(crate) fn settings(config: &Config, shared: &Shared) -> (Value, String) {
     let count = |n: Option<u32>| n.map_or("none".to_string(), |n| n.to_string());
     let mut hosts = Vec::new();
     let mut lines = Vec::new();
@@ -288,8 +289,29 @@ fn serving(
     (serves, json!(none), line)
 }
 
+fn open_pr_status(
+    config: &Config,
+    store: &Store,
+    shared: &Shared,
+) -> Result<Vec<(String, dispatcher::OpenPrs, String)>, StoreError> {
+    let effective = crate::settings::in_force(config, store)?;
+    config
+        .repos
+        .keys()
+        .map(|repo| {
+            let prs = dispatcher::open_prs(store, &effective, shared, repo)?;
+            Ok((
+                repo.clone(),
+                prs,
+                format!("open PRs: {} of {}", prs.open, prs.limit),
+            ))
+        })
+        .collect()
+}
+
 /// The `yard status` payload and its text: launching, red mains, running
-/// tickets, `parked` (the ids this host holds that are stopped; the text
+/// tickets, per-host `lane_cap_waiting` (open waits for a lane on that host,
+/// also shown as `waiting for a lane` in text), `parked` (the ids this host holds that are stopped; the text
 /// line `parked, claim kept here: <ids>`, left out when there are
 /// none), `parks` (every parked ticket with its reason, taker and since
 /// when, and `unparks`, the trigger a stop's `--until` left, or null; the
@@ -303,9 +325,12 @@ fn serving(
 /// `path`, `ticket`, `since`; a `quarantine names closed <ticket>: <path>`
 /// line under its repo, t-1228), and `long_tick` (`{running_secs, step}` of a
 /// dispatcher tick that has run [`dispatcher::LONG_TICK_MINUTES`] or more,
-/// else null; the text line `dispatcher: this tick has run <age>, now <step>`).
+/// else null; the text line `dispatcher: this tick has run <age>, now <step>`;
+/// with no tick running and none finished within the limit, and yard not
+/// paused, the text line `dispatcher: stopped: no tick has finished since
+/// <time>`).
 /// `GET /api/status` returns the same payload.
-pub fn status(
+pub(crate) fn status(
     config: &Config,
     clock: &Arc<dyn Clock>,
     shared: &Shared,
@@ -352,6 +377,10 @@ pub fn status(
     let lane_cap = dispatcher::caps(&store, config, shared, &config.service.host)?.lanes;
     let state = shared.lock().clone();
     let long_tick = shared.tick.long(clock.monotonic());
+    let stopped = shared
+        .tick
+        .stalled(clock.monotonic(), config.service.tick_secs)
+        .filter(|stall| stall.step.is_none() && !state.paused);
     // Worked out at each ask from the config and key file as they now stand,
     // as each send does, so a chmod or a reload shows at once.
     let push_off = crate::push::apns::off_or_key_refused(config);
@@ -385,6 +414,10 @@ pub fn status(
         let taking = here.taking;
         let in_use = taking.len();
         let waiting_here = waiting(&taking, &host_slots);
+        let lane_cap_waiting = open_waits
+            .iter()
+            .filter(|wait| wait.reason == "lane_cap" && wait.host.as_deref() == Some(name.as_str()))
+            .count();
         // The lanes held for a repo here, each with the lanes its tickets
         // take now (repos.md section 5, "Lanes held for a repo").
         let reserve = dispatcher::reserve_use(&store, config, name, &taking)?;
@@ -432,11 +465,8 @@ pub fn status(
             })).collect::<Vec<_>>(),
             "down_since": down_since,
             "alert": alert,
-            "lanes": {
-                "in_use": in_use, "cap": caps.lanes, "waiting": waiting_here,
-                "released": released,
-                "at_merge": here.at_merge.len(),
-            },
+            "lanes": lanes_json(in_use, caps.lanes, waiting_here, released, here.at_merge.len()),
+            "lane_cap_waiting": lane_cap_waiting,
             "reserve": reserve.iter().map(|hold| json!({
                 "repo": hold.repo, "held": hold.held, "used": hold.used,
             })).collect::<Vec<_>>(),
@@ -477,6 +507,7 @@ pub fn status(
             test_threads.map_or("unknown".to_string(), |n| n.to_string()),
             past.concat()
         ));
+        host_lines.push(format!("; waiting for a lane {lane_cap_waiting}"));
         host_lines.push(format!("; on checks without a lane {released}"));
         host_lines.push(at_merge);
         if !reserve.is_empty() {
@@ -581,17 +612,9 @@ pub fn status(
             (repo.clone(), value, line)
         })
         .collect();
-    // Each repo's open ticket PRs against its lane count (order.md section
-    // 3, Open pull requests limit new starts).
-    let mut open_prs = Vec::new();
-    for repo in config.repos.keys() {
-        let prs = dispatcher::open_prs(&store, config, shared, repo)?;
-        open_prs.push((
-            repo.clone(),
-            prs,
-            format!("open PRs: {} of {}", prs.open, prs.limit),
-        ));
-    }
+    // Each repo's open ticket PRs against the effective limit (order.md
+    // section 3). A live setting applies at its next use, including status.
+    let open_prs = open_pr_status(config, &store, shared)?;
     // A red main whose repo sets `red_main_holds_merges = false` is red and
     // holds nothing (order.md, Amendment 2026-12-12).
     let (red_held, red_not_held): (Vec<String>, Vec<String>) =
@@ -686,12 +709,13 @@ pub fn status(
             "alerted": open.alerted,
             "detail": open.detail,
         })).collect::<Vec<_>>(),
-        "lanes": {
-            "in_use": lanes.taking.len(), "cap": lane_cap,
-            "waiting": waiting(&lanes.taking, &slots),
-            "released": lanes.released.len() - lanes.at_merge.len(),
-            "at_merge": lanes.at_merge.len(),
-        },
+        "lanes": lanes_json(
+            lanes.taking.len(),
+            lane_cap,
+            waiting(&lanes.taking, &slots),
+            lanes.released.len() - lanes.at_merge.len(),
+            lanes.at_merge.len(),
+        ),
         "job_slots": {"in_use": slots.jobs_in_use(), "cap": job_cap},
         "builds": {"in_use": slots.in_use(), "cap": slots.cap()},
         "hosts": hosts,
@@ -757,6 +781,12 @@ pub fn status(
             "\ndispatcher: this tick has run {}, now {}",
             age(minutes),
             tick.step
+        );
+    }
+    if let Some(stall) = stopped {
+        text += &format!(
+            "\ndispatcher: stopped: no tick has finished since {}",
+            crate::store::shown_at(stall.since)
         );
     }
     text += &format!("\nred main, merges held: {}", list(red_held));
@@ -936,8 +966,20 @@ pub(super) fn age(minutes: i64) -> String {
     }
 }
 
-/// The build slot kept for a ticket that waited for one, with the seconds
-/// left once its job started (worker.md section 6); null when none is.
+/// A `lanes` object: a host's, or all hosts'.
+fn lanes_json(
+    in_use: usize,
+    cap: impl serde::Serialize,
+    waiting: impl serde::Serialize,
+    released: usize,
+    at_merge: usize,
+) -> Value {
+    json!({
+        "in_use": in_use, "cap": cap, "waiting": waiting,
+        "released": released, "at_merge": at_merge,
+    })
+}
+
 /// The host line's part for `count` tickets waiting at merge without a lane;
 /// empty when there is none.
 fn at_merge_text(count: usize) -> String {
@@ -960,6 +1002,8 @@ fn without_lane_text(lanes: &LaneUse) -> String {
     text
 }
 
+/// The build slot kept for a ticket that waited for one, with the seconds
+/// left once its job started (worker.md section 6); null when none is.
 fn kept_json(slots: &BuildSlots) -> Value {
     match slots.kept() {
         Some((ticket, left)) => json!({"ticket": ticket, "left_secs": left}),

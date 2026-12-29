@@ -48,7 +48,8 @@ pub enum Reason {
 }
 
 impl Reason {
-    pub const ALL: [Reason; 26] = [
+    #[cfg(test)]
+    pub(crate) const ALL: [Reason; 26] = [
         Reason::LaneCap,
         Reason::Outranked,
         Reason::RepoLanes,
@@ -78,7 +79,7 @@ impl Reason {
     ];
 
     /// The word stored and shown.
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Reason::LaneCap => "lane_cap",
             Reason::Outranked => "outranked",
@@ -119,15 +120,15 @@ impl std::fmt::Display for Reason {
 /// What a ticket waits on now: the row it should have open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Waiting {
-    pub reason: Reason,
+    pub(crate) reason: Reason,
     /// The host in question; `None` when none is.
-    pub host: Option<String>,
+    pub(crate) host: Option<String>,
     /// A fixed word or words the reason gives; never a measurement.
-    pub cause: Option<String>,
+    pub(crate) cause: Option<String>,
     /// The text `yardd` gives for the refusal; figures go here.
-    pub detail: Option<String>,
+    pub(crate) detail: Option<String>,
     /// Whether the ticket counts against its host's lane cap.
-    pub holds_lane: bool,
+    pub(crate) holds_lane: bool,
 }
 
 impl Waiting {
@@ -174,7 +175,7 @@ impl Waiting {
 
 /// A gap longer than this in which `yardd` ran nothing is an outage. Exactly
 /// this long is not one.
-pub const OUTAGE_GAP_MS: i64 = 60 * 60 * 1000;
+pub(crate) const OUTAGE_GAP_MS: i64 = 60 * 60 * 1000;
 
 /// How long after `yardd` came back an outage is shown.
 const OUTAGE_SHOWN_MS: i64 = 24 * 60 * 60 * 1000;
@@ -182,15 +183,15 @@ const OUTAGE_SHOWN_MS: i64 = 24 * 60 * 60 * 1000;
 /// The last outage of `yardd` ([`Store::outage`]): from its last sight to the
 /// first sight after it, both in the store's time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Outage {
-    pub from: Timestamp,
-    pub to: Timestamp,
+pub(crate) struct Outage {
+    pub(crate) from: Timestamp,
+    pub(crate) to: Timestamp,
 }
 
 impl Outage {
     /// The line `yard status` and `/pause` show, in the console's zone
     /// (contracts.md, "give an instant in the zone of `[console] time_zone`").
-    pub fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         format!(
             "Nothing ran from {} to {}.",
             crate::store::shown_at(self.from),
@@ -203,28 +204,28 @@ impl Outage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct YarddRun {
     /// The binary's version; `None` for a run recorded before versions were.
-    pub version: Option<String>,
-    pub started_at: Timestamp,
+    pub(crate) version: Option<String>,
+    pub(crate) started_at: Timestamp,
     /// When the earliest run with this version started.
-    pub deployed_at: Timestamp,
+    pub(crate) deployed_at: Timestamp,
 }
 
 /// A ticket's open row of `ticket_waits`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenWait {
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     pub reason: String,
-    pub host: Option<String>,
+    pub(crate) host: Option<String>,
     pub cause: Option<String>,
     pub detail: Option<String>,
-    pub holds_lane: bool,
-    pub since: Timestamp,
+    pub(crate) holds_lane: bool,
+    pub(crate) since: Timestamp,
 }
 
 impl OpenWait {
     /// `waiting` of `yard ticket show --json` and `GET /api/tickets/<id>`:
     /// `{reason, host, cause, detail, since}`, `since` in ms.
-    pub fn json(&self) -> serde_json::Value {
+    pub(crate) fn json(&self) -> serde_json::Value {
         serde_json::json!({
             "reason": self.reason,
             "host": self.host,
@@ -236,7 +237,7 @@ impl OpenWait {
 
     /// `waiting: <reason> on <host> since <time>`, with no host part when
     /// it names none.
-    pub fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         let on = self
             .host
             .as_ref()
@@ -252,11 +253,11 @@ impl OpenWait {
 /// A row of `ticket_waits`, open or closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WaitRow {
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     pub reason: String,
-    pub host: Option<String>,
-    pub cause: Option<String>,
-    pub holds_lane: bool,
+    pub(crate) host: Option<String>,
+    pub(crate) cause: Option<String>,
+    pub(crate) holds_lane: bool,
     pub started_at: Timestamp,
     pub ended_at: Option<Timestamp>,
 }
@@ -264,29 +265,29 @@ pub struct WaitRow {
 /// One reason and host's line of `held[]` (worker.md section 6b, D-342-1).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct HeldStat {
-    pub reason: String,
-    pub host: Option<String>,
+    pub(crate) reason: String,
+    pub(crate) host: Option<String>,
     /// Distinct tickets held.
-    pub tickets: u32,
+    pub(crate) tickets: u32,
     /// Seconds of the window, each stretch clipped to it.
-    pub total_secs: i64,
-    pub median_secs: i64,
-    pub p90_secs: i64,
+    pub(crate) total_secs: i64,
+    pub(crate) median_secs: i64,
+    pub(crate) p90_secs: i64,
     /// The most tickets waiting on it at once.
-    pub peak_tickets: u32,
+    pub(crate) peak_tickets: u32,
     /// The part of `total_secs` spent by tickets that held a lane.
-    pub lane_secs: i64,
+    pub(crate) lane_secs: i64,
 }
 
 /// `held[]` over a window, with what was not recorded in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldReport {
-    pub held: Vec<HeldStat>,
+    pub(crate) held: Vec<HeldStat>,
     /// The window's time not recorded by any run of `yardd`.
-    pub unseen_secs: i64,
+    pub(crate) unseen_secs: i64,
     /// Where the record starts for this window: the latest of the window's
     /// start, when recording began and the daily delete's cut.
-    pub held_from: Timestamp,
+    pub(crate) held_from: Timestamp,
 }
 
 const COLUMNS: &str = "ticket, reason, host, cause, detail, holds_lane, started_at";
@@ -373,7 +374,7 @@ impl Store {
 
     /// The last gap that yardd ran nothing through, if it is still shown: it
     /// is shown until 24 hours after yardd came back (`to`).
-    pub fn outage(&self) -> Result<Option<Outage>, StoreError> {
+    pub(crate) fn outage(&self) -> Result<Option<Outage>, StoreError> {
         let now = self.now().0;
         Ok(self
             .conn
@@ -401,7 +402,7 @@ impl Store {
     /// the new run's row with its version, open again each row of a ticket
     /// waiting on GitHub's checks or at merge without a lane (worker.md section 6a), and fire the commitments a new
     /// run fires (`deploy:done`, `live:`), in one transaction.
-    pub fn start_yardd_run_of(&self, version: &str) -> Result<(), StoreError> {
+    pub(crate) fn start_yardd_run_of(&self, version: &str) -> Result<(), StoreError> {
         self.seen_running.borrow_mut().clear();
         self.joined(|| {
             self.resume_activations()?;
@@ -466,12 +467,12 @@ impl Store {
     }
 
     /// Note that this run saw activation `id` still running.
-    pub fn note_seen_running(&self, id: i64) {
+    pub(crate) fn note_seen_running(&self, id: i64) {
         self.seen_running.borrow_mut().insert(id);
     }
 
     /// Whether this run saw activation `id` still running.
-    pub fn was_seen_running(&self, id: i64) -> bool {
+    pub(crate) fn was_seen_running(&self, id: i64) -> bool {
         self.seen_running.borrow().contains(&id)
     }
 
@@ -480,7 +481,7 @@ impl Store {
     /// started (`deployed.at`; console-api.md Amendment 23, D-489-1). `None`
     /// before any run. A run recorded before versions were has none, and
     /// is then its own deploy.
-    pub fn yardd_run_now(&self) -> Result<Option<YarddRun>, StoreError> {
+    pub(crate) fn yardd_run_now(&self) -> Result<Option<YarddRun>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -541,13 +542,13 @@ impl Store {
     /// `paused` row once neither the global pause nor its repo's holds. The
     /// row itself changes at the next launch scan, which may be long in
     /// coming (D-1694-1). `since` stays the row's: it has waited that long.
-    pub fn shown_wait(&self, ticket: TicketId) -> Result<Option<OpenWait>, StoreError> {
+    pub(crate) fn shown_wait(&self, ticket: TicketId) -> Result<Option<OpenWait>, StoreError> {
         let open = self.open_wait(ticket)?;
         open.map(|open| self.past_pause(open)).transpose()
     }
 
     /// [`Store::shown_wait`] of every ticket with an open row, by ticket.
-    pub fn shown_waits(&self) -> Result<Vec<OpenWait>, StoreError> {
+    pub(crate) fn shown_waits(&self) -> Result<Vec<OpenWait>, StoreError> {
         let open = self.open_waits()?.into_iter();
         open.map(|open| self.past_pause(open)).collect()
     }
@@ -571,7 +572,7 @@ impl Store {
     }
 
     /// Every open row, by ticket.
-    pub fn open_waits(&self) -> Result<Vec<OpenWait>, StoreError> {
+    pub(crate) fn open_waits(&self) -> Result<Vec<OpenWait>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM ticket_waits WHERE ended_at IS NULL ORDER BY ticket"
         ))?;
@@ -648,7 +649,7 @@ impl Store {
 
     /// Set the `detail` of `ticket`'s open row in place: the stretch goes
     /// on, and only what it says changes. Returns whether it had a row.
-    pub fn wait_detail(&self, ticket: TicketId, detail: &str) -> Result<bool, StoreError> {
+    pub(crate) fn wait_detail(&self, ticket: TicketId, detail: &str) -> Result<bool, StoreError> {
         let set = self.conn.execute(
             "UPDATE ticket_waits SET detail = ?2 WHERE ticket = ?1 AND ended_at IS NULL",
             params![ticket.0, detail],
@@ -657,7 +658,7 @@ impl Store {
     }
 
     /// End `ticket`'s open row now, if it has one. Returns whether it had.
-    pub fn wait_end(&self, ticket: TicketId) -> Result<bool, StoreError> {
+    pub(crate) fn wait_end(&self, ticket: TicketId) -> Result<bool, StoreError> {
         self.joined(|| self.end_open_wait(ticket))
     }
 
@@ -678,7 +679,7 @@ impl Store {
 
     /// The daily delete: closed rows that ended before `before` go, and the
     /// cut moves forward to `before`, never back. Returns the rows deleted.
-    pub fn prune_waits(&self, before: Timestamp) -> Result<usize, StoreError> {
+    pub(crate) fn prune_waits(&self, before: Timestamp) -> Result<usize, StoreError> {
         self.joined(|| {
             let deleted = self.conn.execute(
                 "DELETE FROM ticket_waits WHERE ended_at IS NOT NULL AND ended_at < ?1",
@@ -699,7 +700,7 @@ impl Store {
     /// Largest total first. `unseen_secs` is the window less the time the
     /// runs of `yardd` recorded: each from its first tick to its last sight,
     /// the newest to now; a run that never ticked recorded nothing.
-    pub fn held_report(&self, since: Timestamp) -> Result<HeldReport, StoreError> {
+    pub(crate) fn held_report(&self, since: Timestamp) -> Result<HeldReport, StoreError> {
         let now = self.now().0;
         let began: Option<i64> =
             self.conn

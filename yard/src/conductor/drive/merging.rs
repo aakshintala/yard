@@ -1,6 +1,7 @@
 //! The merge lock, merges of main and the merge check.
 
 use super::*;
+use crate::ports::github::reader::reading;
 
 impl Conductor<'_> {
     /// Take the repo's merge lock for this pass, or the wait on the ticket
@@ -224,7 +225,14 @@ impl Conductor<'_> {
                 if let Some(event) = &failure {
                     self.append(ticket, event)?;
                 }
-                self.start_merge_repair(ticket, step, worktree, main, paths, failed)?;
+                self.start_merge_repair(
+                    ticket,
+                    step,
+                    worktree,
+                    main,
+                    paths,
+                    (failed, check_failed),
+                )?;
                 Ok(true)
             }
             MergeMain::UpToDate => Ok(false),
@@ -328,7 +336,14 @@ impl Conductor<'_> {
                 (commit, Some(base))
             }
             MergeMain::Conflict { main, paths } => {
-                self.start_merge_repair(ticket.id, step, worktree, main, paths, Vec::new())?;
+                self.start_merge_repair(
+                    ticket.id,
+                    step,
+                    worktree,
+                    main,
+                    paths,
+                    (Vec::new(), Vec::new()),
+                )?;
                 return Ok(false);
             }
         };
@@ -433,11 +448,14 @@ impl Conductor<'_> {
                 "" => "no exit recorded",
                 exit => exit,
             };
+            let refusal = super::checks::refusal_line(exit, &result.log)
+                .map(|line| format!("\n{line}"))
+                .unwrap_or_default();
             return Err(Halt::Park(ParkReport {
                 step: Step::Merge,
                 reason: ParkReason::JobFailed,
                 seen: format!(
-                    "the merge check on {short} did not run to a result: {exit}; no repair job started"
+                    "the merge check on {short} did not run to a result: {exit}; no repair job started{refusal}"
                 ),
                 logs: vec![result.log],
             }));
@@ -511,8 +529,9 @@ impl Conductor<'_> {
         worktree: &Worktree,
         main: CommitSha,
         files: Vec<String>,
-        failed: Vec<String>,
+        failures: (Vec<String>, Vec<String>),
     ) -> Result<(), Halt> {
+        let (failed, check_failed) = failures;
         self.overlap_gate(ticket, step, worktree, &files)?;
         // A head past the record is the work a stopped job left, which the
         // merge committed: the repair merges onto it, and reviews see it.
@@ -533,6 +552,7 @@ impl Conductor<'_> {
                 files,
                 after_job,
                 failed,
+                check_failed,
             },
         )?;
         if !generated.is_empty() {
@@ -632,6 +652,7 @@ impl Conductor<'_> {
             facts.merged || facts.finished || facts.close_reason.is_some(),
         ) {
             (Some(pr), Some(pushed), Some(_), false) => {
+                let _reading = reading("conductor::read_pr");
                 let mut read =
                     self.code_host
                         .for_ticket(ticket.id)

@@ -85,7 +85,7 @@ fn pushed(events: &[EventRow]) -> bool {
 
 /// A role's approval of a head for merge (`yard approve`): it is no act of
 /// the ticket, so it leaves a park the last record.
-pub const SECOND_REVIEW_APPROVED: &str = "second_review.approved";
+pub(crate) const SECOND_REVIEW_APPROVED: &str = "second_review.approved";
 
 /// Whether `name` is a wip save's event.
 pub fn is_wip(name: &str) -> bool {
@@ -170,10 +170,10 @@ const ROUTED: &str = "parked before parks had takers; taker set from the config"
 /// How often parks with `reason` were moved from `from` to `to`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParkMoves {
-    pub reason: String,
-    pub from: String,
-    pub to: String,
-    pub moves: u32,
+    pub(crate) reason: String,
+    pub(crate) from: String,
+    pub(crate) to: String,
+    pub(crate) moves: u32,
 }
 
 /// The index of `events`' last stop when nothing released it since. Any
@@ -261,7 +261,7 @@ pub struct Park {
     pub reason: String,
     pub taker: String,
     /// When the ticket parked.
-    pub since: Timestamp,
+    pub(crate) since: Timestamp,
     /// The park's notice: its thread's root for a park thread of old.
     pub topic: i64,
     /// The park alert's Cause (console-api.md, "A stop's notice"), from
@@ -386,7 +386,7 @@ impl Store {
     /// the budget is removed again. A role with no budget keeps its entries
     /// even while its `activations` are off: `unstarted` hides it at read
     /// time.
-    pub fn try_with_routing(mut self, routing: ParkRouting) -> Result<Store, StoreError> {
+    pub(crate) fn try_with_routing(mut self, routing: ParkRouting) -> Result<Store, StoreError> {
         self.set_routing(routing)?;
         Ok(self)
     }
@@ -419,7 +419,7 @@ impl Store {
     }
 
     /// The store with each repo's `environment_hints` from `config`.
-    pub fn with_environment_hints(mut self, config: &crate::config::Config) -> Store {
+    pub(crate) fn with_environment_hints(mut self, config: &crate::config::Config) -> Store {
         self.hints = config
             .repos
             .iter()
@@ -494,7 +494,7 @@ impl Store {
 
     /// The `max_round` the pipeline `ticket` runs gives now: `Some(None)`
     /// when it has none, `None` when this store holds no config to say.
-    pub fn current_max_round(&self, ticket: TicketId) -> Option<Option<u32>> {
+    pub(crate) fn current_max_round(&self, ticket: TicketId) -> Option<Option<u32>> {
         let (loaded, settings) = self.pipelines.as_ref()?;
         let row = self.ticket(ticket).ok()?;
         let setting = settings.get(&row.repo).cloned().flatten();
@@ -504,7 +504,7 @@ impl Store {
 
     /// `report` with the `environment_hints` of `repo` added. The one place a
     /// park written outside the conductor gets them.
-    pub fn hinted(
+    pub(crate) fn hinted(
         &self,
         repo: &str,
         report: crate::conductor::ParkReport,
@@ -545,7 +545,7 @@ impl Store {
     /// Who a `stopped` park of `ticket` would go to if parked now: the
     /// addressee of its open `stopped` park, which a repeat keeps (see
     /// `before_append`), else the routed taker.
-    pub fn stopped_taker(&self, ticket: TicketId) -> Result<String, StoreError> {
+    pub(crate) fn stopped_taker(&self, ticket: TicketId) -> Result<String, StoreError> {
         if let Some(root) = self.open_park(ticket)? {
             let last = self
                 .events(ticket)?
@@ -658,7 +658,7 @@ impl Store {
     /// It goes to the park's taker while the ticket is parked, and
     /// otherwise to `by` itself, so nobody is woken. `replaces` withdraws an
     /// earlier note, which later briefs then leave out.
-    pub fn note(
+    pub(crate) fn note(
         &self,
         ticket: TicketId,
         by: &str,
@@ -1097,7 +1097,7 @@ impl Store {
     /// `park_moves[]` of `GET /api/rounds` (parks.md section 5): the
     /// `park.moved` records since `since`, counted per reason of the park
     /// they moved and per pair of roles, most moves first.
-    pub fn park_moves(&self, since: Timestamp) -> Result<Vec<ParkMoves>, StoreError> {
+    pub(crate) fn park_moves(&self, since: Timestamp) -> Result<Vec<ParkMoves>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT DISTINCT ticket_id FROM events WHERE name = ?1 AND at >= ?2")?;
@@ -1265,7 +1265,7 @@ impl Store {
     /// transaction, with no post (console-api.md, What `yardd` posts).
     /// Work the record does not show saved is never given up:
     /// [`LaneMove::NoSave`], and nothing is written.
-    pub fn move_after_lane_wait(
+    pub(crate) fn move_after_lane_wait(
         &self,
         ticket: TicketId,
         from: &str,
@@ -1277,7 +1277,11 @@ impl Store {
     /// Whether [`Store::move_after_lane_wait`] would give no work up for
     /// `ticket`: [`LaneMove::Ready`], or [`LaneMove::NoSave`]. Writes nothing,
     /// so the dispatcher can say why a ticket stays before any host is chosen.
-    pub fn lane_move_saved(&self, ticket: TicketId, from: &str) -> Result<LaneMove, StoreError> {
+    pub(crate) fn lane_move_saved(
+        &self,
+        ticket: TicketId,
+        from: &str,
+    ) -> Result<LaneMove, StoreError> {
         let mover = Mover::LaneWait { dry: true };
         self.move_ticket(ticket, from, "", YARDD, mover)
     }
@@ -1533,7 +1537,7 @@ pub(super) enum AfterAppend {
 
 /// The headline of a park topic, by the park's reason (console-api.md,
 /// Headlines).
-pub fn park_headline(reason: &str) -> &'static str {
+pub(crate) fn park_headline(reason: &str) -> &'static str {
     match reason {
         "questions" | "spec_gap" | "surveyor" => "The builder has questions before it can go on",
         "question" => "A job asks a question before it can go on",

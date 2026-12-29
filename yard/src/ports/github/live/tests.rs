@@ -14,6 +14,7 @@ use rsa::RsaPrivateKey;
 use rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
 use serde_json::Value;
 
+mod conditional;
 mod import_comments;
 mod issues;
 mod job_cache;

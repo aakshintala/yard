@@ -13,7 +13,7 @@ impl LiveGit {
     /// Edit job `job`'s worktree in the repo at `relative`:
     /// `<worktrees>/owner/name/job-<id>` on branch `job/<id>`. A ticket's
     /// is `t-<n>`, so the two never meet.
-    fn job_located(&self, relative: &Path, job: i64) -> Worktree {
+    pub(super) fn job_located(&self, relative: &Path, job: i64) -> Worktree {
         Worktree {
             path: self.worktrees.join(relative).join(format!("job-{job}")),
             branch: job_branch(job),
@@ -146,7 +146,7 @@ impl LiveGit {
 
     /// Commit and bundle an edit job without credentials or a remote write.
     /// The bundle advertises only the job's branch, never HEAD or a ticket ref.
-    pub fn bundle_job(
+    pub(crate) fn bundle_job(
         &self,
         repo: &str,
         job: i64,

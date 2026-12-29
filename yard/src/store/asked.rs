@@ -17,7 +17,10 @@ impl Store {
     /// number: the `asked` stored with an owner's answer, else, for an answer
     /// that released a `questions` or `question` park, what that park says was
     /// seen (P-11447). A decision with neither is left out.
-    pub fn asked_texts(&self, ticket: TicketId) -> Result<BTreeMap<i64, String>, StoreError> {
+    pub(crate) fn asked_texts(
+        &self,
+        ticket: TicketId,
+    ) -> Result<BTreeMap<i64, String>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT n, asked, CASE WHEN post IS NULL THEN after_seq END
              FROM decisions WHERE ticket_id = ?1 ORDER BY n",

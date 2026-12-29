@@ -34,6 +34,82 @@ fn a_model_job_gets_its_lane_token_in_its_environment_only() {
 }
 
 #[test]
+fn activation_token_is_only_in_child_environment() {
+    let setup = Setup::new("activation-token-private");
+    let runner = setup.runner();
+    setup.record("DONE", "Finished.");
+    let token = "synthetic-role-token";
+    let spec = JobSpec {
+        kind: JobKind::Activation,
+        activation: Some(super::super::super::ActivationJob {
+            warm_up: false,
+            command_output_max_chars: None,
+            outputs: None,
+            id: 9,
+            model: "example/role:high".to_string(),
+            timeout_ms: 60_000,
+            token: token.to_string(),
+            compact_window_tokens: 120_000,
+            prompt_cache: None,
+            role_tools: None,
+            auto_mode_settings: None,
+            owner_messages: Vec::new(),
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let key = "t-0-activation-1000-9";
+    // A worker receives the same order over its serialized launch protocol.
+    let order = runner.prepare(&spec).unwrap();
+    let wire = serde_json::to_string(&order).unwrap();
+    let order: Order = serde_json::from_str(&wire).unwrap();
+    let job = runner.launch(key, &order).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(fs::read_to_string(setup.bin("run-1.token")).unwrap(), token);
+    assert!(
+        nowhere_under(&setup.job_dir(key), token),
+        "role token persisted in the job directory"
+    );
+    assert!(setup.job_dir(key).join(TOKENED).exists());
+    assert!(setup.runner().lost_token(key));
+    let saved: Order =
+        serde_json::from_str(&fs::read_to_string(setup.job_dir(key).join(ORDER)).unwrap()).unwrap();
+    assert!(saved.token.is_none());
+    assert!(!saved.env.iter().any(|(name, _)| name == "YARD_TOKEN"));
+}
+
+#[test]
+fn activation_does_not_reuse_a_token_from_an_old_order() {
+    let setup = Setup::new("activation-old-order");
+    let runner = setup.runner();
+    setup.record("DONE", "Finished.");
+    let mut order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
+    order.kind = JobKind::Activation;
+    order
+        .env
+        .push(("YARD_TOKEN".into(), "old-role-token".into()));
+    let key = "t-0-activation-1000-9";
+    runner.write_order(key, &order).unwrap();
+    order.env.clear();
+    let job = setup.runner().launch(key, &order).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(
+        fs::read_to_string(setup.bin("run-1.token")).unwrap(),
+        "unset"
+    );
+    assert!(
+        fs::read_to_string(setup.job_dir(key).join(ORDER))
+            .unwrap()
+            .contains("old-role-token")
+    );
+}
+
+#[test]
 fn activation_git_uses_its_role_token_without_changing_other_helpers() {
     use crate::service::actor::{Actor, hash, resolve_bearer};
     use crate::types::Timestamp;

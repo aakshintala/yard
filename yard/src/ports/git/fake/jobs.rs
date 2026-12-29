@@ -25,35 +25,47 @@ pub(super) struct Jobs {
     push_fails: Cell<bool>,
     /// Whether a worktree's removal is refused.
     remove_fails: Cell<bool>,
+    /// Whether making a worktree unwinds once the directory is there.
+    stop_after_make: Cell<bool>,
 }
 
 impl FakeGit {
     /// Make edit jobs' worktrees as directories under `root`.
-    pub fn set_job_root(&self, root: PathBuf) {
+    #[cfg(test)]
+    pub(crate) fn set_job_root(&self, root: PathBuf) {
         *self.jobs.root.borrow_mut() = Some(root);
     }
 
     /// Refuse every edit job's push while `fails`.
-    pub fn fail_job_pushes(&self, fails: bool) {
+    #[cfg(test)]
+    pub(crate) fn fail_job_pushes(&self, fails: bool) {
         self.jobs.push_fails.set(fails);
     }
 
     /// Refuse every edit job's worktree removal while `fails`.
-    pub fn fail_job_removals(&self, fails: bool) {
+    #[cfg(test)]
+    pub(crate) fn fail_job_removals(&self, fails: bool) {
         self.jobs.remove_fails.set(fails);
     }
 
+    /// Panic once a job's directory is made, as a yardd that stops there.
+    pub fn stop_after_job_worktree(&self) {
+        self.jobs.stop_after_make.set(true);
+    }
+
     /// Each edit job's branch pushed, in order.
-    pub fn job_branches_pushed(&self) -> Vec<String> {
+    #[cfg(test)]
+    pub(crate) fn job_branches_pushed(&self) -> Vec<String> {
         self.jobs.pushed.borrow().clone()
     }
 
     /// Each edit job whose worktree was removed, in order.
-    pub fn job_worktrees_removed(&self) -> Vec<i64> {
+    #[cfg(test)]
+    pub(crate) fn job_worktrees_removed(&self) -> Vec<i64> {
         self.jobs.removed.borrow().clone()
     }
 
-    fn job_dir(&self, repo: &str, job: i64) -> Result<PathBuf, PortError> {
+    pub(super) fn job_dir(&self, repo: &str, job: i64) -> Result<PathBuf, PortError> {
         let root = self.jobs.root.borrow().clone().ok_or(PortError::Failed {
             port: "git",
             message: format!("{repo}: the fake makes no edit job worktrees"),
@@ -67,6 +79,9 @@ impl FakeGit {
             port: "git",
             message: error.to_string(),
         })?;
+        if self.jobs.stop_after_make.get() {
+            panic!("stopped after making the edit worktree");
+        }
         Ok(Worktree {
             path,
             branch: job_branch(job),

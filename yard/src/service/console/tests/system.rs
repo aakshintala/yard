@@ -1693,3 +1693,56 @@ fn status_and_system_count_a_ticket_held_at_merge_as_waiting_to_merge() {
         assert!(text.contains(line), "{line}: {text}");
     }
 }
+
+/// `stalled` and the nav's state appear 5 minutes after the last tick ended,
+/// or twice `tick_secs` when longer, not while paused, and go after the next
+/// tick.
+#[test]
+fn a_stalled_dispatcher_shows_on_api_system_and_the_nav_until_a_tick_ends() {
+    let world = world("system-stalled", Duration::from_secs(5));
+    let tick = || world.shared.tick.begin(world.clock.clone());
+    let shown = || {
+        let system = json_of(&world, "/api/system")["stalled"].clone();
+        let nav = json_of(&world, "/api/nav")["system"]["state"].clone();
+        (system, nav)
+    };
+    let fine = (Value::Null, json!("running"));
+
+    drop(tick());
+    let since = world.clock.now().0;
+    world.clock.advance(Duration::from_secs(299));
+    assert_eq!(shown(), fine);
+    world.clock.advance(Duration::from_secs(1));
+    assert_eq!(
+        shown(),
+        (json!({"since": since, "step": null}), json!("stalled"))
+    );
+    world.shared.lock().paused = true;
+    assert_eq!(shown(), (Value::Null, json!("paused")));
+    world.shared.lock().paused = false;
+
+    let running = tick();
+    assert_eq!(shown().0, Value::Null, "a tick under 5 minutes");
+    running.step("reading main's CI");
+    world.clock.advance(Duration::from_secs(300));
+    assert_eq!(
+        shown(),
+        (
+            json!({"since": since, "step": "reading main's CI"}),
+            json!("stalled")
+        )
+    );
+    drop(running);
+    assert_eq!(shown(), fine);
+
+    // With trouble open too: paused, then stalled, then trouble.
+    world
+        .store
+        .condition_set("worker:far-host", &[], Some("down"))
+        .unwrap();
+    assert_eq!(shown().1, json!("trouble"));
+    world.clock.advance(Duration::from_secs(300));
+    assert_eq!(shown().1, json!("stalled"));
+    world.shared.lock().paused = true;
+    assert_eq!(shown().1, json!("paused"));
+}

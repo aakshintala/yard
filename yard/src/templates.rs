@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 /// The files yard ships, `templates/` beside the briefs. A config that
 /// names no `[jobs] templates`, and has no `templates/` beside it, gets
 /// these.
-pub const SHIPPED_TICKET: &str = include_str!("../templates/ticket.md");
+pub(crate) const SHIPPED_TICKET: &str = include_str!("../templates/ticket.md");
 pub const SHIPPED_PR: &str = include_str!("../templates/pr.md");
 
 /// Every placeholder `pr.md` may hold, in section 4's order.
-pub const PLACEHOLDERS: [&str; 14] = [
+pub(crate) const PLACEHOLDERS: [&str; 14] = [
     "link",
     "problem",
     "after",
@@ -58,9 +58,9 @@ impl Default for PrTemplate {
 /// ticket with neither part's heading gives its text before `## Done when`
 /// with no heading (section 4).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Part {
-    pub text: String,
-    pub headless: bool,
+pub(crate) struct Part {
+    pub(crate) text: String,
+    pub(crate) headless: bool,
 }
 
 impl PrTemplate {
@@ -123,7 +123,7 @@ impl PrTemplate {
     /// holding only other placeholders, and a heading over a section with
     /// none of `names` are dropped, so text a template writer put under
     /// another part's heading does not follow its part out.
-    pub fn keeping(&self, names: &[&str]) -> PrTemplate {
+    pub(crate) fn keeping(&self, names: &[&str]) -> PrTemplate {
         let wanted = |piece: &Piece| matches!(piece, Piece::Part(index) if names.contains(&PLACEHOLDERS[*index]));
         let has_part = |line: &Vec<Piece>| line.iter().any(|piece| matches!(piece, Piece::Part(_)));
         let heading = |line: &Vec<Piece>| matches!(line.first(), Some(Piece::Text(text)) if text.starts_with('#'));
@@ -159,7 +159,7 @@ impl PrTemplate {
     }
 
     /// Whether the template holds the placeholder `name`.
-    pub fn holds(&self, name: &str) -> bool {
+    pub(crate) fn holds(&self, name: &str) -> bool {
         (self.lines.iter().flatten())
             .any(|piece| matches!(piece, Piece::Part(index) if PLACEHOLDERS[*index] == name))
     }
@@ -210,7 +210,11 @@ impl PrTemplate {
     /// the blank lines that leaves collapse to one, and none lead or trail.
     /// A placeholder inside other text is replaced in place. `unlink` is
     /// applied to all but `{link}`'s text.
-    pub fn fill(&self, part: impl Fn(&str) -> Part, unlink: impl Fn(&str) -> String) -> String {
+    pub(crate) fn fill(
+        &self,
+        part: impl Fn(&str) -> Part,
+        unlink: impl Fn(&str) -> String,
+    ) -> String {
         let parts: Vec<Part> = PLACEHOLDERS.iter().map(|name| part(name)).collect();
         let empty = |index: usize| parts[index].text.trim().is_empty();
         let alone = |line: &[Piece]| match line {
@@ -349,16 +353,16 @@ fn text_of(index: usize, text: &str, unlink: &impl Fn(&str) -> String) -> String
 /// repo's own `ticket_template` and `pr_template`, which win per file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Templates {
-    pub ticket: String,
+    pub(crate) ticket: String,
     pub pr: PrTemplate,
-    pub repos: BTreeMap<String, RepoTemplates>,
+    pub(crate) repos: BTreeMap<String, RepoTemplates>,
 }
 
 /// A repo's own templates; `None` takes the directory's.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RepoTemplates {
-    pub ticket: Option<String>,
-    pub pr: Option<PrTemplate>,
+pub(crate) struct RepoTemplates {
+    pub(crate) ticket: Option<String>,
+    pub(crate) pr: Option<PrTemplate>,
 }
 
 impl Default for Templates {
@@ -377,7 +381,7 @@ impl Templates {
     /// and the shipped ones when it does not. `repos` gives each repo's
     /// own two paths. A file missing from a directory in use, or a bad
     /// `pr.md`, is refused, naming the file.
-    pub fn load<'a>(
+    pub(crate) fn load<'a>(
         dir: Option<&Path>,
         default_dir: &Path,
         repos: impl IntoIterator<Item = (&'a str, Option<&'a Path>, Option<&'a Path>)>,
@@ -419,14 +423,14 @@ impl Templates {
 
     /// `repo`'s `ticket.md`, or the directory's when it names none or no
     /// repo is given.
-    pub fn ticket(&self, repo: Option<&str>) -> &str {
+    pub(crate) fn ticket(&self, repo: Option<&str>) -> &str {
         repo.and_then(|repo| self.repos.get(repo))
             .and_then(|own| own.ticket.as_deref())
             .unwrap_or(&self.ticket)
     }
 
     /// `repo`'s `pr.md`, or the directory's.
-    pub fn pr(&self, repo: &str) -> &PrTemplate {
+    pub(crate) fn pr(&self, repo: &str) -> &PrTemplate {
         self.repos
             .get(repo)
             .and_then(|own| own.pr.as_ref())
