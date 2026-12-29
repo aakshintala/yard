@@ -1355,13 +1355,15 @@ fn an_ordinary_threads_root_has_no_reply_in_its_swipe_bar_or_menu() {
 #[test]
 fn a_direct_threads_first_message_keeps_reply_and_answers_it() {
     let fake = Arc::new(Fake::console());
-    // At the Mac's 800 points, inside the card's 52-point header, the first message's actions
-    // still show and its Reply answers it.
+    // The working line can push the first message above the viewport in a bottom-anchored
+    // thread. Bring it into view before using its hover actions; Reply must still answer it.
     let mut rt = opened(&fake, WIDE, 90);
     // The list sticks to the bottom on open; a user scrolls up to the first message first.
     let [x, y, w, h] = rect(&rt, "thread-posts");
     rt.wheel(x + w / 2.0, y + h / 2.0, 100_000.0);
     frames(&mut rt, 30);
+    rt.update(|_, tx| tx.scroll_into_view("acts-90-row"));
+    frames(&mut rt, 3);
     hover(&mut rt, "acts-90");
     assert!(has(&rt, "acts-90-reply"), "{:?}", keys(&rt));
     // A press as a user makes it, with no settle first: `tap` settles, and a settle pins a
@@ -1950,10 +1952,21 @@ fn on_the_mac_a_right_click_on_a_post_offers_forward_and_opens_the_picker() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, WIDE, 90);
     let [x, y, w, h] = rect(&rt, "acts-91");
+    rt.secondary_down(x + w / 2.0, y + h / 2.0 - 9.0);
+    rt.secondary_up(x + w / 2.0, y + h / 2.0 - 9.0);
+    frames(&mut rt, 2);
+    assert!(has(&rt, "menu-forward"), "no Forward: {:?}", keys(&rt));
+    let drawing = crate::ui_tests::drawing(&mut rt);
+    let working = drawing
+        .lines()
+        .find(|line| line.starts_with("thread-working "))
+        .unwrap();
+    assert!(working.ends_with("ink=#606060"), "{working}");
+    press(&mut rt, Key::Escape);
+    frames(&mut rt, 2);
     rt.secondary_down(x + w / 2.0, y + h / 2.0);
     rt.secondary_up(x + w / 2.0, y + h / 2.0);
     frames(&mut rt, 2);
-    assert!(has(&rt, "menu-forward"), "no Forward: {:?}", keys(&rt));
     crate::ui_tests::compare(&mut rt, "mac-post-menu");
     crate::ui_tests::tap(&mut rt, "menu-forward");
     frames(&mut rt, 2);

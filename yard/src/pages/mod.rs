@@ -294,6 +294,7 @@ fn one_select(query: &str) -> bool {
     }
     let bytes = q.as_bytes();
     let mut quote = None;
+    let mut ended = false;
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
@@ -305,11 +306,31 @@ fn one_select(query: &str) -> bool {
                     quote = None;
                 }
             }
+        } else if bytes.get(i..i + 2) == Some(b"--") {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        } else if bytes.get(i..i + 2) == Some(b"/*") {
+            i += 2;
+            while i + 1 < bytes.len() && &bytes[i..i + 2] != b"*/" {
+                i += 1;
+            }
+            if i + 1 >= bytes.len() {
+                return true;
+            }
+            i += 2;
+            continue;
+        } else if ended {
+            if !b.is_ascii_whitespace() {
+                return false;
+            }
         } else {
             match b {
                 b'\'' | b'"' | b'`' => quote = Some(b),
                 b'[' => quote = Some(b']'),
-                b';' => return q[i + 1..].trim().is_empty(),
+                b';' => ended = true,
                 _ => (),
             }
         }
@@ -717,6 +738,13 @@ mod tests {
         );
         assert!(one_select("SELECT ';' AS value;"));
         assert!(!one_select("SELECT 1; SELECT 2"));
+    }
+    #[test]
+    fn query_comments_do_not_change_statement_boundaries() {
+        assert!(one_select("SELECT 1 -- don't"));
+        assert!(!one_select("SELECT 1 -- '\n; SELECT 2 -- '"));
+        assert!(one_select("SELECT 1; /* '; SELECT 2 */ -- done"));
+        assert!(!one_select("SELECT 1 /* ' */; SELECT 2"));
     }
     #[test]
     fn limits_and_unknown_properties() {

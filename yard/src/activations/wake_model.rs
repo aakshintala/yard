@@ -330,7 +330,22 @@ pub(super) fn part_choice<'a>(
     }
     let mut models = others
         .iter()
-        .map(|item| cheaper(role, &item.wake_key(), normal));
+        .map(|item| {
+            let key = match item {
+                SweepItem::Post(id) if role.wake_models.topic.is_some() => {
+                    let post = store.post(*id).map_err(failed)?;
+                    if post.topic.is_some() || store.is_root(&post).map_err(failed)? {
+                        Cow::Borrowed("topic")
+                    } else {
+                        item.wake_key()
+                    }
+                }
+                _ => item.wake_key(),
+            };
+            Ok(cheaper(role, &key, normal))
+        })
+        .collect::<Result<Vec<_>, String>>()?
+        .into_iter();
     let Some(Some(first)) = models.next() else {
         return Ok(None);
     };

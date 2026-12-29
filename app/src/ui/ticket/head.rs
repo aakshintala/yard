@@ -33,7 +33,10 @@ pub(super) fn status(d: &Detail, taker: &str) -> (String, Option<String>, Option
     let since = latest(d).map(crate::ui::when);
     match Kind::of(d) {
         Kind::Parked => {
-            let cause = position.strip_prefix("parked: ").unwrap_or(&position).trim_end_matches('.');
+            let cause = position
+                .strip_prefix("parked: ")
+                .unwrap_or(&position)
+                .trim_end_matches('.');
             let cause = if cause.is_empty() {
                 d.park.as_ref().map(|p| p.step.clone()).unwrap_or_default()
             } else {
@@ -41,30 +44,64 @@ pub(super) fn status(d: &Detail, taker: &str) -> (String, Option<String>, Option
             };
             let reason = d.park.as_ref().map(|p| p.reason.trim().to_owned());
             let since = match d.park.as_ref().and_then(|p| p.sweep_wait.as_ref()) {
-                Some(sweep) => Some(format!("Waiting for the sweep at {}. Waiting since {}.",
-                    crate::ui::when(sweep.at), crate::ui::when(sweep.since))),
+                Some(sweep) => Some(format!(
+                    "Waiting for the sweep at {}. Waiting since {}.",
+                    crate::ui::when(sweep.at),
+                    crate::ui::when(sweep.since)
+                )),
                 None => since.map(|s| format!("Since {s}.")),
             };
-            (format!("Parked for {}: {cause}.", home::name(taker)), reason, since)
+            (
+                format!("Parked for {}: {cause}.", home::name(taker)),
+                reason,
+                since,
+            )
         }
         Kind::Running => {
-            let on = d.host.as_deref().map(|h| format!(" on {h}")).unwrap_or_default();
-            (format!("{}{on}", capital(&position)), None, since.map(|s| format!("Started {s}")))
+            let on = d
+                .host
+                .as_deref()
+                .map(|h| format!(" on {h}"))
+                .unwrap_or_default();
+            (
+                format!("{}{on}", capital(&position)),
+                None,
+                since.map(|s| format!("Started {s}")),
+            )
         }
         Kind::Done => {
             if let Some(reason) = close_reason(d) {
-                let when = d.closed_at.map(crate::ui::when).map(|a| format!(" {a}")).unwrap_or_default();
-                let reason = if reason.is_empty() { String::new() } else { format!(": {reason}") };
+                let when = d
+                    .closed_at
+                    .map(crate::ui::when)
+                    .map(|a| format!(" {a}"))
+                    .unwrap_or_default();
+                let reason = if reason.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {reason}")
+                };
                 return (format!("Closed{when}{reason}"), None, None);
             }
-            let rounds = d.review.as_ref().map_or(d.rounds, |r| r.round.max(d.rounds));
+            let rounds = d
+                .review
+                .as_ref()
+                .map_or(d.rounds, |r| r.round.max(d.rounds));
             let at = d.closed_at.or_else(|| latest(d)).map(crate::ui::when);
             let plural = if rounds == 1 { "" } else { "s" };
             let when = at.map(|a| format!(" {a}")).unwrap_or_default();
-            (format!("Merged{when} after {rounds} review round{plural}."), None, None)
+            (
+                format!("Merged{when} after {rounds} review round{plural}."),
+                None,
+                None,
+            )
         }
         Kind::Ready | Kind::Blocked | Kind::Held => {
-            let words = if position.is_empty() { Kind::of(d).word().to_owned() } else { capital(&position) };
+            let words = if position.is_empty() {
+                Kind::of(d).word().to_owned()
+            } else {
+                capital(&position)
+            };
             (words, d.waiting.as_ref().map(|w| w.reason.clone()), None)
         }
     }
@@ -73,29 +110,59 @@ pub(super) fn status(d: &Detail, taker: &str) -> (String, Option<String>, Option
 pub(super) fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
     // 24 point type at 1.2 times its size: body_medium's 21 kept from a 14 point style packs the
     // lines of a wrapped title into 0.875 of the font size.
-    let title = TextStyle { size: 24.0, weight: 650.0, ..k.ty.body_medium }.lh(24.0 * 1.2);
-    let mut out = col()
-        .w_full()
-        .gap(12.0)
-        .child(text(d.title.clone()).font(title).color(k.c.text_base).wrap().key("ticket-title"));
+    let title = TextStyle {
+        size: 24.0,
+        weight: 650.0,
+        ..k.ty.body_medium
+    }
+    .lh(24.0 * 1.2);
+    let mut out = col().w_full().gap(12.0).child(
+        text(d.title.clone())
+            .font(title)
+            .color(k.c.text_base)
+            .wrap()
+            .key("ticket-title"),
+    );
     let kind = Kind::of(d);
     let (sentence, second, after) = status(d, &t.taker);
-    let mut words = col()
-        .grow(1.0)
-        .min_w(120.0)
-        .gap(2.0)
-        .child(text(sentence).font(k.ty.ui_medium).color(k.c.text_base).wrap().key("ticket-status"));
+    let mut words = col().grow(1.0).min_w(120.0).gap(2.0).child(
+        text(sentence)
+            .font(k.ty.ui_medium)
+            .color(k.c.text_base)
+            .wrap()
+            .key("ticket-status"),
+    );
     if let Some(s) = second {
-        let quiet = MarkdownStyle::from_kit(k).body_font(k.ty.small).text(k.c.text_muted);
+        let quiet = MarkdownStyle::from_kit(k)
+            .body_font(k.ty.small)
+            .text(k.c.text_muted);
         let s = links::link(&s, &known(t, d));
-        let s = crate::ui::tables::build_styled(links::drawn(&s), &s, quiet, crate::ui::code::Doc::new(format!("{}-since", t.id)), k);
+        let s = crate::ui::tables::build_styled(
+            links::drawn(&s),
+            &s,
+            quiet,
+            crate::ui::code::Doc::new(format!("{}-since", t.id)),
+            k,
+        );
         let s = crate::ui::theme::select_tree(s, k);
         words = words.child(el().key("ticket-since").w_full().min_w(0.0).child(s));
     }
     if let Some(a) = after {
-        words = words.child(text(a).font(k.ty.small).color(k.c.text_muted).wrap().key("ticket-since-at"));
+        words = words.child(
+            text(a)
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap()
+                .key("ticket-since-at"),
+        );
     }
-    let mut block = row().key("ticket-block").w_full().flex_wrap().gap(10.0).padding(12.0).radius(8.0);
+    let mut block = row()
+        .key("ticket-block")
+        .w_full()
+        .flex_wrap()
+        .gap(10.0)
+        .padding(12.0)
+        .radius(8.0);
     block = block.child(kind.mark(k)).child(words);
     if kind == Kind::Parked {
         block = block
@@ -103,7 +170,9 @@ pub(super) fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
             .border_sides([0.0, 0.0, 0.0, 4.0], k.c.warning.fg)
             .child(
                 row()
-                    .w_full().flex_wrap().gap(6.0)
+                    .w_full()
+                    .flex_wrap()
+                    .gap(6.0)
                     .child(
                         Button::new("Unpark")
                             .variant(ButtonVariant::Contrast)
@@ -154,7 +223,13 @@ pub(super) fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
         );
     }
     if let Some(l) = &t.line {
-        out = out.child(text(l.clone()).font(k.ty.small).color(k.c.text_muted).wrap().key("ticket-line"));
+        out = out.child(
+            text(l.clone())
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap()
+                .key("ticket-line"),
+        );
     }
     // The console's warning on an accepted Stop: one line, in its words, with a close button.
     if let Some(w) = &t.warning {

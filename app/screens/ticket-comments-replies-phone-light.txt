@@ -1,0 +1,45 @@
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "t-1" 68 18 254 12 bg=#e0e0e0 ink=#606060
+ticket-put-shelf "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
+- "Discuss the next step" 16 48 358 29 bg=#e0e0e0 ink=#202020
+ticket-block "" 16 89 358 44 bg=#e0e0e0 ink=#202020
+- "Closed" 51 101 311 20 bg=#e0e0e0 ink=#202020
+ticket-tabs "" 16 133 358 48 bg=#e0e0e0 ink=#202020 label="Ticket"
+ticket-tab-overview "" 16 141 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 26 151 50 12 bg=#e0e0e0 ink=#202020
+ticket-tab-activity "" 90 141 59 32 bg=#e0e0e0 ink=#202020 label="Activity"
+- "Activity" 100 151 39 12 bg=#e0e0e0 ink=#202020
+ticket-tab-decisions "" 153 141 71 32 bg=#e0e0e0 ink=#202020 label="Decisions"
+- "Decisions" 163 151 51 12 bg=#e0e0e0 ink=#202020
+ticket-tab-runs "" 228 141 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
+- "Runs" 238 151 26 12 bg=#e0e0e0 ink=#202020
+ticket-main "" 0 181 390 597 bg=#e0e0e0 ink=#202020
+- "Details" 16 201 56 23 bg=#e0e0e0 ink=#202020
+ticket-facts "" 16 232 358 40 bg=#e0e0e0 ink=#202020
+- "State" 16 241 112 22 bg=#e0e0e0 ink=#606060
+- "Done" 159 241 37 22 bg=#e0e0e0 ink=#202020
+ticket-comments "" 16 300 358 230 bg=#e0e0e0 ink=#202020
+ticket-comments-heading "Comments" 16 300 358 23 bg=#e0e0e0 ink=#202020 label="Comments"
+mark-owner "" 16 351 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 359 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 351 24 20 bg=#e0e0e0 ink=#202020
+- "08:26" 84 355 30 12 bg=#e0e0e0 ink=#808080
+- "First comment" 54 373 320 22 bg=#e0e0e0 ink=#202020
+- "Design" 54 423 43 20 bg=#e0e0e0 ink=#202020
+- "08:27" 103 427 30 12 bg=#e0e0e0 ink=#808080
+- "Reply 1" 54 445 320 22 bg=#e0e0e0 ink=#202020
+phone-shell "" 16 479 358 51 bg=#e0e0e0 ink=#808080
+ticket-comment "" 20 488 302 34 bg=#e0e0e0 ink=#808080
+ticket-comment-send "" 326 482 44 44 bg=#e0e0e0 ink=#a0a0a0 label="Send"
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 72 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 36 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 88 786 72 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 139 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 109 813 29 12 bg=#e0e0e0 ink=#606060
+bar-recent "" 159 786 72 44 bg=#e0e0e0 ink=#606060 label="Recent"
+- "Recent" 177 813 36 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 231 786 72 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 248 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 302 786 72 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 320 813 37 12 bg=#e0e0e0 ink=#606060

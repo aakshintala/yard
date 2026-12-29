@@ -35,25 +35,27 @@ pub(crate) mod tick;
 mod unsure;
 mod view;
 
-pub(super) use view::{at, tick_mark};
-use view::posts;
 #[cfg(test)]
 use view::cut;
+use view::posts;
 pub(crate) use view::view;
+pub(super) use view::{at, tick_mark};
 
 pub(super) use post_link::fade;
 pub(crate) use post_link::open_at;
-pub(crate) use send::{send, send_answer, send_close};
 pub(super) use send::{busy, files, taken};
+pub(crate) use send::{send, send_answer, send_close};
 
 pub(crate) use finder::Find;
 pub(super) use finder::open as find_in;
 use unsure::{Check, Unsure, draft_key, notes_key, unsure_key};
 
-use super::conversation::hm;
 use super::attach::{self, Attached, Target};
+use super::conversation::hm;
+use super::model_pick::{self, Group, Picked};
 use super::{
-    Device, Screen, State, about, cards, conversation, home, image, links, mac_box, post_actions, rich,
+    Device, Screen, State, about, cards, conversation, home, image, links, mac_box, post_actions,
+    rich,
 };
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
@@ -98,6 +100,8 @@ pub(crate) struct Thread {
     pub(crate) sending: bool,
     /// Why the last reply, or Move (`bar/moving.rs`), was not done.
     error: Option<String>,
+    /// The picks being written, which the box shows until each write answers.
+    pending: Picked,
     /// A reply that got no answer, until a read says whether it went through.
     unsure: Option<Unsure>,
     /// Bumped by each read of this thread; an older answer changes nothing.
@@ -291,10 +295,13 @@ pub(super) fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
 /// [`find`] for the screen `uid` only.
 pub(super) fn find_uid(st: &mut State, id: u64, uid: u64) -> Option<&mut Thread> {
     let open = st.nav.entries().to_vec();
-    st.screens.iter_mut().filter(|(i, _)| open.contains(i)).find_map(|(_, s)| match s {
-        Screen::Thread(t) if t.id == id && t.uid == uid => Some(t),
-        _ => None,
-    })
+    st.screens
+        .iter_mut()
+        .filter(|(i, _)| open.contains(i))
+        .find_map(|(_, s)| match s {
+            Screen::Thread(t) if t.id == id && t.uid == uid => Some(t),
+            _ => None,
+        })
 }
 
 /// Reconciles a kept screen with a reply that completed while it was off the stack.
@@ -387,6 +394,7 @@ fn open_with(
         files,
         sending,
         error: None,
+        pending: Picked::default(),
         unsure,
         seq: 0,
         reading: false,
@@ -941,7 +949,11 @@ fn mark_seen(st: &mut State, id: u64) {
             super::recent::written(st, &origin, id, Some((post, mark != 0)));
         }
         let open = find_uid(st, id, uid).is_some();
-        let t = if open { find_uid(st, id, uid) } else { super::places::kept_thread(st, id, uid) };
+        let t = if open {
+            find_uid(st, id, uid)
+        } else {
+            super::places::kept_thread(st, id, uid)
+        };
         let Some(t) = t else { return };
         t.marking = None;
         if answer.is_ok() {
@@ -1078,6 +1090,73 @@ pub(crate) fn words(query: &str) -> Vec<&str> {
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .collect()
+}
+
+/// Writes a pick of the thread's model or effort at once. The box shows it while the write is
+/// out; a write refused or not answered puts the old one back and says why.
+pub(crate) fn pick(st: &mut State, id: u64, group: Group, value: Option<String>) {
+    let Some(origin) = st.kept() else {
+        return;
+    };
+    let Some(t) = find(st, id) else {
+        return;
+    };
+    let sent = value.unwrap_or_else(|| "auto".into());
+    t.pending.set(group, Some(sent.clone()));
+    t.error = None;
+    // With a write out, this pick waits for its answer: two in flight could land in either order.
+    if st.picks_out.insert((id, group), sent.clone()).is_none() {
+        write_pick(st, origin, id, group, sent);
+    }
+}
+
+/// Sends one pick, then the newest one made while it was out. Kept in `State`, not on the
+/// screen, so that leaving the thread drops no pick.
+fn write_pick(st: &mut State, origin: String, id: u64, group: Group, sent: String) {
+    let body = match group {
+        Group::Model => serde_json::json!({ "model": sent }),
+        Group::Effort => serde_json::json!({ "effort": sent }),
+    };
+    let to = origin.clone();
+    #[cfg(test)]
+    {
+        st.pick_writes += 1;
+    }
+    let started = super::run(
+        st,
+        move |fetch: &dyn crate::client::Fetch| client::act(fetch, &to, id, "model", &body),
+        move |st, answer, _| {
+            if answer.is_ok()
+                && let Some(t) = find(st, id)
+                && let Read::Ready(thread) = &mut t.read
+            {
+                match group {
+                    Group::Model => thread.model_pick = Some(sent.clone()),
+                    Group::Effort => thread.effort_pick = Some(sent.clone()),
+                }
+            }
+            // A read already out may say an older pick, even where the next write is refused:
+            // this one takes its place.
+            refresh(st, id);
+            // A newer pick replaces this answer, a refusal included.
+            if let Some(next) = st.picks_out.get(&(id, group)).filter(|n| **n != sent) {
+                let next = next.clone();
+                write_pick(st, origin, id, group, next);
+                return;
+            }
+            st.picks_out.remove(&(id, group));
+            let Some(t) = find(st, id) else {
+                return;
+            };
+            t.pending.set(group, None);
+            if let Err(e) = answer {
+                t.error = Some(e.line());
+            }
+        },
+    );
+    if !started {
+        st.picks_out.remove(&(id, group));
+    }
 }
 
 #[cfg(test)]

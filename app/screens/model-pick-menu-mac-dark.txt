@@ -1,0 +1,131 @@
+home "" 0 28 300 692 bg=#000000 ink=#e0e0e0
+home-title "Yard" 16 40 30 21 bg=#000000 ink=#e0e0e0
+home-health "" 54 44 14 14 bg=#40e080 ink=#000000 label="Yard running"
+side-search "" 16 69 268 32 bg=#404040 ink=#e0e0e0 label="Search"
+- "Search" 28 75 216 20 bg=#404040 ink=#e0e0e0
+- "⌘K" 254 79 18 12 bg=#404040 ink=#c0c0c0
+home-list "" 0 109 300 567 bg=#000000 ink=#e0e0e0
+needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 4"
+- "Inbox" 16 117 251 20 bg=#000000 ink=#e0e0e0
+- "4" 277 121 7 12 bg=#000000 ink=#e0a060
+recent "" 0 145 300 36 bg=#000000 ink=#e0e0e0 label="Recent"
+- "Recent" 16 153 43 20 bg=#000000 ink=#e0e0e0
+- "Channels" 0 181 300 32 bg=#000000 ink=#c0c0c0
+- "General" 48 221 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 225 5 12 bg=#000000 ink=#e0e0e0
+- "Eval" 48 257 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 261 5 12 bg=#000000 ink=#e0e0e0
+- "Identities" 48 293 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 297 5 12 bg=#000000 ink=#e0e0e0
+- "Fiber cutover" 48 329 236 20 bg=#000000 ink=#e0e0e0
+- "Release notes" 48 365 236 20 bg=#000000 ink=#e0e0e0
+- "Flaky tests" 48 401 236 20 bg=#000000 ink=#e0e0e0
+- "Direct" 0 429 300 32 bg=#000000 ink=#c0c0c0
+working-coordinator "" 30 483 11 11 bg=#000000 ink=#40e080
+- "Coordinator" 48 470 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 474 5 12 bg=#000000 ink=#e0e0e0
+idle-surveyor "" 30 521 11 11 bg=#000000 ink=#e0e0e0
+- "Surveyor" 48 508 236 20 bg=#000000 ink=#e0e0e0
+working-flywheel "" 30 559 11 11 bg=#000000 ink=#e060a0
+- "Flywheel" 48 546 236 20 bg=#000000 ink=#e0e0e0
+stuck-switchyard "" 30 597 11 11 bg=#000000 ink=#e0a0a0
+- "Switchyard" 48 584 236 20 bg=#000000 ink=#e0e0e0
+- "Design" 48 622 236 20 bg=#000000 ink=#e0e0e0
+- "Yard" 0 651 300 32 bg=#000000 ink=#c0c0c0
+home-tickets "" 0 683 300 36 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 16 691 249 20 bg=#000000 ink=#e0e0e0
+- "11" 275 695 9 12 bg=#000000 ink=#000000
+home-system "" 0 719 300 36 bg=#000000 ink=#000000 label="System"
+- "System" 16 727 268 20 empty
+side-settings "" 5 676 44 44 bg=#000000 ink=#e0e0e0 label="Settings"
+side-glance "" 49 676 44 44 bg=#000000 ink=#e0e0e0 label="System at a glance"
+main "" 300 28 328 692 bg=#000000 ink=#e0e0e0
+channel "" 301 36 318 676 bg=#000000 ink=#e0e0e0
+- "#General" 317 52 74 21 bg=#000000 ink=#e0e0e0
+channel-counts "2 threads, 1 needs you" 399 56 117 12 bg=#000000 ink=#c0c0c0
+channel-shelf "" 559 40 44 44 bg=#000000 ink=#e0e0e0 label="Shelf"
+channel-list "" 301 89 318 382 bg=#000000 ink=#e0e0e0
+- "2 Dec" 445 199 30 12 bg=#000000 ink=#c0c0c0
+- "Reply" 324 276 29 12 bg=#000000 ink=#000000
+- "Y" 327 231 8 12 bg=#404040 ink=#e0e0e0
+- "Yard" 355 223 28 20 bg=#000000 ink=#e0e0e0
+- "needs you" 397 227 55 12 bg=#202020 ink=#e0a060
+- "12:58" 466 227 28 12 bg=#000000 ink=#c0c0c0
+- "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 247 248 67 bg=#000000 ink=#e0e0e0
+- "Y" 413 324 8 12 bg=#404040 ink=#e0e0e0
+- "2 replies" 431 324 44 12 bg=#000000 ink=#80c0e0
+- "Last reply 13:00" 481 324 82 12 bg=#000000 ink=#c0c0c0
+- "Reply" 324 400 29 12 bg=#000000 ink=#000000
+mark-owner "" 317 358 28 28 bg=#404040 ink=#e0e0e0
+- "Y" 327 366 8 12 bg=#404040 ink=#e0e0e0
+- "You" 355 358 24 20 bg=#000000 ink=#e0e0e0
+- "12:30" 387 362 28 12 bg=#000000 ink=#c0c0c0
+- "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 382 248 45 bg=#000000 ink=#e0e0e0
+tick-70 "" 452 413 8 8 bg=#000000 ink=#80c0e0 label="Picked up by Surveyor, 12:31"
+mark-owner "" 409 435 16 16 bg=#404040 ink=#e0e0e0
+- "Y" 413 437 8 12 bg=#404040 ink=#e0e0e0
+- "1 reply" 431 437 34 12 bg=#000000 ink=#80c0e0
+- "Last reply 12:48" 471 437 83 12 bg=#000000 ink=#c0c0c0
+new-replies "" 335 101 137 24 bg=#000000 ink=#e0e0e0 label="1 unread thread"
+- "1 unread thread" 364 103 96 20 bg=#000000 ink=#e0e0e0
+- "Mark all read" 492 103 81 20 bg=#000000 ink=#e0e0e0
+compose "" 313 475 294 226 bg=#000000 ink=#e0e0e0
+compose-text "" 315 565 290 34 bg=#000000 ink=#c0c0c0
+compose-model "" 480 652 69 24 bg=#000000 ink=#e0e0e0 label="Model: Auto, effort: Auto"
+- "Auto" 492 654 29 20 bg=#000000 ink=#e0e0e0
+compose-send "" 549 642 44 44 bg=#606060 ink=#000000 label="Send"
+rail "" 628 28 472 692 bg=#000000 ink=#e0e0e0
+thread "" 628 36 464 676 bg=#000000 ink=#e0e0e0
+thread-bar "" 628 36 464 52 bg=#000000 ink=#e0e0e0
+thread-heading "Thread" 644 52 58 21 bg=#000000 ink=#e0e0e0
+thread-place "#identities" 710 52 41 20 bg=#000000 ink=#e0e0e0 label="#identities"
+mark-owner "" 765 50 24 24 bg=#404040 ink=#e0e0e0
+- "Y" 773 56 8 12 bg=#404040 ink=#e0e0e0
+- "6" 831 56 7 12 bg=#000000 ink=#e0e0e0
+thread-rail "" 850 40 44 44 bg=#000000 ink=#e0e0e0 label="Thread details"
+thread-more "" 902 40 44 44 bg=#000000 ink=#e0e0e0 label="Thread actions"
+- "Expand" 966 52 46 20 bg=#000000 ink=#e0e0e0
+thread-close "" 1032 40 44 44 bg=#000000 ink=#e0e0e0 label="Close"
+thread-posts "" 628 89 464 447 bg=#000000 ink=#e0e0e0
+thread-top "" 644 236 432 16 bg=#000000 ink=#000000
+- "Wed 2 Dec 2026" 816 264 88 12 bg=#000000 ink=#e0e0e0
+- "Coordinator" 682 292 74 20 bg=#000000 ink=#e0e0e0
+- "11:10" 762 296 24 12 bg=#000000 ink=#c0c0c0
+- "· Sonnet" 791 296 43 12 bg=#000000 ink=#e0e0e0
+- "Reply 1" 682 314 394 22 bg=#000000 ink=#e0e0e0
+- "Reply" 667 363 29 12 bg=#000000 ink=#e0e0e0
+- "Coordinator" 682 355 74 20 bg=#000000 ink=#e0e0e0
+- "11:10" 762 359 24 12 bg=#000000 ink=#c0c0c0
+- "· Opus" 791 359 34 12 bg=#000000 ink=#e0e0e0
+- "Reply 2" 682 377 394 22 under the menu ink=#feffffff
+- "Reply" 667 425 29 12 bg=#000000 ink=#e0e0e0
+- "Coordinator" 682 417 74 20 bg=#000000 ink=#e0e0e0
+- "11:10" 762 421 24 12 bg=#000000 ink=#c0c0c0
+- "· Opus" 791 421 34 12 bg=#000000 ink=#e0e0e0
+- "Reply 3" 682 439 394 22 under the menu ink=#feffffff
+- "Reply" 667 488 29 12 bg=#000000 ink=#e0e0e0
+- "Coordinator" 682 480 74 20 bg=#000000 ink=#e0e0e0
+- "11:10" 762 484 24 12 bg=#000000 ink=#c0c0c0
+- "Reply 4" 682 502 394 22 under the menu ink=#feffffff
+reply "" 646 595 428 51 bg=#000000 ink=#e0e0e0
+reply-model "" 909 656 109 24 under the menu ink=none label="Model: Opus, effort: High"
+- "Opus, High" 921 658 69 20 under the menu ink=#feffffff
+send "" 1018 646 44 44 under the menu ink=none label="Send"
+- "Model" 923 371 33 12 bg=#202020 ink=#c0c0c0
+model-auto "" 911 391 156 28 bg=#202020 ink=#e0e0e0 label="Auto"
+- "Auto" 923 397 29 16 bg=#202020 ink=#e0e0e0
+model-haiku "" 911 419 156 28 bg=#202020 ink=#e0e0e0 label="Haiku"
+- "Haiku" 923 425 35 16 bg=#202020 ink=#e0e0e0
+model-sonnet "" 911 447 156 28 bg=#202020 ink=#e0e0e0 label="Sonnet"
+- "Sonnet" 923 453 43 16 bg=#202020 ink=#e0e0e0
+model-opus "" 911 475 156 28 bg=#202020 ink=#e0e0e0 label="Opus"
+- "Opus" 923 481 32 16 bg=#202020 ink=#e0e0e0
+- "Effort" 923 516 29 12 bg=#202020 ink=#c0c0c0
+effort-auto "" 911 536 156 28 bg=#202020 ink=#e0e0e0 label="Auto"
+- "Auto" 923 542 29 16 bg=#202020 ink=#e0e0e0
+effort-low "" 911 564 156 28 bg=#202020 ink=#e0e0e0 label="Low"
+- "Low" 923 570 26 16 bg=#202020 ink=#e0e0e0
+effort-medium "" 911 592 156 28 bg=#202020 ink=#e0e0e0 label="Medium"
+- "Medium" 923 598 50 16 bg=#202020 ink=#e0e0e0
+effort-high "" 911 620 156 28 bg=#202020 ink=#e0e0e0 label="High"
+- "High" 923 626 28 16 bg=#202020 ink=#e0e0e0
