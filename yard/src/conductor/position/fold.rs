@@ -539,6 +539,9 @@ impl Facts {
                     facts.head = Some(commit.clone());
                 }
                 Event::Built { commit, .. } => {
+                    // A build can write new code even after earlier reviews.
+                    // Unlike a clean merge of main, that code needs review.
+                    facts.clear_reviews();
                     facts.build_refresh_pending = false;
                     facts.answering = None;
                     facts.rerun_unchanged = false;

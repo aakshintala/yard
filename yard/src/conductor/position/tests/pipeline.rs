@@ -1208,6 +1208,34 @@ fn a_placed_rebuild_cannot_merge_on_old_approvals() {
     assert_eq!(walked(Pipeline::default_pipeline(), &events), Step::Review);
 }
 
+/// An answered question sent back to build cannot reuse either old review.
+#[test]
+fn an_answered_rebuild_needs_both_reviews_again() {
+    let mut events = up_to_review(&[]);
+    events.push(parked(Step::Fix, ParkReason::Question));
+    events.push(Event::QuestionAnswered {
+        by: "coordinator".to_string(),
+        then: Some("build".to_string()),
+    });
+    assert_eq!(walked(Pipeline::default_pipeline(), &events), Step::Build);
+    events.push(built("c2"));
+    events.extend(shipped("c2"));
+    assert_eq!(walked(Pipeline::default_pipeline(), &events), Step::Review);
+    for kind in [ReviewKind::Code, ReviewKind::Behaviour] {
+        let mut result = review(kind, &[]);
+        if let Event::Reviewed { commit, .. } = &mut result {
+            *commit = sha("c2");
+        }
+        events.push(result);
+        let expected = if kind == ReviewKind::Code {
+            Step::Review
+        } else {
+            Step::Merge
+        };
+        assert_eq!(walked(Pipeline::default_pipeline(), &events), expected);
+    }
+}
+
 /// t-1037: a pushed ticket whose reviews passed, placed at the fix with
 /// no open finding, runs the fix, told the decision; once a fix has ended
 /// the walk goes on.
