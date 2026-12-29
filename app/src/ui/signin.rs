@@ -56,11 +56,14 @@ pub(crate) struct SignIn {
     /// The owner cancelled a sheet a read opened: reads open none again until the app comes back
     /// to the front, so a read on Home's schedule does not ask every 10 s.
     declined: bool,
+    /// The session ended and none has been given since: no page left now is kept.
+    ended: bool,
 }
 
 /// A write answered 401 `sign_in`: the sheet opens, and `again` runs when it closes. With no
 /// window to show it on, the write is not sent.
 pub(crate) fn refused(st: &mut State, again: Again) {
+    end(st);
     if st.handle.is_none() {
         return again(st, false);
     }
@@ -71,6 +74,32 @@ pub(crate) fn refused(st: &mut State, again: Again) {
         st.signin.failed = None;
         st.signin.added = false;
     }
+}
+
+/// The session has ended: the pages kept from it are dropped, the open ones are emptied, and none
+/// is kept until another is given.
+fn end(st: &mut State) {
+    st.signin.ended = true;
+    st.pages.clear();
+    for (_, screen) in &mut st.screens {
+        if let super::Screen::Channel(c) = screen {
+            c.ended();
+        }
+    }
+}
+
+impl SignIn {
+    pub(super) fn ended(&self) -> bool {
+        self.ended
+    }
+}
+
+/// A session is given, as a sign-in that comes back does.
+#[cfg(test)]
+pub(super) fn given(st: &mut State) {
+    st.signin.signed += 1;
+    st.signin.ended = false;
+    st.signin.open = false;
 }
 
 /// Current session generation: captured when a read starts, and advanced by sign-in or restore.
@@ -93,6 +122,7 @@ pub(crate) fn read_refused(st: &mut State, since: u64) {
         st.signin.reread = true;
         return;
     }
+    end(st);
     if st.signin.declined || st.signin.open {
         return;
     }
@@ -249,6 +279,7 @@ pub(crate) fn restore(st: &mut State) {
     let keychain = st.keychain.clone();
     // Another address, or the same one at launch: a sheet cancelled before asks nothing of it.
     st.signin.declined = false;
+    st.signin.ended = false;
     st.signin.restoring = true;
     let started = super::run(
         st,
@@ -267,6 +298,7 @@ pub(crate) fn restore(st: &mut State) {
             st.signin.restoring = false;
             if restored {
                 st.signin.signed += 1;
+                st.signin.ended = false;
                 st.signin.restored = st.signin.signed;
             }
             // Home's launch reads need the kept token; never start them alongside restore.
@@ -355,6 +387,7 @@ fn landed(st: &mut State, epoch: u64, answer: Result<(), Failed>, tx: &mut Tx) {
     }
     if answer.is_ok() {
         st.signin.signed += 1;
+        st.signin.ended = false;
     }
     if epoch != st.signin.epoch {
         return;
