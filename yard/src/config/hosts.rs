@@ -50,9 +50,12 @@ pub(crate) struct Host {
     /// Free space on the lanes disk, in GB, under which idle worktrees'
     /// build output is cleared before a launch (repos.md section 5).
     /// In effect the threshold is the higher of this and the lanes disk's
-    /// `min_free_gb` (D-438-2). Default 30.
-    #[serde(default = "crate::gauges::default_clear_below_gb")]
-    pub(crate) clear_below_gb: u64,
+    /// `min_free_gb` (D-438-2). Set here, it is the threshold of a host
+    /// with a worker too, in place of the worker's (yardd applies it to each
+    /// heartbeat's reading). Unset: the worker's value, or 30 for a host that
+    /// runs in process. Default none.
+    #[serde(default)]
+    pub(crate) clear_below_gb: Option<u64>,
     /// Optional: whether a running job on this host is given messages
     /// (`docs/design/harness.md` section 2, "The path"). False answers each
     /// `ended`, so a decision or a note reaches the next brief instead.
@@ -124,9 +127,26 @@ impl Host {
             min_avail_mem_pct: self.min_avail_mem_pct,
             max_mem_pressure: self.max_mem_pressure,
             max_cpu_pressure: self.max_cpu_pressure,
-            clear_below_gb: self.clear_below_gb,
+            clear_below_gb: self
+                .clear_below_gb
+                .unwrap_or_else(crate::gauges::default_clear_below_gb),
         }
     }
+}
+
+/// `gauges` as yardd holds them for `host`: its `[hosts.<name>]`
+/// `clear_below_gb` in place of the worker's reading when set, else the
+/// reading as sent (repos.md section 5). Yardd applies it to each heartbeat,
+/// so a reload of `yard.toml` takes effect at the next one.
+pub fn clear_below_applied(
+    config: &Config,
+    host: &str,
+    mut gauges: crate::gauges::Gauges,
+) -> crate::gauges::Gauges {
+    if let Some(set) = config.hosts.get(host).and_then(|h| h.clear_below_gb) {
+        gauges.clear_below_gb = set;
+    }
+    gauges
 }
 
 /// The GitHub API and the two Apps: agents act through one, the review

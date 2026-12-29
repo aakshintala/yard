@@ -16,6 +16,16 @@ pub(crate) struct Pause {
 }
 
 impl Store {
+    /// Store an owner pause with this reason, at the store's current time.
+    /// Call only when the daemon is stopped: it is the store's sole writer.
+    pub fn pause_as_owner(&self, reason: &str) -> Result<(), StoreError> {
+        self.set_pause(&Pause {
+            by: "owner".into(),
+            reason: Some(reason.into()),
+            since: self.now(),
+        })
+    }
+
     /// Store `pause`, replacing any pause stored before.
     pub(crate) fn set_pause(&self, pause: &Pause) -> Result<(), StoreError> {
         self.conn.execute(
