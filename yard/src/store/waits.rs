@@ -400,7 +400,7 @@ impl Store {
     /// Start a run of `yardd` running `version`: end every open row at the
     /// last run's `last_seen_at`, never before the row started, and write
     /// the new run's row with its version, open again each row of a ticket
-    /// waiting on GitHub's checks without a lane (worker.md section 6a), and fire the commitments a new
+    /// waiting on GitHub's checks or at merge without a lane (worker.md section 6a), and fire the commitments a new
     /// run fires (`deploy:done`, `live:`), in one transaction.
     pub(crate) fn start_yardd_run_of(&self, version: &str) -> Result<(), StoreError> {
         self.seen_running.borrow_mut().clear();
@@ -421,11 +421,18 @@ impl Store {
                 .conn
                 .prepare(
                     "SELECT id FROM ticket_waits WHERE ended_at IS NULL
-                     AND holds_lane = 0 AND reason IN (?1, ?2) ORDER BY id",
+                     AND holds_lane = 0 AND (reason IN (?1, ?2) OR (reason = ?3
+                         AND cause IN ('merge_hold', 'overlap', 'hold_over')))
+                     ORDER BY id",
                 )?
-                .query_map([Reason::Ci.name(), Reason::CiQueued.name()], |row| {
-                    row.get(0)
-                })?
+                .query_map(
+                    [
+                        Reason::Ci.name(),
+                        Reason::CiQueued.name(),
+                        Reason::Merge.name(),
+                    ],
+                    |row| row.get(0),
+                )?
                 .collect::<Result<_, _>>()?;
             if let Some((last, _)) = last {
                 self.conn.execute(

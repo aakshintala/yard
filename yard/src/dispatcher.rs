@@ -47,7 +47,7 @@ use serde_json::json;
 use crate::conductor::pipeline::NodeType;
 use crate::conductor::{
     ConductorError, Event, Facts, Outcome, ParkReason, ParkReport, Position, Report, Shape, Step,
-    Wait, place,
+    Wait, overlap_stands, place,
 };
 use crate::config::Config;
 use crate::gauges::Limit;
@@ -56,8 +56,8 @@ use crate::ports::github::{BaseCi, main_counted};
 use crate::ports::job_runner::JobKind;
 use crate::service::{Lanes, ServiceError, Shared, State, holder};
 use crate::store::{
-    BrakeSpend, Caps, EventRow, Reason, RepoSpends, Store, StoreError, Ticket, TicketKind,
-    TicketState, Waiting,
+    BrakeSpend, Caps, EventRow, OpenWait, Reason, RepoSpends, Store, StoreError, Ticket,
+    TicketKind, TicketState, Waiting,
 };
 use crate::types::{TicketId, Timestamp};
 
@@ -107,6 +107,7 @@ pub(crate) use share::{Queue, Share, Shares};
 mod upkeep;
 mod urgent;
 mod watch;
+use admits::waits_at_merge;
 pub use admits::{
     HOST_LOST, LaneUse, admission, admit, forgotten, host_lanes, parked, placed, saved_given_up,
     stopped, takes_lane, unrooted_move,
@@ -128,7 +129,7 @@ pub(crate) use kinds::{KindRule, host_kind, kind_rule};
 pub(crate) use main_fix::{Filed, GREEN_LOOKBACK, MainRun, read_main_run, read_main_run_at};
 pub use passes::{Medians, brake, brake_noting, note_stop, park_here, park_stopped, pass};
 pub(crate) use passes::{admitted_row, take_lane_back, write_wait};
-use passes::{cut_name, stands_down, stop_jobs, sweep_conflict};
+use passes::{cut_name, end_merge_waits, stands_down, stop_jobs, sweep_conflict};
 #[cfg(test)]
 use passes::{median, no_model_notice};
 use reserve::held_from;
@@ -721,6 +722,10 @@ impl Dispatcher {
             .alert_stale_parks(parks.stale_hours, parks.absent_minutes)
         {
             eprintln!("yardd: sending the owner the parks nobody acts on: {error}");
+        }
+        progress.step("pruning stale live roots");
+        if let Err(error) = self.store.prune_live_roots() {
+            eprintln!("yardd: pruning stale live roots: {error}");
         }
         progress.step("deleting old records");
         self.delete_old_saves(now);
