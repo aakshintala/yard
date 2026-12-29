@@ -2,6 +2,9 @@
 //! return (app.md, "A place keeps its thread"). The pages are held in `page_cache`, within its
 //! budget, by [`Spot::key`]. Drafts, attached files and unsure sends are not part of them.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use rune::Tx;
 
 use super::direct::{self, Item};
@@ -31,6 +34,7 @@ pub(super) fn catch_up(
     place: &Place,
     newest: &topics::Page,
     (floor, ceiling): (u64, u64),
+    shown: &AtomicBool,
 ) -> Caught {
     let mut caught = Caught {
         next: newest.next_before,
@@ -48,6 +52,11 @@ pub(super) fn catch_up(
     };
     let until = i64::try_from(until.max(floor)).unwrap_or(i64::MAX);
     while let Some(at) = caught.next.filter(|at| *at > until) {
+        // A page left or hidden makes no more reads: the rest are read on return.
+        if !shown.load(Ordering::Relaxed) {
+            caught.done = false;
+            break;
+        }
         let older: Result<topics::Page, ReadError> = match place {
             Place::Channel(channel, _) => topics::get(fetch, origin, channel, Some(at)),
             Place::Role(role) => crate::client::direct::get(fetch, origin, role, Some(at)),
@@ -61,6 +70,18 @@ pub(super) fn catch_up(
         caught.next = older.next_before;
     }
     caught
+}
+
+/// Tells each page whether it is on screen, for the reads it has under way.
+pub(in crate::ui) fn gate(st: &mut State) {
+    let on = super::unread::drawn(st) && !st.hidden;
+    let top = find(st).map(|c| Arc::clone(&c.shown));
+    for (_, screen) in &st.screens {
+        if let super::super::Screen::Channel(c) = screen {
+            let is_top = top.as_ref().is_some_and(|t| Arc::ptr_eq(t, &c.shown));
+            c.shown.store(on && is_top, Ordering::Relaxed);
+        }
+    }
 }
 
 /// Where a kept page's list is to be put once it is laid out.
@@ -108,6 +129,8 @@ pub(in crate::ui) fn left(pages: &mut Cache, c: &mut Channel, on_stack: bool, se
         c.stored = false;
         return;
     }
+    // A page off the stack is not among those `gate` sees once it is dropped.
+    c.shown.store(false, Ordering::Relaxed);
     if std::mem::replace(&mut c.stored, true) || session != Some(c.session) || !matches!(c.read, Read::Ready) {
         return;
     }

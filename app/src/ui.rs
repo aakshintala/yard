@@ -642,6 +642,7 @@ pub(crate) fn shown(st: &mut State, visible: bool, tx: &mut Tx) {
         notify::refresh(st);
         home::foreground(st);
     }
+    channel::gate(st);
     channel::direct::check(st);
 }
 
@@ -677,6 +678,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= system::retry(st, now, tx);
     changed |= answers::reveal(st, tx);
     changed |= search::tick(st, now, tx);
+    channel::gate(st);
     changed |= channel::uncover(st);
     changed |= channel::dwell(st, now, tx);
     changed |= channel::seek(st, tx);

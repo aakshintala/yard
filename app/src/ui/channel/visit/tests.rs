@@ -6,7 +6,7 @@ use super::super::direct::tests as direct;
 use super::super::tests::{EVAL, channel, many, opened};
 use super::super::{Read, Screen, State, tick, top_shown};
 use crate::fixtures::Fake;
-use crate::ui_tests::{MAC, PHONE, WIDE, has, rect, tap, until};
+use crate::ui_tests::{MAC, PHONE, WIDE, has, read, rect, tap, until};
 
 const OLDER: &str = "/api/topics?work=eval&state=any&order=started&before=6";
 /// An iPad, laid out as an iPhone is.
@@ -225,10 +225,16 @@ fn a_page_trimmed_to_fit_pages_back_with_no_gap() {
 fn a_page_open_while_the_session_ended_keeps_nothing_of_it() {
     let fake = Arc::new(Fake::console());
     let mut rt = eval(&fake, PHONE);
+    let landed = read(&mut rt, |st| st.landed);
     rt.update(|st, _| {
+        // A read is out as the session ends.
+        tick(st);
         crate::ui::signin::refused(st, Box::new(|_, _| {}));
-        crate::ui::signin::given(st);
     });
+    // The open page is emptied, and the read's late answer brings nothing back.
+    until(&mut rt, move |st| st.landed > landed);
+    assert_eq!(channel(&mut rt, |c| c.rows.len()), 0);
+    rt.update(|st, _| crate::ui::signin::given(st));
     leave(&mut rt);
     fake.fail_reads(EVAL, Some(500));
     tap(&mut rt, "channel-eval");
@@ -257,6 +263,40 @@ fn a_failed_refresh_keeps_the_rows_and_retries_and_a_left_page_is_not_read() {
     });
     fresh(&mut rt);
     assert_eq!(asked(&fake, EVAL), reads + 2);
+}
+
+#[test]
+fn a_page_left_while_older_pages_are_read_again_reads_no_more_of_them() {
+    let fake = Arc::new(Fake::console());
+    let all = threads(65, |id, t| t["unread"] = (id == 1).into());
+    let middle = "/api/topics?work=eval&state=any&order=started&before=36";
+    for (url, query) in [
+        (EVAL, "work=eval"),
+        (middle, "work=eval&before=36"),
+        (OLDER, "work=eval&before=6"),
+    ] {
+        fake.serve(url, crate::fixtures::topics::page(&all, query));
+    }
+    let mut rt = opened(&fake, PHONE, "channel-eval");
+    for rows in [60, 65] {
+        rt.update(|st, _| top_shown(st));
+        until(&mut rt, move |st| {
+            st.screens
+                .iter()
+                .any(|(_, s)| matches!(s, Screen::Channel(c) if c.rows.len() == rows))
+        });
+    }
+    leave(&mut rt);
+    let older = asked(&fake, OLDER);
+    fake.hold_reads(middle);
+    back_to_eval(&mut rt);
+    let held = Arc::clone(&fake);
+    until(&mut rt, move |_| held.blocked() == 1);
+    let landed = read(&mut rt, |st| st.landed);
+    leave(&mut rt);
+    fake.release_reads();
+    until(&mut rt, move |st| st.landed > landed);
+    assert_eq!(asked(&fake, OLDER), older);
 }
 
 #[test]

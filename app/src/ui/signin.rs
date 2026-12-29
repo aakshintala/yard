@@ -76,11 +76,16 @@ pub(crate) fn refused(st: &mut State, again: Again) {
     }
 }
 
-/// The session has ended: the pages kept from it are dropped, and none is kept until another is
-/// given.
+/// The session has ended: the pages kept from it are dropped, the open ones are emptied, and none
+/// is kept until another is given.
 fn end(st: &mut State) {
     st.signin.ended = true;
     st.pages.clear();
+    for (_, screen) in &mut st.screens {
+        if let super::Screen::Channel(c) = screen {
+            c.ended();
+        }
+    }
 }
 
 impl SignIn {

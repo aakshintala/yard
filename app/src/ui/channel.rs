@@ -9,6 +9,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use rune::{El, KeyEvent, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, Kit};
@@ -191,6 +192,10 @@ pub(crate) struct Channel {
     recheck: bool,
     /// The session generation its content was read in.
     session: u64,
+    /// A read of a round before this one was asked for in a session that has ended since.
+    ended_round: u64,
+    /// The page is on screen: a read that follows another stops when it is not (`visit::gate`).
+    shown: Arc<AtomicBool>,
     pull_armed: bool,
     pull_busy: bool,
     /// The console its rows were read from: the root's images are read from there.
@@ -266,6 +271,8 @@ impl Channel {
             stored: false,
             recheck: false,
             session: 0,
+            ended_round: 0,
+            shown: Arc::new(AtomicBool::new(true)),
             pull_armed: true,
             pull_busy: false,
             origin: String::new(),
@@ -278,6 +285,35 @@ impl Channel {
             held: false,
             foot: None,
         }
+    }
+
+    /// The session ended: what was read in it goes, and no read asked for in it lands. The
+    /// draft, files and unsure send stay.
+    pub(super) fn ended(&mut self) {
+        self.round += 1;
+        self.ended_round = self.round;
+        self.read = Read::Loading;
+        self.rows.clear();
+        self.messages.clear();
+        self.threads.clear();
+        self.unread_marks.clear();
+        self.next_before = None;
+        self.standing = None;
+        self.count = 0;
+        self.oldest = None;
+        self.whole.clear();
+        self.rects.clear();
+        self.feet.clear();
+        self.dwell.clear();
+        self.seek = None;
+        self.stepped = None;
+        self.all = None;
+        self.restore = None;
+        self.recheck = false;
+        self.fresh = None;
+        self.older = false;
+        self.pull_busy = false;
+        self.relaid();
     }
 
     /// The rows changed: the list is laid out again before it is measured.
@@ -517,6 +553,8 @@ pub(super) fn tick(st: &mut State) -> bool {
     }
 }
 
+pub(super) use visit::gate;
+
 /// Remember a hidden channel and refresh it as soon as it is drawn again.
 pub(super) fn uncover(st: &mut State) -> bool {
     let drawn = unread::drawn(st);
@@ -575,6 +613,7 @@ fn load(st: &mut State, before: Option<i64>) {
     let kept = (before.is_none() && c.recheck)
         .then(|| Some((c.rows.first()?.id, c.rows.last()?.id)))
         .flatten();
+    let shown = Arc::clone(&c.shown);
     // The send this read checks, when there is one.
     let probe = c
         .unsure
@@ -605,7 +644,7 @@ fn load(st: &mut State, before: Option<i64>) {
         }
         proof.session = since;
         if let (Ok(page), Some(kept)) = (&answer, kept) {
-            proof.caught = Some(visit::catch_up(&*fetch, &origin, &asked, page, kept));
+            proof.caught = Some(visit::catch_up(&*fetch, &origin, &asked, page, kept, &shown));
         }
         handle.update(move |st, _| landed(st, &asked, before, round, answer, proof));
     });
@@ -649,6 +688,9 @@ fn landed(
         }
         return;
     };
+    if round < c.ended_round {
+        return;
+    }
     let mut sent = false;
     if before.is_none() {
         // A read superseded by a newer one is out of date, and may predate a thread just sent.
