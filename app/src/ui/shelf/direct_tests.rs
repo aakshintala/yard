@@ -56,8 +56,16 @@ fn a_roles_page_opens_its_shelf_a_file_from_it_and_back_returns() {
         crate::ui::thread::tests::with_files(&fake);
         fake.file(3, &png());
         let mut rt = shelf(&fake, size, "design");
-        assert!(has(&rt, "shelf-row-21") && has(&rt, "shelf-row-22"), "{:?}", texts(&rt));
-        assert!(fake.asked().iter().any(|u| u.ends_with("/api/direct/design/shelf")));
+        assert!(
+            has(&rt, "shelf-row-21") && has(&rt, "shelf-row-22"),
+            "{:?}",
+            texts(&rt)
+        );
+        assert!(
+            fake.asked()
+                .iter()
+                .any(|u| u.ends_with("/api/direct/design/shelf"))
+        );
         compare(&mut rt, drawing);
         rt.click("shelf-row-22");
         until(&mut rt, |st| matches!(st.top(), Screen::Image(_)));
@@ -76,7 +84,9 @@ fn a_roles_empty_shelf_says_so() {
         let fake = Arc::new(Fake::console());
         let rt = shelf(&fake, size, "flywheel");
         assert!(
-            texts(&rt).iter().any(|t| t.starts_with("Nothing is on this shelf.")),
+            texts(&rt)
+                .iter()
+                .any(|t| t.starts_with("Nothing is on this shelf.")),
             "{size:?}: {:?}",
             texts(&rt)
         );
@@ -101,7 +111,11 @@ fn a_roles_shelf_draws_its_tickets_and_its_menu_writes_read_it_again() {
         }]);
     });
     let mut rt = shelf(&fake, WIDE, "design");
-    assert!(texts(&rt).contains(&"Tickets".to_owned()), "{:?}", texts(&rt));
+    assert!(
+        texts(&rt).contains(&"Tickets".to_owned()),
+        "{:?}",
+        texts(&rt)
+    );
     assert!(has(&rt, "shelf-row-23"));
 
     rt.click("shelf-more-22");
@@ -113,8 +127,13 @@ fn a_roles_shelf_draws_its_tickets_and_its_menu_writes_read_it_again() {
         s["items"] = json!([]);
     });
     rt.click("shelf-pin");
-    assert_eq!(wrote(&mut rt, &fake, "/api/shelf/22/pin"), [(Method::Json, json!({"pinned": true}))]);
-    until(&mut rt, |st| sections(st).is_some_and(|[p, _, _]| p == [21, 22]));
+    assert_eq!(
+        wrote(&mut rt, &fake, "/api/shelf/22/pin"),
+        [(Method::Json, json!({"pinned": true}))]
+    );
+    until(&mut rt, |st| {
+        sections(st).is_some_and(|[p, _, _]| p == [21, 22])
+    });
     frames(&mut rt, 2);
 
     rt.click("shelf-more-21");
@@ -125,8 +144,13 @@ fn a_roles_shelf_draws_its_tickets_and_its_menu_writes_read_it_again() {
         s["items"] = json!([link]);
     });
     rt.click("shelf-pin");
-    assert_eq!(wrote(&mut rt, &fake, "/api/shelf/21/pin"), [(Method::Json, json!({"pinned": false}))]);
-    until(&mut rt, |st| sections(st).is_some_and(|[p, _, i]| p == [22] && i == [21]));
+    assert_eq!(
+        wrote(&mut rt, &fake, "/api/shelf/21/pin"),
+        [(Method::Json, json!({"pinned": false}))]
+    );
+    until(&mut rt, |st| {
+        sections(st).is_some_and(|[p, _, i]| p == [22] && i == [21])
+    });
     frames(&mut rt, 2);
 
     rt.click("shelf-more-23");
@@ -136,7 +160,9 @@ fn a_roles_shelf_draws_its_tickets_and_its_menu_writes_read_it_again() {
     let removed = wrote(&mut rt, &fake, "/api/shelf/23");
     assert_eq!(removed.len(), 1);
     assert_eq!(removed[0].0, Method::Delete);
-    until(&mut rt, |st| sections(st).is_some_and(|[_, t, _]| t.is_empty()));
+    until(&mut rt, |st| {
+        sections(st).is_some_and(|[_, t, _]| t.is_empty())
+    });
     frames(&mut rt, 2);
     assert!(!has(&rt, "shelf-row-23"), "the removed ticket is gone");
 }
@@ -176,12 +202,18 @@ fn from_a_channel_the_picker_starts_with_it_and_lists_direct_conversations_after
     let groups = ask_from(&mut rt);
     assert_eq!(groups.len(), 2);
     assert_eq!((groups[0].0, groups[1].0), ("Channels", "Direct"));
-    assert_eq!(groups[0].1[..2], ["shelf-to-identities", "shelf-to-general"]);
+    assert_eq!(
+        groups[0].1[..2],
+        ["shelf-to-identities", "shelf-to-general"]
+    );
     let roles = &groups[1].1;
     assert!(roles.contains(&"shelf-to-@design".to_owned()), "{roles:?}");
     assert!(roles.is_sorted(), "{roles:?}");
     enter(&mut rt);
-    assert_eq!(wrote(&mut rt, &fake, "/api/works/identities/shelf"), ticket_put());
+    assert_eq!(
+        wrote(&mut rt, &fake, "/api/works/identities/shelf"),
+        ticket_put()
+    );
 }
 
 #[test]
@@ -194,7 +226,10 @@ fn from_a_direct_conversation_the_picker_starts_with_its_role() {
     assert!(groups[0].1[1..].is_sorted(), "{:?}", groups[0].1);
     assert_eq!(groups[1].1[0], "shelf-to-general");
     enter(&mut rt);
-    assert_eq!(wrote(&mut rt, &fake, "/api/direct/flywheel/shelf"), ticket_put());
+    assert_eq!(
+        wrote(&mut rt, &fake, "/api/direct/flywheel/shelf"),
+        ticket_put()
+    );
 }
 
 /// The picker's rows as drawn, top first.
@@ -221,13 +256,26 @@ fn a_search_keeps_the_direct_first_order_and_return_picks_the_first_match() {
     frames(&mut rt, 2);
     let rows = drawn_rows(&rt);
     let unfiltered: Vec<String> = groups.into_iter().flat_map(|(_, rows)| rows).collect();
-    let kept: Vec<&String> = unfiltered.iter().filter(|key| rows.contains(*key)).collect();
+    let kept: Vec<&String> = unfiltered
+        .iter()
+        .filter(|key| rows.contains(*key))
+        .collect();
     assert_eq!(rows.iter().collect::<Vec<_>>(), kept);
     // Direct's matches, the current role before one that sorts ahead of it, then a channel.
-    assert_eq!(rows[..2], ["shelf-to-@surveyor", "shelf-to-@flywheel"], "{rows:?}");
-    assert!(rows.iter().any(|key| !key.starts_with("shelf-to-@")), "{rows:?}");
+    assert_eq!(
+        rows[..2],
+        ["shelf-to-@surveyor", "shelf-to-@flywheel"],
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().any(|key| !key.starts_with("shelf-to-@")),
+        "{rows:?}"
+    );
     enter(&mut rt);
-    assert_eq!(wrote(&mut rt, &fake, "/api/direct/surveyor/shelf"), ticket_put());
+    assert_eq!(
+        wrote(&mut rt, &fake, "/api/direct/surveyor/shelf"),
+        ticket_put()
+    );
 }
 
 #[test]
@@ -237,7 +285,11 @@ fn from_a_retired_roles_page_the_picker_moves_no_row_and_does_not_offer_it() {
     let groups = ask_from(&mut rt);
     assert_eq!((groups[0].0, groups[1].0), ("Channels", "Direct"));
     assert_eq!(groups[0].1[0], "shelf-to-general");
-    assert!(!groups[1].1.contains(&"shelf-to-@archivist".to_owned()), "{:?}", groups[1].1);
+    assert!(
+        !groups[1].1.contains(&"shelf-to-@archivist".to_owned()),
+        "{:?}",
+        groups[1].1
+    );
     assert!(groups[1].1.is_sorted(), "{:?}", groups[1].1);
     enter(&mut rt);
     assert_eq!(wrote(&mut rt, &fake, "/api/general/shelf"), ticket_put());
@@ -245,7 +297,10 @@ fn from_a_retired_roles_page_the_picker_moves_no_row_and_does_not_offer_it() {
 
 #[test]
 fn a_tickets_direct_row_opens_the_roles_page_and_a_retired_roles_does_not() {
-    for (size, drawing) in [(PHONE, "ticket-direct-shelf-phone"), (WIDE, "ticket-direct-shelf-mac")] {
+    for (size, drawing) in [
+        (PHONE, "ticket-direct-shelf-phone"),
+        (WIDE, "ticket-direct-shelf-mac"),
+    ] {
         let fake = Arc::new(Fake::console());
         let mut detail: Value =
             serde_json::from_str(crate::fixtures::tickets::serve("/api/tickets/t-44").unwrap())
@@ -257,9 +312,10 @@ fn a_tickets_direct_row_opens_the_roles_page_and_a_retired_roles_does_not() {
         fake.serve("/api/tickets/t-44", detail.to_string());
         let mut rt = home(&fake, size);
         rt.update(|st, _| crate::ui::ticket::open(st, "t-44".into()));
-        until(&mut rt, |st| {
-            matches!(st.top(), Screen::Ticket(t) if !matches!(t.read, crate::ui::ticket::Read::Loading))
-        });
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Ticket(t) if !matches!(t.read, crate::ui::ticket::Read::Loading)),
+        );
         frames(&mut rt, 2);
         // The rows are under the page's foot on the iPhone.
         let at = crate::ui_tests::rect(&rt, "ticket-shelf-@archivist");
@@ -279,10 +335,14 @@ fn a_tickets_direct_row_opens_the_roles_page_and_a_retired_roles_does_not() {
         compare(&mut rt, drawing);
         rt.click("ticket-shelf-@archivist");
         frames(&mut rt, 4);
-        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Ticket(_))), "{size:?}: no press");
+        assert!(
+            read(&mut rt, |st| matches!(st.top(), Screen::Ticket(_))),
+            "{size:?}: no press"
+        );
         rt.click("ticket-shelf-@design");
-        until(&mut rt, |st| {
-            matches!(st.top(), Screen::Channel(c) if c.place == Place::Role("design".into()))
-        });
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Channel(c) if c.place == Place::Role("design".into())),
+        );
     }
 }

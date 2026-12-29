@@ -35,26 +35,27 @@ pub(crate) mod tick;
 mod unsure;
 mod view;
 
-pub(super) use view::{at, tick_mark};
-use view::posts;
 #[cfg(test)]
 use view::cut;
+use view::posts;
 pub(crate) use view::view;
+pub(super) use view::{at, tick_mark};
 
 pub(super) use post_link::fade;
 pub(crate) use post_link::open_at;
-pub(crate) use send::{send, send_answer, send_close};
 pub(super) use send::{busy, files, taken};
+pub(crate) use send::{send, send_answer, send_close};
 
 pub(crate) use finder::Find;
 pub(super) use finder::open as find_in;
 use unsure::{Check, Unsure, draft_key, notes_key, unsure_key};
 
-use super::conversation::hm;
 use super::attach::{self, Attached, Target};
+use super::conversation::hm;
 use super::model_pick::{self, Group, Picked};
 use super::{
-    Device, Screen, State, about, cards, conversation, home, image, links, mac_box, post_actions, rich,
+    Device, Screen, State, about, cards, conversation, home, image, links, mac_box, post_actions,
+    rich,
 };
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
@@ -296,10 +297,13 @@ pub(super) fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
 /// [`find`] for the screen `uid` only.
 pub(super) fn find_uid(st: &mut State, id: u64, uid: u64) -> Option<&mut Thread> {
     let open = st.nav.entries().to_vec();
-    st.screens.iter_mut().filter(|(i, _)| open.contains(i)).find_map(|(_, s)| match s {
-        Screen::Thread(t) if t.id == id && t.uid == uid => Some(t),
-        _ => None,
-    })
+    st.screens
+        .iter_mut()
+        .filter(|(i, _)| open.contains(i))
+        .find_map(|(_, s)| match s {
+            Screen::Thread(t) if t.id == id && t.uid == uid => Some(t),
+            _ => None,
+        })
 }
 
 /// Reconciles a kept screen with a reply that completed while it was off the stack.
@@ -947,7 +951,11 @@ fn mark_seen(st: &mut State, id: u64) {
             super::recent::written(st, &origin, id, Some((post, mark != 0)));
         }
         let open = find_uid(st, id, uid).is_some();
-        let t = if open { find_uid(st, id, uid) } else { super::places::kept_thread(st, id, uid) };
+        let t = if open {
+            find_uid(st, id, uid)
+        } else {
+            super::places::kept_thread(st, id, uid)
+        };
         let Some(t) = t else { return };
         t.marking = None;
         if answer.is_ok() {

@@ -8,10 +8,10 @@ use rune::{El, Tx};
 use rune_kit::{Button, ButtonVariant, Kit, Menu, MenuItem};
 use serde_json::{Value, json};
 
-use crate::ui::thread::{Read, Thread, find, refresh};
 use crate::client::Method;
 use crate::client::picture::{self, WriteError};
 use crate::client::thread as client;
+use crate::ui::thread::{Read, Thread, find, refresh};
 use crate::ui::{Screen, State, home};
 
 const MENU: &str = "thread-move-menu";
@@ -23,7 +23,11 @@ pub(super) fn control(t: &Thread, thread: &client::Thread, k: &Kit) -> Option<El
     let button = Button::new("Move")
         .variant(ButtonVariant::Ghost)
         .on_press(move |st: &mut State| {
-            st.thread_move = if st.thread_move == Some(id) { None } else { Some(id) };
+            st.thread_move = if st.thread_move == Some(id) {
+                None
+            } else {
+                Some(id)
+            };
         })
         .build(k)
         .key("thread-move");
@@ -87,7 +91,10 @@ fn place(st: &mut State, id: u64, body: Value) {
 
 fn done(st: &mut State, id: u64, answer: Result<(), WriteError>) {
     if let Some(t) = find(st, id) {
-        t.error = answer.as_ref().err().map(|e| format!("Not moved: {}", e.line()));
+        t.error = answer
+            .as_ref()
+            .err()
+            .map(|e| format!("Not moved: {}", e.line()));
     }
     if answer.is_ok() {
         refresh(st, id);
