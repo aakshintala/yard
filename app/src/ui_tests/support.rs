@@ -752,6 +752,18 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         })
         .map(|(at, e)| (at, e.rect))
         .collect();
+    // The model menu floats over the thread or the box. What it covers whole is its own pixels,
+    // and what it covers in part, or shades, is its edge and shadow, which differ with the host's
+    // rasteriser.
+    let model_menu = all
+        .iter()
+        .position(|e| {
+            matches!(
+                e.key.as_deref(),
+                Some("reply-model-menu-menu" | "compose-model-menu-menu")
+            )
+        })
+        .map(|at| (at, all[at].rect));
     // The bar floats over the page: an element drawn before it and reaching into it has the
     // bar's pixels at that place, the bar's glyphs, which differ with the host's fonts.
     let bar = all
@@ -808,14 +820,29 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
             let [x, y, w, h] = e.rect;
             i < at && x < bx + bw && x + w > bx && y < by + bh && y + h > by
         });
+        let [x, y, bw, bh] = e.rect;
+        let in_menu = model_menu.is_some_and(|(at, [mx, my, mw, mh])| {
+            i < at && x >= mx && y >= my && x + bw <= mx + mw && y + bh <= my + mh
+        });
         if key.is_none()
-            && covers.iter().any(|&(at, [x0, y0, x1, y1])| {
-                let [x, y, w, h] = e.rect;
-                i < at && x >= x0 && y >= y0 && x + w <= x1 && y + h <= y1
-            })
+            && (in_menu
+                || covers.iter().any(|&(at, [x0, y0, x1, y1])| {
+                    i < at && x >= x0 && y >= y0 && x + bw <= x1 && y + bh <= y1
+                }))
         {
             continue;
         }
+        // Texts and controls, not the panes behind the menu, which are mostly clear of it.
+        let under_menu = (text.is_some() || bh <= 44.0)
+            && model_menu.is_some_and(|(at, [mx, my, mw, mh])| {
+                let near = [
+                    mx - SHADOW,
+                    my - SHADOW,
+                    mw + 2.0 * SHADOW,
+                    mh + 2.0 * SHADOW,
+                ];
+                i < at && overlap(e.rect, near).is_some()
+            });
         // The destination picker's shadow falls under its foot. The pixels of a text there are a
         // gradient, whose most common shade differs with the host's rasteriser.
         let under_shadow = text.is_some()
@@ -887,7 +914,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
                 "under the header".to_owned()
             } else if under_bar {
                 "under the bar".to_owned()
-            } else if top_sliver || sliver || under_shadow || picker_tips {
+            } else if top_sliver || sliver || under_shadow || picker_tips || under_menu {
                 // The text's own colour stands for the ink that is not sampled.
                 format!(
                     "{} ink={}",
@@ -897,6 +924,8 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
                         "cut by the foot"
                     } else if under_shadow {
                         "under the shadow"
+                    } else if under_menu {
+                        "under the menu"
                     } else {
                         "under the picker"
                     },

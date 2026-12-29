@@ -92,25 +92,25 @@ thread-top "" 644 254 432 16 bg=#e0e0e0 ink=#e0e0e0
 - "Coordinator" 682 310 74 20 bg=#e0e0e0 ink=#202020
 - "11:10" 762 314 24 12 bg=#e0e0e0 ink=#808080
 - "· Sonnet" 791 314 43 12 bg=#e0e0e0 ink=#606060
-- "Reply 1" 682 332 394 22 bg=#e0e0e0 ink=#202020
+- "Reply 1" 682 332 394 22 under the menu ink=#1a1c1fff
 - "Reply" 667 378 29 12 bg=#e0e0e0 ink=#202020
 - "Coordinator" 682 367 74 20 bg=#e0e0e0 ink=#202020
 - "11:10" 762 371 24 12 bg=#e0e0e0 ink=#808080
 - "· Opus" 791 371 34 12 bg=#e0e0e0 ink=#606060
-- "Reply 2" 682 389 394 22 bg=#e0e0e0 ink=#202020
+- "Reply 2" 682 389 394 22 under the menu ink=#1a1c1fff
 - "Reply" 667 434 29 12 bg=#e0e0e0 ink=#202020
 - "Coordinator" 682 423 74 20 bg=#e0e0e0 ink=#202020
 - "11:10" 762 427 24 12 bg=#e0e0e0 ink=#808080
 - "· Opus" 791 427 34 12 bg=#e0e0e0 ink=#606060
-- "Reply 3" 682 445 394 22 bg=#e0e0e0 ink=#202020
+- "Reply 3" 682 445 394 22 under the menu ink=#1a1c1fff
 - "Reply" 667 491 29 12 bg=#e0e0e0 ink=#202020
 - "Coordinator" 682 480 74 20 bg=#e0e0e0 ink=#202020
 - "11:10" 762 484 24 12 bg=#e0e0e0 ink=#808080
-- "Reply 4" 682 502 394 22 bg=#e0e0e0 ink=#202020
+- "Reply 4" 682 502 394 22 under the menu ink=#1a1c1fff
 reply "" 646 595 428 51 bg=#e0e0e0 ink=#202020
-reply-model "" 909 656 109 24 bg=#e0e0e0 ink=#202020 label="Model: Opus, effort: High"
-- "Opus, High" 921 658 69 20 bg=#e0e0e0 ink=#202020
-send "" 1018 646 44 44 bg=#e0e0e0 ink=#8080a0 label="Send"
+reply-model "" 909 656 109 24 under the menu ink=none label="Model: Opus, effort: High"
+- "Opus, High" 921 658 69 20 under the menu ink=#1a1c1fff
+send "" 1018 646 44 44 under the menu ink=none label="Send"
 - "Model" 923 371 33 12 bg=#e0e0e0 ink=#808080
 model-auto "" 911 391 156 28 bg=#e0e0e0 ink=#202020 label="Auto"
 - "Auto" 923 397 29 16 bg=#e0e0e0 ink=#202020
