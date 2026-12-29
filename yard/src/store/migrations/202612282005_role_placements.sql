@@ -14,10 +14,16 @@ CREATE TABLE activation_placements (
     host TEXT NOT NULL,
     generation INTEGER NOT NULL CHECK (generation > 0)
 ) STRICT;
--- Existing subjects remain on the local machine, even after config changes.
+-- Resolve historical post activations to their thread root, just as new work
+-- does. Non-thread posts and absent subjects have no saved thread placement.
 INSERT INTO role_placements (role, subject, host, generation)
-SELECT DISTINCT role, 'topic:' || subject_id, (SELECT host FROM activation_host), 1
-FROM activations WHERE subject_kind IN ('topic', 'post');
+SELECT DISTINCT a.role, 'topic:' || COALESCE(p.topic, p.id),
+       (SELECT host FROM activation_host), 1
+FROM activations a
+JOIN posts p ON p.id = CAST(a.subject_id AS INTEGER)
+WHERE a.subject_kind IN ('topic', 'post')
+  AND (p.topic IS NOT NULL OR p.kind = 'question'
+       OR EXISTS (SELECT 1 FROM topic_roots WHERE root = p.id));
 INSERT INTO activation_placements (activation, host, generation)
 SELECT id, (SELECT host FROM activation_host), 1 FROM activations;
 CREATE TABLE role_routes (

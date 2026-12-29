@@ -40,6 +40,87 @@ fn thread(store: &Store) -> Subject {
 }
 
 #[test]
+fn migration_preserves_reply_threads_without_inventing_non_thread_placements() {
+    let (template, _) = setup();
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    let migrations = super::super::MIGRATIONS;
+    let index = migrations
+        .iter()
+        .position(|(name, _)| *name == "202612282005_role_placements")
+        .unwrap();
+    for (_, sql) in &migrations[..index] {
+        conn.execute_batch(sql).unwrap();
+    }
+    // The role's only historical activation on thread 10 is on reply 11.
+    // Question 13 is a legacy root without a topic_roots row; post 12 is
+    // not a thread. Old rows without a subject must not break the upgrade.
+    conn.execute_batch(
+        "UPDATE activation_host SET host = 'original-local';
+         INSERT INTO posts (id, at, sender, addressee, kind, body) VALUES
+             (10, 1, 'owner', 'flywheel', 'post', 'Thread'),
+             (12, 1, 'yardd', 'flywheel', 'alert', 'Not a thread'),
+             (13, 1, 'owner', 'flywheel', 'question', '{}'),
+             (14, 1, 'owner', 'flywheel', 'post', 'Another thread');
+         INSERT INTO topic_roots (root) VALUES (10), (14);
+         INSERT INTO posts (id, at, sender, addressee, kind, body, reply_to, topic)
+             VALUES (11, 2, 'owner', 'all', 'post', 'Reply', 10, 10);
+         INSERT INTO activations (id, role, subject_kind, subject_id, state, end_reason, queued_at)
+             VALUES (1, 'flywheel', 'post', '11', 'ended', 'stopped', 1),
+                    (2, 'flywheel', 'post', '12', 'ended', 'stopped', 1),
+                    (3, 'flywheel', 'post', NULL, 'ended', 'stopped', 1),
+                    (4, 'flywheel', 'topic', NULL, 'ended', 'stopped', 1),
+                    (5, 'flywheel', 'post', '13', 'ended', 'stopped', 1),
+                    (6, 'flywheel', 'topic', '14', 'ended', 'stopped', 1);",
+    )
+    .unwrap();
+    conn.execute_batch(migrations[index].1).unwrap();
+    let mut store = Store::bare(conn, template.clock.clone()).unwrap();
+    // No placement is created for a reply id, a non-thread post or a NULL
+    // subject. The migration keeps exactly the three actual thread roots.
+    let subjects: Vec<String> = store
+        .conn
+        .prepare("SELECT subject FROM role_placements ORDER BY subject")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(subjects, ["topic:10", "topic:13", "topic:14"]);
+    let mut routing = template.routing.clone();
+    routing.role_host = "new-local".into();
+    routing
+        .role_hosts
+        .insert("flywheel".into(), "new-local".into());
+    store.set_routing(routing).unwrap();
+    for subject in ["topic:10", "post:13", "topic:14"] {
+        let returning = store
+            .start_activation("flywheel", Subject::parse(subject).unwrap(), "owner")
+            .unwrap();
+        assert_eq!(
+            store.activation_placement(returning.id).unwrap(),
+            Placement {
+                host: "original-local".into(),
+                generation: 1,
+            }
+        );
+    }
+    let non_thread = store
+        .start_activation("flywheel", Subject::parse("post:12").unwrap(), "owner")
+        .unwrap();
+    assert_eq!(
+        store.activation_placement(non_thread.id).unwrap().host,
+        "new-local"
+    );
+    for id in 1..=6 {
+        assert_eq!(
+            store.activation_placement(id).unwrap().host,
+            "original-local"
+        );
+    }
+}
+
+#[test]
 fn reload_preserves_queued_and_returning_subjects_but_changes_new_work() {
     let (mut store, _) = setup();
     let subject = thread(&store);
