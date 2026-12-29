@@ -11,7 +11,7 @@ use super::super::{Read, Thread, open_at, refresh};
 use super::{NO_SUMMARY, ROW, WAITING};
 use crate::fixtures::Fake;
 use crate::ui::{Screen, State};
-use crate::ui_tests::{KEPT, MAC, NOW, PHONE, compare, has, rect, tap, texts, until};
+use crate::ui_tests::{KEPT, MAC, NOW, PHONE, compare, has, header_space, rect, tap, texts, until};
 
 /// The stand-up of the console's fixtures, and the id the built threads take too.
 const ID: u64 = 9;
@@ -266,6 +266,19 @@ fn scrolled_up_to_the_head_older_replies_show_under_it() {
         rt.wheel(x + w / 2.0, y + h / 2.0, 100_000.0);
         settle(&mut rt);
         at_head(&rt, "post-11");
+    }
+}
+
+#[test]
+fn a_reply_under_the_summary_on_the_same_day_keeps_the_later_post_space_of_16() {
+    // The summary is drawn in its own part and the window after it; the window's first post is
+    // no day's first, so it gets 16 points like any later post, not the 10 a day line's first gets.
+    let name = crate::ui::home::name("design");
+    for size in [PHONE, MAC] {
+        let fake = served(standup(summarised(1), Some((11, false)), false));
+        let rt = open(&fake, size);
+        assert!(has(&rt, "post-20"), "the reply under the summary is on the screen");
+        assert_eq!(header_space(&rt, &name, 20), 16.0, "{:?}", texts(&rt));
     }
 }
 

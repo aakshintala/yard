@@ -63,8 +63,6 @@ use crate::client::thread::{self as client, Post};
 
 /// Posts shown at once, and revealed per reach of the top (D-299-1).
 pub(crate) const WINDOW: usize = 100;
-/// Posts by one writer this close together show the mark and name once (Amendment (7)).
-const GROUP_MS: i64 = 5 * 60 * 1000;
 /// A body longer than this shows its first part and "Show more" (Amendment (2)).
 const LONG: usize = 2000;
 /// How far above the bottom the view must stand to count as reading back.
