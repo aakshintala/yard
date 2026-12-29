@@ -402,6 +402,19 @@ impl Conductor<'_> {
                     self.git.take_main(worktree, &generated_paths)?;
                 }
                 let brief = self.with_answered_park(ticket.id, facts, brief)?;
+                // The worktree is mid-merge, so git cannot tell the job what
+                // yard's check and review records say about the original head.
+                let checked = if facts.checked.as_ref() == Some(head) {
+                    "The pre-merge head passed yard's check."
+                } else {
+                    "The pre-merge head has not passed yard's check."
+                };
+                let reviewed = if facts.reviewed.is_empty() {
+                    "No reviews are recorded since the last review reset."
+                } else {
+                    "Reviews are recorded since the last review reset; do not use the unfinished-work exception."
+                };
+                let brief = format!("{brief}\n\n## The pre-merge branch\n\n{checked} {reviewed}");
                 let spec = JobSpec {
                     edit: false,
                     models: None,

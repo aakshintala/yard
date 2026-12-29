@@ -69,14 +69,12 @@ fn build_refresh_conflict_is_repaired_before_the_build() {
         },
     );
 
-    // The repair reports a branch-owned unfinished test, but commits the merge
-    // successfully so the build can finish it. The brief test covers when a
-    // real repair is allowed to make that report.
-    world.jobs.script_text(
-        JobKind::Fix,
-        JobState::Succeeded,
-        JobOutput::None,
-        "unfinished branch test widget_holds_three failed before the merge",
+    // The first check actually fails a branch test, while main passes it.
+    // The repair's merge must survive through the build and check repair.
+    world.jobs.script(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&["widgets::holds_three"], &[]),
     );
     let report = world.run(ticket);
     assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
@@ -93,13 +91,26 @@ fn build_refresh_conflict_is_repaired_before_the_build() {
     let start = sha(events[baseline].payload["head"].as_str().unwrap());
     let parents = world.git.parents(&world.worktree(ticket), &start).unwrap();
     assert!(parents.contains(&sha("blocker-merge")), "{parents:?}");
+    let repair_job = jobs_of(&world, JobKind::Fix);
+    assert!(
+        repair_job[0]
+            .brief
+            .contains("The pre-merge head has not passed yard's check.")
+    );
+    assert!(
+        repair_job[0]
+            .brief
+            .contains("No reviews are recorded since the last review reset.")
+    );
+    assert!(events.iter().any(|event| event.name == "check.failed"));
+    assert!(events.iter().any(|event| event.name == "check.repaired"));
     assert_eq!(
         world
             .job_kinds()
             .iter()
             .filter(|kind| **kind == JobKind::Build)
             .count(),
-        1
+        2
     );
 }
 

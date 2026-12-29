@@ -447,6 +447,8 @@ fn the_merge_brief_runs_the_check_and_the_touched_files_tests() {
     assert!(!brief.contains("until it passes"));
     assert!(!brief.contains("committed and the check passes."));
     assert!(brief.contains("this branch has not yet passed its check"));
+    assert!(brief.contains("no reviews are recorded"));
+    assert!(brief.contains("The pre-merge branch"));
     assert!(brief.contains("a build or fix still has its unfinished work to do"));
     assert!(brief.contains("not a failure caused by your conflict resolution"));
     assert!(brief.contains("if you cannot establish that, do not treat it as unfinished work"));
