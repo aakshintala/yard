@@ -57,6 +57,7 @@ impl Conductor<'_> {
         run: RunId,
         facts: &Facts,
         step: Step,
+        pr: Option<&PrRead>,
     ) -> Result<(), Halt> {
         let host_checks = self.settings().host_checks();
         if host_checks.is_empty() {
@@ -67,10 +68,70 @@ impl Conductor<'_> {
         // The pushed head's own diff, not the worktree's: the worktree may
         // have moved off what was pushed, and the check judges the push.
         let changed = self.git.pushed_paths(worktree, &pushed.0)?;
-        let due: Vec<&HostCheck> = host_checks
-            .iter()
-            .filter(|check| check.applies(&self.host, &changed))
-            .collect();
+        let running = self.store.unfinished_job(ticket.id, JobKind::Check)?;
+        let mut running_check = None;
+        if let Some(job) = &running
+            && job.handle.is_some()
+            && job.commit.as_ref() == Some(pushed)
+            // A local merge check is not a remote host check to adopt or stop.
+            && self.store.job_host(&job.key)?.as_deref() != Some(self.host.as_str())
+        {
+            let host = self.store.job_host(&job.key)?;
+            let producer = self.store.job_producer(job.id)?;
+            let candidates: Vec<_> = host_checks
+                .iter()
+                .filter(|check| {
+                    Some(check.host.as_str()) == host.as_deref()
+                        && check.applies(&self.host, &changed)
+                        && producer
+                            .as_ref()
+                            .is_none_or(|id| *id == host_check_identity(check))
+                })
+                .collect();
+            if candidates.len() == 1 {
+                running_check = Some(candidates[0]);
+            } else if let (Some(others), Some(host)) = (self.others, host) {
+                // An older unlabelled job or changed configuration must not
+                // give an arbitrary check a receipt. Stop it and rerun safely.
+                self.takes_lane_back().map_err(Halt::Error)?;
+                let mut stopped = None;
+                others
+                    .on_host(&host, "", &mut |_, jobs| {
+                        stopped = Some(jobs.stop(&job.key));
+                    })
+                    .map_err(|error| Halt::Error(error.into()))?;
+                stopped.ok_or(Halt::Error(ConductorError::Missing("a host check runner")))??;
+                self.finish_stopped(
+                    job.id,
+                    &job.key,
+                    "discarded: host check identity is ambiguous",
+                )?;
+            } else {
+                return Err(Halt::Error(ConductorError::Missing(
+                    "a runner or host for the running host check",
+                )));
+            }
+        }
+        let mut due = Vec::new();
+        for check in &host_checks {
+            if !check.applies(&self.host, &changed) {
+                continue;
+            }
+            let adopting = running_check.is_some_and(|running| std::ptr::eq(running, check));
+            let ready = check.after.as_ref().is_none_or(|name| {
+                matches!(pr, Some(PrRead::Ready(snapshot)) if snapshot.head == *pushed && {
+                    let mut named = snapshot.checks.iter().filter(|ci| ci.name == *name).peekable();
+                    named.peek().is_some() && named.all(|ci| ci.state == CheckState::Passed)
+                })
+            });
+            if step != Step::WaitCi || adopting || ready {
+                if adopting {
+                    due.insert(0, check);
+                } else {
+                    due.push(check);
+                }
+            }
+        }
         if due.is_empty() {
             return Ok(());
         }
@@ -407,7 +468,8 @@ impl Conductor<'_> {
             failed_first: Vec::new(),
             compare_base: false,
         };
-        let (job, state, result, _) = self.run_job(step, run, &spec, Some(pushed), false)?;
+        let (job, state, result, _) =
+            self.run_host_check_job(step, run, &spec, pushed, &host_check_identity(check))?;
         // Before the job's end and its receipt: a pass stopped after either
         // is not run again for this check, so a loss still counted then
         // would stay counted. Stopped before this, the job is unfinished
@@ -598,6 +660,14 @@ fn unreachable(step: Step, check: &HostCheck, why: String) -> Halt {
     })
 }
 
+/// Identify an in-flight host check independently of its CI dependency.
+fn host_check_identity(check: &HostCheck) -> String {
+    format!(
+        "host_check:{}",
+        command_hash(&[check.name.clone(), check.command.clone()])
+    )
+}
+
 /// The receipt of `check` passed on `head` over `base`: on the head's tree,
 /// the check's name and command, and the head and base themselves, on the
 /// check's host (pipeline.md section 5).
@@ -637,6 +707,7 @@ mod tests {
             host: "mac".into(),
             paths: Vec::new(),
             command: "cargo test".into(),
+            after: None,
         }
     }
 

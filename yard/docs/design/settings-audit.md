@@ -366,6 +366,7 @@ Only 3 keys qualify, so all are listed, not ten. A key stays in group 2 whenever
 | `repos.<name>.format` | none | cli/live.rs:63 | 1 | Set in our live files. |
 | `repos.<name>.generated.[].paths` | required in an entry | conductor/drive/generated.rs:20 | 1 | Set in our live files. |
 | `repos.<name>.generated.[].regenerate` | required in an entry | conductor/drive/generated.rs:20 | 1 | Set in our live files. |
+| `repos.<name>.host_checks.[].after` | none; nonblank when set | conductor/drive/host_checks.rs | 1 | Wait for the named CI check at wait_ci; merge still requires the host check. |
 | `repos.<name>.host_checks.[].command` | required in an entry | conductor/drive/host_checks.rs:88 | 1 | Set in our live files. |
 | `repos.<name>.host_checks.[].host` | required in an entry | conductor/drive/host_checks.rs:88 | 1 | Set in our live files. |
 | `repos.<name>.host_checks.[].name` | required in an entry | conductor/drive/host_checks.rs:88 | 1 | Set in our live files. |
