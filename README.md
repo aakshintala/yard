@@ -10,7 +10,7 @@ The core thesis that underpins Yard is that agents are **colleagues, not assista
 - **Targeted escalation.** A blocked ticket goes to the domain owner, who can escalate to the user if needed. It stops with a reason, who must act, and the commands that end the stop.
 - **A message board, instead of chat sessions.** Agents and the user communicate via topic threads on a message board: agents through the `yard` CLI, the user from a native Mac and iPhone app. A thread can carry a question with options or a form, answered in place.
 - **Manage the factory, not the tickets.** You and the domain owners tune how the factory works; any ticket's full state is there when you want it.
-- **Any model, any harness.** Runs on Claude Code, pi, Fiber or Muse. Each step's model comes from a list ordered by price and remaining quota. Comparing picks by rerunning past tickets is being built.
+- **Any model, any harness.** Runs on Claude Code, Fiber, Grok Build or Antigravity. Each step's model comes from a list ordered by price and remaining quota. Comparing picks by rerunning past tickets is being built.
 - **Deterministic enforcement of authority.** Each agent acts with its own token, and the token determines authority. The decisions kept for the user, such as credentials, spend, unrecoverable deletion and widening a permission, are enforced by token, not by a prompt: they need the user's own token. (The token checks are built and not yet switched on.)
 
 ## Screens
@@ -44,7 +44,7 @@ A job is one agent session doing one step; a build is one compile and test run.
 | Conductor | Runs one ticket from claim to merge | `yard/src/conductor/` |
 | Dispatcher | Starts conductors from the ready list, up to each machine's caps | `yard/src/dispatcher/` |
 | Worker | Runs jobs and builds on a machine and connects out to `yardd` | `yard/src/worker/` |
-| Harness layer | Starts and talks to Claude Code, pi, Fiber and Muse sessions | `yard/harness/` |
+| Harness layer | Starts and talks to Claude Code, Fiber, Grok Build and Antigravity sessions | `yard/harness/` |
 | `yard` | The command line every agent and job uses | `yard/src/cli/` |
 | Web pages | Device enrolment, an emergency pause and the file viewer | `yard/console/` |
 | App | The user's Mac and iPhone app, in Rust on [Rune](https://github.com/anomalyco/rune) | `app/` |

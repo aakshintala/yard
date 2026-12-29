@@ -232,6 +232,81 @@ fn ci_reads_failed_jobs_with_the_repos_failed_test_pattern() {
     );
 }
 
+/// An aggregate job that failed only because a part it needs did not
+/// succeed is not named beside that part. One that failed for a reason of
+/// its own is: a missing report of a part that succeeded, another step that
+/// failed, or a missing test list with no failed merge behind it.
+#[test]
+fn an_aggregate_job_is_named_only_for_a_failure_of_its_own() {
+    let step = |script: &str, output: &str| {
+        format!(
+            "2026-12-01T10:00:00.1Z ##[group]Run {script}\n\
+             2026-12-01T10:00:01.1Z ##[endgroup]\n\
+             2026-12-01T10:00:02.1Z {output}\n\
+             2026-12-01T10:00:03.1Z ##[error]Process completed with exit code 1.\n"
+        )
+    };
+    let merge = |part: u32| {
+        step(
+            "python3 scripts/merge-parts.py parts out 4 1",
+            &format!("merge-parts: error: tests ({part}) uploaded no junit.xml"),
+        )
+    };
+    let no_list = step(
+        "bash scripts/quarantine-skips.sh yard --check-listed list",
+        "quarantine-skips: error: no test list in list: the tests did not build",
+    );
+    let needs = step("jq -r results", "tests: cancelled");
+    let lint = step("cargo clippy", "error: unused variable");
+    for (case, log, own) in [
+        (
+            "dependency",
+            [merge(3), no_list.clone(), needs.clone()].concat(),
+            false,
+        ),
+        (
+            "another part",
+            [merge(2), no_list.clone(), needs.clone()].concat(),
+            true,
+        ),
+        (
+            "own step",
+            [lint, merge(3), no_list.clone(), needs.clone()].concat(),
+            true,
+        ),
+        ("list alone", [no_list, needs].concat(), true),
+    ] {
+        let stub = Stub::start(vec![
+            installation(),
+            token(1),
+            reply(
+                "GET /repos/example/widgets/actions/runs?head_sha=c1&per_page=100&page=1",
+                200,
+                r#"{"total_count": 1, "workflow_runs": [{"id": 1, "name": "CI",
+                    "run_attempt": 1, "status": "completed", "conclusion": "failure"}]}"#,
+            ),
+            reply(
+                "GET /repos/example/widgets/actions/runs/1/attempts/1/jobs?per_page=100&page=1",
+                200,
+                r#"{"total_count": 2, "jobs": [
+                    {"id": 11, "name": "check", "status": "completed", "conclusion": "failure"},
+                    {"id": 12, "name": "tests (3)", "status": "completed", "conclusion": "cancelled"}]}"#,
+            ),
+            reply("GET /repos/example/widgets/actions/jobs/11/logs", 200, &log),
+            reply("GET /repos/example/widgets/actions/jobs/12/logs", 200, ""),
+            rerun_post(1, 201, "{}"),
+        ]);
+        let Rerun::Requested { tests, .. } = rerun_c1(&stub, "rerun-aggregate") else {
+            panic!("expected a rerun");
+        };
+        let mut expected = vec!["job:CI/tests (3)"];
+        if own {
+            expected.insert(0, "job:CI/check");
+        }
+        assert_eq!(tests, expected, "{case}");
+    }
+}
+
 /// A failed job whose log cannot be had still counts: it is named by its
 /// workflow and job, so a retry it passes records a flake.
 #[test]
@@ -370,6 +445,50 @@ fn past_reruns_reads_the_runs_past_their_first_attempt_and_asks_for_nothing() {
     assert_eq!(found.runs, [RunAttempt { run: 3, attempt: 2 }]);
     assert_eq!(found.tests, ["widgets::late"]);
     assert!(posts(&stub).is_empty());
+}
+
+/// An attempt the run has moved past says whether it was cancelled only
+/// when asked for itself.
+#[test]
+fn job_failures_marks_the_jobs_of_a_cancelled_attempt() {
+    let jobs = |attempt: u32, conclusion: &str| {
+        reply(
+            &format!(
+                "GET /repos/example/widgets/actions/runs/1/attempts/{attempt}/jobs\
+                 ?per_page=100&page=1"
+            ),
+            200,
+            &format!(
+                r#"{{"jobs": [{{"id": 11, "name": "CI", "status": "completed",
+                    "conclusion": {conclusion}}}]}}"#
+            ),
+        )
+    };
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        runs_on_c1(1, &[(1, 2, "completed", SUCCESS)]),
+        jobs(1, FAILURE),
+        reply(
+            "GET /repos/example/widgets/actions/runs/1/attempts/1",
+            200,
+            r#"{"conclusion": "cancelled"}"#,
+        ),
+        reply("GET /repos/example/widgets/actions/jobs/11/logs", 404, "{}"),
+        jobs(2, SUCCESS),
+    ]);
+    let h = harness(&stub, "job-failures");
+    let found = h
+        .code_host
+        .job_failures(REPO, &CommitSha("c1".to_string()))
+        .unwrap();
+    // The run entry here has no workflow name.
+    let failure = JobFailure {
+        job: "/CI".to_string(),
+        names: vec!["job:/CI".to_string()],
+        cancelled: true,
+    };
+    assert_eq!(found, [failure]);
 }
 
 #[test]
@@ -687,6 +806,27 @@ fn cancel_run_7(stub: &Stub, test: &str) -> Result<RunAttempt, PortError> {
 }
 
 #[test]
+fn a_cancel_4xx_is_a_definite_refusal_but_a_5xx_is_not() {
+    for status in [422, 500] {
+        let stub = Stub::start(vec![
+            installation(),
+            token(1),
+            reply(
+                "POST /repos/example/widgets/actions/runs/7/cancel",
+                status,
+                "{}",
+            ),
+        ]);
+        let error = cancel_run_7(&stub, "cancel-refusal").unwrap_err();
+        assert_eq!(
+            crate::ports::github::is_cancel_refused(&error),
+            status == 422,
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
 fn a_cancel_answers_the_attempt_the_run_reports_after_it() {
     let stub = Stub::start(vec![
         installation(),
@@ -718,7 +858,7 @@ fn a_cancel_whose_attempt_cannot_be_read_back_is_unconfirmed() {
     ]);
     let error = cancel_run_7(&stub, "cancel-unread").unwrap_err();
     assert!(
-        crate::ports::github::live::is_cancel_unconfirmed(&error),
+        matches!(&error, PortError::Failed { message, .. } if message.contains("cancel unconfirmed")),
         "{error:?}"
     );
 }

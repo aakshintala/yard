@@ -333,8 +333,9 @@ pub(crate) fn attempt(
         Err(e) => {
             return Outcome {
                 error: Some(format!(
-                    "Antigravity program missing or unavailable on {}: {e}",
-                    host_name()
+                    "Antigravity program missing or unavailable on {}: {}",
+                    host_name(),
+                    process::spawn_failure(spec, &e)
                 )),
                 is_error: Some(true),
                 session_id: spec.resume.clone(),
@@ -392,7 +393,7 @@ pub(crate) fn attempt(
         Err(e) => {
             return parser.finish(
                 false,
-                format!("{}: {e}", spec.program),
+                process::spawn_failure(spec, &e),
                 spec.resume.as_deref(),
             );
         }

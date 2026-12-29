@@ -67,7 +67,7 @@ pub fn run_pass_on(
 pub type HostPorts<'a> = &'a dyn Fn(&str) -> Result<OnHost, PortError>;
 
 /// A host's git and job runner, as [`HostPorts`] gives them.
-pub type OnHost = (Box<dyn Git>, Box<dyn JobRunner>);
+pub(crate) type OnHost = (Box<dyn Git>, Box<dyn JobRunner>);
 
 /// [`run_pass_on`], with `hosts` the other hosts its repo's host checks
 /// run on (repos.md section 2); `None` where the pass reaches none, and a
@@ -182,6 +182,7 @@ pub fn run_pass_reaching(
     let fresh = || now.get();
     let retake = || crate::dispatcher::take_lane_back(ports.store, shared, ticket);
     let conductor = Conductor {
+        told_main_red: Default::default(),
         store: ports.store,
         code_host: &github,
         jobs: &jobs,
@@ -809,13 +810,15 @@ pub(super) fn dequeue_stopped(
     shared: &Shared,
     ticket: TicketId,
 ) -> Result<(), StoreError> {
-    let stopped = store.stopped_job_ids(ticket)?;
-    for job in store.unfinished_jobs(ticket)? {
-        if !stopped.contains(&job.id) {
+    for id in store.stopped_job_ids(ticket)? {
+        let Some((job, owner, _)) = store.job_placed(id)? else {
+            continue;
+        };
+        if owner != ticket {
             continue;
         }
         let held = shared.withdraw_build(&job.key);
-        if job.kind == JobKind::Check && job.handle.is_none() && !held {
+        if job.state.is_none() && job.kind == JobKind::Check && job.handle.is_none() && !held {
             let none = (None, crate::ports::job_runner::Usage::default());
             store.end_job_unfenced(&job.key, STOPPED_QUEUED, none)?;
         }
@@ -1019,6 +1022,10 @@ impl<'a> FreshJobs<'a> {
 }
 
 impl JobRunner for FreshJobs<'_> {
+    fn await_stop(&self, ticket: TicketId) {
+        self.held().await_stop(ticket);
+    }
+
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         self.fresh().ok()?.pick(spec)
     }

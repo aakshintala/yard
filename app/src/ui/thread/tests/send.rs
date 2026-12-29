@@ -3,6 +3,31 @@
 use super::*;
 
 #[test]
+fn a_reply_finishing_while_its_thread_is_kept_allows_another_reply() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
+    let mut rt = crate::ui::channel::tests::opened(&fake, MAC, "channel-identities");
+    rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+    until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+    fake.hold_writes();
+    rt.update(|st, _| {
+        set_draft(st, "First");
+        send(st, 10);
+        crate::ui::channel::open(st, crate::ui::channel::Place::Channel(
+            crate::client::topics::Channel::General, "General".into()));
+    });
+    fake.release_writes();
+    until(&mut rt, |st| st.going.is_empty());
+    rt.update(|st, _| crate::ui::channel::open(st, crate::ui::channel::Place::Channel(
+        crate::client::topics::Channel::Work("identities".into()), "identities".into())));
+    until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+    assert!(!read(&mut rt, |st| shown(st).unwrap().sending), "the reply box is available again");
+    rt.update(|st, _| { set_draft(st, "Second"); send(st, 10); });
+    until(&mut rt, |st| shown(st).is_some_and(|t| !t.sending));
+    assert_eq!(writes(&fake, 10, "reply").len(), 2);
+}
+
+#[test]
 fn send_writes_the_reply_and_clears_the_draft() {
     let fake = Arc::new(Fake::console());
     fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);

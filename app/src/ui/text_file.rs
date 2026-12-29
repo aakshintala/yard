@@ -15,7 +15,7 @@ use crate::ui::Fit as _;
 /// Markdown and JSON are at most this wide, as a report is.
 const MOST: f32 = 760.0;
 
-pub struct TextFile {
+pub(crate) struct TextFile {
     origin: String,
     id: u64,
     name: String,
@@ -93,7 +93,7 @@ fn fenced(json: &str) -> String {
     format!("{fence}json\n{json}{end}{fence}\n")
 }
 
-pub fn view(f: &TextFile, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(f: &TextFile, k: &Kit, back: bool, device: &Device) -> El {
     // "Open in browser" goes under the name where both do not fit, as at a large text size.
     let mut bar = super::card::bar(device).key("file-bar").flex_wrap();
     if back {
@@ -139,7 +139,7 @@ pub fn view(f: &TextFile, k: &Kit, back: bool, device: &Device) -> El {
             )
         }
         Read::Ready(shown) if matches!(f.kind.as_str(), "markdown" | "json") => {
-            let drawn = super::theme::select_tree(super::tables::build(links::drawn(shown), shown, k), k);
+            let drawn = super::theme::select_tree(super::tables::build(links::drawn(shown), shown, super::code::Doc::new(format!("file-{}", f.id)), k), k);
             page.scroll(ScrollSpec::default()).child(
                 col()
                     .key("file-text")

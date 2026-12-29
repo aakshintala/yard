@@ -18,6 +18,9 @@ mod own_process;
 mod roles_d;
 #[path = "support/team.rs"]
 mod team;
+#[cfg(debug_assertions)]
+#[path = "support/test_clock.rs"]
+mod test_clock;
 
 mod binary_version;
 mod build_script;

@@ -19,56 +19,40 @@ use super::{Store, StoreError};
 /// The event `yard milestone rank` appends when it moves a milestone
 /// (console-api.md, "Milestones"): `{repo, name, from, to, by, why}`. It names
 /// no ticket, so it is kept in `milestone_events`, not `events`.
-pub const MILESTONE_RANKED: &str = "milestone.ranked";
+pub(crate) const MILESTONE_RANKED: &str = "milestone.ranked";
 
 /// One line of `yard milestone list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct MilestoneRow {
-    pub repo: String,
-    pub name: String,
-    pub rank: i64,
-    pub open: i64,
-    pub done: i64,
+pub(crate) struct MilestoneRow {
+    pub(crate) repo: String,
+    pub(crate) name: String,
+    pub(crate) rank: i64,
+    pub(crate) open: i64,
+    pub(crate) done: i64,
+}
+
+impl MilestoneRow {
+    /// No ticket of it is open. Worked out from the tickets, never stored.
+    pub fn finished(&self) -> bool {
+        self.open == 0
+    }
 }
 
 /// A move `yard milestone rank` made: `milestone.ranked`'s payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Ranked {
-    pub repo: String,
-    pub name: String,
-    pub from: i64,
-    pub to: i64,
-    pub by: String,
-    pub why: String,
-}
-
-/// The `area:` label a title's series word gives (DECISION-C77-2, item 4):
-/// the text before the title's first colon, when its last token holds a
-/// digit. The label is the words before that token, lowercased and joined
-/// by hyphens; when the token is the only one, its letters. `None` for a
-/// title with no series word.
-pub fn series_label(title: &str) -> Option<String> {
-    let (head, _) = title.split_once(':')?;
-    let tokens: Vec<&str> = head.split_whitespace().collect();
-    let (last, words) = tokens.split_last()?;
-    if !last.chars().any(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    let word = match words {
-        [] => last
-            .chars()
-            .filter(|c| c.is_alphabetic())
-            .collect::<String>(),
-        words => words.join("-"),
-    }
-    .to_lowercase();
-    (!word.is_empty()).then(|| format!("area:{word}"))
+    pub(crate) repo: String,
+    pub(crate) name: String,
+    pub(crate) from: i64,
+    pub(crate) to: i64,
+    pub(crate) by: String,
+    pub(crate) why: String,
 }
 
 impl Store {
     /// Each repo's milestone names in rank order: what the ready list's
     /// milestone key reads.
-    pub fn milestone_order(&self) -> Result<Milestones, StoreError> {
+    pub(crate) fn milestone_order(&self) -> Result<Milestones, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT repo, name FROM milestones ORDER BY repo, rank")?;
@@ -82,7 +66,7 @@ impl Store {
     }
 
     /// Milestone ranks without the ticket counts used by the milestone listing.
-    pub fn milestone_ranks(&self) -> Result<Vec<(String, String, i64)>, StoreError> {
+    pub(crate) fn milestone_ranks(&self) -> Result<Vec<(String, String, i64)>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT repo, name, rank FROM milestones ORDER BY repo, rank")?;
@@ -94,7 +78,10 @@ impl Store {
 
     /// Every milestone in order, of `repo` when given: by repo, then rank,
     /// with its open and done ticket counts.
-    pub fn milestone_list(&self, repo: Option<&str>) -> Result<Vec<MilestoneRow>, StoreError> {
+    pub(crate) fn milestone_list(
+        &self,
+        repo: Option<&str>,
+    ) -> Result<Vec<MilestoneRow>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT m.repo, m.name, m.rank,
                     (SELECT COUNT(*) FROM tickets t
@@ -123,7 +110,7 @@ impl Store {
     /// mark is there, each repo's listed names are ranked first, in list
     /// order, and its other milestones after them in the order they had.
     /// Then the mark goes, and the list is never read again.
-    pub fn seed_milestones(&self, lists: &Milestones) -> Result<(), StoreError> {
+    pub(crate) fn seed_milestones(&self, lists: &Milestones) -> Result<(), StoreError> {
         // A read first: opening the store must not take the write lock once
         // the list has been read.
         if !self.milestones_pending()? {
@@ -268,7 +255,8 @@ impl Store {
     }
 
     /// Every `milestone.ranked` payload, oldest first.
-    pub fn milestone_events(&self) -> Result<Vec<serde_json::Value>, StoreError> {
+    #[cfg(test)]
+    pub(crate) fn milestone_events(&self) -> Result<Vec<serde_json::Value>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT payload FROM milestone_events ORDER BY id")?;

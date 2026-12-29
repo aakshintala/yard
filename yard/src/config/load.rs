@@ -7,7 +7,7 @@ use super::*;
 /// the key (`[jobs] path` in yard.toml, `path` in a worker's file), and the
 /// message gives this process's own `PATH` as a line to copy in, since
 /// nothing falls back to it.
-pub fn no_jobs_path(key: &str) -> String {
+pub(crate) fn no_jobs_path(key: &str) -> String {
     let here = std::env::var_os("PATH").unwrap_or_default();
     let line = path_line(&here.to_string_lossy());
     format!(
@@ -17,7 +17,7 @@ pub fn no_jobs_path(key: &str) -> String {
 }
 
 /// `path = <path>` as a TOML line, quoted as the file needs it.
-pub fn path_line(path: &str) -> String {
+pub(crate) fn path_line(path: &str) -> String {
     let mut quoted = String::new();
     for c in path.chars() {
         match c {
@@ -54,14 +54,14 @@ pub enum ConfigError {
 const RESERVED_NAMES: [&str; 4] = [crate::store::OWNER, "admin", "all", "yardd"];
 
 /// Why a job `yardd` starts as its own child has no network API to reach.
-pub const NO_JOB_API_URL: &str = "no address for yardd's network API, which a job yardd starts \
+pub(crate) const NO_JOB_API_URL: &str = "no address for yardd's network API, which a job yardd starts \
      on its own host reaches it at as its lane: set [client] url or [console] listen";
 
 /// The keys of `[roles]` that are settings, not a role's table.
-pub const STANDUP_KEYS: [&str; 2] = ["standup_chair", "standup_wait_minutes"];
+pub(crate) const STANDUP_KEYS: [&str; 2] = ["standup_chair", "standup_wait_minutes"];
 
 /// The default `[roles] standup_wait_minutes`.
-pub const DEFAULT_STANDUP_WAIT_MINUTES: u64 = 30;
+pub(crate) const DEFAULT_STANDUP_WAIT_MINUTES: u64 = 30;
 
 /// `[roles] standup_chair` and `standup_wait_minutes` (roles.md section 4).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,10 +69,10 @@ pub struct Standup {
     /// The role that chairs the stand-up. Unset, config load makes it the
     /// only configured role, refuses two or more, and leaves it empty, no
     /// chair, when no role has a table.
-    pub chair: String,
+    pub(crate) chair: String,
     /// Minutes after the stand-up opens that the chair's activation starts
     /// though the others have not all ended.
-    pub wait_minutes: u64,
+    pub(crate) wait_minutes: u64,
 }
 
 impl Default for Standup {
@@ -146,11 +146,58 @@ fn put(table: &mut toml::Table, path: &[String], value: toml::Value) -> Result<(
 /// The roles whose tokens were once stored under a bare name, with no
 /// `role:` before it: for reading those old rows only. They are not roles
 /// unless `[roles]` names them.
-pub const BARE_TOKEN_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
+pub(crate) const BARE_TOKEN_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
 
 impl Config {
+    /// Render the common and member portions of a shared charter, if configured.
+    pub(crate) fn shared_charter_parts(
+        &self,
+        name: &str,
+        charter: &str,
+    ) -> Result<Option<(String, String)>, String> {
+        let Some(group) = self
+            .shared_charters
+            .values()
+            .find(|group| group.members.iter().any(|member| member == name))
+        else {
+            return Ok(None);
+        };
+        let shared = std::fs::read_to_string(&group.charter)
+            .map_err(|error| format!("{}: {error}", group.charter.display()))?;
+        let repo = self
+            .repos
+            .iter()
+            .filter(|(_, repo)| repo.role.as_deref() == Some(name))
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let common = crate::brief::whole("Shared charter", &shared, usize::MAX).text;
+        let member = format!("Role: {name}; repo: {repo}\n\n{}\n\n", charter.trim_end());
+        Ok(Some((common, member)))
+    }
+
+    /// Combine shared and member rules in the single-frame session layouts.
+    pub(crate) fn single_frame_charter(&self, name: &str, charter: &str) -> Result<String, String> {
+        match self.shared_charter_parts(name, charter)? {
+            Some((common, member)) => {
+                if common.len() + member.len() > self.role(name).charter_max_bytes {
+                    return Err("shared charter and role part exceed charter_max_bytes".to_string());
+                }
+                Ok(format!(
+                    "{}\n\n{}",
+                    common
+                        .strip_prefix("## Shared charter\n\n")
+                        .unwrap_or(&common)
+                        .trim_end(),
+                    member.trim_end()
+                ))
+            }
+            None => Ok(charter.to_string()),
+        }
+    }
+
     /// The hosts in the order the config file lists them.
-    pub fn host_order(&self) -> Vec<&String> {
+    pub(crate) fn host_order(&self) -> Vec<&String> {
         let mut hosts: Vec<&String> = self.hosts.keys().collect();
         hosts.sort_by_key(|host| self.host_order.iter().position(|h| h == *host));
         hosts
@@ -166,7 +213,7 @@ impl Config {
 
     /// Whether `yardd` starts some job as its own child: the service host,
     /// or another host, has no `worker_token`.
-    pub fn runs_in_process(&self) -> bool {
+    pub(crate) fn runs_in_process(&self) -> bool {
         std::iter::once(&self.service.host)
             .chain(self.hosts.keys())
             .any(|host| !self.remote(host))
@@ -213,7 +260,7 @@ impl Config {
     /// runs some host's jobs as its own children, which makes them admin.
     /// `yard review trust-on` is refused for it, and once trust is on
     /// `yardd` will not start with it.
-    pub fn review_trust_refusal(&self) -> Option<String> {
+    pub(crate) fn review_trust_refusal(&self) -> Option<String> {
         let service = &self.service.host;
         let in_process = std::iter::once(service)
             .chain(self.hosts.keys())
@@ -353,7 +400,6 @@ impl Config {
                     let activating = crate::store::Activating {
                         wake_on: role.wake_on.clone(),
                         max_parallel: role.max_parallel,
-                        max_minutes: role.activation_max_minutes,
                         max_tokens_per_day: role.max_tokens_per_day,
                         improve_every_hours: role.improve_every_hours,
                         always_max_bytes: role.lessons_always_max_bytes,
@@ -382,7 +428,7 @@ impl Config {
     /// with `activations` on, a charter and a model. A table without a
     /// charter or model cannot build a brief or start a job, so it stays a
     /// long session.
-    pub fn activating_roles(&self) -> Vec<(&str, &Role)> {
+    pub(crate) fn activating_roles(&self) -> Vec<(&str, &Role)> {
         self.roles
             .iter()
             .flatten()
@@ -393,7 +439,7 @@ impl Config {
 
     /// The roles yard runs as jobs, as the console says it (D-1376-1): a
     /// `[roles.<name>]` table with `activations` on.
-    pub fn job_roles(&self) -> Vec<&str> {
+    pub(crate) fn job_roles(&self) -> Vec<&str> {
         let tables = self.roles.iter().flatten();
         tables
             .filter(|(_, role)| role.activations)
@@ -404,7 +450,7 @@ impl Config {
     /// The roles with a `[roles.<name>]` table, `activations` on and no
     /// `max_tokens_per_day`: a role's tag of one is refused, and a role's
     /// post to one starts no activation.
-    pub fn unbudgeted_roles(&self) -> Vec<String> {
+    pub(crate) fn unbudgeted_roles(&self) -> Vec<String> {
         let tables = self.roles.iter().flatten();
         tables
             .filter(|(_, role)| role.activations && role.max_tokens_per_day.is_none())
@@ -414,7 +460,7 @@ impl Config {
 
     /// What a load warns about without failing: each activating role with
     /// no `max_tokens_per_day`.
-    pub fn warnings(&self) -> Vec<String> {
+    pub(crate) fn warnings(&self) -> Vec<String> {
         let mut warnings: Vec<String> = self
             .unbudgeted_roles()
             .into_iter()
@@ -426,7 +472,7 @@ impl Config {
                 )
             })
             .collect();
-        warnings.extend(self.authority.fixed_part_warnings(&self.roles));
+        warnings.extend(self.authority.fixed_part_warnings(self));
         warnings
     }
 
@@ -434,7 +480,7 @@ impl Config {
     /// matches no file in the tree of the repo's base branch as fetched into
     /// its clone under `clones` (repos.md section 2). A repo with no clone on this host, or whose
     /// clone git cannot list, is not checked.
-    pub fn generated_warnings(&self) -> Vec<String> {
+    pub(crate) fn generated_warnings(&self) -> Vec<String> {
         let mut warnings = Vec::new();
         for (name, repo) in &self.repos {
             if repo.generated.is_empty() {
@@ -459,7 +505,7 @@ impl Config {
     /// moved: one line per `[roles.<name>]` table in the config file, naming
     /// the role and the file it moves to (`docs/design/roles.md`, Amendment
     /// 2026-12-09). None for a config parsed from text.
-    pub fn move_warnings(&self) -> Vec<String> {
+    pub(crate) fn move_warnings(&self) -> Vec<String> {
         if self.source.is_none() {
             return Vec::new();
         }
@@ -510,7 +556,7 @@ impl Config {
     }
 
     /// `[console] file_script_hosts`, or its default with no console.
-    pub fn file_script_hosts(&self) -> Vec<String> {
+    pub(crate) fn file_script_hosts(&self) -> Vec<String> {
         self.console
             .as_ref()
             .map_or_else(file_script_hosts, |console| {
@@ -521,7 +567,7 @@ impl Config {
     /// `[console] triage`. Unset, or with no console, the role `[tickets]
     /// unknown_filer` names, not the chief: triage is done in an activation
     /// and the chief has none (console-api.md, Triage).
-    pub fn triage(&self) -> &str {
+    pub(crate) fn triage(&self) -> &str {
         self.console
             .as_ref()
             .and_then(|console| console.triage.as_deref())
@@ -535,7 +581,7 @@ impl Config {
     /// section 7) and the import's and the poll's parks and topics, through
     /// `ParkRouting::repo_triage` in the store, which holds this for each
     /// repo.
-    pub fn repo_triage(&self, repo: &str) -> &str {
+    pub(crate) fn repo_triage(&self, repo: &str) -> &str {
         self.repos
             .get(repo)
             .and_then(|settings| settings.import.triage.as_deref())
@@ -546,7 +592,7 @@ impl Config {
     /// The role that takes a park file's park on an issue of `repo` when the
     /// file names none: `[repos.<repo>.import] scheduler`, else the repo's
     /// role (move.md section 3).
-    pub fn repo_scheduler(&self, repo: &str) -> &str {
+    pub(crate) fn repo_scheduler(&self, repo: &str) -> &str {
         self.repos
             .get(repo)
             .and_then(|settings| settings.import.scheduler.as_deref())
@@ -557,40 +603,40 @@ impl Config {
     /// `[repos.<repo>] role`: the role that owns `repo` and takes its parks
     /// when no fixed route or `parks` list does (parks.md section 2). None
     /// for a repo the config does not name.
-    pub fn repo_role(&self, repo: &str) -> Option<&str> {
+    pub(crate) fn repo_role(&self, repo: &str) -> Option<&str> {
         self.repos.get(repo)?.role.as_deref()
     }
 
     /// `[console] silent_minutes`, or its default with no console.
-    pub fn silent_minutes(&self) -> u32 {
+    pub(crate) fn silent_minutes(&self) -> u32 {
         self.console
             .as_ref()
             .map_or(DEFAULT_SILENT_MINUTES, |console| console.silent_minutes)
     }
 
     /// `[console] stuck_minutes`, or its default with no console.
-    pub fn stuck_minutes(&self) -> u32 {
+    pub(crate) fn stuck_minutes(&self) -> u32 {
         self.console
             .as_ref()
             .map_or(DEFAULT_STUCK_MINUTES, |console| console.stuck_minutes)
     }
 
     /// `[console] start_command`, or none.
-    pub fn start_command(&self) -> Option<&str> {
+    pub(crate) fn start_command(&self) -> Option<&str> {
         self.console
             .as_ref()
             .and_then(|console| console.start_command.as_deref())
     }
 
     /// The settings of role `name`: its table, or the defaults.
-    pub fn role(&self, name: &str) -> Role {
+    pub(crate) fn role(&self, name: &str) -> Role {
         let table = self.roles.as_ref().and_then(|roles| roles.get(name));
         table.cloned().unwrap_or_default()
     }
 
     /// The grants of role `name`: its `may`, less its `may_not`. None for a
     /// name with no `[roles.<name>]` table: no role.
-    pub fn grants(&self, name: &str) -> Option<BTreeSet<Grant>> {
+    pub(crate) fn grants(&self, name: &str) -> Option<BTreeSet<Grant>> {
         let role = self.roles.as_ref()?.get(name)?;
         let mut grants: BTreeSet<Grant> = role.may.iter().copied().collect();
         for grant in &role.may_not {
@@ -601,7 +647,7 @@ impl Config {
 
     /// Yard's own repo: `[service] own_repo`, else the one repo served.
     /// `None` when several are served and the key names none.
-    pub fn own_repo(&self) -> Option<&str> {
+    pub(crate) fn own_repo(&self) -> Option<&str> {
         if let Some(own) = &self.service.own_repo {
             return Some(own);
         }
@@ -619,7 +665,7 @@ impl Config {
 
     /// [`Config::load`], with the file's keys as it read them: a reload
     /// names the keys that changed from them (`docs/design/settings.md`).
-    pub fn load_with_file(path: &Path) -> Result<(Config, toml::Table), ConfigError> {
+    pub(crate) fn load_with_file(path: &Path) -> Result<(Config, toml::Table), ConfigError> {
         let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
             path: path.to_path_buf(),
             source,
@@ -668,7 +714,10 @@ impl Config {
 
     /// The pipelines of `repo`'s tickets: its `pipeline` over what config
     /// loaded. A repo config does not name runs the defaults.
-    pub fn repo_pipelines(&self, repo: &str) -> crate::conductor::pipeline_load::RepoPipelines {
+    pub(crate) fn repo_pipelines(
+        &self,
+        repo: &str,
+    ) -> crate::conductor::pipeline_load::RepoPipelines {
         crate::conductor::pipeline_load::RepoPipelines {
             loaded: self.pipelines.clone(),
             setting: self.repos.get(repo).and_then(|repo| repo.pipeline.clone()),
@@ -676,7 +725,7 @@ impl Config {
     }
 
     /// The shape of `ticket` on its repo's pipeline for its kind.
-    pub fn shape(&self, ticket: &crate::store::Ticket) -> crate::conductor::Shape {
+    pub(crate) fn shape(&self, ticket: &crate::store::Ticket) -> crate::conductor::Shape {
         crate::conductor::Shape::from(ticket)
             .on(self.repo_pipelines(&ticket.repo).for_kind(ticket.kind))
             .under(self.limits)
@@ -684,7 +733,7 @@ impl Config {
 
     /// Each repo's `milestones`, for the one read that seeds the store's
     /// `milestones` table (`Store::seed_milestones`).
-    pub fn milestones(&self) -> crate::store::Milestones {
+    pub(crate) fn milestones(&self) -> crate::store::Milestones {
         self.repos
             .iter()
             .map(|(name, repo)| (name.clone(), repo.milestones.clone()))
@@ -700,7 +749,7 @@ impl Config {
     /// the TOML value put there, and check the whole as a load does
     /// (`docs/design/settings.md`).
     #[allow(clippy::large_stack_frames)] // t-350 and the dispatch_stop_after check grew `Config` and the frame past the lint; a load runs it once
-    pub fn parse_with(
+    pub(crate) fn parse_with(
         text: &str,
         base: &Path,
         sets: &[(Vec<String>, toml::Value)],
@@ -762,6 +811,11 @@ impl Config {
             crate::config::HostCheck::check_all(&repo.host_checks).map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.host_checks] {error}"))
             })?;
+            if repo.skip_check_after_ci_failed && repo.ci_covers_check_on.is_empty() {
+                return Err(serde::de::Error::custom(format!(
+                    "[repos.{name:?}] skip_check_after_ci_failed needs ci_covers_check_on"
+                )));
+            }
             repo.check_ci_test_parts()
                 .map_err(|error| serde::de::Error::custom(format!("[repos.{name:?}] {error}")))?;
             if repo.ci_verdict.is_some() {
@@ -1025,7 +1079,71 @@ impl Config {
                 resolve(path);
             }
             role.authority_max_bytes = config.authority.max_bytes;
-            role.check(name).map_err(serde::de::Error::custom)?;
+            let role_part = config
+                .shared_charters
+                .values()
+                .any(|group| group.members.contains(name));
+            role.check(name, role_part)
+                .map_err(serde::de::Error::custom)?;
+        }
+        let mut shared_members = BTreeSet::new();
+        for (group_name, group) in &mut config.shared_charters {
+            resolve(&mut group.charter);
+            let text = std::fs::read_to_string(&group.charter).map_err(|error| {
+                serde::de::Error::custom(format!("[shared_charters.{group_name}] charter: {error}"))
+            })?;
+            if text.trim().is_empty() {
+                return Err(serde::de::Error::custom(format!(
+                    "[shared_charters.{group_name}] charter is empty"
+                )));
+            }
+            let mut cache = None;
+            for name in &group.members {
+                let role = config
+                    .roles
+                    .as_ref()
+                    .and_then(|roles| roles.get(name))
+                    .ok_or_else(|| {
+                        serde::de::Error::custom(format!(
+                            "[shared_charters.{group_name}] unknown role {name}"
+                        ))
+                    })?;
+                if !shared_members.insert(name.clone()) {
+                    return Err(serde::de::Error::custom(format!(
+                        "role {name} occurs in more than one shared charter"
+                    )));
+                }
+                let value = role.prompt_cache_setting();
+                if cache.is_some_and(|previous| previous != value) {
+                    return Err(serde::de::Error::custom(format!(
+                        "[shared_charters.{group_name}] members have different prompt_cache values"
+                    )));
+                }
+                cache = Some(value);
+            }
+        }
+        for (name, role) in config.roles.iter().flatten() {
+            if !config
+                .shared_charters
+                .values()
+                .any(|group| group.members.contains(name))
+            {
+                continue;
+            }
+            let charter = match role.charter.as_deref() {
+                Some(path) => std::fs::read_to_string(path).map_err(serde::de::Error::custom)?,
+                None => String::new(),
+            };
+            if let Some((common, member)) = config
+                .shared_charter_parts(name, &charter)
+                .map_err(serde::de::Error::custom)?
+                && common.len() + member.len() > role.charter_max_bytes
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "[roles.{name}] shared charter and role part exceed charter_max_bytes {}",
+                    role.charter_max_bytes
+                )));
+            }
         }
         (config.authority.check_roles(&config.roles)).map_err(serde::de::Error::custom)?;
         let activating = config
@@ -1368,14 +1486,6 @@ impl Config {
             }
         }
         config.limits.check().map_err(serde::de::Error::custom)?;
-        // A fallback title is a word and `…`, so a limit under 2 cannot hold
-        // one (`docs/design/descriptions.md`, section 7).
-        if config.tickets.title_max < 2 {
-            return Err(serde::de::Error::custom(format!(
-                "[tickets] title_max is {}: it is at least 2",
-                config.tickets.title_max
-            )));
-        }
         Ok(config)
     }
 
@@ -1384,14 +1494,14 @@ impl Config {
             .unwrap_or(Duration::from_secs(self.lease_secs))
     }
 
-    pub fn merge_lock_lease(&self) -> Duration {
+    pub(crate) fn merge_lock_lease(&self) -> Duration {
         self.merge_lock_lease_override
             .unwrap_or(Duration::from_secs(self.merge_lock_lease_secs))
     }
 
     /// The roles a tools deploy's note and alerts go to: `[tools] notify`,
     /// else every role.
-    pub fn tools_notify(&self) -> Vec<String> {
+    pub(crate) fn tools_notify(&self) -> Vec<String> {
         match self.tools.as_ref().and_then(|tools| tools.notify.clone()) {
             Some(roles) => roles,
             None => self.role_names().into_iter().map(str::to_string).collect(),
@@ -1400,7 +1510,7 @@ impl Config {
 
     /// The chief of staff, the one role with `chief = true` (roles.md
     /// section 1), by name.
-    pub fn chief(&self) -> Option<&str> {
+    pub(crate) fn chief(&self) -> Option<&str> {
         self.roles
             .iter()
             .flatten()
@@ -1409,37 +1519,17 @@ impl Config {
     }
 
     /// The harness that serves `model`, by name.
-    pub fn harness_for(&self, model: &str) -> Option<(&str, &Harness)> {
+    pub(crate) fn harness_for(&self, model: &str) -> Option<(&str, &Harness)> {
         self.harness
             .iter()
             .find(|(_, harness)| harness.serves(model))
             .map(|(name, harness)| (name.as_str(), harness))
     }
 
-    /// The names of every model the file holds, in `[models]` and in the
-    /// roles' lists: the pool a stored model list may name from
-    /// (`docs/design/settings.md`, "`yard set`").
-    pub fn model_pool(&self) -> std::collections::BTreeSet<String> {
-        let roles = self
-            .roles
-            .iter()
-            .flatten()
-            .flat_map(|(_, role)| role.model_steps())
-            .map(|(_, step)| step);
-        self.models
-            .steps()
-            .into_iter()
-            .map(|(_, step)| step)
-            .chain(roles)
-            .flat_map(|step| Tier::ALL.iter().flat_map(|tier| step.get(*tier)))
-            .map(|entry| entry.model.clone())
-            .collect()
-    }
-
     /// The entry named `model` that `[models]` lists or `[[models.pool]]`
     /// holds, the pool's first: what `yard role add --model` puts in a new
     /// role's `model` (`docs/design/roles.md`, Amendment 2026-12-09).
-    pub fn model_entry(&self, model: &str) -> Option<Model> {
+    pub(crate) fn model_entry(&self, model: &str) -> Option<Model> {
         let steps = self.models.steps();
         let listed = steps
             .iter()
@@ -1536,38 +1626,38 @@ impl Config {
         Ok(())
     }
 
-    pub fn check_timeout(&self) -> Duration {
+    pub(crate) fn check_timeout(&self) -> Duration {
         Duration::from_secs(self.jobs.check_timeout_secs)
     }
 
     /// The briefs a job of a ticket in `repo` reads: `[jobs] briefs`, with
     /// the repo's own `briefs` over it, file by file (repos.md, "A repo's
     /// own briefs"). A repo not configured reads `[jobs] briefs` alone.
-    pub fn briefs_for(&self, repo: &str) -> crate::briefs::Briefs {
+    pub(crate) fn briefs_for(&self, repo: &str) -> crate::briefs::Briefs {
         let own = self.repos.get(repo).and_then(|repo| repo.briefs.as_deref());
         crate::briefs::Briefs::new(&self.jobs.briefs, own)
     }
 
     /// `repo`'s check timeout, or the global one.
-    pub fn repo_check_timeout(&self, repo: &Repo) -> Duration {
+    pub(crate) fn repo_check_timeout(&self, repo: &Repo) -> Duration {
         repo.check_timeout_secs
             .map_or_else(|| self.check_timeout(), Duration::from_secs)
     }
 
     /// `repo`'s base-run timeout, or its check timeout.
-    pub fn repo_base_timeout(&self, repo: &Repo) -> Duration {
+    pub(crate) fn repo_base_timeout(&self, repo: &Repo) -> Duration {
         repo.base_timeout_secs
             .map_or_else(|| self.repo_check_timeout(repo), Duration::from_secs)
     }
 
     /// `repo`'s check environment names, or the global ones.
-    pub fn repo_check_env(&self, repo: &Repo) -> Vec<String> {
+    pub(crate) fn repo_check_env(&self, repo: &Repo) -> Vec<String> {
         repo.check_env
             .clone()
             .unwrap_or_else(|| self.jobs.check_env.clone())
     }
 
-    pub fn job_timeout(&self) -> Duration {
+    pub(crate) fn job_timeout(&self) -> Duration {
         Duration::from_secs(self.jobs.job_timeout_secs)
     }
 }

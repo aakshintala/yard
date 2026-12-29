@@ -25,7 +25,7 @@ use crate::client::shelf::{self as client, Item, Of, Put};
 use crate::client::topics::Channel;
 use crate::ui::Fit as _;
 
-pub struct Shelf {
+pub(crate) struct Shelf {
     pub(super) of: Of,
     /// The channel's or the role's name, under the title in a card.
     name: String,
@@ -46,7 +46,7 @@ enum Read {
 
 /// The shelf's menus: the item whose ⋯ is open, and the destination picker of "Put on shelf".
 #[derive(Default)]
-pub struct Open {
+pub(crate) struct Open {
     menu: Option<Item>,
     put: Option<Picking>,
 }
@@ -173,7 +173,7 @@ pub(super) fn sync(st: &mut State) -> bool {
     changed
 }
 
-pub fn view(s: &Shelf, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(s: &Shelf, k: &Kit, back: bool, device: &Device) -> El {
     let in_card = card::on(device);
     let scroll = Rc::clone(&s.scroll);
     let mut bar = card::bar(device);
@@ -646,11 +646,11 @@ pub(super) fn destinations(st: &State) -> Option<Picker> {
                 Sign::Channel(&super::icons::HASH),
             ),
             Of::Channel(Channel::Work(slug)) => {
-                let (name, kind) = works
+                let name = works
                     .iter()
                     .find(|w| w.slug == *slug)
-                    .map_or((slug.as_str(), "work"), |w| (&w.name, &w.kind));
-                let sign = Sign::Channel(home::sign(kind));
+                    .map_or(slug.as_str(), |w| w.name.as_str());
+                let sign = Sign::Channel(home::channel_sign());
                 ("Channels", format!("shelf-to-{slug}"), name.to_owned(), sign)
             }
             // No slug holds an "@", so a role's key is never a channel's.
