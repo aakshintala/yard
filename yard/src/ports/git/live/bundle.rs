@@ -363,9 +363,9 @@ impl LiveGit {
         // The remote's heads first: the bundle leaves out what the base
         // branch holds, and a push to a branch checks against its head now.
         let heads = format!("+refs/heads/*:refs/remotes/{REMOTE}/*");
-        self.git(&bare, &["fetch", "--quiet", "--prune", REMOTE, &heads])?;
+        self.fetch_bare(&bare, &["fetch", "--quiet", "--prune", REMOTE, &heads])?;
         match &bundled.bundle {
-            Some(data) => self.fetch_bundle(&bare, ticket, commit, data)?,
+            Some(data) => self.fetch_bundle(&bare, ticket, commit, data, true)?,
             None if self.exists(&bare, commit)? => {}
             None => {
                 return Err(failed(format!(
@@ -397,6 +397,7 @@ impl LiveGit {
         ticket: TicketId,
         commit: &str,
         data: &str,
+        repair: bool,
     ) -> Result<(), PortError> {
         self.fetch_named_bundle(
             bare,
@@ -404,7 +405,7 @@ impl LiveGit {
             &bundle_ref(ticket),
             &incoming_ref(ticket),
             commit,
-            data,
+            (data, repair),
         )
     }
 
@@ -415,8 +416,9 @@ impl LiveGit {
         reference: &str,
         incoming: &str,
         commit: &str,
-        data: &str,
+        bundle: (&str, bool),
     ) -> Result<(), PortError> {
+        let (data, repair) = bundle;
         let ticket = label;
         let bytes = STANDARD
             .decode(data)
@@ -438,7 +440,12 @@ impl LiveGit {
                 )));
             }
             let refspec = format!("+{reference}:{incoming}");
-            self.git(bare, &["fetch", "--quiet", text, &refspec])?;
+            let args = ["fetch", "--quiet", text, &refspec];
+            if repair {
+                self.fetch_bare(bare, &args)?;
+            } else {
+                self.git(bare, &args)?;
+            }
             let got = self.git(bare, &["rev-parse", incoming])?;
             match got == commit {
                 true => Ok(()),
@@ -553,7 +560,7 @@ impl LiveGit {
         };
         let commit = &bundled.commit.0;
         match &bundled.bundle {
-            Some(data) => self.fetch_bundle(&clone, ticket, commit, data)?,
+            Some(data) => self.fetch_bundle(&clone, ticket, commit, data, false)?,
             None if self.exists(&clone, commit)? => {}
             None => {
                 return Err(failed(format!(
@@ -630,7 +637,7 @@ impl LiveGit {
             let heads = format!("+refs/heads/*:refs/remotes/{REMOTE}/*");
             self.git(&clone, &["fetch", "--quiet", REMOTE, &heads])?;
             if let Some(data) = bundle {
-                self.fetch_bundle(&clone, ticket, &commit.0, data)?;
+                self.fetch_bundle(&clone, ticket, &commit.0, data, false)?;
                 let _ = self.git(&clone, &["update-ref", "-d", &incoming_ref(ticket)]);
             }
             if !self.exists(&clone, &commit.0)? {
@@ -717,6 +724,58 @@ impl LiveGit {
         self.delete_closed(repo, ticket)
     }
 
+    /// Fetch only in the worker-owned bare store. A failed fetch can expose
+    /// empty loose files left by power loss. Keep them outside Git's object
+    /// and ref namespaces, with their paths intact, before one retry.
+    fn fetch_bare(&self, bare: &Path, args: &[&str]) -> Result<String, PortError> {
+        let first = self.run(bare, args)?;
+        if first.success {
+            return Ok(first.stdout.trim().to_string());
+        }
+        if !first.stderr.contains("is empty")
+            && !first.stderr.contains("bad object")
+            && !first.stderr.contains("bad ref")
+        {
+            return Err(first.failure(args));
+        }
+        let mut empty = Vec::new();
+        collect_empty(&bare.join("objects"), &mut empty, true)?;
+        collect_empty(&bare.join("refs"), &mut empty, false)?;
+        if empty.is_empty() {
+            return Err(first.failure(args));
+        }
+        static REPAIR: AtomicU32 = AtomicU32::new(0);
+        let n = REPAIR.fetch_add(1, Ordering::Relaxed);
+        let root = bare.join("yard-repair");
+        fs::create_dir_all(&root).map_err(|e| failed(format!("{}: {e}", root.display())))?;
+        let saved = root.join(format!("{}-{n}", std::process::id()));
+        fs::create_dir(&saved).map_err(|e| failed(format!("{}: {e}", saved.display())))?;
+        for path in &empty {
+            let relative = path.strip_prefix(bare).map_err(|e| failed(e.to_string()))?;
+            let target = saved.join(relative);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| failed(format!("{}: {e}", parent.display())))?;
+            }
+            fs::rename(path, &target).map_err(|e| failed(format!("{}: {e}", path.display())))?;
+            eprintln!(
+                "git repair: moved {} to {}",
+                path.display(),
+                target.display()
+            );
+        }
+        self.git(bare, args).map_err(|error| {
+            failed(format!(
+                "fetch retry after preserving {} failed: {error}",
+                empty
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
+        })
+    }
+
     /// The bare repository of `repo` under the `clones` root, made on first
     /// use with `origin` at `https://github.com/<repo>.git`. One already
     /// there keeps its own `origin`; one a stopped start left without an
@@ -736,6 +795,61 @@ impl LiveGit {
         }
         Ok(path)
     }
+}
+
+/// Collect empty regular refs, or loose objects in two-hex-digit directories.
+/// Do not follow symlinks, and do not touch packs or other Git metadata.
+fn collect_empty(dir: &Path, found: &mut Vec<PathBuf>, objects: bool) -> Result<(), PortError> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    let entries = fs::read_dir(dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| failed(format!("{}: {e}", dir.display())))?;
+        let path = entry.path();
+        let kind = entry
+            .file_type()
+            .map_err(|e| failed(format!("{}: {e}", path.display())))?;
+        if kind.is_dir() {
+            if objects
+                && entry.file_name().len() == 2
+                && entry
+                    .file_name()
+                    .to_string_lossy()
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit())
+            {
+                let children =
+                    fs::read_dir(&path).map_err(|e| failed(format!("{}: {e}", path.display())))?;
+                for child in children {
+                    let child = child.map_err(|e| failed(format!("{}: {e}", path.display())))?;
+                    let name = child.file_name();
+                    let meta = fs::symlink_metadata(child.path())
+                        .map_err(|e| failed(format!("{}: {e}", child.path().display())))?;
+                    if name.len() == 38
+                        && name
+                            .to_string_lossy()
+                            .bytes()
+                            .all(|b| b.is_ascii_hexdigit())
+                        && meta.is_file()
+                        && meta.len() == 0
+                    {
+                        found.push(child.path());
+                    }
+                }
+            } else if !objects {
+                collect_empty(&path, found, false)?;
+            }
+        } else if !objects && kind.is_file() {
+            let meta = entry
+                .metadata()
+                .map_err(|e| failed(format!("{}: {e}", path.display())))?;
+            if meta.len() == 0 {
+                found.push(path);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -879,6 +993,62 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn worker_repairs_empty_bare_files_before_push() {
+        let stand = Stand::new("empty-bare");
+        let bare = stand.git.clones.join(REPO);
+        stand
+            .git
+            .fetch_bare(
+                &bare,
+                &["fetch", "origin", "+refs/heads/*:refs/remotes/origin/*"],
+            )
+            .unwrap();
+        let object = bare
+            .join("objects")
+            .join(&stand.base[..2])
+            .join(&stand.base[2..]);
+        fs::remove_file(&object).unwrap();
+        fs::write(&object, []).unwrap();
+        let reference = bare.join("refs/remotes/origin/main");
+        fs::write(&reference, []).unwrap();
+        let nonempty = bare.join("refs/heads/keep");
+        fs::create_dir_all(nonempty.parent().unwrap()).unwrap();
+        fs::write(&nonempty, format!("{}\n", stand.base)).unwrap();
+        let [_, two] = &stand.commits;
+        let bundle = stand.bundle(&[("refs/yard/bundle/t-1", two)]);
+        stand.push(two, bundle).unwrap();
+        assert_eq!(stand.remote_branch(), *two);
+        assert_eq!(
+            fs::read_to_string(&nonempty).unwrap(),
+            format!("{}\n", stand.base)
+        );
+        let repair = bare.join("yard-repair");
+        let saved = fs::read_dir(repair)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(
+            fs::metadata(
+                saved
+                    .join("objects")
+                    .join(&stand.base[..2])
+                    .join(&stand.base[2..])
+            )
+            .unwrap()
+            .len(),
+            0
+        );
+        assert_eq!(
+            fs::metadata(saved.join("refs/remotes/origin/main"))
+                .unwrap()
+                .len(),
+            0
+        );
     }
 
     #[test]

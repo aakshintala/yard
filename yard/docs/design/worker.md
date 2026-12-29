@@ -20,6 +20,10 @@ Rejected: running the conductor on the lane host. It would need a remote store c
 
 Rejected: keeping worktrees on yardd's host and syncing the lane host through GitHub. Every build would need a push and a fetch, and unpushed work would live in two places.
 
+## Git durability and bare-store repair
+
+Yard's Git writes set `core.fsync=committed` and `core.fsyncMethod=batch` on the command, independently of host and repository settings. When a fetch in the worker's credential-holding bare store fails on an empty loose object or ref, the worker, under that store's lock, moves empty files aside with their original paths recorded, then retries the fetch once. It never moves non-empty files. A failed retry reports the affected paths and parks as before. Lane worktree clones are never repaired this way: they may hold the only copy of work.
+
 ## Role machines — decided, not built (t-2809)
 
 [Role machines](role-machines.md) extends the worker with a separate role-call
