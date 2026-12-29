@@ -209,9 +209,9 @@ fn recent_rows_name_their_tickets_and_still_open_the_thread() {
         let mut rt = open_inbox(size);
         crate::ui_tests::click(&mut rt, "recent-filter-needs");
         rt.frame(1.0 / 60.0);
-        assert!(has(&rt, "owed-about-1"));
+        assert!(has(&rt, "unread-about-1"));
         assert!(
-            has(&rt, "owed-2") && !has(&rt, "owed-about-2"),
+            has(&rt, "unread-2") && !has(&rt, "unread-about-2"),
             "{:?}",
             texts(&rt)
         );

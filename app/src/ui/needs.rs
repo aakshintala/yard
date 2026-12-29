@@ -490,7 +490,9 @@ fn entry(
                 .child(text("Dismissed").font(k.ty.ui).color(k.c.text_muted)),
         );
     }
-    let thread = thread.filter(|_| !t.park());
+    // A thread the Inbox's read does not hold yet, or could not give, draws from its own entry.
+    let thread = (!t.park()).then(|| thread.cloned().unwrap_or_else(|| t.thread()));
+    let thread = thread.as_ref();
     // The row itself, with `line` under it.
     let drawn = |line: Option<El>| match thread {
         Some(u) => latest_entry(u, Some(nav), k, !u.read, true, wide, line),
@@ -833,20 +835,33 @@ pub(super) fn rows(
     if !recorded.is_empty() {
         rows.push(answers::waiting(&d.confirms, recorded, d.selecting, k));
     }
-    if owed.is_empty() && recorded.is_empty() {
+    let entries: Vec<El> = owed
+        .iter()
+        .filter_map(|t| {
+            let thread = threads.iter().find(|u| u.id == t.id);
+            entry(t, thread, nav, d, mac, wide, k)
+        })
+        .collect();
+    // By what is drawn: a dismissed row the last read still holds is none.
+    if entries.is_empty() && recorded.is_empty() {
         rows.push(quiet("Nothing needs you", k));
     }
-    let entries = owed.iter().filter_map(|t| {
-        let thread = threads.iter().find(|u| u.id == t.id);
-        entry(t, thread, nav, d, mac, wide, k)
-    });
-    for (i, row) in entries.enumerate() {
+    for (i, row) in entries.into_iter().enumerate() {
         if i > 0 {
             rows.push(super::recent::divider(k));
         }
         rows.push(row);
     }
     rows
+}
+
+/// The threads whose rows are on screen, in order: not a park, nor a row a dismiss took.
+pub(super) fn threads(owed: &[Owed], d: &Dismissing) -> Vec<(u64, String)> {
+    drawn(owed, &d.writes.held)
+        .into_iter()
+        .filter(|t| !t.park() && !gone(d, t.id))
+        .map(|t| (t.id, t.title))
+        .collect()
 }
 
 /// What the filter's count says: the entries and cards it lists.

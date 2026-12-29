@@ -1127,7 +1127,7 @@ fn rows_in_lists_have_no_swipe_and_a_long_press_opens_the_threads_menu() {
     // Inbox's rows are the list (t-786: Home's left column holds Inbox on top).
     inbox(&mut rt);
     assert!(!keys(&rt).iter().any(|k| k.starts_with("acts-")));
-    long_press(&mut rt, "owed-2");
+    long_press(&mut rt, "unread-2");
     for k in ["thread-rename", "thread-move", "thread-unsubscribe"] {
         assert!(has(&rt, k), "no {k}: {:?}", keys(&rt));
     }
@@ -1622,7 +1622,7 @@ fn plus_one_and_eyes_each_react_in_one_press() {
 fn on_the_mac_a_right_click_on_a_list_row_opens_the_threads_menu() {
     let mut rt = home_ready(WIDE);
     inbox(&mut rt);
-    let [x, y, w, h] = rect(&rt, "owed-2");
+    let [x, y, w, h] = rect(&rt, "unread-2");
     rt.secondary_down(x + w / 2.0, y + h / 2.0);
     rt.secondary_up(x + w / 2.0, y + h / 2.0);
     frames(&mut rt, 2);
@@ -1846,7 +1846,7 @@ fn needs_you_right_click(topics: &str, key: &str) -> Runtime<State> {
 
 #[test]
 fn on_the_mac_a_right_click_on_a_needs_you_channel_row_opens_its_full_menu() {
-    let mut rt = needs_you_right_click(&format!("[{}]", owed_entry(50, "", "null")), "owed-50");
+    let mut rt = needs_you_right_click(&format!("[{}]", owed_entry(50, "", "null")), "unread-50");
     // The owner does not follow thread 50, so its follow row is Subscribe.
     follow_read(&mut rt, "thread-subscribe");
     for k in ["thread-rename", "thread-move"] {
@@ -1858,7 +1858,7 @@ fn on_the_mac_a_right_click_on_a_needs_you_channel_row_opens_its_full_menu() {
 fn on_the_mac_a_right_click_on_a_needs_you_conversation_row_opens_no_menu() {
     let rt = needs_you_right_click(
         &format!("[{}]", owed_entry(51, "design", "null")),
-        "owed-51",
+        "unread-51",
     );
     assert!(
         !has(&rt, "thread-move"),
@@ -1870,7 +1870,7 @@ fn on_the_mac_a_right_click_on_a_needs_you_conversation_row_opens_no_menu() {
 #[test]
 fn on_the_mac_a_right_click_on_a_needs_you_thread_inside_a_conversation_offers_move_alone() {
     let topic = owed_entry(52, "design", THREAD_IN_DIRECT);
-    let rt = needs_you_right_click(&format!("[{topic}]"), "owed-52");
+    let rt = needs_you_right_click(&format!("[{topic}]"), "unread-52");
     assert!(has(&rt, "thread-move"), "no menu: {:?}", keys(&rt));
     assert!(
         !has(&rt, "thread-rename") && !has(&rt, "thread-unsubscribe"),
@@ -1892,7 +1892,7 @@ fn needs_you_long_press(topics: &str, key: &str) -> Runtime<State> {
 
 #[test]
 fn on_the_iphone_a_long_press_on_a_needs_you_channel_row_opens_its_full_menu() {
-    let mut rt = needs_you_long_press(&format!("[{}]", owed_entry(50, "", "null")), "owed-50");
+    let mut rt = needs_you_long_press(&format!("[{}]", owed_entry(50, "", "null")), "unread-50");
     // The owner does not follow thread 50, so its follow row is Subscribe.
     follow_read(&mut rt, "thread-subscribe");
     for k in ["thread-rename", "thread-move"] {
@@ -1904,7 +1904,7 @@ fn on_the_iphone_a_long_press_on_a_needs_you_channel_row_opens_its_full_menu() {
 fn on_the_iphone_a_long_press_on_a_needs_you_conversation_row_opens_no_menu() {
     let rt = needs_you_long_press(
         &format!("[{}]", owed_entry(51, "design", "null")),
-        "owed-51",
+        "unread-51",
     );
     assert!(
         !has(&rt, "thread-move") && !has(&rt, "thread-actions-sheet"),
@@ -1919,7 +1919,7 @@ fn on_the_iphone_a_long_press_on_a_needs_you_thread_inside_a_conversation_offers
     let (mut rt, fake) = inbox_served_with(PHONE, "[]", &format!("[{topic}]"));
     inbox(&mut rt);
     frames(&mut rt, 60);
-    long_press(&mut rt, "owed-52");
+    long_press(&mut rt, "unread-52");
     frames(&mut rt, 2);
     assert!(has(&rt, "thread-move"), "no menu: {:?}", keys(&rt));
     for k in ["thread-rename", "thread-subscribe", "thread-unsubscribe"] {

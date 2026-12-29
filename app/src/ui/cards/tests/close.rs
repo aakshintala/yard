@@ -480,7 +480,7 @@ fn a_card_reached_from_home_closes_with_a_note() {
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
         crate::ui_tests::inbox(&mut rt);
-        click_on_home(&mut rt, "owed-10");
+        click_on_home(&mut rt, "unread-10");
         until(&mut rt, settled);
         click(&mut rt, "add-note-18");
         typed(&mut rt, "note-18", "Not needed");

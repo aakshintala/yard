@@ -85,6 +85,57 @@ fn pulling_inbox_starts_homes_read() {
 
 const OK: &str = r#"{"ok":true,"text":"Dismissed 2 alerts","dismissed":2}"#;
 
+/// F-9070: without the Inbox's read a thread is still Recent's row, not the old card.
+#[test]
+fn threads_draw_as_recent_rows_when_the_inbox_read_fails() {
+    let fake = Arc::new(Fake::console());
+    fake.fail_reads("/api/inbox", Some(500));
+    let rt = needs(&fake, PHONE);
+    assert!(
+        has(&rt, "recent-needs-you-2") && has(&rt, "unread-2"),
+        "{:?}",
+        texts(&rt)
+    );
+}
+
+/// F-9071, F-9075, F-9076: a dismissed thread is out of what Next and Previous walk at once, and
+/// stays out, with the empty words shown, while a failed read still holds it.
+#[test]
+fn a_dismissed_thread_leaves_the_walk_and_the_last_one_leaves_the_empty_words() {
+    let fake = Arc::new(Fake::console());
+    let mut list: Value = serde_json::from_str(NEEDS_YOU).unwrap();
+    list["topics"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|t| t["id"] == 2);
+    list["recorded_answers"] = json!([]);
+    fake.serve("/api/needs-you", list.to_string());
+    let mut rt = opened(&fake, PHONE);
+    let walk = |rt: &mut Runtime<State>| {
+        read(rt, |st| match st.top() {
+            Screen::Recent(r) => recent::rows(r).into_iter().map(|(id, _)| id).collect(),
+            _ => Vec::new(),
+        })
+    };
+    assert_eq!(walk(&mut rt), [2]);
+    fake.answer_writes(200, OK);
+    fake.fail_reads("/api/needs-you", Some(500));
+    swipe_left(&mut rt, 2);
+    landed(&mut rt, &fake, 1);
+    assert!(has(&rt, "dismissed-2"), "{:?}", texts(&rt));
+    assert_eq!(walk(&mut rt), [0u64; 0]);
+    shown_until(&mut rt, 0.0);
+    rt.frame(1.0 / 60.0);
+    until(&mut rt, |st| !sending(st));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        texts(&rt).contains(&"Nothing needs you".to_owned()),
+        "{:?}",
+        texts(&rt)
+    );
+    assert_eq!(walk(&mut rt), [0u64; 0]);
+}
+
 /// The console's Needs you with two more alerts after 215, so Select has three to choose from.
 fn three_alerts(fake: &Fake) {
     fake.serve("/api/needs-you", three().to_string());
@@ -124,6 +175,11 @@ fn settled(st: &State) -> bool {
 /// Needs you: opened over Home on the phone; on the Mac, the main column Home's read draws.
 fn needs(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     three_alerts(fake);
+    opened(fake, size)
+}
+
+/// `needs` over the list the fake already serves.
+fn opened(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     fake.set_token(KEPT, Some("tok".into()));
     let mut rt = runtime(fake, kept(KEPT), size);
     rt.update(|st, _| home::refresh(st));
@@ -214,7 +270,7 @@ fn finger(
 /// Two fingers drawn left on the Mac's trackpad over row 215: `moves` steps of `dx` points,
 /// each `dt` seconds apart, then lifted. The haptics heard.
 fn trackpad_left(rt: &mut Runtime<State>, moves: usize, dx: f32, dt: f64) -> usize {
-    let [x, y, w, h] = rect(rt, "owed-215");
+    let [x, y, w, h] = rect(rt, "unread-215");
     let (x, y) = (x + w / 2.0, y + h / 2.0);
     let ev = |dx: f32, phase, t: f64| {
         WheelEvent::new(dx, 0.0)
@@ -239,7 +295,7 @@ fn trackpad_left(rt: &mut Runtime<State>, moves: usize, dx: f32, dt: f64) -> usi
 fn a_row_carries_no_dismiss_and_an_alert_and_a_question_each_have_a_swipe() {
     let fake = Arc::new(Fake::console());
     let rt = needs(&fake, PHONE);
-    assert!(has(&rt, "swipe-215") && has(&rt, "owed-215"));
+    assert!(has(&rt, "swipe-215") && has(&rt, "unread-215"));
     assert!(
         has(&rt, "swipe-2") && has(&rt, "swipe-1"),
         "a question swipes as an alert does"
@@ -269,7 +325,7 @@ fn a_swipe_left_past_the_commit_point_dismisses_the_row_alone() {
     until(&mut rt, |st| !sending(st));
     rt.frame(1.0 / 60.0);
     assert!(
-        !has(&rt, "dismissed-215") && !has(&rt, "owed-215"),
+        !has(&rt, "dismissed-215") && !has(&rt, "unread-215"),
         "{:?}",
         texts(&rt)
     );
@@ -393,7 +449,7 @@ fn a_mac_trackpad_swipe_dismisses_by_the_same_test() {
     // A vertical scroll over the row opens nothing and sends nothing.
     let fake = Arc::new(Fake::console());
     let mut rt = needs(&fake, WIDE);
-    let [x, y, w, h] = rect(&rt, "owed-215");
+    let [x, y, w, h] = rect(&rt, "unread-215");
     let ev = |phase| {
         WheelEvent::new(0.0, -40.0)
             .at(x + w / 2.0, y + h / 2.0)
@@ -436,7 +492,7 @@ fn on_the_mac_a_hovered_alert_shows_an_x_whose_click_dismisses_it() {
         Some(0.0),
         "a question's × is not drawn at rest"
     );
-    hover(&mut rt, "owed-2");
+    hover(&mut rt, "unread-2");
     assert_eq!(
         x_opacity(&rt, 215),
         Some(0.0),
@@ -448,7 +504,7 @@ fn on_the_mac_a_hovered_alert_shows_an_x_whose_click_dismisses_it() {
         "a hovered question draws its ×"
     );
     let before = layout(&rt);
-    hover(&mut rt, "owed-215");
+    hover(&mut rt, "unread-215");
     assert_eq!(
         x_opacity(&rt, 215),
         Some(1.0),
@@ -480,7 +536,7 @@ fn on_the_mac_a_hovered_alert_shows_an_x_whose_click_dismisses_it() {
     landed(&mut rt, &fake, 1);
     assert_eq!(sent(&fake), [json!({"topics": [215]})]);
     assert!(
-        has(&rt, "dismissed-215") && !has(&rt, "owed-215"),
+        has(&rt, "dismissed-215") && !has(&rt, "unread-215"),
         "{:?}",
         texts(&rt)
     );
@@ -494,13 +550,13 @@ fn on_the_mac_a_hovered_alert_shows_an_x_whose_click_dismisses_it() {
     until(&mut rt, |st| !sending(st));
     rt.frame(1.0 / 60.0);
     assert!(
-        !has(&rt, "dismissed-215") && !has(&rt, "owed-215"),
+        !has(&rt, "dismissed-215") && !has(&rt, "unread-215"),
         "the row leaves"
     );
 
     let fake = Arc::new(Fake::console());
     let mut phone = needs(&fake, PHONE);
-    hover(&mut phone, "owed-215");
+    hover(&mut phone, "unread-215");
     assert_eq!(x_opacity(&phone, 215), None, "the iPhone draws no ×");
 }
 
@@ -527,14 +583,17 @@ fn on_the_mac_keyboard_focus_in_an_alert_row_shows_its_x() {
             .and_then(|e| e.key)
     };
     for _ in 0..40 {
-        if matches!(focused(&rt).as_deref(), Some("owed-215" | "dismiss-x-215")) {
+        if matches!(
+            focused(&rt).as_deref(),
+            Some("unread-215" | "dismiss-x-215")
+        ) {
             break;
         }
         crate::ui_tests::press(&mut rt, rune::Key::Tab);
     }
     let at = focused(&rt);
     assert!(
-        matches!(at.as_deref(), Some("owed-215" | "dismiss-x-215")),
+        matches!(at.as_deref(), Some("unread-215" | "dismiss-x-215")),
         "{at:?}"
     );
     for _ in 0..30 {
@@ -585,7 +644,7 @@ fn on_the_mac_a_park_and_a_selecting_row_draw_no_x() {
 fn a_drag_shows_dismiss_and_the_row_follows_the_finger() {
     let fake = Arc::new(Fake::console());
     let mut rt = needs(&fake, PHONE);
-    let before = rect(&rt, "owed-215")[0];
+    let before = rect(&rt, "unread-215")[0];
     let [x, y, w, h] = rect(&rt, "swipe-215");
     let (from, at) = (x + w - 20.0, y + h / 2.0);
     rt.touch(1, TouchPhase::Started, from, at, 0.0);
@@ -606,7 +665,7 @@ fn a_drag_shows_dismiss_and_the_row_follows_the_finger() {
         "{:?}",
         texts(&rt)
     );
-    let moved = before - rect(&rt, "owed-215")[0];
+    let moved = before - rect(&rt, "unread-215")[0];
     // The finger's 30 points, less the few the drag takes to start.
     assert!((20.0..=30.0).contains(&moved), "the row moved {moved}");
     rt.touch(1, TouchPhase::Ended, from - 30.0, at, 0.4);
@@ -640,7 +699,7 @@ fn a_trackpad_swipe_of_one_movement_counts() {
 fn a_diagonal_trackpad_scroll_dismisses_nothing() {
     let fake = Arc::new(Fake::console());
     let mut rt = needs(&fake, WIDE);
-    let [x, y, w, h] = rect(&rt, "owed-215");
+    let [x, y, w, h] = rect(&rt, "unread-215");
     let ev = |dx, dy, phase, t: f64| {
         WheelEvent::new(dx, dy)
             .at(x + w / 2.0, y + h / 2.0)
@@ -699,7 +758,7 @@ fn select_dismisses_the_chosen_rows_in_one_write() {
         let mut rt = needs(&fake, size);
         click(&mut rt, "needs-select");
         // A question has a circle as an alert does; only a park is inert.
-        assert!(has(&rt, "select-2") && has(&rt, "select-1") && !has(&rt, "owed-2"));
+        assert!(has(&rt, "select-2") && has(&rt, "select-1") && !has(&rt, "unread-2"));
         assert!(!has(&rt, "swipe-215"), "no swipe while selecting");
         assert!(
             has(&rt, "select-bar") && !has(&rt, "home-bar"),
@@ -845,7 +904,7 @@ fn a_read_landing_while_a_swipe_is_out_keeps_the_row_until_its_dismissed_is_over
     shown_until(&mut rt, 0.0);
     rt.frame(1.0 / 60.0);
     until(&mut rt, |st| !sending(st));
-    assert!(!has(&rt, "dismissed-215") && !has(&rt, "owed-215"));
+    assert!(!has(&rt, "dismissed-215") && !has(&rt, "unread-215"));
 }
 
 #[test]
@@ -977,7 +1036,7 @@ fn a_swipe_out_when_needs_you_is_left_and_opened_again_still_reads_dismissing_th
     shown_until(&mut rt, 0.0);
     rt.frame(1.0 / 60.0);
     assert!(
-        !has(&rt, "dismissed-215") && !has(&rt, "owed-215"),
+        !has(&rt, "dismissed-215") && !has(&rt, "unread-215"),
         "{:?}",
         texts(&rt)
     );
@@ -1077,12 +1136,16 @@ fn a_standing_topic_in_needs_you_reads_direct_and_the_role_never_the_root_post()
     reread_home(&mut rt);
     let shown = texts(&rt);
     assert!(shown.contains(&"Design".to_owned()), "{shown:?}");
-    assert!(shown.contains(&"Design in Direct".to_owned()), "{shown:?}");
+    assert!(shown.contains(&"Direct".to_owned()), "{shown:?}");
     assert!(
         !shown.iter().any(|t| t.contains("standing topic")),
         "{shown:?}"
     );
-    click(&mut rt, "owed-77");
+    rt.update(|_, tx| tx.scroll_to_instant("recent-needs-list", 0.0, 10_000.0));
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    click(&mut rt, "unread-77");
     until(
         &mut rt,
         |st| matches!(st.top(), Screen::Channel(c) if c.place == super::super::channel::Place::Role("design".into())),
@@ -1119,7 +1182,7 @@ fn unread_and_needs_you_rows_read_with_the_display_name() {
     crate::ui_tests::click(&mut rt, "recent-filter-unread");
     rt.frame(1.0 / 60.0);
     seen.extend(texts(&rt));
-    for part in ["Theodolite in ", "Lantern in ", "Night Owl"] {
+    for part in ["Theodolite", "Lantern", "Night Owl"] {
         assert!(seen.iter().any(|t| t.contains(part)), "{part}: {seen:?}");
     }
 }

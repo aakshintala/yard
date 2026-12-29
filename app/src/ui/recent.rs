@@ -317,8 +317,7 @@ pub(super) fn rows(r: &Recent) -> Vec<(u64, String)> {
         }
         // Its threads; a park and a confirm card are not one.
         Filter::NeedsYou => {
-            let owed = r.owed.iter().flatten().filter(|t| !t.park());
-            return owed.map(|t| (t.id, t.title.clone())).collect();
+            return needs::threads(r.owed.as_deref().unwrap_or_default(), &r.dismiss);
         }
         Filter::All => {}
     }
@@ -620,6 +619,43 @@ mod tests {
         until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
         assert!(matches!(rt.state.top(), Screen::Recent(r) if r.filter == Filter::Unread));
         assert!(has(&rt, "unread-11"));
+    }
+
+    #[test]
+    fn back_from_a_thread_keeps_the_filter_scrolled_where_it_was() {
+        let fake = Arc::new(Fake::console());
+        let unread: Vec<_> = (100..130)
+            .map(|id| {
+                serde_json::json!({"id": id, "title": "Row", "last_at": 10, "last_id": id,
+                    "last": {"by": "design", "line": "Words"}})
+            })
+            .collect();
+        fake.serve(
+            "/api/inbox",
+            serde_json::json!({"needs": [], "unread": unread}).to_string(),
+        );
+        let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+        click(&mut rt, "recent-filter-unread");
+        let [x, y, w, h] = rect(&rt, "recent-unread-list");
+        rt.wheel(x + w / 2.0, y + h / 2.0, -200.0);
+        for _ in 0..20 {
+            rt.frame(1.0 / 60.0);
+        }
+        let before = rt.scroll_offset_f64("recent-unread-list").unwrap().1;
+        assert!(before > 1.0, "the list really scrolled");
+        click(&mut rt, "unread-123");
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Thread(t) if t.id == 123),
+        );
+        rt.update(|st, _| super::super::back(st));
+        until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+        for _ in 0..5 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(matches!(rt.state.top(), Screen::Recent(r) if r.filter == Filter::Unread));
+        let after = rt.scroll_offset_f64("recent-unread-list").unwrap().1;
+        assert!((after - before).abs() < 1.0, "Back kept {before}, got {after}");
     }
 
     #[test]

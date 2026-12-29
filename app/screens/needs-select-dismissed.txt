@@ -26,21 +26,30 @@ confirm-D-131-1-yes "" 28 278 74 24 bg=#e0e0e0 ink=#808080 label="Confirm: Yes, 
 - "Confirm" 40 280 50 20 bg=#e0e0e0 ink=#808080
 confirm-D-131-1-no "" 110 278 116 24 bg=#e0e0e0 ink=#808080 label="Not what I said: Yes, rotate the deploy key."
 - "Not what I said" 122 280 92 20 bg=#e0e0e0 ink=#808080
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 82 330 218 60 bg=#e0e0e0 ink=#202020
-- "Switchyard in Direct" 82 392 218 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 310 361 64 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 82 421 221 60 bg=#e0e0e0 ink=#202020
-- "Surveyor in Direct" 82 483 221 12 bg=#e0e0e0 ink=#606060
-owed-about-1 "About t-49: Renamed panes" 82 497 221 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 313 459 61 12 bg=#e0e0e0 ink=#808080
-dismissed-215 "" 0 518 390 52 bg=#e0e0e0 ink=#606060
-- "Dismissed" 16 534 63 20 bg=#e0e0e0 ink=#606060
-- "t-61 has waited 3 hours for a lane" 82 579 221 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in Direct" 82 601 221 12 bg=#e0e0e0 ink=#606060
-- "About t-38: Split the panes" 82 615 221 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 313 597 61 12 bg=#e0e0e0 ink=#808080
-dismissed-217 "" 0 636 390 52 bg=#e0e0e0 ink=#606060
-- "Dismissed" 16 652 63 20 bg=#e0e0e0 ink=#606060
+- "Switchyard" 94 330 68 20 bg=#e0e0e0 ink=#202020
+- "Direct" 166 335 69 12 bg=#e0e0e0 ink=#606060
+- "needs you" 245 335 55 12 bg=#e0e0e0 ink=#806000
+- "2 Dec 05:40" 310 335 64 12 bg=#e0e0e0 ink=#808080
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 94 352 280 40 bg=#e0e0e0 ink=#606060
+- "Replying to: May I install yardd as a systemd service on the box, so it starts at boot with no login?" 94 394 280 12 bg=#e0e0e0 ink=#606060
+- "Surveyor" 94 423 55 20 bg=#e0e0e0 ink=#202020
+- "Direct" 153 428 85 12 bg=#e0e0e0 ink=#606060
+- "needs you" 248 428 55 12 bg=#e0e0e0 ink=#806000
+- "2 Dec 13:35" 313 428 61 12 bg=#e0e0e0 ink=#808080
+- "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code." 94 445 280 40 bg=#e0e0e0 ink=#606060
+- "Replying to: When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 94 487 280 12 bg=#e0e0e0 ink=#606060
+- "About t-49: Renamed panes" 94 501 280 12 bg=#e0e0e0 ink=#606060
+dismissed-215 "" 0 522 390 52 bg=#e0e0e0 ink=#606060
+- "Dismissed" 16 538 63 20 bg=#e0e0e0 ink=#606060
+- "Flywheel" 94 583 55 20 bg=#e0e0e0 ink=#202020
+- "Direct" 153 588 86 12 bg=#e0e0e0 ink=#606060
+- "needs you" 248 588 55 12 bg=#e0e0e0 ink=#806000
+- "2 Dec 13:55" 313 588 61 12 bg=#e0e0e0 ink=#808080
+- "t-38 parked twice on the same step: merge conflict after updating from main." 94 605 280 40 bg=#e0e0e0 ink=#606060
+- "Replying to: t-61 has waited 3 hours for a lane" 94 647 280 12 bg=#e0e0e0 ink=#606060
+- "About t-38: Split the panes" 94 661 280 12 bg=#e0e0e0 ink=#606060
+dismissed-217 "" 0 682 390 52 bg=#e0e0e0 ink=#606060
+- "Dismissed" 16 698 63 20 bg=#e0e0e0 ink=#606060
 select-bar "" 0 794 390 50 bg=#e0e0e0 ink=#202020
 - "Select all" 36 806 56 20 bg=#e0e0e0 ink=#202020
 dismiss-chosen "" 294 804 72 24 bg=#e0e0e0 ink=#a0a0a0 label="Dismiss"

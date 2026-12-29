@@ -52,6 +52,11 @@ pub(crate) struct Owed {
     /// `question`, `alert` or `park`: an alert or a question may be dismissed, a park may not.
     #[serde(default)]
     pub(crate) kind: String,
+    /// The newest post's first line and its sender.
+    #[serde(default)]
+    pub(crate) last: String,
+    #[serde(default)]
+    pub(crate) last_from: String,
     /// The newest post's id; in a standing topic, its newest unread post's.
     #[serde(default)]
     pub(crate) last_id: Option<u64>,
@@ -67,6 +72,32 @@ pub(crate) struct Owed {
 }
 
 impl Owed {
+    /// This thread as Recent's row draws it, for when the Inbox's read does not hold it.
+    pub(crate) fn thread(&self) -> super::inbox::Unread {
+        super::inbox::Unread {
+            id: self.id,
+            title: self.title.clone(),
+            mark: 0,
+            read: !self.unread,
+            place: self.place.clone(),
+            root_text: String::new(),
+            last_at: self.last_at,
+            last: super::inbox::Last {
+                // The asker stands in where a read names no sender.
+                by: match self.last_from.as_str() {
+                    "" => self.asked_by.clone(),
+                    by => by.to_owned(),
+                },
+                line: self.last.clone(),
+            },
+            last_id: self.last_id,
+            direct_role: self.direct_role.clone(),
+            direct_thread: self.direct_thread.clone(),
+            ticket: self.ticket.clone(),
+            ticket_title: self.ticket_title.clone(),
+        }
+    }
+
     /// The role whose Direct conversation this row is, from the read's `direct_role`.
     pub(crate) fn direct(&self) -> Option<&str> {
         self.direct_role.as_deref().filter(|r| !r.is_empty())

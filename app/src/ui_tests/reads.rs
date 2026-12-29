@@ -117,7 +117,7 @@ fn a_failed_needs_you_read_is_not_an_empty_inbox() {
     crate::ui_tests::click(&mut rt, "needs-try-again");
     until(&mut rt, |st| !ui::home::reading(st));
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "owed-2"), "{:?}", texts(&rt));
+    assert!(has(&rt, "unread-2"), "{:?}", texts(&rt));
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn a_needs_you_read_that_fails_later_keeps_the_last_list() {
     reread(&mut rt);
     crate::ui_tests::inbox(&mut rt);
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "owed-2") && !has(&rt, "needs-error"));
+    assert!(has(&rt, "unread-2") && !has(&rt, "needs-error"));
     assert!(!texts(&rt).contains(&"Nothing needs you".to_owned()));
     // The nav is read all the same: it is the read that must answer.
     let mut rt = home_over(&console, WIDE);
@@ -142,7 +142,7 @@ fn a_needs_you_read_that_fails_later_keeps_the_last_list() {
     crate::ui_tests::inbox(&mut rt);
     rt.frame(1.0 / 60.0);
     assert!(
-        has(&rt, "owed-2"),
+        has(&rt, "unread-2"),
         "the Needs you list is the last one read"
     );
 }
