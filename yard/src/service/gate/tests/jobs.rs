@@ -151,6 +151,38 @@ fn a_free_job_slot_goes_by_effective_priority_then_the_earlier_claim() {
 }
 
 #[test]
+fn a_paused_repo_waiter_does_not_reserve_another_repos_job_slot() {
+    let jobs = Held::default();
+    let slots = BuildSlots::new(9);
+    slots.set_job_caps(Some(1), Some(1));
+    let (store, ids) = claimed(1);
+    let first = ids[0];
+    let mut other = crate::store::testing::new_ticket("other repo", &[]);
+    other.repo = "example/other".into();
+    let second = store.new_ticket(&other).unwrap().id;
+    store.claim(second, HOLDER, LEASE).unwrap();
+    let gate = gate(&jobs, &slots, &store, FOREVER);
+    slots.reserve_job("full", None, other_job());
+    assert!(!try_job(&gate, first));
+    slots.end_pass(first);
+    store
+        .set_repo_pause(
+            "example/widgets",
+            &crate::store::Pause {
+                by: "owner".into(),
+                reason: None,
+                since: crate::types::Timestamp(0),
+            },
+        )
+        .unwrap();
+    slots.free_key("full");
+    assert!(
+        try_job(&gate, second),
+        "a paused repo must not hold the free job slot"
+    );
+}
+
+#[test]
 fn a_red_mains_fix_may_run_over_the_role_cap_one_per_repo_under_the_ceiling() {
     let jobs = Held::default();
     let slots = BuildSlots::new(9);

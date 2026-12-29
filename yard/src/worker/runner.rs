@@ -48,11 +48,13 @@ mod edit;
 mod git;
 mod remove;
 mod role;
+mod tool;
 mod tools;
 mod watch;
 
 use git::{git, git_out};
 pub(crate) use role::RoleRunner;
+pub(crate) use tool::probe as probe_tool;
 pub(crate) use tools::TOOLS_GONE;
 pub(crate) use tools::link_version;
 
@@ -364,6 +366,16 @@ impl Runner {
                     .map_err(|e| failed(e.to_string())),
             ),
             Message::Cargo { id, repos } => (id, self.cargo(&repos)),
+            Message::Tool {
+                id,
+                harness,
+                program,
+            } => (
+                id,
+                serde_json::to_value(tool::probe(&harness, &program, &self.config.path))
+                    .map(Answer::Value)
+                    .map_err(|e| failed(e.to_string())),
+            ),
             Message::Build { id } => (
                 id,
                 Ok(Answer::Value(serde_json::json!(super::protocol::BUILD))),

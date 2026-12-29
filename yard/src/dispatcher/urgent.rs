@@ -17,7 +17,7 @@ pub(super) const LONG_SLOT_WAIT: Duration = Duration::from_secs(2 * 3600);
 /// yardd restart the in-memory place is gone, so use the persisted wait.
 pub(super) fn wait_age(
     store: &Store,
-    shared: &Shared,
+    shared: Option<&Shared>,
     ticket: TicketId,
     host: &str,
 ) -> Result<Option<Duration>, StoreError> {
@@ -38,8 +38,7 @@ pub(super) fn wait_age(
     let fallback = Duration::from_millis(store.now().0.saturating_sub(since).max(0) as u64);
     Ok(Some(
         shared
-            .slots(slot_host)
-            .ticket_wait_age(ticket)
+            .and_then(|shared| shared.slots(slot_host).ticket_wait_age(ticket))
             .unwrap_or(fallback),
     ))
 }
@@ -65,7 +64,7 @@ pub(super) fn may_go(
         return Ok(None);
     };
     if store.effective_priority(ticket.id)?.level != Priority::Urgent
-        && wait_age(store, shared, ticket.id, host)?.is_none_or(|age| age < LONG_SLOT_WAIT)
+        && wait_age(store, Some(shared), ticket.id, host)?.is_none_or(|age| age < LONG_SLOT_WAIT)
     {
         return Ok(None);
     }
@@ -118,8 +117,12 @@ pub(super) fn keep_slot(
         Some(row) => store.job_to_review_worker(row.id)?,
         None => false,
     };
-    let host = if review { REVIEW_WORKER } else { host };
     let kind = row.map_or(JobKind::Build, |row| row.kind);
+    // Review work still cannot launch while the lane host is drained.
+    if takes_a_job(kind) && shared.slots(host).job_cap_is_zero() {
+        return Ok(Slot::JobCap);
+    }
+    let host = if review { REVIEW_WORKER } else { host };
     let mut need = Need {
         first: kind == JobKind::Check,
         ..Need::of_ticket(config, store, &ticket.repo, ticket.id)

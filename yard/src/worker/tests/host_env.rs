@@ -180,3 +180,57 @@ fn the_first_heartbeat_with_its_reading_goes_as_the_worker_connects() {
     yardd.drop_connection();
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// harness.md, "What a role needs from its tool": the runner answers `yard
+/// doctor` from its own `PATH`, and reports a tool with no way to ask as
+/// unknown.
+#[test]
+fn the_runner_says_whether_a_tool_is_there_and_signed_in() {
+    use std::io::{BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixStream;
+
+    let dir = temp_dir("runner-tool");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for (name, script) in [
+        ("claude", "test \"$1 $2\" = 'auth status'"),
+        ("fiber", "exit 0"),
+    ] {
+        let file = bin.join(name);
+        std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    config.path = format!("{}:{}", bin.display(), config.path);
+    let _runner = runner_for(&config);
+    let ask = |harness: &str, program: &str| {
+        let mut stream = UnixStream::connect(&config.runner).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(60)))
+            .unwrap();
+        let call = crate::worker::protocol::Message::Tool {
+            id: 1,
+            harness: harness.to_string(),
+            program: program.to_string(),
+        };
+        stream.write_all(call.line().as_bytes()).unwrap();
+        match crate::worker::read(&mut BufReader::new(stream)).unwrap() {
+            Some(crate::worker::protocol::Message::Reply { ok, .. }) => ok,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(
+        ask("claude", "claude"),
+        serde_json::json!({"found": true, "signed_in": true})
+    );
+    assert_eq!(
+        ask("fiber", "fiber"),
+        serde_json::json!({"found": true, "signed_in": null})
+    );
+    assert_eq!(
+        ask("claude", "no-such-claude"),
+        serde_json::json!({"found": false, "signed_in": null})
+    );
+    stop_runner(&config.runner);
+}
