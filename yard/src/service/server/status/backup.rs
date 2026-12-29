@@ -34,7 +34,7 @@ mod tests {
     use crate::config::Config;
     use crate::ports::clock::{Clock, fake::FakeClock};
     use crate::service::Shared;
-    use crate::store::{BackupPushed, Store};
+    use crate::store::{BackupPushed, Store, shown_at};
     use crate::types::Timestamp;
     use std::sync::Arc;
 
@@ -63,17 +63,31 @@ mod tests {
                 })
                 .unwrap();
         };
-        record("one", true, 1_767_268_800_000); // 2026-01-01 12:00 UTC
+        let first = 1_767_268_800_000; // 2026-01-01 12:00 UTC
+        let second = 1_767_355_200_000; // 2026-01-02 12:00 UTC
+        record("one", true, first);
         let text = read(&config);
-        assert!(text.contains("off-host push one: last successful push 2026-01-01"));
+        assert!(text.lines().any(|line| line
+            == format!(
+                "off-host push one: last successful push {}",
+                shown_at(Timestamp(first))
+            )));
         assert!(!text.contains("latest push failed"));
-        record("one", false, 1_767_355_200_000); // next day
-        record("two", false, 1_767_355_200_000);
+        record("one", true, second);
         let text = read(&config);
-        assert!(text.lines().any(|line| {
-            line.starts_with("off-host push one: last successful push 2026-01-01")
-                && line.ends_with("; latest push failed")
-        }));
+        assert!(text.lines().any(|line| line
+            == format!(
+                "off-host push one: last successful push {}",
+                shown_at(Timestamp(second))
+            )));
+        record("one", false, 1_767_441_600_000);
+        record("two", false, 1_767_441_600_000);
+        let text = read(&config);
+        assert!(text.lines().any(|line| line
+            == format!(
+                "off-host push one: last successful push {}; latest push failed",
+                shown_at(Timestamp(second))
+            )));
         assert!(text.contains("off-host push two: last successful push never; latest push failed"));
     }
 }
