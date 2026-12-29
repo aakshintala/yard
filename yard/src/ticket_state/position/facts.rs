@@ -68,6 +68,8 @@ pub struct Facts {
     /// The last diagnosis's verdict; `None` for a record from before
     /// verdicts, which reads as a confirmed cause.
     pub(crate) verdict: Option<Diagnosis>,
+    /// A build has completed since the most recent diagnosis.
+    pub(crate) diagnosis_built: bool,
     /// An `unparked` with a ruling came after the last diagnosis: a role
     /// gave the cause, and the build goes on with it.
     pub(crate) cause_ruled: bool,
