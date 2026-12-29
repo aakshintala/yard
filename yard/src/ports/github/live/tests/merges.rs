@@ -43,7 +43,7 @@ fn one_ticket_router(line: &str) -> Reply {
 /// merge, on fake git and a fake job runner, against the live adapter on the
 /// HTTP stub. Every row logged for the ticket is counted.
 #[test]
-fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
+fn one_ticket_from_open_pr_to_merge_logs_twenty_two_calls() {
     let stub = Stub::serve(one_ticket_router);
     let h = harness(&stub, "conductor");
     let ticket = h
@@ -63,6 +63,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
     let (git, jobs) = (FakeGit::new(), FakeJobRunner::new());
     let passes = crate::testing::TempDir::new("gh-passes", "conductor");
     let conductor = Conductor {
+        told_main_red: Default::default(),
         fresh: None,
         hosts: None,
         others: None,
@@ -98,8 +99,9 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
     // The build brief reads main's CI once for its known failing tests: two
     // more, and two for main's head and its push runs, as checks that all
     // finished are not main's state while a push run on the head waits (t-717).
-    // The merge step writes the PR's title and body again: two more.
-    assert_eq!(for_ticket, 21, "{:?}", stub.lines());
+    // The merge step reads the PR's body for a hand edit, then writes its
+    // title and body again: three more.
+    assert_eq!(for_ticket, 22, "{:?}", stub.lines());
     assert_eq!(calls.len(), for_ticket, "a call was logged for no ticket");
 }
 
@@ -137,6 +139,36 @@ fn merge_ok() -> Reply {
 
 fn merge_puts(stub: &Stub) -> usize {
     stub.lines().into_iter().filter(|l| l == MERGE_PUT).count()
+}
+
+/// t-1847: a merge that got no clear answer may still land, so it is sent
+/// once and answers `Unknown`: a 5xx, an answer cut short, and a success that
+/// cannot be read. The script's last merge would succeed if it were sent.
+#[test]
+fn a_merge_with_no_answer_is_sent_once_and_answers_unknown() {
+    let outage = || reply(MERGE_PUT, 502, r#"{"message": "Bad Gateway"}"#);
+    for (name, answer) in [
+        ("unknown-5xx", outage()),
+        ("unknown-cut", merge_ok().cut()),
+        ("unknown-body", reply(MERGE_PUT, 200, "<html>ok</html>")),
+    ] {
+        let stub = Stub::start(vec![installation(), token(1), answer, merge_ok()]);
+        let h = harness(&stub, name);
+        let head = CommitSha("c1".to_string());
+        let watch = lease_left(&h, Duration::from_secs(60));
+
+        let error = h
+            .code_host
+            .merge_unless_lost(REPO, PrNumber(72), &head, &Squash::default(), &watch)
+            .unwrap_err();
+
+        assert!(
+            matches!(error, PortError::Unknown { .. }),
+            "{name}: {error:?}"
+        );
+        assert_eq!(merge_puts(&stub), 1, "{name}: {:?}", stub.lines());
+        assert!(h.slept.borrow().is_empty(), "{name}");
+    }
 }
 
 /// t-473 (D-473-3): a merge call asleep for a rate limit does not send again

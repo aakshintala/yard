@@ -22,7 +22,7 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
 2. `size iphone`, `tap channel-qa-channel` (shot).
    - Expected: the channel's top, "# qa-channel" in a pill over "<n> threads, …" (console-api.md, A channel and a role's page); one entry per thread, oldest at the top, and it opens at the newest (console-api.md, A channel and a role's page). The box floats above the bar (app.md, The box on iPhone; console-api.md, The phone, under 900px). Drawing: `channel-phone.txt`, `shelf-390.txt`.
 3. Long press is a device gesture; on the Mac a right click on a row opens its ⋯ (app.md, Thread and post controls). Check the ⋯ actions (app.md, Thread and post controls) from `thread-more` instead.
-4. `type compose-text A new thread\n`, then `frames 620` (shot).
+4. `type compose-text A new thread`, `tap compose-send`, then `frames 620` (shot).
    - Expected: the new thread is an entry in the channel (console-api.md, Where a new thread goes).
 
 ## 3. A thread
@@ -32,7 +32,7 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
 2. `tap thread-more` (shot): Rename, Move and Unsubscribe as a sheet of rows (app.md, Thread and post controls; console-api.md, The thread's bar). `back`.
 3. `store note <id> A reply from flywheel`, `frames 620`.
    - Expected: the reply shows in the open thread without reopening it.
-4. `type reply-box Thanks\n` (shot).
+4. `type reply-box Thanks`, `tap send` (shot).
    - Expected: the sent reply is drawn as app.md, A reply that is sent, says, with the marks it had in the box (app.md, The box on the Mac).
 5. `back`, `back`: the channel, then Home (console-api.md, The phone, under 900px).
 
@@ -44,7 +44,7 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
 3. `swipe entry-<id> 40`: under the commit distance, nothing opens (app.md, Thread and post controls); `elements` still lists `entry-<id>`.
 4. `swipe entry-<id> 100` (shot).
    - Expected: a swipe right replies, commits past 64 points, and opens the message's thread with its reply box (app.md, Thread and post controls; Direct); no visible Reply control on iPhone (app.md, Thread and post controls). The thread is rooted at that message, not another (app.md, Direct; t-1017).
-5. `type reply-box Got it\n`, `back` (shot). Drawing: `direct-sent-phone.txt`.
+5. `type reply-box Got it`, `tap send`, `back` (shot). Drawing: `direct-sent-phone.txt`.
 6. `tap channel-about` (shot), then `back`.
    - Expected: the pill with the role's name opens its sheet as a screen of its own, and `back` returns to the conversation where it was left (console-api.md, A role's sheet). Drawing: `sheet-phone.txt`.
 
@@ -59,9 +59,9 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
 ## 6. Settings and its children
 
 1. `size iphone`, `tap home-settings` (shot).
-   - Expected: the groups and rows of console-api.md, Settings, each row opening a screen of its own (console-api.md, Settings). Drawing: `settings-phone.txt`.
+   - Expected: the groups and rows of console-api.md, Settings, each row but Theme and Text size opening a screen of its own (console-api.md, Settings). Drawing: `settings-phone.txt`.
 2. A row below the fold is reached with `scroll-to <key>` (the list scrolls until the row is fully visible), then tapped by its key from `elements`. For each row, tap it, shot it, then `back`:
-   - "Text size": the seven steps, the current one checked, a sample line (app.md, Text size; drawing `text-size-phone.txt`);
+   - "Text size" opens nothing: on its row, `tap text-size-larger`, `tap text-size-smaller`, then `tap text-size-value` for the default (app.md, Text size; no `back` for it);
    - "Notifications" (app.md, Notifications; `notifications-off-phone.txt`);
    - "Hidden channels" (console-api.md, Settings);
    - "Your picture" (`picture-set-phone.txt`);
@@ -82,7 +82,7 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
 3. `back`: Escape closes the thread first.
 4. A place keeps its thread (app.md, On the Mac): open the thread, tap Inbox: the thread closes. Tap the channel again: the thread is open again, scrolled where it was (app.md, On the Mac). Open it, open Settings and leave it: the thread stays (app.md, On the Mac).
 5. Each pane once: Inbox, Tickets, System, Reports, Settings, each as a card (app.md, On the Mac; Tickets in the app; Reports in the app). Drawing: `tickets-wide.txt`, `system-1200.txt`, `reports-wide.txt`.
-6. `size ipad`: a window narrower than 900 points, so the panes are not cards (app.md, On the Mac). Drawing: `pane-899-channel.txt`, `pane-899-thread.txt`.
+6. `size ipad`: the iPad is drawn as a real iPad is, its device the iOS one (`device.phone` true) at 834 by 1194 points, so it is laid out as on iPhone and answers touch; the panes are not cards (app.md, On the Mac). The Mac under 900 points is not reachable here (`size mac` is 1100 points); its drawings are `pane-899-channel.txt` and `pane-899-thread.txt`, which the tests in `src/ui/card_tests.rs` compare.
 
 ## 8. A narrow iPhone
 

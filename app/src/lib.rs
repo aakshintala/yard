@@ -1,6 +1,6 @@
 //! The Yard app: a native client of the console (`yard/docs/design/app.md`).
 
-#[cfg(any(test, target_arch = "wasm32"))]
+#[cfg(test)]
 #[macro_use]
 mod fixtures;
 
@@ -33,5 +33,7 @@ mod live_tests;
 mod qa;
 #[cfg(test)]
 mod shots;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod showcase_tests;
 #[cfg(test)]
 pub(crate) mod ui_tests;

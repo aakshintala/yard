@@ -26,10 +26,10 @@ use crate::types::JobId;
 /// What `yard job run --edit` asks: the repo, the base its branch starts
 /// from (the repo's base branch when not given) and the gate run after.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EditAsk {
-    pub repo: String,
-    pub base: Option<String>,
-    pub gate: Option<String>,
+pub(crate) struct EditAsk {
+    pub(crate) repo: String,
+    pub(crate) base: Option<String>,
+    pub(crate) gate: Option<String>,
 }
 
 /// Start an edit job `caller` runs (the chief or `owner`; `yard job run
@@ -42,7 +42,7 @@ pub struct EditAsk {
 /// A repo the config does not name is refused; a worktree that cannot be
 /// made ends the job failed.
 #[allow(clippy::too_many_arguments)]
-pub fn run_edit_helper(
+pub(crate) fn run_edit_helper(
     store: &Store,
     config: &Config,
     jobs: &dyn JobRunner,
@@ -63,7 +63,27 @@ pub fn run_edit_helper(
     let helper = store
         .new_caller_helper(caller, model)
         .map_err(|error| error.to_string())?;
-    let worktree = match git.job_worktree(&ask.repo, helper.id.0, &base) {
+    // The edit and its folder's path are recorded before the folder is
+    // made, so a start cut short leaves no folder that nothing names.
+    let mut edit = EditJob {
+        repo: ask.repo.clone(),
+        base,
+        gate: ask.gate.clone().filter(|gate| !gate.trim().is_empty()),
+        worktree: String::new(),
+        preparing: true,
+    };
+    let made = git
+        .job_worktree_path(&ask.repo, helper.id.0)
+        .map_err(|error| error.to_string())
+        .and_then(|path| {
+            edit.worktree = path.display().to_string();
+            store
+                .set_job_edit(helper.id, &edit)
+                .map_err(|error| error.to_string())?;
+            git.job_worktree(&ask.repo, helper.id.0, &edit.base)
+                .map_err(|error| error.to_string())
+        });
+    let worktree = match made {
         Ok(worktree) => worktree,
         Err(error) => {
             let reason = format!("failed: its worktree could not be made: {error}");
@@ -76,15 +96,25 @@ pub fn run_edit_helper(
                     Some(&reason),
                 )
                 .map_err(|error| error.to_string())?;
+            // A recorded edit gets its result now: `yard job wait` waits for
+            // one, and the claim leaves a preparing edit for hours.
+            if !edit.worktree.is_empty() {
+                let result = EditResult {
+                    diff_stat: "not read".to_string(),
+                    error: Some(format!(
+                        "the job never started; its folder {}, if made, is left as it is",
+                        edit.worktree
+                    )),
+                    ..Default::default()
+                };
+                store
+                    .finish_edit(helper.id, &result)
+                    .map_err(|error| error.to_string())?;
+            }
             return Err(format!("helper job {} {reason}", helper.id.0));
         }
     };
-    let edit = EditJob {
-        repo: ask.repo.clone(),
-        base,
-        gate: ask.gate.clone().filter(|gate| !gate.trim().is_empty()),
-        worktree: worktree.path.display().to_string(),
-    };
+    edit.preparing = false;
     store
         .set_job_edit(helper.id, &edit)
         .map_err(|error| error.to_string())?;
@@ -106,7 +136,7 @@ pub fn run_edit_helper(
 /// forced, never main; nothing when it changed nothing); remove the
 /// worktree, keeping the branch; record the result. A step that fails is
 /// in the result's `error`, and the steps after it still run.
-pub fn finish_edit(
+pub(crate) fn finish_edit(
     store: &Store,
     config: &Config,
     git: &dyn Git,
@@ -115,6 +145,19 @@ pub fn finish_edit(
 ) -> Result<EditResult, String> {
     let helper = store.helper(id).map_err(|error| error.to_string())?;
     let mut result = EditResult::default();
+    // No job ever ran in this folder, and what is in it is not known: it is
+    // named, and nothing is run, pushed or removed.
+    if edit.preparing {
+        result.diff_stat = "not read".to_string();
+        result.error = Some(format!(
+            "the job never started; its folder {}, if made, is left as it is",
+            edit.worktree
+        ));
+        store
+            .finish_edit(id, &result)
+            .map_err(|error| error.to_string())?;
+        return Ok(result);
+    }
     let mut errors = Vec::new();
     let worktree = Path::new(&edit.worktree);
     if let Some(gate) = &edit.gate
@@ -168,7 +211,7 @@ pub fn finish_edit(
 /// is gone. A removal that fails is recorded in the result's `error` and
 /// tried again when yardd next claims the job
 /// ([`Store::claim_unremoved_edits`]), as is one a restart cut short.
-pub fn remove_edit_worktree(store: &Store, git: &dyn Git, id: JobId, edit: &EditJob) {
+pub(crate) fn remove_edit_worktree(store: &Store, git: &dyn Git, id: JobId, edit: &EditJob) {
     let failure = match git.remove_job_worktree(&edit.repo, id.0) {
         Ok(()) => None,
         Err(error) => {
@@ -312,7 +355,7 @@ fn read_tail(mut file: std::fs::File) -> Result<String, String> {
 /// Wait for yardd to finish edit job `id` after it ended (the gate, the
 /// push), and return what it did. Stops early, with an error, when `gone`
 /// says the waiter left.
-pub fn wait_edit(
+pub(crate) fn wait_edit(
     store: &Store,
     id: JobId,
     gone: &mut dyn FnMut() -> bool,
@@ -335,7 +378,10 @@ pub fn wait_edit(
 /// helper's own end says ([`super::helper_output`]), then the branch, the
 /// diff stat and the gate. Exit 1 when the job failed, the gate failed or a
 /// step went wrong.
-pub fn edit_output(helper: &Helper, result: &EditResult) -> Result<crate::cli::Output, String> {
+pub(crate) fn edit_output(
+    helper: &Helper,
+    result: &EditResult,
+) -> Result<crate::cli::Output, String> {
     let mut output = super::helper_output(helper)?;
     let mut lines = Vec::new();
     match &result.branch {

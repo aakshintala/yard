@@ -9,6 +9,7 @@
   "direct_in": null,
   "direct_role": "switchyard",
   "direct_split": true,
+  "effort_pick": null,
   "from": "owner",
   "headline": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
   "id": 103,
@@ -21,6 +22,8 @@
   "last_id": 103,
   "mark": 0,
   "marked": false,
+  "model_now": null,
+  "model_pick": null,
   "owes": [],
   "park_offer": null,
   "place": "switchyard",
@@ -39,6 +42,7 @@
       "headline": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
       "id": 103,
       "kind": "post",
+      "model": null,
       "picked_up": [],
       "picked_up_by_all": false,
       "question": null,
@@ -76,13 +80,6 @@
     "owner",
     "switchyard"
   ],
-  "summary": {
-    "at": null,
-    "error": null,
-    "pending": false,
-    "text": null,
-    "upto": null
-  },
   "ticket": null,
   "ticket_repo": null,
   "ticket_title": null,

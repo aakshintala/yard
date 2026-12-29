@@ -9,7 +9,7 @@ Screens are built at once, each against fixtures (`yard/docs/design/app.md`, Tic
 - A screen: `src/ui/<screen>.rs` holds `pub struct <Screen>` and `pub fn view(&<Screen>, &Kit, back: bool, &Device) -> El`, where `back` is true when a screen is under it. Add `<Screen>: <screen>,` to `screens!` in `src/ui.rs`. Open it with `ui::push`; its Back button calls `ui::back`. Its kept drawings go in `screens/`, and its tests in a `#[cfg(test)] mod tests` in its own file, using the helpers `src/ui_tests.rs` shares (`runtime`, `until`, `compare` and the rest). The keys its drawing shows join `KEYS` in `drawing`, one line each.
 - A screen that is not built yet: open `Screen::Stub(Stub::new("<its name>"))` in its place. It draws the name, "Not built yet" and Back, and no Back with nothing under it. Test the route, not the other screen; whichever of the two tickets merges second replaces the stub with the real screen.
 - A read: `src/client/<read>.rs` holds `pub fn get(fetch, origin, …)` and its types; add `pub mod <read>;` to `src/client.rs`.
-- Its fixture: `src/fixtures/<read>.rs` holds the fixtures from `yard/console/fixtures/` and `pub fn serve(path) -> Option<&str>`; add `<read>,` to `reads!` in `src/fixtures.rs`. The web build answers its reads from the same list.
+- Its fixture: `src/fixtures/<read>.rs` holds the fixtures from `yard/console/fixtures/` and `pub fn serve(path) -> Option<&str>`; add `<read>,` to `reads!` in `src/fixtures.rs`. These fixtures are test-only; the web build uses `app/showcase/` instead.
 
 ## Check
 
@@ -47,6 +47,16 @@ UPDATE_SCREENS=1 cargo test
 git diff screens/
 ```
 
+A change to a part many screens draw (the left column, the phone's bottom bar, a header) moves the drawings of nearly every screen, not only the changed module's. Then rewrite every kept drawing, not the changed module's alone. This is the one case where a builder runs the whole `--lib` suite. Repeat until no file in `screens/` changes, then run once more without `UPDATE_SCREENS`:
+
+```sh
+yard slot run -- sh -c 'cd app && UPDATE_SCREENS=1 cargo test --locked --lib'
+git diff app/screens/
+yard slot run -- sh -c 'cd app && cargo test --locked --lib'
+```
+
+Read `git diff app/screens/` each time and keep only the changes the ticket explains. A drawing that changed for another reason is a bug to report, not one to commit.
+
 ### Screenshots
 
 App tickets ask for screenshots on the phone and the Mac. From a lane, "screenshots" means PNGs of the headless test runtime: `SCREENSHOTS=<dir>` writes `<dir>/<drawing name>.png` beside each drawing the tests compare, from the same render the drawing's colours are sampled from, at the drawing's size and mode (`src/shots.rs`). Keep the directory outside the worktree, which yard commits whole. Through `yard slot run` the environment is cleared, so set the variable inside the command it runs: `yard slot run -- env SCREENSHOTS="$TMPDIR/shots" cargo test`. List the changed drawings against the merge base with the PR's base, not a local `main`, which may be stale:
@@ -79,7 +89,7 @@ Every reply is `{"ok":true,...}` with the fields below, or `{"ok":false,"error":
 
 | Command | Does | Answers |
 |---|---|---|
-| `size iphone\|narrow\|ipad\|mac` | Restarts the app on the same store at that size, on Home: iPhone 390 by 844, the narrowest iPhone 320 by 568 (both laid out as on iPhone), iPad 834 by 1194 and the Mac 1100 by 720 (both laid out as a window), in points | `w`, `h` |
+| `size iphone\|narrow\|ipad\|mac` | Restarts the app on the same store at that size, on Home: iPhone 390 by 844, the narrowest iPhone 320 by 568 (both laid out as on iPhone), iPad 834 by 1194 (laid out as on iPhone, as a real iPad is), and the Mac 1100 by 720 (laid out as a window), in points | `w`, `h` |
 | `elements` | Lists what is on screen | `elements`: `[{key,label,rect:[x,y,w,h]}]` |
 | `tap <key>` | Taps the element's centre | `at`: `[x,y]` |
 | `tap <x> <y>` | Taps a point | `at` |

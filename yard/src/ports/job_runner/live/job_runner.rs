@@ -60,6 +60,11 @@ impl JobRunner for LiveJobRunner {
                 .ok()
                 .is_some_and(|exit| exit.is_none())
             && !super::process::alive(lock)
+            // The supervisor may have written its exit after the first read
+            // and before the liveness check observed it had ended.
+            && read(&dir.join("exit"))
+                .ok()
+                .is_some_and(|exit| exit.is_none())
     }
 
     fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
@@ -158,6 +163,15 @@ impl JobRunner for LiveJobRunner {
         self.start_test_job(&job.0, slot, threads)
     }
 
+    fn needs_token(&self, job: &JobHandle) -> bool {
+        check_key(&job.0).is_ok() && self.wants_token(&job.0)
+    }
+
+    fn give_token(&self, job: &JobHandle, token: LaneToken) -> Result<(), PortError> {
+        check_key(&job.0)?;
+        self.take_token(&job.0, token)
+    }
+
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
         loop {
             if let Some(state) = self.wait_for(job, Duration::from_secs(3600))? {
@@ -177,19 +191,18 @@ impl JobRunner for LiveJobRunner {
             if state == Some(JobState::Succeeded) && self.build_awaits_test(key) {
                 return Ok(state);
             }
+            // One that wants a new token has not ended: it keeps its archive
+            // and its `base-wait`, and goes on once it has one.
+            if state.is_some() && self.marked_token_lost(key) {
+                return Ok(state);
+            }
             if state.is_some() {
                 self.forget_token(key);
                 self.forget_token(&super::super::split::test_key(key));
                 self.drop_archive(key);
                 // The wait covers both halves of a split check and any base run.
                 for key in [key.to_string(), super::super::split::test_key(key)] {
-                    let wait = self.dir(&key).join(BASE_WAIT);
-                    match fs::remove_file(&wait) {
-                        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                            return Err(io_failed(&wait)(error));
-                        }
-                        _ => {}
-                    }
+                    remove_if_present(&self.dir(&key).join(BASE_WAIT))?;
                 }
             }
             return Ok(state);
@@ -320,6 +333,13 @@ impl JobRunner for LiveJobRunner {
             let mut result = self.result(&JobHandle(test))?;
             result.usage.build = self.check_measure(key);
             return Ok(result);
+        }
+        // Never a failure of the change: it runs again.
+        if kind == JobKind::Check && self.order_unread(key) {
+            return Ok(JobResult {
+                output: JobOutput::lost_check(),
+                ..failed_launch("stdout")
+            });
         }
         if kind == JobKind::Check {
             let AfterRerun {
@@ -472,17 +492,30 @@ impl JobRunner for LiveJobRunner {
         fs::write(&temp, &kept).map_err(io_failed(&temp))?;
         let log = dir.join("text");
         fs::rename(&temp, &log).map_err(io_failed(&log))?;
-        let output = match record_state(kind, record) {
-            // Read here, on the host that ran the verify, as for a blocked
-            // job: the `environment` park it leads to shows it. Its findings
-            // are in its form, which yardd holds, so any verify that ended
-            // well takes the reading.
-            JobState::Succeeded if timed_out.is_none() && kind == JobKind::Verify => {
-                Some(JobOutput::Reading {
-                    reading: host_reading(&self.config.worktrees),
-                })
-            }
-            _ => None,
+        let output = match record
+            .and_then(|r| r.pointer("/yard/deniedEnding"))
+            .and_then(|v| serde_json::from_value::<(String, String)>(v.clone()).ok())
+        {
+            Some((command, reason)) => Some(JobOutput::DeniedEnding {
+                command,
+                reason,
+                reading: (timed_out.is_none()
+                    && kind == JobKind::Verify
+                    && record_state(kind, record) == JobState::Succeeded)
+                    .then(|| host_reading(&self.config.worktrees)),
+            }),
+            None => match record_state(kind, record) {
+                // Read here, on the host that ran the verify, as for a blocked
+                // job: the `environment` park it leads to shows it. Its findings
+                // are in its form, which yardd holds, so any verify that ended
+                // well takes the reading.
+                JobState::Succeeded if timed_out.is_none() && kind == JobKind::Verify => {
+                    Some(JobOutput::Reading {
+                        reading: host_reading(&self.config.worktrees),
+                    })
+                }
+                _ => None,
+            },
         };
         // The supervisor ended clean, yet its harness may not have: a
         // timeout, a cut, an idle kill, a limit or a harness's exit code.

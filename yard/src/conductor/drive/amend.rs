@@ -162,13 +162,13 @@ pub(super) fn notes_section(notes: &[crate::store::Post]) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Amendment {
     /// `D-<ticket>-<n>` or `P-<post>`.
-    pub item: String,
-    pub by: String,
+    pub(crate) item: String,
+    pub(crate) by: String,
     /// When it came into force: when recorded, or a team decision when
     /// ratified.
-    pub in_force_at: crate::types::Timestamp,
+    pub(crate) in_force_at: crate::types::Timestamp,
     /// The line, as the brief's Amendments carry it.
-    pub line: String,
+    pub(crate) line: String,
 }
 
 /// The Amendments line of a settled decision, and what a running job is sent
@@ -286,11 +286,18 @@ pub(super) fn answered_park(
         .into_iter()
         .find(|decision| decision.name() == ruling);
     let holds = match &ruled {
-        Some(decision) if decision.kind == crate::store::DecisionKind::OwnerSession => store
-            .holding_decisions(ticket)?
-            .0
-            .iter()
-            .any(|held| held.name() == decision.name()),
+        Some(decision)
+            if matches!(
+                decision.kind,
+                crate::store::DecisionKind::Owner | crate::store::DecisionKind::OwnerSession
+            ) =>
+        {
+            store
+                .holding_decisions(ticket)?
+                .0
+                .iter()
+                .any(|held| held.name() == decision.name())
+        }
         _ => true,
     };
     let head = format!(

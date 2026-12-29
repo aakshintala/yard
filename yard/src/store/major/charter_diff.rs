@@ -140,7 +140,7 @@ fn push(out: &mut String, piece: &str) -> Result<(), String> {
 /// names and its context and removed lines matching exactly. A line the
 /// diff leaves alone is copied as it is, line ending included; an added line
 /// ends as the file's lines do.
-pub fn patch(old: &str, diff: &str) -> Result<String, String> {
+pub(crate) fn patch(old: &str, diff: &str) -> Result<String, String> {
     let lines: Vec<&str> = old.split_inclusive('\n').collect();
     fn content(line: &str) -> &str {
         let line = line.strip_suffix('\n').unwrap_or(line);

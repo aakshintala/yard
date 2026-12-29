@@ -18,8 +18,8 @@
 #   release      the release jobs and their push-to-main conditions remain in CI
 #   briefs       the briefs carry the phrases their jobs depend on
 #   fixtures     each GitHub fixture is replayed by a test in replay.rs
-#   hermetic     scripts/hermetic.sh, the hermetic-test lint (its header owns
-#                the rule): perl, no build
+#   hermetic     scripts/hermetic.sh, the hermetic-test lint, and the
+#                literal-main source scan: no build
 #   features     no dev-dependency changes the features of a package the
 #                normal build uses (t-851): `cargo tree` (CARGO names its
 #                cargo, default `cargo`), no build. `cargo test` resolves
@@ -582,6 +582,11 @@ check_deploy() {
 [Service];;lacks;;token
 
 = yard/deploy/INSTALL.md
+# The check machine's two scripts and the root-owned Fiber binary they install
+# are named where section 14 says what they do.
+## 14. Check machine;;has;;setup-check-machine.sh
+## 14. Check machine;;has;;prepare-check.sh
+## 14. Check machine;;has;;/opt/yard-check/fiber
 # An upgrade that only replaced the binaries would leave the installed unit
 # without the settings the new one ships.
 ## Upgrade;;has;;deploy/systemd/yardd.service /etc/systemd/system/
@@ -724,18 +729,15 @@ check_briefs() {
 upto:## How to end;;words<;;150
 *;;has;;`yard slot run --
 
-# Both question briefs carry the description check of
-# docs/design/descriptions.md section 3 word for word, and the brief asks for
-# it in the form's `description`.
+# The question brief carries the description check of
+# docs/design/descriptions.md section 3 word for word, and asks for it in the
+# form's `description`. The task supplement is sent with it, not a second copy.
 = yard/docs/design/descriptions.md
 *;;has;;> Does the ticket say
 
 = yard/briefs/questions.md
 *;;carries;;yard/docs/design/descriptions.md;;> Does the ticket say
 *;;has;;`description`: `ok`, `problem`, `after` or `problem,after`
-
-= yard/briefs/questions-task.md
-*;;carries;;yard/docs/design/descriptions.md;;> Does the ticket say
 
 # When to post: the activation preamble says it short and `yard guide
 # channel` in full: post only when you add something; `--ask` is for a role
@@ -781,11 +783,13 @@ check_fixtures() {
   ' "$src" "$scratch/fixtures"
 }
 
-# The lint names files from yard/; this names them from the root.
+# The hermetic check also runs the literal-main source scan: live lane checks
+# already select this check, and both scanners must read the current checkout.
 check_hermetic() {
   out=$(bash yard/scripts/hermetic.sh yard 2>&1)
   hermetic_status=$?
   [ -n "$out" ] && printf '%s\n' "$out" | sed 's|^\([^ :]*\.rs:[0-9]*:\)|yard/\1|'
+  python3 -B yard/scripts/literal-main.py || hermetic_status=$?
   return "$hermetic_status"
 }
 

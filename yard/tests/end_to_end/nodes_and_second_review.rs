@@ -194,6 +194,34 @@ fn nodes_done(world: &World, ticket: TicketId) -> Vec<String> {
 /// repair it, as a failed check does, and the repaired head runs it again
 /// before the check.
 #[test]
+fn a_refused_command_stops_without_retry_or_repair() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let line = "scripts/check: FAIL (exit 75): not started: no room";
+    world.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        check_ended("exit 75"),
+        &format!("{line}\ncp: failed\n"),
+    );
+    let Outcome::Park(report) = drive_on(&world, ticket, format_pipelines(false), &|_| {}) else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::Environment);
+    assert!(report.seen.contains(line), "{}", report.seen);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 0);
+    assert_eq!(
+        world
+            .record(ticket)
+            .iter()
+            .filter(|event| *event == "check.lost")
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn command_slot_timeouts_wait_without_lost_checks() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -1415,7 +1443,7 @@ fn an_unrecorded_unknown_merge_outcome_does_not_release_the_lock() {
 }
 
 /// t-565: a merge call that errors with the PR still open releases the lock
-/// and fails the pass as before; the next pass merges. One closed meanwhile
+/// and ends the pass as a wait; the next pass merges. One closed meanwhile
 /// parks `pr_closed`, the lock released (D-565-1).
 #[test]
 fn a_merge_read_back_that_finds_the_pr_open_or_closed_lets_the_lock_go() {
@@ -1423,7 +1451,17 @@ fn a_merge_read_back_that_finds_the_pr_open_or_closed_lets_the_lock_go() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let repo = repo_of(&world, ticket);
     world.code_host.time_out_next_merge(PrState::Open, 0);
-    assert!(merge_checked(&world).run(ticket).is_err());
+    let outcome = merge_checked(&world).run(ticket).unwrap().outcome;
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Wait {
+                step: Step::Merge,
+                on: Wait::RateLimited(_)
+            }
+        ),
+        "{outcome:?}"
+    );
     assert_eq!(world.store.merge_lock_holder(&repo).unwrap(), None);
     assert!(!world.record(ticket).contains(&"merge.done".to_string()));
     assert_eq!(

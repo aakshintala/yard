@@ -11,13 +11,13 @@ use super::picture::{WriteError, read_reply, write};
 use super::{Fetch, Method, ReadError};
 
 /// The APNs environment the app's address belongs to: the app is signed for development.
-pub const ENVIRONMENT: &str = "sandbox";
+pub(crate) const ENVIRONMENT: &str = "sandbox";
 
 /// Sends this device's push address, `token` in hex, under `label`, and gives the id the console
 /// keeps it under (`None` when the answer names none). `key` is the public half of the device's
 /// notification key (`platform::notify::key`); with none the field is left out, which clears any
 /// key the console kept, so the device gets the role-only line.
-pub fn subscribe(
+pub(crate) fn subscribe(
     fetch: &dyn Fetch,
     origin: &str,
     token: &str,
@@ -46,7 +46,7 @@ pub fn subscribe(
 
 /// Takes the device kept under `id` away. A console that has no such device (404 `not_found`)
 /// has what was asked, so that is `Ok`; any other refusal is not.
-pub fn remove(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<(), WriteError> {
+pub(crate) fn remove(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<(), WriteError> {
     let url = format!("{origin}/api/push/subscriptions/{id}");
     match write(fetch, Method::Delete, &url, &[]) {
         Ok(_) => Ok(()),
@@ -56,47 +56,51 @@ pub fn remove(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<(), WriteError
 }
 
 /// Saves the three switches, `POST /api/push/settings`.
-pub fn save(fetch: &dyn Fetch, origin: &str, switches: &Switches) -> Result<String, WriteError> {
+pub(crate) fn save(
+    fetch: &dyn Fetch,
+    origin: &str,
+    switches: &Switches,
+) -> Result<String, WriteError> {
     let url = format!("{origin}/api/push/settings");
     let body = serde_json::to_vec(switches).expect("three booleans");
     write(fetch, Method::Json, &url, &body).map(|w| w.text)
 }
 
 /// Sends one notification to every listed device, `POST /api/push/test`.
-pub fn test(fetch: &dyn Fetch, origin: &str) -> Result<String, WriteError> {
+pub(crate) fn test(fetch: &dyn Fetch, origin: &str) -> Result<String, WriteError> {
     let url = format!("{origin}/api/push/test");
     write(fetch, Method::Json, &url, b"{}").map(|w| w.text)
 }
 
 /// `GET <origin>/api/push`.
-pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<Push, ReadError> {
+pub(crate) fn get(fetch: &dyn Fetch, origin: &str) -> Result<Push, ReadError> {
     super::read(fetch, &format!("{origin}/api/push"))
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Push {
+pub(crate) struct Push {
     /// "Push to the app is off: set <names> in [console]", or why the key file was refused, as
     /// `yardd` words it; `None` while push to the app is set up.
     #[serde(default)]
-    pub app_off: Option<String>,
+    pub(crate) app_off: Option<String>,
     /// `app_off` is the key file refused.
     #[serde(default)]
-    pub app_key_refused: bool,
+    pub(crate) app_key_refused: bool,
     /// The three switches.
     #[serde(default)]
-    pub settings: Switches,
+    pub(crate) settings: Switches,
     /// Every device notifications go to, the installed console's and the app's.
     #[serde(default)]
-    pub devices: Vec<Device>,
+    pub(crate) devices: Vec<Device>,
 }
 
 /// What sends a notification: a thread entering Needs you, an alert, and every reply in the
 /// owner's threads. The first two start on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
-pub struct Switches {
-    pub needs_you: bool,
-    pub alerts: bool,
-    pub replies: bool,
+pub(crate) struct Switches {
+    pub(crate) needs_you: bool,
+    pub(crate) alerts: bool,
+    pub(crate) replies: bool,
 }
 
 impl Default for Switches {
@@ -111,17 +115,17 @@ impl Default for Switches {
 
 /// One device notifications go to.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct Device {
-    pub id: u64,
+pub(crate) struct Device {
+    pub(crate) id: u64,
     /// `web` for an installed console, `apns` for the Yard app.
-    pub kind: String,
-    pub label: String,
+    pub(crate) kind: String,
+    pub(crate) label: String,
     /// When a notification last reached its push service, in ms.
     #[serde(default)]
-    pub last_sent_at: Option<i64>,
+    pub(crate) last_sent_at: Option<i64>,
     /// Its sends are failing and being retried.
     #[serde(default)]
-    pub failing: bool,
+    pub(crate) failing: bool,
 }
 
 #[cfg(test)]

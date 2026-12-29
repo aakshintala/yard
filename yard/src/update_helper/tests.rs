@@ -27,6 +27,7 @@ fn back(token: Option<&str>) -> UpdateOrder {
         action: OrderKind::Previous,
         commit: OLD.to_string(),
         token: token.map(|token| LaneToken(token.to_string())),
+        review_left_out: false,
     }
 }
 
@@ -51,11 +52,15 @@ fn a_request_has_the_fields_its_action_takes_and_only_its_owner_reads_it() {
         (
             Action::Install {
                 commit: commit.clone(),
+                review_left_out: false,
             },
             json!({"id": "deploy-1-1", "action": "install", "commit": NEW}),
         ),
         (
-            Action::Previous { commit },
+            Action::Previous {
+                commit,
+                review_left_out: false,
+            },
             json!({"id": "deploy-1-1", "action": "previous", "commit": NEW}),
         ),
         (Action::Keep, json!({"id": "deploy-1-1", "action": "keep"})),
@@ -114,6 +119,7 @@ fn an_answered_request_is_not_made_again() {
     let fake = FakeHelper::start(&dir, Host::on(OLD, None), |_| {});
     let install = Action::Install {
         commit: NEW.to_string(),
+        review_left_out: false,
     };
     let first = fake.helper.ask("deploy-1-1", &install).unwrap();
     assert_eq!(first.outcome, "refused");
@@ -123,6 +129,22 @@ fn an_answered_request_is_not_made_again() {
 
 #[test]
 fn only_a_previous_that_names_the_wrong_build_falls_back() {
+    let order = UpdateOrder {
+        review_left_out: true,
+        ..back(Some("ghs_x"))
+    };
+    assert!(matches!(
+        order
+            .next(Some(&answer("deploy-3-2-fetch", "fetched", "")))
+            .unwrap(),
+        Some((
+            _,
+            Action::Install {
+                review_left_out: true,
+                ..
+            }
+        ))
+    ));
     let order = back(Some("ghs_x"));
     let next = |last: Answer| {
         order
@@ -188,4 +210,45 @@ fn the_build_before_is_the_one_the_helpers_state_names() {
         cli: dir.join("saved-1/yard"),
     };
     assert_eq!(state(kept), Some(before));
+}
+
+/// A Mac helper that is exiting misses the notice of a request written then,
+/// and takes it only once it is written again.
+#[test]
+fn a_request_nobody_takes_is_written_again() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = crate::testing::TempDir::new("update-helper", "missed");
+    std::fs::create_dir_all(dir.join("request")).unwrap();
+    let helper = Helper {
+        dir: dir.to_path_buf(),
+        every: Duration::from_millis(5),
+        limit: Duration::from_secs(3),
+    };
+    let (request, result) = (helper.request_file(), helper.result_file());
+    let taken = std::thread::spawn(move || {
+        let started = Instant::now();
+        let mut missed = None;
+        while started.elapsed() < Duration::from_secs(3) {
+            if let Ok(file) = std::fs::metadata(&request)
+                && *missed.get_or_insert(file.ino()) != file.ino()
+            {
+                let done = json!({
+                    "id": "deploy-3-2-fetch", "action": "fetch", "commit": NEW,
+                    "outcome": "fetched", "reason": null, "running": OLD,
+                    "from": null, "to": null,
+                });
+                std::fs::write(&result, done.to_string()).unwrap();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    let action = Action::Fetch {
+        commit: NEW.to_string(),
+        token: LaneToken("ghs_x".to_string()),
+    };
+    let answer = helper.ask("deploy-3-2-fetch", &action);
+    taken.join().unwrap();
+    assert_eq!(answer.unwrap().outcome, "fetched");
 }

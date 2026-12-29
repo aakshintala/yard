@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::cli::{LivePorts, live_ports as direct_ports};
+use crate::cli::{LivePorts, live_job_runner, live_ports as direct_ports};
 use crate::conductor::{ConductorError, MainSince, Report};
 use crate::config::Config;
 use crate::dispatcher::{self, MainRun};
@@ -15,9 +15,9 @@ use crate::ports::git::remote::RemoteGit;
 use crate::ports::github::live::TokenCache;
 use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::github::{BaseCi, Check, GitHub};
-use crate::ports::job_runner::JobRunner;
 use crate::ports::job_runner::live::LiveJobRunner;
 use crate::ports::job_runner::remote::{LaneToken, RemoteJobRunner, ReviewRouter, Workers};
+use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
 use crate::store::{EventRow, Store, StoreError};
 use crate::types::TicketId;
 
@@ -25,18 +25,20 @@ use tokens::LaneTokens;
 
 use super::*;
 
+mod pick_policy;
+
 /// The real adapters, built per pass for the ticket's repo.
-pub struct LiveLanes {
-    pub config: crate::config::Live,
+pub(crate) struct LiveLanes {
+    pub(crate) config: crate::config::Live,
     /// The `yard` binary the job runner starts supervisors with.
-    pub yard: PathBuf,
+    pub(crate) yard: PathBuf,
     /// The workers' connections. A host with a `worker_token` runs its jobs
     /// through its worker; any other host in this process.
-    pub workers: Arc<Workers>,
+    pub(crate) workers: Arc<Workers>,
     /// The GitHub tokens, kept across passes and main reads.
-    pub tokens: TokenCache,
+    pub(crate) tokens: TokenCache,
     /// The lane tokens issued to remote workers' jobs and git calls.
-    pub lane_tokens: LaneTokens,
+    pub(crate) lane_tokens: LaneTokens,
 }
 
 impl Lanes for LiveLanes {
@@ -49,6 +51,46 @@ impl Lanes for LiveLanes {
         // again, and a job already running keeps what it started with
         // (`docs/design/settings.md`).
         self.pass_through(ticket, shared, None, &|jobs| Box::new(jobs))
+    }
+
+    fn free_ended_checks(&self, shared: &Shared) -> Result<(), ServiceError> {
+        let config = self.config.get();
+        let held = |host: &&String| !shared.slots(host).numbers().is_empty();
+        let hosts: Vec<&String> = config.hosts.keys().filter(held).collect();
+        if hosts.is_empty() {
+            return Ok(());
+        }
+        let store = Store::open(&config.database, Arc::new(SystemClock))?;
+        let running = shared.lock().running.clone();
+        for host in hosts {
+            let slots = shared.slots(host);
+            for job in store.unfinished_jobs_placed_on(host)? {
+                let Some(handle) = job.handle.map(JobHandle) else {
+                    continue;
+                };
+                if job.kind != JobKind::Check
+                    || running.contains(&job.ticket)
+                    || !slots.holds_build(&job.key)
+                {
+                    continue;
+                }
+                let repo = store.ticket(job.ticket)?.repo;
+                if !config.repos.contains_key(&repo) {
+                    continue;
+                }
+                let freed = live_ports(&config, &self.yard, Some(&repo), &self.tokens)
+                    .map_err(ConductorError::from)
+                    .and_then(|live| {
+                        let jobs = self.jobs(host, live.jobs)?;
+                        Ok(slots.free_ended_check(&*jobs, &job.key, &handle)?)
+                    });
+                // One host or check that cannot be read holds back no other.
+                if let Err(error) = freed {
+                    eprintln!("yardd: reading whether check {} ended: {error}", job.key);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn stop_jobs(
@@ -154,6 +196,15 @@ impl Lanes for LiveLanes {
             shas,
             counted,
         )?)
+    }
+
+    fn workflow_run(
+        &self,
+        repo: &str,
+        run: i64,
+    ) -> Result<Option<crate::ports::github::WorkflowRun>, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.code_host.workflow_run(repo, run)?)
     }
 
     fn main_reading(&self, repo: &str) -> crate::ports::github::MainReading {
@@ -297,6 +348,12 @@ impl Lanes for LiveLanes {
             })?;
         }
         crate::sync::publish(store, &self.config.get(), &github, repo, &clean)?;
+        // After the issues are written, so a milestone one of them made is
+        // there to close. A poll is paced, so only it looks again for a
+        // milestone GitHub did not have.
+        shared.retiring(repo, |told| {
+            crate::sync::retire_milestones(store, &github, repo, told, poll)
+        })?;
         Ok(())
     }
 
@@ -374,36 +431,39 @@ impl Lanes for LiveLanes {
 
     fn harness_gap(
         &self,
+        store: &Store,
         ticket: TicketId,
         host: &str,
         kind: crate::ports::job_runner::JobKind,
         tier: crate::types::Tier,
     ) -> Option<bool> {
         // The gap reads the list, the host's refusals and the marks only.
-        self.pick_via(ticket, host, kind, tier, &Default::default(), false)
+        self.pick_via(store, ticket, host, kind, tier, &Default::default(), false)
             .map(|pick| pick.harness_gap)
     }
 
     fn pick(
         &self,
+        store: &Store,
         ticket: TicketId,
         host: &str,
         kind: crate::ports::job_runner::JobKind,
         tier: crate::types::Tier,
         quota: &crate::ports::job_runner::QuotaView,
     ) -> Option<crate::ports::job_runner::Pick> {
-        self.pick_via(ticket, host, kind, tier, quota, true)
+        self.pick_via(store, ticket, host, kind, tier, quota, true)
     }
 
     fn fit_pick(
         &self,
+        store: &Store,
         ticket: TicketId,
         host: &str,
         kind: crate::ports::job_runner::JobKind,
         tier: crate::types::Tier,
         quota: &crate::ports::job_runner::QuotaView,
     ) -> Option<crate::ports::job_runner::Pick> {
-        self.pick_via(ticket, host, kind, tier, quota, false)
+        self.pick_via(store, ticket, host, kind, tier, quota, false)
     }
 
     fn activation_jobs(&self) -> Result<Box<dyn JobRunner>, PortError> {
@@ -442,20 +502,31 @@ impl Lanes for LiveLanes {
             role_of: Box::new(move |key| roles.role_of_job(key).map_err(failed)),
         });
         // A `--slot` helper runs on the host it was placed on, so every call
-        // about it goes there (harness.md, section 1).
+        // about it goes there (harness.md, section 1). An edit job runs on
+        // the service host, whose worker's account owns its worktree
+        // (harness.md, Edit mode).
         let store =
             Store::open_configured(&self.config.get(), Arc::new(SystemClock)).map_err(failed)?;
         let helpers = store.running_slot_helpers().map_err(failed)?;
-        if helpers.is_empty() {
+        let service_host = &config.service.host;
+        if helpers.is_empty() && !config.remote(service_host) {
             return Ok(home);
         }
         let mut placed = Vec::new();
         for helper in helpers {
             placed.push((helper.key, runner(&helper.host)?));
         }
+        let edits = match config.remote(service_host) {
+            true => Some(crate::ports::job_runner::placed::EditRoute {
+                is_edit: Box::new(move |key| store.is_edit_job(key).map_err(failed)),
+                runner: runner(service_host)?,
+            }),
+            false => None,
+        };
         Ok(Box::new(crate::ports::job_runner::placed::PlacedRouter {
             home,
             placed,
+            edits,
         }))
     }
 
@@ -636,7 +707,7 @@ impl Lanes for LiveLanes {
 
 /// How a store yardd opens reads a remote branch's head, through `lanes`
 /// (`Lanes::branch_head`), to release a `workflow_edit` park.
-pub fn branch_heads(lanes: Arc<dyn Lanes>) -> crate::store::BranchHeads {
+pub(crate) fn branch_heads(lanes: Arc<dyn Lanes>) -> crate::store::BranchHeads {
     Arc::new(move |repo: &str, branch: &str| {
         lanes
             .branch_head(repo, branch)
@@ -646,7 +717,11 @@ pub fn branch_heads(lanes: Arc<dyn Lanes>) -> crate::store::BranchHeads {
 
 /// The host a ticket's jobs run on: the one its `placed` names, else
 /// `[service] host`.
-pub fn ticket_host(store: &Store, config: &Config, ticket: TicketId) -> Result<String, StoreError> {
+pub(crate) fn ticket_host(
+    store: &Store,
+    config: &Config,
+    ticket: TicketId,
+) -> Result<String, StoreError> {
     let events = store.events(ticket)?;
     Ok(dispatcher::placed(&events)
         .unwrap_or(&config.service.host)
@@ -667,7 +742,7 @@ pub(super) fn known(config: &Config, host: &str) -> Result<(), PortError> {
 /// A ticket's lane token, issued under its live claim; `None` while it has
 /// none. A store that cannot be opened, or a token that cannot be issued, is
 /// an error, so the launch it was for does not start without one.
-pub fn lane_token_from(config: &Config, tokens: &LaneTokens) -> LaneToken {
+pub(crate) fn lane_token_from(config: &Config, tokens: &LaneTokens) -> LaneToken {
     let (config, tokens) = (config.clone(), tokens.clone());
     Arc::new(move |ticket| {
         let store = Store::open_configured(&config, Arc::new(SystemClock)).map_err(|error| {
@@ -677,6 +752,27 @@ pub fn lane_token_from(config: &Config, tokens: &LaneTokens) -> LaneToken {
             }
         })?;
         tokens.for_ticket(&store, ticket)
+    })
+}
+
+/// Read the current reopen count for every worker Git request.
+pub(crate) fn reopen_count_from(
+    config: &Config,
+) -> Arc<dyn Fn(TicketId) -> Result<u64, PortError> + Send + Sync> {
+    let config = config.clone();
+    Arc::new(move |ticket| {
+        let store = Store::open_configured(&config, Arc::new(SystemClock)).map_err(|error| {
+            PortError::Failed {
+                port: "git",
+                message: error.to_string(),
+            }
+        })?;
+        store
+            .reopen_count(ticket)
+            .map_err(|error| PortError::Failed {
+                port: "git",
+                message: error.to_string(),
+            })
     })
 }
 
@@ -715,6 +811,7 @@ impl LiveLanes {
                 host: host.to_string(),
                 main: live.git.main.clone(),
                 lane_token: crate::ports::job_runner::remote::no_lane_token(),
+                reopens: reopen_count_from(&config),
                 home: live.git.clone(),
             }),
             false => Box::new(live.git),
@@ -740,6 +837,7 @@ impl LiveLanes {
                 host: host.to_string(),
                 main: live.main.clone(),
                 lane_token: self.lane_token(),
+                reopens: reopen_count_from(&self.config.get()),
                 home: live,
             }),
             false => Box::new(live),
@@ -751,8 +849,10 @@ impl LiveLanes {
     /// The pick on `host`'s own job runner, or through the router the passes
     /// launch by when `by_trust`: a review the review worker serves is then
     /// judged on its list. Fit is the host's alone (models.md M6).
+    #[allow(clippy::too_many_arguments)] // the pick's question, and the store to read it from
     fn pick_via(
         &self,
+        store: &Store,
         ticket: TicketId,
         host: &str,
         kind: crate::ports::job_runner::JobKind,
@@ -760,19 +860,18 @@ impl LiveLanes {
         quota: &crate::ports::job_runner::QuotaView,
         by_trust: bool,
     ) -> Option<crate::ports::job_runner::Pick> {
-        let config = self.config.get();
-        let store = Store::open_configured(&config, Arc::new(SystemClock)).ok()?;
+        crate::dispatcher::counts::picked();
         let ticket = store.ticket(ticket).ok()?;
         // The lists in force, stored values over the file: a `yard set`
         // that frees a host-fit or quota wait is seen by this pick.
-        let config = crate::settings::in_force(&config, &store).ok()?;
-        let live = live_ports(&config, &self.yard, Some(&ticket.repo), &self.tokens).ok()?;
-        let jobs = self.jobs(host, live.jobs).ok()?;
+        let config = crate::settings::in_force_shared(&self.config.get(), store).ok()?;
+        let runner = pick_policy::runner(&config, &self.yard, &ticket.repo);
+        let jobs = self.jobs(host, runner.clone()).ok()?;
         let routed = match by_trust {
             true => Some(ReviewRouter {
                 lanes: &*jobs,
-                review: self.review_jobs(&config, &ticket.repo).ok()?,
-                store: &store,
+                review: self.review_policy(&ticket.repo, runner),
+                store,
             }),
             false => None,
         };
@@ -982,17 +1081,25 @@ impl LiveLanes {
         config: &Config,
         repo: &str,
     ) -> Result<RemoteJobRunner, StoreError> {
-        Ok(RemoteJobRunner {
+        Ok(self.review_policy(
+            repo,
+            live_job_runner(config, &self.yard, Some(repo)).through_tool(),
+        ))
+    }
+
+    /// Route a shared pick policy using the review worker's current connection.
+    fn review_policy(&self, repo: &str, policy: LiveJobRunner) -> RemoteJobRunner {
+        RemoteJobRunner {
             workers: self.workers.clone(),
             host: crate::store::REVIEW_WORKER.to_string(),
             lane_token: crate::ports::job_runner::remote::no_lane_token(),
-            policy: live_ports(config, &self.yard, Some(repo), &self.tokens)?.jobs,
+            policy,
             review: Some(repo.to_string()),
             order_review: Some(crate::ports::job_runner::remote::order_review_in(
                 &self.config.get(),
             )),
             send_mid_run: true,
-        })
+        }
     }
 
     /// `host`'s git: its worker's when it has a `worker_token`, since its
@@ -1005,6 +1112,7 @@ impl LiveLanes {
                 host: host.to_string(),
                 main: live.main.clone(),
                 lane_token: self.lane_token(),
+                reopens: reopen_count_from(&self.config.get()),
                 home: live,
             }),
             false => Box::new(live),

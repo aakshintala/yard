@@ -56,6 +56,8 @@ mod gave_up;
 mod group;
 #[path = "end_to_end/group_checks.rs"]
 mod group_checks;
+#[path = "end_to_end/group_parallel.rs"]
+mod group_parallel;
 #[path = "end_to_end/hand_verdicts.rs"]
 mod hand_verdicts;
 use crate::hermetic;
@@ -113,6 +115,8 @@ mod second_review_carry;
 mod slot_waits;
 #[path = "end_to_end/split_receipts.rs"]
 mod split_receipts;
+#[path = "end_to_end/unanswered_merge.rs"]
+mod unanswered_merge;
 #[path = "end_to_end/verify_and_close.rs"]
 mod verify_and_close;
 #[path = "end_to_end/world.rs"]
@@ -366,7 +370,7 @@ mod workflow_edit {
         // job's new block, the scope in words, and the diff.
         assert!(
             body.title
-                .ends_with(&format!("{ticket}: a workflow's permissions change")),
+                .ends_with(&format!("{ticket}: a job could write to issues")),
             "{}",
             body.title
         );
@@ -377,7 +381,7 @@ mod workflow_edit {
         );
         assert!(file.contains("- issues is added with write"), "{file}");
         assert!(file.contains("- contents is removed"), "{file}");
-        assert_eq!(body.context[1], "Widens: issues.");
+        assert!(body.context[1].contains("job test gains issues: write"));
         assert!(body.options.iter().all(|option| !option.recommended));
         assert_eq!(body.diffs[0].path, PATH);
         assert!(body.diffs[0].text.contains("+      issues: write\n"));

@@ -329,7 +329,9 @@ pub enum Event {
     /// before it, so the check runs next (t-1463). At a `review` node or a
     /// group, that review (the group's reviews) and each code or behaviour
     /// review after it have not read the head until they end again (t-1773).
-    /// Never written while the merge call is under way.
+    /// Never written while the merge call is under way. A placement at a step
+    /// that writes code also writes [`Event::CheckSuperseded`] for each check
+    /// that has not ended.
     ///
     /// `after_job`: the ticket's newest job when it was placed. A job up to it
     /// is never taken for the repair (t-1534) or the review (t-1773) the
@@ -350,9 +352,10 @@ pub enum Event {
     /// the next loss parks with `environment`.
     ///
     /// `token_lost`: the check failed, but ran with a lane token its runner
-    /// lost in a restart, so it had no base run. It runs again once as a new
-    /// job with a fresh token, and does not count toward [`LOST_CHECKS`]; a
-    /// second such loss in a row on the head parks with `job_failed` (D-497-1).
+    /// lost in a restart, and could be given no new one, so it had no base
+    /// run (t-2330). It runs again once as a new job with a fresh token, and
+    /// does not count toward [`LOST_CHECKS`]; a second such loss in a row on
+    /// the head parks with `job_failed` (D-497-1).
     ///
     /// [`LOST_CHECKS`]: super::position::LOST_CHECKS
     #[serde(rename = "check.lost")]
@@ -397,6 +400,14 @@ pub enum Event {
         job: JobId,
         commit: CommitSha,
         what: String,
+        /// The tests the failed check named: what the ticket waits for main
+        /// to pass where a red main holds no merge.
+        #[serde(default)]
+        tests: Vec<String>,
+        /// The checks main's finished runs failed those tests in, or all
+        /// they failed when no log named one. Empty where the head decides.
+        #[serde(default)]
+        checks: Vec<String>,
     },
     /// A build's preflight records the clean merge, or its starting head
     /// before a conflicted merge repair. This is not a build result.
@@ -600,10 +611,30 @@ pub enum Event {
         commit: CommitSha,
         tests: Vec<String>,
     },
+    /// A shared-failure history comparison failed on `commit`, or succeeded
+    /// after failures (`count` zero). `run` identifies the pass that recorded
+    /// it, so an intervening pass breaks the streak. Survives restarts until
+    /// unpark or success.
+    #[serde(rename = "ci.history_read")]
+    CiHistoryRead {
+        commit: CommitSha,
+        count: u32,
+        run: crate::types::RunId,
+    },
     /// The PR conflicted with main at the CI wait or the merge step, and
     /// merging main into the branch made `commit`, the new head.
+    ///
+    /// `carried`: the merge was clean, git made it onto the pushed head the
+    /// local check passed on, and the repo's `ci_covers_check_on` names the
+    /// ticket's host, so that pass stands for `commit` and no local check
+    /// runs; CI still checks it (pipeline.md, `wait_ci`). False in records
+    /// from before it.
     #[serde(rename = "wait_ci.merged_main")]
-    MainMerged { commit: CommitSha },
+    MainMerged {
+        commit: CommitSha,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        carried: bool,
+    },
     /// A clean first-push workflow merge carries a passed local check from
     /// `before` to `commit`; CI still checks the resulting PR head.
     #[serde(rename = "workflow_merge.check_carried")]
@@ -631,6 +662,9 @@ pub enum Event {
         /// Empty otherwise, and in records from before it.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         failed: Vec<String>,
+        /// Local check failures for which this merge was attempted.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        check_failed: Vec<String>,
     },
     /// Merging main conflicted in `files`, which the repo's `generated` does
     /// not match and which the pushed head of `behind`, an open ticket ahead of
@@ -652,9 +686,9 @@ pub enum Event {
     #[serde(rename = "merge.overlap_done")]
     MergeOverlapDone { reason: OverlapDone },
     /// The fix job `job` finished the merge as `commit`: a merge commit of the
-    /// head before and `main`, or single-parent commits of the job's after one
-    /// (t-802), with no conflict marker left in `files`. `main` is the commit
-    /// merged, the merge commit's second parent, which may be a later main than
+    /// head before and `main`, followed by single-parent commits or merges of
+    /// current main, with no conflict marker left in `files`. `main` is the
+    /// newest main commit merged, which may be later than
     /// the one `merge.repair_started` names. `commit` is the head from here on,
     /// not yet checked. `merge.resolved` is appended with it: under its
     /// measures the reviews recorded before it still count and the resolution
@@ -682,16 +716,19 @@ pub enum Event {
     /// `commit` adds and removes, conflict-marker lines and files matching
     /// `merge_uncounted` left out. `full` names the measure past which the
     /// resolution was (`unconflicted`, `added`, `dropped`, `binary` or
-    /// `always_full`), or is null; when set, the code and behaviour reviews run
+    /// `always_full`, or `multiple_merges` when the repair merged main more
+    /// than once), or is null; when set, the code and behaviour reviews run
     /// again on `commit` and no `merge` review runs. All three are 0, 0 and
     /// null in records from before them.
     ///
     /// `merge_commit` is set when the repair job committed after its merge
     /// (t-802): `commit` is then the head and `merge_commit` the merge;
     /// `conflicted`, `differs` and the remerge-diff counts read the merge
-    /// commit, and `added` and `dropped` also count `git diff <merge_commit>
-    /// <head>` (before any renumber commit) under the same rules, which is
-    /// never `unconflicted`. `follow_ups` names those commits, and the merge
+    /// commit. For a single merge, `added` and `dropped` also count `git diff
+    /// <merge_commit> <head>` (before any renumber commit) under the same
+    /// rules, which is never `unconflicted`. Multiple merges instead force full
+    /// reviews without counting later main's changes as the job's text.
+    /// `follow_ups` names those commits, and the merge
     /// review and the PR note read them from it. A merge git makes clean (a
     /// later main removed the conflict) has no resolution diff, but commits
     /// after it are measured and recorded the same way, with `conflicted` and
@@ -747,6 +784,8 @@ pub enum Event {
     /// test, `format:<file>` or `lint:<lint>`, else `check` or `timeout`. A
     /// local check on `commit` that fails on one of them again goes to the
     /// repair, with no second merge of main (t-1226).
+    /// `carried` is as [`Event::MainMerged`]'s; here CI had failed, so it
+    /// also needs `skip_check_after_ci_failed`.
     #[serde(rename = "wait_ci.merged_main_before_rerun")]
     MainMergedBeforeRerun {
         commit: CommitSha,
@@ -754,6 +793,8 @@ pub enum Event {
         failed: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         check_failed: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        carried: bool,
     },
     /// `test` failed on `commit` and passed when rerun: in CI (`source` and
     /// `host` both `ci`) or in the local check on the conductor's `host`
@@ -1036,6 +1077,36 @@ pub enum Event {
     /// The PR `pr` merged; `commit` is the merge commit.
     #[serde(rename = "merge.done")]
     Merged { pr: PrNumber, commit: CommitSha },
+    /// Yard is about to ask GitHub to merge `pr` at `head`: recorded before
+    /// every send, so whoever holds the ticket next knows a request is out.
+    /// It is unresolved until its own answer is recorded (`merge.done`, or
+    /// `merge.answered`), the PR reads merged or closed, or a new head is
+    /// recorded (`merge.head_moved`, `head.adopted`). An open PR at `head`
+    /// and a later request's answer leave it unresolved (code-hosts.md
+    /// section 1, "An answer that never comes"; t-1847).
+    #[serde(rename = "merge.sent")]
+    MergeSent { pr: PrNumber, head: CommitSha },
+    /// The newest `merge.sent` for `pr` at `head` did not merge, and cannot:
+    /// GitHub refused it, or it was never sent. Settles that one request and
+    /// no earlier one. A refusal's own event (`merge.refused`, a park)
+    /// follows it.
+    #[serde(rename = "merge.answered")]
+    MergeAnswered { pr: PrNumber, head: CommitSha },
+    /// Work that can add commits is due while a merge at `head` is
+    /// unresolved: yard pushes an empty commit onto `head` before anything
+    /// else. Recorded before the push, so a pass that dies or gets no answer
+    /// is finished by the next.
+    #[serde(rename = "merge.head_moving")]
+    MergeHeadMoving { pr: PrNumber, head: CommitSha },
+    /// `pr` read open at `commit`, the empty commit pushed onto `from`: no
+    /// merge sent at `from` can land. `commit` is the pushed head now, not
+    /// checked and not reviewed.
+    #[serde(rename = "merge.head_moved")]
+    MergeHeadMoved {
+        pr: PrNumber,
+        from: CommitSha,
+        commit: CommitSha,
+    },
     /// GitHub refused to merge the PR at `commit` as it stands (405), saying
     /// `message`. The pass ends as a wait at the merge step and the next reads
     /// the PR again. When that read says the branch is behind its base
@@ -1137,6 +1208,18 @@ pub enum Event {
     /// still counts.
     #[serde(rename = "host_check.completed")]
     HostCheckCompleted { step: Step, host: String },
+    /// The host check `check` on `host` failed on `commit`: written with the
+    /// `check.failed` of its job `job`, in one write. A first one sends the
+    /// fix to the ticket's own host; a later one of the same `check`, with a
+    /// build or fix job done in between, marks the ticket for `host`. An
+    /// unpark with a ruling starts the count again.
+    #[serde(rename = "host_check.failed")]
+    HostCheckFailed {
+        job: JobId,
+        commit: CommitSha,
+        check: String,
+        host: String,
+    },
     /// After merge or close, beside the worktree's removal: the ticket's
     /// worktrees on `host`, where one of the repo's `host_checks` ran for it,
     /// are gone, its `<ticket>-check` scratch checkout with them (repos.md
@@ -1264,6 +1347,26 @@ pub enum Event {
     /// run.
     #[serde(rename = "check.started")]
     CheckStarted { job: JobId, slot: u32 },
+    /// Member `member` of a `group` node parked on `head`, the park being `park`
+    /// (its fields are the payload's own, as `parked` has them). The ticket is
+    /// not parked by it: the other members run on, and the `parked` written
+    /// once all have ended names every member parked. It holds while `head`
+    /// is the head, until an unpark or a placement (parks.md section 1b). It
+    /// neither joins nor breaks a no-progress run.
+    #[serde(rename = "member.parked")]
+    MemberParked {
+        member: String,
+        head: CommitSha,
+        #[serde(flatten)]
+        park: ParkReport,
+    },
+    /// The check job `job` had not ended when the ticket was placed at a step
+    /// that writes code (`build`, `fix`, `repair`), so its commit is about to
+    /// be replaced (t-1964). Written in the placement's transaction. The job
+    /// takes no build slot, is stopped if it runs, and its end is not read:
+    /// it parks nothing, spends no retry and is no failed check.
+    #[serde(rename = "check.superseded")]
+    CheckSuperseded { job: JobId },
     /// The entry (`model`, `provider`) the model job `job` starts on, picked
     /// from its step's list at the ticket's tier when it starts, and in
     /// `skipped` each entry passed over before it with `why`
@@ -1375,10 +1478,12 @@ pub enum Event {
     /// `Store::end_job_with_form`, while the job runs, not by the conductor. It
     /// refuses, writing nothing, a token minted for another job or for none
     /// (the token's scope names its job's key), a job of another lane's ticket,
-    /// a job that has ended or already recorded a handoff, and a form with a
-    /// fault, one line per fault naming its field. Only the lane running the
-    /// job, or a review or verify by the reviewer job's token minted for it,
-    /// may run it.
+    /// a job that has ended without a recorded handoff, and a form with a
+    /// fault, one line per fault naming its field. An identical repeat for the
+    /// same job, outcome and leak-scanned JSON form returns the recorded
+    /// handoff without appending an event; a different outcome or form is
+    /// refused. Only the lane running the job, or a review or verify by the
+    /// reviewer job's token minted for it, may run it.
     ///
     /// The `--form` file must sit outside the job's worktree (yard sets
     /// `YARD_WORKTREE` in a model job's environment), normally under `$TMPDIR`
@@ -1393,8 +1498,8 @@ pub enum Event {
     /// `open` or `closed`, with optional `new` (each a text, or `{text,
     /// blocks_main}` on a red main's fix), `surveyor`, `preexisting`, `causes`,
     /// `elsewhere`, `quotes` and `titles` (the title of each ticket filed, by
-    /// finding id or `elsewhere:<index>`; one missing, empty or over `[tickets]
-    /// title_max` falls back to a title cut from the finding's text, and a key
+    /// finding id or `elsewhere:<index>`; one missing, empty or over 80
+    /// characters falls back to a title cut from the finding's text, and a key
     /// naming no pre-existing finding or `elsewhere` string is ignored and
     /// recorded as `warning` on `verify.done`, `docs/design/descriptions.md`
     /// section 6); each ends `approved` when it leaves nothing open and
@@ -1539,16 +1644,16 @@ pub enum Event {
 /// provider it draws on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listed {
-    pub model: String,
-    pub provider: String,
+    pub(crate) model: String,
+    pub(crate) provider: String,
 }
 
 /// An entry a pick compared with its equals: the entry as `<model>[:<effort>]`
 /// and its subscription's pace in hundredths, so 110 is 1.1.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Paced {
-    pub model: String,
-    pub pace_pct: i64,
+    pub(crate) model: String,
+    pub(crate) pace_pct: i64,
 }
 
 /// Why an overlap wait ended (`merge.overlap_done`).
@@ -1566,7 +1671,7 @@ pub enum OverlapDone {
 }
 
 impl OverlapDone {
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             OverlapDone::Merged => "merged",
             OverlapDone::Closed => "closed",
@@ -1579,16 +1684,16 @@ impl OverlapDone {
 /// An entry a pick passed over, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Skipped {
-    pub model: String,
-    pub why: String,
+    pub(crate) model: String,
+    pub(crate) why: String,
 }
 
 /// The node an event is of and the outcome it records, as stored beside its
 /// payload (`docs/design/pipeline.md`, "How the position is derived").
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Mark {
-    pub node: String,
-    pub outcome: &'static str,
+pub(crate) struct Mark {
+    pub(crate) node: String,
+    pub(crate) outcome: &'static str,
 }
 
 /// The default pipeline's `review` node that runs `kind`: the code review
@@ -1616,7 +1721,7 @@ pub fn names_decision(ruling: &str) -> bool {
 impl Event {
     /// The default pipeline's `job` node this event is the result of, by
     /// its brief; `None` for an event no job node writes.
-    pub fn default_job_node(&self) -> Option<&'static str> {
+    pub(crate) fn default_job_node(&self) -> Option<&'static str> {
         match self {
             Event::QuestionsAsked { .. } => Some("questions"),
             Event::Diagnosed { .. } => Some("diagnose"),
@@ -1632,7 +1737,7 @@ impl Event {
     /// The default pipeline's node this event is of, and the outcome its
     /// name implies; `None` for an event no node writes as its result. A
     /// stored event with no `node` reads as this.
-    pub fn mark(&self) -> Option<Mark> {
+    pub(crate) fn mark(&self) -> Option<Mark> {
         let mark = |node: &str, outcome| {
             Some(Mark {
                 node: node.to_string(),

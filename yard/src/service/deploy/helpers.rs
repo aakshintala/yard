@@ -24,14 +24,14 @@ use crate::ports::job_runner::LaneToken;
 use crate::ports::job_runner::remote::Workers;
 use crate::service::Shared;
 use crate::service::deploy_pick::running_build;
-use crate::store::{DeployStep, OWNER, Store, StoreError, YARDD};
+use crate::store::{DeployStep, OWNER, REVIEW_WORKER, Store, StoreError, YARDD};
 use crate::update_helper::{
     Action, Answer, BuildBefore, Helper, OrderKind, UNANSWERED, UpdateOrder,
 };
 use crate::worker::protocol::Message;
 
 /// What yardd keeps to use the hosts' update helpers.
-pub struct Helpers {
+pub(crate) struct Helpers {
     inner: Mutex<Inner>,
 }
 
@@ -121,12 +121,12 @@ impl Helpers {
     }
 
     /// The helper of yardd's own host.
-    pub fn own(&self) -> Helper {
+    pub(crate) fn own(&self) -> Helper {
         self.lock().own.clone()
     }
 
     /// The build this yardd is of, as [`running_build`] names it.
-    pub fn build(&self) -> Option<String> {
+    pub(crate) fn build(&self) -> Option<String> {
         self.lock().build.clone()
     }
 
@@ -136,17 +136,61 @@ impl Helpers {
     /// process. A refused `previous` has no fallback on this host: an
     /// install would keep a store the old build may refuse. [`super::Watch`]
     /// ends the deploy instead.
-    pub fn request_own(&self, request: &str, action: &Action) -> Result<(), String> {
+    pub(crate) fn request_own(&self, request: &str, action: &Action) -> Result<(), String> {
         self.own().request(request, action)
     }
 
+    /// Remember an authenticated worker's completed install after reconnecting.
+    pub(crate) fn registered_install(&self, host: &str, answer: Answer) {
+        if answer.outcome != "installed" {
+            return;
+        }
+        let Some(id) = answer.id.clone() else { return };
+        let mut inner = self.lock();
+        inner.installs.retain(|(_, at), _| at != host);
+        inner.installs.insert((id, host.to_string()), Some(answer));
+    }
+
+    /// Whether this host reported its completed install for this deploy.
+    pub(super) fn reported_install(&self, request_prefix: &str, host: &str) -> bool {
+        self.lock().installs.iter().any(|((id, at), answer)| {
+            at == host
+                && id.starts_with(request_prefix)
+                && answer
+                    .as_ref()
+                    .is_some_and(|answer| answer.outcome == "installed")
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget_installs(&self) {
+        self.lock().installs.clear();
+    }
+
+    /// Successful helper warnings for this deploy, keyed by their host.
+    pub(super) fn warnings(&self, request_prefix: &str) -> Vec<(String, String)> {
+        self.lock()
+            .installs
+            .iter()
+            .filter_map(|((id, host), answer)| {
+                let answer = answer.as_ref()?;
+                let reason = answer
+                    .reason
+                    .as_deref()
+                    .filter(|reason| !reason.is_empty())?;
+                (id.starts_with(request_prefix) && answer.outcome == "installed")
+                    .then(|| (host.clone(), reason.to_string()))
+            })
+            .collect()
+    }
+
     /// The last answer of yardd's own host's helper.
-    pub fn own_answer(&self) -> Result<Answer, String> {
+    pub(crate) fn own_answer(&self) -> Result<Answer, String> {
         self.own().answer()
     }
 
     /// The build yardd's own host's helper keeps from before the running one.
-    pub fn build_before(&self) -> Result<Option<BuildBefore>, String> {
+    pub(crate) fn build_before(&self) -> Result<Option<BuildBefore>, String> {
         self.own().build_before()
     }
 
@@ -154,7 +198,7 @@ impl Helpers {
     /// last answer: minutes, for a download. An install restarts the worker
     /// and so ends as [`PortError::HostDown`]; the same order asked again,
     /// once the worker is back, gives the answer and does nothing twice.
-    pub fn ask_host(
+    pub(crate) fn ask_host(
         &self,
         workers: &Workers,
         host: &str,
@@ -235,8 +279,8 @@ impl Helpers {
     }
 
     /// A read-only GitHub token for a helper's fetch from yard's own repo:
-    /// `kept`, the one the running deploy began with, else the config's.
-    pub fn token(
+    /// `kept`, the one a deploy recorded, else the config's.
+    pub(crate) fn token(
         &self,
         config: &Config,
         tokens: &TokenCache,
@@ -276,7 +320,8 @@ impl Helpers {
     /// that was rolled back, each puts back the build yardd is on again;
     /// after one that was kept, each host it left out gets its build. Never
     /// one for yardd's own host: its binaries come from the helper there.
-    /// With the order comes the repo the deploy began with, while it runs.
+    /// With the order comes the repo the deploy began with: while it runs,
+    /// and after it only when the config names none.
     fn wanted(
         &self,
         config: &Config,
@@ -291,12 +336,13 @@ impl Helpers {
             (inner.own.clone(), inner.build.clone())
         };
         let Some(build) = build else { return Ok(None) };
-        let order = |id: String, action, commit: String| {
+        let order = |id: String, action, commit: String, review_left_out: bool| {
             commit.starts_with(&build).then_some(UpdateOrder {
                 id,
                 action,
                 commit,
                 token: None,
+                review_left_out,
             })
         };
         if let Some(deploy) = store.deploy()? {
@@ -315,28 +361,34 @@ impl Helpers {
                     _ => None,
                 });
             let id = deploy.request_id();
-            let order = action.and_then(|action| order(id, action, deploy.commit));
+            let review_left_out = deploy.without.iter().any(|left| left == REVIEW_WORKER);
+            let order = action.and_then(|action| order(id, action, deploy.commit, review_left_out));
             return Ok(order.map(|order| (deploy.own_repo, order)));
         }
         let Some((deploy, outcome)) = store.deploy_that_changed_builds()? else {
             return Ok(None);
         };
+        let kept = deploy
+            .own_repo
+            .clone()
+            .filter(|_| config.own_repo().is_none());
         // An id no request of the deploy had.
         let id = format!("{}-{}", deploy.name(), deploy.request + 1);
+        let review_left_out = deploy.without.iter().any(|left| left == REVIEW_WORKER);
         if outcome == "done" {
             // A `previous` falls back to a fetch and an install.
             let left_out = deploy.without.iter().any(|left| left == host);
             return Ok(left_out
-                .then(|| order(id, OrderKind::Previous, deploy.commit))
+                .then(|| order(id, OrderKind::Previous, deploy.commit, review_left_out))
                 .flatten()
-                .map(|order| (None, order)));
+                .map(|order| (kept, order)));
         }
         Ok(own
             .answer()
             .ok()
             .and_then(|last| last.running)
-            .and_then(|running| order(id, OrderKind::Previous, running))
-            .map(|order| (None, order)))
+            .and_then(|running| order(id, OrderKind::Previous, running, review_left_out))
+            .map(|order| (kept, order)))
     }
 
     /// yardd refuses the worker of the lane host `host` for its build, and
@@ -344,7 +396,7 @@ impl Helpers {
     /// refusal says besides. `last` is the answer of its helper that the
     /// worker reports. When that ended this very order, none is sent: the
     /// host stays out, and the chief, or the owner with none, is told once.
-    pub fn refusing(
+    pub(crate) fn refusing(
         &self,
         config: &Config,
         store: &Store,

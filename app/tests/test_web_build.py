@@ -2,6 +2,7 @@
 """Checks web build profiles and the app workflow's change selection without compiling."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import tomllib
 import tempfile
@@ -43,6 +44,14 @@ class WebBuild(unittest.TestCase):
                 ('pull_request', 'app/build-web.sh.bak\napp/sub/Cargo.toml', 'false', 'false'),
                 ('pull_request', 'yard/src/lib.rs', 'false', 'false'),
                 ('pull_request', 'README.md', 'true', 'true'),
+                ('pull_request', 'yard/docs/journeys.md\nAGENTS.md', 'true', 'true'),
+                ('pull_request', 'yard/docs/design/app.md', 'false', 'false'),
+                ('pull_request', 'yard/docs/design/settings.md', 'false', 'false'),
+                ('pull_request', 'yard/docs/journeys.md\nyard/src/main.rs', 'false', 'false'),
+                ('pull_request', 'README.md\n.github/workflows/yard.yml', 'false', 'false'),
+                ('pull_request', 'yard/briefs/cards.md', 'false', 'false'),
+                ('pull_request', 'yard/console/fixtures/threads/10.json', 'false', 'false'),
+                ('pull_request', '', 'false', 'true'),
                 ('pull_request', 'FAIL', 'false', 'true'),
                 ('push', 'app/src/lib.rs', 'false', 'true'),
                 *[('pull_request', f, 'false', 'true') for f in ('app/build-web.sh', 'app/Cargo.toml', 'app/Cargo.lock', '.github/workflows/app.yml')],
@@ -60,10 +69,49 @@ class WebBuild(unittest.TestCase):
         web = '          if [ "${{ steps.scope.outputs.release }}"' + web.split('          echo "web:', 1)[0]
         web = '\n'.join(line[10:] for line in web.splitlines())
         app_job = workflow.split('  app:\n', 1)[1].split('  platform-scope:', 1)[0]
-        cache = app_job.split('uses: Swatinem/rust-cache@', 1)[1].split('      - ', 1)[0]
+        caches = app_job.split('uses: Swatinem/rust-cache@')[1:]
+        self.assertEqual(len(caches), 1, 'a second Rust cache would prune the app Cargo home')
+        cache = caches[0].split('      - ', 1)[0]
         self.assertIn('workspaces: app', cache)
         self.assertIn('key: web-quick', cache)
         self.assertIn("save-if: ${{ github.event_name == 'push' }}", cache)
+        live = app_job.split('      - id: live-cache\n', 1)[1].split('      - if: steps.scope.outputs.skip', 1)[0]
+        self.assertIn('uses: actions/cache/restore@', live)
+        self.assertIn('path: ${{ runner.temp }}/yard-live', live)
+        self.assertIn("hashFiles('yard/Cargo.lock'", live)
+        save = app_job.split('uses: actions/cache/save@', 1)[0].rsplit('      - if:', 1)[1]
+        self.assertIn("github.event_name == 'push'", save)
+        self.assertIn("steps.live-cache.outputs.cache-hit != 'true'", save)
+        self.assertIn('path: ${{ runner.temp }}/yard-live', app_job.split('uses: actions/cache/save@', 1)[1].split('      - ', 1)[0])
+        staging = app_job.split('      # Save dependencies only:', 1)[1].split('        run: |\n', 1)[1].split('      # An estimate', 1)[0]
+        staging = '\n'.join(line[10:] for line in staging.splitlines())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'app').mkdir()
+            (root / 'yard').mkdir()
+            (root / 'bin').mkdir()
+            cargo = root / 'bin/cargo'
+            cargo.write_text('#!/bin/sh\nprintf "%s\\n" "$*" > "$LOG"\n')
+            cargo.chmod(0o755)
+            for event, hit in [('push', 'false'), ('push', 'true'), ('pull_request', 'false')]:
+                target = root / 'app/target/yard-live'
+                target.mkdir(parents=True, exist_ok=True)
+                (target / 'artifact').write_text('dependency')
+                (target / 'run').mkdir()
+                log = root / 'log'
+                log.unlink(missing_ok=True)
+                env = dict(os.environ, PATH=f'{root / "bin"}:{os.environ["PATH"]}', RUNNER_TEMP=str(root / 'runner'), GITHUB_WORKSPACE=str(root), LOG=str(log))
+                (root / 'runner').mkdir(exist_ok=True)
+                command = staging.replace('${{ github.event_name }}', event).replace('${{ steps.live-cache.outputs.cache-hit }}', hit)
+                subprocess.run(['bash', '-e', '-c', command], cwd=root / 'app', env=env, check=True)
+                saved = root / 'runner/yard-live'
+                self.assertEqual((saved / 'artifact').read_text(), 'dependency')
+                self.assertFalse(target.exists())
+                self.assertEqual(log.exists(), event == 'push' and hit == 'false')
+                if log.exists():
+                    self.assertEqual(log.read_text().strip(), 'clean --locked -p yard -p harness')
+                    self.assertFalse((saved / 'run').exists())
+                subprocess.run(['rm', '-rf', str(saved)], check=True)
         warm = workflow.split('# Keep the quick profile separate', 1)[1].split('# A skipped job', 1)[0]
         self.assertIn("github.event_name == 'push'", warm)
         self.assertIn('CARGO_TARGET_DIR=target/quick ./build-web.sh --quick', warm)
@@ -89,6 +137,24 @@ class WebBuild(unittest.TestCase):
                 command = web.replace('${{ steps.scope.outputs.release }}', value)
                 subprocess.run(['bash', '-e', '-c', command], cwd=tmp, env=env, check=True)
                 self.assertEqual(log.read_text().splitlines(), [expected, 'node:web-test.mjs out/web chrome:google-chrome'])
+
+    def test_web_artifact(self):
+        workflow = (ROOT / '.github/workflows/app.yml').read_text()
+        app_job = workflow.split('  app:\n', 1)[1].split('  platform-scope:', 1)[0]
+        steps = re.split(r'\n(?=      - )', app_job)
+        web = next(i for i, step in enumerate(steps) if 'node web-test.mjs' in step)
+        # The upload is the step right after the web test, so it runs only when that test passed.
+        upload = steps[web + 1].splitlines()
+        self.assertEqual(upload[:7], [
+            "      - if: ${{ github.event_name == 'push' && steps.scope.outputs.skip != 'true' }}",
+            '        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2',
+            '        with:',
+            '          name: yard-web',
+            '          path: ${{ runner.temp }}/web',
+            '          retention-days: 30',
+            '          if-no-files-found: error',
+        ])
+        self.assertEqual(workflow.count('name: yard-web'), 1)
 
 
 if __name__ == '__main__':

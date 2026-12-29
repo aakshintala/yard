@@ -30,7 +30,17 @@ pub(super) fn failed_after_rerun(world: &World) -> TicketId {
         step: Step::WaitCi,
         on: Wait::Rerun,
     };
+    yard::ports::github::main_run_cache::read(&world.code_host, REPO, "c1", false, &|| {
+        world.clock.monotonic()
+    })
+    .unwrap();
     assert_eq!(world.run(ticket).outcome, rerun);
+    let reads = world.code_host.commit_run_reads("c1");
+    yard::ports::github::main_run_cache::read(&world.code_host, REPO, "c1", false, &|| {
+        world.clock.monotonic()
+    })
+    .unwrap();
+    assert_eq!(world.code_host.commit_run_reads("c1"), reads + 1);
     world
         .code_host
         .set_pr(PrNumber(1), failing("c1", &["ci"], 2))
@@ -374,6 +384,50 @@ fn a_test_failing_its_rerun_reopens_its_closed_flake_ticket() {
     assert_eq!(reopened[0]["on"], ticket.to_string());
 }
 
+/// A gate that fails its rerun too still fails CI and gets the fix, and
+/// reopens no closed flake ticket of its own or of the summary's.
+#[test]
+fn a_listed_gate_that_keeps_failing_fails_ci_and_reopens_nothing() {
+    let world = World::new();
+    let flake = NewTicket {
+        github_issue: None,
+        repo: REPO.to_string(),
+        title: "Flaky test: job:CI/CI".to_string(),
+        body: String::new(),
+        kind: TicketKind::Bug,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let flake = world.store.new_ticket(&flake).unwrap().id;
+    world.store.close_ticket(flake).unwrap();
+    let gated = |repo: &mut yard::config::Repo| repo.gate_jobs = vec!["CI/CI".to_string()];
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.code_host.open_with(CheckState::Pending);
+    world.run_with(ticket, gated);
+    world
+        .code_host
+        .set_pr(PrNumber(1), failing("c1", &["CI"], 1))
+        .unwrap();
+    world
+        .code_host
+        .add_failed_log_in(&sha("c1"), "CI", 1, "CI", "the gate says no");
+    world.run_with(ticket, gated);
+    world
+        .code_host
+        .set_pr(PrNumber(1), failing("c1", &["CI"], 2))
+        .unwrap();
+
+    world.run_with(ticket, gated);
+
+    assert_eq!(payloads(&world, ticket, "wait_ci.failed").len(), 1);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+    assert_eq!(
+        world.store.ticket(flake).unwrap().state,
+        TicketState::Closed
+    );
+}
+
 #[test]
 fn a_passed_rerun_on_a_head_lacking_the_flake_fix_does_not_reopen_it() {
     let world = World::new();
@@ -419,8 +473,18 @@ fn a_suspected_flake_reruns_once_and_a_pass_records_flake_seen() {
     world.code_host.set_failed_tests(&sha("c1"), &[FLAKY]);
     let ticket = failed_after_rerun(&world);
     world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    yard::ports::github::main_run_cache::read(&world.code_host, REPO, "c1", false, &|| {
+        world.clock.monotonic()
+    })
+    .unwrap();
 
     let outcome = world.run(ticket).outcome;
+    let reads = world.code_host.commit_run_reads("c1");
+    yard::ports::github::main_run_cache::read(&world.code_host, REPO, "c1", false, &|| {
+        world.clock.monotonic()
+    })
+    .unwrap();
+    assert_eq!(world.code_host.commit_run_reads("c1"), reads + 1);
     assert_eq!(
         outcome,
         Outcome::Wait {
@@ -1035,11 +1099,9 @@ fn failed_again_after_merge(world: &World, failed_on_m1: &str) -> TicketId {
     ticket
 }
 
-/// A fix merged after this head was made cannot have caused its CI failure.
-#[test]
-fn a_failure_on_a_head_older_than_the_merged_flake_fix_does_not_reopen_it() {
-    let world = World::new();
-    let ticket = failed_again_after_merge(&world, "widgets::count");
+/// A closed flake ticket for `widgets::count` whose fix merged as
+/// `fix-commit`.
+fn closed_flake_with_fix(world: &World) -> TicketId {
     let flake = NewTicket {
         github_issue: None,
         repo: REPO.to_string(),
@@ -1063,6 +1125,16 @@ fn a_failure_on_a_head_older_than_the_merged_flake_fix_does_not_reopen_it() {
         .unwrap();
     world.store.close_ticket(flake).unwrap();
 
+    flake
+}
+
+/// A fix merged after this head was made cannot have caused its CI failure.
+#[test]
+fn a_failure_on_a_head_older_than_the_merged_flake_fix_does_not_reopen_it() {
+    let world = World::new();
+    let ticket = failed_again_after_merge(&world, "widgets::count");
+    let flake = closed_flake_with_fix(&world);
+
     world.run(ticket);
 
     assert_eq!(
@@ -1081,32 +1153,34 @@ fn a_failure_on_a_head_older_than_the_merged_flake_fix_does_not_reopen_it() {
     );
 }
 
+/// A cancelled run's failure is no sighting of the flake whose fix the
+/// head lacks, so the repeat goes to the fix (D-2569-1).
+#[test]
+fn a_cancelled_failure_on_a_head_lacking_the_flake_fix_is_no_sighting() {
+    let world = World::new();
+    let ticket = failed_again_after_merge(&world, "widgets::count");
+    world
+        .code_host
+        .add_job_failure(&sha("m1"), "CI/test", &["widgets::count"], true);
+    let flake = closed_flake_with_fix(&world);
+
+    world.run(ticket);
+
+    assert!(payloads(&world, flake, "flake.sighted").is_empty());
+    assert_eq!(
+        payloads(&world, ticket, "wait_ci.merged_main_before_rerun").len(),
+        1
+    );
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+}
+
 #[test]
 fn a_failure_on_a_head_containing_the_flake_fix_reopens_it() {
     let world = World::new();
     let ticket = failed_again_after_merge(&world, "widgets::count");
     // The failed head is a later descendant, not the fix commit itself.
     world.git.add_commit("m1", "fix-commit");
-    let flake = NewTicket {
-        github_issue: None,
-        repo: REPO.to_string(),
-        title: "Flaky test: widgets::count".to_string(),
-        body: String::new(),
-        kind: TicketKind::Bug,
-        internal: false,
-        blocked_by: Vec::new(),
-        tier: Tier::Normal,
-    };
-    let flake = world.store.new_ticket(&flake).unwrap().id;
-    world
-        .store
-        .append_event(
-            flake,
-            "merge.done",
-            &serde_json::json!({"pr": 42, "commit": "fix-commit"}),
-        )
-        .unwrap();
-    world.store.close_ticket(flake).unwrap();
+    let flake = closed_flake_with_fix(&world);
     world.run(ticket);
     assert_eq!(world.store.ticket(flake).unwrap().state, TicketState::Open);
     assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);

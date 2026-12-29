@@ -172,6 +172,96 @@ fn the_improve_runs_start_at_one_tick_and_their_lesson_commands_are_proposals() 
 }
 
 #[test]
+fn standup_reports_empty_sessions_for_both_roles_but_not_a_post() {
+    let mut h = two("");
+    first_runs(&h);
+    let rows = h.rows();
+    let fly = rows.iter().find(|a| a.role == ROLE).unwrap();
+    let sur = rows.iter().find(|a| a.role == OTHER).unwrap();
+    crate::store::testing::execute(
+        &h.store,
+        "UPDATE activations SET pass_post = CAST(subject_id AS INTEGER), cost_usd = 1.5 WHERE id = ?1",
+        [fly.id],
+    );
+    crate::store::testing::execute(
+        &h.store,
+        "UPDATE activations SET cost_usd = 2.0 WHERE id = ?1",
+        [sur.id],
+    );
+    crate::store::testing::execute(&h.store, "INSERT INTO activations (role, subject_kind, subject_id, state, end_reason, queued_at, started_at, ended_at, cost_usd)
+        SELECT role, subject_kind, subject_id, 'ended', 'settled', queued_at, started_at, ended_at, 8.0 FROM activations WHERE id = ?1", [fly.id]);
+    crate::store::testing::execute(
+        &h.store,
+        "INSERT INTO writes (kind, ref, op, activation, at) SELECT 'post', 1, 'new', MAX(id), 0 FROM activations",
+        [],
+    );
+    crate::store::testing::execute(
+        &h.store,
+        "INSERT INTO commitments (id, role, trigger, text, state, created_at, created_by, repeat, fires) VALUES (9001, 'flywheel', 'every:1h', 'review', 'open', 0, 'flywheel', 1, 3)",
+        [],
+    );
+    crate::store::testing::execute(&h.store, "INSERT INTO activations (role, subject_kind, subject_id, state, end_reason, queued_at, started_at, ended_at, cost_usd, cost_per_session, resumed, resumes)
+        SELECT role, subject_kind, subject_id, 'ended', 'settled', queued_at, started_at, ended_at, 4.5, 1, 1, id FROM activations WHERE id = ?1", [fly.id]);
+    for (kind, subject, cost) in [
+        ("topic", "101", 10.0),
+        ("topic", "102", 9.0),
+        ("topic", "103", 8.0),
+        ("topic", "104", 1.0),
+        ("due", "9001", 20.0),
+    ] {
+        crate::store::testing::execute(&h.store, "INSERT INTO activations (role, subject_kind, subject_id, state, end_reason, queued_at, started_at, ended_at, cost_usd)
+            SELECT role, ?2, ?3, 'ended', 'settled', queued_at, started_at, ended_at, ?4 FROM activations WHERE id = ?1", rusqlite::params![fly.id, kind, subject, cost]);
+    }
+    crate::store::testing::execute(
+        &h.store,
+        "INSERT INTO commitments (id, role, trigger, text, state, created_at, created_by, repeat, fires) VALUES (9002, 'flywheel', 'every:1h', 'review', 'open', 0, 'flywheel', 1, 3)",
+        [],
+    );
+    for age in [10_000_000_001_i64, 10_000_000_002, 10_000_000_003] {
+        crate::store::testing::execute(&h.store, "INSERT INTO activations (role, subject_kind, subject_id, state, end_reason, queued_at, started_at, ended_at)
+            SELECT role, 'due', '9001', 'ended', 'settled', queued_at - ?2, started_at - ?2, ended_at - ?2 FROM activations WHERE id = ?1", rusqlite::params![fly.id, age]);
+        crate::store::testing::execute(&h.store, "INSERT INTO activations (role, subject_kind, subject_id, state, end_reason, queued_at, started_at, ended_at)
+            SELECT role, 'due', '9002', 'ended', 'settled', queued_at - ?2, started_at - ?2, ended_at - ?2 FROM activations WHERE id = ?1", rusqlite::params![fly.id, age]);
+        if age == 10_000_000_002 {
+            crate::store::testing::execute(
+                &h.store,
+                "INSERT INTO writes (kind, ref, op, activation, at) SELECT 'post', 1, 'new', MAX(id), 0 FROM activations",
+                [],
+            );
+        }
+    }
+    let (fly_run, sur_run) = improve_runs(&h);
+    propose(&mut h, fly_run, ROLE, "chair's fact");
+    propose(&mut h, sur_run, OTHER, "other's fact");
+    h.jobs.hold(false);
+    h.tick();
+    h.jobs.hold(true);
+    h.tick();
+    let body = root(&h).body;
+    assert!(body.contains("flywheel: 7 sessions, $52.50"), "{body}");
+    assert!(body.contains("surveyor: 1 sessions, $2.00"), "{body}");
+    let top = body
+        .split("Top starters by cost:\n")
+        .nth(1)
+        .unwrap()
+        .split("Commitments with")
+        .next()
+        .unwrap();
+    assert_eq!(
+        top.lines().collect::<Vec<_>>(),
+        vec![
+            "- commitment C-9001: 1 sessions, $20.00",
+            "- thread P-101: 1 sessions, $10.00",
+            "- thread P-102: 1 sessions, $9.00",
+            "- thread P-103: 1 sessions, $8.00",
+            "- posting role owner: 3 sessions, $6.50",
+        ]
+    );
+    assert!(body.contains("- C-9001 (flywheel)"), "{body}");
+    assert!(!body.contains("- C-9002 (flywheel)"), "{body}");
+}
+
+#[test]
 fn an_objected_lesson_is_in_no_brief_after_the_close_and_an_unobjected_one_is() {
     let mut h = two("");
     let (mine, theirs, root) = opened(&mut h);
@@ -1457,11 +1547,11 @@ fn a_standup_turn_past_the_cache_ttl_starts_fresh() {
 }
 
 /// The cache TTL is the harness's: a claude session is warm for an hour, so
-/// 40 minutes after the improve run it resumes; a Fiber or Muse one for
+/// 40 minutes after the improve run it resumes; a Fiber one for
 /// half an hour, so it starts fresh.
 #[test]
 fn a_standup_turn_40_minutes_after_resumes_on_claude_and_starts_fresh_elsewhere() {
-    for (harness, resumes) in [("claude", true), ("fiber", false), ("muse", false)] {
+    for (harness, resumes) in [("claude", true), ("fiber", false)] {
         let mut h = two("");
         for (name, entry) in h.config.harness.iter_mut() {
             entry.models.retain(|model| model != "model-a");

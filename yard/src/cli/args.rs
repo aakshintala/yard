@@ -181,12 +181,19 @@ pub enum CheckCommand {
 #[derive(Debug, Clone, clap::Args, Serialize, Deserialize)]
 pub struct CardArgs {
     #[command(subcommand)]
-    pub command: CardCommand,
+    pub(crate) command: CardCommand,
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum CardCommand {
+pub enum PageCommand {
+    /// Validate a page and print its text form without running queries.
+    Check { file: PathBuf },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CardCommand {
     /// Run the checks `yard post --card` runs on a card file, posting
     /// nothing, and print the card's text form.
     Check {
@@ -243,7 +250,7 @@ pub enum PipelineCommand {
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ExportCommand {
+pub(crate) enum ExportCommand {
     /// For each open ticket of the repo: push its saved head to its branch,
     /// write its blockers, park, decisions and notes as one comment on its
     /// issue, and put back a process label the old tools read. Refuses, and
@@ -308,6 +315,10 @@ pub enum MilestoneCommand {
         /// Only this repo, as `<owner>/<name>`.
         #[arg(long)]
         repo: Option<String>,
+        /// Print finished milestones too: those with no open ticket.
+        #[arg(long)]
+        #[serde(default)]
+        all: bool,
     },
 }
 
@@ -445,6 +456,21 @@ pub enum JobCommand {
         /// caller's own name. Default: the caller.
         #[arg(long)]
         by: Option<String>,
+    },
+    /// Print the output of a check or build job, whichever host ran it: the
+    /// end of its log and the tests it names as failed. The role that owns
+    /// the ticket's repo, the chief and the owner may read it.
+    Log {
+        /// The job's id.
+        job: i64,
+        /// Write the whole log to this file instead.
+        #[arg(long)]
+        #[serde(default)]
+        out: Option<PathBuf>,
+        /// The client's own: where the next chunk for `--out` starts.
+        #[arg(skip)]
+        #[serde(default)]
+        offset: Option<u64>,
     },
     /// A job's record: its ticket, host, state and tools version.
     Show {
@@ -896,7 +922,8 @@ pub enum CommitmentCommand {
         /// topic:<id>:closed, live:<ticket> (its merge is in the running
         /// yardd), job:<id>:ended, ticket:<id>:job_ended,
         /// ticket:<id>:ci_ended, main:<owner>/<name>:green:<sha> (main has
-        /// passed at that commit or a later one), host:<name>:free,
+        /// passed at that commit or a later one),
+        /// run:<owner>/<name>:<run id>:ended (a workflow run), host:<name>:free,
         /// deploy:done, or, for a deadline only and with --no-event,
         /// at:<YYYY-MM-DDTHH:MM> (the owner's time zone; with a final Z,
         /// UTC), in:<n>m, in:<n>h, in:<n>d (stored as at:...Z). With --repeat:
@@ -1197,7 +1224,9 @@ pub enum RoleCommand {
     /// Set the caller's own picture from a PNG, JPEG or WebP file, or clear
     /// it with `--clear`. The file is told by its leading bytes, not its
     /// name; at most 512 KB, 64 to 1024 pixels a side. The console draws it
-    /// in place of the mark.
+    /// in place of the mark. With `--small` it is the close-up of that
+    /// picture, drawn at small sizes; a new picture clears the close-up,
+    /// and `--clear` alone clears both.
     #[command(group(clap::ArgGroup::new("picture").required(true).args(["file", "clear"])))]
     Picture {
         /// The picture file; `-` reads it from stdin.
@@ -1205,6 +1234,9 @@ pub enum RoleCommand {
         /// Clear the picture: the console draws the mark again.
         #[arg(long)]
         clear: bool,
+        /// Set or clear the close-up, not the full picture.
+        #[arg(long)]
+        small: bool,
         /// Whose picture: the caller's own name, checked against its token.
         /// Default: the caller.
         #[arg(long)]

@@ -137,3 +137,77 @@ fn a_rollback_to_the_original_ci_failure_does_not_merge_main_again() {
     assert!(world.record(ticket).contains(&"wait_ci.failed".into()));
     assert!(!world.git.pushed().contains(&sha("m2")));
 }
+
+/// One pass of a repo whose CI covers the check on `hosts`; the check jobs
+/// it started.
+fn checks_started(world: &World, ticket: TicketId, hosts: &str, after_failure: bool) -> usize {
+    let checks = || {
+        let kinds = world.job_kinds();
+        kinds.iter().filter(|kind| **kind == JobKind::Check).count()
+    };
+    let before = checks();
+    let mut conductor = world.conductor("lane-a");
+    conductor.repo_mut().ci_covers_check_on = vec![hosts.to_string()];
+    conductor.repo_mut().skip_check_after_ci_failed = after_failure;
+    let report = conductor.run(ticket).unwrap();
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                step: Step::WaitCi,
+                ..
+            }
+        ),
+        "{report:?}"
+    );
+    checks() - before
+}
+
+#[test]
+fn a_clean_merge_at_the_ci_wait_runs_no_check_only_on_a_host_ci_covers() {
+    for (host, checks) in [("test-host", 0), ("another-host", 1)] {
+        let world = World::new();
+        let ticket = conflicting_at_ci_wait(&world);
+        world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+        assert_eq!(
+            checks_started(&world, ticket, host, false),
+            checks,
+            "{host}"
+        );
+        assert!(world.record(ticket).contains(&"wait_ci.merged_main".into()));
+        assert_eq!(world.git.pushed(), [sha("c1"), sha("m1")]);
+    }
+}
+
+#[test]
+fn a_merge_after_a_ci_failure_runs_no_check_only_with_the_switch_on() {
+    for (switch, checks) in [(false, 1), (true, 0)] {
+        let world = World::new();
+        let ticket = failing_branch(&world);
+        let started = checks_started(&world, ticket, "test-host", switch);
+        assert_eq!(started, checks, "switch {switch}");
+        assert_eq!(world.git.pushed(), [sha("c1"), sha("m1")]);
+    }
+}
+
+#[test]
+fn a_conflicted_merge_still_runs_the_check_where_ci_covers_it() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    assert_eq!(checks_started(&world, ticket, "test-host", true), 1);
+}
+
+#[test]
+fn a_check_already_running_when_the_switch_goes_on_finishes_and_the_ticket_moves_on() {
+    let world = World::new();
+    let ticket = failing_branch(&world);
+    // The pass stops with the check of the merge started, the switch off.
+    world.jobs.fail_next_wait(|| {});
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    assert_eq!(world.job_kinds().last(), Some(&JobKind::Check));
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+
+    assert_eq!(checks_started(&world, ticket, "test-host", true), 0);
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("m1")]);
+}

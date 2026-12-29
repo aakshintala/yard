@@ -30,7 +30,7 @@ pub enum Actor {
 
 impl Actor {
     /// The name records carry: a role's is its bare name.
-    pub fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         match self {
             Actor::Owner => crate::store::OWNER.to_string(),
             Actor::Admin => "admin".to_string(),
@@ -42,7 +42,7 @@ impl Actor {
 
 /// The token a request presented.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Presented {
+pub(crate) enum Presented {
     None,
     /// Live, and bound to the peer's uid when bound at all.
     Valid(Box<Token>),
@@ -59,20 +59,20 @@ pub enum Presented {
 
 impl Presented {
     /// A token that is not valid: the answer is `unauthorized`.
-    pub fn is_rejected(&self) -> bool {
+    pub(crate) fn is_rejected(&self) -> bool {
         matches!(self, Presented::Bad | Presented::Retired)
     }
 }
 
 /// The actor and the token behind it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Caller {
-    pub actor: Actor,
-    pub token: Presented,
+pub(crate) struct Caller {
+    pub(crate) actor: Actor,
+    pub(crate) token: Presented,
 }
 
 /// The role an identity `role:<name>` names.
-pub fn role_of(identity: &str) -> Option<&str> {
+pub(crate) fn role_of(identity: &str) -> Option<&str> {
     identity.strip_prefix("role:")
 }
 
@@ -80,7 +80,7 @@ pub fn role_of(identity: &str) -> Option<&str> {
 /// identity; otherwise `uid:<peer>`. A valid token is marked used. A row
 /// carrying a bare name of the old team is read as `role:<name>`; a role
 /// token whose role left `config` is not valid.
-pub fn resolve(
+pub(crate) fn resolve(
     store: &Store,
     config: &Config,
     token: Option<&str>,
@@ -138,7 +138,7 @@ pub fn resolve(
 /// activation or owner token is accepted; a role token, a token bound to a
 /// uid, and anything not live are `None`, under every `enforce` value
 /// (identities.md, section 1). The use is recorded as `net:<from>`.
-pub fn resolve_bearer(
+pub(crate) fn resolve_bearer(
     store: &Store,
     token: &str,
     from: &str,
@@ -154,7 +154,10 @@ pub fn resolve_bearer(
         Kind::of(&row.identity),
         Some(Kind::Lane | Kind::Worker | Kind::Reviewer | Kind::Helper | Kind::Owner)
     ) || row.activation_id.is_some();
-    let network = job && row.bind_uid.is_none() && row.live(store.now());
+    // The review worker's token is for the socket only (identities.md,
+    // section 1), so it is refused here whatever it is bound to.
+    let review_worker = row.identity == crate::store::REVIEW_WORKER;
+    let network = job && !review_worker && row.bind_uid.is_none() && row.live(store.now());
     if !network
         || !claim_holds(store, &row)?
         || !store.token_used(row.id, &format!("net:{from}"))?
@@ -197,7 +200,7 @@ fn claim_holds(store: &Store, row: &Token) -> Result<bool, StoreError> {
 }
 
 /// [`resolve`] for a request with no token: needs no store.
-pub fn resolve_without_token(peer: u32, own: u32) -> Caller {
+pub(crate) fn resolve_without_token(peer: u32, own: u32) -> Caller {
     let actor = match peer == own {
         true => Actor::Admin,
         false => Actor::Uid(peer),
@@ -262,10 +265,10 @@ pub enum Kind {
 /// The identity of the owner-held token, which admin issues with
 /// `yard token issue --identity owner` (identities.md, section 1). Not the
 /// console's passkey owner, though both are named `owner` in figures.
-pub const OWNER_IDENTITY: &str = "owner";
+pub(crate) const OWNER_IDENTITY: &str = "owner";
 
 impl Kind {
-    pub fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Kind::Role => "role",
             Kind::Worker => "worker",
@@ -277,7 +280,7 @@ impl Kind {
     }
 
     /// The kind of an identity's tokens, or None for a name no token has.
-    pub fn of(identity: &str) -> Option<Kind> {
+    pub(crate) fn of(identity: &str) -> Option<Kind> {
         match identity {
             _ if role_of(identity).is_some_and(role_name) => Some(Kind::Role),
             _ if identity.strip_prefix("worker:").is_some_and(host_name) => Some(Kind::Worker),
@@ -315,7 +318,7 @@ pub fn own_uid() -> u32 {
 
 /// The effective uid of the process at the other end of `stream`.
 #[cfg(target_os = "linux")]
-pub fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
+pub(crate) fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
     let mut cred = libc::ucred {
         pid: 0,
         uid: 0,
@@ -340,7 +343,7 @@ pub fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
 
 /// The effective uid of the process at the other end of `stream`.
 #[cfg(not(target_os = "linux"))]
-pub fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
+pub(crate) fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
     let (mut uid, mut gid) = (0, 0);
     // SAFETY: `uid` and `gid` are valid for writes.
     let result = unsafe { libc::getpeereid(stream.as_raw_fd(), &raw mut uid, &raw mut gid) };
@@ -615,6 +618,51 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// The review worker's token is for the socket only, so the network
+    /// refuses it; an ordinary worker's token is taken on both transports
+    /// (identities.md, section 1).
+    #[test]
+    fn the_review_worker_token_is_refused_over_the_network_and_taken_on_the_socket() {
+        use crate::cli::TokenCommand;
+        use crate::service::tokens::token_command;
+        use crate::store::testing::store;
+
+        let (store, _clock) = store();
+        let text = crate::config::testing::full("yard.db");
+        let config = Config::parse(&text, std::path::Path::new("")).unwrap();
+        let admin = Caller {
+            actor: Actor::Admin,
+            token: Presented::None,
+        };
+        let issue = |identity: &str| TokenCommand::Issue {
+            identity: identity.to_string(),
+            bind_uid: None,
+            expires_days: None,
+        };
+        let review = token_command(&issue("worker:review"), &admin, &store, &config).unwrap();
+        let review = review.text.trim().to_string();
+        let mac = token_command(&issue("worker:mac"), &admin, &store, &config).unwrap();
+        let mac = mac.text.trim().to_string();
+
+        assert!(
+            resolve_bearer(&store, &review, "10.0.0.2:1")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            resolve_bearer(&store, &mac, "10.0.0.2:1")
+                .unwrap()
+                .is_some()
+        );
+
+        let own = own_uid();
+        let peer = own + 1;
+        let caller = resolve(&store, &config, Some(&review), peer, own).unwrap();
+        assert_eq!(caller.actor, Actor::Identity("worker:review".to_string()));
+        let caller = resolve(&store, &config, Some(&mac), peer, own).unwrap();
+        assert_eq!(caller.actor, Actor::Identity("worker:mac".to_string()));
     }
 
     /// A session token bound to its role's account is accepted from that uid

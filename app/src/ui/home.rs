@@ -14,17 +14,17 @@ use rune::{El, ScrollPos, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Spinner};
 
 use super::channel::{self, Place};
-use crate::client::works::Change;
 use super::stub::Stub;
 use super::{Device, Screen, State, field, image, mark, needs, open_about, system_panel};
 use crate::client::inbox::Unread;
 use crate::client::nav::{self, Nav};
 use crate::client::needs_you::NeedsYou;
 use crate::client::topics::Channel;
+use crate::client::works::Change;
 use crate::profile;
 
 pub(super) mod reads;
-pub use reads::{EVERY, refresh};
+pub(crate) use reads::{EVERY, refresh};
 pub(super) use reads::{
     foreground, inbox_pulled, pull_inbox_read, pull_read, pulled, tick, tick_nav, title_moved,
 };
@@ -32,14 +32,11 @@ mod rows;
 #[cfg(test)]
 use reads::{OUT_LIMIT, TRIES, backoff, begin_pull};
 use rows::count;
-pub use rows::owed_row;
-pub(super) use rows::{
-    heading, list_row, owed_entry, owed_parts, press_row, with_thread_menu,
-};
+pub(super) use rows::{heading, list_row, owed_entry, owed_parts, press_row, with_thread_menu};
 
-pub struct Home {
-    pub origin: String,
-    pub read: Read,
+pub(crate) struct Home {
+    pub(crate) origin: String,
+    pub(crate) read: Read,
     /// The attempt of the read started last, until its answer lands.
     reading: Option<u64>,
     /// The frame clock when that read started, to give it up after
@@ -49,8 +46,12 @@ pub struct Home {
     /// found that read still out, to give it up after [`OUT_LIMIT`](reads::OUT_LIMIT) of
     /// them.
     skipped: u32,
-    /// Failed or given-up reads since the last one that landed.
+    /// Failed or given-up reads since the last one that landed: Down shows at [`TRIES`].
     fails: u32,
+    /// Reads since the last one that landed that failed, were given up or were answered 401
+    /// `sign_in`: the retry waits as [`backoff`] of this. A sign-in answer clears `fails` but
+    /// not this, so Home never reads more often for being signed out.
+    misses: u32,
     /// The list's scroll offset, set as it scrolls: below zero is a pull past the top.
     pub(super) pull: Rc<Cell<f32>>,
     /// The Mac Home Inbox pane's independent scroll offset.
@@ -95,7 +96,7 @@ struct Early {
 
 // Home holds one; its size does not matter.
 #[allow(clippy::large_enum_variant)]
-pub enum Read {
+pub(crate) enum Read {
     Loading,
     Ready(Lists),
     Failed,
@@ -104,14 +105,14 @@ pub enum Read {
 /// What Home draws. A Needs you read that fails, or a nav with no tickets count, keeps the last
 /// one that landed; with none yet, Needs you is drawn as unread with its error, and Tickets with
 /// no count.
-pub struct Lists {
-    pub nav: Nav,
-    pub needs: Option<NeedsYou>,
+pub(crate) struct Lists {
+    pub(crate) nav: Nav,
+    pub(crate) needs: Option<NeedsYou>,
     /// The open tickets, nav's `open_tickets` (console-api.md, "GET /api/nav"); the last count
     /// stays when a nav gives none.
-    pub tickets: Option<u32>,
+    pub(crate) tickets: Option<u32>,
     /// Inbox's Unread: every other unread thread; the last list stays when a read fails.
-    pub unread: Option<Vec<Unread>>,
+    pub(crate) unread: Option<Vec<Unread>>,
 }
 
 impl Home {
@@ -123,6 +124,7 @@ impl Home {
             since: 0.0,
             skipped: 0,
             fails: 0,
+            misses: 0,
             pull: Rc::default(),
             inbox_pull: Rc::default(),
             pill: false,
@@ -142,12 +144,12 @@ impl Home {
         }
     }
 
-    pub fn loading(origin: String) -> Home {
+    pub(crate) fn loading(origin: String) -> Home {
         Home::new(origin, Read::Loading)
     }
 
     /// Home with the nav the field read, before the other lists are read.
-    pub fn ready(origin: String, nav: Nav) -> Home {
+    pub(crate) fn ready(origin: String, nav: Nav) -> Home {
         let lists = Lists {
             tickets: nav.open_tickets,
             nav,
@@ -250,13 +252,7 @@ pub(super) fn role_names(st: &mut State) -> Vec<String> {
 
 /// Puts the channel `slug` just opened into the nav Home has, with the values it was made with,
 /// until the next read gives it.
-pub(super) fn add_work(
-    st: &mut State,
-    slug: &str,
-    name: &str,
-    scope: &str,
-    keeper: Option<&str>,
-) {
+pub(super) fn add_work(st: &mut State, slug: &str, name: &str, scope: &str) {
     if let Some(Home {
         read: Read::Ready(lists),
         ..
@@ -267,9 +263,6 @@ pub(super) fn add_work(
             slug: slug.to_owned(),
             name: name.to_owned(),
             scope: scope.to_owned(),
-            keeper: keeper.map(str::to_owned),
-            // The nav calls a channel with a keeper a stream (console-api.md, The nav read).
-            kind: if keeper.is_some() { "stream" } else { "work" }.to_owned(),
             open: 0,
             needs_you: 0,
             unread: 0,
@@ -303,12 +296,12 @@ pub(super) fn set_owner_picture(st: &mut State, hash: Option<String>) {
 }
 
 /// A role's name as the page writes it: its display name, else its id capitalised.
-pub fn name(role: &str) -> String {
+pub(crate) fn name(role: &str) -> String {
     super::display_names::shown(role).unwrap_or_else(|| id_name(role))
 }
 
 /// [`name`] with no display name: for text that is stored, which a later name must not be left in.
-pub fn id_name(role: &str) -> String {
+pub(crate) fn id_name(role: &str) -> String {
     match role {
         "owner" => "You".into(),
         "yardd" => "Yard".into(),
@@ -364,7 +357,7 @@ fn trouble(t: &crate::client::system::Trouble) -> String {
 
 /// The header's status line: the first trouble line, else lanes busy and each repo's main.
 #[cfg(test)]
-pub fn status(s: &crate::client::system::System) -> String {
+pub(crate) fn status(s: &crate::client::system::System) -> String {
     if let Some(t) = s.trouble.first() {
         return trouble(t);
     }
@@ -388,13 +381,14 @@ fn channel(nav: &Nav, work: Option<&str>) -> String {
 }
 
 /// The health dot (console-api.md, "The health dot" and "One set of status marks"): the Good mark
-/// while yard runs, the Paused mark and "Paused" while paused, the Bad mark and "Down" while
-/// `yardd` does not answer. Its word is its accessible name, and it opens System.
+/// while yard runs, the Paused mark and "Paused" while paused, the Bad mark and "Stalled" while
+/// its dispatcher is stalled, the Bad mark and "Down" while `yardd` does not answer. Its word is its accessible name, and it opens System.
 fn health_dot(health: Option<Health>, k: &Kit) -> El {
     use super::system_page::{Mark, mark};
     let (m, word) = match health {
         None => (Mark::Good, "Running"),
         Some(Health::Paused) => (Health::Paused.mark(), "Paused"),
+        Some(Health::Stalled) => (Health::Stalled.mark(), "Stalled"),
         Some(Health::Down) => (Health::Down.mark(), "Down"),
     };
     let mut out = row()
@@ -650,7 +644,7 @@ fn direct(nav: &Nav, k: &Kit) -> El {
             None => shown.clone(),
         };
         let label = with_unread(label, d.unread);
-        let picture = nav.picture(&d.role);
+        let picture = nav.drawn(&d.role);
         let mut face = mark::view(d.mark.as_ref(), picture, &d.role, 22.0, false, k);
         // A state's dot has the corner the session's dot would.
         let dot = match state {
@@ -703,9 +697,10 @@ fn with_unread(label: String, unread: u32) -> String {
     }
 }
 
-/// What stands before a channel's name, by its `kind`: `work` or `stream`.
-pub(super) fn sign(kind: &str) -> &'static rune::Icon {
-    if kind == "work" { &super::icons::DIAMOND } else { &super::icons::WAVES }
+/// What stands before a channel's name: one mark for every channel, since the app reads no `kind`
+/// to tell a piece of work from a stream.
+pub(super) fn channel_sign() -> &'static rune::Icon {
+    &super::icons::DIAMOND
 }
 
 /// A channel's mark in its column, `width` points wide, before the name.
@@ -717,11 +712,11 @@ pub(super) fn sign_column(sign: &'static rune::Icon, width: f32, k: &Kit) -> El 
         .child(super::icons::mark(sign, k.ty.ui.size, k.c.text_faint))
 }
 
-/// General, then pieces of work, then streams, each by latest post; hidden ones are left out. On the
-/// phone (`more` is `Some`) those that need the owner or hold an unread post come first, then the
-/// rest by latest post, and six are shown before "More channels" (console-api.md, The phone).
+/// General, then every channel in the order the nav gives them; hidden ones are left out. On the
+/// phone (`more` is `Some`) six are shown before "More channels" (console-api.md, The phone).
 fn channels(nav: &Nav, more: Option<bool>, k: &Kit, hover: bool) -> El {
     let g = &nav.general;
+    let sign = channel_sign();
     let mut rows = vec![(
         "general",
         Channel::General,
@@ -729,32 +724,18 @@ fn channels(nav: &Nav, more: Option<bool>, k: &Kit, hover: bool) -> El {
         "General".to_string(),
         g.unread,
         g.needs_you,
-        g.last_at,
     )];
-    for kind in ["work", "stream"] {
-        let mut works: Vec<_> = nav
-            .works
-            .iter()
-            .filter(|w| w.kind == kind && !w.hidden)
-            .collect();
-        works.sort_by_key(|w| std::cmp::Reverse(w.last_at));
-        let sign = sign(kind);
-        rows.extend(works.into_iter().map(|w| {
-            let channel = Channel::Work(w.slug.clone());
-            (
-                w.slug.as_str(),
-                channel,
-                sign,
-                w.name.clone(),
-                w.unread,
-                w.needs_you,
-                w.last_at,
-            )
-        }));
-    }
-    if more.is_some() {
-        rows.sort_by_key(|r| (r.4 == 0 && r.5 == 0, std::cmp::Reverse(r.6)));
-    }
+    rows.extend(nav.works.iter().filter(|w| !w.hidden).map(|w| {
+        let channel = Channel::Work(w.slug.clone());
+        (
+            w.slug.as_str(),
+            channel,
+            sign,
+            w.name.clone(),
+            w.unread,
+            w.needs_you,
+        )
+    }));
     let (long, n) = (
         rows.len() > 6,
         if more == Some(false) { 6 } else { usize::MAX },
@@ -781,14 +762,12 @@ fn channels(nav: &Nav, more: Option<bool>, k: &Kit, hover: bool) -> El {
     if hover {
         out = out.hover_group();
     }
-    for (slug, channel, sign, shown, unread, _, _) in rows {
+    for (slug, channel, sign, shown, unread, _) in rows {
         let place = Place::Channel(channel, shown.clone());
         let open = move |st: &mut State| channel::open(st, place.clone());
         let label = with_unread(shown.clone(), unread);
         let mut line = press_row(format!("channel-{slug}"), label, open)
-            .child(
-                sign_column(sign, k.text_size(22.0), k),
-            )
+            .child(sign_column(sign, k.text_size(22.0), k))
             .child(
                 text(shown)
                     .font(if unread > 0 { k.ty.ui_medium } else { k.ty.ui })
@@ -915,17 +894,18 @@ fn list(home: &Home, body: El, least: f32, k: &Kit) -> El {
 /// Yard paused or not answering: what the health dot shows beside Home's tab and the System row
 /// (console-api.md, "The health dot"). Nothing is shown while yard runs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Health {
+pub(crate) enum Health {
     Paused,
+    Stalled,
     Down,
 }
 
 impl Health {
     /// The colour of the dot and the word, wherever they are drawn.
-    pub fn colour(self, k: &Kit) -> rune::Color {
+    pub(crate) fn colour(self, k: &Kit) -> rune::Color {
         match self {
             Health::Paused => k.c.warning.fg,
-            Health::Down => k.c.danger.fg,
+            Health::Stalled | Health::Down => k.c.danger.fg,
         }
     }
 
@@ -933,19 +913,21 @@ impl Health {
     pub(super) fn mark(self) -> super::system_page::Mark {
         match self {
             Health::Paused => super::system_page::Mark::Paused,
-            Health::Down => super::system_page::Mark::Bad,
+            Health::Stalled | Health::Down => super::system_page::Mark::Bad,
         }
     }
 
-    pub fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Health::Paused => "paused",
+            Health::Stalled => "stalled",
             Health::Down => "down",
         }
     }
 }
 
-/// Down while Home has no answer from `yardd`, paused while the nav says so, else `None`, for
+/// Down while Home has no answer from `yardd`, paused or stalled while the nav says so, else
+/// `None`, for
 /// Home wherever it is in the stack.
 pub(super) fn health(st: &State) -> Option<Health> {
     st.screens.iter().find_map(|(_, s)| match s {
@@ -958,14 +940,18 @@ pub(super) fn health(st: &State) -> Option<Health> {
 fn health_of(home: &Home) -> Option<Health> {
     match &home.read {
         _ if home.down => Some(Health::Down),
-        Read::Ready(lists) if lists.nav.system.state == "paused" => Some(Health::Paused),
+        Read::Ready(lists) => match lists.nav.system.state.as_str() {
+            "paused" => Some(Health::Paused),
+            "stalled" => Some(Health::Stalled),
+            _ => None,
+        },
         _ => None,
     }
 }
 
 /// "Yard" and yard's own places (console-api.md, "The left column" and Home): Tickets with the
 /// open count in plain quiet figures, System with the health dot and its word while yard is
-/// paused or down.
+/// paused, stalled or down.
 fn yard(lists: Option<&Lists>, health: Option<Health>, k: &Kit) -> El {
     let mut tickets = press_row(
         "home-tickets".into(),
@@ -1028,7 +1014,7 @@ fn warning(device: &Device, k: &Kit) -> Option<El> {
 /// Home under 900 points: the large "Yard" with the health dot, the "System at a glance" glyph
 /// and the Settings gear, then Channels, Direct and the "Yard" list, and the floating "+". The bar under it is
 /// [`super::bar`]'s.
-pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
+pub(crate) fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
     let health = health_of(home);
     // The foot keeps the last row clear of the bar and of the "+" floating over the list.
     let foot = super::bar::CLEAR + 16.0 + new_thread_side(k) + 8.0;
@@ -1047,7 +1033,10 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
             .child(header(home, Some(device), k))
             .child(note)
             .child(yard(None, health, k)),
-        (Some(note), _) => col().w_full().child(header(home, Some(device), k)).child(note),
+        (Some(note), _) => col()
+            .w_full()
+            .child(header(home, Some(device), k))
+            .child(note),
         _ => unreachable!("not_ready covers the other reads"),
     };
     col()
@@ -1108,7 +1097,7 @@ fn search_capsule(k: &Kit) -> El {
 /// Home from 900 points: the left column (console-api.md, "The left column"). "Yard" and the
 /// health dot, the search capsule, Inbox with its count, Channels, Direct, the "Yard" rows, and
 /// the Settings gear and the "System at a glance" glyph at the foot. Inbox opens Needs you until Inbox is built.
-pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
+pub(crate) fn column(home: &Home, k: &Kit, device: &Device) -> El {
     let health = health_of(home);
     let body = match (not_ready(home, k), &home.read) {
         (None, Read::Ready(lists)) => {
@@ -1136,8 +1125,10 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
                 .w_full()
                 .pb(16.0)
                 .child(inbox)
-                .child(press_row("recent".into(), "Recent".into(), super::recent::open)
-                    .child(text("Recent").font(k.ty.ui).color(k.c.text_base)))
+                .child(
+                    press_row("recent".into(), "Recent".into(), super::recent::open)
+                        .child(text("Recent").font(k.ty.ui).color(k.c.text_base)),
+                )
                 .child(channels(&lists.nav, None, k, !device.phone))
                 .child(direct(&lists.nav, k))
                 .child(yard(Some(lists), health, k))

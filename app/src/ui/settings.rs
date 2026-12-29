@@ -1,7 +1,8 @@
 //! Settings (console-api.md Amendment (13)), reached from the bottom bar under 900 points
 //! (Amendment 2026-12-08 (21)), from the left column from 900, and from "Settings…" in the Mac's
 //! menu. It reads `GET /api/settings`, `GET /api/system` and `GET /api/push` and draws five
-//! groups, each row opening its screen, and a foot with the two versions and "Change address".
+//! groups, each a heading over a box of rows (the text size is changed on its row, the others open
+//! their screen), and a foot with the two versions and "Change address".
 
 use crate::ui::Fit as _;
 use std::sync::Arc;
@@ -21,14 +22,14 @@ use crate::client::push::{self, Push};
 use crate::client::settings::{self as client, Settings as Read};
 use crate::client::system::{self, System};
 
-pub struct Settings {
+pub(crate) struct Settings {
     /// `None` until the reads land; then each read, `None` when it failed.
-    pub read: Option<(Option<Read>, Option<System>)>,
+    pub(crate) read: Option<(Option<Read>, Option<System>)>,
     /// `GET /api/push`: whether push to the app is off, the switches and the devices. `None`
     /// when the read failed.
-    pub push: Option<Push>,
+    pub(crate) push: Option<Push>,
     /// The console's address, as kept, shown at the foot.
-    pub origin: String,
+    pub(crate) origin: String,
 }
 
 /// A screen's head: Back when a screen is under it, then its title.
@@ -62,7 +63,7 @@ fn head_in(title: &str, quiet: &str, back: bool, k: &Kit, device: &Device) -> El
 
 /// Opens Settings: from the gear at the top right of home under 900 points, from the foot of
 /// the left column from 900, and from the Mac's menu.
-pub fn open(st: &mut State) {
+pub(crate) fn open(st: &mut State) {
     let origin = st.kept().unwrap_or_default();
     let settings = Settings { read: None, push: None, origin };
     super::open_place(st, Screen::Settings(settings));
@@ -73,7 +74,7 @@ pub fn open(st: &mut State) {
 /// Mac): from 900 points it is not drawn while Settings shows, and is back when another place
 /// is picked (console-api.md, Moving about), as System keeps it. Below 900 it would be the only
 /// screen, so Settings opens over it and Back returns to it.
-pub fn open_from_menu(st: &mut State, _: &mut Tx) {
+pub(crate) fn open_from_menu(st: &mut State, _: &mut Tx) {
     if st.open().any(|s| matches!(s, Screen::Settings(_))) {
         return;
     }
@@ -322,10 +323,111 @@ fn line_inked(key: String, label: &str, detail: Option<String>, red: bool, bad: 
     out.child(super::icons::mark(&super::icons::OPENS, super::icons::GLYPH, k.c.text_faint))
 }
 
+/// The most a column of Settings is wide, in points at 100% text.
+const COLUMN: f32 = 680.0;
+
+/// [`COLUMN`] at the size `k` draws its text.
+fn column_max(k: &Kit) -> f32 {
+    COLUMN * super::text_size::grown(k)
+}
+
+/// The width `column` gives its content on `device`.
+fn column_width(k: &Kit, device: &Device) -> f32 {
+    match super::card::on(device) {
+        true => device.pane[0].min(column_max(k)),
+        false => device.pane[0],
+    }
+}
+
+/// `content`, of Settings or a screen opened from it: from 900 points centred in a column at most
+/// [`COLUMN`] points wide, which grows with the text size. Narrower, it is as it was.
+pub(super) fn column(content: El, k: &Kit, device: &Device) -> El {
+    if !super::card::on(device) {
+        return content;
+    }
+    row()
+        .w_full()
+        .shrink_by(0.0)
+        .justify_center()
+        .child(content.max_w(column_max(k)))
+}
+
+fn hairline(k: &Kit) -> El {
+    el().w_full().h(1.0).shrink_by(0.0).fill(k.c.border_muted).a11y_hidden()
+}
+
+/// One of Settings' groups: its heading above a bordered box of its rows.
+fn group(title: &str, rows: Vec<El>, k: &Kit) -> El {
+    let mut held = col().w_full().radius(8.0).border(1.0, k.c.border_muted);
+    for (i, row) in rows.into_iter().enumerate() {
+        if i > 0 {
+            held = held.child(hairline(k));
+        }
+        held = held.child(row);
+    }
+    col()
+        .w_full()
+        .key(title.to_owned())
+        .child(
+            text(title.to_owned())
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base)
+                .wrap()
+                .px(16.0)
+                .pt(16.0)
+                .pb(6.0),
+        )
+        .child(col().w_full().px(16.0).child(held))
+}
+
+/// "Text size", changed on its row: smaller, the size of the app's row text in points at this
+/// step with the device's own size left out (which a press returns to the default), and larger.
+fn text_size(step: u32, k: &Kit) -> El {
+    let (up, down) = super::text_size::room(step);
+    let points = super::text_size::points(step);
+    let control = row()
+        .gap(4.0)
+        .center_y()
+        .child(
+            super::icons::glyph(&super::icons::MINUS, "Smaller text")
+                .disabled(!down)
+                .on_press(super::text_size::smaller)
+                .build(k)
+                .key("text-size-smaller"),
+        )
+        .child(
+            Button::new(points.to_string())
+                .variant(ButtonVariant::Ghost)
+                .on_press(super::text_size::actual)
+                .build(k)
+                .label(format!("Text size, {points} points"))
+                .min_w(super::icons::TARGET)
+                .min_h(super::icons::TARGET)
+                .key("text-size-value"),
+        )
+        .child(
+            super::icons::glyph(&super::icons::PLUS, "Larger text")
+                .disabled(!up)
+                .on_press(super::text_size::larger)
+                .build(k)
+                .key("text-size-larger"),
+        );
+    row()
+        .key("settings-text-size")
+        .w_full()
+        .flex_wrap()
+        .px(16.0)
+        .py(2.0)
+        .gap(8.0)
+        .center_y()
+        .child(text("Text size").font(k.ty.ui).color(k.c.text_base).grow(1.0).wrap())
+        .child(control)
+}
+
 fn devices(system: Option<&System>, k: &Kit) -> El {
-    let mut out = col().w_full().child(heading("This device and your others", k));
+    let mut rows = Vec::new();
     match system {
-        None => out = out.child(note("Could not read your passkeys", k)),
+        None => rows.push(note("Could not read your passkeys", k)),
         Some(s) => {
             let only = s.passkeys.len() == 1;
             for p in &s.passkeys {
@@ -333,7 +435,7 @@ fn devices(system: Option<&System>, k: &Kit) -> El {
                     .last_used_at
                     .map_or("Never used".to_owned(), |at| format!("Last used {}", super::when(at)));
                 let held = p.clone();
-                out = out.child(
+                rows.push(
                     line(format!("settings-passkey-{}", p.id), &p.label, Some(used), false, k)
                         .on_press(move |st: &mut State| {
                             super::push(st, Screen::Passkey(Passkey::new(&held, only)))
@@ -342,15 +444,14 @@ fn devices(system: Option<&System>, k: &Kit) -> El {
             }
         }
     }
-    out.child(
-        line("settings-add-device".into(), "Add a device", None, false, k).on_press(add_device),
-    )
+    rows.push(line("settings-add-device".into(), "Add a device", None, false, k).on_press(add_device));
+    group("Your devices", rows, k)
 }
 
 fn running(read: Option<&Read>, k: &Kit) -> El {
-    let mut out = col().w_full().child(heading("How Yard runs", k));
+    let title = "How Yard runs";
     let Some(s) = read else {
-        return out.child(note("Could not read the settings", k));
+        return group(title, vec![note("Could not read the settings", k)], k);
     };
     let count = |kind: Kind| {
         let n = section::rows(s, kind).count();
@@ -360,29 +461,26 @@ fn running(read: Option<&Read>, k: &Kit) -> El {
         .kept("console.files_max_total_bytes")
         .and_then(serde_json::Value::as_u64)
         .map(|limit| format!("{} of {} used", size(s.files.used_bytes), size(limit)));
-    out = out
-        .child(
-            line("settings-models".into(), "Models", Some(count(Kind::Models)), false, k)
-                .on_press(open_section(Kind::Models)),
+    let rows = vec![
+        line("settings-models".into(), "Models", Some(count(Kind::Models)), false, k)
+            .on_press(open_section(Kind::Models)),
+        line(
+            "settings-limits".into(),
+            "Limits and timeouts",
+            Some(count(Kind::Limits)),
+            false,
+            k,
         )
-        .child(
-            line(
-                "settings-limits".into(),
-                "Limits and timeouts",
-                Some(count(Kind::Limits)),
-                false,
-                k,
-            )
-            .on_press(open_section(Kind::Limits)),
-        )
-        .child(line("settings-files".into(), "Files", files, false, k).on_press(open_section(Kind::Files)));
-    out
+        .on_press(open_section(Kind::Limits)),
+        line("settings-files".into(), "Files", files, false, k).on_press(open_section(Kind::Files)),
+    ];
+    group(title, rows, k)
 }
 
 fn record(system: Option<&System>, k: &Kit) -> El {
-    let out = col().w_full().child(heading("The record", k));
+    let title = "The record";
     let Some(s) = system else {
-        return out.child(note("Could not read the record", k));
+        return group(title, vec![note("Could not read the record", k)], k);
     };
     let answers = match s.recorded_answers.len() {
         0 => "None in 30 days".to_owned(),
@@ -395,32 +493,25 @@ fn record(system: Option<&System>, k: &Kit) -> El {
     // A failed nightly push shows on the row, drawn as bad, without opening it.
     let failed = s.backup.as_ref().is_some_and(|b| b.nightly_ok == Some(false));
     let backup = if failed { format!("{last} · nightly push failed") } else { last };
-    out.child(
+    let rows = vec![
         line("settings-answers".into(), "Answers recorded for you", Some(answers), false, k)
             .on_press(open_section(Kind::Answers)),
-    )
-    .child(
         line_inked("settings-backups".into(), "Backups", Some(backup), false, failed, false, k)
             .on_press(open_section(Kind::Backups)),
-    )
+    ];
+    group(title, rows, k)
 }
 
 fn stopping(k: &Kit) -> El {
-    col()
-        .w_full()
-        .child(heading("Stopping things", k))
-        .child(
-            line("settings-restart-role".into(), "Restart a role", None, false, k)
-                .on_press(open_stopping(Stopping::Role)),
-        )
-        .child(
-            line("settings-stop-lane".into(), "Stop a lane", None, true, k)
-                .on_press(open_stopping(Stopping::Lane)),
-        )
-        .child(
-            line("settings-restart-workers".into(), "Restart the workers", None, true, k)
-                .on_press(open_stopping(Stopping::Workers)),
-        )
+    let rows = vec![
+        line("settings-restart-role".into(), "Restart a role", None, false, k)
+            .on_press(open_stopping(Stopping::Role)),
+        line("settings-stop-lane".into(), "Stop a lane", None, true, k)
+            .on_press(open_stopping(Stopping::Lane)),
+        line("settings-restart-workers".into(), "Restart the workers", None, true, k)
+            .on_press(open_stopping(Stopping::Workers)),
+    ];
+    group("Stopping things", rows, k)
 }
 
 /// The foot: the app's version, which opens About, beside `yardd`'s and the console's address,
@@ -431,8 +522,8 @@ fn foot(system: Option<&System>, origin: &str, device: &Device, k: &Kit) -> El {
         .map_or("yardd: not read".to_owned(), |v| format!("yardd {v}"));
     col()
         .w_full()
-        .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
-        .child(
+        .child(hairline(k))
+        .child(column(
             row()
                 .key("settings-foot")
                 .w_full()
@@ -442,11 +533,10 @@ fn foot(system: Option<&System>, origin: &str, device: &Device, k: &Kit) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(
-                    Button::new(format!("Yard {}", device.info.version))
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(open_about)
-                        .build(k)
-                        .key("settings-version"),
+                    super::wrapping(format!("Yard {}", device.info.version), k, |b| {
+                        b.variant(ButtonVariant::Ghost).on_press(open_about)
+                    })
+                    .key("settings-version"),
                 )
                 .child(
                     text(yardd)
@@ -464,54 +554,48 @@ fn foot(system: Option<&System>, origin: &str, device: &Device, k: &Kit) -> El {
                 )
                 .child(el().grow(1.0))
                 .child(
-                    Button::new("Change address")
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(field::change_address)
-                        .build(k)
-                        .key("settings-address"),
+                    super::wrapping("Change address".into(), k, |b| {
+                        b.variant(ButtonVariant::Ghost)
+                            .on_press(field::change_address)
+                    })
+                    .key("settings-address"),
                 ),
-        )
+            k,
+            device,
+        ))
 }
 
-pub fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
-    let seen = col()
-        .w_full()
-        .child(heading("What you see", k))
-        .child(super::theme::row(device.theme, k, device.pane[0]))
-        .child(
-            line(
-                "settings-text-size".into(),
-                "Text size",
-                Some(super::text_size::percent(device.text_size)),
-                false,
-                k,
-            )
-            .on_press(super::text_size::open),
-        )
-        .child(
+pub(crate) fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
+    // Inside the section's padding and border.
+    let inside = column_width(k, device) - 34.0;
+    let seen = group(
+        "What you see",
+        vec![
+            super::theme::row(device.theme, k, inside),
+            text_size(device.text_size, k),
             line("settings-notifications".into(), "Notifications", None, false, k)
                 .on_press(open_notifications(p.read.is_some(), p.push.clone())),
-        )
-        .child(
             line("settings-hidden".into(), "Hidden channels", None, false, k)
                 .on_press(super::hidden::open),
-        )
-        .child(
             line("settings-picture".into(), "Your picture", None, false, k).on_press(open_picture),
-        );
-    let (list, system) = match &p.read {
-        None => (col().w_full().child(note("Reading", k)).child(seen), None),
-        Some((read, system)) => (
-            col()
-                .w_full()
-                .pb(16.0)
-                .child(devices(system.as_ref(), k))
-                .child(seen)
+        ],
+        k,
+    );
+    // "What you see" is first before and after the reads, so nothing above it moves.
+    let mut list = col().w_full().pb(16.0).child(seen);
+    let system = match &p.read {
+        None => {
+            list = list.child(note("Reading", k));
+            None
+        }
+        Some((read, system)) => {
+            list = list
                 .child(running(read.as_ref(), k))
                 .child(record(system.as_ref(), k))
-                .child(stopping(k)),
-            system.as_ref(),
-        ),
+                .child(devices(system.as_ref(), k))
+                .child(stopping(k));
+            system.as_ref()
+        }
     };
     col()
         .key("settings")
@@ -526,10 +610,20 @@ pub fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
-                .child(list),
+                .child(column(list, k, device)),
             device,
         ))
-        .child(foot(system, &p.origin, device, k))
+        .child(
+            // At the very largest text the foot takes more than the screen: it keeps at most a
+            // third of the height and scrolls, so the rows above it keep theirs.
+            col()
+                .key("settings-foot-hold")
+                .w_full()
+                .shrink_by(0.0)
+                .max_h(device.pane[1] / 3.0)
+                .scroll(ScrollSpec::default())
+                .child(foot(system, &p.origin, device, k)),
+        )
 }
 
 #[cfg(test)]
@@ -632,7 +726,7 @@ pub(super) mod tests {
         let mut rt = settings(&fake);
         let shown = texts(&rt);
         for words in [
-            "This device and your others",
+            "Your devices",
             "laptop",
             "phone",
             "Add a device",
@@ -653,7 +747,6 @@ pub(super) mod tests {
         assert!(origin[1] < yardd[1] + yardd[3] + 8.0, "{yardd:?} {origin:?}");
         for (row, screen) in [
             ("settings-passkey-2", "passkey"),
-            ("settings-text-size", "text-size"),
             ("settings-notifications", "notifications"),
             ("settings-hidden", "hidden"),
             ("settings-picture", "picture"),
@@ -765,6 +858,145 @@ pub(super) mod tests {
         compare(&mut rt, "settings-mac");
     }
 
+    /// From 900 points, what is drawn in each scrolled list sits in one column of at most
+    /// `COLUMN` points, centred in its pane.
+    #[test]
+    fn a_wide_window_holds_settings_and_its_screens_in_a_centred_column() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, (1500.0, 900.0));
+        rt.update(open_from_menu);
+        until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
+        rt.frame(1.0 / 60.0);
+        let centred = |rt: &Runtime<State>, screen: &str, list: &str| {
+            let all = rt.elements();
+            let [px, _, pw, _] = rect(rt, screen);
+            let middle = px + pw / 2.0;
+            let mut seen = 0;
+            for e in &all {
+                let mut up = e.parent;
+                while up.is_some_and(|at| all[at].key.as_deref() != Some(list)) {
+                    up = up.and_then(|at| all[at].parent);
+                }
+                if up.is_none() || (e.key.is_none() && e.text.is_none()) {
+                    continue;
+                }
+                seen += 1;
+                let [x, _, w, _] = e.rect;
+                assert!(
+                    x >= middle - 340.5 && x + w <= middle + 340.5,
+                    "{screen}: {:?} {:?} at {:?}, middle {middle}",
+                    e.key,
+                    e.text,
+                    e.rect
+                );
+            }
+            assert!(seen > 0, "nothing in {list}");
+        };
+        centred(&rt, "settings", "settings-list");
+        for (row, screen, list) in [
+            ("settings-models", "section", "section-list"),
+            ("settings-notifications", "notifications", "notifications-list"),
+            ("settings-backups", "section", "section-list"),
+        ] {
+            reach(&mut rt, row);
+            click(&mut rt, row);
+            centred(&rt, screen, list);
+            click(&mut rt, "back");
+        }
+    }
+
+    /// The column grows with the text as drawn: the system's largest size at the app's 200%
+    /// is six times the theme's, twice where the kit's own scale stops.
+    #[test]
+    fn the_column_grows_with_the_text_past_the_kits_largest_scale() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, (4500.0, 900.0));
+        rt.update(open_from_menu);
+        until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
+        rt.update(|st, _| st.text_size = 200);
+        rt.set_system_text_scale(3.0);
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        // Six times 680, less the section's padding.
+        let width = rect(&rt, "settings-hidden")[2];
+        assert!((width - 4048.0).abs() < 1.5, "{width}");
+    }
+
+    #[test]
+    fn the_sections_are_in_order_and_what_you_see_stays_where_it_is_when_the_reads_land() {
+        for size in [MAC, PHONE] {
+            let fake = Arc::new(Fake::console());
+            let mut rt = home(&fake, size);
+            fake.hold_reads("/api/settings");
+            rt.update(open_from_menu);
+            rt.frame(1.0 / 60.0);
+            rt.frame(1.0 / 60.0);
+            let top = |rt: &Runtime<State>, words: &str| {
+                rt.elements()
+                    .iter()
+                    .find(|e| e.text.as_deref() == Some(words))
+                    .unwrap_or_else(|| panic!("no {words:?} in {:?}", texts(rt)))
+                    .rect[1]
+            };
+            let before = top(&rt, "What you see");
+            assert!(top(&rt, "Reading") > top(&rt, "Your picture"), "Reading is below");
+            fake.release_reads();
+            settled(&mut rt);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(top(&rt, "What you see"), before);
+            let at = ["What you see", "How Yard runs", "The record", "Your devices", "Stopping things"]
+                .map(|words| top(&rt, words));
+            assert!(at.is_sorted_by(|a, b| a < b), "{size:?}: {at:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_read_keeps_its_line_inside_its_own_section() {
+        for (path, lines) in [
+            ("/api/settings", &[("How Yard runs", "Could not read the settings")][..]),
+            (
+                "/api/system",
+                &[
+                    ("The record", "Could not read the record"),
+                    ("Your devices", "Could not read your passkeys"),
+                ][..],
+            ),
+        ] {
+            let fake = Arc::new(Fake::console());
+            fake.fail_reads(path, Some(500));
+            let mut rt = settings(&fake);
+            settled(&mut rt);
+            rt.frame(1.0 / 60.0);
+            for (section, words) in lines {
+                let [_, top, _, tall] = rect(&rt, section);
+                let line = rt
+                    .elements()
+                    .iter()
+                    .find(|e| e.text.as_deref() == Some(*words))
+                    .unwrap_or_else(|| panic!("no {words:?} in {:?}", texts(&rt)))
+                    .rect;
+                assert!(
+                    line[1] >= top && line[1] + line[3] <= top + tall,
+                    "{words:?} at {line:?} is outside {section:?}, {top} + {tall}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn settings_at_the_largest_text_on_a_narrow_phone_clips_nothing() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, (320.0, 568.0));
+        rt.update(open_from_menu);
+        until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
+        // An iPhone, not a Mac's narrow window: no extra draw at the Mac's first step.
+        rt.update(|st, _| st.device.phone = true);
+        crate::access_tests::check(&mut rt, "settings-narrow");
+        // And at the app's own largest step on top of it.
+        rt.update(|st, _| st.text_size = 200);
+        crate::access_tests::check(&mut rt, "settings-narrow-200");
+    }
+
     #[test]
     fn change_address_opens_the_field_holding_the_kept_address() {
         let fake = Arc::new(Fake::console());
@@ -841,6 +1073,18 @@ pub(super) mod tests {
         reach(rt, "settings-stop-lane");
         click(rt, "settings-stop-lane");
         settled(rt);
+    }
+
+    #[test]
+    fn stop_lane_empty_reason_draws_question() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = settings(&fake);
+        stop_lane(&mut rt);
+        let drawing = crate::ui_tests::drawing(&mut rt);
+        assert!(
+            drawing.contains("\"Why are you stopping it?\" "),
+            "the empty reason must draw its question: {drawing}"
+        );
     }
 
     #[test]
@@ -988,6 +1232,7 @@ pub(super) mod tests {
         click(&mut rt, "passkey-remove");
         assert!(fake.written().is_empty());
         assert!(texts(&rt).contains(&"Your only passkey cannot be removed".to_owned()));
+        assert!(!texts(&rt).iter().any(|t| t.contains("Other devices may need Yard opened")));
     }
 
     #[test]

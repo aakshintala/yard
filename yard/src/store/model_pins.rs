@@ -12,11 +12,11 @@ use crate::types::TicketId;
 
 /// The entry a role pinned a step of a ticket to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModelPin {
+pub(crate) struct ModelPin {
     /// The entry, `<model>[:<effort>]`.
-    pub model: String,
+    pub(crate) model: String,
     /// The role that named it.
-    pub by: String,
+    pub(crate) by: String,
 }
 
 impl Store {
@@ -24,7 +24,7 @@ impl Store {
     /// `choose` takes for the park: the parked step's list and the entry on
     /// it. `guard`, then `choose`, run inside the transaction; when either
     /// refuses, nothing is written.
-    pub fn unpark_to_model(
+    pub(crate) fn unpark_to_model(
         &self,
         ticket: TicketId,
         by: &str,
@@ -33,6 +33,7 @@ impl Store {
         guard: impl FnOnce() -> Result<(), String>,
     ) -> Result<EventRow, StoreError> {
         let refused = |reason| StoreError::Refused { ticket, reason };
+        let snapshot = self.workflow_snapshot(ticket)?;
         let tx = self.join()?;
         if why.is_some_and(|why| why.trim().is_empty()) {
             return Err(StoreError::BlankWhy);
@@ -47,6 +48,7 @@ impl Store {
             by,
             (false, why.map(str::trim)),
             Some((step, &model)),
+            Some(snapshot),
             || Ok(()),
         )?;
         if let Some(tx) = tx {
@@ -59,7 +61,7 @@ impl Store {
     /// list of `step` to, and who named it; `None` when no role moved it.
     /// A later move replaces an earlier one, and a move before the ticket's
     /// latest reopening is over: it lasts until the ticket merges or closes.
-    pub fn model_pin(
+    pub(crate) fn model_pin(
         &self,
         ticket: TicketId,
         step: JobKind,

@@ -20,6 +20,7 @@ pub(in crate::ui) struct Standing {
     pub(super) repo: String,
     title: String,
     pub(super) read: Read<Box<reports::Standing>>,
+    pub(super) reading: bool,
     /// The findings (`finding-<i>`) and detail rows (`report-detail-<i>`) opened.
     opened: BTreeSet<String>,
 }
@@ -30,6 +31,7 @@ impl Standing {
             repo: repo.to_owned(),
             title: title.to_owned(),
             read: Read::Loading,
+            reading: false,
             opened: BTreeSet::new(),
         }
     }
@@ -87,7 +89,7 @@ pub(super) fn figure(f: &Figure) -> String {
     }
 }
 
-fn markdown(words: &str, repo: &str, k: &Kit) -> El {
+fn markdown(words: &str, repo: &str, key: &str, k: &Kit) -> El {
     let md = crate::ui::tables::build(
 Markdown::new(links::link(words, &links::Known::of(None, Some(repo), None)))
         .html_as_text(true)
@@ -96,6 +98,7 @@ Markdown::new(links::link(words, &links::Known::of(None, Some(repo), None)))
         .selectable(true)
         .on_link_tx(links::press),
 words,
+crate::ui::code::Doc::new(format!("report-{repo}-{key}")),
 k,
 );
     crate::ui::theme::select_tree(md, k)
@@ -149,7 +152,7 @@ fn finding(f: &Finding, i: usize, s: &Standing, k: &Kit) -> El {
             .w_full()
             .min_w(0.0)
             .pl(24.0)
-            .child(markdown(&format!("Doing: {d}"), &s.repo, k)),
+            .child(markdown(&format!("Doing: {d}"), &s.repo, &format!("{key}-doing"), k)),
         None => text("Nothing to change.")
             .font(k.ty.small)
             .color(k.c.text_muted)
@@ -164,7 +167,7 @@ fn finding(f: &Finding, i: usize, s: &Standing, k: &Kit) -> El {
                 .w_full()
                 .min_w(0.0)
                 .pl(24.0)
-                .child(markdown(&f.body, &s.repo, k)),
+                .child(markdown(&f.body, &s.repo, &format!("{key}-body"), k)),
         );
     }
     out
@@ -206,7 +209,7 @@ fn detail(d: &reports::Detail, i: usize, s: &Standing, k: &Kit) -> El {
                 .min_w(0.0)
                 .px(16.0)
                 .pb(8.0)
-                .child(markdown(&d.body, &s.repo, k)),
+                .child(markdown(&d.body, &s.repo, &format!("{key}-body"), k)),
         );
     }
     out

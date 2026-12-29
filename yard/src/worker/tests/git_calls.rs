@@ -4,6 +4,10 @@ use super::*;
 
 /// Send a `git` call about t-1 and read its reply.
 fn git_call(yardd: &mut FakeYardd, id: u64, call: GitCall) -> Message {
+    git_call_at(yardd, id, 0, call)
+}
+
+fn git_call_at(yardd: &mut FakeYardd, id: u64, reopens: u64, call: GitCall) -> Message {
     let base_branch = "main".to_string();
     let ticket = TicketId(1);
     yardd.call(
@@ -11,6 +15,7 @@ fn git_call(yardd: &mut FakeYardd, id: u64, call: GitCall) -> Message {
             id,
             ticket,
             base_branch,
+            reopens,
             call,
             token: None,
         },
@@ -32,6 +37,52 @@ fn git_err(yardd: &mut FakeYardd, id: u64, call: GitCall) -> String {
         Message::Error { error, .. } => error.message,
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_close_only_yields_to_a_later_reopening() {
+    let dir = temp_dir("reopen-fence");
+    seed_repo(&dir);
+    let (_worker, _listener, mut yardd, _thread) = connected(&dir);
+    let repo = "example/widgets".to_string();
+    let worktree = || GitCall::Worktree { repo: repo.clone() };
+    let close = || GitCall::DeleteBranch {
+        repo: repo.clone(),
+        imported: None,
+    };
+    let tombstone = dir.join("worker-jobs/closed/t-1");
+    assert!(matches!(
+        git_call_at(&mut yardd, 1, 1, close()),
+        Message::Reply { .. }
+    ));
+    assert_eq!(fs::read(&tombstone).unwrap(), b"closed 1\n");
+    for (id, count) in [(2, 0), (3, 1)] {
+        assert!(matches!(
+            git_call_at(&mut yardd, id, count, worktree()),
+            Message::Error { .. }
+        ));
+        assert_eq!(fs::read(&tombstone).unwrap(), b"closed 1\n");
+    }
+    assert!(matches!(
+        git_call_at(&mut yardd, 4, 2, worktree()),
+        Message::Reply { .. }
+    ));
+    assert!(!tombstone.exists());
+    assert!(matches!(
+        git_call_at(&mut yardd, 5, 0, close()),
+        Message::Reply { .. }
+    ));
+    assert_eq!(fs::read(&tombstone).unwrap(), b"closed\n");
+    assert!(matches!(
+        git_call_at(&mut yardd, 6, 0, worktree()),
+        Message::Error { .. }
+    ));
+    assert!(tombstone.exists());
+    assert!(matches!(
+        git_call_at(&mut yardd, 7, 1, worktree()),
+        Message::Reply { .. }
+    ));
+    assert!(!tombstone.exists());
 }
 
 #[test]
@@ -239,6 +290,7 @@ fn an_empty_tombstone_from_an_older_worker_is_read_as_a_close() {
         id: 1,
         ticket: TicketId(1),
         base_branch: "main".to_string(),
+        reopens: 0,
         call: GitCall::Worktree {
             repo: "example/widgets".to_string(),
         },
@@ -265,6 +317,7 @@ fn a_git_call_held_on_the_ticket_lock_across_a_reconnect_does_nothing() {
         id: 1,
         ticket: TicketId(1),
         base_branch: "main".to_string(),
+        reopens: 0,
         call: GitCall::Worktree {
             repo: "example/widgets".to_string(),
         },
@@ -325,6 +378,7 @@ fn lane_git<T: serde::de::DeserializeOwned>(yardd: &mut FakeYardd, id: u64, call
         id,
         ticket: TicketId(1),
         base_branch: "main".to_string(),
+        reopens: 0,
         call,
         token: Some(LANE_TOKEN.to_string()),
     };
@@ -643,6 +697,7 @@ fn a_push_that_waited_for_the_repository_lock_goes_nowhere_after_its_connection_
         id: 3,
         ticket: TicketId(1),
         base_branch: "main".to_string(),
+        reopens: 0,
         call: GitCall::Push {
             worktree,
             own_last_push: None,

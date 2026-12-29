@@ -18,6 +18,8 @@ import threading
 import unittest
 from unittest import mock
 
+from test_yard_update import FakeGitHub
+
 SPEC = importlib.util.spec_from_file_location("yard_update", Path(__file__).with_name("yard-update.py"))
 update = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(update)
@@ -192,12 +194,12 @@ class Host:
     def state(self):
         return json.loads((self.root / "state.json").read_text())
 
-    def run(self, boot=False):
+    def run(self, boot=False, github=update.GitHub):
         fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
         Host.helper = next(self.helpers)
         try:
             update.Helper(fd, self.settings, uid=os.getuid(), services=self,
-                          clock=self.clock, ask=self.ask).run(boot=boot)
+                          clock=self.clock, ask=self.ask).run(github, boot=boot)
         finally:
             Host.helper = None
             os.close(fd)
@@ -276,6 +278,55 @@ class Case(unittest.TestCase):
 
 
 class YarddHostTests(Case):
+    def test_bootstrap_undo_reports_old_build_for_worker_rollback(self):
+        host = self.host()
+        (host.root / "state.json").unlink()
+        # The fetch before an install is where the helper can learn the whole
+        # name of a build of which the binary says only 12 digits.
+        shutil.rmtree(host.root / "builds" / NEW)
+        github = FakeGitHub()
+        listed = github.get
+        github.get = lambda path: {"sha": OLD} if path == "/commits/" + OLD[:12] else listed(path)
+        self.patch(update.time, "time", lambda: host.clock.now)
+        host.request(action="fetch", commit=NEW, token="read")
+        self.assertEqual(host.run(github=lambda repo, token: github)["outcome"], "fetched")
+        host.request(action="install", commit=NEW)
+        host.when_answering(action="undo")
+        result = host.run()
+        self.assertEqual(host.installed(), OLD)
+        self.assertEqual(result["outcome"], "restored")
+        self.assertEqual(result["running"], OLD)
+
+    def test_a_fetch_that_cannot_name_the_hand_built_build_is_refused(self):
+        host = self.host()
+        (host.root / "state.json").unlink()
+        shutil.rmtree(host.root / "builds" / NEW)
+        github = FakeGitHub()
+        listed = github.get
+
+        def get(path):
+            if path == "/commits/" + OLD[:12]:
+                raise OSError("unreachable")
+            return listed(path)
+        github.get = get
+        self.patch(update.time, "time", lambda: host.clock.now)
+        host.request(action="fetch", commit=NEW, token="read")
+        result = host.run(github=lambda repo, token: github)
+        self.assertEqual(result["outcome"], "refused")
+        self.assertIn("rollback needs", result["reason"])
+        self.assertFalse((host.root / "builds" / NEW).exists())
+
+    def test_excluded_review_on_yardds_host_is_reported_without_undo(self):
+        review = "yard-review-worker.service"
+        host = self.host(names=[YARDD, RUNNER, WORKER, review])
+        host.broken.add((review, NEW))
+        host.request(action="install", commit=NEW, review_left_out=True)
+        host.when_answering(action="keep")
+        result = host.run()
+        self.assertEqual(result["outcome"], "installed", result["reason"])
+        self.assertIn(review, result["reason"])
+        self.assertEqual(host.installed(), NEW)
+
     def test_arm_install_keep_and_undo_with_and_without_store(self):
         for yardd in (True, False):
             for end in ("keep", "undo"):
@@ -374,10 +425,11 @@ class YarddHostTests(Case):
     def test_previous_is_an_install_that_can_be_undone(self):
         for end, commit, outcome in (("keep", OLD, "installed"), ("undo", NEW, "restored")):
             with self.subTest(end=end):
-                host = self.host()
+                host = self.host(names=[YARDD, "yard-role-runner@fiber.service", RUNNER, WORKER])
                 host.request(action="install", commit=NEW)
                 host.when_answering(action="keep")
                 host.run()
+                self.assertEqual(host.up["yard-role-runner@fiber.service"][1], NEW)
                 # The store the new yardd left is what an undo must bring back,
                 # and what the older yardd is started on.
                 taken = host.store()
@@ -393,6 +445,7 @@ class YarddHostTests(Case):
                     self.assertEqual(host.store(), taken)
                 self.assertEqual(host.state()["installed"], commit)
                 self.assertEqual(host.state()["previous"], NEW if end == "keep" else OLD)
+                self.assertEqual(host.up["yard-role-runner@fiber.service"][1], commit)
 
     def test_the_marker_pauses_the_two_minutes(self):
         host = self.host()
@@ -568,6 +621,72 @@ class YarddHostTests(Case):
 
 
 class LaneHostTests(Case):
+    def test_excluded_review_crash_does_not_undo_install(self):
+        # This is the helper request sent for --without worker:review.
+        review = "yard-review-worker.service"
+        host = self.host(yardd=False, names=[RUNNER, WORKER, review])
+        self.assertIn(review, host.up)
+        host.broken.add((review, NEW))
+        host.request(action="install", commit=NEW, review_left_out=True)
+        result = host.run()
+        self.assertEqual(result["outcome"], "installed", result["reason"])
+        self.assertIn(review, result["reason"])
+        self.assertEqual(host.installed(), NEW)
+
+    def test_excluded_review_failure_does_not_prevent_undo(self):
+        review = "yard-review-worker.service"
+        for failure in ("stop", "start"):
+            with self.subTest(failure=failure):
+                host = self.host(yardd=False, names=[RUNNER, WORKER, review])
+                host.broken.add((WORKER, NEW))
+                if failure == "start":
+                    host.refuses.add((review, OLD))
+                else:
+                    stop = host.stop
+
+                    def fail_on_undo(name):
+                        if name == review and host.state()["operation"]["step"] == "undoing":
+                            raise update.Refused("a service did not stop")
+                        stop(name)
+                    host.stop = fail_on_undo
+                host.request(action="install", commit=NEW, review_left_out=True)
+                result = host.run()
+                self.assertEqual(result["outcome"], "restored")
+                self.assertEqual(host.installed(), OLD)
+                self.assertEqual(host.up[RUNNER][1], OLD)
+                self.assertEqual(host.up[WORKER][1], OLD)
+
+    def test_included_review_crash_undoes_install(self):
+        review = "yard-review-worker.service"
+        host = self.host(yardd=False, names=[RUNNER, WORKER, review])
+        host.broken.add((review, NEW))
+        host.request(action="install", commit=NEW)
+        result = host.run()
+        self.assertEqual(result["outcome"], "restored")
+        self.assertEqual(host.installed(), OLD)
+
+    def test_excluded_review_start_failure_does_not_undo_install(self):
+        review = "yard-review-runner.service"
+        host = self.host(yardd=False, names=[RUNNER, WORKER, review])
+        host.refuses.add((review, NEW))
+        host.request(action="install", commit=NEW, review_left_out=True)
+        result = host.run()
+        self.assertEqual(result["outcome"], "installed", result["reason"])
+        self.assertIn(review, result["reason"])
+        self.assertEqual(host.installed(), NEW)
+
+    def test_excluded_review_is_ignored_on_previous_too(self):
+        review = "yard-review-worker.service"
+        host = self.host(yardd=False, names=[RUNNER, WORKER, review])
+        host.request(action="install", commit=NEW)
+        self.assertEqual(host.run()["outcome"], "installed")
+        host.broken.add((review, OLD))
+        host.request(action="previous", commit=OLD, review_left_out=True)
+        result = host.run()
+        self.assertEqual(result["outcome"], "installed", result["reason"])
+        self.assertIn(review, result["reason"])
+        self.assertEqual(host.installed(), OLD)
+
     def test_an_install_ends_after_60_seconds_up(self):
         host = self.host(yardd=False)
         host.request(action="install", commit=NEW, id="deploy-1")
@@ -586,6 +705,24 @@ class LaneHostTests(Case):
                 host.request(action="install", commit=NEW)
                 host.run()
                 self.assertEqual(self.whole(host, OLD, "restored")["reason"], reason)
+
+    def test_a_review_worker_that_was_already_down_does_not_undo_the_install(self):
+        """It cannot start with either build, as with a token file it cannot
+        read. yardd decides whether the deploy needs it."""
+        review = "yard-review-worker.service"
+        host = self.host(yardd=False, names=[RUNNER, WORKER, "yard-review-runner.service", review])
+        real = host.start
+
+        def start(name):
+            real(name)
+            if name == review:
+                host.up.pop(name)  # it starts, then exits at once
+        host.start = start
+        host.up.pop(review)
+        host.request(action="install", commit=NEW)
+        result = host.run()
+        self.assertEqual((result["outcome"], host.installed()), ("installed", NEW))
+        self.assertNotIn(review, host.up)
 
     def test_a_worker_that_dies_within_60_seconds_gives_the_old_build_back(self):
         host = self.host(yardd=False)
@@ -910,7 +1047,7 @@ class GateTests(Case):
     def failed_undo(self):
         """A yardd's host rebooted halfway through an install, whose undo at
         boot fails: the saved build has lost a file."""
-        host = self.host()
+        host = self.host(names=[YARDD, "yard-role-runner@fiber.service", RUNNER, WORKER])
         host.mute.add(NEW)
         host.request(action="install", commit=NEW, id="deploy-1")
 

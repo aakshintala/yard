@@ -35,6 +35,7 @@ mod role_names;
 mod role_sweeps;
 mod sessions;
 mod settlement;
+mod shared_charter;
 mod standing;
 mod standup;
 mod standup_console;
@@ -46,6 +47,7 @@ mod ticket_wait;
 mod triggers;
 mod unstarted;
 mod wake_models;
+mod warm;
 
 use std::path::Path;
 use std::sync::Arc;

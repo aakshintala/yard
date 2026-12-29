@@ -55,7 +55,6 @@ deep   = [{ model = "<large-model>",  family = "a", provider = "p1" }]
 | Inside the tier | The list is walked by the rules of section 3, quota included. Quota never moves a job to another tier's list: with no entry of its tier able to run, the ticket waits (section 4) |
 | The default config | `build` and `fix` by tier, a small, a medium and a large model of one family; `questions`, `diagnose`, `merge` and `check-repair` stay single lists |
 | Reviews | Under `review_family = "different"` (below), the rule that a review list holds a family outside the author's is checked against the build and fix lists of every tier |
-| The `summarise` step | Optional (console-api.md (Summarise)). A thread's summary job takes its `small` list, as a small job. With no `summarise` key it takes the `fix` step's, since the default config gives the review steps no tiers to take the lowest from |
 | Changing a list | A PR that changes a step's list links a bench report (bench.md section 7), or says why none was run |
 
 ### When a role rates a ticket `deep`
@@ -76,7 +75,7 @@ Quota never falls through to a cheaper tier: a deep ticket built on the small mo
 | `quota_key` | Optional. A limit inside the provider that applies to this model alone, when the provider has one |
 | `display` | Optional. The model's name as a reader should see it. Used by the console only |
 | `equal` | Optional, default `false`. `true` says this entry is as good as the one before it for this kind of work, so a pick may take either by pace (section 3). Neighbours marked in a row are one group. It belongs to the entry's place on a list, not to the model: config load refuses it on a list's first entry and on a `[[models.pool]]` row, and a list set with `yard set` carries none, so it is in strict order (settings.md, "The pool"). A role's `model` list takes the key and does not read it: role sessions keep list order |
-| `harness` | Optional. The program the job's model runs in, where a ticket may need to avoid one (`not-harness:<name>`, move.md). Read by that mark only |
+| `harness` | Optional legacy label, accepted but not used to select or exclude a harness. The model's serving `[harness.<name>]`, matched by model name or prefix, is what `not-harness:<name>` reads (move.md) |
 
 An entry is a model at an effort, so one model at two efforts is two entries, written `<model>:<effort>` wherever an entry is named. Two entries on one provider run out together, so quota never moves a job from one to the other; the second is there for a role to choose (section 3).
 

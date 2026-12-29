@@ -416,7 +416,7 @@ fn role_reads_rebuild_the_fixtures() {
     assert_eq!(kinds, ["decision", "alert", "alert", "decision"]);
     assert_eq!(
         flywheel["posts"][0]["decision"],
-        json!({"id": "D-56-1", "ratified_by": "surveyor", "ratified_at": null})
+        json!({"id": "D-56-1", "ratified_by": "surveyor", "ratified_at": 1_796_131_000_000_i64})
     );
     assert_eq!(
         flywheel["posts"][3]["decision"],
@@ -460,6 +460,7 @@ fn role_reads_rebuild_the_fixtures() {
     assert_eq!(ids(&surveyor["commitments"]), ["C-4"]);
     assert_eq!(surveyor["posts"][0]["decision"]["id"], "D-58-1");
     assert_eq!(surveyor["posts"][0]["decision"]["ratified_by"], Value::Null);
+    assert_eq!(surveyor["posts"][0]["decision"]["ratified_at"], Value::Null);
     assert_eq!(surveyor["posts"][0]["ticket"], "t-58");
 }
 

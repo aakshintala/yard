@@ -122,12 +122,13 @@ impl Driver {
     }
 
     /// `size iphone|narrow|ipad|mac`: the app started again at that size, on the same store, at
-    /// Home. `narrow` is the narrowest iPhone the app supports, laid out as on iPhone.
+    /// Home. `narrow` is the narrowest iPhone the app supports, laid out as on iPhone. `ipad` is
+    /// drawn as a real iPad is: the device is the iOS one (`device.phone`), at the iPad's size.
     fn resize(&mut self, rest: &str) -> Reply {
         let (size, phone) = match rest {
             "iphone" => (PHONE, true),
             "narrow" => (NARROW, true),
-            "ipad" => (IPAD, false),
+            "ipad" => (IPAD, true),
             "mac" => (MAC, false),
             _ => return Err("size takes iphone, narrow, ipad or mac".into()),
         };
@@ -560,6 +561,23 @@ fn drive_from_stdin() {
 mod tests {
     use super::*;
 
+    #[test]
+    fn size_ipad_uses_ios_device_and_mac_does_not() {
+        let dir = std::env::temp_dir().join(format!("yard-qa-device-{}", std::process::id()));
+        let mut d = Driver::start(dir);
+        ok(&mut d, "size mac");
+        assert!(
+            !crate::ui_tests::read(&mut d.rt, |st| st.device.phone),
+            "size mac must use the Mac device"
+        );
+        ok(&mut d, "size ipad");
+        assert!(d.touch(), "size ipad must still answer touch");
+        assert!(
+            crate::ui_tests::read(&mut d.rt, |st| st.device.phone),
+            "size ipad must use the iOS device, as a real iPad does"
+        );
+    }
+
     fn keyed(reply: &Value, key: &str) -> bool {
         reply["elements"]
             .as_array()
@@ -731,6 +749,7 @@ mod tests {
                 && ![
                     "settings-list",
                     "settings-foot",
+                    "settings-foot-hold",
                     "settings-version",
                     "settings-yardd",
                 ]
@@ -754,7 +773,7 @@ mod tests {
         assert!(ok(&mut d, "elements")["elements"].as_array().unwrap().len() > 1);
 
         assert_eq!(d.line("scroll-to no-such-key")["error"], "not found");
-        assert_eq!(d.line("scroll-to settings-foot")["error"], "not found");
+        assert_eq!(d.line("scroll-to back")["error"], "not found");
         assert_eq!(d.line("scroll nothing 10")["ok"], false);
     }
 

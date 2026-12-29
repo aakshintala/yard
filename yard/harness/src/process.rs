@@ -9,8 +9,11 @@
 
 use crate::claude::{self, Parser, Session};
 use crate::{Clock, Driver, Ended, Event, Handle, Outcome, Spec};
+use std::ffi::{CStr, CString};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -27,6 +30,54 @@ enum Pipe {
     Stderr,
 }
 
+/// Why the program did not start: the program, the start folder, the user
+/// it ran as, and which of the two paths was refused.
+pub(crate) fn spawn_failure(spec: &Spec, error: &std::io::Error) -> String {
+    let (program, cwd) = (&spec.program, spec.cwd.display());
+    let refused = match can_enter(&spec.cwd) {
+        true => format!("the program {program}"),
+        false => format!("the start folder {cwd}"),
+    };
+    format!(
+        "cannot start {program} in {cwd} as {}: {refused} was refused: {error}",
+        user()
+    )
+}
+
+fn can_enter(dir: &Path) -> bool {
+    let Ok(path) = CString::new(dir.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `path` is a NUL-terminated string that outlives the call.
+    dir.is_dir() && unsafe { libc::access(path.as_ptr(), libc::X_OK) } == 0
+}
+
+/// `user <name>`, or `user id <n>` when the host names no such user.
+fn user() -> String {
+    // SAFETY: geteuid cannot fail.
+    let uid = unsafe { libc::geteuid() };
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buffer = vec![0; 16 * 1024];
+    let mut found = std::ptr::null_mut();
+    // SAFETY: every pointer is valid for the call, and the length is the
+    // buffer's own.
+    let status = unsafe {
+        libc::getpwuid_r(
+            uid,
+            &raw mut entry,
+            buffer.as_mut_ptr(),
+            buffer.len(),
+            &raw mut found,
+        )
+    };
+    if status != 0 || found.is_null() {
+        return format!("user id {uid}");
+    }
+    // SAFETY: a found entry's name is a NUL-terminated string in `buffer`.
+    let name = unsafe { CStr::from_ptr(entry.pw_name) };
+    format!("user {}", name.to_string_lossy())
+}
+
 pub(crate) fn attempt(
     spec: &Spec,
     handle: &Handle,
@@ -35,7 +86,6 @@ pub(crate) fn attempt(
 ) -> Outcome {
     match spec.driver {
         Driver::Fiber => return crate::fiber::attempt(spec, handle, clock, on),
-        Driver::Muse => return crate::muse::attempt(spec, handle, clock, on),
         Driver::Grok => return crate::grok::attempt(spec, handle, clock, on),
         Driver::Antigravity => return crate::antigravity::attempt(spec, handle, clock, on),
         Driver::Claude => {}
@@ -85,7 +135,7 @@ pub(crate) fn attempt(
     let mut child = match spawned {
         Ok(c) => c,
         Err(e) => {
-            let mut out = parser.finish(false, format!("{}: {e}", spec.program), None);
+            let mut out = parser.finish(false, spawn_failure(spec, &e), None);
             out.session_id = spec.resume.clone();
             return out;
         }
@@ -124,6 +174,7 @@ pub(crate) fn attempt(
     let watched = watch(child, &mut parser, Some(&stdin), spec, handle, clock, on);
     let mut out = parser.finish(watched.clean, watched.stderr, Some(&launched));
     out.ended = watched.ended;
+    out.in_flight = watched.in_flight;
     out.exit_code = watched.code;
     out
 }
@@ -134,6 +185,10 @@ pub(crate) trait Stream {
     fn line(&mut self, line: &str) -> Vec<Event>;
     /// Whether the model's last action was a tool call still running.
     fn in_tool(&self) -> bool;
+    /// State at a watchdog stop; implementations use only observed stream facts.
+    fn in_flight(&self) -> crate::InFlight {
+        crate::InFlight::Neither
+    }
     /// What is left once the stream has ended.
     fn flush(&mut self) -> Vec<Event>;
     /// The stdout reader could not decode or read a record.
@@ -155,6 +210,9 @@ impl Stream for Parser {
     fn in_tool(&self) -> bool {
         Parser::in_tool(self)
     }
+    fn in_flight(&self) -> crate::InFlight {
+        Parser::in_flight(self)
+    }
     fn flush(&mut self) -> Vec<Event> {
         Parser::flush(self)
     }
@@ -168,12 +226,13 @@ impl Stream for Parser {
 
 /// How the watched process ended.
 pub(crate) struct Watched {
-    pub ended: Ended,
-    pub clean: bool,
+    pub(crate) ended: Ended,
+    pub in_flight: Option<crate::InFlight>,
+    pub(crate) clean: bool,
     /// Its exit code; `None` when a signal ended it.
-    pub code: Option<i32>,
+    pub(crate) code: Option<i32>,
     /// The tail of its stderr.
-    pub stderr: String,
+    pub(crate) stderr: String,
 }
 
 /// Standard input held open as a channel to the session.
@@ -242,6 +301,7 @@ pub(crate) fn watch(
 
     let mut last = clock.now();
     let mut ended = Ended::Exited;
+    let mut in_flight = None;
     let mut killed: Option<Instant> = None;
     // Bound the drain after observing the leader's exit even if a descendant
     // keeps a pipe busy. Allow a tick for output already in flight.
@@ -308,6 +368,9 @@ pub(crate) fn watch(
                 };
                 if let Some(why) = why {
                     ended = why;
+                    if matches!(why, Ended::Idle | Ended::ToolIdle) {
+                        in_flight = Some(stream.in_flight());
+                    }
                     killed = Some(now);
                     signal(pid, libc::SIGTERM);
                 }
@@ -338,6 +401,7 @@ pub(crate) fn watch(
     };
     Watched {
         ended,
+        in_flight,
         clean,
         code,
         stderr,

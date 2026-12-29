@@ -9,6 +9,7 @@
   "direct_in": null,
   "direct_role": "flywheel",
   "direct_split": true,
+  "effort_pick": null,
   "from": "owner",
   "headline": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
   "id": 102,
@@ -21,6 +22,8 @@
   "last_id": 102,
   "mark": 0,
   "marked": false,
+  "model_now": null,
+  "model_pick": null,
   "owes": [],
   "park_offer": null,
   "place": "flywheel",
@@ -39,6 +42,7 @@
       "headline": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
       "id": 102,
       "kind": "post",
+      "model": null,
       "picked_up": [],
       "picked_up_by_all": false,
       "question": null,
@@ -93,13 +97,6 @@
     "flywheel",
     "owner"
   ],
-  "summary": {
-    "at": null,
-    "error": null,
-    "pending": false,
-    "text": null,
-    "upto": null
-  },
   "ticket": "t-58",
   "ticket_repo": "example/fiber",
   "ticket_title": "Tab order",

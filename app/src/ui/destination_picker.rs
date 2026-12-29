@@ -28,24 +28,24 @@ pub(super) struct Typed {
 
 /// An open picker.
 pub(super) struct Picker {
-    pub title: &'static str,
+    pub(crate) title: &'static str,
     /// The dialog's key, and the list's.
-    pub key: &'static str,
-    pub list: &'static str,
+    pub(crate) key: &'static str,
+    pub(crate) list: &'static str,
     /// The filter field's accessible name.
-    pub field: &'static str,
+    pub(crate) field: &'static str,
     /// The groups under their headings; with one group, none is drawn.
-    pub groups: Vec<(&'static str, Vec<Choice>)>,
+    pub(crate) groups: Vec<(&'static str, Vec<Choice>)>,
 }
 
 /// One row.
 pub(super) struct Choice {
-    pub key: String,
-    pub name: String,
+    pub(crate) key: String,
+    pub(crate) name: String,
     /// What the filter matches: any one of these.
-    pub finds: Vec<String>,
-    pub sign: Sign,
-    pub pick: Pick,
+    pub(crate) finds: Vec<String>,
+    pub(crate) sign: Sign,
+    pub(crate) pick: Pick,
 }
 
 /// What pressing a row, or Return on it, does.
@@ -192,7 +192,7 @@ pub(super) fn layer(st: &State, k: &Kit, cx: &mut Cx<State>, layer: &mut Vec<El>
                 }
                 Sign::Role(role) => line.child(mark::view(
                     nav.and_then(|n| n.mark(role)),
-                    nav.and_then(|n| n.picture(role)),
+                    nav.and_then(|n| n.drawn(role)),
                     role,
                     22.0,
                     nav.is_some_and(|n| n.direct.iter().any(|d| d.role == *role && d.reading)),

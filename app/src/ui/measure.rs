@@ -35,7 +35,7 @@ const SCROLLS: f32 = 1.0;
 
 /// What the run does to the world: the window, the line on stderr and the exit. A test stands in
 /// for it, since a headless runtime carries out no window request.
-pub trait Window {
+pub(crate) trait Window {
     /// Hides the whole app, as Command-H does.
     fn hide(&self, tx: &mut Tx);
     fn minimise(&self, tx: &mut Tx);
@@ -74,7 +74,7 @@ impl Window for Own {
     }
 }
 
-pub struct Run {
+pub(crate) struct Run {
     state: Measure,
     step: Step,
     /// Scrolling: the channels still to try, when the one open has a list that does not scroll.
@@ -98,11 +98,11 @@ enum Step {
 
 impl Run {
     /// A run on the app's own window.
-    pub fn new(state: Measure, handle: Option<AppHandle<State>>) -> Run {
+    pub(crate) fn new(state: Measure, handle: Option<AppHandle<State>>) -> Run {
         Run::on(state, Rc::new(Own(handle)))
     }
 
-    pub fn on(state: Measure, window: Rc<dyn Window>) -> Run {
+    pub(crate) fn on(state: Measure, window: Rc<dyn Window>) -> Run {
         Run {
             state,
             step: Step::Waiting,
@@ -291,8 +291,6 @@ mod tests {
             slug: slug.into(),
             name: slug.into(),
             scope: String::new(),
-            keeper: None,
-            kind: "work".into(),
             open,
             needs_you: 0,
             unread: 0,
@@ -677,7 +675,9 @@ mod tests {
                 return false;
             }
             rt.frame(1.0 / 60.0);
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            // The fake client reads on a worker thread; yield it time to reply
+            // without imposing a five-millisecond delay on every drawn frame.
+            std::thread::sleep(std::time::Duration::from_millis(1));
             n += 1;
             true
         };
