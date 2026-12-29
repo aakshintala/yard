@@ -65,6 +65,27 @@ fn a_reminder_fires_once_and_wait_returns_on_a_new_post() {
         .stderr(Stdio::piped());
     clock.command(&mut wait);
     let mut child = wait.spawn().unwrap();
+    assert!(
+        pass.rig.yard.wait_for(
+            Duration::from_secs(10),
+            || {
+                let db = rusqlite::Connection::open(&pass.rig.yard.config.database).unwrap();
+                db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM waiters WHERE name = 'surveyor' AND closed_at IS NULL)",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap()
+            },
+            || {}
+        ),
+        "yard wait did not open\n{}",
+        pass.logs()
+    );
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "yard wait returned before the post"
+    );
     let post = yard(
         &pass,
         &[
