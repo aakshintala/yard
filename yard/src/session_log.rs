@@ -172,6 +172,20 @@ impl Redactor {
     /// short exact secret inside a token removes the whole token. A merged
     /// range is one removal, named for the widest range in it.
     pub(crate) fn remove(&self, text: &str) -> (String, u32) {
+        self.remove_marked(text, None)
+    }
+
+    /// Output uses one marker, while session events retain their counted kinds.
+    pub(crate) fn remove_output(&self, text: &str) -> String {
+        self.remove_output_counted(text).0
+    }
+
+    /// The shared output removal, with the number of merged secret matches.
+    pub(crate) fn remove_output_counted(&self, text: &str) -> (String, u32) {
+        self.remove_marked(text, Some("[secret removed]"))
+    }
+
+    fn remove_marked(&self, text: &str, replacement: Option<&str>) -> (String, u32) {
         // Start, end and kind of each range to remove.
         let mut found: Vec<(usize, usize, &str)> = Vec::new();
         if let Some(secrets) = &self.secrets {
@@ -211,7 +225,11 @@ impl Redactor {
         let mut at = 0;
         for (start, end, kind) in &merged {
             out.push_str(&text[at..*start]);
-            out.push_str(&marker(kind));
+            out.push_str(
+                &replacement
+                    .map(str::to_string)
+                    .unwrap_or_else(|| marker(kind)),
+            );
             at = *end;
         }
         out.push_str(&text[at..]);

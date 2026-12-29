@@ -613,10 +613,15 @@ impl Proof {
                 self.head = Some(commit.clone());
                 (self.code, self.behaviour) = (false, false);
             }
-            // A moved or repaired head is reviewed again (contracts.md:133),
-            // unless a verify still has to read the fix, which then
-            // reads this change with it.
-            Event::WorktreeMoved { commit } | Event::CheckRepaired { commit, .. } => {
+            // A repair preserves readings and owes a verify of changed code.
+            Event::CheckRepaired { commit, .. } => {
+                if self.head.as_ref() != Some(commit) && (self.code || self.behaviour) {
+                    self.unverified = true;
+                }
+                self.head = Some(commit.clone());
+            }
+            // A hand commit needs full reviews unless a pending verify covers it.
+            Event::WorktreeMoved { commit } => {
                 self.head = Some(commit.clone());
                 if !self.unverified {
                     (self.code, self.behaviour) = (false, false);

@@ -69,10 +69,14 @@ fn config() -> &'static Config {
 
 #[test]
 fn page_check_is_for_roles_owner_and_admin_only() {
-    let args = ["page", "check", "page.json"];
-    row(&args, &Fixed::default(), "yyyyy----");
-    assert!(always_applied(&command(&args)));
-    assert!(owner_token_may(&command(&args)));
+    for args in [
+        ["page", "check", "page.json"],
+        ["page", "fill", "page.json"],
+    ] {
+        row(&args, &Fixed::default(), "yyyyy----");
+        assert!(always_applied(&command(&args)));
+        assert!(owner_token_may(&command(&args)));
+    }
 }
 
 fn command(args: &[&str]) -> Command {

@@ -19,6 +19,45 @@ use crate::store::testing::{Taken, count_operation};
 use crate::testing::history_cost::{Axis, TICK, hold};
 use serde_json::{Value, json};
 
+#[test]
+fn tick_prunes_stale_live_roots_without_removing_open_threads() {
+    use crate::store::{NewPost, OWNER, PostKind, YARDD};
+    let (config, _dir) = config("prune-live-roots");
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_000_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let post = |body: &str| NewPost {
+        sender: OWNER.into(),
+        addressee: Some("flywheel".into()),
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: None,
+        body: body.into(),
+    };
+    let stale = store.new_post(&post("Settled")).unwrap().id;
+    store.resolve_topic(stale, YARDD, None).unwrap();
+    let live = store.new_post(&post("Still open")).unwrap().id;
+    crate::store::testing::execute(
+        &store,
+        "INSERT OR IGNORE INTO live_roots (root) VALUES (?1)",
+        [stale],
+    );
+    let conn = rusqlite::Connection::open(&config.database).unwrap();
+    let contains = |root| -> bool {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM live_roots WHERE root = ?1)",
+            [root],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert!(contains(stale) && contains(live));
+    let mut dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    dispatcher.tick().unwrap();
+    assert!(!contains(stale), "upkeep must remove the stale candidate");
+    assert!(contains(live), "upkeep must keep the open thread");
+}
+
 /// How much of each kind of history a store holds.
 #[derive(Clone, Copy)]
 struct History {

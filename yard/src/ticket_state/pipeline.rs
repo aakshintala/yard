@@ -940,6 +940,17 @@ impl Pipeline {
                 Some(false) => State::Done("findings"),
                 None => State::Run(Step::PlanVerify),
             },
+            // A fix must be checked even when it leaves the head unchanged.
+            // A failure of that check follows the normal fail edge.
+            NodeType::Check
+                if facts.fix_unverified && facts.check_before_fix && self.one_always_review() =>
+            {
+                if facts.failed_here(None) {
+                    State::Done("fail")
+                } else {
+                    State::Run(Step::Check)
+                }
+            }
             // A visit in a cycle is done by its own record: the k-th visit
             // needs the k-th check that ended on the head.
             NodeType::Check if !facts.check_results.is_empty() => {
@@ -1011,7 +1022,9 @@ impl Pipeline {
             // Its findings went to a fix and the walk came round: the fix's
             // scoped verify is this node's job.
             NodeType::Review(_)
-                if again && facts.fix_unverified && self.owns_findings(node, facts) =>
+                if facts.fix_unverified
+                    && (again || (self.one_always_review() && !facts.check_before_fix))
+                    && self.owns_findings(node, facts) =>
             {
                 State::Run(Step::Verify)
             }
@@ -1094,6 +1107,23 @@ impl Pipeline {
             .find(|node| matches!(node.kind, NodeType::Review(_)))
     }
 
+    /// An unconditional review can take responsibility for findings from a
+    /// review removed while tickets were open.
+    fn first_always_review(&self) -> Option<&Node> {
+        self.nodes
+            .iter()
+            .find(|node| matches!(node.kind, NodeType::Review(_)) && node.when.is_none())
+    }
+
+    /// Whether the pipeline has exactly one unconditional review.
+    fn one_always_review(&self) -> bool {
+        self.nodes
+            .iter()
+            .filter(|node| matches!(node.kind, NodeType::Review(_)) && node.when.is_none())
+            .count()
+            == 1
+    }
+
     /// Whether `node` has a finding of its own open. A fix with no finding
     /// open (a CI fix) is still unverified: the first `review` node has it.
     fn owns_findings(&self, node: &Node, facts: &Facts) -> bool {
@@ -1105,7 +1135,13 @@ impl Pipeline {
         }
         facts.open_findings.iter().any(|id| {
             match facts.raised_under.iter().find(|(_, known)| known == id) {
-                Some((raised, _)) => *raised == node.name,
+                Some((raised, _)) => {
+                    *raised == node.name
+                        || (self.node(raised).is_none()
+                            && self
+                                .first_always_review()
+                                .is_some_and(|first| first.name == node.name))
+                }
                 None => first,
             }
         })
@@ -1176,9 +1212,12 @@ impl Pipeline {
         if head.is_none() {
             return Step::Build;
         }
-        if facts.checked.as_ref() != head
-            && self.nodes.iter().any(|node| node.kind == NodeType::Check)
-        {
+        let unchecked = facts.checked.as_ref() != head
+            && self.nodes.iter().any(|node| node.kind == NodeType::Check);
+        // Respect a reviews-first graph even when carried findings send
+        // the walk here rather than along an edge.
+        let reviews_first = self.reviews_before(NodeType::Check);
+        if unchecked && !reviews_first {
             return Step::Check;
         }
         let published = || {
@@ -1204,7 +1243,11 @@ impl Pipeline {
                 None
             }
         };
-        let step = if self.reviews_before_publish() {
+        let step = if reviews_first && reviewed().is_some() {
+            reviewed()
+        } else if unchecked {
+            Some(Step::Check)
+        } else if self.reviews_before_publish() {
             reviewed().or_else(published)
         } else {
             published().or_else(reviewed)
@@ -1410,6 +1453,10 @@ impl Pipeline {
     /// Whether the walk can come to a `review` node before any `publish`
     /// node: the pipeline reviews a head before its first push.
     fn reviews_before_publish(&self) -> bool {
+        self.reviews_before(NodeType::Publish)
+    }
+
+    fn reviews_before(&self, stop: NodeType) -> bool {
         let mut seen: Vec<&str> = Vec::new();
         let mut queue: Vec<&Node> = self.nodes.first().into_iter().collect();
         while let Some(node) = queue.pop() {
@@ -1417,10 +1464,16 @@ impl Pipeline {
                 continue;
             }
             seen.push(&node.name);
-            match node.kind {
-                NodeType::Review(_) => return true,
-                NodeType::Publish => continue,
-                _ => {}
+            if node.kind == stop
+                || (stop == NodeType::Check
+                    && self
+                        .members(node)
+                        .any(|member| member.kind == NodeType::Check))
+            {
+                continue;
+            }
+            if matches!(node.kind, NodeType::Review(_)) {
+                return true;
             }
             queue.extend(self.members(node));
             queue.extend(node.edges.iter().filter_map(|(_, to)| self.node(to)));
@@ -1471,7 +1524,9 @@ impl Pipeline {
             Event::Fixed { node, .. } | Event::CheckFixed { node, .. } => job(Brief::Fix, node),
             Event::Planned { node, .. } => job(Brief::Plan, node),
             Event::PlanVerified { node, .. } => job(Brief::PlanVerify, node),
-            Event::Checked { .. } | Event::CheckFailed { .. } => typed(NodeType::Check, "check"),
+            Event::Checked { .. } | Event::CheckFailed { .. } | Event::CheckRerunPassed { .. } => {
+                typed(NodeType::Check, "check")
+            }
             Event::Pushed { .. } | Event::PrOpened { .. } => typed(NodeType::Publish, "publish"),
             Event::CiPassed { .. } => typed(NodeType::WaitCi, "wait_ci"),
             Event::Merged { .. } => typed(NodeType::Merge, "merge"),
@@ -1510,6 +1565,13 @@ impl Pipeline {
         match self.node_of(last) {
             Ok(_) => None,
             Err(name) if name.is_empty() => None,
+            Err(name)
+                if self.node(&name).is_none()
+                    && matches!(last, Event::Reviewed { .. } | Event::Verified { .. })
+                    && self.first_always_review().is_some() =>
+            {
+                None
+            }
             Err(name) => Some(name),
         }
     }

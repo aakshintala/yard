@@ -4,7 +4,7 @@
 use rune::{El, Tx, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
-use super::{Channel, Place, Read, Screen, State, find, home, load, names_of, top_shown};
+use super::{Channel, Place, Read, Screen, State, find, home, load, names_of, rows, top_shown};
 use crate::client::picture::WriteError;
 use crate::client::topics::{self, Row};
 
@@ -154,22 +154,32 @@ pub(super) fn step(st: &mut State, tx: &mut Tx) {
     };
     let unseen = c.unseen();
     let at = |id: &u64| c.rects.get(id).copied();
-    let above = unseen
-        .iter()
-        .find(|id| at(id).is_some_and(|[_, y, _, rh]| y + rh <= top));
+    // A row away from the screen is not laid out: it is above or below by its place in the list.
+    let order: Vec<u64> = rows::ids(c).collect();
+    let near = |id: &u64| c.near.contains(id);
+    let (first, last) = (order.iter().position(near), order.iter().rposition(near));
+    let place = |id: &u64| order.iter().position(|o| o == id);
+    let above = unseen.iter().find(|id| {
+        if near(id) {
+            at(id).is_some_and(|[_, y, _, rh]| y + rh <= top)
+        } else {
+            matches!((place(id), first), (Some(p), Some(f)) if p < f)
+        }
+    });
     let below = || {
-        unseen
-            .iter()
-            .find(|id| at(id).is_some_and(|[_, y, _, _]| y >= top + h))
+        unseen.iter().find(|id| {
+            if near(id) {
+                at(id).is_some_and(|[_, y, _, _]| y >= top + h)
+            } else {
+                matches!((place(id), last), (Some(p), Some(l)) if p > l)
+            }
+        })
     };
     if let Some(&id) = above.or_else(below) {
         c.stepped = Some(id);
-        let kind = if c.marked_alone().any(|m| m == id) {
-            "message"
-        } else {
-            "entry"
-        };
-        tx.scroll_into_view(format!("{kind}-{id}"));
+        if let Some(key) = rows::key(c, id) {
+            tx.scroll_into_view(key);
+        }
     }
 }
 
@@ -208,8 +218,8 @@ pub(in crate::ui) fn seek(st: &mut State, tx: &mut Tx) -> bool {
             return false;
         }
         c.goto = None;
-        if found {
-            tx.scroll_into_view(format!("message-{post}"));
+        if let Some(key) = rows::key(c, post).filter(|_| found) {
+            tx.scroll_into_view(key);
             return true;
         }
     }
@@ -217,15 +227,11 @@ pub(in crate::ui) fn seek(st: &mut State, tx: &mut Tx) -> bool {
         return false;
     };
     let id = oldest;
-    if c.rects.contains_key(&id) {
+    if let Some(key) = rows::key(c, id) {
         c.clear_seek();
         c.stepped = Some(id);
-        tx.scroll_into_view(format!("entry-{id}"));
+        tx.scroll_into_view(key);
         return true;
-    }
-    if c.rows.iter().any(|r| r.id == id) {
-        // Drawn on the next frame, and placed by the one after.
-        return false;
     }
     match c.next_before {
         // Not on any page: the next press goes by the threads that are loaded.
@@ -257,6 +263,8 @@ pub(in crate::ui) fn dwell(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         .rows
         .iter()
         .filter(|r| r.new_replies() && r.replies == 0 && !r.marked)
+        // A row away from the screen keeps the place it was last laid out at.
+        .filter(|r| c.near.contains(&r.id))
         .filter(|r| {
             let foot = c.feet.get(&r.id).map(|[_, y, _, fh]| y + fh);
             matches!((view, foot), (Some([_, top, _, h]), Some(foot)) if foot > top && foot <= top + h + 0.5)
@@ -295,14 +303,19 @@ pub(in crate::ui) fn dwell(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     let (origin, place, reads) = (c.origin.clone(), c.place.clone(), c.reads);
     for (id, last_at) in marked {
         let (origin, place) = (origin.clone(), place.clone());
+        let version = st.last.recent_unread_version(&origin, id);
+        let from = origin.clone();
         // The root is the thread's only post, and has the thread's id.
         let work = move |fetch: &dyn crate::client::Fetch| {
-            crate::client::thread::seen(fetch, &origin, id, id, 0)
+            crate::client::thread::seen(fetch, &from, id, id, 0)
         };
         // A tell that fails leaves the thread unread: its flag comes back, and the count with it,
         // unless a read of the channel has landed since: its count is the console's, and has the
         // thread in it. A thread that has a newer post since is as that read left it.
         crate::ui::run(st, work, move |st, answer, _| {
+            if answer.is_ok() && st.last.recent_unread_version(&origin, id) == version {
+                crate::ui::recent::written(st, &origin, id, Some((id, false)));
+            }
             if answer.is_err()
                 && let Some(c) = find(st).filter(|c| c.place == place)
                 && let Some(r) = c

@@ -261,6 +261,9 @@ impl Device {
 
 pub struct State {
     fetch: Arc<dyn Fetch>,
+    /// Refused writes keep running off the UI thread while this app lives.
+    write_life: Arc<()>,
+    updating: usize,
     prefs: Prefs,
     /// Lands the answer of a read made off the UI thread. `None` only in a `--snap` run.
     handle: Option<AppHandle<State>>,
@@ -333,6 +336,8 @@ pub struct State {
     /// Replies on their way, by the origin and thread they go to: the number of the send, so a
     /// screen of that thread opened before its answer holds Send (`thread::send`).
     going: HashMap<(String, u64), u64>,
+    /// New posts on their way, so reopening their channel cannot send a waiting draft twice.
+    posting: HashSet<(String, String)>,
     /// Card notes on their way, kept across leaving and reopening a thread.
     card_writes: HashMap<(String, u64, u64), String>,
     /// The tab open on each ticket's page, by the ticket's id (`ticket/tabs.rs`).
@@ -499,6 +504,9 @@ impl State {
             #[cfg(test)]
             tried: 0,
             fetch,
+            write_life: Arc::new(()),
+            updating: 0,
+            posting: HashSet::new(),
             widths: split::Widths::kept(&prefs),
             cards: [card::Card::new("main-rule"), card::Card::new("side-rule")],
             places: places::Places::default(),
@@ -845,10 +853,34 @@ fn run<T: Send + 'static>(
         return false;
     };
     let fetch = Arc::clone(&st.fetch);
+    let life = Arc::downgrade(&st.write_life);
+    let waiting = handle.clone();
     let signed = signin::signed(st);
     rune::task::spawn("read", move || {
         let watch = signin::Watch::new(&*fetch);
-        let answer = work(&watch);
+        let pause = move |delay| {
+            if life.strong_count() == 0 {
+                return false;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            std::thread::sleep(delay);
+            #[cfg(target_arch = "wasm32")]
+            let _ = delay;
+            life.strong_count() != 0 && !cfg!(target_arch = "wasm32")
+        };
+        let changed = move |active| {
+            waiting.update(move |st, _| {
+                if active {
+                    st.updating += 1;
+                } else {
+                    st.updating = st.updating.saturating_sub(1);
+                }
+            });
+        };
+        let answer = {
+            let updating = crate::client::updating::Waiting::new(&watch, &pause, &changed);
+            work(&updating)
+        };
         let refused = watch.refused();
         handle.update(move |st, tx| {
             done(st, answer, tx);
@@ -1080,6 +1112,9 @@ pub(crate) fn app_with(
 
 /// Test only: counts the answers a read has posted to the UI thread, so a test waits for the
 /// next one on a condition instead of sleeping.
+#[cfg(test)]
+mod updating_tests;
+
 #[cfg(test)]
 mod band_tests;
 
