@@ -3,14 +3,14 @@
 
 use std::sync::Arc;
 
-use rune::{ElementInfo, Key, Runtime};
+use rune::{ElementInfo, Key, Runtime, TouchPhase};
 use serde_json::{Value, json};
 
 use crate::fixtures::Fake;
 use crate::ui::State;
 use crate::ui::channel::tests::opened as channel_opened;
 use crate::ui::thread::tests::opened;
-use crate::ui_tests::{PHONE, WIDE, press, read, rect, until};
+use crate::ui_tests::{PHONE, WIDE, has, press, read, rect, until};
 
 const EVAL: &str = "/api/topics?work=eval&state=any&order=started";
 
@@ -181,6 +181,68 @@ fn a_long_line_scrolls_beside_the_button_and_a_table_still_fits_a_phone() {
     frames(&mut rt, 120);
     assert!((rt.scroll_offset_f64(&key).unwrap().0 - end).abs() < 0.5);
     assert_eq!(buttons(&rt)[0].rect, button);
+}
+
+#[test]
+fn a_press_keeps_the_selection_and_draft_and_the_block_still_swipes_and_long_presses() {
+    let code = "```\nalpha beta gamma delta\n```";
+    let selected =
+        |rt: &mut Runtime<State>| read(rt, |st| st.acts.selected.as_ref().map(|s| s.1.clone()));
+    let draft = |rt: &mut Runtime<State>| crate::ui::thread::draft(&mut rt.state, 600).text.clone();
+
+    let mut rt = thread(code, WIDE);
+    crate::ui::thread::draft(&mut rt.state, 600).text = "half a reply".into();
+    let [x, ..] = rect(&rt, "body-602");
+    let [_, by, _, bh] = buttons(&rt)[0].rect;
+    let y = by + bh / 2.0;
+    rt.pointer_move(x + 14.0, y);
+    rt.pointer_down(x + 14.0, y);
+    for i in 1..=8 {
+        rt.pointer_move(x + 14.0 + 12.0 * i as f32, y);
+        frames(&mut rt, 1);
+    }
+    rt.pointer_up(x + 110.0, y);
+    frames(&mut rt, 3);
+    let words = selected(&mut rt).expect("the code is selected");
+    click(&mut rt, 0);
+    assert_eq!(copied(&mut rt), ["alpha beta gamma delta"]);
+    assert_eq!(selected(&mut rt), Some(words));
+    assert_eq!(draft(&mut rt), "half a reply");
+
+    let mut rt = thread(code, PHONE);
+    let quoting = |rt: &mut Runtime<State>| {
+        read(rt, |st| match st.top() {
+            crate::ui::Screen::Thread(t) => t.quoting,
+            _ => None,
+        })
+    };
+    let [x, ..] = rect(&rt, "body-602");
+    let [_, by, _, bh] = buttons(&rt)[0].rect;
+    let (x, y) = (x + 40.0, by + bh / 2.0);
+    rt.touch(1, TouchPhase::Started, x, y, 0.0);
+    for i in 1..=15 {
+        rt.touch(
+            1,
+            TouchPhase::Moved,
+            x + 20.0 * i as f32,
+            y,
+            0.02 * i as f64,
+        );
+        frames(&mut rt, 1);
+    }
+    rt.touch(1, TouchPhase::Ended, x + 300.0, y, 0.3);
+    frames(&mut rt, 30);
+    assert_eq!(quoting(&mut rt), Some(602));
+
+    let mut rt = thread(code, PHONE);
+    let [x, ..] = rect(&rt, "body-602");
+    let [_, by, _, bh] = buttons(&rt)[0].rect;
+    let (x, y) = (x + 40.0, by + bh / 2.0);
+    rt.touch(1, TouchPhase::Started, x, y, 0.0);
+    frames(&mut rt, 45);
+    rt.touch(1, TouchPhase::Ended, x, y, 0.8);
+    frames(&mut rt, 2);
+    assert!(has(&rt, "menu-copy"), "the post's menu opens");
 }
 
 /// The eval channel holding thread 500, its root cut inside a code block.
