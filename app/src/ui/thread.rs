@@ -969,8 +969,13 @@ fn mark_seen(st: &mut State, id: u64) {
     let (uid, post, origin) = (t.uid, t.seen, t.origin.clone());
     let mark = if t.marked == 0 { t.opening_mark } else { 0 };
     t.marking = Some(post);
-    let work = move |fetch: &dyn crate::client::Fetch| client::seen(fetch, &origin, id, post, mark);
+    let version = st.last.recent_unread_version(&origin, id);
+    let from = origin.clone();
+    let work = move |fetch: &dyn crate::client::Fetch| client::seen(fetch, &from, id, post, mark);
     let started = super::run(st, work, move |st, answer, _| {
+        if answer.is_ok() && st.last.recent_unread_version(&origin, id) == version {
+            super::recent::written(st, &origin, id, Some((post, mark != 0)));
+        }
         let open = find_uid(st, id, uid).is_some();
         let t = if open { find_uid(st, id, uid) } else { super::places::kept_thread(st, id, uid) };
         let Some(t) = t else { return };
