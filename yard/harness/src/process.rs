@@ -52,7 +52,7 @@ pub(crate) fn attempt(
     };
     let mut parser = Parser::new(spec.resume.is_some()).opening(&spec.prompt, &spec.owner_messages);
     let mut command = Command::new(&spec.program);
-    crate::env::log_dropped(&crate::env::clean(Driver::Claude, &mut command));
+    crate::env::clean_for_job(Driver::Claude, &mut command);
     let spawned = handle.spawn(
         command
             .args(claude::argv(&spec.model, spec.effort.as_deref(), session))

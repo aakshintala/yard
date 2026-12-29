@@ -64,6 +64,14 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
     );
     let result = runner.result(&job).unwrap();
     assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
+    // What was left out is named in the job's own log; cargo sets `CARGO`
+    // for the tests, and no list has it.
+    let stderr = fs::read_to_string(setup.root.join(format!("state/{key}/stderr"))).unwrap();
+    assert!(
+        stderr.contains("environment variables not passed to the harness:")
+            && stderr.contains("CARGO,"),
+        "{stderr}"
+    );
     let prompt = setup.root.join(format!("state/{key}/prompt.md"));
     assert_eq!(fs::read_to_string(&prompt).unwrap(), spec.brief);
     let argv = fs::read_to_string(setup.bin("claude-1.argv")).unwrap();

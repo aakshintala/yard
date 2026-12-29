@@ -194,16 +194,6 @@ fn socket_in(env: &[(String, String)]) -> Result<PathBuf, String> {
 /// The hub builds every session's environment itself and takes nothing else
 /// of the job's.
 fn session_env(spec: &Spec) -> Vec<String> {
-    let mut left_out: Vec<String> = spec
-        .env
-        .iter()
-        .map(|(name, _)| name)
-        .filter(|name| !crate::env::FIBER_SESSION.contains(&name.as_str()))
-        .cloned()
-        .collect();
-    left_out.sort();
-    left_out.dedup();
-    crate::env::log_dropped(&left_out);
     crate::env::FIBER_SESSION
         .iter()
         .filter_map(|name| spec.env.iter().rev().find(|(k, _)| k == name))

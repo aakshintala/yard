@@ -197,6 +197,8 @@ fn the_finder_gets_its_sign_in_and_nothing_unlisted() {
             .env("MADE_UP_EXTRA_2733", "made-up-value")
             .env("ANTHROPIC_API_KEY", "claude-sign-in")
             .env("YARD_JOB", "7")
+            // Not a job's supervisor, so this names nothing to pass on.
+            .env("YARD_SET_ENV", "MADE_UP_EXTRA_2733")
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -214,7 +216,9 @@ fn the_finder_gets_its_sign_in_and_nothing_unlisted() {
     run(&program, None, &dir.0, "q").unwrap();
     let seen = std::fs::read_to_string(dir.0.join("observed")).unwrap();
     assert!(
-        !seen.contains("MADE_UP_EXTRA_2733"),
+        !seen
+            .lines()
+            .any(|line| line.starts_with("MADE_UP_EXTRA_2733=")),
         "the finder was given an unlisted name"
     );
     assert!(

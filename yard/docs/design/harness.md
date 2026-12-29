@@ -119,10 +119,12 @@ tool's skills. The values a launch sets directly (`Spec::env`) always pass.
 
 Fiber is different: yard starts no process for a session, and the hub builds
 the session's environment and signs it in. Yard sends only the short list
-`FIBER_SESSION`, so there is no Fiber sign-in variable.
+`FIBER_SESSION`, so there is no Fiber sign-in variable. What the hub adds from
+its own environment, yard neither limits nor tests.
 
-The job's log names what was left out, never a value. `yard find` and the
-`--version` call start the same way and log nothing. Check jobs have their own rule and use
+The job's `stderr` log names what was left out, never a value. `yard find` and
+the `--version` call start the same way and log nothing. `yard find` is not a
+job's supervisor, so it does not honour `YARD_SET_ENV`. Check jobs have their own rule and use
 none of this.
 
 **To add a name:** add it to the list in `harness/src/env.rs` it belongs to

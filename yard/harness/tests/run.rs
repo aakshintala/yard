@@ -620,10 +620,7 @@ fn each_process_harness_gets_its_sign_in_and_nothing_unlisted() {
             .env("SET_FOR_THIS_JOB", "yes")
             .output()
             .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        let log = String::from_utf8_lossy(&out.stderr);
-        assert!(log.contains(EXTRA), "{log}");
-        assert!(!log.contains("made-up-value"), "{log}");
+        assert!(out.status.success(), "the child failed");
         return;
     }
     for (driver, sign_in) in [
@@ -642,6 +639,7 @@ fn each_process_harness_gets_its_sign_in_and_nothing_unlisted() {
         spec.driver = driver;
         harness::run(&spec, &Handle::default(), &mut |_| {});
         let seen = std::fs::read_to_string(dir.join("observed")).unwrap();
+        assert!(harness::env::dropped(driver, &spec.env).contains(&EXTRA.to_string()));
         let has = |line: &str| seen.lines().any(|seen| seen == line);
         assert!(!seen.contains(EXTRA), "{driver:?}: unlisted name passed");
         assert!(!seen.contains("CARGO_REGISTRY_TOKEN"), "{driver:?}");

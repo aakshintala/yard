@@ -4,7 +4,6 @@
 //! passed on from the parent. Edit it to add a name.
 
 use crate::Driver;
-use std::ffi::OsString;
 use std::process::Command;
 
 /// The names the runner set on the supervisor for this job (the order's own,
@@ -129,32 +128,57 @@ fn listed(driver: Driver, name: &str) -> bool {
                     && !SECRETS.iter().any(|secret| name.contains(secret)))
 }
 
-/// Empty `command`'s environment and give it what `driver`'s list takes from
-/// this process's. Call it before setting anything else on the command.
-/// Returns the names left out, sorted, and never their values.
-pub fn clean(driver: Driver, command: &mut Command) -> Vec<String> {
-    let vars: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-    let set = std::env::var(SET_BY_YARD).unwrap_or_default();
-    let mut dropped = Vec::new();
-    command.env_clear();
-    for (name, value) in vars {
-        let known = name.to_string_lossy();
-        if listed(driver, &known) || set.split(',').any(|set| set == known) {
-            command.env(name, value);
-        } else {
-            dropped.push(known.into_owned());
-        }
-    }
-    dropped.sort();
-    dropped
+/// Whether a parent variable is passed on. `set_by_yard` is the value of
+/// [`SET_BY_YARD`] for a job yard started, else empty.
+fn passes(driver: Driver, name: &str, set_by_yard: &str) -> bool {
+    listed(driver, name) || set_by_yard.split(',').any(|set| set == name)
 }
 
-/// Say in the job's log which names [`clean`] left out.
-pub(crate) fn log_dropped(dropped: &[String]) {
-    if !dropped.is_empty() {
-        eprintln!(
-            "yard: environment variables not passed to the harness: {}",
-            dropped.join(", ")
-        );
-    }
+fn set_by_yard() -> String {
+    std::env::var(SET_BY_YARD).unwrap_or_default()
+}
+
+fn apply(driver: Driver, command: &mut Command, set_by_yard: &str) {
+    command.env_clear();
+    command.envs(
+        std::env::vars_os()
+            .filter(|(name, _)| passes(driver, &name.to_string_lossy(), set_by_yard)),
+    );
+}
+
+/// Empty `command`'s environment and give it what `driver`'s list takes from
+/// this process's. Call it before setting anything else on the command.
+/// [`SET_BY_YARD`] is not honoured: this is for a caller that is not a job's
+/// supervisor, whose environment yard did not build.
+pub fn clean(driver: Driver, command: &mut Command) {
+    apply(driver, command, "");
+}
+
+/// [`clean`] in a job's supervisor, where the runner's [`SET_BY_YARD`] names
+/// pass too.
+pub(crate) fn clean_for_job(driver: Driver, command: &mut Command) {
+    apply(driver, command, &set_by_yard());
+}
+
+/// The names a job of `driver` is not given, sorted and without values, for
+/// the job's log. `given` is what the launch sets itself (`Spec::env`). For
+/// Fiber they are those of `given` a session is not sent.
+pub fn dropped(driver: Driver, given: &[(String, String)]) -> Vec<String> {
+    let mut names: Vec<String> = if driver == Driver::Fiber {
+        given
+            .iter()
+            .map(|(name, _)| name.clone())
+            .filter(|name| !listed(driver, name))
+            .collect()
+    } else {
+        let set = set_by_yard();
+        std::env::vars_os()
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .filter(|name| !passes(driver, name, &set))
+            .filter(|name| given.iter().all(|(given, _)| given != name))
+            .collect()
+    };
+    names.sort();
+    names.dedup();
+    names
 }

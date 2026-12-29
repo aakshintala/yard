@@ -329,7 +329,7 @@ pub(crate) fn attempt(
     let mut parser = Parser::new(Some(id));
     let launched = spec.resume.as_deref();
     let mut command = Command::new(&spec.program);
-    crate::env::log_dropped(&crate::env::clean(Driver::Grok, &mut command));
+    crate::env::clean_for_job(Driver::Grok, &mut command);
     let spawned = handle.spawn(
         command
             .args(argv(&spec.model, session, &spec.cwd))

@@ -310,7 +310,7 @@ pub(crate) fn attempt(
     on: &mut dyn FnMut(&Event),
 ) -> Outcome {
     let mut login = Command::new(&spec.program);
-    crate::env::log_dropped(&crate::env::clean(crate::Driver::Antigravity, &mut login));
+    crate::env::clean_for_job(crate::Driver::Antigravity, &mut login);
     let login = handle.spawn(
         login
             .args(["login", "--status"])
@@ -375,7 +375,7 @@ pub(crate) fn attempt(
     }
     let mut parser = Parser::new();
     let mut command = Command::new(&spec.program);
-    crate::env::clean(crate::Driver::Antigravity, &mut command);
+    crate::env::clean_for_job(crate::Driver::Antigravity, &mut command);
     let child = handle.spawn(
         command
             .args(argv(
