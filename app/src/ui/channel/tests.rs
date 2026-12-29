@@ -2109,3 +2109,124 @@ fn the_box_edit_hook_is_none_with_no_channel_open() {
     let mut rt = crate::ui_tests::home_ready(crate::ui_tests::PHONE);
     assert!(edit(&mut rt.state).is_none());
 }
+
+/// The ids of the rows of 1 to 300 that are built.
+fn built(rt: &Runtime<State>) -> Vec<u64> {
+    rt.elements()
+        .iter()
+        .filter_map(|e| e.key.as_deref()?.strip_prefix("row-entry-")?.parse().ok())
+        .collect()
+}
+
+fn three_hundred() -> Runtime<State> {
+    let fake = Arc::new(Fake::console());
+    fake.serve(EVAL, many(300));
+    let mut rt = opened(&fake, PHONE, "channel-eval");
+    frames(&mut rt, 60);
+    assert_eq!(channel(&mut rt, |c| c.rows.len()), 300);
+    rt
+}
+
+fn frames(rt: &mut Runtime<State>, n: usize) {
+    for _ in 0..n {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn only_the_rows_near_the_screen_are_built_at_the_foot_and_scrolled_up() {
+    let mut rt = three_hundred();
+    let foot = built(&rt);
+    assert!(foot.len() < 40 && foot.contains(&300), "{foot:?}");
+    for _ in 0..40 {
+        rt.wheel(195.0, 400.0, 600.0);
+        frames(&mut rt, 4);
+    }
+    let up = built(&rt);
+    assert!(up.len() < 40 && up.iter().all(|id| *id < 280), "{up:?}");
+}
+
+#[test]
+fn the_step_button_goes_to_an_unread_thread_whose_row_is_not_built() {
+    let mut rt = three_hundred();
+    assert!(!built(&rt).contains(&1));
+    crate::ui_tests::tap(&mut rt, "new-replies");
+    frames(&mut rt, 90);
+    assert_eq!(channel(&mut rt, |c| c.stepped), Some(1));
+    let [_, y, _, h] = crate::ui_tests::element(&rt, "entry-1").unwrap().rect;
+    assert!(y >= 0.0 && y + h <= PHONE.1, "{y} {h}");
+}
+
+#[test]
+fn keyboard_moves_go_through_every_loaded_thread_in_order() {
+    let mut rt = three_hundred();
+    rt.set_full_keyboard_access(true);
+    let mut reached = Vec::new();
+    for _ in 0..320 {
+        rt.key(rune::KeyEvent {
+            key: Key::Tab,
+            mods: rune::Mods {
+                shift: true,
+                ..Default::default()
+            },
+        });
+        frames(&mut rt, 2);
+        let on = rt.elements().into_iter().find(|e| e.focused);
+        let id = on.and_then(|e| e.key?.strip_prefix("replies-")?.parse::<u64>().ok());
+        reached.extend(id);
+        if reached.last() == Some(&1) {
+            break;
+        }
+    }
+    assert_eq!(reached, (1..=300).rev().collect::<Vec<u64>>());
+}
+
+#[test]
+fn voiceover_scrolling_the_list_reaches_every_loaded_row() {
+    use rune::rune_a11y::{Action, ActionData, ScrollUnit};
+    let mut rt = three_hundred();
+    let mut reached = std::collections::BTreeSet::new();
+    for _ in 0..200 {
+        reached.extend(rt.accessibility_tree().nodes.iter().filter_map(|(_, n)| {
+            n.author_id()?
+                .strip_prefix("replies-")?
+                .parse::<u64>()
+                .ok()
+        }));
+        rt.accessibility_action(
+            "channel-list",
+            Action::ScrollUp,
+            Some(ActionData::ScrollUnit(ScrollUnit::Page)),
+        );
+        frames(&mut rt, 4);
+    }
+    assert_eq!(reached, (1..=300).collect());
+}
+
+#[test]
+fn an_older_page_lands_above_without_moving_what_is_on_screen() {
+    let fake = Arc::new(Fake::console());
+    serve_two_pages(&fake, &many(35));
+    let mut rt = opened(&fake, PHONE, "channel-eval");
+    frames(&mut rt, 30);
+    let top = |rt: &Runtime<State>, key: &str| crate::ui_tests::element(rt, key).map(|e| e.rect[1]);
+    let start = std::time::Instant::now();
+    // Up to the top, a frame at a time, noting where the oldest thread of the newest page is
+    // in the last frame before the older page lands.
+    let mut before = None;
+    let mut n = 0;
+    while channel(&mut rt, |c| c.rows.len()) < 35 {
+        before = top(&rt, "entry-6");
+        if n % 4 == 0 {
+            rt.wheel(195.0, 400.0, 600.0);
+        }
+        n += 1;
+        frames(&mut rt, 1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(start.elapsed().as_secs() < 20, "the top was never reached");
+    }
+    frames(&mut rt, 30);
+    let after = top(&rt, "entry-6");
+    let (before, after) = (before.expect("thread 6 was on screen"), after.expect("still is"));
+    assert!((after - before).abs() < 4.0, "{before} {after}");
+}

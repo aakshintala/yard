@@ -57,6 +57,20 @@ The app's own flags sit beside Rune's `--text-scale`; `app/src/flags.rs` reads t
 
 `scrolling` opens the listed channel with the most open threads, waits for its list to be laid out and its threads read, and glides it from its foot to its top and back every 5 seconds; a trip turns round only once every older page is read and the list is at its top. When that list is no taller than its view, it tries the next channel, longest first. When none is taller than its view, so no channel scrolls, it prints `yard-app: measuring scrolling: unavailable, no list scrolls` and exits 3 without measuring (D-763-2). The live step-4 run is t-826's (D-763-1).
 
+## How a channel draws its list
+
+A channel, a role's page and a Direct conversation build and lay out only the rows near the screen, however many are loaded (t-2224), through Rune's virtualised list, which takes rows of differing heights and stays at the foot. A row is a day line, a thread's entry or a message.
+
+- A jump (the unread pill's step, a link to a post, the place a page was left) names its row, built or not, and scrolls to it.
+- An older page lands above with what is on screen unmoved.
+- Only a row that is built and on screen is read: an entry after its second there, a Direct conversation's newest post once it is in view.
+- Tab and Shift-Tab go on from row to row through every loaded thread.
+- The accessibility tree holds the built rows. VoiceOver reaches the others by scrolling the list, which builds them. UNVERIFIED on a device: that VoiceOver's swipe past the last built row scrolls on by itself.
+
+Rejected: a plain column of every loaded row, whose cost per redraw grew with each page read; a list of our own.
+
+The thread view does not use it: it draws only the last 100 posts at first.
+
 ## Thread and post controls
 
 What each control does is `console-api.md`'s: The thread's bar, A post's actions and Quoting a part of a post. This section says how the app reaches them on each platform. The swipe's tray is Rune's `SwipeRow`, the long press and right click its context menu, and the post's menu Rune's `Menu`. The app builds only the swipe's gesture, below, since Rune's commits only past a share of the row's width.
