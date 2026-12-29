@@ -700,6 +700,25 @@ impl Store {
         Ok(placed)
     }
 
+    /// The running job named by `key`, only when it belongs to `ticket`.
+    pub(crate) fn running_job_named(
+        &self,
+        ticket: TicketId,
+        key: &str,
+    ) -> Result<Option<Job>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {JOB_COLUMNS} FROM jobs JOIN runs ON runs.id = jobs.run_id
+                      WHERE jobs.key = ?1 AND runs.ticket_id = ?2 AND jobs.state IS NULL"
+                ),
+                params![key, ticket.0],
+                job_from,
+            )
+            .optional()?)
+    }
+
     /// The ticket's jobs that have not ended, of any kind and run, oldest first.
     pub fn unfinished_jobs(&self, ticket: TicketId) -> Result<Vec<Job>, StoreError> {
         let mut statement = self.conn.prepare(&format!(

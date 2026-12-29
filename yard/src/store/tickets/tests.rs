@@ -938,6 +938,21 @@ fn urgency_and_a_red_main_fix_still_go_before_a_started_ticket() {
         .set_fixes_main(fix, true, "surveyor", Some("main fails"))
         .unwrap();
     assert_eq!(ready_in(&store), vec![fix, pressing, started]);
+    let effective = store.effective_priority(fix).unwrap();
+    assert_eq!(effective.level, Priority::Urgent);
+    assert_eq!(
+        effective.fixes_main_at,
+        store.ticket(fix).unwrap().fixes_main_at
+    );
+    assert_eq!(effective.from, None);
+    store
+        .record_main(&store.ticket(fix).unwrap().repo, false)
+        .unwrap();
+    let effective = store.effective_priority(fix).unwrap();
+    assert_eq!(
+        (effective.level, effective.fixes_main_at),
+        (Priority::Normal, None)
+    );
 }
 
 #[test]
