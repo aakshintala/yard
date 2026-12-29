@@ -499,9 +499,10 @@ impl Conductor<'_> {
                 None => None,
             };
             Some(context.unwrap_or_else(|| "the repair job failed".to_string()))
-        } else if self.git.changed(worktree)? {
-            Some("the repair left uncommitted changes".to_string())
         } else {
+            // Read dirtiness now, but judge it only after validating the merge.
+            // Cleanup may remove unchanged yard-owned copies, never job edits.
+            let changed = self.git.changed(worktree)?;
             let mut commit = self.git.current_head(worktree)?;
             // A pass that stopped after yard's renumber commit and before
             // the record of it left that commit as the head: the job's own
@@ -523,6 +524,7 @@ impl Conductor<'_> {
                 _ => self.git.conflict_markers(worktree, &text)?,
             };
             match merged {
+                None if changed => Some("the repair left uncommitted changes".to_string()),
                 None => Some(format!(
                     "the repair made no merge commit: the head {commit} is not a merge commit \
                      of {head} and {main} or a later main, followed only by commits or \
@@ -532,6 +534,18 @@ impl Conductor<'_> {
                     "the repair left conflict markers in {}",
                     markers.join(", ")
                 )),
+                Some(_)
+                    if {
+                        if changed {
+                            self.git.set_aside_saved_copies(worktree)?;
+                            self.git.changed(worktree)?
+                        } else {
+                            false
+                        }
+                    } =>
+                {
+                    Some("the repair left uncommitted changes".to_string())
+                }
                 Some((merge, merged, multiple_merges)) => {
                     // Measured on the job's merge and its commits after it,
                     // before yard's renumber of the branch's migrations

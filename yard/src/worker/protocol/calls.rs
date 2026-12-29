@@ -198,6 +198,9 @@ pub enum GitCall {
         repo: String,
         branch: String,
     },
+    SetAsideSavedCopies {
+        worktree: Worktree,
+    },
     Changed {
         worktree: Worktree,
     },
@@ -485,7 +488,8 @@ impl GitCall {
     /// The worktree the call works in, for the calls that take one.
     pub(crate) fn worktree(&self) -> Option<&Worktree> {
         match self {
-            GitCall::Changed { worktree }
+            GitCall::SetAsideSavedCopies { worktree }
+            | GitCall::Changed { worktree }
             | GitCall::Commit { worktree, .. }
             | GitCall::CommitPatch { worktree, .. }
             | GitCall::CurrentHead { worktree }
