@@ -101,6 +101,9 @@ Today the individual-read tests above retain their existing bounds. `yard/src/se
 
 The dispatcher fixture waits for each due fake main-CI read inside the measured tick, so thread scheduling cannot decide whether its fresh-answer queries count; its session-events case also compares two identical baselines. The closed-ticket tick fixture includes completed closes; the saved-ref cleanup's first run after startup still scans closed tickets, while later ticks read only the newly due window and retry failed deletes (D-2434-3). The spend brake's `repo_spends` still scans its repo's tickets for merged ones and has a separate fix ticket.
 
+The ended-jobs fixture uses check jobs: indexes restrict slot cleanup, live helpers and pending edits to their candidates, seek old outputs by end time, and exclude check jobs from the model-cost read (t-2436). Old outputs due for deletion and model jobs returned for cost calculations still contribute work.
+
+
 Search is the one exception (D-1324-1): its SQL work may grow with the number of matches, and nothing else may. Ten times the closed history adds no statements, whether or not it matches the query, and no more than 20% to the SQL work when it does not match. Only the page's threads are loaded (20, and the one that says there is a next page). Matching and ordering run in SQL over ids, titles and latest activity, never by loading a thread's replies to sort them. No ranking table or index of rankings is kept. What makes it so:
 
 - `live_roots` (migration `202612210501_topic_badges`) holds a superset of the roots `live_topics` can list: open, standing, reacted to or subscribed, kept by triggers on `topic_roots`, `posts`, `subscriptions`, `reactions` and standing topics. A read starts from it and still applies the exact test to each row; a root the test drops is pruned.
