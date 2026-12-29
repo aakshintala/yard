@@ -1,5 +1,14 @@
 use super::*;
 
+#[test]
+fn start_hold_accepts_a_reason() {
+    let world = World::new("start-hold-reason");
+    world.new_ticket("First", &[]);
+    world
+        .yard(&["ticket", "hold", "t-1", "--sighting", "--why", "waiting"])
+        .unwrap();
+}
+
 /// `unpark --note` records one `role` decision and one `unparked`; the
 /// next build brief and the PR it opens carry the note.
 #[test]
@@ -1039,8 +1048,29 @@ fn labels_milestones_holds_and_diagnose_first_are_set_shown_and_filtered() {
     ];
     let said = format!("{:?}", world.yard(&day));
     assert!(said.contains("not a one-shot trigger"), "{said}");
-    let bad = ["ticket", "hold", "t-1", "--why", "x", "--sighting"];
-    assert!(matches!(world.yard(&bad), Err(CliError::Usage(_))));
+    // A start hold takes its reason; the store test `start_hold_keeps_its_reason`
+    // reads back what is recorded.
+    world
+        .yard(&[
+            "ticket",
+            "hold",
+            "t-1",
+            "--why",
+            "waiting on a sighting",
+            "--sighting",
+        ])
+        .unwrap();
+    // A reason goes with a hold being set, so --clear with --why is refused.
+    let clear = [
+        "ticket",
+        "hold",
+        "t-1",
+        "--clear",
+        "--why",
+        "x",
+        "--sighting",
+    ];
+    assert!(matches!(world.yard(&clear), Err(CliError::Usage(_))));
 }
 
 #[test]
@@ -3691,4 +3721,20 @@ fn a_pass_goes_on_to_the_fix_when_a_placement_supersedes_its_check() {
         let found = record.iter().any(|event| event.name == name);
         assert!(!found, "{name}: {}", ran.text);
     }
+}
+
+/// `--until ticket:<n>:closed` is a wait on another ticket, not a day: the
+/// refusal names the command that makes this ticket wait for it.
+#[test]
+fn start_hold_until_a_ticket_closes_names_the_block_command() {
+    let world = World::new("hold-until-ticket");
+    world.new_ticket("First", &[]);
+    world.new_ticket("Second", &[]);
+    let error = world
+        .yard(&["ticket", "hold", "t-1", "--until", "ticket:2:closed"])
+        .err()
+        .unwrap();
+    assert!(matches!(error, CliError::Usage(_)), "{error:?}");
+    let text = error.to_string();
+    assert!(text.contains("yard ticket block t-1 --by t-2"), "{text}");
 }
