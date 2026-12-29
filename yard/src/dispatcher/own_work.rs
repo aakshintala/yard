@@ -104,12 +104,15 @@ pub(super) fn has_own_work(
         if active.contains(&id) || jobs.contains(&id) {
             return Ok(true);
         }
+        if !serves(config, shared, host, &other.repo) || shared.lock().launch_paused(&other.repo) {
+            continue;
+        }
         // A completed job waiting only for CI or merge is not work for the
         // host. A ready, unclaimed ticket may still carry that wait row.
         if let Some(wait) = store.open_wait(id)?
             && matches!(
                 wait.reason.as_str(),
-                "ci" | "ci_queued" | "merge" | "merge_lock"
+                "ci" | "ci_queued" | "merge" | "merge_lock" | "main_red"
             )
         {
             continue;

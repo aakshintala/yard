@@ -58,6 +58,7 @@ fn excluded_own_work_does_not_keep_ordinary_work_off() {
         "ci_queued",
         "merge",
         "merge_lock",
+        "main_red",
         "low",
     ] {
         let rig = waiting_rig("own-excluded");
@@ -89,6 +90,7 @@ fn excluded_own_work_does_not_keep_ordinary_work_off() {
                     "ci" => Reason::Ci,
                     "ci_queued" => Reason::CiQueued,
                     "merge" => Reason::Merge,
+                    "main_red" => Reason::MainRed,
                     _ => Reason::MergeLock,
                 };
                 rig.store
@@ -351,6 +353,71 @@ fn persisted_remote_host_check_waits_keep_ordinary_work_off() {
             .append_event(check.id, "parked", &serde_json::json!({}))
             .unwrap();
         assert_eq!(rig.place(&plain), Ok("mac".to_string()));
+    }
+}
+
+#[test]
+fn unavailable_repo_work_does_not_leave_a_lane_idle() {
+    for paused in [false, true] {
+        for labelled in [false, true] {
+            let mut rig = waiting_rig("own-unavailable-repo");
+            let other_repo = "example/other";
+            rig.config
+                .repos
+                .insert(other_repo.to_string(), rig.config.repos[&rig.repo].clone());
+            if paused {
+                rig.shared
+                    .workers
+                    .get("mac")
+                    .unwrap()
+                    .receive(Message::Capacity {
+                        lanes: Some(1),
+                        builds: Some(1),
+                        jobs: None,
+                        repos: vec![rig.repo.clone(), other_repo.to_string()],
+                        only_marked: false,
+                        refuse_harness: Vec::new(),
+                        check_env: Vec::new(),
+                        test_threads: None,
+                        os: Some("mac".to_string()),
+                        split: false,
+                    });
+                rig.shared.lock().paused_repos.insert(
+                    other_repo.to_string(),
+                    crate::store::Pause {
+                        by: "owner".into(),
+                        reason: None,
+                        since: Timestamp(1_000_000),
+                    },
+                );
+            }
+            rig.fill("rh2");
+            let plain = rig.ticket(&[]);
+            let mut new = new_ticket("other", &[]);
+            new.repo = other_repo.to_string();
+            let own = rig.store.new_ticket(&new).unwrap();
+            if labelled {
+                rig.store.label(own.id, LABEL, false).unwrap();
+            } else {
+                rig.store
+                    .set_host_mark(own.id, Some("mac"), "owner")
+                    .unwrap();
+            }
+            assert_eq!(
+                rig.place(&plain),
+                Ok("mac".to_string()),
+                "paused={paused} labelled={labelled}"
+            );
+            let slots = rig.shared.slots("mac");
+            slots.set_cap(1);
+            let need = crate::service::gate::Need::of(&rig.config, other_repo, own.id);
+            slots.take("running-other", Duration::ZERO, &need).unwrap();
+            assert_eq!(
+                rig.place(&plain).unwrap_err().reason(),
+                Reason::Host,
+                "running work still counts"
+            );
+        }
     }
 }
 
