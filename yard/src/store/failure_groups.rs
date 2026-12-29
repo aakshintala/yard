@@ -382,6 +382,21 @@ mod tests {
     }
 
     #[test]
+    fn sightings_before_flake_fix_merge_do_not_alert() {
+        let (store, clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        let flake = ticket(&store, "Flaky test: t::flaky", &[]).id;
+        seen(&store, a, "t::flaky");
+        seen(&store, b, "t::flaky");
+        clock.advance(Duration::from_secs(60));
+        store.append_event(flake, "merge.done", &json!({"pr": 1, "commit": "fix"})).unwrap();
+        store.close(flake).unwrap();
+        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+        assert!(posts.is_empty(), "{posts:?}");
+    }
+
+    #[test]
     fn shared_failures_on_same_tickets_raise_one_alert() {
         let (store, _clock) = store();
         let a = ticket(&store, "a", &[]).id;
