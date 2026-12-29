@@ -133,6 +133,15 @@ fn workers_deadline_keeps_a_reconnected_fallback_but_undoes_a_missing_host() {
             }
             if mode == "timeout" {
                 clock.advance(Duration::from_secs(300));
+                // Enforce the deadline while the verifier is still blocked;
+                // releasing first would race a legitimately ready result.
+                engine
+                    .workers(&store, &config, &store.deploy().unwrap().unwrap())
+                    .unwrap();
+                assert_eq!(
+                    store.deploy().unwrap().unwrap().ending,
+                    Some(DeployEnding::Undo)
+                );
             }
             release.send(()).unwrap();
             let limit = std::time::Instant::now() + Duration::from_secs(5);

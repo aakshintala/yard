@@ -108,22 +108,21 @@ impl Task {
         })
     }
 
-    /// Deadline wins even over a result delivered after it. Never joins a slow
-    /// task: undo must reach the helper within the workers step's deadline.
+    /// Consume a ready result before enforcing the deadline, just as a host
+    /// already back is accepted on a late engine turn. Never joins a slow task.
     pub fn poll(&mut self, database: &Path, expired: bool) -> Option<bool> {
         if self.result.is_some() {
             return self.result;
         }
-        let result = if expired {
-            self.cancelled.store(true, Ordering::Release);
-            Err("did not finish within the workers deadline".to_string())
-        } else {
-            match self.receive.try_recv() {
-                Ok(result) => result,
-                Err(mpsc::TryRecvError::Empty) => return None,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    Err("verification stopped without a result".to_string())
-                }
+        let result = match self.receive.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) if expired => {
+                self.cancelled.store(true, Ordering::Release);
+                Err("did not finish within the workers deadline".to_string())
+            }
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err("verification stopped without a result".to_string())
             }
         };
         let passed = result.is_ok();
@@ -143,5 +142,51 @@ impl Task {
             }
         });
         self.result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A late engine turn must not undo a build whose verification has
+    /// already passed, nor turn an actual failure into a timeout report.
+    #[test]
+    fn ready_result_is_reported_even_when_first_polled_after_deadline() {
+        let dir = crate::testing::TempDir::new("deploy-verification", "ready-at-deadline");
+        let database = dir.path().join("yard.db");
+        for (result, expected, state) in [
+            (
+                Ok(Report {
+                    checked: 7,
+                    rebuilt: vec!["t-42".to_string()],
+                }),
+                true,
+                ResultState::Passed(Report {
+                    checked: 7,
+                    rebuilt: vec!["t-42".to_string()],
+                }),
+            ),
+            (
+                Err("t-42 still differs".to_string()),
+                false,
+                ResultState::Failed {
+                    reason: "t-42 still differs".to_string(),
+                },
+            ),
+        ] {
+            let (send, receive) = mpsc::channel();
+            let mut task = Task {
+                deploy: 1,
+                receive,
+                cancelled: Arc::new(AtomicBool::new(false)),
+                result: None,
+            };
+            // Queue completion before the first poll, with no scheduling race.
+            send.send(result).unwrap();
+            assert_eq!(task.poll(&database, true), Some(expected));
+            assert_eq!(read(&database, 1).unwrap(), Some(state));
+            assert!(!task.cancelled.load(Ordering::Acquire));
+        }
     }
 }
