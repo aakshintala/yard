@@ -51,10 +51,11 @@ fn ticket_of(rig: &Rig, title: &str, repo: &str, kind: TicketKind) -> TicketId {
 fn works(rig: &Rig, id: TicketId) -> (std::sync::mpsc::Receiver<()>, Sender<()>) {
     let (at_work, seen) = channel();
     let (end, ended) = channel::<()>();
+    let config = rig.config.clone();
     rig.work(id, move |store, shared| {
-        take_lane_back(store, shared, id).unwrap();
+        take_lane_back(store, &config, shared, id).unwrap();
         // A second call does nothing.
-        take_lane_back(store, shared, id).unwrap();
+        take_lane_back(store, &config, shared, id).unwrap();
         at_work.send(()).unwrap();
         let _ = ended.recv();
     });
@@ -237,10 +238,11 @@ fn new_work_waits_for_a_pass_of_a_ticket_without_a_lane_to_return() {
 
         rig.advance(RETRY);
         let (go, gone) = channel::<()>();
+        let config = rig.config.clone();
         rig.work(id, move |store, shared| {
             let _ = gone.recv();
             if goes_on {
-                take_lane_back(store, shared, id).unwrap();
+                take_lane_back(store, &config, shared, id).unwrap();
             }
         });
         let started = rig.dispatcher.tick().unwrap();

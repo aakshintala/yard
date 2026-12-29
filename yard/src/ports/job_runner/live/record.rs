@@ -213,11 +213,15 @@ pub(crate) fn job_log(state: &Path, log: &str) -> io::Result<PathBuf> {
 /// job dirs. `yardd` never opens a path a worker could have named: a log
 /// anywhere else, such as a key or the store, is not read. Before them, each
 /// failed scan's own lines, which other checks' output may follow (t-1531).
-pub(super) fn check_output(state: &Path, log: &str) -> String {
+pub(super) fn check_output(
+    state: &Path,
+    log: &str,
+    redactor: &super::super::output::Redactor,
+) -> String {
     job_log(state, log)
         .and_then(|log| fs::read(&log))
         .map(|bytes| {
-            let text = String::from_utf8_lossy(&bytes);
+            let text = redactor.text(&String::from_utf8_lossy(&bytes));
             let lines: Vec<&str> = text.lines().collect();
             let tail = lines[lines.len().saturating_sub(REPAIR_LINES)..].join("\n");
             let scans: String = failed_scans(&text)

@@ -189,6 +189,12 @@ pub struct CardArgs {
 pub enum PageCommand {
     /// Validate a page and print its text form without running queries.
     Check { file: PathBuf },
+    /// Fill a checked page with current figures, without storing it.
+    Fill {
+        file: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -613,9 +619,9 @@ pub enum SlotCommand {
     /// gone.
     Run {
         /// The job it runs for, by the key it was started under. Default:
-        /// `YARD_JOB`.
+        /// `YARD_JOB`, then the Fiber session's job file.
         #[arg(long, env = "YARD_JOB")]
-        job: String,
+        job: Option<String>,
         /// Give up, exit 75 and say to run it again, past this many seconds
         /// waiting before the command starts; 0: no cap (repos.md section 3).
         #[arg(long, env = "CARGO_SLOT_MAX_WAIT", default_value_t = super::slot_run::MAX_WAIT_SECS)]
@@ -929,9 +935,17 @@ pub enum CommitmentCommand {
         /// UTC), in:<n>m, in:<n>h, in:<n>d (stored as at:...Z). With --repeat:
         /// ticket:*:new, ticket:*:closed, ticket:*:merged,
         /// ticket:*:parked[:<reason>], post:<kind> (not post:due),
-        /// every:<n>h or every:<n>d.
+        /// every:<n>h or every:<n>d. count:<n>, with --query, once or with
+        /// --repeat: waits for a number to reach n (registered and listed;
+        /// not checked yet).
         #[arg(long)]
         when: String,
+        /// For count:<n> only: one SELECT of one whole number (NULL is 0),
+        /// reading what `yard query` lets the role read, in at most 1
+        /// second. At most 10 open count: ones per role.
+        #[arg(long)]
+        #[serde(default)]
+        query: Option<String>,
         /// What to do when it fires, at most 400 bytes.
         #[arg(long)]
         then: String,

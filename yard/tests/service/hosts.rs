@@ -157,7 +157,7 @@ fn a_ready_ticket_goes_to_the_connected_host_with_free_lanes() {
     assert_eq!(hosts[0]["in_process"], true);
     assert_eq!(
         hosts[0]["lanes"],
-        json!({"in_use": 1, "cap": 1, "waiting": 1, "released": 0})
+        json!({"in_use": 1, "cap": 1, "waiting": 1, "released": 0, "at_merge": 0})
     );
     assert_eq!(hosts[1]["name"], "far-host");
     assert_eq!(hosts[1]["connected"], true);
@@ -165,7 +165,7 @@ fn a_ready_ticket_goes_to_the_connected_host_with_free_lanes() {
     assert_eq!(hosts[1]["down_since"], json!(null));
     assert_eq!(
         hosts[1]["lanes"],
-        json!({"in_use": 1, "cap": 1, "waiting": 1, "released": 0})
+        json!({"in_use": 1, "cap": 1, "waiting": 1, "released": 0, "at_merge": 0})
     );
     assert_eq!(hosts[1]["builds"], json!({"in_use": 0, "cap": 1}));
 }

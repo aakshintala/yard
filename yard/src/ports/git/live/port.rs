@@ -607,6 +607,22 @@ impl Git for LiveGit {
         if let Some((work, before)) = self.unfinished_over_work(path)? {
             return self.finish_over_work(worktree, &work, &before);
         }
+        // A parked repair can leave its merge open when its work could not
+        // be saved. Resume it without touching either the index or its files.
+        // Paths are deliberately empty: even a resolved generated file can
+        // contain unsaved work, so it must not be taken from main again.
+        let args = ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"];
+        let merging = self.run(path, &args)?;
+        match merging.code {
+            Some(0) => {
+                return Ok(MergeMain::Conflict {
+                    main: CommitSha(merging.stdout.trim().to_string()),
+                    paths: Vec::new(),
+                });
+            }
+            Some(1) => {}
+            _ => return Err(merging.failure(&args)),
+        }
         match self.merge_fetched(path) {
             Err(blocked @ PortError::MergeBlocked { .. }) => {
                 self.merge_over_work(worktree, blocked)

@@ -468,6 +468,186 @@ fn a_passed_rerun_on_a_head_lacking_the_flake_fix_does_not_reopen_it() {
 }
 
 #[test]
+fn an_owed_flake_rerun_already_green_goes_on() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world
+        .code_host
+        .answer_next_rerun(yard::ports::github::Rerun::NotYet);
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::Fix,
+            ..
+        }
+    ));
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Passed, 3),
+        )
+        .unwrap();
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+}
+
+#[test]
+fn an_unavailable_flake_rerun_waits_for_pending_then_parks_a_failed_check() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world
+        .code_host
+        .answer_next_rerun(yard::ports::github::Rerun::NotYet);
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::Fix,
+            ..
+        }
+    ));
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Pending, 3),
+        )
+        .unwrap();
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::WaitCi,
+            ..
+        }
+    ));
+    let mut failed = failing("c1", &["external/status"], 3);
+    failed.checks[0].run = None;
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
+    let Outcome::Park(park) = world.run(ticket).outcome else {
+        panic!("expected ci_failed park")
+    };
+    assert_eq!(park.reason, ParkReason::CiFailed);
+    assert!(park.seen.contains("external/status"), "{}", park.seen);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+    assert_eq!(payloads(&world, ticket, "fix_ci.flake").len(), 1);
+}
+
+#[test]
+fn an_owed_flake_with_only_a_failed_status_parks_without_a_new_fix() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world
+        .code_host
+        .answer_next_rerun(yard::ports::github::Rerun::NotYet);
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::Fix,
+            ..
+        }
+    ));
+    let mut failed = failing("c1", &["external/status"], 3);
+    failed.checks[0].run = None;
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
+    let Outcome::Park(park) = world.run(ticket).outcome else {
+        panic!("expected ci_failed park")
+    };
+    assert_eq!(park.reason, ParkReason::CiFailed);
+    assert!(park.seen.contains("external/status"));
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+}
+
+#[test]
+fn an_owed_flake_with_a_missing_verdict_report_parks_on_yard_ci() {
+    use yard::ports::github::{CommitRun, RunAttempt};
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world
+        .code_host
+        .answer_next_rerun(yard::ports::github::Rerun::NotYet);
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::Fix,
+            ..
+        }
+    ));
+    super::ci_verdict::main_at(&world, "main", 9, &[]);
+    let run = RunAttempt { run: 1, attempt: 3 };
+    world.code_host.put_commit_run(
+        "c1",
+        CommitRun {
+            workflow: "yard".into(),
+            run,
+            event: "pull_request".into(),
+            status: "completed".into(),
+            conclusion: Some("success".into()),
+        },
+    );
+    world
+        .code_host
+        .set_run_jobs(run, &[("test (linux)", "success")]);
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Passed, 3),
+        )
+        .unwrap();
+    let Outcome::Park(park) = super::ci_verdict::verdict_conductor(&world)
+        .run(ticket)
+        .unwrap()
+        .outcome
+    else {
+        panic!("expected ci_failed park");
+    };
+    assert_eq!(park.reason, ParkReason::CiFailed);
+    assert!(park.seen.contains("yard/ci"), "{}", park.seen);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+}
+
+#[test]
+fn an_unavailable_flake_rerun_then_a_failed_actions_run_starts_a_new_fix() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world
+        .code_host
+        .answer_next_rerun(yard::ports::github::Rerun::NotYet);
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::Fix,
+            ..
+        }
+    ));
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Pending, 3),
+        )
+        .unwrap();
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::WaitCi,
+            ..
+        }
+    ));
+    world
+        .code_host
+        .set_pr(PrNumber(1), failing("c1", &["ci"], 3))
+        .unwrap();
+    world.run(ticket);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 2);
+}
+
+#[test]
 fn a_suspected_flake_reruns_once_and_a_pass_records_flake_seen() {
     let world = World::new();
     world.code_host.set_failed_tests(&sha("c1"), &[FLAKY]);
@@ -1723,7 +1903,7 @@ fn a_ci_fix_on_a_waiting_review_fix_is_judged_by_one_verify() {
         format!("`git diff c1..{}`", head.as_str().unwrap()),
         format!("`git diff {fixed}..{}`", head.as_str().unwrap()),
         "## The CI fix".to_string(),
-        "on that fix's lines, deleted ones included".to_string(),
+        "on a check repair or CI fix's lines, deleted ones included".to_string(),
     ] {
         assert!(brief.contains(&part), "{part}: {brief}");
     }
