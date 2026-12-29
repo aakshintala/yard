@@ -267,7 +267,7 @@ pub(crate) fn running(
         "title": read.ticket.title,
         "group": group(store, &read.ticket)?,
         "step": doing(&read),
-        "host": host,
+        "host": crate::config::shown_host(host),
         "since": since.0,
         "stuck": stuck,
     }))

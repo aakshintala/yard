@@ -585,7 +585,8 @@ impl Server {
             "{on}: lanes {}, builds {}, jobs {}",
             asked.lanes,
             asked.builds,
-            count(job_caps.asked)
+            count(job_caps.asked),
+            on = crate::config::shown_host(on)
         );
         if effective != asked || job_caps.cap != job_caps.asked {
             text.push_str(&format!(
@@ -965,7 +966,11 @@ impl Server {
             None => Vec::new(),
         };
         if let Some(host) = placed {
-            notes.push(format!("job {} is placed on {host}", helper.id.0));
+            notes.push(format!(
+                "job {} is placed on {host}",
+                helper.id.0,
+                host = crate::config::shown_host(&host)
+            ));
         }
         Ok(Output {
             value: serde_json::to_value(&helper)?,
@@ -1249,7 +1254,10 @@ impl Server {
             super::super::hosts::forget(&store, &self.config.get(), &self.shared, host, by, now)
                 .map_err(|reason| CliError::Service(format!("host forget {host}: {reason}")))?;
         let text = match parked.is_empty() {
-            true => format!("{host} forgotten; no open ticket was placed on it"),
+            true => format!(
+                "{host} forgotten; no open ticket was placed on it",
+                host = crate::config::shown_host(host)
+            ),
             false => parked
                 .iter()
                 .map(|id| format!("{id} parked: host_lost"))
@@ -1405,7 +1413,11 @@ impl Server {
         let (row, text) = match (host, moving) {
             (Some(host), Some(from)) => {
                 let row = store.move_placement(id, &from, host, by, from_branch)?;
-                let text = format!("{id} moved from {from} to {host} by {by}");
+                let text = format!(
+                    "{id} moved from {from} to {host} by {by}",
+                    from = crate::config::shown_host(&from),
+                    host = crate::config::shown_host(host)
+                );
                 (row, text)
             }
             (Some(host), None) => {

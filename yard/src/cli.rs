@@ -429,7 +429,13 @@ pub(crate) fn host_resume(
     let ended = store.resume_dispatch(host, step, by)?;
     let text = ended
         .iter()
-        .map(|stop| format!("{} resumed on {host}", stop.step()))
+        .map(|stop| {
+            format!(
+                "{} resumed on {host}",
+                stop.step(),
+                host = crate::config::shown_host(host)
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n");
     Output::new(json!({ "host": host, "resumed": ended, "by": by }), text)

@@ -467,15 +467,25 @@ pub(crate) fn clear_cache(
         })
         .map_err(|builds| {
             CliError::Service(format!(
-                "{builds} build(s) of {repo} hold a slot on {host}: clear its cache when they end"
+                "{builds} build(s) of {repo} hold a slot on {host}: clear its cache when they end",
+                host = crate::config::shown_host(host)
             ))
         })?
         .map_err(|error| {
-            CliError::Service(format!("removing {repo}'s cache on {host}: {error}"))
+            CliError::Service(format!(
+                "removing {repo}'s cache on {host}: {error}",
+                host = crate::config::shown_host(host)
+            ))
         })?;
     let text = match removed {
-        true => format!("cleared {repo}'s cache on {host}"),
-        false => format!("{repo} has no cache on {host}"),
+        true => format!(
+            "cleared {repo}'s cache on {host}",
+            host = crate::config::shown_host(host)
+        ),
+        false => format!(
+            "{repo} has no cache on {host}",
+            host = crate::config::shown_host(host)
+        ),
     };
     Ok(output(
         json!({ "repo": repo, "host": host, "removed": removed }),
@@ -485,10 +495,12 @@ pub(crate) fn clear_cache(
 
 /// One cache call on `host`'s worker; the reply's value.
 fn on_worker(shared: &Shared, host: &str, call: CacheCall) -> Result<serde_json::Value, String> {
-    let connection = shared
-        .workers
-        .get(host)
-        .ok_or_else(|| format!("{host}'s worker is not connected"))?;
+    let connection = shared.workers.get(host).ok_or_else(|| {
+        format!(
+            "{host}'s worker is not connected",
+            host = crate::config::shown_host(host)
+        )
+    })?;
     call_worker(&connection, call)
 }
 

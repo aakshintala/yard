@@ -96,10 +96,13 @@ pub enum PortError {
     },
     /// The host's worker is not connected, or its connection dropped under
     /// the call. The caller can try the pass again once it reconnects.
-    #[error("the worker for {host} is not connected")]
+    #[error("the worker for {} is not connected", crate::config::shown_host(.host))]
     HostDown { host: String },
     /// `[tools]` is set and the host's worker has no tools version yet: a
     /// job would start unpinned. The caller waits for a deploy.
-    #[error("no tools version is installed on {host} yet: run `yard tools deploy <sha>`")]
+    #[error(
+        "no tools version is installed on {} yet: run `yard tools deploy <sha>`",
+        crate::config::shown_host(.host)
+    )]
     NoTools { host: String },
 }

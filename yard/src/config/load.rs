@@ -1286,6 +1286,13 @@ impl Config {
         }
         for (name, host) in &config.hosts {
             check_reserve(name, host, &config.repos).map_err(serde::de::Error::custom)?;
+            if let Some(shown) = &host.display_name
+                && (shown.trim().is_empty() || shown.chars().any(char::is_control))
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "[hosts.{name}] display_name is one line of text, not empty"
+                )));
+            }
         }
         if config.service.worker_listen.is_none()
             && let Some((name, _)) = config
@@ -1510,6 +1517,7 @@ impl Config {
             }
         }
         config.limits.check().map_err(serde::de::Error::custom)?;
+        super::host_names::load(&config.hosts);
         Ok(config)
     }
 

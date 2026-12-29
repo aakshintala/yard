@@ -213,7 +213,8 @@ impl Store {
                  failed there before any model turn, with the same error: {error}\n\n\
                  Tickets at that step wait (`dispatch_stopped`), hold no lane and may be \
                  placed on another host. Other steps and hosts run on. Fix the cause, then \
-                 `yard host resume {host} {node}:{model}`."
+                 `yard host resume {host} {node}:{model}`.",
+                host = crate::config::shown_host(host)
             );
             let post = self.new_post(&NewPost {
                 sender: "yardd".to_string(),

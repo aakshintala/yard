@@ -301,7 +301,11 @@ pub enum ConductorError {
         path: String,
         source: std::io::Error,
     },
-    #[error("ticket {ticket} is placed on {placed}, not {host}: a lapsed claim does not move it")]
+    #[error(
+        "ticket {ticket} is placed on {}, not {}: a lapsed claim does not move it",
+        crate::config::shown_host(.placed),
+        crate::config::shown_host(.host)
+    )]
     PlacedElsewhere {
         ticket: TicketId,
         placed: String,

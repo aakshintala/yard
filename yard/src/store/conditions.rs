@@ -181,7 +181,8 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
             ),
             Some((host, limit)) => format!(
                 "{host} has been past its {limit} floor for {minutes} minutes, \
-                 taking no ticket and starting no build; {tickets} tickets wait on it."
+                 taking no ticket and starting no build; {tickets} tickets wait on it.",
+                host = crate::config::shown_host(host)
             ),
             None => format!(
                 "The worker for {what} has not been connected for {minutes} minutes; \
@@ -268,9 +269,15 @@ fn clearing_note(name: &str, minutes: i64) -> String {
         "github" => format!("The GitHub outage on {what}"),
         "host" => match what.rsplit_once(':') {
             Some((host, "harness")) => {
-                format!("Every ticket marked for {host} has a harness entry it can run: the wait")
+                format!(
+                    "Every ticket marked for {host} has a harness entry it can run: the wait",
+                    host = crate::config::shown_host(host)
+                )
             }
-            Some((host, limit)) => format!("{host} is back within its {limit} floor: the wait"),
+            Some((host, limit)) => format!(
+                "{host} is back within its {limit} floor: the wait",
+                host = crate::config::shown_host(host)
+            ),
             None => format!("The worker for {what} is connected again: its absence"),
         },
         "main" => format!("Main of {what} is green again: the red main"),

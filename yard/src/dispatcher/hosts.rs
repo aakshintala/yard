@@ -209,7 +209,10 @@ pub fn mark_refusal(
     ticket: &Ticket,
 ) -> Option<String> {
     if !config.hosts.contains_key(host) {
-        return Some(format!("host {host} is not in yardd's [hosts]"));
+        return Some(format!(
+            "host {host} is not in yardd's [hosts]",
+            host = crate::config::shown_host(host)
+        ));
     }
     // A worker's repos and `only_marked` are known once it has sent its
     // `capacity`; a host in this process lists every repo.
@@ -231,12 +234,17 @@ pub fn mark_refusal(
         }
     };
     if !serves {
-        return Some(format!("{host} does not list {}", ticket.repo));
+        return Some(format!(
+            "{host} does not list {}",
+            ticket.repo,
+            host = crate::config::shown_host(host)
+        ));
     }
     if ticket.outside && only_marked {
         return Some(format!(
             "{host} takes only marked tickets, and {}'s text came from outside the team",
-            ticket.id
+            ticket.id,
+            host = crate::config::shown_host(host)
         ));
     }
     None
