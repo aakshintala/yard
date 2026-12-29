@@ -704,7 +704,7 @@ The reply box and the new-thread box on iPhone take the whole width, so the text
 | State | What shows |
 |---|---|
 | Not focused | One capsule the width of the screen, with a hairline border and a soft shadow, floating above the tab bar. At its left, + in a filled grey circle; then the text field with the placeholder "Message <name>"; at its right end Send as an arrow icon once it holds text or a file, and nothing while it is empty. A draft longer than one line shows its first line, cut with an ellipsis |
-| Focused | The box grows upward into a card the width of the screen. The text field is on top, at full width, and grows as text is typed, up to 40% of the screen's height. Under it is one row of controls: + at the left and Send at the right as an arrow icon, dimmed while the box holds no text and no file. The tab bar is hidden while the keyboard is up: for this box, and for any other field, such as Search's, so it never floats over the keyboard (t-788) |
+| Focused | The box grows upward into a card the width of the screen. The text field is on top, at full width, and grows as text is typed, up to 40% of the screen's height. Under it is one row of controls: + at the left, and at the right the model picker, where the box has one (The model and effort picker), then Send as an arrow icon, dimmed while the box holds no text and no file. The tab bar is hidden while the keyboard is up: for this box, and for any other field, such as Search's, so it never floats over the keyboard (t-788) |
 | Leaving the card | A tap outside the card, a scroll of the thread or channel, or the keyboard's own dismissal ends focus and returns the box to its one row. The draft, its text and its files, stays |
 | The + menu | Rune's menu, anchored to +: "Photo" (the photo library, Rune's `Tx::pick_photos`) and "File" (the Files picker, Rune's `Tx::pick_files`). A later attach source joins this menu, not the row |
 | Attached files | Their chips show above the box in both states: above the one row, and inside the card above the text field. An image's chip is its thumbnail, any other file's its name (Files on a post in the app) |
@@ -722,7 +722,7 @@ The box is one rounded rectangle (radius 22, padding 2, hairline border, the she
 |---|---|
 | Formatting | Bold, Italic, Strikethrough; Link; Numbered list, Bulleted list; Quote; Code, Code block. Icons of 16px in groups split by a hairline, each with a tooltip naming its shortcut. A control whose mark covers the selection or the caret is drawn pressed |
 | Text | The rich field, with the placeholder "New thread in #<slug>", "Message <Role>" or "Reply". It grows with its text up to 40% of the window's height (less the box's padding, from the window's height as last drawn), then scrolls |
-| Controls | At the left: + (Attach, opening the picker), Aa (shows or hides the formatting row), the emoji button, @. At the right: Send as the up arrow, dimmed while the box holds no text and no file |
+| Controls | At the left: + (Attach, opening the picker), Aa (shows or hides the formatting row), the emoji button, @. At the right: the model picker, where the box has one (The model and effort picker), then Send as the up arrow, dimmed while the box holds no text and no file. In a box too narrow for every control, the picker and Send go to a line of their own together, still at the right |
 
 - The controls row has one inset at both ends (t-1055): +'s glyph sits 14 points in from the box's left border and its foot (the padding and +'s 44 point target around its 20 point glyph), and Send's filled 44 point square sits 14 points in from the right border and the foot. Send's corner radius is the box's less that inset, 8, so the two corners are concentric; the box's radius is 22 so that this stays above nought. Send's square sits 12 points higher than the glyphs' targets, which reach the padding; the padding is 2 points so the box grows by only those 12.
 - Aa's choice is kept in the app's settings. The formatting row is shown at first.
@@ -748,6 +748,19 @@ The box is one rounded rectangle (radius 22, padding 2, hairline border, the she
 - Underline, colour, headings, tables, images inline and slash commands are not offered: Markdown posts have no underline, and yard's commands are the CLI's.
 - Every control has a VoiceOver label, its tooltip text, and is reachable by Tab and Shift-Tab from the field. Dictation and the system's text input work in the field as in any Mac text field.
 - Files attach as in Files on a post in the app: by +, paste and drop. Their chips show above the text row, an image's as its thumbnail.
+
+## The model and effort picker
+
+A small text control just before Send, on the Mac in the Controls row and on iPhone in the focused card's row with a target of at least 44 by 44 points; the unfocused capsule does not show it. It reads the model's pick, then the effort's when that is not Auto ("Auto", "Opus", "Auto, High", "Opus, High"), and its accessible label is "Model: <pick>, effort: <pick>", or "Model: <pick>" where there is no Effort group. A press opens Rune's menu with a "Model" group (Auto, then what the server lists, and in a reply box the thread's own pick where the list lacks it) and an "Effort" group (Auto, Low, Medium, High), the current one of each ticked. The reads and writes are console-api.md, Model picks.
+
+- A reply box shows a group when the thread's `model_pick` or `effort_pick` is not null. A new-thread or Direct box shows a group when a role the message would start (any role, when none is named) lists models or efforts. With neither group there is no control and no gap, and a reply box that is editing a post has none. A pick the named roles do not offer is not sent.
+- In a new thread or a new Direct message the picks go with the send, and the box goes back to Auto. A new-thread draft keeps its picks.
+- In an open thread a change is written at once. One write of each pick is out at a time: a pick made meanwhile is sent after it, and only the last one's outcome counts. A write refused or not answered puts the old value back and shows the box's usual error.
+- A server without these fields shows neither the picker nor the names on posts.
+
+## A post's header
+
+A post's header is its author and time. A post by a role that lists models then names the model that wrote it, "· Sonnet", in the secondary text colour, in a thread and on a Direct page; nothing when the post has no model, and never its effort. Where the header is too narrow, as at the largest text sizes, the name goes to a line of its own. A post that names its model is never grouped under the one before: each has its header.
 
 ## Role machines
 
