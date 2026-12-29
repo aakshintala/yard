@@ -11,6 +11,29 @@ pub(super) struct FinishedFailure {
     pub(super) tests: Vec<String>,
 }
 
+/// Tell a pre-build merge repair about the test committed by diagnosis.
+pub(super) fn with_pending_diagnosis_test(brief: String, facts: &Facts) -> String {
+    if !facts.build_refresh_pending {
+        return brief;
+    }
+    let Some(Diagnosis::Confirmed {
+        test: Some(test),
+        test_patch: Some(_),
+        ..
+    }) = &facts.verdict
+    else {
+        return brief;
+    };
+    format!(
+        "{brief}\n\n## Expected diagnosis test failure\n\n\
+         The diagnosis added `{test}` and saw it fail; it is expected to fail until the build fixes the bug. \
+         Run the required checks and tests, including this test when they select it. \
+         If this test is the only failure apart from failures in code identical to main's, \
+         commit the merge and end `done`, naming this test in `traps`. \
+         Any other failure still requires `blocked`. Do not change or weaken the test."
+    )
+}
+
 impl Conductor<'_> {
     /// Start the job that made the head again, with its brief and the failed
     /// check, and record its commit as `check.repaired`. A repair that leaves
@@ -398,6 +421,7 @@ impl Conductor<'_> {
                     self.git.take_main(worktree, &generated_paths)?;
                 }
                 let brief = self.with_answered_park(ticket.id, facts, brief)?;
+                let brief = with_pending_diagnosis_test(brief, facts);
                 let spec = JobSpec {
                     edit: false,
                     models: None,
