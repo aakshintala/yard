@@ -445,6 +445,20 @@ fn a_move_is_refused_while_a_job_runs_and_for_a_workflow_edit_park() {
     assert_eq!(placed_on(&world, b).as_deref(), Some("far-host"));
 }
 
+/// A model served by a harness need not repeat its name in the model entry.
+#[test]
+fn ticket_mark_accepts_the_harness_serving_unnamed_model_entries() {
+    let world = World::with("not-harness-resolved", |text| text);
+    let ticket = world.ticket("a", TicketKind::Task);
+    let marked = world.ask(&["ticket", "mark", "t-1", "not-harness:claude"]);
+    assert!(
+        marked.text.contains("t-1 marked not-harness:claude"),
+        "{}",
+        marked.text
+    );
+    assert_eq!(world.store.ticket(ticket).unwrap().not_harness, ["claude"]);
+}
+
 /// move.md section 9: `yard ticket mark <id> not-harness:<name>` refuses a
 /// name no list entry carries, sets and clears the mark on one ticket, and
 /// `--clear not-harness:<name> --all <repo>` removes it from every ticket
@@ -453,8 +467,13 @@ fn a_move_is_refused_while_a_job_runs_and_for_a_workflow_edit_park() {
 fn ticket_mark_not_harness_sets_clears_and_clears_a_whole_repo() {
     let world = World::with("not-harness-mark", |text| {
         text.replacen(
-            "normal = [{ model = \"model-a\", family = \"family-a\" }]",
-            "normal = [{ model = \"model-a\", family = \"family-a\", harness = \"fiber\" }]",
+            "models = [\"claude-\", \"model-a\", \"model-b\"]",
+            "models = [\"claude-\", \"model-b\"]",
+            1,
+        )
+        .replacen(
+            "models = [\"fiber/\"]",
+            "models = [\"fiber/\", \"model-a\"]",
             1,
         )
     });

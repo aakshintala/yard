@@ -451,18 +451,6 @@ impl Models {
         })
     }
 
-    /// Whether an entry of any step's list, at any tier, carries `harness`:
-    /// a `not-harness:` mark naming no such entry is refused (move.md
-    /// section 9).
-    pub(crate) fn carries_harness(&self, harness: &str) -> bool {
-        self.steps().iter().any(|(_, step)| {
-            Tier::ALL
-                .iter()
-                .flat_map(|tier| step.get(*tier))
-                .any(|entry| entry.harness.as_deref() == Some(harness))
-        })
-    }
-
     /// Every step, by its key.
     pub(super) fn steps(&self) -> [(&'static str, &Step); 7] {
         [
@@ -611,8 +599,8 @@ pub struct Model {
     /// The model's name as a reader should see it. Used by the console only.
     #[serde(default)]
     pub display: Option<String>,
-    /// The program the job's model runs in, `[a-z][a-z0-9-]*`. Read by the
-    /// `not-harness:<name>` mark only (move.md section 9).
+    /// Legacy entry label; the serving harness is resolved from the model
+    /// and `[harness.<name>]` for ticket marks.
     #[serde(default, deserialize_with = "harness_name")]
     pub harness: Option<String>,
     /// As good as the entry before it on its list: among such neighbours a
