@@ -330,6 +330,30 @@ fn open_pr_status(
 /// paused, the text line `dispatcher: stopped: no tick has finished since
 /// <time>`).
 /// `GET /api/status` returns the same payload.
+fn work_status(
+    config: &Config,
+    store: &Store,
+    parks: &[crate::store::Park],
+) -> Result<(Value, String), StoreError> {
+    let mut work = store.work_in_progress(parks)?;
+    for repo in config.repos.keys() {
+        work.entry(repo.clone()).or_insert(0);
+    }
+    let total: usize = work.values().sum();
+    let limit = crate::settings::in_force(config, store)?.started_limit;
+    let mut text = format!(
+        "\nwork in progress: {total}, limit {}",
+        limit
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "unset".into())
+    );
+    for (repo, count) in &work {
+        text += &format!("\n  {repo}: {count}");
+    }
+    Ok((json!({"total": total, "limit": limit, "repos": work}), text))
+}
+
+#[allow(clippy::large_stack_frames)] // Status assembles its existing whole-service report; work adds one small value.
 pub(crate) fn status(
     config: &Config,
     clock: &Arc<dyn Clock>,
@@ -656,7 +680,7 @@ pub(crate) fn status(
     let (github, github_text) = github_status(&store)?;
     let outage = store.outage()?;
 
-    let value = json!({
+    let mut value = json!({
         "github": github,
         "host": config.service.host,
         "paused": state.paused,
@@ -929,6 +953,9 @@ pub(crate) fn status(
     for stop in &dispatch_stops {
         text += &format!("\n{}", stop.line());
     }
+    let (work_value, work_text) = work_status(config, &store, &parks)?;
+    value["work_in_progress"] = work_value;
+    text += &work_text;
     Ok((value, text))
 }
 
