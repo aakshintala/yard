@@ -156,6 +156,11 @@ fn test_spacing() -> Option<Duration> {
 /// slot has freed for it.
 pub(crate) const REFRESH_EVERY: Duration = Duration::from_secs(1);
 
+/// The clock counts from the process's start, and a ticket moved here may
+/// have waited since before it: this much room holds that wait's start, so
+/// the order compares it like any other.
+const CLOCK_ROOM: Duration = Duration::from_secs(100 * 365 * 24 * 3600);
+
 /// A ticket waiting for a job slot.
 struct Waiter {
     rank: Rank,
@@ -195,12 +200,14 @@ impl Taken {
         });
     }
 
-    /// Now on the spacing clock's monotonic time.
+    /// Now on the spacing clock's monotonic time, [`CLOCK_ROOM`] past its
+    /// zero.
     fn monotonic(&self) -> Duration {
-        match &self.clock {
-            Some(clock) => clock.monotonic(),
-            None => SystemClock.monotonic(),
-        }
+        CLOCK_ROOM
+            + match &self.clock {
+                Some(clock) => clock.monotonic(),
+                None => SystemClock.monotonic(),
+            }
     }
 
     /// How long until a build may start after the last, on a host that

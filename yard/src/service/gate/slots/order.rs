@@ -118,6 +118,65 @@ impl BuildSlots {
         (place.asked && !place.granted).then(|| taken.monotonic().saturating_sub(place.began))
     }
 
+    /// Give `ticket`, moved here after waiting `age` on another host, a place
+    /// of that age.
+    pub fn carry_ticket_place(&self, ticket: TicketId, age: Duration) {
+        let stops = self
+            .ledger
+            .get()
+            .and_then(|(_, ledger)| ledger.stops(ticket));
+        let mut taken = self.lock();
+        let place = TicketPlace {
+            began: taken.monotonic().saturating_sub(age),
+            asked: true,
+            stops: stops.unwrap_or(0),
+            granted: false,
+            left_merge: 0,
+        };
+        taken.tickets.insert(ticket, place);
+    }
+
+    /// `ticket` moved off this host: its place here is over.
+    pub fn forget_ticket_place(&self, ticket: TicketId) {
+        let mut taken = self.lock();
+        taken.unkeep(ticket);
+        taken.end_ticket_place(ticket);
+    }
+
+    /// The tickets that wait for a slot here, and how many builds with no
+    /// ticket do.
+    pub fn waiting_tickets(&self) -> (BTreeSet<TicketId>, usize) {
+        let placed: Vec<TicketId> = self.lock().tickets.keys().copied().collect();
+        let stops: Vec<(TicketId, Option<i64>)> = placed
+            .into_iter()
+            .map(|id| {
+                let ledger = self.ledger.get();
+                (id, ledger.and_then(|(_, ledger)| ledger.stops(id)))
+            })
+            .collect();
+        let mut taken = self.lock();
+        for (id, stops) in stops {
+            taken.end_stopped_place(id, stops);
+        }
+        // A granted place is kept for its order; its ticket waits for nothing.
+        let mut tickets: BTreeSet<TicketId> = taken
+            .tickets
+            .iter()
+            .filter(|(_, place)| !place.granted)
+            .map(|(id, _)| *id)
+            .collect();
+        let mut others = 0;
+        for need in taken.waiting.values() {
+            match need.ticket {
+                Some(ticket) => {
+                    tickets.insert(ticket);
+                }
+                None => others += 1,
+            }
+        }
+        (tickets, others)
+    }
+
     /// Take the stopped job's `key` out of the queue for good: a wait for it
     /// ends now with no slot, the place it kept is given up, so the builds
     /// behind it move up in their order, and a later ask for it is refused.
