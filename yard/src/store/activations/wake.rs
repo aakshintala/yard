@@ -194,8 +194,14 @@ impl Store {
                 self.mark_owner_caused(live)?;
             }
             if state == "running" {
-                self.conn
-                    .execute("UPDATE activations SET again = 1 WHERE id = ?1", [live])?;
+                self.conn.execute(
+                    "UPDATE activations SET again = 1,
+                         post_after_settled = CASE
+                             WHEN ?2 AND declared = 'settled' AND subject_kind IN ('post', 'topic')
+                             THEN 1 ELSE post_after_settled END
+                     WHERE id = ?1",
+                    params![live, self.post_wake.get()],
+                )?;
             }
             if !kept {
                 self.conn.execute(

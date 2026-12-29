@@ -650,7 +650,9 @@ impl Store {
                 continue;
             }
             self.conn.execute(
-                "UPDATE activations SET again = 0, owner_again = 0 WHERE id = ?1",
+                "UPDATE activations SET again = 0,
+                     owner_again = CASE WHEN post_after_settled = 1 THEN owner_again ELSE 0 END
+                 WHERE id = ?1",
                 [activation],
             )?;
             self.conn

@@ -416,6 +416,8 @@ pub struct Store {
     closing_note: std::cell::RefCell<Option<String>>,
     /// Set while an owner's own post queues activations (`caused_by`).
     owner_wake: std::cell::Cell<bool>,
+    /// Set while a post queues activations, including nested post wakes.
+    post_wake: std::cell::Cell<bool>,
     /// Who takes each park: from config in `yardd` and the CLI.
     routing: ParkRouting,
     /// Each repo's `environment_hints`, added to the park of its tickets.
@@ -712,6 +714,7 @@ impl Store {
             answer_follows: Default::default(),
             closing_note: Default::default(),
             owner_wake: Default::default(),
+            post_wake: Default::default(),
             routing: ParkRouting::default(),
             hints: Default::default(),
             forms: Default::default(),

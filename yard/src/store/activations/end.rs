@@ -254,7 +254,7 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE activations SET declared = ?2, declared_on = ?3, declared_why = ?4,
-                 declared_at = ?5, pass_post = ?6,
+                 declared_at = ?5, pass_post = ?6, post_after_settled = 0,
                  wait_ticket = NULL, wait_why = NULL
              WHERE id = ?1",
             params![id, text(&end)?, on, why, self.now().0, pass],
@@ -614,7 +614,14 @@ impl Store {
             && !handed_failure
             && self.subject_settled(&row, subject, reason == EndReason::Timeout)?;
         if over {
-            follow_up = false;
+            // A declaration settles the old work, not a post that subsequently
+            // woke this subject, whether or not the session received that post.
+            follow_up = reason == EndReason::Timeout
+                && self.conn.query_row(
+                    "SELECT post_after_settled FROM activations WHERE id = ?1",
+                    [id],
+                    |row| row.get(0),
+                )?;
         } else if reason.retried() {
             // A restart of a resume that failed is the activation's first
             // fresh start, not a second try: it gets its own restart. The

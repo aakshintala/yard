@@ -593,20 +593,73 @@ fn a_timeout_after_declaring_settled_or_passing_does_not_restart() {
 
 #[test]
 fn a_post_after_declaring_settled_wakes_again_after_timeout() {
-    let h = harness("");
-    let root = h.post("owner", ROLE, PostKind::Post, None);
-    h.jobs.hold(true);
-    let [first] = h.tick().try_into().unwrap();
-    h.post(ROLE, "", PostKind::Post, Some(root));
-    h.store
-        .declare_activation_end(first, &crate::store::Declare::Settled, "done")
-        .unwrap();
-    let later = h.post("owner", ROLE, PostKind::Post, Some(root));
-    assert!(h.store.pending_sends().unwrap().iter().any(|send| send.item == format!("P-{later}")));
-    h.store
-        .end_activation(first, Exit::Timeout, &Ended::default())
-        .unwrap();
-    assert!(h.rows().iter().any(|row| row.id != first && row.state == ActivationState::Queued), "later post must wake the role");
+    for delivery in [None, Some(harness::Sent::Sent), Some(harness::Sent::Held)] {
+        let h = harness("");
+        let root = h.post("owner", ROLE, PostKind::Post, None);
+        h.jobs.hold(true);
+        let [first] = h.tick().try_into().unwrap();
+        h.post(ROLE, "", PostKind::Post, Some(root));
+        h.store
+            .declare_activation_end(first, &crate::store::Declare::Settled, "done")
+            .unwrap();
+        let later = h.post("owner", ROLE, PostKind::Post, Some(root));
+        let send = h
+            .store
+            .pending_sends()
+            .unwrap()
+            .into_iter()
+            .find(|send| send.item == format!("P-{later}"))
+            .expect("later post is sent to the running role");
+        if let Some(delivery) = delivery {
+            h.store.answer_send(send.id, delivery).unwrap();
+        }
+        h.store
+            .end_activation(first, Exit::Timeout, &Ended::default())
+            .unwrap();
+        assert!(
+            h.rows()
+                .iter()
+                .any(|row| row.id != first && row.state == ActivationState::Queued && row.uncapped),
+            "later owner post must wake the role without the daily cap"
+        );
+    }
+}
+
+#[test]
+fn a_post_after_a_pass_wakes_again_but_a_later_declaration_settles_it() {
+    for redeclare in [false, true] {
+        let mut h = harness("");
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
+        h.jobs.hold(true);
+        let [first] = h.tick().try_into().unwrap();
+        h.writing(Some(first));
+        h.store.pass_post(root, "nothing to add").unwrap();
+        h.writing(None);
+        let later = h.post("owner", ROLE, PostKind::Post, Some(root));
+        let send = h
+            .store
+            .pending_sends()
+            .unwrap()
+            .into_iter()
+            .find(|send| send.item == format!("P-{later}"))
+            .unwrap();
+        h.store.answer_send(send.id, harness::Sent::Sent).unwrap();
+        if redeclare {
+            h.post(ROLE, "", PostKind::Post, Some(root));
+            h.store
+                .declare_activation_end(first, &crate::store::Declare::Settled, "done")
+                .unwrap();
+        }
+        h.store
+            .end_activation(first, Exit::Timeout, &Ended::default())
+            .unwrap();
+        assert_eq!(
+            h.rows()
+                .iter()
+                .any(|row| row.id != first && row.state == ActivationState::Queued),
+            !redeclare
+        );
+    }
 }
 
 #[test]
