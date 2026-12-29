@@ -391,6 +391,8 @@ pub struct State {
     plus: Option<attach::Target>,
     /// The open model menu of a message box.
     picking: Option<model_pick::Open>,
+    /// Picks being written, by thread and group: the newest one chosen.
+    picks_out: std::collections::HashMap<(u64, model_pick::Group), String>,
     /// The Mac box's formatting row is shown, kept on the device (`mac_box`).
     formatting: bool,
     /// The Mac box's link popover, while open: the box it edits and its fields.
@@ -511,6 +513,7 @@ impl State {
             #[cfg(test)]
             tried: 0,
             fetch,
+            picks_out: Default::default(),
             write_life: Arc::new(()),
             updating: 0,
             posting: HashSet::new(),

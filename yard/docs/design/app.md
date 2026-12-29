@@ -750,16 +750,16 @@ The box is one rounded rectangle (radius 22, padding 2, hairline border, the she
 
 ## The model and effort picker
 
-A small text control just before Send, on the Mac in the Controls row and on iPhone in the focused card's row with a target of at least 44 by 44 points; the unfocused capsule does not show it. It reads the model's pick, then the effort's when that is not Auto ("Auto", "Opus", "Auto, High", "Opus, High"), and its accessible label is "Model: <pick>, effort: <pick>", or "Model: <pick>" where there is no Effort group. A press opens Rune's menu with a "Model" group (Auto, then what the server lists) and an "Effort" group (Auto, Low, Medium, High), the current one of each ticked. The reads and writes are console-api.md, Model picks.
+A small text control just before Send, on the Mac in the Controls row and on iPhone in the focused card's row with a target of at least 44 by 44 points; the unfocused capsule does not show it. It reads the model's pick, then the effort's when that is not Auto ("Auto", "Opus", "Auto, High", "Opus, High"), and its accessible label is "Model: <pick>, effort: <pick>", or "Model: <pick>" where there is no Effort group. A press opens Rune's menu with a "Model" group (Auto, then what the server lists, and in a reply box the thread's own pick where the list lacks it) and an "Effort" group (Auto, Low, Medium, High), the current one of each ticked. The reads and writes are console-api.md, Model picks.
 
 - A reply box shows a group when the thread's `model_pick` or `effort_pick` is not null. A new-thread or Direct box shows a group when a role the message would start (any role, when none is named) lists models or efforts. With neither group there is no control and no gap, and a reply box that is editing a post has none. A pick the named roles do not offer is not sent.
 - In a new thread or a new Direct message the picks go with the send, and the box goes back to Auto. A new-thread draft keeps its picks.
-- In an open thread a change is written at once. A write refused or not answered puts the old value back and shows the box's usual error.
+- In an open thread a change is written at once. One write of each pick is out at a time: a pick made meanwhile is sent after it, and only the last one's outcome counts. A write refused or not answered puts the old value back and shows the box's usual error.
 - A server without these fields shows neither the picker nor the names on posts.
 
 ## A post's header
 
-A post's header is its author and time. A post by a role that lists models then names the model that wrote it, "· Sonnet", in the secondary text colour, in a thread and on a Direct page; nothing when the post has no model, and never its effort. Where the header is too narrow, as at the largest text sizes, the name goes to a line of its own. Posts by one writer on different models are not grouped.
+A post's header is its author and time. A post by a role that lists models then names the model that wrote it, "· Sonnet", in the secondary text colour, in a thread and on a Direct page; nothing when the post has no model, and never its effort. Where the header is too narrow, as at the largest text sizes, the name goes to a line of its own. A post that names its model is never grouped under the one before: each has its header.
 
 ## Role machines
 

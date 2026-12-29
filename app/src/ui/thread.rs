@@ -1389,6 +1389,8 @@ fn posts(
         }
         let grouped = !new_day
             && p.kind != "event"
+            // A post that names its model keeps its header.
+            && model_pick::written_by(p, t.nav.as_ref()).is_none()
             && last.is_some_and(|l| {
                 l.kind != "event" && l.sender == p.sender && l.model == p.model && p.at - l.at <= GROUP_MS
             });
@@ -1520,37 +1522,54 @@ pub(crate) fn pick(st: &mut State, id: u64, group: Group, value: Option<String>)
     let sent = value.unwrap_or_else(|| "auto".into());
     t.pending.set(group, Some(sent.clone()));
     t.error = None;
-    let uid = t.uid;
+    // With a write out, this pick waits for its answer: two in flight could land in either order.
+    if st.picks_out.insert((id, group), sent.clone()).is_none() {
+        write_pick(st, origin, id, group, sent);
+    }
+}
+
+/// Sends one pick, then the newest one made while it was out. Kept in `State`, not on the
+/// screen, so that leaving the thread drops no pick.
+fn write_pick(st: &mut State, origin: String, id: u64, group: Group, sent: String) {
     let body = match group {
         Group::Model => serde_json::json!({ "model": sent }),
         Group::Effort => serde_json::json!({ "effort": sent }),
     };
-    super::run(
+    let to = origin.clone();
+    let started = super::run(
         st,
-        move |fetch: &dyn crate::client::Fetch| client::act(fetch, &origin, id, "model", &body),
+        move |fetch: &dyn crate::client::Fetch| client::act(fetch, &to, id, "model", &body),
         move |st, answer, _| {
-            let Some(t) = find_uid(st, id, uid) else {
+            if answer.is_ok()
+                && let Some(t) = find(st, id)
+                && let Read::Ready(thread) = &mut t.read
+            {
+                match group {
+                    Group::Model => thread.model_pick = Some(sent.clone()),
+                    Group::Effort => thread.effort_pick = Some(sent.clone()),
+                }
+            }
+            // A newer pick replaces this answer, a refusal included.
+            if let Some(next) = st.picks_out.get(&(id, group)).filter(|n| **n != sent) {
+                let next = next.clone();
+                write_pick(st, origin, id, group, next);
+                return;
+            }
+            st.picks_out.remove(&(id, group));
+            let Some(t) = find(st, id) else {
                 return;
             };
-            let latest = t.pending.get(group) == Some(&sent);
-            if latest {
-                t.pending.set(group, None);
-            }
+            t.pending.set(group, None);
             match answer {
-                Ok(_) => {
-                    if let Read::Ready(thread) = &mut t.read {
-                        match group {
-                            Group::Model => thread.model_pick = Some(sent),
-                            Group::Effort => thread.effort_pick = Some(sent),
-                        }
-                    }
-                    // A read already out may say the old pick: this one takes its place.
-                    refresh(st, id);
-                }
+                // A read already out may say the old pick: this one takes its place.
+                Ok(_) => refresh(st, id),
                 Err(e) => t.error = Some(e.line()),
             }
         },
     );
+    if !started {
+        st.picks_out.remove(&(id, group));
+    }
 }
 
 /// The reply box: two lines growing with its text, and Send. Return sends on a hardware keyboard and

@@ -17,7 +17,7 @@ const MODELS: [&str; 3] = ["haiku", "sonnet", "opus"];
 const EFFORTS: [&str; 3] = ["low", "medium", "high"];
 
 /// One of the menu's two groups.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Group {
     Model,
     Effort,
@@ -48,17 +48,18 @@ impl Picked {
     }
 }
 
-/// What a box's menu offers, Auto aside. An empty group is not shown, and with both empty the
-/// box has no control.
+/// What a box's menu offers, Auto aside. With neither group the box has no control.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Offer {
+    /// The Model group shows, though it may hold Auto alone.
+    pub(crate) model_group: bool,
     pub(crate) models: Vec<String>,
     pub(crate) efforts: Vec<String>,
 }
 
 impl Offer {
     pub(crate) fn any(&self) -> bool {
-        !self.models.is_empty() || !self.efforts.is_empty()
+        self.model_group || !self.efforts.is_empty()
     }
 
     /// `picked` without what this box does not offer: what the control shows and a send takes.
@@ -97,8 +98,10 @@ pub(crate) fn offer_new(new: &NewThread, nav: Option<&Nav>) -> Offer {
         .iter()
         .filter(|d| every || named.contains(&d.role.as_str()))
         .collect();
+    let models = of(MODELS, roles.iter().map(|d| &d.models));
     Offer {
-        models: of(MODELS, roles.iter().map(|d| &d.models)),
+        model_group: !models.is_empty(),
+        models,
         efforts: of(EFFORTS, roles.iter().map(|d| &d.efforts)),
     }
 }
@@ -118,23 +121,12 @@ pub(crate) fn offer_thread(t: &Thread, nav: Option<&Nav>) -> Offer {
         .chain(&t.members)
         .find_map(row);
     let mut offer = Offer::default();
-    if t.model_pick.is_some() {
-        offer.models = match role {
-            Some(d) => of(MODELS, std::iter::once(&d.models)),
-            None => Vec::new(),
-        };
-        // Without the role's list the group still holds Auto and the thread's own pick.
-        if offer.models.is_empty() {
-            offer.models = t
-                .model_pick
-                .iter()
-                .filter(|m| *m != "auto")
-                .cloned()
-                .collect();
-            if offer.models.is_empty() {
-                offer.models = MODELS.map(str::to_owned).to_vec();
-            }
-        }
+    if let Some(pick) = &t.model_pick {
+        // What the role lists, and the thread's own pick: the role may have no entry for it.
+        let mut names = role.map(|d| d.models.clone()).unwrap_or_default();
+        names.push(pick.clone());
+        offer.model_group = true;
+        offer.models = of(MODELS, std::iter::once(&names));
     }
     if t.effort_pick.is_some() {
         offer.efforts = EFFORTS.map(str::to_owned).to_vec();
@@ -256,13 +248,26 @@ pub(crate) fn menu(st: &State, k: &Kit, layer: &mut Vec<El>) {
         .open(true)
         .placement(Placement::TopStart)
         .on_close(|st: &mut State| st.picking = None);
+    let offer = &open.offer;
     let groups = [
-        (Group::Model, "Model", "model", &open.offer.models),
-        (Group::Effort, "Effort", "effort", &open.offer.efforts),
+        (
+            Group::Model,
+            "Model",
+            "model",
+            offer.model_group,
+            &offer.models,
+        ),
+        (
+            Group::Effort,
+            "Effort",
+            "effort",
+            !offer.efforts.is_empty(),
+            &offer.efforts,
+        ),
     ];
     let mut first = true;
-    for (group, title, slug, values) in groups {
-        if values.is_empty() {
+    for (group, title, slug, shown, values) in groups {
+        if !shown {
             continue;
         }
         if !first {
@@ -338,8 +343,9 @@ mod tests {
         t["model_pick"] = model;
         t["effort_pick"] = effort;
         let first = t["posts"][0].clone();
-        let posts: Vec<Value> = [(1, json!("Sonnet")), (2, json!("Opus")), (3, Value::Null)]
-            .into_iter()
+        let by = [json!("Sonnet"), json!("Opus"), json!("Opus"), Value::Null];
+        let posts: Vec<Value> = (1..)
+            .zip(by)
             .map(|(n, model)| {
                 let mut p = first.clone();
                 p["id"] = json!(9000 + n);
@@ -364,6 +370,16 @@ mod tests {
         rt.frame(1.0 / 60.0);
         tap(rt, item);
         rt.frame(1.0 / 60.0);
+    }
+
+    /// Draws frames until `key` is labelled `want`: an answer lands when its task does.
+    fn shows(rt: &mut Runtime<State>, key: &str, want: &str) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while label(rt, key) != want {
+            assert!(std::time::Instant::now() < end, "{}", label(rt, key));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            rt.frame(1.0 / 60.0);
+        }
     }
 
     fn model_writes(fake: &Fake) -> Vec<Value> {
@@ -391,6 +407,7 @@ mod tests {
             offer_new(&new, Some(&nav))
         };
         let listed = Offer {
+            model_group: true,
             models: vec!["haiku".into(), "opus".into()],
             efforts: vec!["high".into()],
         };
@@ -402,6 +419,7 @@ mod tests {
     #[test]
     fn the_control_reads_the_model_then_an_effort_that_is_not_auto() {
         let offer = Offer {
+            model_group: true,
             models: vec!["opus".into()],
             efforts: vec!["high".into()],
         };
@@ -451,7 +469,7 @@ mod tests {
             let shown = texts(&rt);
             assert!(shown.iter().any(|t| t == "· Sonnet"), "{shown:?}");
             assert!(shown.iter().any(|t| t == "· Opus"), "{shown:?}");
-            assert_eq!(shown.iter().filter(|t| t.starts_with("· ")).count(), 2);
+            assert_eq!(shown.iter().filter(|t| t.starts_with("· ")).count(), 3);
             if size == PHONE {
                 assert!(!has(&rt, "reply-model"), "not on the unfocused capsule");
                 tap(&mut rt, "reply");
@@ -464,11 +482,8 @@ mod tests {
                 thread(json!("opus"), json!("auto")),
             );
             choose(&mut rt, "reply-model", "model-opus");
-            until(&mut rt, |st| st.picking.is_none());
-            assert!(fake.wait_for_handled("/10/model", std::time::Duration::from_secs(10)));
-            for _ in 0..30 {
-                rt.frame(1.0 / 60.0);
-            }
+            until(&mut rt, |st| st.picks_out.is_empty());
+            rt.frame(1.0 / 60.0);
             assert_eq!(model_writes(&fake), [json!({"model": "opus"})]);
             assert_eq!(label(&rt, "reply-model"), "Model: Opus, effort: Auto");
 
@@ -483,6 +498,55 @@ mod tests {
             assert_eq!(label(&rt, "reply-model"), "Model: Opus, effort: Auto");
             assert!(texts(&rt).iter().any(|t| t.contains("no such effort")));
         }
+    }
+
+    #[test]
+    fn a_thread_offers_its_roles_list_and_its_own_pick_and_invents_no_other() {
+        let offered = |listed: Value, pick: &str| {
+            let nav: Nav = serde_json::from_str(&nav(Some(listed), None)).unwrap();
+            let t: Thread = serde_json::from_str(&thread(json!(pick), Value::Null)).unwrap();
+            let offer = offer_thread(&t, Some(&nav));
+            assert!(offer.any(), "a thread with a pick keeps its control");
+            offer.models
+        };
+        assert_eq!(
+            offered(json!(["haiku", "opus"]), "sonnet"),
+            ["haiku", "sonnet", "opus"]
+        );
+        assert_eq!(offered(json!(["opus"]), "auto"), ["opus"]);
+        assert_eq!(offered(json!([]), "sonnet"), ["sonnet"]);
+        assert!(offered(json!([]), "auto").is_empty(), "Auto alone");
+    }
+
+    #[test]
+    fn a_second_pick_waits_for_the_first_write_and_is_the_one_kept() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/nav", full());
+        fake.serve("/api/topics/10", thread(json!("auto"), json!("auto")));
+        let mut rt = opened(&fake, MAC, 10);
+        fake.answer_writes(400, r#"{"ok":false,"error":"not that one"}"#);
+        fake.hold_writes();
+        choose(&mut rt, "reply-model", "model-haiku");
+        assert!(fake.wait_for_handled("/10/model", std::time::Duration::from_secs(10)));
+        fake.answer_writes(200, r#"{"ok":true}"#);
+        fake.after_write(
+            "POST /api/topics/10/model",
+            "/api/topics/10",
+            thread(json!("opus"), json!("auto")),
+        );
+        choose(&mut rt, "reply-model", "model-opus");
+        // Time for a second write to arrive, were it not held back behind the first.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(model_writes(&fake), [json!({"model": "haiku"})]);
+        fake.release_writes();
+        until(&mut rt, |st| st.picks_out.is_empty());
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            model_writes(&fake),
+            [json!({"model": "haiku"}), json!({"model": "opus"})]
+        );
+        assert_eq!(label(&rt, "reply-model"), "Model: Opus, effort: Auto");
+        assert!(!texts(&rt).iter().any(|t| t.contains("not that one")));
     }
 
     #[test]
@@ -520,10 +584,7 @@ mod tests {
             );
             tap(&mut rt, "compose-send");
             let url = format!("{KEPT}/api/topics");
-            assert!(fake.wait_for_handled(&url, std::time::Duration::from_secs(10)));
-            for _ in 0..30 {
-                rt.frame(1.0 / 60.0);
-            }
+            shows(&mut rt, "compose-model", "Model: Auto, effort: Auto");
             let body: Value = fake
                 .written()
                 .into_iter()
@@ -532,11 +593,6 @@ mod tests {
                 .unwrap();
             assert_eq!(body["model"], "sonnet", "{row}");
             assert_eq!(body["effort"], "low", "{row}");
-            assert_eq!(
-                label(&rt, "compose-model"),
-                "Model: Auto, effort: Auto",
-                "{row}"
-            );
         }
     }
 
