@@ -592,6 +592,24 @@ fn a_timeout_after_declaring_settled_or_passing_does_not_restart() {
 }
 
 #[test]
+fn a_post_after_declaring_settled_wakes_again_after_timeout() {
+    let h = harness("");
+    let root = h.post("owner", ROLE, PostKind::Post, None);
+    h.jobs.hold(true);
+    let [first] = h.tick().try_into().unwrap();
+    h.post(ROLE, "", PostKind::Post, Some(root));
+    h.store
+        .declare_activation_end(first, &crate::store::Declare::Settled, "done")
+        .unwrap();
+    let later = h.post("owner", ROLE, PostKind::Post, Some(root));
+    assert!(h.store.pending_sends().unwrap().iter().any(|send| send.item == format!("P-{later}")));
+    h.store
+        .end_activation(first, Exit::Timeout, &Ended::default())
+        .unwrap();
+    assert!(h.rows().iter().any(|row| row.id != first && row.state == ActivationState::Queued), "later post must wake the role");
+}
+
+#[test]
 fn a_timeout_on_a_resolved_thread_does_not_restart() {
     let h = harness("");
     let root = h.post("surveyor", ROLE, PostKind::Post, None);
