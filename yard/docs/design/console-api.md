@@ -855,6 +855,10 @@ Under it, System shows "Blocked on a ticket, last 7 days" from `blocked[]`: bloc
 
 Every write is `POST` with `Content-Type: application/json`. `yardd` refuses any other content type with 415, so a page on another origin cannot send one without a CORS preflight, which `yardd` never grants. The reply is `{"ok": true, "text": "<what happened>"}` or `{"ok": false, "error": "<why>"}` with a 4xx status. The app shows `text` or `error` in a toast and refetches. In fixtures mode the app sends nothing and shows "fixtures: nothing was sent".
 
+The native app keeps an update-refused write pending (t-2412). An error code `deploying`, or a 409 with the deploy refusal's text saying the deploy is not finished and nothing was done, means that request made no change. The app keeps the exact body and files, shows "Yard is updating. Your write is kept and will be sent automatically.", and tries again after 1, 2, 4, then at most 5 seconds between attempts until accepted. It never treats an arbitrary 409 as an update: a stale answer, confirm or revision conflict gets its usual handling. An accepted write is not sent again. A lost response is not permission to retry: the existing read-back rule (A send that got no answer) still applies. An older `yardd` that accepts posts without this refusal needs no special path. The server-wide refusal is still to be built in t-2413; the app can already wait for it.
+
+The deleted post-and-answer page is not recreated. The three break-glass pages do not resend a refused press: they show the refusal and the owner presses again (D-2412-1).
+
 Every topic write is a post from `owner`, made under the board's rules (contracts.md, Board), so the console and `yard post` can never disagree about who may write. `POST /api/app-reports` is no topic write of the owner's: its post is from `yardd` (The app's reports).
 
 | Endpoint | Body | Effect |

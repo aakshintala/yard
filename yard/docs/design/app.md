@@ -384,6 +384,12 @@ At first launch the app shows one field: the console's address.
 - The typed address: the field shows these lines and no others: "Type the console's address", "The address must start with https", "That is not an address", "Could not reach Yard at <origin>", "That address did not answer as Yard" and "Could not save the address".
 - On a later launch Home opens at once. When its read fails it shows "Try again" and "Change address". A kept address is replaced only by one that passes. "Change address" is also at the foot of Settings.
 
+## Writes during an update
+
+The app implements console-api.md's update-refusal rule (t-2412): it keeps the submitted request, leaves its send control busy, and shows the updating line over the window until the write finishes. More than one waiting write shares the line; finishing one does not hide it while another waits. The waiting work runs off the UI thread, so the app stays usable, and navigating away does not send another copy. A signed write asks for a fresh one-use challenge on each retry, since an update can outlast a challenge.
+
+Closing the app stops the retry. Reply and new-post drafts, attached files and question notes stay in the app's settings as before; submitted form values are kept there too until accepted. Relaunching restores the text as a draft, not an automatic send. A reply whose outcome is unknown still reads back before Send is offered. If an answer no longer fits when the update ends, its ordinary refusal shows, with no more automatic attempts. This adds no retry to the break-glass browser pages (D-2412-1).
+
 ## Sign-in
 
 The app signs in with the passkey the console already holds. Every read wants a reader, as on the page (`console-api.md`, "Every read wants a reader"): every request to the console carries the kept session's token, and a read that answers 401 `sign_in` opens the sheet below, as a write does. A 403 `forbidden` opens none.
