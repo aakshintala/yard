@@ -128,13 +128,83 @@ fn a_follow_up_over_the_line_limit_resets_the_reviews() {
 }
 
 #[test]
-fn a_repair_with_a_second_merge_after_the_first_is_still_parked() {
+fn a_repair_with_two_merges_of_main_is_checked_and_fully_reviewed() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    world.git.set_merge_base(Some("main2"));
+    // Both merges have job-written resolution text. Main's own later
+    // changes appear in the aggregate follow-up diff, not as repair text.
+    world.git.set_remerge(
+        vec![Remerged {
+            path: "src/widget.rs".to_string(),
+            conflicted: true,
+            added: 1,
+            removed: 1,
+        }],
+        &[],
+        vec![],
+    );
+    world.git.set_follow_up(vec![Remerged {
+        path: "src/widget.rs".to_string(),
+        conflicted: true,
+        added: 40,
+        removed: 2,
+    }]);
+    let reviews_before = jobs_of(&world, JobKind::Review).len();
+
+    let report = repair_then(&world, ticket, None, &|| {
+        world.git.set_parents("m2", &["c2", "main2"]);
+        world.git.set_head(sha("m2"));
+    });
+
+    assert!(waits_for_ci(&report), "{report:?}");
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("m2")]);
+    let events = world.store.events(ticket).unwrap();
+    let repaired = events.iter().find(|e| e.name == "merge.repaired").unwrap();
+    assert_eq!(repaired.payload["main"], "main2");
+    assert!(
+        events
+            .iter()
+            .any(|e| e.name == "check.done" && e.payload["commit"] == "m2")
+    );
+    let resolved = last_resolved(&world, ticket);
+    assert_eq!(resolved["full"], "multiple_merges");
+    assert_eq!(resolved["added"], 1);
+    assert_eq!(resolved["dropped"], 1);
+
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot(&sha("m2"), CheckState::Passed),
+        )
+        .unwrap();
+    assert_eq!(world.run(ticket), done());
+    let reviews = jobs_of(&world, JobKind::Review);
+    assert!(reviews.len() > reviews_before);
+    assert!(
+        reviews
+            .iter()
+            .skip(reviews_before)
+            .all(|review| review.head == Some(sha("m2")) && review.merge_review.is_none())
+    );
+    assert!(
+        jobs_of(&world, JobKind::Behaviour)
+            .iter()
+            .any(|review| review.head == Some(sha("m2")))
+    );
+}
+
+#[test]
+fn a_later_merge_of_another_branch_is_parked() {
     let world = World::new();
     let ticket = conflicting_at_ci_wait(&world);
     conflict_in_widget(&world);
 
     let report = repair_then(&world, ticket, None, &|| {
-        world.git.set_parents("m2", &["c2", "main1"]);
+        world.git.add_commit("other", "main1");
+        world.git.set_parents("m2", &["c2", "other"]);
         world.git.set_head(sha("m2"));
     });
 
@@ -142,11 +212,90 @@ fn a_repair_with_a_second_merge_after_the_first_is_still_parked() {
         panic!("{report:?}");
     };
     assert_eq!(park.reason, ParkReason::MergeConflict, "{park:?}");
-    assert!(
-        park.seen.contains("nor single-parent commits after one"),
-        "{park:?}"
-    );
+    assert!(park.seen.contains("merges of current main"), "{park:?}");
     assert_eq!(world.git.pushed(), [sha("c1")]);
+}
+
+#[test]
+fn a_parked_multi_merge_repair_placed_at_check_checks_the_saved_head() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    // At judgment main has not yet advanced to main2, so the repair parks.
+    let report = repair_then(&world, ticket, None, &|| {
+        world.git.set_parents("m2", &["c2", "main2"]);
+        world.git.set_head(sha("m2"));
+    });
+    assert!(matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    unpark(&world, ticket);
+    world
+        .store
+        .place_ticket(ticket, "check", "flywheel", "D-1-1", |_| Ok(()))
+        .unwrap();
+    world.git.set_merge_base(Some("main2"));
+    world.git.track_changes();
+    // CI can still be waiting on the old head: recovery must precede the
+    // PR read, not depend on a step being dispatched.
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot(&sha("c1"), CheckState::Pending),
+        )
+        .unwrap();
+
+    let report = world.run(ticket);
+    assert!(waits_for_ci(&report), "{report:?}");
+    let events = world.store.events(ticket).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.name == "check.done" && event.payload["commit"] == "m2"),
+        "{events:#?} jobs={:#?}",
+        world.store.jobs(ticket).unwrap()
+    );
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("m2")]);
+}
+
+#[test]
+fn a_parked_repair_placed_at_check_does_not_replace_a_newer_head() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    let report = repair_then(&world, ticket, None, &|| {
+        world.git.set_parents("m2", &["c2", "main2"]);
+        world.git.set_head(sha("m2"));
+    });
+    assert!(matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    unpark(&world, ticket);
+    world
+        .store
+        .place_ticket(ticket, "check", "flywheel", "D-1-1", |_| Ok(()))
+        .unwrap();
+    world.git.set_merge_base(Some("main2"));
+    world.git.track_changes();
+    world.git.set_head(sha("new-work"));
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot(&sha("c1"), CheckState::Pending),
+        )
+        .unwrap();
+
+    let _ = world.run(ticket);
+    assert_eq!(
+        world.git.current_head(&world.worktree(ticket)).unwrap(),
+        sha("new-work")
+    );
+    assert!(
+        !world
+            .store
+            .events(ticket)
+            .unwrap()
+            .iter()
+            .any(|event| event.name == "worktree.moved" && event.payload["commit"] == "m2")
+    );
 }
 
 #[test]
