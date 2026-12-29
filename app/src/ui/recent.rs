@@ -107,7 +107,7 @@ fn unread_rows(r: &Recent) -> Vec<(Unread, bool)> {
             rows.push((u.clone(), needs));
         }
     }
-    rows.sort_by(|a, b| (b.0.last_at, b.0.last_id).cmp(&(a.0.last_at, a.0.last_id)));
+    rows.sort_by_key(|a| std::cmp::Reverse((a.0.last_at, a.0.last_id)));
     rows
 }
 
