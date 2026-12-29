@@ -1055,6 +1055,21 @@ mod tests {
     }
 
     #[test]
+    fn outbound_text_removes_the_same_key_as_job_output() {
+        let key = format!("sk-ant-{}", "a1B2".repeat(8));
+        let text = format!("failure: {key}");
+        let shared = crate::session_log::Redactor::new(
+            &crate::session_log::LogRules::default(),
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(shared.remove_output(&text), "failure: [secret removed]");
+        let outbound = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
+        assert_eq!(outbound.redact(&text), "failure: [secret removed]");
+    }
+
+    #[test]
     fn github_tokens_are_removed_by_shape_as_well_as_by_value() {
         let redactor = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
         let part = "Ab1-_".repeat(8);
