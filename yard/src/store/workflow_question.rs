@@ -59,6 +59,7 @@ pub(super) fn permissions_question(
                 .map(move |reason| reason_line(&change.path, reason))
         })
         .collect();
+    let unchanged = unchanged && reasons.is_empty();
     if unchanged {
         context.push("No permission changes.".to_string());
     } else if reasons.is_empty() {
@@ -1048,6 +1049,16 @@ mod tests {
                 "pull_request_target",
             ),
             (
+                base.replace("echo ok", "\"echo ${{ secrets[expr] }}\""),
+                "Yard can't tell what a workflow could do",
+                "cannot tell",
+            ),
+            (
+                base.replace("on: push", "on: workflow_run"),
+                "a workflow could run on workflow_run",
+                "workflow_run",
+            ),
+            (
                 base.replace(
                     "build: {",
                     "candidate-publish: {permissions: {contents: write}}, build: {",
@@ -1086,17 +1097,18 @@ mod tests {
             let edits = workflow_edits(&files);
             assert_eq!(edits.permissions, [PATH]);
             let card = permissions_question("Build", TicketId(293), "yard", &edits.changes, 200);
-            let expected_title = if matches!(
-                title,
-                "a job could use a secret"
-                    | "a job could use an environment"
-                    | "a workflow could run on pull_request_target"
-            ) {
-                "t-293 edits a workflow that may do more than read code".to_string()
-            } else {
-                format!("t-293: {title}")
-            };
-            assert_eq!(card.title, expected_title);
+            assert_eq!(card.title, format!("t-293: {title}"));
+            assert!(card.recommendation.starts_with("Yard recommends nothing"));
+            assert_eq!(
+                card.options[1].for_.as_deref(),
+                Some(["The workflow change is not pushed.".to_string()].as_slice())
+            );
+            assert!(
+                !card
+                    .context
+                    .iter()
+                    .any(|line| line == "No permission changes.")
+            );
             assert!(
                 card.context
                     .iter()
