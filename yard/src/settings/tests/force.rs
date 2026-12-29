@@ -312,6 +312,54 @@ fn an_alert_key_shows_as_a_toml_role_name_or_list() {
     .unwrap();
 }
 
+/// A newly opened store takes the set split limit rather than the file default.
+#[test]
+fn a_store_opened_uses_the_set_split_lines() {
+    let dir = crate::testing::TempDir::new("settings", "split-lines");
+    let dir = dir.to_path_buf();
+    std::fs::create_dir_all(dir.join("backups")).unwrap();
+    let text = crate::config::testing::team_alerts(&crate::config::testing::full("yard.db"));
+    let file = Config::parse(&text, &dir).unwrap();
+    let clock: std::sync::Arc<dyn crate::ports::clock::Clock> = std::sync::Arc::new(
+        crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1_000)),
+    );
+    let repo = "example/widgets";
+    let store = Store::open_configured(&file, clock.clone()).unwrap();
+    assert_eq!(
+        store.split_lines(repo).unwrap(),
+        file.repos[repo].split_lines
+    );
+    set(
+        &file,
+        &store,
+        "repos.example/widgets.split_lines",
+        Some("1600"),
+        "flywheel",
+        "larger changes",
+    )
+    .unwrap();
+    assert_eq!(
+        in_force(&file, &store).unwrap().repos[repo].split_lines,
+        1600
+    );
+    assert_eq!(store.split_lines(repo).unwrap(), 1600);
+    let again = Store::open_configured(&file, clock).unwrap();
+    assert_eq!(again.split_lines(repo).unwrap(), 1600);
+    set(
+        &file,
+        &store,
+        "repos.example/widgets.split_lines",
+        None,
+        "flywheel",
+        "restore file",
+    )
+    .unwrap();
+    assert_eq!(
+        again.split_lines(repo).unwrap(),
+        file.repos[repo].split_lines
+    );
+}
+
 /// The store each request and pass opens routes alerts by the value
 /// in force.
 #[test]

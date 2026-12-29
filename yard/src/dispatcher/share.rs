@@ -218,21 +218,35 @@ impl Shares {
         store: &Store,
         config: &Config,
         ready: Vec<(Ticket, Effective)>,
+        shared: Option<&Shared>,
     ) -> Result<Vec<(Ticket, Effective)>, StoreError> {
-        if self.repos.is_empty() {
-            return Ok(ready);
-        }
         let closing: BTreeSet<TicketId> = store.close_requested()?.into_iter().collect();
         let waiting = ready.iter().map(|(ticket, _)| (ticket.id, None)).collect();
-        let movable: BTreeSet<TicketId> = launch::lane_keys(store, config, waiting, &ready)?
+        let keys: BTreeMap<TicketId, LaneKey> =
+            launch::lane_keys(store, config, shared, waiting, &ready)?
+                .into_iter()
+                .map(|(id, _, key)| (id, key))
+                .collect();
+        let mut ranked = Vec::with_capacity(ready.len());
+        for (ticket, _) in &ready {
+            let id = ticket.id;
+            let key = keys[&id];
+            let age = key.slot_wait_age;
+            ranked.push((ticket, key, age));
+        }
+        // Ready's ordinary order is already authoritative. Only promote
+        // long waiters; do not reorder the protected and ordinary groups.
+        ranked.sort_by_key(|(_, key, age)| launch::wait_group(key, *age));
+        let places = ranked
             .into_iter()
-            .filter(|(id, _, key)| key.share_may_move() && !closing.contains(id))
-            .map(|(id, _, _)| id)
-            .collect();
-        let places = ready
-            .iter()
             .enumerate()
-            .map(|(at, (ticket, _))| self.place(ticket, movable.contains(&ticket.id), at))
+            .map(|(at, (ticket, key, age))| {
+                self.place(
+                    ticket,
+                    key.share_may_move() && !closing.contains(&ticket.id) && age.is_none(),
+                    at,
+                )
+            })
             .collect();
         let mut queue = Queue::new(places);
         let mut by_id: BTreeMap<TicketId, (Ticket, Effective)> =

@@ -368,47 +368,7 @@ impl Default for Role {
     }
 }
 
-/// A wider credential not every role holds (identities.md section 1).
-/// Every other row of the table is every role's: since identities.md
-/// ticket 17, `workflows` is the one grant, and any other name fails the
-/// config load.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Grant {
-    /// A `gh-token` carrying `workflows` (section 5).
-    Workflows,
-}
-
-/// The grants identities.md ticket 17 removed: their commands are every
-/// role's now.
-const REMOVED_GRANTS: [&str; 11] = [
-    "close",
-    "tier",
-    "block",
-    "run",
-    "pause",
-    "settle",
-    "models",
-    "cancel",
-    "caps",
-    "caps_lower",
-    "cache",
-];
-
-impl<'de> Deserialize<'de> for Grant {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Grant, D::Error> {
-        let name = String::deserialize(deserializer)?;
-        match name.as_str() {
-            "workflows" => Ok(Grant::Workflows),
-            removed if REMOVED_GRANTS.contains(&removed) => Err(serde::de::Error::custom(format!(
-                "grant `{removed}` is gone: every role holds every role command since \
-                 identities.md ticket 17, and `workflows` is the one grant left"
-            ))),
-            other => Err(serde::de::Error::custom(format!(
-                "unknown grant `{other}`: `workflows` is the one grant (identities.md ticket 17)"
-            ))),
-        }
-    }
-}
+pub(crate) use crate::values::authority::Grant;
 
 /// The fixed budgets of brief parts 1 (`briefs/activation.md`) and 9 (the
 /// ask), section 6. Part 1 rose from 6,000 when it gained the helper job
@@ -757,19 +717,7 @@ impl Default for Identity {
     }
 }
 
-/// How far yardd holds an actor to what it may do. `off`: every request
-/// runs as before tokens. `warn`: the same, and a `--by` or `--holder` that
-/// differs from the actor, and every request the table would refuse, is
-/// logged. `on`: those are refused. `on` is a config error while yardd runs
-/// jobs or checks as its own children, which makes them admin.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Enforce {
-    #[default]
-    Off,
-    Warn,
-    On,
-}
+pub(crate) use crate::values::authority::Enforce;
 
 fn default_role_token_days() -> u32 {
     90

@@ -54,7 +54,7 @@ impl Server {
             let state = self.shared.lock();
             dispatcher::Shares::count(store, &config, &state.running, &state.harness_resumed)?
         };
-        crate::cli::share_read(command, store, &config, shares)
+        crate::cli::share_read(command, store, &config, shares, Some(&self.shared))
     }
 
     /// `yard ticket place`, then the end of any check the placement
@@ -662,16 +662,17 @@ impl Server {
         }
     }
 
-    /// [`Self::execute`]'s `job run` arm, in its own frame (t-470).
     /// The repo and host a `yard job run --slot` helper is placed on
     /// (`docs/design/harness.md`, section 1): `repo`, or the one repo the
-    /// config names, on a connected host with build slots that serves it
-    /// and takes unmarked work, as a lane's would be (`only_marked` and the
-    /// host's repos apply). Refused with the reason when none does.
+    /// config names, on `host` when the caller names one, else on the
+    /// connected host with the most free build slots that serves it and
+    /// takes unmarked work. A named host that cannot run it is refused with
+    /// the reason, never replaced; naming an `only_marked` host is its mark.
     pub(super) fn slot_host(
         &self,
         config: &crate::config::Config,
         repo: Option<&str>,
+        host: Option<&str>,
     ) -> Result<(String, String), CliError> {
         let repo = match repo {
             Some(repo) if config.repos.contains_key(repo) => repo.to_string(),
@@ -691,18 +692,56 @@ impl Server {
         };
         let shared = &self.shared;
         let store = Store::open_configured(config, self.clock.clone())?;
-        let mut host = None;
+        let builds = |name: &str| -> Result<usize, CliError> {
+            Ok(crate::dispatcher::caps(&store, config, shared, name)?.builds as usize)
+        };
+        if let Some(name) = host {
+            let why = if !config.hosts.contains_key(name) {
+                Some("is not in the config".to_string())
+            } else if !crate::dispatcher::connected(config, shared, name) {
+                Some("is not connected".to_string())
+            } else if !crate::dispatcher::serves(config, shared, name, &repo) {
+                Some(format!("does not serve {repo}"))
+            } else if builds(name)? == 0 {
+                Some("has no build slots".to_string())
+            } else {
+                None
+            };
+            return match why {
+                Some(why) => Err(CliError::Service(format!(
+                    "host {name} {why}, so the --slot helper is not started"
+                ))),
+                None => Ok((repo, name.to_string())),
+            };
+        }
+        // Most free slots first; with none free, the fewest builds waiting or
+        // running. The first by name wins a tie.
+        let mut best = None;
         for name in config.hosts.keys() {
-            if crate::dispatcher::connected(config, shared, name)
-                && crate::dispatcher::serves(config, shared, name, &repo)
-                && !crate::dispatcher::only_marked(config, shared, name)
-                && crate::dispatcher::caps(&store, config, shared, name)?.builds > 0
+            if !crate::dispatcher::connected(config, shared, name)
+                || !crate::dispatcher::serves(config, shared, name, &repo)
+                || crate::dispatcher::only_marked(config, shared, name)
             {
-                host = Some(name);
-                break;
+                continue;
+            }
+            let builds = builds(name)?;
+            if builds == 0 {
+                continue;
+            }
+            let slots = shared.slots(name);
+            let in_use = slots.in_use();
+            let free = builds.saturating_sub(in_use);
+            let waiting = if free == 0 {
+                in_use + slots.queued()
+            } else {
+                0
+            };
+            let rank = (std::cmp::Reverse(free), waiting);
+            if best.is_none_or(|(least, _)| rank < least) {
+                best = Some((rank, name));
             }
         }
-        let host = host.ok_or_else(|| {
+        let (_, host) = best.ok_or_else(|| {
             CliError::Service(format!(
                 "no connected host with build slots builds {repo} and takes unmarked \
                      work, so a --slot helper has nowhere to run"
@@ -711,6 +750,46 @@ impl Server {
         Ok((repo, host.clone()))
     }
 
+    /// Place a `yard job run --slot` helper ([`Self::slot_host`]) and start it
+    /// with `run`; the host it was placed on, and how the start went.
+    fn on_slot(
+        &self,
+        config: &crate::config::Config,
+        repo: Option<&str>,
+        named: Option<&str>,
+        output: bool,
+        run: impl FnOnce(&crate::activations::SlotPlace<'_>) -> Result<crate::store::Helper, String>,
+    ) -> Result<(String, Result<crate::store::Helper, String>), CliError> {
+        let (repo, host) = self.slot_host(config, repo, named)?;
+        let commit = self
+            .lanes
+            .base_head(&repo)
+            .map_err(|error| CliError::Service(error.to_string()))?
+            .ok_or_else(|| {
+                CliError::Service(format!(
+                    "{repo}'s base branch has no head to check out for a --slot helper"
+                ))
+            })?;
+        let ready = |ticket| {
+            self.lanes
+                .slot_helper_place(&host, &repo, ticket, &commit)
+                .map_err(|error| error.to_string())
+        };
+        let place = crate::activations::SlotPlace {
+            repo: repo.clone(),
+            host: host.clone(),
+            ready: &ready,
+            outputs: output.then_some(crate::ports::job_runner::live::OutputLimits {
+                files: config.jobs.output_max_files,
+                mb: config.jobs.output_max_mb,
+                total_mb: config.jobs.output_total_mb,
+            }),
+        };
+        let started = run(&place);
+        Ok((host.clone(), started))
+    }
+
+    /// [`Self::execute`]'s `job run` arm, in its own frame (t-470).
     pub(super) fn job_run(
         &self,
         model: &str,
@@ -736,6 +815,12 @@ impl Server {
                 command: JobCommand::Run { keep: true, .. }
             }
         );
+        let host = match &request.command {
+            Command::Job {
+                command: JobCommand::Run { host, .. },
+            } => host.as_deref(),
+            _ => None,
+        };
         let named = match helper_caller(caller) {
             HelperCaller::Named(name) => Some(name),
             _ => None,
@@ -798,57 +883,55 @@ impl Server {
             .lanes
             .activation_jobs()
             .map_err(|error| CliError::Service(error.to_string()))?;
+        let mut placed = None;
         let helper = match helper_caller(caller) {
             // The chief's role token or the owner token, outside any
             // activation (t-1211): the job is the caller's.
-            HelperCaller::Named(name) => crate::activations::run_caller_helper(
-                &store,
-                &config,
-                &*jobs,
-                &name,
-                model,
-                &request.stdin,
-                cwd,
-                slot.is_some(),
-            ),
+            HelperCaller::Named(name) => match slot {
+                None => crate::activations::run_caller_helper(
+                    &store,
+                    &config,
+                    &*jobs,
+                    &name,
+                    model,
+                    &request.stdin,
+                    cwd,
+                ),
+                Some(repo) => {
+                    // Before a host is looked for, so a refused caller is
+                    // told why it is refused.
+                    crate::activations::may_take_slot(&name).map_err(CliError::Service)?;
+                    let (on, started) = self.on_slot(&config, repo, host, output, |place| {
+                        crate::activations::run_caller_slot_helper(
+                            &store,
+                            &config,
+                            &name,
+                            place,
+                            model,
+                            &request.stdin,
+                        )
+                    })?;
+                    placed = Some(on);
+                    started
+                }
+            },
             // Otherwise only the activation behind the token starts one: a
             // lane's token carries none, and the store refuses it.
             HelperCaller::Activation(activation, role) => {
                 store = store.with_activation(activation, &role);
                 if let Some(repo) = slot {
-                    let (repo, host) = self.slot_host(&config, repo)?;
-                    let commit = self
-                        .lanes
-                        .base_head(&repo)
-                        .map_err(|error| CliError::Service(error.to_string()))?
-                        .ok_or_else(|| {
-                            CliError::Service(format!(
-                                "{repo}'s base branch has no head to check out for a --slot helper"
-                            ))
-                        })?;
-                    let ready = |ticket| {
-                        self.lanes
-                            .slot_helper_place(&host, &repo, ticket, &commit)
-                            .map_err(|error| error.to_string())
-                    };
-                    let place = crate::activations::SlotPlace {
-                        repo: repo.clone(),
-                        host: host.clone(),
-                        ready: &ready,
-                        outputs: output.then(|| crate::ports::job_runner::live::OutputLimits {
-                            files: config.jobs.output_max_files,
-                            mb: config.jobs.output_max_mb,
-                            total_mb: config.jobs.output_total_mb,
-                        }),
-                    };
-                    crate::activations::run_slot_helper(
-                        &store,
-                        &config,
-                        &place,
-                        model,
-                        &request.stdin,
-                        keep,
-                    )
+                    let (on, started) = self.on_slot(&config, repo, host, output, |place| {
+                        crate::activations::run_slot_helper(
+                            &store,
+                            &config,
+                            place,
+                            model,
+                            &request.stdin,
+                            keep,
+                        )
+                    })?;
+                    placed = Some(on);
+                    started
                 } else {
                     crate::activations::run_helper(
                         &store,
@@ -872,7 +955,7 @@ impl Server {
             ),
         }
         .map_err(CliError::Service)?;
-        let notes = match store.kept_commitment(helper.id)? {
+        let mut notes = match store.kept_commitment(helper.id)? {
             Some(commitment) => vec![format!(
                 "C-{} is recorded: when job {} ends, it starts you on {} again. You can end now",
                 commitment.id,
@@ -881,6 +964,9 @@ impl Server {
             )],
             None => Vec::new(),
         };
+        if let Some(host) = placed {
+            notes.push(format!("job {} is placed on {host}", helper.id.0));
+        }
         Ok(Output {
             value: serde_json::to_value(&helper)?,
             text: helper.id.0.to_string(),

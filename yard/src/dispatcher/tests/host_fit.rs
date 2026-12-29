@@ -504,9 +504,9 @@ fn a_second_host_that_fits_is_offered_the_ticket() {
 /// Lanes on which each `(host, step)` in `refusing` has no entry it can
 /// run, whatever the ticket; a pass notes its host and fails. A pick of a
 /// refused step names the host in the entry's refusal.
-struct RefusesSteps {
-    refusing: Vec<(String, JobKind)>,
-    ran_on: Mutex<Vec<String>>,
+pub(super) struct RefusesSteps {
+    pub(super) refusing: Vec<(String, JobKind)>,
+    pub(super) ran_on: Mutex<Vec<String>>,
 }
 
 impl Lanes for RefusesSteps {

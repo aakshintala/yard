@@ -8,6 +8,28 @@ use crate::ports::job_runner::{Diagnosis, JobKind};
 use crate::ticket_state::values::{Cause, ReviewKind};
 use crate::types::{CommitSha, FindingId, Tier};
 
+#[cfg(test)]
+mod reference;
+#[cfg(test)]
+mod tests;
+
+/// Retained event interpretation, including context not exposed as facts.
+/// No history or externally supplied review epoch is added by the transition.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EventState {
+    pub facts: Facts,
+    continuation: Continuation,
+}
+
+/// Park context survives intervening events until released or reopened.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Continuation {
+    last_park: Option<ParkReason>,
+    park_step: Option<Step>,
+    // Only the close's own park releases a standing close request.
+    close_parked: bool,
+}
+
 impl Facts {
     /// Count unnamed local failures consistently for clean and repaired merges.
     fn count_merged_check_failures(&mut self, failures: &[String]) {
@@ -89,6 +111,24 @@ impl Facts {
         }
         self.commands_before_fix = self.commands.len();
         self.check_before_fix = true;
+    }
+
+    /// The check's pass on `commit`: what a failure or a ruling left is over.
+    fn check_passed(&mut self, commit: &CommitSha) {
+        self.answering = None;
+        if self.merge_owed {
+            self.ruled_check = Some(commit.clone());
+        }
+        self.settle_owed();
+        self.rerun_unchanged = false;
+        self.recheck = false;
+        self.repair_unchanged = None;
+        self.checked = Some(commit.clone());
+        self.check_fixes = 0;
+        self.check_before_fix = false;
+        self.check_failed = None;
+        self.failed_last.clear();
+        self.unnamed_checks = 0;
     }
 
     /// Whether the failure `check_failed` holds is on the head and is the
@@ -247,149 +287,171 @@ impl Facts {
             .collect()
     }
 
+    /// Replay from empty using the same transition available to retained facts.
     pub fn fold(events: &[Event]) -> Facts {
-        let mut facts = Facts::default();
-        // The run is kept by reference and cloned once, at the end.
-        let mut repeated: Option<(&Event, u32)> = None;
-        // The head the last check results ran on, and how many in a row, with
-        // nothing but wip saves and job bookkeeping between (t-762).
-        let mut same_head: Option<(&crate::types::CommitSha, u32)> = None;
-        // The reason of the last park, until an unpark releases it.
-        let mut last_park = None;
-        // The step of that park.
-        let mut park_step = None;
-        // The close's own park after a close request (its save failed, at
-        // `after_merge`) or the owner's Stop: its unpark ends the request.
-        // Any other park leaves the request standing (t-895).
-        let mut close_parked = false;
-        for event in events {
-            // The look at the worktree after an unpark is owed until a pass
-            // acts: an event a role or the CLI records between (a tier, a
-            // settle, a stop, an answer) does not pay it.
-            facts.unparked = match event {
-                Event::Unparked { .. } => true,
-                Event::Other { .. }
-                | Event::Unknown
-                | Event::QuestionsAnswered { .. }
-                | Event::QuestionAnswered { .. }
-                | Event::FindingsSettled { .. }
-                | Event::FindingsCauseSet { .. }
-                | Event::CloseRequested { .. }
-                | Event::TicketSplit { .. }
-                | Event::TicketWhole { .. }
-                | Event::RoundsAcknowledged { .. }
-                | Event::SecondReviewApproved { .. }
-                | Event::JobStopped { .. }
-                | Event::JobEnded { .. }
-                | Event::TicketPlaced { .. } => facts.unparked,
-                _ => false,
-            };
-            if event.mark().is_some() {
-                facts.last_done = Some(event.clone());
+        let mut state = super::EventState::default();
+        for (index, event) in events.iter().enumerate() {
+            state.advance(event);
+            #[cfg(test)]
+            {
+                assert_eq!(
+                    state.facts,
+                    Facts::reference_fold(&events[..=index]),
+                    "incremental fold differs at prefix {}",
+                    index + 1
+                );
             }
-            let ran = match event {
-                Event::Built { .. } => Some("build"),
-                Event::Diagnosed { .. } => Some("diagnose"),
-                Event::QuestionsAsked { .. } => Some("questions"),
-                Event::Planned { .. } => Some("plan"),
-                Event::PlanVerified { .. } => Some("plan-verify"),
-                Event::CommandFailed { node, .. } | Event::CommandPassed { node, .. } => {
-                    Some(node.as_str())
-                }
-                _ => None,
-            };
-            if let Some(ran) = ran {
-                *facts.node_runs.entry(ran.to_string()).or_default() += 1;
+            #[cfg(not(test))]
+            let _ = index;
+        }
+        state.facts
+    }
+}
+
+impl EventState {
+    /// Advance event-derived facts without loading earlier events. The review
+    /// epoch belongs to the caller and is not changed by this transition.
+    pub fn advance(&mut self, event: &Event) {
+        let mut repeated = self.facts.repeated.take();
+        let mut same_head = self.facts.same_head_checks.take();
+        let Continuation {
+            mut last_park,
+            mut park_step,
+            mut close_parked,
+        } = std::mem::take(&mut self.continuation);
+        let facts = &mut self.facts;
+
+        // The look at the worktree after an unpark is owed until a pass
+        // acts: an event a role or the CLI records between (a tier, a
+        // settle, a stop, an answer) does not pay it.
+        facts.unparked = match event {
+            Event::Unparked { .. } => true,
+            Event::Other { .. }
+            | Event::Unknown
+            | Event::QuestionsAnswered { .. }
+            | Event::QuestionAnswered { .. }
+            | Event::FindingsSettled { .. }
+            | Event::FindingsCauseSet { .. }
+            | Event::CloseRequested { .. }
+            | Event::TicketSplit { .. }
+            | Event::TicketWhole { .. }
+            | Event::RoundsAcknowledged { .. }
+            | Event::SecondReviewApproved { .. }
+            | Event::JobStopped { .. }
+            | Event::JobEnded { .. }
+            | Event::TicketPlaced { .. } => facts.unparked,
+            _ => false,
+        };
+        if event.mark().is_some() {
+            facts.last_done = Some(event.clone());
+        }
+        let ran = match event {
+            Event::Built { .. } => Some("build"),
+            Event::Diagnosed { .. } => Some("diagnose"),
+            Event::QuestionsAsked { .. } => Some("questions"),
+            Event::Planned { .. } => Some("plan"),
+            Event::PlanVerified { .. } => Some("plan-verify"),
+            Event::CommandFailed { node, .. } | Event::CommandPassed { node, .. } => {
+                Some(node.as_str())
             }
-            let head = facts.head.clone();
-            match event {
-                // A pick comes before every model job, so it would break any run.
-                // A wip save follows every job, so it would break any run too,
-                // and so would the end a job records through `yard job end`.
-                // A clear of the build output is yardd's, not the ticket's.
-                // The review worker's receipts and the fence's notes are
-                // yardd's too. A lane capacity record is dispatch bookkeeping.
-                Event::Other { name, .. }
-                    if crate::ticket_state::values::is_wip(name)
-                        || name == crate::ticket_state::values::BUILD_CLEARED
-                        || name == crate::ticket_state::values::LANE_OVER_CAP
-                        || crate::ticket_state::values::is_review_note(name)
-                        || super::super::is_fix_first_note(name) => {}
-                Event::JobEnded { .. } => {}
-                // The notes around a merge call: the same merge sent again
-                // is no step without progress (t-1847).
-                Event::MergeSent { .. }
-                | Event::MergeAnswered { .. }
-                | Event::MergeHeadMoving { .. }
-                | Event::MergeHeadMoved { .. } => {}
-                Event::Parked(_)
-                | Event::JobModelPicked { .. }
-                | Event::JobStarted { .. }
-                | Event::CheckStarted { .. }
-                | Event::MemberParked { .. }
-                | Event::CheckSuperseded { .. } => {
-                    if matches!(event, Event::Parked(_)) {
-                        facts.stop_pending = None;
-                    }
-                }
-                Event::Unparked { .. } => {
-                    repeated = None;
+            _ => None,
+        };
+        if let Some(ran) = ran {
+            *facts.node_runs.entry(ran.to_string()).or_default() += 1;
+        }
+        let head = facts.head.clone();
+        match event {
+            // A pick comes before every model job, so it would break any run.
+            // A wip save follows every job, so it would break any run too,
+            // and so would the end a job records through `yard job end`.
+            // A clear of the build output is yardd's, not the ticket's.
+            // The review worker's receipts and the fence's notes are
+            // yardd's too. A lane capacity record is dispatch bookkeeping.
+            Event::Other { name, .. }
+                if crate::ticket_state::values::is_wip(name)
+                    || name == crate::ticket_state::values::BUILD_CLEARED
+                    || name == crate::ticket_state::values::LANE_OVER_CAP
+                    || crate::ticket_state::values::is_review_note(name)
+                    || super::super::is_fix_first_note(name) => {}
+            Event::JobEnded { .. } => {}
+            // The notes around a merge call: the same merge sent again
+            // is no step without progress (t-1847).
+            Event::MergeSent { .. }
+            | Event::MergeAnswered { .. }
+            | Event::MergeHeadMoving { .. }
+            | Event::MergeHeadMoved { .. } => {}
+            Event::Parked(_)
+            | Event::JobModelPicked { .. }
+            | Event::JobStarted { .. }
+            | Event::CheckStarted { .. }
+            | Event::CheckDirect { .. }
+            | Event::CheckToFix { .. }
+            | Event::MemberParked { .. }
+            | Event::CheckSuperseded { .. } => {
+                if matches!(event, Event::Parked(_)) {
                     facts.stop_pending = None;
-                    facts.cancelled_reruns.clear();
                 }
-                // Between two fixes the verify, the reviews and what the fix
-                // appended with its end neither join nor break a run of
-                // fixes (t-803).
-                Event::Verified { .. }
-                | Event::VerifyFindingsKept { .. }
-                | Event::Reviewed { .. }
-                | Event::FindingEvidence { .. }
-                | Event::FixEvidence { .. }
-                | Event::PipelineSmell { .. }
-                    if matches!(repeated, Some((Event::Fixed { .. }, _))) => {}
-                _ => match &mut repeated {
-                    Some((last, count)) if no_progress(last, event) => *count += 1,
-                    _ => repeated = Some((event, 1)),
-                },
             }
-            match event {
-                Event::CiHistoryRead { .. } => {}
-                Event::Checked { commit, .. } | Event::CheckFailed { commit, .. } => {
-                    match &mut same_head {
-                        Some((last, count)) if *last == commit => *count += 1,
-                        _ => same_head = Some((commit, 1)),
-                    }
+            Event::Unparked { .. } => {
+                repeated = None;
+                facts.stop_pending = None;
+                facts.cancelled_reruns.clear();
+            }
+            // Between two fixes the verify, the reviews and what the fix
+            // appended with its end neither join nor break a run of
+            // fixes (t-803).
+            Event::Verified { .. }
+            | Event::VerifyFindingsKept { .. }
+            | Event::Reviewed { .. }
+            | Event::FindingEvidence { .. }
+            | Event::FixEvidence { .. }
+            | Event::PipelineSmell { .. }
+                if matches!(repeated, Some((Event::Fixed { .. }, _))) => {}
+            _ => match &mut repeated {
+                Some((last, count)) if no_progress(last, event) => *count += 1,
+                _ => repeated = Some((event.clone(), 1)),
+            },
+        }
+        match event {
+            Event::CiHistoryRead { .. } => {}
+            Event::Checked { commit, .. } | Event::CheckFailed { commit, .. } => {
+                match &mut same_head {
+                    Some((last, count)) if last == commit => *count += 1,
+                    _ => same_head = Some((commit.clone(), 1)),
                 }
-                Event::Other { name, .. }
-                    if crate::ticket_state::values::is_wip(name)
-                        || name == crate::ticket_state::values::BUILD_CLEARED
-                        || name == crate::ticket_state::values::LANE_OVER_CAP
-                        || crate::ticket_state::values::is_review_note(name)
-                        || super::super::is_fix_first_note(name) => {}
-                Event::JobEnded { .. }
-                | Event::Parked(_)
-                | Event::JobModelPicked { .. }
-                | Event::JobStarted { .. }
-                | Event::CheckStarted { .. }
-                | Event::MemberParked { .. }
-                | Event::CheckSuperseded { .. } => {}
-                _ => same_head = None,
             }
-            // The node an answer sent the ticket back to is done again once
-            // a job of it ends done.
-            let done_node = match event {
-                Event::QuestionsAsked { .. } => Some("questions"),
-                Event::Diagnosed { .. } => Some("diagnose"),
-                Event::Built { .. } => Some("build"),
-                Event::Fixed { .. } | Event::CheckFixed { .. } => Some("fix"),
-                Event::Planned { .. } => Some("plan"),
-                Event::PlanVerified { .. } => Some("plan_verify"),
-                _ => None,
-            };
-            if done_node.is_some() && facts.sent_back.as_deref() == done_node {
-                facts.sent_back = None;
-            }
-            match event {
+            Event::Other { name, .. }
+                if crate::ticket_state::values::is_wip(name)
+                    || name == crate::ticket_state::values::BUILD_CLEARED
+                    || name == crate::ticket_state::values::LANE_OVER_CAP
+                    || crate::ticket_state::values::is_review_note(name)
+                    || super::super::is_fix_first_note(name) => {}
+            Event::JobEnded { .. }
+            | Event::Parked(_)
+            | Event::JobModelPicked { .. }
+            | Event::JobStarted { .. }
+            | Event::CheckStarted { .. }
+            | Event::CheckDirect { .. }
+            | Event::CheckToFix { .. }
+            | Event::MemberParked { .. }
+            | Event::CheckSuperseded { .. } => {}
+            _ => same_head = None,
+        }
+        // The node an answer sent the ticket back to is done again once
+        // a job of it ends done.
+        let done_node = match event {
+            Event::QuestionsAsked { .. } => Some("questions"),
+            Event::Diagnosed { .. } => Some("diagnose"),
+            Event::Built { .. } => Some("build"),
+            Event::Fixed { .. } | Event::CheckFixed { .. } => Some("fix"),
+            Event::Planned { .. } => Some("plan"),
+            Event::PlanVerified { .. } => Some("plan_verify"),
+            _ => None,
+        };
+        if done_node.is_some() && facts.sent_back.as_deref() == done_node {
+            facts.sent_back = None;
+        }
+        match event {
                 Event::CiHistoryRead { commit, count, run } => {
                     facts.ci_history_failures = (*count > 0).then(|| (commit.clone(), *count, *run));
                 }
@@ -458,6 +520,7 @@ impl Facts {
                     }
                     facts.diagnosis = Some(report.clone());
                     facts.verdict = verdict.clone();
+                    facts.diagnosis_built = false;
                     facts.cause_ruled = false;
                     // A host's local check proves the fix once the ticket is
                     // marked for it; refused, it is no proof.
@@ -515,7 +578,8 @@ impl Facts {
                 // A quiet close undone: the ticket starts again at its claim
                 // and diagnosis. What a role may do once stays done.
                 Event::TicketReopened { .. } => {
-                    facts = Facts {
+                    *facts = Facts {
+                        review_epoch: facts.review_epoch,
                         questions_asked: facts.questions_asked,
                         questions: std::mem::take(&mut facts.questions),
                         questions_answered: facts.questions_answered,
@@ -540,7 +604,11 @@ impl Facts {
                     facts.head = Some(commit.clone());
                 }
                 Event::Built { commit, .. } => {
+                    // A build can write new code even after earlier reviews.
+                    // Unlike a clean merge of main, that code needs review.
+                    facts.clear_reviews();
                     facts.build_refresh_pending = false;
+                    facts.diagnosis_built = true;
                     facts.answering = None;
                     facts.rerun_unchanged = false;
                     facts.recheck = false;
@@ -567,21 +635,12 @@ impl Facts {
                     facts.repair_unchanged = None;
                     facts.check_failed = None;
                 }
-                Event::Checked { commit, .. } => {
-                    facts.answering = None;
-                    if facts.merge_owed {
-                        facts.ruled_check = Some(commit.clone());
-                    }
-                    facts.settle_owed();
-                    facts.rerun_unchanged = false;
-                    facts.recheck = false;
-                    facts.repair_unchanged = None;
-                    facts.checked = Some(commit.clone());
-                    facts.check_fixes = 0;
-                    facts.check_before_fix = false;
-                    facts.check_failed = None;
-                    facts.failed_last.clear();
-                    facts.unnamed_checks = 0;
+                Event::Checked { commit, .. } => facts.check_passed(commit),
+                Event::CheckDirect { job } => facts.check_direct = Some(*job),
+                Event::CheckToFix { job } => facts.check_to_fix = Some(*job),
+                Event::CheckRerunPassed { commit, .. } => {
+                    facts.check_passed(commit);
+                    facts.placed_repaired = true;
                 }
                 Event::CheckMergeRepairGranted { commit } => {
                     if facts.head.as_ref() == Some(commit) && facts.main_merged_head.as_ref() == Some(commit) {
@@ -765,10 +824,12 @@ impl Facts {
                     commit,
                     tests,
                     checks,
+                    snapshot,
                     ..
                 } => {
                     facts.main_red_tests = tests.clone();
                     facts.main_red_checks = checks.clone();
+                    facts.main_red_snapshot = snapshot.clone();
                     facts.check_failed = None;
                     facts.check_main_red = Some(commit.clone());
                     // What main is red on is named.
@@ -932,6 +993,9 @@ impl Facts {
                 Event::PrReadyRetry { .. } => facts.ready_retried = true,
                 Event::CiPassed { commit } => {
                     facts.ci_passed = Some(commit.clone());
+                    if facts.flake_no_runs.as_ref() == Some(commit) {
+                        facts.flake_no_runs = None;
+                    }
                     facts.ci_merged_failure = None;
                     facts.ci_failure = None;
                     facts.ci_fix_sent = false;
@@ -1107,7 +1171,13 @@ impl Facts {
                         _ => JobKind::Fix,
                     });
                     facts.repaired = false;
-                    facts.check_failed = None;
+                    let kept = facts.check_failed.take().filter(|failure| {
+                        !check_failed.is_empty() && facts.check_to_fix == Some(failure.job)
+                    });
+                    facts.check_failed = kept.map(|failure| CheckFailed {
+                        commit: commit.clone(),
+                        ..failure
+                    });
                 }
                 Event::RerunRequested {
                     commit,
@@ -1217,6 +1287,9 @@ impl Facts {
                 } => {
                     facts.flake_owed = None;
                     facts.flake_asked = None;
+                    if facts.flake_no_runs.as_ref() == Some(commit) {
+                        facts.flake_no_runs = None;
+                    }
                     // A failure at the merge step undoes the green, as a
                     // rerun there does: the walk leaves `wait_ci` by `fail`.
                     if facts.ci_passed.as_ref() == Some(commit) {
@@ -1239,6 +1312,15 @@ impl Facts {
                         facts.fix_owed = None;
                     }
                     facts.flake_owed = Some(commit.clone());
+                }
+                Event::FlakeRerunUnavailable { commit } => {
+                    if facts.ci_failure.as_ref().map(|failure| &failure.commit) == Some(commit) {
+                        facts.ci_failure = None;
+                    }
+                    if facts.flake_owed.as_ref() == Some(commit) {
+                        facts.flake_owed = None;
+                    }
+                    facts.flake_no_runs = Some(commit.clone());
                 }
                 Event::FlakeRerunAsked {
                     commit,
@@ -1898,51 +1980,57 @@ impl Facts {
                 Event::Planned { plan, .. } => facts.plan = Some(plan.clone()),
                 Event::Unknown => {}
             }
-            // The losses count in a row on one head: a new head, or a check
-            // that ran to a result of its own, ends the streak.
-            if facts.head != head
-                || matches!(
-                    event,
-                    Event::Checked { .. }
-                        | Event::CheckFailed { .. }
-                        | Event::CheckMainRed { .. }
-                        | Event::CommandPassed { .. }
-                        | Event::CommandFailed { .. }
-                )
-            {
-                facts.lost.clear();
-                facts.token_lost.clear();
-            }
-            if facts.head != head
-                || matches!(&event, Event::Unparked { .. } | Event::TicketPlaced { .. })
-            {
-                facts.check_results.clear();
-            }
-            match &event {
-                Event::Checked { commit, .. } if Some(commit) == facts.head.as_ref() => {
-                    facts.check_results.push(true);
-                }
-                Event::CheckFailed { commit, .. } if Some(commit) == facts.head.as_ref() => {
-                    facts.check_results.push(false);
-                }
-                // The host check's failure is the check's result on the head:
-                // the local pass before it must not carry the walk past it.
-                Event::HostCheckFailed { commit, .. } if Some(commit) == facts.head.as_ref() => {
-                    facts.check_results = vec![false];
-                }
-                _ => {}
-            }
-            // A record the fold no longer holds (a head adopted again, a
-            // failure dropped by an unpark) is not one.
-            match facts.check_results.last() {
-                Some(true) if facts.checked != facts.head => facts.check_results.clear(),
-                Some(false) if !facts.failed_here(None) => facts.check_results.clear(),
-                _ => {}
-            }
+        // The losses count in a row on one head: a new head, or a check
+        // that ran to a result of its own, ends the streak.
+        if facts.head != head
+            || matches!(
+                event,
+                Event::Checked { .. }
+                    | Event::CheckRerunPassed { .. }
+                    | Event::CheckFailed { .. }
+                    | Event::CheckMainRed { .. }
+                    | Event::CommandPassed { .. }
+                    | Event::CommandFailed { .. }
+            )
+        {
+            facts.lost.clear();
+            facts.token_lost.clear();
         }
-        facts.repeated = repeated.map(|(event, count)| (event.clone(), count));
-        facts.same_head_checks = same_head.map(|(commit, count)| (commit.clone(), count));
-        facts
+        if facts.head != head
+            || matches!(&event, Event::Unparked { .. } | Event::TicketPlaced { .. })
+        {
+            facts.check_results.clear();
+        }
+        match &event {
+            Event::Checked { commit, .. } | Event::CheckRerunPassed { commit, .. }
+                if Some(commit) == facts.head.as_ref() =>
+            {
+                facts.check_results.push(true);
+            }
+            Event::CheckFailed { commit, .. } if Some(commit) == facts.head.as_ref() => {
+                facts.check_results.push(false);
+            }
+            // The host check's failure is the check's result on the head:
+            // the local pass before it must not carry the walk past it.
+            Event::HostCheckFailed { commit, .. } if Some(commit) == facts.head.as_ref() => {
+                facts.check_results = vec![false];
+            }
+            _ => {}
+        }
+        // A record the fold no longer holds (a head adopted again, a
+        // failure dropped by an unpark) is not one.
+        match facts.check_results.last() {
+            Some(true) if facts.checked != facts.head => facts.check_results.clear(),
+            Some(false) if !facts.failed_here(None) => facts.check_results.clear(),
+            _ => {}
+        }
+        facts.repeated = repeated;
+        facts.same_head_checks = same_head;
+        self.continuation = Continuation {
+            last_park,
+            park_step,
+            close_parked,
+        };
     }
 }
 

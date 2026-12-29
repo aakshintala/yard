@@ -341,6 +341,24 @@ pub(in crate::service::console) fn operations() -> Vec<&'static str> {
 }
 
 #[test]
+fn session_events_cost_ignores_events_before_cursor() {
+    let mut small = Fixture::new("session-cursor-small", SMALL);
+    let mut history = SMALL;
+    history.session *= 10;
+    let mut large = Fixture::new("session-cursor-large", history);
+    let one = small.measure(Route::SessionEvents, None);
+    let ten = large.measure(Route::SessionEvents, None);
+    compare(
+        &[],
+        Route::SessionEvents.name(),
+        Axis::SessionEvents,
+        &one,
+        &ten,
+    )
+    .unwrap_or_else(|why| panic!("{why}\n1x: {one:?}\n10x: {ten:?}"));
+}
+
+#[test]
 fn activity_cost_ignores_unshown_ticket_events() {
     let mut small = Fixture::new("activity-cost-small", SMALL);
     let mut history = SMALL;

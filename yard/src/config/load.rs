@@ -143,10 +143,7 @@ fn put(table: &mut toml::Table, path: &[String], value: toml::Value) -> Result<(
     Ok(())
 }
 
-/// The roles whose tokens were once stored under a bare name, with no
-/// `role:` before it: for reading those old rows only. They are not roles
-/// unless `[roles]` names them.
-pub(crate) const BARE_TOKEN_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
+pub(crate) use crate::values::authority::BARE_TOKEN_ROLES;
 
 impl Config {
     /// Render the common and member portions of a shared charter, if configured.
@@ -964,6 +961,13 @@ impl Config {
                  outside yard"
             )));
         }
+        super::rentals::validate(
+            &mut config.rentals,
+            &mut config.check_machines,
+            &config.repos,
+            base,
+        )
+        .map_err(serde::de::Error::custom)?;
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
         for path in [
@@ -1150,8 +1154,21 @@ impl Config {
             .activating_roles()
             .first()
             .map(|(name, _)| name.to_string());
-        super::auto_mode::check(&config.authority, activating.as_deref())
-            .map_err(serde::de::Error::custom)?;
+        let on_claude = config
+            .activating_roles()
+            .iter()
+            .find(|(_, role)| {
+                super::role_tools::reached(&config, role)
+                    .iter()
+                    .any(|(harness, _)| *harness == "claude")
+            })
+            .map(|(name, _)| name.to_string());
+        super::auto_mode::check(
+            &config.authority,
+            activating.as_deref(),
+            on_claude.as_deref(),
+        )
+        .map_err(serde::de::Error::custom)?;
         config
             .models
             .check_families()
@@ -1294,6 +1311,10 @@ impl Config {
                 config.identity.worker_token_days
             )));
         }
+        // Before the account checks of `enforce = "on"`, so a role on a tool
+        // with no reviewer is told everything it is missing.
+        super::role_tools::check(&config, &super::role_tools::declared)
+            .map_err(serde::de::Error::custom)?;
         if config.identity.enforce == Enforce::On && in_process {
             return Err(serde::de::Error::custom(format!(
                 "[identity] enforce = \"on\" while yardd runs jobs and checks as its own \

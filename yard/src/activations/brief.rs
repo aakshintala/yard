@@ -313,14 +313,16 @@ pub fn compaction_of(hook: &serde_json::Value) -> (Option<u64>, Option<u64>, Opt
 
 /// What the session-age rule says of resuming role session `session`, whose
 /// last turn ran on `was`, on the model `name` (`crate::session_age`).
-pub(super) fn session_age(
+#[allow(clippy::too_many_arguments)] // the previous and next turns and their scope
+pub(super) fn session_age<'a>(
     store: &Store,
     config: &Config,
     session: Option<&crate::store::RoleSession>,
     ended_at: Option<crate::types::Timestamp>,
-    was: Option<&str>,
+    was: Option<&'a str>,
     recorded: Option<&str>,
-    name: &str,
+    name: &'a str,
+    covered_owner_thread: bool,
 ) -> Result<Verdict, String> {
     let serving = |model: Option<&str>| model.and_then(|model| config.harness_for(model));
     let next = serving(Some(name));
@@ -334,9 +336,17 @@ pub(super) fn session_age(
             .map_err(|error| error.to_string())?,
         None => None,
     };
+    // Only covered owner threads can keep a conversation across effort changes.
+    let compare = |model: Option<&'a str>| {
+        if covered_owner_thread {
+            model.map(crate::ports::job_runner::live::model_id)
+        } else {
+            model
+        }
+    };
     Ok(crate::session_age::decide(
         &crate::session_age::LastTurn {
-            model: was,
+            model: compare(was),
             harness: serving(was).map(|(harness, _)| harness),
             at: session
                 .and_then(|session| session.last_ended_at)
@@ -345,7 +355,7 @@ pub(super) fn session_age(
             lifetime: crate::session_age::recorded_lifetime(recorded),
         },
         &crate::session_age::NextTurn {
-            model: Some(name),
+            model: compare(Some(name)),
             harness: next.map(|(harness, _)| harness),
             now: store.now(),
             ttl,
