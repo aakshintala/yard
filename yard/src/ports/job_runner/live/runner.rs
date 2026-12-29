@@ -484,6 +484,10 @@ impl LiveJobRunner {
         // The supervisor, too, starts from an empty environment: what it
         // inherits is named, and what was set above is put back on top.
         let parent = std::env::vars_os();
+        // A test's made-up variables are put on the command as well, so one
+        // that would be inherited shows in the supervisor.
+        #[cfg(test)]
+        command.envs(self.parent_env.iter().map(|(name, value)| (name, value)));
         #[cfg(test)]
         let parent = parent.chain(
             self.parent_env

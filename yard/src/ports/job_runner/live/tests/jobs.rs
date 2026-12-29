@@ -75,12 +75,10 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
     );
     let result = runner.result(&job).unwrap();
     assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
-    // What was left out is named in the job's own log, never its value;
-    // cargo sets `CARGO` for the tests, and no list has it.
+    // What was left out is named in the job's own log, never its value.
     let stderr = fs::read_to_string(setup.root.join(format!("state/{key}/stderr"))).unwrap();
     assert!(
         stderr.contains("environment variables not passed to the harness:")
-            && stderr.contains("CARGO,")
             && stderr.contains("FIBER_HOME")
             && stderr.contains("MADE_UP_KEY_2733")
             && !stderr.contains("made-up-value-2733")
@@ -89,7 +87,8 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
     );
     let inherited = fs::read_to_string(setup.bin("supervisor.env")).unwrap();
     assert!(
-        inherited.contains("YARD_ACTIVATION=9") && !inherited.contains(" CARGO="),
+        inherited.contains("FIBER_HOME=/made-up-home-2733")
+            && !inherited.contains("MADE_UP_KEY_2733="),
         "{inherited}"
     );
     let prompt = setup.root.join(format!("state/{key}/prompt.md"));
