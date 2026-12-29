@@ -21,6 +21,10 @@ pub(crate) struct EditJob {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) gate: Option<String>,
     pub(crate) worktree: String,
+    /// Recorded before the worktree is made and not yet after it: the job
+    /// never started, and yardd leaves the folder as it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) preparing: bool,
 }
 
 /// The gate's result: whether it exited 0, and the tail of its output.
@@ -58,7 +62,8 @@ pub(crate) struct EditResult {
 }
 
 impl Store {
-    /// Record what edit job `id` was asked, before it starts.
+    /// Record what edit job `id` was asked, before its worktree is made and
+    /// again, no longer [`EditJob::preparing`], before it starts.
     pub(crate) fn set_job_edit(&self, id: JobId, edit: &EditJob) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE jobs SET edit = ?2 WHERE id = ?1",
@@ -70,7 +75,8 @@ impl Store {
     /// Take in hand the edit jobs that have ended with nothing done after
     /// them yet: those no one has claimed, and those claimed before
     /// `stale_before` (ms), whose claimer went away. Each comes back once
-    /// per claim.
+    /// per claim. One still [`EditJob::preparing`] that started at or after
+    /// `stale_before` is left: its worktree may be being made now.
     pub(crate) fn claim_ended_edits(
         &self,
         stale_before: i64,
@@ -79,6 +85,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "UPDATE jobs SET edit_claimed_at = ?1
              WHERE edit IS NOT NULL AND edit_result IS NULL AND state IS NOT NULL
+               AND (json_extract(edit, '$.preparing') IS NOT 1 OR started_at < ?2)
                AND (edit_claimed_at IS NULL OR edit_claimed_at < ?2)
              RETURNING id, edit",
         )?;
