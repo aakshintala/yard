@@ -12,6 +12,7 @@
 //! | `host:<name>:disk` | the host's disk under its floor, with work waiting | `[alerts] host` |
 //! | `host:<name>:memory` | the host's memory under its floor, with work waiting | `[alerts] host` |
 //! | `host:<name>:harness` | a ticket marked for the host whose step has no harness entry the host can run (D-164-1) | `[alerts] host` |
+//! | `host:<name>:placement` | recurring machine-fault parks hold new placement; worker.md section 6 | `[alerts] host` |
 //! | `main:<repo>` | the repo's main red | `[alerts] main` |
 //! | `release:<repo>` | the repo's newest counting release run red (order.md, Amendment 2026-12-09) | `[alerts] release` |
 //! | `workflow:<repo>:<workflow>:<run>.<attempt>` | that red run of a listed workflow (order.md, "A failed listed workflow starts the repo's role") | `[alerts] workflow_failed` |
@@ -149,6 +150,7 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
     let short = match kind {
         "github" => "GitHub does not answer".to_string(),
         "host" => match what.rsplit_once(':') {
+            Some((_, "placement")) => "recurring machine faults hold new tickets".to_string(),
             Some((_, "harness")) => "no harness entry for the step".to_string(),
             Some((_, limit)) => format!("past its {limit} floor"),
             None => "its worker is not connected".to_string(),

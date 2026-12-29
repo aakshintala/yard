@@ -502,6 +502,18 @@ pub fn placement(
     let repo = ticket.repo.as_str();
     let in_flight = in_flight(store, config, shared, Some(ticket.id))?;
     let awaiting = shared.lock().awaiting.clone();
+    let backlog = store.placement_backlog(&config.service.host)?;
+    let fault_holds = placement_pressure::fault_holds(store, config)?;
+    let parked_on = |host: &str| {
+        backlog
+            .iter()
+            .filter(|(on, id)| {
+                on == host
+                    && *id != ticket.id
+                    && !in_flight.iter().any(|(_, running)| running.id == *id)
+            })
+            .count()
+    };
     // Where the ticket is placed already: a guard that holds it there holds
     // this ticket, which the condition counts.
     let events = store.events(ticket.id)?;
@@ -516,9 +528,7 @@ pub fn placement(
             kinds: kinds.clone(),
         }));
     }
-    let mut best: Option<(i64, String)> = None;
-    // The best of the hosts of a kind the rule spares for labelled tickets.
-    let mut spared: Option<(i64, String)> = None;
+    let mut choices = Vec::new();
     let mut barred = false;
     let mut own_work = Vec::new();
     // The best of the hosts past a guard, which are offered no ticket.
@@ -604,14 +614,14 @@ pub fn placement(
             own_work.push(host.clone());
             continue;
         }
-        let pick = match rule.spares(kind) {
-            true => &mut spared,
-            false => &mut best,
-        };
-        if pick.as_ref().is_none_or(|(most, _)| score > *most) {
-            *pick = Some((score, host.clone()));
-        }
+        choices.push((score, host.clone(), rule.spares(kind)));
     }
+    let (mut best, spared) = placement_pressure::choose(
+        choices,
+        &fault_holds,
+        placed_on.is_some() || ticket.host_mark.is_some(),
+        &parked_on,
+    );
     // A spared host takes the ticket when no other host that would has a
     // lane free (a score under 2): none past a guard counts.
     if let Some((score, _)) = &spared
