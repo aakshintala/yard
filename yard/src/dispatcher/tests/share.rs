@@ -33,11 +33,67 @@ fn listed(rig: &Rig) -> Vec<TicketId> {
     let none = BTreeSet::new();
     Shares::count(&rig.store, &rig.config, &none, &none)
         .unwrap()
-        .ready_list(&rig.store, &rig.config, rig.store.ready_ordered().unwrap())
+        .ready_list(
+            &rig.store,
+            &rig.config,
+            rig.store.ready_ordered().unwrap(),
+            Some(&rig.shared),
+        )
         .unwrap()
         .into_iter()
         .map(|(ticket, _)| ticket.id)
         .collect()
+}
+
+#[test]
+fn ready_lists_old_slot_waiter_before_higher_priority_and_share() {
+    let (rig, _) = shared_rig("ready-old-slot", 4, |_| {});
+    let old = in_milestone(&rig, "old", "one");
+    let newer = in_milestone(&rig, "newer", "app");
+    rig.store
+        .set_priority(old, Priority::Low, "owner", None)
+        .unwrap();
+    rig.store
+        .set_priority(newer, Priority::Normal, "owner", None)
+        .unwrap();
+    let host = &rig.config.service.host;
+    rig.store
+        .append_event(old, "placed", &json!({"host": host}))
+        .unwrap();
+    let who = holder(host);
+    let lease = Duration::from_secs(7200);
+    rig.store.claim(old, &who, lease).unwrap();
+    rig.store.record_slot_wait(old, "job", "full").unwrap();
+    rig.store
+        .begin_slot_wait(crate::store::Held {
+            ticket: old,
+            holder: &who,
+            lease,
+        })
+        .unwrap();
+    rig.clock.advance(Duration::from_secs(7201));
+    let order = listed(&rig);
+    assert!(
+        order.iter().position(|id| *id == old).unwrap()
+            < order.iter().position(|id| *id == newer).unwrap()
+    );
+    let mut no_share = rig.config.clone();
+    no_share.repos.get_mut(REPO).unwrap().share_percent = 0;
+    let none = BTreeSet::new();
+    let plain = Shares::count(&rig.store, &no_share, &none, &none)
+        .unwrap()
+        .ready_list(
+            &rig.store,
+            &no_share,
+            rig.store.ready_ordered().unwrap(),
+            None,
+        )
+        .unwrap();
+    let ids: Vec<_> = plain.into_iter().map(|(ticket, _)| ticket.id).collect();
+    assert!(
+        ids.iter().position(|id| *id == old).unwrap()
+            < ids.iter().position(|id| *id == newer).unwrap()
+    );
 }
 
 /// The set takes the first free lane and is then at its share, so the next
@@ -135,12 +191,13 @@ fn tickets_the_share_may_not_move_keep_their_places() {
 
     let ready = rig.store.ready_ordered().unwrap();
     let waiting = ready.iter().map(|(ticket, _)| (ticket.id, None)).collect();
-    let movable: BTreeSet<TicketId> = launch::lane_keys(&rig.store, &rig.config, waiting, &ready)
-        .unwrap()
-        .into_iter()
-        .filter(|(_, _, key)| key.share_may_move())
-        .map(|(id, _, _)| id)
-        .collect();
+    let movable: BTreeSet<TicketId> =
+        launch::lane_keys(&rig.store, &rig.config, Some(&rig.shared), waiting, &ready)
+            .unwrap()
+            .into_iter()
+            .filter(|(_, _, key)| key.share_may_move())
+            .map(|(id, _, _)| id)
+            .collect();
     assert_eq!(movable, BTreeSet::from([other, fix]));
     assert_eq!(
         listed(&rig),
