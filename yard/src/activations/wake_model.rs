@@ -332,11 +332,13 @@ pub(super) fn part_choice<'a>(
         .iter()
         .map(|item| {
             let key = match item {
-                SweepItem::Post(id)
-                    if role.wake_models.topic.is_some()
-                        && store.post(*id).map_err(failed)?.topic.is_some() =>
-                {
-                    Cow::Borrowed("topic")
+                SweepItem::Post(id) if role.wake_models.topic.is_some() => {
+                    let post = store.post(*id).map_err(failed)?;
+                    if post.topic.is_some() || store.is_root(&post).map_err(failed)? {
+                        Cow::Borrowed("topic")
+                    } else {
+                        item.wake_key()
+                    }
                 }
                 _ => item.wake_key(),
             };

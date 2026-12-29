@@ -19,6 +19,19 @@ fn restarting_a_post_includes_its_later_thread_posts() {
     let brief = &jobs.last().unwrap().brief;
     assert!(brief.contains(&format!("P-{follow}")), "{brief}");
     assert!(brief.contains(&format!("P-{other}")), "{brief}");
+    let messages = &jobs
+        .last()
+        .unwrap()
+        .activation
+        .as_ref()
+        .unwrap()
+        .owner_messages;
+    assert!(
+        messages.iter().any(|message| message
+            .starts_with(&format!("[yard] post P-{follow} by owner "))
+            && message.ends_with("hello")),
+        "{messages:?}"
+    );
 }
 
 #[test]
