@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::picture::{WriteError, read_reply};
-use super::{Fetch, NoAnswer, ReadError, signed};
+use super::{Fetch, Method, NoAnswer, ReadError, signed};
 use crate::platform::Passkey as Signer;
 
 /// Whether `id` is a ticket id, `t-<digits>` with the number a positive `i64`, as the store
