@@ -239,6 +239,9 @@ impl Setting {
         if self.row {
             if !self.unsent() && (moved || self.stale) {
                 self.reset();
+            } else if moved {
+                // What is held stays; whether it is a change is judged against this read.
+                self.start = Setting::new(&self.op).start;
             }
         } else if reload.is_some() {
             self.show(&op.value.clone());
@@ -1237,6 +1240,22 @@ mod tests {
             Screen::Setting(s) => s.list.clone(),
             _ => Vec::new(),
         })
+    }
+
+    #[test]
+    fn a_list_editor_shows_the_value_read_after_use_the_default() {
+        use super::super::settings::tests::with;
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/settings", with("models.fix", json!(["claude-sonnet-5-5"]), json!("owner")));
+        let mut rt = open(&fake, "settings-models", "models.fix");
+        assert_eq!(listed(&mut rt), ["claude-sonnet-5-5"]);
+        let default = with("models.fix", json!(["fiber/codex/gpt-6.1-terra"]), json!(null));
+        fake.after_write("POST /api/settings", "/api/settings", default);
+        fill(&mut rt, "setting-why", "back to normal");
+        reach(&mut rt, "setting-clear");
+        click(&mut rt, "setting-clear");
+        settled(&mut rt);
+        assert_eq!(listed(&mut rt), ["fiber/codex/gpt-6.1-terra"]);
     }
 
     #[test]

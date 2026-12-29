@@ -1433,6 +1433,13 @@ pub(super) mod tests {
         settled(&mut rt);
         let (value, read, _) = row_holds(&mut rt, "jobs.job_timeout_secs");
         assert_eq!((value.as_str(), read), ("90", json!(120)));
+        // Typed back to what it first held, it still differs from the value now in force, so
+        // another row is not changed over it.
+        fill_row(&mut rt, "setting-value", "jobs.job_timeout_secs", "7200");
+        reach(&mut rt, "setting-more-limits.git_timeout_secs");
+        click(&mut rt, "setting-more-limits.git_timeout_secs");
+        assert!(has(&rt, "setting-blocked-limits.git_timeout_secs"));
+        assert_eq!(row_holds(&mut rt, "jobs.job_timeout_secs").0, "7200");
         // Cancel goes back to what was read since.
         press_row(&mut rt, "setting-cancel", "jobs.job_timeout_secs");
         assert_eq!(row_holds(&mut rt, "jobs.job_timeout_secs").0, "120");
