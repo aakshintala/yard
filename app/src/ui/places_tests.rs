@@ -108,6 +108,162 @@ fn open_first(rt: &mut Runtime<State>) -> u64 {
 }
 
 #[test]
+fn a_receipt_finishing_while_kept_does_not_block_later_replies() {
+    let fake = std::sync::Arc::new(Fake::console());
+    let mut rt = home_with(&fake, WIDE);
+    go(&mut rt, "channel-general");
+    struct Release(std::sync::Arc<Fake>);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.release_writes();
+        }
+    }
+    let guard = Release(fake.clone());
+    fake.hold_writes();
+    rt.update(|st, _| thread::open(st, KEPT.into(), 10, "Thread".into()));
+    until(&mut rt, thread_ready(10));
+    let seen = |fake: &Fake| {
+        fake.written()
+            .into_iter()
+            .filter(|(_, u, _)| u.ends_with("/api/topics/10/seen"))
+            .count()
+    };
+    until(&mut rt, |_| seen(&fake) == 1);
+    go(&mut rt, "channel-eval");
+    let before = read(&mut rt, |st| st.ran);
+    fake.release_writes();
+    drop(guard);
+    until(&mut rt, |st| st.ran > before);
+    let mut body: serde_json::Value =
+        serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
+    let mut post = body["posts"].as_array().unwrap().last().unwrap().clone();
+    post["id"] = serde_json::json!(9000);
+    body["posts"].as_array_mut().unwrap().push(post);
+    fake.serve("/api/topics/10", body.to_string());
+    go(&mut rt, "channel-general");
+    until(&mut rt, thread_ready(10));
+    crate::ui_tests::until(&mut rt, |_| seen(&fake) >= 2);
+    assert!(
+        fake.written()
+            .iter()
+            .any(|(_, u, b)| u.ends_with("/api/topics/10/seen")
+                && serde_json::from_slice::<serde_json::Value>(b).unwrap()["post"] == 9000)
+    );
+}
+
+#[test]
+fn an_unread_write_completed_while_kept_closes_the_thread() {
+    let fake = std::sync::Arc::new(Fake::console());
+    let mut rt = home_with(&fake, WIDE);
+    go(&mut rt, "channel-general");
+    rt.update(|st, _| thread::open(st, KEPT.into(), 10, "Thread".into()));
+    until(&mut rt, thread_ready(10));
+    until(&mut rt, |_| {
+        fake.written()
+            .iter()
+            .any(|(_, u, _)| u.ends_with("/api/topics/10/seen"))
+    });
+    fake.hold_writes();
+    rt.update(|st, _| thread::menu::mark_unread(st, 10));
+    until(&mut rt, |_| {
+        fake.written()
+            .iter()
+            .any(|(_, u, _)| u.ends_with("/api/topics/10/unread"))
+    });
+    go(&mut rt, "channel-eval");
+    let before = read(&mut rt, |st| st.ran);
+    fake.release_writes();
+    until(&mut rt, |st| st.ran > before);
+    go(&mut rt, "channel-general");
+    assert_eq!(
+        open(&mut rt),
+        None,
+        "a deliberate unread closes the retained thread"
+    );
+    let before_seen = fake
+        .written()
+        .iter()
+        .filter(|(_, u, _)| u.ends_with("/api/topics/10/seen"))
+        .count();
+    let mut body: serde_json::Value =
+        serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
+    let mut post = body["posts"].as_array().unwrap().last().unwrap().clone();
+    post["id"] = serde_json::json!(9000);
+    body["posts"].as_array_mut().unwrap().push(post);
+    fake.serve("/api/topics/10", body.to_string());
+    rt.update(|st, _| thread::open(st, KEPT.into(), 10, "Thread".into()));
+    until(&mut rt, thread_ready(10));
+    until(&mut rt, |_| {
+        fake.written()
+            .iter()
+            .filter(|(_, u, _)| u.ends_with("/api/topics/10/seen"))
+            .count()
+            > before_seen
+    });
+    assert!(
+        fake.written()
+            .iter()
+            .any(|(_, u, b)| u.ends_with("/api/topics/10/seen")
+                && serde_json::from_slice::<serde_json::Value>(b).unwrap()["post"] == 9000)
+    );
+}
+
+#[test]
+fn a_refused_unread_while_kept_allows_later_receipts() {
+    let fake = std::sync::Arc::new(Fake::console());
+    let mut rt = home_with(&fake, WIDE);
+    go(&mut rt, "channel-general");
+    rt.update(|st, _| thread::open(st, KEPT.into(), 10, "Thread".into()));
+    crate::ui_tests::until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if t.id == 10 && t.idle()),
+    );
+    crate::ui_tests::until(&mut rt, |_| {
+        fake.written()
+            .iter()
+            .any(|(_, u, _)| u.ends_with("/api/topics/10/seen"))
+    });
+    struct Release(std::sync::Arc<Fake>);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.release_writes();
+        }
+    }
+    let guard = Release(fake.clone());
+    fake.answer_writes(500, r#"{"error":"no"}"#);
+    fake.hold_writes();
+    rt.update(|st, _| thread::menu::mark_unread(st, 10));
+    crate::ui_tests::until(&mut rt, |_| {
+        fake.written()
+            .iter()
+            .any(|(_, u, _)| u.ends_with("/api/topics/10/unread"))
+    });
+    go(&mut rt, "channel-eval");
+    fake.release_writes();
+    drop(guard);
+    crate::ui_tests::until(&mut rt, |st| {
+        st.notice
+            .as_ref()
+            .is_some_and(|(line, _)| line == "Not sent: no")
+    });
+    fake.answer_writes(200, r#"{"ok":true}"#);
+    let mut body: serde_json::Value =
+        serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
+    let mut post = body["posts"].as_array().unwrap().last().unwrap().clone();
+    post["id"] = serde_json::json!(9000);
+    body["posts"].as_array_mut().unwrap().push(post);
+    fake.serve("/api/topics/10", body.to_string());
+    go(&mut rt, "channel-general");
+    crate::ui_tests::until(&mut rt, thread_ready(10));
+    crate::ui_tests::until(&mut rt, |_| {
+        fake.written().iter().any(|(_, u, b)| {
+            u.ends_with("/api/topics/10/seen")
+                && serde_json::from_slice::<serde_json::Value>(b).unwrap()["post"] == 9000
+        })
+    });
+}
+
+#[test]
 fn a_thread_closes_in_another_channel_and_a_dm_and_comes_back_with_its_channel() {
     let mut rt = home(WIDE);
     go(&mut rt, "channel-general");

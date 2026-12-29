@@ -325,7 +325,10 @@ fn open_pr_status(
 /// `path`, `ticket`, `since`; a `quarantine names closed <ticket>: <path>`
 /// line under its repo, t-1228), and `long_tick` (`{running_secs, step}` of a
 /// dispatcher tick that has run [`dispatcher::LONG_TICK_MINUTES`] or more,
-/// else null; the text line `dispatcher: this tick has run <age>, now <step>`).
+/// else null; the text line `dispatcher: this tick has run <age>, now <step>`;
+/// with no tick running and none finished within the limit, and yard not
+/// paused, the text line `dispatcher: stopped: no tick has finished since
+/// <time>`).
 /// `GET /api/status` returns the same payload.
 pub(crate) fn status(
     config: &Config,
@@ -375,6 +378,10 @@ pub(crate) fn status(
     let lane_cap = dispatcher::caps(&store, config, shared, &config.service.host)?.lanes;
     let state = shared.lock().clone();
     let long_tick = shared.tick.long(clock.monotonic());
+    let stopped = shared
+        .tick
+        .stalled(clock.monotonic(), config.service.tick_secs)
+        .filter(|stall| stall.step.is_none() && !state.paused);
     // Worked out at each ask from the config and key file as they now stand,
     // as each send does, so a chmod or a reload shows at once.
     let push_off = crate::push::apns::off_or_key_refused(config);
@@ -774,6 +781,12 @@ pub(crate) fn status(
             "\ndispatcher: this tick has run {}, now {}",
             age(minutes),
             tick.step
+        );
+    }
+    if let Some(stall) = stopped {
+        text += &format!(
+            "\ndispatcher: stopped: no tick has finished since {}",
+            crate::store::shown_at(stall.since)
         );
     }
     text += &format!("\nred main, merges held: {}", list(red_held));

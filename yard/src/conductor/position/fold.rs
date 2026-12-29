@@ -9,6 +9,16 @@ use crate::store::{Cause, ReviewKind};
 use crate::types::{CommitSha, FindingId, Tier};
 
 impl Facts {
+    /// Count unnamed local failures consistently for clean and repaired merges.
+    fn count_merged_check_failures(&mut self, failures: &[String]) {
+        match failures {
+            [only] if only == UNNAMED_CHECK => self.unnamed_checks += 1,
+            [only] if only == "timeout" => {}
+            [] => {}
+            _ => self.unnamed_checks = 0,
+        }
+    }
+
     /// Whether the `second_review` node runs: the merge found the head due a
     /// second review, not for a check change (which only `role`'s approval
     /// takes), and no approval of the head by the role the due head names is
@@ -904,6 +914,7 @@ impl Facts {
                     files,
                     after_job,
                     failed,
+                    check_failed,
                 } => {
                     facts.settle_owed();
                     facts.merge_repair = Some(MergeRepair {
@@ -912,6 +923,7 @@ impl Facts {
                         job: None,
                         after_job: *after_job,
                         failed: failed.clone(),
+                        check_failed: check_failed.clone(),
                         rerooted: false,
                     });
                 }
@@ -943,6 +955,13 @@ impl Facts {
                         }
                         _ => {}
                     }
+                    if let Some(check_failed) = facts.merge_repair.as_ref()
+                        .map(|repair| repair.check_failed.clone())
+                        && !check_failed.is_empty()
+                    {
+                        facts.count_merged_check_failures(&check_failed);
+                        facts.check_merged_failure = Some((commit.clone(), check_failed));
+                    }
                     facts.merge_repair = None;
                     facts.merge_grant = true;
                     facts.repaired_merge = Some(MergeRepair {
@@ -951,6 +970,7 @@ impl Facts {
                         job: Some(*job),
                         after_job: None,
                         failed: Vec::new(),
+                        check_failed: Vec::new(),
                         rerooted: false,
                     });
                     facts.repairs.push(Repaired {
@@ -1014,12 +1034,7 @@ impl Facts {
                     // same failure on the merge is a repeat (t-1226).
                     facts.check_merged_failure = (!check_failed.is_empty())
                         .then(|| (commit.clone(), check_failed.clone()));
-                    match check_failed.as_slice() {
-                        [only] if only == UNNAMED_CHECK => facts.unnamed_checks += 1,
-                        [only] if only == "timeout" => {}
-                        [] => {}
-                        _ => facts.unnamed_checks = 0,
-                    }
+                    facts.count_merged_check_failures(check_failed);
                     // A pending repair whose merge, made again in a new
                     // worktree, no longer conflicts is over.
                     facts.merge_repair = None;

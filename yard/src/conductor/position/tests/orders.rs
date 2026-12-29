@@ -233,6 +233,7 @@ fn step_moves(shape: Shape, events: &[Event], facts: &Facts, run: Step) -> Vec<M
                     files: vec!["a.rs".to_string()],
                     after_job: None,
                     failed: Vec::new(),
+                    check_failed: vec!["a_test".to_string()],
                 };
                 merges = vec![
                     failure("check failed, main merged", vec![failed.clone(), merged]),
@@ -459,6 +460,7 @@ fn step_moves(shape: Shape, events: &[Event], facts: &Facts, run: Step) -> Vec<M
                 files,
                 after_job: None,
                 failed: Vec::new(),
+                check_failed: Vec::new(),
             };
             vec![
                 step(
