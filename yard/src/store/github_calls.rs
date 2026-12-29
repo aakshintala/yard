@@ -45,6 +45,15 @@ pub(crate) struct GithubAllowance {
     pub(crate) window: i64,
 }
 
+/// The allowance one reset window spent with no row in the call log.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct GithubGap {
+    pub(crate) app: String,
+    /// Unix seconds, as GitHub reports it.
+    pub(crate) reset: i64,
+    pub(crate) unrecorded: i64,
+}
+
 /// Counts for one caller or ticket over all routes in the last hour.
 #[derive(Debug, Clone, serde::Serialize)]
 pub(crate) struct GithubUsageCount {
@@ -106,6 +115,32 @@ impl Store {
                 limit: row.get(2)?,
                 reset: row.get(3)?,
                 window: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Per core reset window that ended less than an hour ago or is still
+    /// open: the fall from the highest to the lowest `remaining` in its
+    /// rows, less the charged rows after the highest. Windows are never
+    /// merged, so two counters never mix.
+    pub(crate) fn github_gaps(&self) -> Result<Vec<GithubGap>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT app, rate_reset, MAX(0, MAX(remaining) - MIN(remaining)
+              - (SUM(status != 304) - MAX(status != 304 AND remaining = top)))
+             FROM (SELECT app, rate_limit, rate_reset, remaining, status,
+              MAX(remaining) OVER (PARTITION BY app, rate_limit, rate_reset) AS top
+              FROM github_calls WHERE at >= ?1 AND rate_reset > ?2
+              AND rate_resource = 'core' AND installation_token = 1
+              AND remaining IS NOT NULL AND status IS NOT NULL)
+             GROUP BY app, rate_limit, rate_reset ORDER BY app, rate_reset",
+        )?;
+        let now = self.now().0;
+        let rows = statement.query_map([now - 7_200_000, now / 1000 - 3600], |row| {
+            Ok(GithubGap {
+                app: row.get(0)?,
+                reset: row.get(1)?,
+                unrecorded: row.get(2)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -410,6 +445,32 @@ mod tests {
         assert_eq!(store.github_allowances().unwrap()[0].remaining, 4999);
         clock.advance(Duration::from_secs(3599));
         assert!(store.github_allowances().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_gap_is_the_fall_no_row_accounts_for_within_one_window() {
+        let (store, _) = store();
+        // Window 3600: 100 down to 94 with three charged rows after the
+        // first and one 304, so 3 are nobody's. Window 3601 has none.
+        for (reset, remaining, status) in [
+            (3600, 100, 200),
+            (3601, 50, 200),
+            (3600, 99, 200),
+            (3600, 99, 304),
+            (3600, 95, 200),
+            (3601, 49, 200),
+            (3600, 94, 200),
+        ] {
+            let mut row = call("/a", Some(status));
+            row.remaining = Some(remaining);
+            row.rate_reset = Some(reset);
+            row.rate_resource = Some("core".into());
+            row.installation_token = Some(true);
+            store.record_github_call(&row).unwrap();
+        }
+        let gaps = store.github_gaps().unwrap();
+        let found: Vec<_> = gaps.iter().map(|g| (g.reset, g.unrecorded)).collect();
+        assert_eq!(found, [(3600, 3), (3601, 0)]);
     }
 
     #[test]

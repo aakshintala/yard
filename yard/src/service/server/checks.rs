@@ -235,6 +235,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Restart { .. }
         | Command::Lane { .. }
         | Command::GhToken(_)
+        | Command::Gh(_)
         | Command::Credential(_)
         | Command::Waits(_)
         | Command::Stats { .. }

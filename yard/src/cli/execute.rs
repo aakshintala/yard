@@ -432,6 +432,7 @@ pub(crate) fn execute_store_on(
         Command::Owner { .. } => Err(CliError::NeedsService("owner")),
         Command::Push { .. } => Err(CliError::NeedsService("push")),
         Command::GhToken(_) => Err(CliError::NeedsService("gh-token")),
+        Command::Gh(_) => Err(CliError::NeedsService("gh")),
         Command::Credential(_) => Err(CliError::Usage(
             "credential is git's helper and runs in the client".to_string(),
         )),
