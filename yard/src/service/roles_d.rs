@@ -18,7 +18,7 @@ use serde_json::json;
 use super::Shared;
 use crate::cli::Output;
 use crate::config::{Live, Model, ROLES_DIR};
-use crate::store::{CommitmentState, Revoke, Store, YARDD};
+use crate::store::{CommitmentState, PostKind, Revoke, Store, YARDD};
 
 /// The longest name `yard role add` takes, in bytes.
 pub(crate) const NAME_MAX_BYTES: usize = 32;
@@ -415,14 +415,14 @@ impl From<crate::store::StoreError> for Why {
     }
 }
 
-/// Close each open topic addressed to `name`, as `yardd`. Returns the roots
-/// of the topics.
+/// Close each open alert topic addressed to `name`, as `yardd`. Returns the
+/// roots of the topics.
 fn close_topics(store: &Store, name: &str) -> Result<Vec<i64>, String> {
     let error = |error: crate::store::StoreError| error.to_string();
     let why = format!("{name} was removed as a role (yard role remove)");
     let mut closed = Vec::new();
     for topic in store.open_topics(name).map_err(error)? {
-        if topic.root.addressee != name {
+        if topic.root.addressee != name || topic.root.kind != PostKind::Alert {
             continue;
         }
         store
@@ -447,7 +447,7 @@ mod tests {
     use crate::service::actor::{self, Actor};
     use crate::service::authz;
     use crate::service::reload::tests::{live, write, write_from};
-    use crate::store::{LessonKind, NewLesson, NewPost, NewToken, PostKind};
+    use crate::store::{LessonKind, NewLesson, NewPost, NewToken};
     use crate::testing::TempDir;
     use crate::types::{TicketId, Timestamp};
 
@@ -948,8 +948,21 @@ mod tests {
         let config = live.get();
         let caller = actor::resolve(&store, &config, Some(&token), 4242, 0).unwrap();
         assert_eq!(caller.actor, Actor::Identity("role:scout".to_string()));
-        // Queued, not running: no refusal.
-        let topic = post(&store, "surveyor", "scout").unwrap();
+        // Queued, not running: no refusal. Only the alert is closed; the
+        // plain conversation and the owner's Direct thread remain open.
+        let plain = post(&store, "surveyor", "scout").unwrap();
+        let direct = post(&store, "owner", "scout").unwrap();
+        let alert = store
+            .new_post(&NewPost {
+                sender: "yardd".to_string(),
+                addressee: Some("scout".to_string()),
+                kind: PostKind::Alert,
+                ticket: None,
+                reply_to: None,
+                body: "An alert needing attention".to_string(),
+            })
+            .unwrap()
+            .id;
         let output = remove(&live, &store, &shared, "admin", "scout").unwrap();
         assert_eq!(files(&path), ["removed"]);
         let mut moved: Vec<String> = std::fs::read_dir(dir.join("roles.d/removed"))
@@ -966,9 +979,14 @@ mod tests {
         // The revoked token is refused on its next use.
         let caller = actor::resolve(&store, &live.get(), Some(&token), 4242, 0).unwrap();
         assert_eq!(caller.actor, Actor::Uid(4242));
-        // Its topic is resolved by yardd, saying why.
+        // Its alert is resolved by yardd, saying why; the other threads stay open.
+        let open = store.open_topics("scout").unwrap();
+        assert!(open.iter().any(|topic| topic.root.id == plain));
+        assert!(open.iter().any(|topic| topic.root.id == direct));
+        assert!(!open.iter().any(|topic| topic.root.id == alert));
         let settled = store.settled_topics("scout").unwrap();
-        assert_eq!(settled[0].root.id, topic);
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0].root.id, alert);
         let last = settled[0].replies.last().unwrap();
         assert!(crate::store::resolves(last), "{last:?}");
         assert_eq!(
@@ -998,7 +1016,7 @@ mod tests {
                     "name": "scout",
                     "by": "admin",
                     "tokens_revoked": [revoked],
-                    "topics_closed": [topic],
+                    "topics_closed": [alert],
                 })
             )
         );
@@ -1180,7 +1198,17 @@ mod tests {
         let store = store(&live);
         let shared = Shared::new(1);
         add(&live, &store, &shared, "admin", &new_role("scout")).unwrap();
-        let topic = post(&store, "surveyor", "scout").unwrap();
+        let topic = store
+            .new_post(&NewPost {
+                sender: "yardd".to_string(),
+                addressee: Some("scout".to_string()),
+                kind: PostKind::Alert,
+                ticket: None,
+                reply_to: None,
+                body: "An alert needing attention".to_string(),
+            })
+            .unwrap()
+            .id;
         fail_audit_of(&live, "role.removed");
         let error = remove(&live, &store, &shared, "admin", "scout").unwrap_err();
         assert!(error.contains("recording role.removed failed"), "{error}");

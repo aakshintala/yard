@@ -40,6 +40,8 @@ mod close_and_reruns;
 mod close_issue;
 #[path = "end_to_end/diagnose_hosts.rs"]
 mod diagnose_hosts;
+#[path = "end_to_end/direct_fix.rs"]
+mod direct_fix;
 #[path = "end_to_end/file_size_failures.rs"]
 mod file_size_failures;
 #[path = "end_to_end/fix_again.rs"]

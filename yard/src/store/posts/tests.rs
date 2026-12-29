@@ -316,8 +316,10 @@ fn a_post_body_headline_and_title_are_redacted_on_write() {
         None,
         vec!["lane-host".to_string()],
     ));
-    let leak = "yard on acme/app: ghp_loadedsecret1234 in /Users/someone/notes on LANE-HOST";
-    let clean = "yard on acme/app: [redacted] in ~/notes on [host]";
+    let key = format!("sk-ant-{}", "a1B2".repeat(8));
+    let leak = format!("yard on acme/app: {key} in /Users/someone/notes on LANE-HOST");
+    let leak = leak.as_str();
+    let clean = "yard on acme/app: [secret removed] in ~/notes on [host]";
     let note = store
         .new_post(&post("owner", "all", PostKind::Post, leak))
         .unwrap();
@@ -364,7 +366,7 @@ fn a_renamed_title_is_redacted_like_a_post() {
         .unwrap();
     assert_eq!(
         store.topic(root.id).unwrap().title(),
-        "token [redacted] here"
+        "token [secret removed] here"
     );
 }
 
@@ -397,9 +399,12 @@ fn a_question_is_redacted_by_field_so_json_escapes_and_paths_cannot_slip_through
     assert!(!stored.contains("loadedsecret"), "{stored}");
     assert_eq!(
         QuestionBody::parse(&stored).unwrap().title,
-        "[redacted] now"
+        "[secret removed] now"
     );
-    assert_eq!(store.post(asked.id).unwrap().headline(), "[redacted] now");
+    assert_eq!(
+        store.post(asked.id).unwrap().headline(),
+        "[secret removed] now"
+    );
     // Escaped slashes in a home path.
     let home = question_json("Look in", "see HOME").replace("HOME", "\\/Users\\/someone\\/notes");
     assert!(home.contains("\\/Users"));
@@ -441,7 +446,10 @@ fn github_tokens_are_removed_by_shape_as_well_as_by_value_from_a_post() {
             &format!("token {token} here"),
         ))
         .unwrap();
-    assert_eq!(store.post(note.id).unwrap().body, "token [redacted] here");
+    assert_eq!(
+        store.post(note.id).unwrap().body,
+        "token [secret removed] here"
+    );
 }
 
 #[test]
@@ -457,7 +465,7 @@ fn a_github_token_yardd_holds_is_redacted_from_a_post() {
     let note = store
         .new_post(&post("surveyor", "owner", PostKind::Post, &leak))
         .unwrap();
-    assert_eq!(note.body, "token [redacted] here");
+    assert_eq!(note.body, "token [secret removed] here");
     let headed = store
         .new_post_headed(
             &post("surveyor", "owner", PostKind::Post, "body"),
@@ -467,7 +475,7 @@ fn a_github_token_yardd_holds_is_redacted_from_a_post() {
         .unwrap();
     assert_eq!(
         store.post(headed.id).unwrap().headline(),
-        "token [redacted] here"
+        "token [secret removed] here"
     );
     let asked = store
         .new_post(&post(
@@ -478,7 +486,7 @@ fn a_github_token_yardd_holds_is_redacted_from_a_post() {
         ))
         .unwrap();
     let stored = QuestionBody::parse(&store.post(asked.id).unwrap().body).unwrap();
-    assert_eq!(stored.title, "token [redacted] here");
+    assert_eq!(stored.title, "token [secret removed] here");
 }
 
 #[test]
