@@ -216,6 +216,41 @@ fn a_review_runner_reads_an_unpushed_head_from_its_wip_ref_only_when_it_is_the_o
     assert_eq!(head_of(&made.worktree), unpushed);
 }
 
+/// A kept workflow save is reviewable even when no wip ref was pushed.
+#[test]
+fn review_reads_a_kept_head_without_a_remote_wip_ref() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use crate::ports::job_runner::live::ReviewOrder;
+    let temp = temp_dir("review-kept");
+    let dir = &temp.0;
+    let origin = dir.join("remote/o/r");
+    fs::create_dir_all(&origin).unwrap();
+    git(&origin, &["init", "--quiet", "-b", "main"]);
+    let commit = |repo: &Path, message: &str| {
+        git(repo, &["-c", "user.name=yard test", "-c", "user.email=yard-test@example.invalid", "commit", "--quiet", "--allow-empty", "-m", message]);
+        head_of(repo)
+    };
+    commit(&origin, "base");
+    let kept = dir.join("kept");
+    git(dir, &["clone", "--quiet", origin.to_str().unwrap(), kept.to_str().unwrap()]);
+    let head = commit(&kept, "workflow change");
+    git(&kept, &["update-ref", "refs/yard/bundle/t-1", &head]);
+    let bundle = dir.join("kept.bundle");
+    git(&kept, &["bundle", "create", bundle.to_str().unwrap(), "refs/yard/bundle/t-1"]);
+    let review: ReviewOrder = serde_json::from_value(serde_json::json!({
+        "repo": "o/r", "commit": head, "base_branch": "main",
+        "wip_ref": "refs/yard/wip/yard/t-1", "published": false,
+        "bundle": STANDARD.encode(fs::read(&bundle).unwrap())
+    })).unwrap();
+    let mut config = worker_config(dir, "127.0.0.1:1", RIGHT);
+    config.review = true;
+    config.remote = Some(dir.join("remote").display().to_string());
+    let runner = runner::Runner::new(config);
+    let order = Order { kind: JobKind::Review, check: None, review: Some(review), ..check_order(Path::new("")) };
+    let made = runner.review_checkout(&order, order.review.as_ref().unwrap()).unwrap();
+    assert_eq!(head_of(&made.worktree), head);
+}
+
 /// `docs/design/pipeline.md`, P4: a review job the review worker's runner
 /// launches has in its environment the reviewer job's token `yardd` minted
 /// for it, and never the review worker's own token.
