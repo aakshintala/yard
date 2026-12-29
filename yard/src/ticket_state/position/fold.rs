@@ -824,10 +824,12 @@ impl EventState {
                     commit,
                     tests,
                     checks,
+                    snapshot,
                     ..
                 } => {
                     facts.main_red_tests = tests.clone();
                     facts.main_red_checks = checks.clone();
+                    facts.main_red_snapshot = snapshot.clone();
                     facts.check_failed = None;
                     facts.check_main_red = Some(commit.clone());
                     // What main is red on is named.
