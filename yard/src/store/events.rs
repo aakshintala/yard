@@ -452,13 +452,18 @@ impl Store {
             .collect()
     }
 
-    /// The `seq` of `ticket`'s latest park, unpark, close or reopening, 0
-    /// for none: its place in the build-slot order ends when this changes.
+    /// The `seq` of `ticket`'s latest park, unpark, close, reopening or
+    /// move to another host, 0 for none: its place in the build-slot order
+    /// ends when this changes.
     pub(crate) fn last_stop_change(&self, ticket: TicketId) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
             "SELECT COALESCE(MAX(seq), 0) FROM events WHERE ticket_id = ?1
-             AND name IN ('parked', ?2, 'close.requested', 'ticket.closed', 'ticket.reopened')",
-            rusqlite::params![ticket.0, crate::dispatcher::UNPARKED],
+             AND name IN ('parked', ?2, 'close.requested', 'ticket.closed', 'ticket.reopened', ?3)",
+            rusqlite::params![
+                ticket.0,
+                crate::dispatcher::UNPARKED,
+                crate::dispatcher::PLACEMENT_MOVED
+            ],
             |row| row.get(0),
         )?)
     }
@@ -742,6 +747,7 @@ mod tests {
             "close.requested",
             "ticket.closed",
             "ticket.reopened",
+            "placement.moved",
         ] {
             store.append_event(id, name, &json!({})).unwrap();
             let changed = store.last_stop_change(id).unwrap();

@@ -301,9 +301,9 @@ pub trait HoldLedger: Send + Sync {
     /// The build that took the slot under `key` waited `waited_ms` for it
     /// (repos.md section 6).
     fn waited(&self, _key: &str, _waited_ms: i64) {}
-    /// A number that changes each time `ticket` parks, is unparked, closes
-    /// or reopens, which ends its place in the slot order. `None` when it
-    /// cannot be read.
+    /// A number that changes each time `ticket` parks, is unparked, closes,
+    /// reopens or moves to another host, which ends its place in the slot
+    /// order. `None` when it cannot be read.
     fn stops(&self, _ticket: crate::types::TicketId) -> Option<i64> {
         None
     }

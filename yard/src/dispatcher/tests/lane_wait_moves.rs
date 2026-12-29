@@ -1605,6 +1605,36 @@ fn a_two_hour_slot_wait_moves_once_in_two_hours() {
     assert_eq!(rig.moves(id).len(), 2);
 }
 
+/// Queues rank by builds waiting per slot: 3 on 5 slots is shorter than 2
+/// on 1, though more builds wait there.
+#[test]
+fn a_slot_wait_moves_to_more_waiters_on_far_more_slots() {
+    let mut rig = slot_wait_rig_with("slot-per-slot", 1, |config| {
+        config.hosts.get_mut("fit-host").unwrap().builds = 5;
+    });
+    let id = start_slot_wait(&rig);
+    for (host, builds, waiters) in [(rig.from.clone(), 1, 90..91), (rig.to.clone(), 5, 92..95)] {
+        let caps = crate::store::Caps { lanes: 1, builds };
+        rig.store.set_caps(&host, caps).unwrap();
+        let slots = rig.shared.slots(&host);
+        slots.set_cap(1);
+        slots.reserve("busy", None);
+        for waiter in waiters {
+            let need = crate::service::gate::Need {
+                ticket: Some(TicketId(waiter)),
+                ..Default::default()
+            };
+            let key = format!("queued-{waiter}");
+            assert!(slots.take(&key, Duration::ZERO, &need).is_err());
+        }
+        // The queue divides by the host's build cap.
+        slots.set_cap(builds);
+    }
+    rig.advance(7200);
+    rig.tick();
+    assert_eq!(rig.moves(id).len(), 1);
+}
+
 /// A restart forgets the places; the next tick gives a moved ticket's back
 /// with the age it carried, before it asks again.
 #[test]
