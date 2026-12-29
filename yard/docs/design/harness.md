@@ -97,8 +97,8 @@ A cost of copying: a fix made in `delegate` after a harness was copied does not 
 
 ### A job's environment
 
-A harness process starts from an empty environment and is given a named list
-(access-audit finding F12). `harness/src/env.rs` holds the lists, one per
+A harness process yard starts begins with an empty environment and is given a
+named list (access-audit finding F12). `harness/src/env.rs` holds the lists, one per
 harness, and is the only place that does:
 
 | What | Names |
