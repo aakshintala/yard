@@ -145,6 +145,7 @@ pub(super) fn post_command(
     }
     // The quote is checked in the post's transaction: a refused one
     // leaves no post behind.
+    store.take_masks();
     let written = store.joined(|| {
         let post = store.write_post_fyi(
             &new,
@@ -177,6 +178,7 @@ pub(super) fn post_command(
     if let Err(StoreError::Stale { .. } | StoreError::BadSeen(_)) = written {
         store.discard_uploads(&ids, from)?;
     }
+    let masks = store.take_masks();
     let (post, minted, reach) = match written {
         Err(StoreError::Stale {
             seen,
@@ -206,6 +208,15 @@ pub(super) fn post_command(
             "starts: {}; reads later: {}",
             list(&reach.starts),
             list(&reach.reads_later)
+        ));
+    }
+    // The sender is told what was masked, never the value (t-1896).
+    let kinds = masks.summary();
+    if !kinds.is_empty() {
+        notes.push(format!(
+            "masked in the stored post: {}. The reader sees the mask; if they need \
+             the value, tell them how to get it.",
+            kinds.join(", ")
         ));
     }
     notes.extend(deprecated);
@@ -694,14 +705,14 @@ pub(super) const POLL: Duration = Duration::from_millis(500);
 
 /// Where a wait takes its time from: the clock that sets its deadline, and
 /// the sleep between reads. A test passes its own, so it moves both.
-pub struct Pace<'a> {
-    pub clock: &'a dyn Clock,
-    pub sleep: &'a dyn Fn(Duration),
+pub(crate) struct Pace<'a> {
+    pub(crate) clock: &'a dyn Clock,
+    pub(crate) sleep: &'a dyn Fn(Duration),
 }
 
 impl Pace<'static> {
     /// The host's clock and real sleeps.
-    pub fn real() -> Pace<'static> {
+    pub(crate) fn real() -> Pace<'static> {
         Pace {
             clock: &SystemClock,
             sleep: &std::thread::sleep,
@@ -800,7 +811,7 @@ pub(super) fn wait_retrying(
 
 /// `yard wait`: the posts for `for_name` once there are any, or nothing at
 /// the timeout. `gone` reports that the waiter has left, so it stops.
-pub fn wait_output(
+pub(crate) fn wait_output(
     store: &Store,
     pace: &Pace<'_>,
     for_name: &str,

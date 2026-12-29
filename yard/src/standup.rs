@@ -19,19 +19,19 @@ use crate::cli::{
 use crate::store::{PostKind, Store, standup_name};
 
 /// The stand-up's text, in the briefs dir.
-pub const BRIEF_FILE: &str = "standup.md";
+pub(crate) const BRIEF_FILE: &str = "standup.md";
 /// The budget of the part it fills, which replaces the ask's 1,000 bytes:
 /// the brief's parts still sum within `brief_max_bytes`.
-pub const PART_MAX_BYTES: usize = 3000;
+pub(crate) const PART_MAX_BYTES: usize = 3000;
 
 /// The ask of the stand-up's chair, in the briefs dir; `{{standup}}` is the
 /// stand-up's name and `{{topic}}` its topic's id.
-pub const CHAIR_FILE: &str = "standup-chair.md";
+pub(crate) const CHAIR_FILE: &str = "standup-chair.md";
 /// The ask of every other role at the stand-up, with the same placeholders.
-pub const READ_FILE: &str = "standup-read.md";
+pub(crate) const READ_FILE: &str = "standup-read.md";
 
 /// The ask file of a role that chairs the stand-up, or of one that does not.
-pub fn ask_file(chair: bool) -> &'static str {
+pub(crate) fn ask_file(chair: bool) -> &'static str {
     match chair {
         true => CHAIR_FILE,
         false => READ_FILE,
@@ -41,7 +41,7 @@ pub fn ask_file(chair: bool) -> &'static str {
 /// The part that ends a `standup` activation's brief: `briefs/standup.md`
 /// (`text`), then what this activation is for: `ask`, the text of
 /// [`ask_file`], filled for stand-up `standup` in topic `root`.
-pub fn part(text: &str, ask: &str, standup: i64, root: i64) -> Result<Part, String> {
+pub(crate) fn part(text: &str, ask: &str, standup: i64, root: i64) -> Result<Part, String> {
     let ask = crate::briefs::fill(
         ask.trim_end(),
         &[
@@ -61,7 +61,7 @@ pub fn part(text: &str, ask: &str, standup: i64, root: i64) -> Result<Part, Stri
 }
 
 /// Put the stand-up's part in place of `brief`'s ask, its last part.
-pub fn into_brief(brief: &mut Brief, part: Part) {
+pub(crate) fn into_brief(brief: &mut Brief, part: Part) {
     match brief.parts.last_mut() {
         Some(last) => *last = part,
         None => brief.parts.push(part),
@@ -73,7 +73,7 @@ pub fn into_brief(brief: &mut Brief, part: Part) {
 /// topic's posts, `brief`'s subject part, then the stand-up's text and ask,
 /// its last part. The run read the role's inputs already: none is sent
 /// again.
-pub fn adopt_prompt(run: i64, brief: &Brief) -> String {
+pub(crate) fn adopt_prompt(run: i64, brief: &Brief) -> String {
     let subject = brief
         .parts
         .iter()
@@ -96,7 +96,12 @@ pub fn adopt_prompt(run: i64, brief: &Brief) -> String {
 /// `command`, if it may not (section 4): reads, and a reply in the
 /// stand-up's topic; for the chair also `yard ledger` and the close of the
 /// topic. The chair's summary is one of its replies.
-pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Option<String> {
+pub(crate) fn refusal(
+    store: &Store,
+    role: &str,
+    standup: i64,
+    command: &Command,
+) -> Option<String> {
     let topic = store.standup_topic(standup).ok().flatten();
     let in_topic = |id: i64| {
         topic.is_some()

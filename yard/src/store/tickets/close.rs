@@ -68,7 +68,10 @@ impl Store {
     /// from the close, not from the save, which can come days earlier, and
     /// from the latest close: a ticket reopened and closed again has the
     /// whole time again for the work it saved the second time.
-    pub fn closed_saves_before(&self, before: Timestamp) -> Result<Vec<TicketId>, StoreError> {
+    pub(crate) fn closed_saves_before(
+        &self,
+        before: Timestamp,
+    ) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT tickets.id FROM tickets
              WHERE tickets.state = ?1
@@ -92,6 +95,43 @@ impl Store {
         Ok(ids)
     }
 
+    /// Closes that crossed the retention boundary since `after`. A reopened
+    /// ticket closed without another `after_merge.done` can wait for restart.
+    pub fn closed_saves_between(
+        &self,
+        after: Timestamp,
+        before: Timestamp,
+    ) -> Result<Vec<TicketId>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT t.id FROM events c INDEXED BY events_close
+             CROSS JOIN tickets t ON t.id = c.ticket_id
+             WHERE c.name IN ('after_merge.done', 'close.requested')
+               AND c.name = 'after_merge.done' AND c.at >= ?1 AND c.at < ?2
+               AND t.state = 'closed'
+               AND c.seq = (SELECT MAX(seq) FROM events WHERE ticket_id = t.id AND name = 'after_merge.done')
+               AND (SELECT MAX(seq) FROM events WHERE ticket_id = t.id AND name = 'close.saved')
+                   > COALESCE((SELECT MAX(seq) FROM events WHERE ticket_id = t.id AND name = 'close.saved_deleted'), 0)
+             ORDER BY t.id"
+        )?;
+        let ids = statement
+            .query_map(params![after.0, before.0], |row| Ok(TicketId(row.get(0)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(ids)
+    }
+
+    /// Recheck a failed deletion against the latest close and save.
+    pub fn closed_save_due(&self, id: TicketId, before: Timestamp) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM tickets t WHERE t.id = ?1 AND t.state = 'closed'
+               AND EXISTS (SELECT 1 FROM events c WHERE c.ticket_id = t.id
+                   AND c.name = 'after_merge.done' AND c.at < ?2
+                   AND c.seq = (SELECT MAX(seq) FROM events WHERE ticket_id = t.id AND name = 'after_merge.done'))
+               AND (SELECT MAX(seq) FROM events WHERE ticket_id = t.id AND name = 'close.saved')
+                   > COALESCE((SELECT MAX(seq) FROM events WHERE ticket_id = t.id AND name = 'close.saved_deleted'), 0))",
+            params![id.0, before.0], |row| row.get(0),
+        )?)
+    }
+
     /// Close a ticket and return the open tickets this leaves with no open
     /// blocker. Closing a closed ticket changes nothing and returns the same.
     pub fn close_ticket(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
@@ -113,7 +153,7 @@ impl Store {
     /// the PR and the branch stay. Each question to the owner still waiting
     /// on the ticket is withdrawn in the same transaction. Returns the
     /// tickets this unblocks.
-    pub fn close_returned(
+    pub(crate) fn close_returned(
         &self,
         id: TicketId,
         claim: &Claim,
@@ -170,7 +210,7 @@ impl Store {
     /// writes, with no note owed on the issue: nothing of the repo is touched,
     /// so the worktree, branch, PR and issue stay as they are. The caller ends
     /// the ticket's unfinished jobs first. Returns the tickets this unblocks.
-    pub fn close_without_repo(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
+    pub(crate) fn close_without_repo(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
         let tx = self.transaction()?;
         let reason = self
             .events(id)?
@@ -245,7 +285,7 @@ impl Store {
     /// ticket still waiting is withdrawn with in the same transaction
     /// ([`Store::withdraw_questions`]); a merged ticket gives none, so its
     /// post-merge checks stay (console-api.md, Kinds, `question`).
-    pub fn finish_ticket(
+    pub(crate) fn finish_ticket(
         &self,
         held: Held<'_>,
         withdrawn: Option<&str>,

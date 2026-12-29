@@ -9,12 +9,22 @@ use crate::store::{Cause, ReviewKind};
 use crate::types::{CommitSha, FindingId, Tier};
 
 impl Facts {
+    /// Count unnamed local failures consistently for clean and repaired merges.
+    fn count_merged_check_failures(&mut self, failures: &[String]) {
+        match failures {
+            [only] if only == UNNAMED_CHECK => self.unnamed_checks += 1,
+            [only] if only == "timeout" => {}
+            [] => {}
+            _ => self.unnamed_checks = 0,
+        }
+    }
+
     /// Whether the `second_review` node runs: the merge found the head due a
     /// second review, not for a check change (which only `role`'s approval
     /// takes), and no approval of the head by the role the due head names is
     /// recorded: an approval by a role the repo no longer names does not
     /// count, so the review runs.
-    pub fn second_review_runs(&self) -> bool {
+    pub(crate) fn second_review_runs(&self) -> bool {
         self.second_review.as_ref().is_some_and(|due| {
             Some(&due.head) == self.head.as_ref()
                 && due.check.is_empty()
@@ -26,12 +36,12 @@ impl Facts {
 
     /// The effective review tier: the set tier, or the conductor's raise when
     /// that is higher. A raise never lowers the tier.
-    pub fn tier(&self, set: Tier) -> Tier {
+    pub(crate) fn tier(&self, set: Tier) -> Tier {
         self.raised.map_or(set, |raised| raised.max(set))
     }
 
     /// The tier used by a model job, including the special repeated diagnosis.
-    pub fn job_tier(&self, set: Tier, kind: JobKind) -> Tier {
+    pub(crate) fn job_tier(&self, set: Tier, kind: JobKind) -> Tier {
         match kind {
             JobKind::Review | JobKind::Behaviour | JobKind::Verify => self.tier(set),
             JobKind::Diagnose if self.diagnose_deep => Tier::Deep,
@@ -41,7 +51,7 @@ impl Facts {
 
     /// Whether an answer sent the ticket back to the job node `node`, which
     /// has not ended done since (`yard answer --then`).
-    pub fn rerunning(&self, node: &str) -> bool {
+    pub(crate) fn rerunning(&self, node: &str) -> bool {
         self.sent_back.as_deref() == Some(node)
     }
 
@@ -82,7 +92,7 @@ impl Facts {
 
     /// Whether the failure `check_failed` holds is on the head and is the
     /// check's (`node` `None`) or that `command` node's.
-    pub fn failed_here(&self, node: Option<&str>) -> bool {
+    pub(crate) fn failed_here(&self, node: Option<&str>) -> bool {
         self.check_failed
             .as_ref()
             .is_some_and(|failed| Some(&failed.commit) == self.head.as_ref())
@@ -92,7 +102,7 @@ impl Facts {
     /// What the last diagnosis ruled out, when it found no cause and no
     /// role has ruled on it or run it again since: the ticket parks with
     /// `cause_not_found` (review-rounds.md, section 2b).
-    pub fn cause_not_found(&self) -> Option<&[String]> {
+    pub(crate) fn cause_not_found(&self) -> Option<&[String]> {
         match &self.verdict {
             Some(Diagnosis::NotFound { ruled_out }) if !self.cause_ruled => Some(ruled_out),
             _ => None,
@@ -101,18 +111,18 @@ impl Facts {
 
     /// The fix needs a CI job's proof and none is named: the ticket parks
     /// with `no_ci_job` at `diagnose` (review-rounds.md, section 2c).
-    pub fn no_ci_job(&self) -> bool {
+    pub(crate) fn no_ci_job(&self) -> bool {
         self.proof_needed && self.ci_job.is_none()
     }
 
     /// The CI job whose `success` on the head proves the fix, when one must.
-    pub fn proof_job(&self) -> Option<&str> {
+    pub(crate) fn proof_job(&self) -> Option<&str> {
         self.ci_job.as_deref().filter(|_| self.proof_needed)
     }
 
     /// The open findings whose cause is `spec_gap` that no ruling has
     /// answered: the fix waits on a ruling (review-rounds.md, section 1d).
-    pub fn spec_gaps(&self) -> Vec<FindingId> {
+    pub(crate) fn spec_gaps(&self) -> Vec<FindingId> {
         self.open_findings
             .iter()
             .copied()
@@ -129,7 +139,7 @@ impl Facts {
     /// failed, not the change. No fix is sent them; the ticket parks for the
     /// tooling role, and its unpark runs the verify again (review-rounds.md,
     /// section 1d).
-    pub fn environment_findings(&self) -> Vec<FindingId> {
+    pub(crate) fn environment_findings(&self) -> Vec<FindingId> {
         self.open_findings
             .iter()
             .copied()
@@ -181,8 +191,16 @@ impl Facts {
         }
     }
 
+    /// The park member `node` of a group recorded on the head.
+    pub fn member_park(&self, node: &str) -> Option<&crate::conductor::step::ParkReport> {
+        self.member_parks
+            .iter()
+            .find(|parked| parked.node == node && Some(&parked.head) == self.head.as_ref())
+            .map(|parked| &parked.park)
+    }
+
     /// The open findings [`STUCK`] verifies in a row have left open.
-    pub fn stuck(&self) -> Vec<FindingId> {
+    pub(crate) fn stuck(&self) -> Vec<FindingId> {
         self.left_open
             .iter()
             .filter(|(id, count)| *count >= STUCK && self.open_findings.contains(id))
@@ -251,10 +269,11 @@ impl Facts {
                 // and so would the end a job records through `yard job end`.
                 // A clear of the build output is yardd's, not the ticket's.
                 // The review worker's receipts and the fence's notes are
-                // yardd's too.
+                // yardd's too. A lane capacity record is dispatch bookkeeping.
                 Event::Other { name, .. }
                     if crate::store::is_wip(name)
                         || name == crate::store::BUILD_CLEARED
+                        || name == crate::dispatcher::LANE_OVER_CAP
                         || crate::store::is_review_note(name)
                         || super::super::is_fix_first_note(name) => {}
                 Event::JobEnded { .. } => {}
@@ -267,7 +286,9 @@ impl Facts {
                 Event::Parked(_)
                 | Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
-                | Event::CheckStarted { .. } => {
+                | Event::CheckStarted { .. }
+                | Event::MemberParked { .. }
+                | Event::CheckSuperseded { .. } => {
                     if matches!(event, Event::Parked(_)) {
                         facts.stop_pending = None;
                     }
@@ -275,6 +296,7 @@ impl Facts {
                 Event::Unparked { .. } => {
                     repeated = None;
                     facts.stop_pending = None;
+                    facts.cancelled_reruns.clear();
                 }
                 // Between two fixes the verify, the reviews and what the fix
                 // appended with its end neither join nor break a run of
@@ -292,6 +314,7 @@ impl Facts {
                 },
             }
             match event {
+                Event::CiHistoryRead { .. } => {}
                 Event::Checked { commit, .. } | Event::CheckFailed { commit, .. } => {
                     match &mut same_head {
                         Some((last, count)) if *last == commit => *count += 1,
@@ -301,13 +324,16 @@ impl Facts {
                 Event::Other { name, .. }
                     if crate::store::is_wip(name)
                         || name == crate::store::BUILD_CLEARED
+                        || name == crate::dispatcher::LANE_OVER_CAP
                         || crate::store::is_review_note(name)
                         || super::super::is_fix_first_note(name) => {}
                 Event::JobEnded { .. }
                 | Event::Parked(_)
                 | Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
-                | Event::CheckStarted { .. } => {}
+                | Event::CheckStarted { .. }
+                | Event::MemberParked { .. }
+                | Event::CheckSuperseded { .. } => {}
                 _ => same_head = None,
             }
             // The node an answer sent the ticket back to is done again once
@@ -325,6 +351,9 @@ impl Facts {
                 facts.sent_back = None;
             }
             match event {
+                Event::CiHistoryRead { commit, count, run } => {
+                    facts.ci_history_failures = (*count > 0).then(|| (commit.clone(), *count, *run));
+                }
                 Event::Claimed { worktree, .. } => facts.worktree = Some(worktree.clone()),
                 Event::WorktreeRerooted { worktree, .. } => {
                     facts.worktree = Some(worktree.clone());
@@ -620,12 +649,21 @@ impl Facts {
  compared: None,
 });
                 }
+                Event::MemberParked { member, head, park } => {
+                    facts.member_parks.retain(|parked| parked.node != *member);
+                    facts.member_parks.push(MemberPark {
+                        node: member.clone(),
+                        head: head.clone(),
+                        park: park.clone(),
+                    });
+                }
                 Event::TicketPlaced {
                     node,
                     decision,
                     after_job,
                     ..
                 } => {
+                    facts.member_parks.clear();
                     // A newer placement supersedes an earlier answer's send-back.
                     facts.sent_back = None;
                     facts.placed_after = *after_job;
@@ -684,7 +722,14 @@ impl Facts {
                 }
                 // The repair is not spent: the check runs again once main
                 // is green and merged in.
-                Event::CheckMainRed { commit, .. } => {
+                Event::CheckMainRed {
+                    commit,
+                    tests,
+                    checks,
+                    ..
+                } => {
+                    facts.main_red_tests = tests.clone();
+                    facts.main_red_checks = checks.clone();
                     facts.check_failed = None;
                     facts.check_main_red = Some(commit.clone());
                     // What main is red on is named.
@@ -693,24 +738,37 @@ impl Facts {
                 // A repair that left the head as it was: the check runs
                 // again on it, and a failure parks with no second repair.
                 // The ruling, if one started it, was the repair's.
-                Event::CheckUnchanged { .. } => {
+                Event::CheckUnchanged { job, .. } => {
                     facts.answering = None;
                     facts.settle_owed();
                     facts.repair_unchanged = Some(facts.head_job.unwrap_or(JobKind::Fix));
                     facts.rerun_failure = facts.check_failed.take();
                     facts.repaired = true;
-                    facts.placed_repaired = true;
+                    if facts.placed_after.is_none_or(|after| *job > after) {
+                        // A placed repair on a passed or unchecked head has no
+                        // failure; its name need not be `repair`. A command
+                        // repair retains its failed command and check result.
+                        if facts.placed.is_some()
+                            && !facts.placed_repaired
+                            && facts.rerun_failure.is_none()
+                        {
+                            facts.checked = None;
+                        }
+                        facts.placed_repaired = true;
+                    }
                 }
                 // A repair of a repaired merge's check is that merge's one
                 // grant: a failure after it parks as the merge's (D-241-1).
-                Event::CheckRepaired { commit, .. } => {
+                Event::CheckRepaired { job, commit, .. } => {
                     facts.answering = None;
                     facts.settle_owed();
                     facts.rerun_unchanged = false;
                     facts.repair_unchanged = None;
                     facts.head = Some(commit.clone());
                     facts.repaired = true;
-                    facts.placed_repaired = true;
+                    if facts.placed_after.is_none_or(|after| *job > after) {
+                        facts.placed_repaired = true;
+                    }
                     facts.check_failed = None;
                     // A repair after the findings were judged (on a merge
                     // of main before a rerun) is code no review read, so
@@ -819,7 +877,10 @@ impl Facts {
                         facts.fix_owed = None;
                     }
                 }
-                Event::MainMerged { commit } => {
+                Event::MainMerged { commit, carried } => {
+                    if *carried && facts.checked == facts.head {
+                        facts.checked = Some(commit.clone());
+                    }
                     facts.main_merged_head = Some(commit.clone());
                     facts.answering = None;
                     facts.settle_owed();
@@ -841,6 +902,7 @@ impl Facts {
                     files,
                     after_job,
                     failed,
+                    check_failed,
                 } => {
                     facts.settle_owed();
                     facts.merge_repair = Some(MergeRepair {
@@ -849,6 +911,7 @@ impl Facts {
                         job: None,
                         after_job: *after_job,
                         failed: failed.clone(),
+                        check_failed: check_failed.clone(),
                         rerooted: false,
                     });
                 }
@@ -880,6 +943,13 @@ impl Facts {
                         }
                         _ => {}
                     }
+                    if let Some(check_failed) = facts.merge_repair.as_ref()
+                        .map(|repair| repair.check_failed.clone())
+                        && !check_failed.is_empty()
+                    {
+                        facts.count_merged_check_failures(&check_failed);
+                        facts.check_merged_failure = Some((commit.clone(), check_failed));
+                    }
                     facts.merge_repair = None;
                     facts.merge_grant = true;
                     facts.repaired_merge = Some(MergeRepair {
@@ -888,6 +958,7 @@ impl Facts {
                         job: Some(*job),
                         after_job: None,
                         failed: Vec::new(),
+                        check_failed: Vec::new(),
                         rerooted: false,
                     });
                     facts.repairs.push(Repaired {
@@ -938,7 +1009,11 @@ impl Facts {
                     commit,
                     failed,
                     check_failed,
+                    carried,
                 } => {
+                    if *carried && facts.checked == facts.head {
+                        facts.checked = Some(commit.clone());
+                    }
                     facts.ci_merged_failure = match (&facts.pushed, failed.is_empty()) {
                         (Some(pushed), false) => Some((pushed.clone(), failed.clone())),
                         _ => None,
@@ -947,12 +1022,7 @@ impl Facts {
                     // same failure on the merge is a repeat (t-1226).
                     facts.check_merged_failure = (!check_failed.is_empty())
                         .then(|| (commit.clone(), check_failed.clone()));
-                    match check_failed.as_slice() {
-                        [only] if only == UNNAMED_CHECK => facts.unnamed_checks += 1,
-                        [only] if only == "timeout" => {}
-                        [] => {}
-                        _ => facts.unnamed_checks = 0,
-                    }
+                    facts.count_merged_check_failures(check_failed);
                     // A pending repair whose merge, made again in a new
                     // worktree, no longer conflicts is over.
                     facts.merge_repair = None;
@@ -1061,6 +1131,9 @@ impl Facts {
                         }
                     }
                     facts.raise(node, findings);
+                    if facts.fix_unverified {
+                        facts.beside.extend(findings.iter().copied());
+                    }
                     facts.supersede(*kind, node, commit, findings);
                     facts.open_findings.extend(findings.iter().copied());
                 }
@@ -1184,6 +1257,7 @@ impl Facts {
                     // A group's failed check went to this fix too, unless
                     // main has all of it.
                     facts.fix_of_check(commit, false);
+                    facts.beside.retain(|id| !findings.contains(id));
                     let before = facts.head.replace(commit.clone());
                     if !facts.fix_unverified {
                         facts.ci_fix_verify = None;
@@ -1327,7 +1401,10 @@ impl Facts {
                         .open_findings
                         .iter()
                         .copied()
-                        .filter(|id| !unquoted.contains(id) && !refused.contains(id) && !unsent.contains(id))
+                        .filter(|id| {
+                            !unquoted.contains(id) && !refused.contains(id) && !unsent.contains(id)
+                        })
+                        .filter(|id| !facts.beside.contains(id))
                         .collect();
                     facts.left_open = facts
                         .open_findings
@@ -1343,6 +1420,11 @@ impl Facts {
                         .collect();
                     facts.verify_counted = counted;
                     facts.fix_unverified = !unquoted.is_empty();
+                    // Once that verify has ended, they are open findings like
+                    // any other.
+                    if !facts.fix_unverified {
+                        facts.beside.clear();
+                    }
                     facts.unquoted = unquoted;
                 }
                 // A deferred finding is closed for good, as a settled one
@@ -1393,7 +1475,9 @@ impl Facts {
                 Event::WorktreeRemoved { .. } => facts.worktree_removed = true,
                 Event::CheckWorktreeMade { .. } => {}
                 // The host check reads these itself.
-                Event::HostCheckLost { .. } | Event::HostCheckCompleted { .. } => {}
+                Event::HostCheckLost { .. }
+                | Event::HostCheckCompleted { .. }
+                | Event::HostCheckFailed { .. } => {}
                 Event::CheckWorktreeRemoved { host } => {
                     facts.check_worktrees_removed.push(host.clone());
                 }
@@ -1414,6 +1498,7 @@ impl Facts {
                 Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
                 | Event::CheckStarted { .. }
+                | Event::CheckSuperseded { .. }
                 // The raise that follows, or the failed-check path, moves
                 // the position (t-702).
                 | Event::CheckFileSizeOnly { .. }
@@ -1474,6 +1559,8 @@ impl Facts {
                 } => {
                     // A plain reason is no decision the repair answers.
                     let ruling = &ruling.clone().filter(|r| crate::conductor::names_decision(r));
+                    facts.member_parks.clear();
+                    facts.ci_history_failures = None;
                     facts.lost.clear();
                     facts.token_lost.clear();
                     facts.ci_fix = None;
@@ -1655,6 +1742,7 @@ impl Facts {
                     {
                         facts.check_failed = Some(failure.ruled());
                         facts.command_failed = command;
+                        facts.answering = ruling.clone();
                     }
                     let brakes = [
                         ParkReason::FindingStuck,
@@ -1694,6 +1782,11 @@ impl Facts {
                 | Event::CiFailedSeen { .. } => {}
                 // A run cancelled for a red main's fix gives no verdict: its
                 // requeue makes the next attempt (ci-throughput.md, section 6).
+                Event::Other { name, payload } if name == super::super::CI_CANCELLED_RERUN => {
+                    facts
+                        .cancelled_reruns
+                        .extend(serde_json::from_value::<crate::ports::github::RunAttempt>(payload.clone()).ok());
+                }
                 Event::Other { name, payload } if name == super::super::CI_CANCELLED_FOR_FIX => {
                     if let Ok(run) = serde_json::from_value::<super::CancelledRun>(payload.clone()) {
                         facts.cancelled_runs.retain(|known| known.run != run.run);
@@ -1762,6 +1855,11 @@ impl Facts {
                 }
                 Event::CheckFailed { commit, .. } if Some(commit) == facts.head.as_ref() => {
                     facts.check_results.push(false);
+                }
+                // The host check's failure is the check's result on the head:
+                // the local pass before it must not carry the walk past it.
+                Event::HostCheckFailed { commit, .. } if Some(commit) == facts.head.as_ref() => {
+                    facts.check_results = vec![false];
                 }
                 _ => {}
             }

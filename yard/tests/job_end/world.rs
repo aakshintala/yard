@@ -161,6 +161,7 @@ impl World {
                 config
             }),
             retake: None,
+            told_main_red: Default::default(),
         };
         conductor.run(ticket).map_err(|halt| format!("{halt:?}"))
     }

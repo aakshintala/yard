@@ -2,7 +2,7 @@
 //! `yard/console/` (`docs/design/console-api.md`). Off unless the config has
 //! `[console] listen`, which must be a loopback address until the console
 //! has sign-in. The system table lives in `system`; edit this module for
-//! the server, HTTP plumbing and routes.
+//! the server and routes; HTTP plumbing lives in `http`.
 //!
 //! One thread per connection, at most [`MAX_CONNECTIONS`]; a connection over
 //! the cap is closed unanswered. Once its request is read, a command counts
@@ -29,11 +29,11 @@
 //! [`Console::timeout`] to send its whole request, then as long again to
 //! read the whole answer, however it spaces its bytes.
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -42,13 +42,14 @@ use super::{Lanes, Shared};
 use crate::dispatcher::host_lanes;
 use crate::ports::clock::Clock;
 use crate::store::Store;
-use crate::types::{JobId, TicketId, Timestamp};
+use crate::types::{TicketId, Timestamp};
+use http::{
+    Answer, Incoming, Names, Request, Timed, bearer, peer_closed, query_of, read_request,
+    refused_head, write,
+};
+#[cfg(test)]
+pub(crate) use http::{MAX_BODY, MAX_HEAD};
 use places::{MAX_COMMANDS, MAX_CONNECTIONS, MAX_REQUESTS, MAX_WAITS};
-
-/// The request line and headers together.
-pub const MAX_HEAD: usize = 8 * 1024;
-/// A request body.
-pub const MAX_BODY: usize = 64 * 1024;
 
 /// The enrol page's own meta tag allows inline styles and data images, and
 /// the pages use inline styles; a stricter header would break them, as both
@@ -63,7 +64,7 @@ const HOME: &str = include_str!("../../console/home.html");
 
 /// The network API: one `Request` per `POST`, with a bearer token
 /// (identities.md, section 2).
-pub const COMMAND: &str = "/v1/command";
+pub(crate) const COMMAND: &str = "/v1/command";
 
 /// The file a device reads to let the Yard app use the console's passkey.
 const APP_SITE_ASSOCIATION: &str = "/.well-known/apple-app-site-association";
@@ -123,183 +124,35 @@ pub fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
     TcpListener::bind(addr)
 }
 
-struct Answer {
-    status: u16,
-    content_type: &'static str,
-    body: Vec<u8>,
-    /// The methods a 405 names in `Allow`.
-    allow: Option<&'static str>,
-    /// A `Set-Cookie` value.
-    cookie: Option<String>,
-    /// A page or script the browser must revalidate (`Cache-Control: no-cache`).
-    revalidate: bool,
-    /// A `Cache-Control` value in place of the default.
-    cache: Option<&'static str>,
-    /// `Content-Disposition: inline`.
-    inline: bool,
-    /// A `Content-Disposition` in place of `inline`'s.
-    disposition: Option<String>,
-    /// A `Content-Security-Policy` in place of the console's.
-    csp: Option<String>,
-    /// An `X-Frame-Options` in place of `DENY`.
-    frame: Option<&'static str>,
-    /// `Retry-After: 1`: a cap was full, and nothing has run.
-    retry: bool,
-    /// A `Location`, for a 303.
-    location: Option<String>,
-    /// The helper job whose end this tells its own role: read once written
-    /// ([`super::server::Server::delivered`]).
-    read_job: Option<JobId>,
-}
-
-/// A request read whole, as the routes see it.
-struct Request<'a> {
-    method: &'a str,
-    /// The path: the target without its query.
-    path: &'a str,
-    /// The request target, query included.
-    target: &'a str,
-    content_type: Option<&'a str>,
-    /// The `X-Yard-Assertion` header: the passkey assertion of a write.
-    assertion: Option<&'a str>,
-    /// The `X-Yard-Challenge` header: the one-use challenge of a write made
-    /// with `[console] signed_writes` off.
-    challenge: Option<&'a str>,
-    /// The session's value: the `Authorization: Bearer` token when the
-    /// request carries one, else the session cookie's.
-    session: Option<&'a str>,
-    /// `Sec-Fetch-Dest` and `Sec-Fetch-Site`: where the browser puts the
-    /// answer, and whose page asked.
-    fetch: (Option<&'a str>, Option<&'a str>),
-    /// `X-Yard-File-Name`: an upload's name, percent-encoded UTF-8.
-    file_name: Option<&'a str>,
-    /// `X-Yard-Visible`: the push subscription whose console polls while
-    /// in view (console-api.md, Amendment 2026-12-05 (9)).
-    visible: Option<&'a str>,
-    /// Whether the session came as a bearer token. Its request was not
-    /// held to the `Origin` rule, and no answer to it sets a cookie.
-    bearer: bool,
-    body: &'a [u8],
-}
-
-impl Answer {
-    fn new(status: u16, content_type: &'static str, body: impl Into<Vec<u8>>) -> Answer {
-        Answer {
-            status,
-            content_type,
-            body: body.into(),
-            allow: None,
-            cookie: None,
-            revalidate: false,
-            cache: None,
-            inline: false,
-            disposition: None,
-            csp: None,
-            frame: None,
-            retry: false,
-            location: None,
-            read_job: None,
-        }
+fn request_kind(method: &str, path: &str) -> Option<String> {
+    if method == "GET" || method == "HEAD" {
+        return get::Route::of(path).map(|route| format!("{method} {}", route.name()));
     }
-
-    /// A console page or file: the browser revalidates it, so a rebuilt yardd's script
-    /// reaches an open browser.
-    fn asset(content_type: &'static str, body: impl Into<Vec<u8>>) -> Answer {
-        Answer {
-            revalidate: true,
-            ..Answer::new(200, content_type, body)
-        }
+    if !matches!(method, "POST" | "PUT" | "PATCH" | "DELETE") {
+        return None;
     }
-
-    fn json(status: u16, value: &Value) -> Answer {
-        let body = value.to_string();
-        // Serialising ends here, so the "write" part is the socket's alone.
-        timing::mark("serialize");
-        Answer::new(status, "application/json", body)
+    if let Some(route) = path.strip_prefix("/auth/")
+        && passkey::AUTH_ROUTES.contains(&route)
+    {
+        return Some(format!("{method} /auth/{route}"));
     }
-
-    /// The coded 503 for a request over a cap.
-    fn busy(detail: &str) -> Answer {
-        Answer {
-            retry: true,
-            ..writes::Refusal::coded(503, "busy", detail).answer()
-        }
+    if path == FILES_BLOCKED {
+        return Some(format!("{method} files blocked"));
     }
-
-    fn error(status: u16, api: bool) -> Answer {
-        let reason = reason(status);
-        match api {
-            true => Answer::json(status, &json!({ "ok": false, "error": reason })),
-            false => Answer::new(status, "text/plain; charset=utf-8", format!("{reason}\n")),
-        }
+    if let Some(target) = writes::Target::of(path) {
+        let name = format!("{target:?}");
+        let name = name.split(['(', ' ']).next()?;
+        return Some(format!("{method} {name}"));
     }
-}
-
-fn reason(status: u16) -> &'static str {
-    match status {
-        200 => "OK",
-        303 => "See Other",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        403 => "Forbidden",
-        409 => "Conflict",
-        429 => "Too Many Requests",
-        413 => "Content Too Large",
-        415 => "Unsupported Media Type",
-        421 => "Misdirected Request",
-        431 => "Request Header Fields Too Large",
-        503 => "Service Unavailable",
-        _ => "Internal Server Error",
+    if let Some(action) = path.strip_prefix("/api/actions/")
+        && actions::ACTIONS.contains(&action)
+    {
+        return Some(format!("{method} action {action}"));
     }
-}
-
-/// What reading a request came to. One lives per connection, briefly, so
-/// the size of its request variant costs nothing worth a box.
-#[allow(clippy::large_enum_variant)]
-enum Incoming {
-    Request {
-        method: String,
-        target: String,
-        content_type: Option<String>,
-        /// The `X-Yard-Assertion` header: the passkey assertion of a write.
-        assertion: Option<String>,
-        /// The `X-Yard-Challenge` header.
-        challenge: Option<String>,
-        /// The value of the session cookie.
-        session: Option<String>,
-        /// The `Authorization` header.
-        authorization: Option<String>,
-        /// `Sec-Fetch-Dest`, `Sec-Fetch-Site`, `X-Yard-File-Name` and
-        /// `X-Yard-Visible`.
-        fetch: (
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        ),
-        /// The body's bytes that came with the head.
-        start: Vec<u8>,
-        /// The body's bytes still to read.
-        rest: usize,
-        host: Option<String>,
-        origin: Option<String>,
-    },
-    /// Answer with this status and close; the flag is whether the request
-    /// was a `HEAD`, which gets no body.
-    Refuse(u16, bool),
-    /// A picture or file write over its body cap: the coded size refusal,
-    /// its status and reason, with `rest` bytes of the body still unread;
-    /// the flag is as for `Refuse`.
-    TooLarge {
-        status: u16,
-        reason: String,
-        rest: usize,
-        head_only: bool,
-    },
-    /// The client sent nothing in time, or went away: close unanswered.
-    Drop,
+    if push::routed(path) {
+        return Some(format!("{method} push"));
+    }
+    None
 }
 
 impl Console {
@@ -332,13 +185,14 @@ impl Console {
             let spawned = std::thread::Builder::new()
                 .name("console-request".to_string())
                 .spawn(move || {
+                    let mut measured = us.shared.requests.guard();
                     // The origin in force when the request arrives, so a reload
                     // of `console.origin` takes effect with no restart.
                     let config = us.config.get();
                     let origin = config.console.as_ref().and_then(|c| c.origin.clone());
                     let rp_id = config.console.as_ref().and_then(|c| c.rp_id.clone());
                     let names = Names::new(listen, origin.as_deref(), rp_id.as_deref());
-                    us.connection(&stream, &names);
+                    us.connection(&stream, &names, &mut measured);
                     // Before the stream closes, so a client that saw its answer
                     // end finds the place free.
                     drop(place);
@@ -351,7 +205,12 @@ impl Console {
         }
     }
 
-    fn connection(&self, stream: &TcpStream, names: &Names) {
+    fn connection(
+        &self,
+        stream: &TcpStream,
+        names: &Names,
+        measured: &mut super::requests::Guard<'_>,
+    ) {
         let peer = tcp_peer(stream);
         let dropped = |reason: &str| self.shared.drops.note(&peer, reason);
         timing::start();
@@ -420,6 +279,10 @@ impl Console {
                 return dropped("closed or fell silent before its request head was whole");
             }
         };
+        let path = target.split(['?', '#']).next().unwrap_or("");
+        if path == COMMAND {
+            measured.kind("command refused".into());
+        }
         // Read the whole body, also when no endpoint takes it, so closing
         // does not reset the connection before the client reads the answer.
         let length = body.len() + rest;
@@ -438,7 +301,6 @@ impl Console {
             );
             return;
         }
-        let path = target.split(['?', '#']).next().unwrap_or("");
         timing::mark("request");
         let api_read = path.starts_with("/api/") && (method == "GET" || method == "HEAD");
         let heavy = api_read && heavy::is(path);
@@ -483,11 +345,11 @@ impl Console {
                 .map_or_else(|_| "unknown".to_string(), |addr| addr.to_string());
             let answer = self.command(
                 &method,
-                content_type.as_deref(),
-                authorization.as_deref(),
+                (content_type.as_deref(), authorization.as_deref()),
                 &body,
                 &from,
                 &mut || peer_closed(stream),
+                measured,
             );
             // A write to a client that already left still succeeds here, so
             // that is asked first.
@@ -561,6 +423,9 @@ impl Console {
             dropped(&format!("{open} large reads are open: answered 503"));
             Answer::busy("too many large reads at once, retry")
         } else {
+            if let Some(kind) = request_kind(&method, path) {
+                measured.kind(kind);
+            }
             self.route(&Request {
                 method: &method,
                 path,
@@ -626,6 +491,9 @@ impl Console {
         };
         if !target.starts_with('/') || target.contains("..") {
             return Answer::error(400, api);
+        }
+        if read {
+            return self.get(request);
         }
         if let Some(route) = path.strip_prefix("/auth/") {
             return self.auth(route, request);
@@ -730,251 +598,9 @@ impl Console {
             };
         }
         let _ = by;
-        if !read {
-            let mut answer = Answer::error(405, api);
-            answer.allow = Some("GET, HEAD");
-            return answer;
-        }
-        // Held until the answer is built (`heavy`).
-        let turn = heavy::is(path).then(|| self.shared.heavy.turn());
-        if turn.is_some() {
-            timing::mark("turn");
-        }
-        match path {
-            "/" => Answer::asset("text/html; charset=utf-8", HOME),
-            APP_SITE_ASSOCIATION => self.app_site_association(),
-            "/enrol" => Answer::asset("text/html; charset=utf-8", ENROL),
-            "/enrol.js" => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
-            "/origin.js" => Answer::asset("text/javascript; charset=utf-8", ORIGIN_JS),
-            "/viewer.js" => Answer::asset("text/javascript; charset=utf-8", VIEWER_JS),
-            "/pause" | "/pause.js" => self.pause_page(request),
-            "/api/system" => match self.system() {
-                Ok(value) => {
-                    timing::mark("totals");
-                    Answer::json(200, &value)
-                }
-                Err(error) => {
-                    eprintln!("yardd: console /api/system: {error}");
-                    Answer::error(500, true)
-                }
-            },
-            "/api/status" => self.status(),
-            "/api/settings" => {
-                let config = self.config.get();
-                self.read("/api/settings", |store| {
-                    settings::read(&config, store).map(Some)
-                })
-            }
-            "/api/activity" => {
-                let query = target.split('#').next().unwrap_or("");
-                let query = query.split_once('?').map_or("", |(_, query)| query);
-                let all = query.split('&').any(|pair| pair == "all=1");
-                self.read("/api/activity", |store| {
-                    activity::list(store, all).map(Some)
-                })
-            }
-            "/api/tickets" => match tickets::Filter::parse(query_of(target)) {
-                Some(filter) => self.read("/api/tickets", |store| tickets::list(store, filter)),
-                None => Answer::error(400, true),
-            },
-            "/api/roles" => {
-                let config = self.config.get();
-                let names = config.role_names();
-                self.read("/api/roles", |store| roles::list(store, &names).map(Some))
-            }
-            "/api/rounds" => {
-                let query = target.split('#').next().unwrap_or("");
-                let query = query.split_once('?').map_or("", |(_, query)| query);
-                match rounds::days(query) {
-                    Some(days) => {
-                        self.read("/api/rounds", |store| rounds::report(store, days).map(Some))
-                    }
-                    None => Answer::error(400, true),
-                }
-            }
-            "/api/reports" => {
-                let query = query_of(target);
-                let config = self.config.get();
-                let repo = reports::chosen_repo(query, &config);
-                match (reports::range_days(query), repo) {
-                    (Some(days), Ok(repo)) => self.read("/api/reports", |store| {
-                        reports::week(store, days, repo.as_deref(), &config).map(Some)
-                    }),
-                    _ => Answer::error(400, true),
-                }
-            }
-            "/api/reports/standing" => {
-                let config = self.config.get();
-                let query = query_of(target);
-                if query.is_empty() {
-                    return self.read("/api/reports/standing", |store| {
-                        reports::standing::list(store, &config).map(Some)
-                    });
-                }
-                let repo = query
-                    .split('&')
-                    .find_map(|pair| pair.strip_prefix("repo=").and_then(files::percent_decode));
-                match repo {
-                    Some(repo) => self.read("/api/reports/standing", |store| {
-                        reports::standing::one(store, &config, &repo)
-                    }),
-                    None => Answer::error(404, true),
-                }
-            }
-            "/api/needs-you" => {
-                self.read("/api/needs-you", |store| topics::needs_you(store).map(Some))
-            }
-            "/api/search" => {
-                let config = self.config.get();
-                let roles = config.role_names();
-                let mut unknown = None;
-                let answer = self.read("/api/search", |store| {
-                    match topics::search::answer(store, &roles, query_of(target))? {
-                        Ok(value) => Ok(Some(value)),
-                        Err(name) => {
-                            unknown = Some(name);
-                            Ok(Some(Value::Null))
-                        }
-                    }
-                });
-                match unknown {
-                    // 400 naming the parameter whose value it does not know.
-                    Some(name) => Answer::json(400, &json!({ "ok": false, "error": name })),
-                    None => answer,
-                }
-            }
-            "/api/inbox" => {
-                let config = self.config.get();
-                let roles = config.role_names();
-                self.read("/api/inbox", |store| {
-                    topics::inbox::inbox(store, &roles).map(Some)
-                })
-            }
-            "/api/recent" => match topics::Query::parse(query_of(target)) {
-                Some(query) => {
-                    let config = self.config.get();
-                    let roles = config.role_names();
-                    self.read("/api/recent", |store| {
-                        topics::recent::recent(store, &roles, query.before).map(Some)
-                    })
-                }
-                None => Answer::error(400, true),
-            },
-            "/api/topics" => match topics::Query::parse(query_of(target)) {
-                Some(query) => {
-                    let config = self.config.get();
-                    let roles = config.role_names();
-                    self.read("/api/topics", |store| {
-                        topics::list(store, &roles, &query).map(Some)
-                    })
-                }
-                None => Answer::error(400, true),
-            },
-            "/api/general/shelf" => {
-                self.read("/api/general/shelf", |store| shelf::channel(store, None))
-            }
-            "/api/nav" => {
-                let config = self.config.get();
-                let roles = config.role_names();
-                let jobs = config.job_roles();
-                let paused = self.shared.lock().paused;
-                self.read("/api/nav", |store| {
-                    topics::nav(store, &roles, &jobs, paused).map(Some)
-                })
-            }
-            _ => {
-                if let Some(route) = sessions::Route::of(path) {
-                    self.sessions(request, &route, query_of(target))
-                } else if let Some(id) = path.strip_prefix("/api/tickets/") {
-                    match id.parse::<TicketId>() {
-                        Ok(id) => {
-                            let models = &self.config.get().models;
-                            self.read("/api/tickets/{id}", |store| tickets::one(store, models, id))
-                        }
-                        Err(_) => Answer::error(404, true),
-                    }
-                } else if let Some(name) = path
-                    .strip_prefix("/api/roles/")
-                    .and_then(|rest| rest.strip_suffix("/activations"))
-                {
-                    let config = self.config.get();
-                    let names = config.role_names();
-                    match rounds::days(query_of(target)) {
-                        Some(days) => self.read("/api/roles/{name}/activations", |store| {
-                            roles::activations(store, &names, name, days)
-                        }),
-                        None => Answer::error(400, true),
-                    }
-                } else if let Some(slug) = path
-                    .strip_prefix("/api/works/")
-                    .and_then(|rest| rest.strip_suffix("/shelf"))
-                    .filter(|slug| !slug.is_empty() && !slug.contains('/'))
-                {
-                    self.read("/api/works/{slug}/shelf", |store| {
-                        shelf::channel(store, Some(slug))
-                    })
-                } else if let Some(name) = path.strip_prefix("/api/roles/") {
-                    let config = self.config.get();
-                    let names = config.role_names();
-                    let jobs = config.job_roles();
-                    self.read("/api/roles/{name}", |store| {
-                        roles::one(store, &names, &jobs, name)
-                    })
-                } else if let Some(role) = path
-                    .strip_prefix("/api/direct/")
-                    .and_then(|rest| rest.strip_suffix("/shelf"))
-                    .filter(|role| !role.is_empty() && !role.contains('/'))
-                {
-                    let config = self.config.get();
-                    let roles = config.role_names();
-                    self.read("/api/direct/{role}/shelf", |store| {
-                        shelf::direct(store, &roles, role)
-                    })
-                } else if let Some(role) = path.strip_prefix("/api/direct/") {
-                    let config = self.config.get();
-                    let roles = config.role_names();
-                    let before = query_of(target).split('&').find_map(|pair| {
-                        pair.strip_prefix("before=")
-                            .map(|value| value.parse::<i64>())
-                    });
-                    match before.transpose() {
-                        Ok(before) => self.read("/api/direct/{role}", |store| {
-                            topics::direct(store, &roles, role, before)
-                        }),
-                        Err(_) => Answer::error(400, true),
-                    }
-                } else if let Some(name) = path.strip_prefix(PICTURES) {
-                    self.picture(request, name)
-                } else if let Some(id) = path.strip_prefix(VIEWER) {
-                    self.viewer(request, id)
-                } else if let Some(id) = post_edits::history_id(path) {
-                    self.read("/api/posts/{id}/history", |store| {
-                        post_edits::history(store, id)
-                    })
-                } else if let Some(id) = path.strip_prefix("/api/topics/") {
-                    let config = self.config.get();
-                    let roles = config.role_names();
-                    match id.parse::<i64>() {
-                        Ok(id) => self.read("/api/topics/{id}", |store| {
-                            let query = query_of(target);
-                            match topics::one(store, &roles, id)? {
-                                // With `q`, the posts that match it (console-api.md, Search).
-                                Some(value)
-                                    if query.split('&').any(|pair| pair.starts_with("q=")) =>
-                                {
-                                    let words = topics::search::words_in(query);
-                                    topics::search::with_matches(store, value, &words).map(Some)
-                                }
-                                value => Ok(value),
-                            }
-                        }),
-                        Err(_) => Answer::error(404, true),
-                    }
-                } else {
-                    Answer::error(404, api)
-                }
-            }
-        }
+        let mut answer = Answer::error(405, api);
+        answer.allow = Some("GET, HEAD");
+        answer
     }
 
     /// The largest upload, as the config in force sets it.
@@ -1008,12 +634,13 @@ impl Console {
     fn command(
         &self,
         method: &str,
-        content_type: Option<&str>,
-        authorization: Option<&str>,
+        headers: (Option<&str>, Option<&str>),
         body: &[u8],
         from: &str,
         gone: &mut dyn FnMut() -> bool,
+        measured: &mut super::requests::Guard<'_>,
     ) -> Answer {
+        let (content_type, authorization) = headers;
         use super::server::{Request as Command, Response};
         // Every answer is a `Response`, so the client reads one shape.
         let error = |status: u16, message: &str| {
@@ -1065,7 +692,13 @@ impl Console {
             return error(503, "busy: too many waits at once, retry");
         }
         let (accepted, response, read_job) =
-            self.server().answer_bearer(&request, bearer, from, gone);
+            self.server()
+                .answer_bearer_measured(&request, bearer, from, gone, &mut || {
+                    measured.kind(format!(
+                        "command {}",
+                        super::server::command_words_for_metrics(&request.command)
+                    ));
+                });
         drop(place);
         let status = match accepted {
             true => 200,
@@ -1214,11 +847,20 @@ impl Console {
     }
 
     /// `GET /api/pictures/{name}?v=<hash>`: the picture's bytes as stored,
-    /// to any reader [`Console::reader`] lets past. Cached a year when `v`
-    /// is its hash, so a new picture is a new address.
+    /// to any reader [`Console::reader`] lets past; with `small=1`, its
+    /// close-up's. Cached a year when `v` is the hash of what is served, so
+    /// a new picture is a new address.
     fn picture(&self, request: &Request<'_>, name: &str) -> Answer {
-        let found = Store::open_configured(&self.config.get(), self.clock.clone())
-            .and_then(|store| store.picture(name));
+        let small = query_of(request.target)
+            .split('&')
+            .any(|pair| pair == "small=1");
+        let found =
+            Store::open_configured(&self.config.get(), self.clock.clone()).and_then(|store| {
+                match small {
+                    true => store.small_picture(name),
+                    false => store.picture(name),
+                }
+            });
         match found {
             Ok(Some(picture)) => {
                 let current = query_of(request.target)
@@ -1273,16 +915,6 @@ impl Console {
             }
         }
     }
-}
-
-/// The token of an `Authorization: Bearer` header, blank when it names
-/// none; `None` for no header or another scheme.
-fn bearer(authorization: Option<&str>) -> Option<&str> {
-    let value = authorization?;
-    let (scheme, token) = value.split_once(' ').unwrap_or((value, ""));
-    scheme
-        .eq_ignore_ascii_case("bearer")
-        .then_some(token.trim())
 }
 
 /// The fixed paths [`Console::route`] reads at, beside its pattern routes;
@@ -1340,330 +972,18 @@ fn one_segment(name: &str) -> bool {
     !name.is_empty() && !name.contains('/')
 }
 
-/// The query string of a request target: what follows `?`, before `#`.
-fn query_of(target: &str) -> &str {
-    let target = target.split('#').next().unwrap_or("");
-    target.split_once('?').map_or("", |(_, query)| query)
-}
-
-/// The names a request may give the console: `host[:port]` for `Host`, and
-/// `scheme://host[:port]` for `Origin`, all lower case. `association` are
-/// the further `Host` values taken for the app association file alone: the
-/// `rp_id` host bare and on port 443.
-struct Names {
-    hosts: Vec<String>,
-    origins: Vec<String>,
-    association: Vec<String>,
-}
-
-impl Names {
-    fn new(listen: SocketAddr, origin: Option<&str>, rp_id: Option<&str>) -> Names {
-        let mut hosts = vec![listen.to_string(), format!("localhost:{}", listen.port())];
-        let mut origins: Vec<String> = hosts.iter().map(|host| format!("http://{host}")).collect();
-        if let Some((origin, host)) = origin.and_then(crate::config::canonical_origin) {
-            hosts.push(host);
-            origins.push(origin);
-        }
-        let association = rp_id
-            .map(str::to_ascii_lowercase)
-            .map(|rp_id| vec![format!("{rp_id}:443"), rp_id])
-            .unwrap_or_default();
-        Names {
-            hosts,
-            origins,
-            association,
-        }
-    }
-}
-
-/// Whether the client has closed its end: the request is read, so any
-/// further read that returns nothing, or fails, means it left.
-fn peer_closed(stream: &TcpStream) -> bool {
-    if stream.set_nonblocking(true).is_err() {
-        return true;
-    }
-    let mut byte = [0_u8; 1];
-    let closed = match (&*stream).read(&mut byte) {
-        Ok(0) => true,
-        Ok(_) => false,
-        Err(error) => !matches!(
-            error.kind(),
-            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
-        ),
-    };
-    let _ = stream.set_nonblocking(false);
-    closed
-}
-
-/// A connection's stream that fails with `TimedOut` once its deadline
-/// passes, so a client that spaces its bytes cannot outlast it.
-struct Timed<'a> {
-    stream: &'a TcpStream,
-    until: Instant,
-}
-
-impl<'a> Timed<'a> {
-    fn new(stream: &'a TcpStream, timeout: Duration) -> Timed<'a> {
-        Timed {
-            stream,
-            until: Instant::now() + timeout,
-        }
-    }
-
-    fn left(&self) -> std::io::Result<Option<Duration>> {
-        let left = self.until.saturating_duration_since(Instant::now());
-        match left.is_zero() {
-            true => Err(std::io::ErrorKind::TimedOut.into()),
-            false => Ok(Some(left)),
-        }
-    }
-}
-
-impl Read for Timed<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.stream.set_read_timeout(self.left()?)?;
-        let mut stream = self.stream;
-        stream.read(buf)
-    }
-}
-
-impl Write for Timed<'_> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.stream.set_write_timeout(self.left()?)?;
-        let mut stream = self.stream;
-        stream.write(buf)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        let mut stream = self.stream;
-        stream.flush()
-    }
-}
-
-/// Read the request line and headers, and the body's length.
-fn read_request(stream: &mut impl Read, file_max: impl FnOnce() -> u64) -> Incoming {
-    let mut head = Vec::new();
-    let mut byte = [0u8; 1024];
-    let end = loop {
-        if let Some(at) = find(&head, b"\r\n\r\n") {
-            break at;
-        }
-        if head.len() > MAX_HEAD {
-            return refuse(431, &head);
-        }
-        match stream.read(&mut byte) {
-            Ok(0) | Err(_) => return Incoming::Drop,
-            Ok(read) => head.extend_from_slice(&byte[..read]),
-        }
-    };
-    if end + 4 > MAX_HEAD {
-        return refuse(431, &head);
-    }
-    // Bytes after the head are the start of the body; they are read away
-    // with the rest of it.
-    let already = head.len() - (end + 4);
-    let Ok(text) = std::str::from_utf8(&head[..end]) else {
-        return refuse(400, &head);
-    };
-    let mut lines = text.split("\r\n");
-    let mut parts = lines.next().unwrap_or("").split(' ');
-    let (Some(method), Some(target), Some(version), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return refuse(400, &head);
-    };
-    if !version.starts_with("HTTP/1.") {
-        return refuse(400, &head);
-    }
-    let mut body = 0usize;
-    let mut content_type = None;
-    let mut assertion = None;
-    let mut challenge = None;
-    let mut session = None;
-    let mut authorization = None;
-    let (mut fetch_dest, mut fetch_site, mut file_name) = (None, None, None);
-    let mut visible = None;
-    let (mut host, mut origin) = (None, None);
-    for line in lines {
-        let Some((name, value)) = line.split_once(':') else {
-            return refuse(400, &head);
-        };
-        let value = value.trim();
-        if name.eq_ignore_ascii_case("content-length") {
-            match value.parse::<usize>() {
-                Ok(length) => body = length,
-                Err(_) => return refuse(400, &head),
-            }
-        } else if name.eq_ignore_ascii_case("content-type") {
-            content_type = Some(value.to_string());
-        } else if name.eq_ignore_ascii_case(passkey::ASSERTION_HEADER) {
-            assertion = Some(value.to_string());
-        } else if name.eq_ignore_ascii_case(passkey::CHALLENGE_HEADER) {
-            challenge = Some(value.to_string());
-        } else if name.eq_ignore_ascii_case("cookie") {
-            let named = value.split(';').find_map(|pair| {
-                let (key, value) = pair.split_once('=')?;
-                (key.trim() == passkey::SESSION_COOKIE).then(|| value.trim().to_string())
-            });
-            session = session.or(named);
-        } else if name.eq_ignore_ascii_case("authorization") {
-            if authorization.replace(value.to_string()).is_some() {
-                return refuse(400, &head);
-            }
-        } else if name.eq_ignore_ascii_case("sec-fetch-dest") {
-            fetch_dest = Some(value.to_ascii_lowercase());
-        } else if name.eq_ignore_ascii_case("sec-fetch-site") {
-            fetch_site = Some(value.to_ascii_lowercase());
-        } else if name.eq_ignore_ascii_case("x-yard-file-name") {
-            file_name = Some(value.to_string());
-        } else if name.eq_ignore_ascii_case(push::VISIBLE_HEADER) {
-            visible = Some(value.to_string());
-        } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            // The app sends a length, so no chunked reader.
-            return refuse(400, &head);
-        } else if name.eq_ignore_ascii_case("host") || name.eq_ignore_ascii_case("origin") {
-            let slot = match name.eq_ignore_ascii_case("host") {
-                true => &mut host,
-                false => &mut origin,
-            };
-            // Two of either leave which one counts to the reader: refuse.
-            if slot.replace(value.to_ascii_lowercase()).is_some() {
-                return refuse(400, &head);
-            }
-        }
-    }
-    // A command carries a ticket body, as large as the socket takes.
-    // A picture write is taken to `PICTURE_READ_MAX`; over that it gets the
-    // size refusal a picture over 512 KB gets, the rest of the body unread.
-    let route = target.split(['?', '#']).next();
-    // An upload is taken to `[console] file_max_bytes`, and over it gets
-    // 413 `size`; a blocked-load report to 4 KB.
-    let max = match route {
-        Some(COMMAND) => super::server::MAX_REQUEST as usize,
-        Some(PICTURE) => PICTURE_READ_MAX,
-        Some(FILES) => usize::try_from(file_max()).unwrap_or(usize::MAX),
-        Some(FILES_BLOCKED) => BLOCKED_MAX,
-        _ => MAX_BODY,
-    };
-    if body > max {
-        let too_large = |status: u16, reason: String| Incoming::TooLarge {
-            status,
-            reason,
-            rest: body.saturating_sub(already),
-            head_only: head.starts_with(b"HEAD "),
-        };
-        match route {
-            Some(PICTURE) => return too_large(400, crate::store::picture_too_large(body)),
-            Some(FILES) => {
-                return too_large(
-                    413,
-                    format!(
-                        "the file is {} KB; the most is {} KB",
-                        body.div_ceil(1000),
-                        max / 1000
-                    ),
-                );
-            }
-            Some(FILES_BLOCKED) => {
-                return too_large(413, format!("a report is at most {BLOCKED_MAX} bytes"));
-            }
-            _ => return refuse(413, &head),
-        }
-    }
-    let mut start = head[end + 4..].to_vec();
-    start.truncate(body);
-    Incoming::Request {
-        method: method.to_string(),
-        target: target.to_string(),
-        content_type,
-        assertion,
-        challenge,
-        session,
-        authorization,
-        fetch: (fetch_dest, fetch_site, file_name, visible),
-        start,
-        rest: body.saturating_sub(already),
-        host,
-        origin,
-    }
-}
-
-/// Why [`read_request`] refused a head with `status`, for the drop log.
-fn refused_head(status: u16) -> String {
-    match status {
-        431 => format!("its request head is over {MAX_HEAD} bytes"),
-        413 => "its body is over the limit for its path".to_string(),
-        _ => "its request head is malformed".to_string(),
-    }
-}
-
-fn refuse(status: u16, head: &[u8]) -> Incoming {
-    Incoming::Refuse(status, head.starts_with(b"HEAD "))
-}
-
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
-}
-
-fn write(
-    stream: &mut impl Write,
-    answer: &Answer,
-    head_only: bool,
-    api: bool,
-) -> std::io::Result<()> {
-    let mut out = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\
-         Content-Security-Policy: {}\r\nX-Content-Type-Options: nosniff\r\n\
-         X-Frame-Options: {}\r\nReferrer-Policy: no-referrer\r\n",
-        answer.status,
-        reason(answer.status),
-        answer.content_type,
-        answer.body.len(),
-        answer.csp.as_deref().unwrap_or(CSP),
-        answer.frame.unwrap_or("DENY"),
-    );
-    if let Some(cache) = answer.cache {
-        out += &format!("Cache-Control: {cache}\r\n");
-    } else if api {
-        out += "Cache-Control: no-store\r\n";
-    } else if answer.revalidate {
-        out += "Cache-Control: no-cache\r\n";
-    }
-    if let Some(allow) = answer.allow {
-        out += &format!("Allow: {allow}\r\n");
-    }
-    if let Some(disposition) = &answer.disposition {
-        out += &format!("Content-Disposition: {disposition}\r\n");
-    } else if answer.inline {
-        out += "Content-Disposition: inline\r\n";
-    }
-    if answer.retry {
-        out += "Retry-After: 1\r\n";
-    }
-    if let Some(location) = &answer.location {
-        out += &format!("Location: {location}\r\n");
-    }
-    if let Some(cookie) = &answer.cookie {
-        out += &format!("Set-Cookie: {cookie}\r\n");
-    }
-    out += "\r\n";
-    stream.write_all(out.as_bytes())?;
-    if !head_only {
-        stream.write_all(&answer.body)?;
-    }
-    stream.flush()
-}
-
 mod actions;
 mod activity;
 mod builds;
+mod comments;
 mod files;
 mod fuel;
+mod get;
 pub(super) mod heavy;
+mod http;
 mod passkey;
 mod phases;
+mod picks;
 pub(super) mod places;
 mod post_edits;
 mod push;
@@ -1672,13 +992,18 @@ pub(crate) mod reports;
 mod roles;
 mod rounds;
 mod sessions;
+
+#[cfg(test)]
+pub(crate) fn history_cost_operations() -> Vec<&'static str> {
+    get::Route::ALL.iter().map(|r| r.name()).collect()
+}
 mod settings;
 mod system;
 use system::recorded_row;
 pub(crate) mod shelf;
 #[cfg(test)]
 use passkey::CHALLENGE_LIFE;
-pub use passkey::relying_party;
+pub(crate) use passkey::relying_party;
 mod tickets;
 mod timing;
 /// A ticket event's activity line, for the CLI's tests of what a command

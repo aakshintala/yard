@@ -2,6 +2,39 @@
 
 use super::*;
 
+/// A terminal build still needs a conductor pass to close its job row even
+/// when a blocker was added after the build started.
+#[test]
+fn a_build_ended_after_a_blocker_is_added_must_not_stand_down() {
+    let (config, _dir) = config("blocked-ended-build");
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock).unwrap();
+    let id = ticket(&store, "building", &[]).id;
+    let blocker = ticket(&store, "blocker", &[]).id;
+    store
+        .claim(id, &holder(&config.service.host), Duration::from_secs(3600))
+        .unwrap();
+    at_build(&store, id);
+    let run = store.start_run(id, &config.service.host).unwrap();
+    let job = store.new_job(run, id, JobKind::Build).unwrap();
+    store.block(id, blocker).unwrap();
+    store
+        .end_job_with_form(
+            id,
+            Some(&job.key),
+            &job.key,
+            "done",
+            r#"{"changed":"Build completed.","check":"Tests passed.","left_out":"","weakened":"none","state":"done"}"#,
+        )
+        .unwrap();
+    assert_eq!(store.unfinished_jobs(id).unwrap().len(), 1);
+    assert!(
+        !stands_down(&store, id, false).unwrap(),
+        "ended build is skipped with its job row still unfinished while its blocker is open"
+    );
+}
+
 #[test]
 fn raised_build_uses_normal_quota_and_host_fit() {
     use crate::types::Tier;
@@ -153,8 +186,8 @@ fn a_marked_off_entry_with_a_depleted_one_leaves_no_entry_and_no_pass_runs() {
         equal: false,
     };
     let list = vec![
-        entry("marked", "p-free", Some("claude")),
-        entry("depleted", "p-out", None),
+        entry("model-a", "p-free", None),
+        entry("fiber/model-b", "p-out", None),
     ];
     config.models.build = crate::config::Step(crate::config::Tiers {
         small: list.clone(),

@@ -150,6 +150,54 @@ fn a_build_job_that_ended_with_no_done_event_is_taken_and_not_run_again() {
     assert_eq!(built.payload["commit"], "B");
 }
 
+struct QuestionsLeaveWork<'a>(&'a World);
+
+impl JobRunner for QuestionsLeaveWork<'_> {
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        if spec.kind == JobKind::Build {
+            // The questions job already committed the file.
+            self.0.git.track_changes();
+        }
+        self.0.jobs.start(key, spec)
+    }
+
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.0.jobs.find(key)
+    }
+
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.0.jobs.stop(key)
+    }
+
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.0.jobs.wait(job)
+    }
+
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        let started = self.0.jobs.started();
+        let index: usize = job.0.strip_prefix("job-").unwrap().parse().unwrap();
+        if started[index - 1].kind == JobKind::Questions {
+            self.0.git.set_head(sha("questions-work"));
+        }
+        self.0.jobs.result(job)
+    }
+}
+
+#[test]
+fn questions_work_committed_before_an_empty_build_counts() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.track_changes();
+    let runner = QuestionsLeaveWork(&world);
+    let report = world.conductor_over("lane-a", &runner).run(ticket).unwrap();
+
+    assert!(
+        !matches!(report.outcome, Outcome::Park(ref park) if park.reason == ParkReason::NothingBuilt),
+        "{report:?}"
+    );
+    assert!(world.record(ticket).contains(&"build.done".to_string()));
+}
+
 #[test]
 fn a_build_that_changes_nothing_on_a_fresh_branch_parks_nothing_built() {
     let world = World::new();
@@ -259,21 +307,6 @@ fn a_build_that_commits_its_own_work_records_the_new_head() {
     let events = world.store.events(ticket).unwrap();
     let built = events.iter().find(|e| e.name == "build.done").unwrap();
     assert_eq!(built.payload["commit"], "C");
-}
-
-#[test]
-fn a_build_that_changes_nothing_on_a_branch_with_a_commit_parks() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    // A role's commit, already on the branch when the build job runs.
-    world.git.set_head(sha("B"));
-    world.git.leave_unchanged();
-
-    let Outcome::Park(report) = world.run(ticket).outcome else {
-        panic!("expected a park");
-    };
-    assert_eq!(report.reason, ParkReason::NothingBuilt);
-    assert!(!world.record(ticket).contains(&"build.done".to_string()));
 }
 
 /// A ticket waiting on CI at the pushed c1, whose PR then shows `head`, a
@@ -574,16 +607,6 @@ fn adoption_refused_at_the_move(world: &World, ticket: TicketId, why: &str, at: 
 }
 
 #[test]
-fn an_edit_made_before_the_reset_is_not_overwritten() {
-    let world = World::new();
-    let (ticket, _) = parked_pushed_from_outside(&world);
-    // Clean at every read of `changed`, edited before the reset moves it.
-    world.git.leave_unchanged_for(3);
-    world.git.edit_before_reset_keep();
-    adoption_refused_at_the_move(&world, ticket, "overwritten", &sha("c1"));
-}
-
-#[test]
 fn a_head_that_moves_before_the_reset_is_not_reset_away() {
     let world = World::new();
     let (ticket, _) = parked_pushed_from_outside(&world);
@@ -662,19 +685,6 @@ fn a_worktree_edited_before_the_reset_is_not_moved() {
     // Clean at the first check, dirty when the move reads it.
     world.git.leave_unchanged_for(1);
     adoption_refused_at_the_move(&world, ticket, "uncommitted changes", &sha("c1"));
-}
-
-#[test]
-fn a_refused_adoption_leaves_the_worktree_where_it_was_when_the_worktree_is_edited_after_the_first_check()
- {
-    let world = World::new();
-    let (ticket, _) = parked_pushed_from_outside(&world);
-    let worktree = world.git.worktree(REPO, ticket).unwrap();
-    // Clean at the preliminary check, dirty inside the transaction: nothing
-    // was moved before it.
-    world.git.leave_unchanged_for(1);
-    adoption_refused(&world, ticket, "uncommitted changes");
-    assert_eq!(world.git.current_head(&worktree).unwrap(), sha("c1"));
 }
 
 #[test]
@@ -1426,6 +1436,26 @@ fn the_repairs_of_a_failed_check_and_of_a_conflicting_merge_are_told_of_the_exis
     assert!(fixes[0].conflict.is_some());
     let told = format!("{EXISTING_WORK} (PR #1).");
     assert!(fixes[0].brief.contains(&told), "{}", fixes[0].brief);
+}
+
+/// An imported ticket's kept save is under its own branch, not the imported
+/// one, and the close removes it all the same (parks.md section 3).
+#[test]
+fn closing_an_imported_ticket_removes_its_kept_save() {
+    let world = World::new();
+    world.git.fail_next_wip_saves(u32::MAX);
+    world.git.keep_refused_saves();
+    let ticket = world.moved(Moved {
+        branch: Some("fix/widget-count".to_string()),
+        ..Moved::default()
+    });
+    // A failed local check sends a build, whose job-end save is kept.
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    assert_eq!(world.run(ticket), done());
+    let events = world.store.events(ticket).unwrap();
+    assert!(events.iter().any(|event| event.payload["kept"] == true));
+    assert_eq!(world.git.kept_saves(), []);
 }
 
 #[test]

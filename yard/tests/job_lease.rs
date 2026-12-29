@@ -152,6 +152,7 @@ impl World {
                 config
             }),
             retake: None,
+            told_main_red: Default::default(),
         };
         conductor.run(ticket).map(|report| report.outcome)
     }
@@ -210,6 +211,7 @@ fn a_wait_whose_claim_lapsed_and_was_taken_ends_the_pass_with_claim_lost() {
         [
             "placed",
             "claim.done",
+            "questions.start_head",
             "job.started",
             "wip.saved",
             "questions.done",

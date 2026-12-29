@@ -12,19 +12,19 @@ use crate::ports::PortError;
 use crate::ports::github::{CommitCi, GitHub};
 
 /// How far back on main the pick looks for a green commit.
-pub const LOOKBACK: usize = 50;
+pub(crate) const LOOKBACK: usize = 50;
 
 /// The build this binary is from: the first 12 hex characters of its commit,
 /// stamped as `YARD_BUILD` by `build.rs` (the environment's value wins).
 /// `None` when it was built outside a git checkout.
-pub fn running_build() -> Option<&'static str> {
+pub(crate) fn running_build() -> Option<&'static str> {
     option_env!("YARD_BUILD")
         .filter(|build| !build.is_empty() && build.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 /// What the pick answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Pick {
+pub(crate) enum Pick {
     /// Build this commit. `rollback_from` is the running build when the
     /// commit is older than it.
     Picked {
@@ -41,7 +41,7 @@ pub enum Pick {
 /// Pick from main's last [`LOOKBACK`] commits: `wanted` when it is green,
 /// else the newest green one. `running` is the running build, a prefix of
 /// its commit.
-pub fn pick(
+pub(crate) fn pick(
     github: &dyn GitHub,
     repo: &str,
     wanted: Option<&str>,
@@ -122,7 +122,7 @@ fn said(state: &CommitCi) -> String {
 
 /// The repo the pick reads: the one named, or yard's own
 /// ([`Config::own_repo`]).
-pub fn repo_of(config: &Config, repo: Option<&str>) -> Result<String, CliError> {
+pub(crate) fn repo_of(config: &Config, repo: Option<&str>) -> Result<String, CliError> {
     if config.github.is_none() {
         return Err(CliError::Service(format!(
             "deploy pick: {}",
@@ -147,7 +147,7 @@ pub fn repo_of(config: &Config, repo: Option<&str>) -> Result<String, CliError> 
 }
 
 /// Refuse a commit not named by its full hash.
-pub fn full_hash(sha: &str) -> Result<(), String> {
+pub(crate) fn full_hash(sha: &str) -> Result<(), String> {
     match sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()) {
         true => Ok(()),
         false => Err(format!(
@@ -158,7 +158,7 @@ pub fn full_hash(sha: &str) -> Result<(), String> {
 
 /// `yard deploy pick`: exit 0 with the commit on the first line, exit 1
 /// refused with the reason and the last green commit.
-pub fn run(github: &dyn GitHub, repo: &str, sha: Option<&str>) -> Result<Output, CliError> {
+pub(crate) fn run(github: &dyn GitHub, repo: &str, sha: Option<&str>) -> Result<Output, CliError> {
     run_from(github, repo, sha, running_build())
 }
 

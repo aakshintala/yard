@@ -4,7 +4,7 @@
 //!
 //! | Condition | Holds while |
 //! |---|---|
-//! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition, with no hold, and not waiting with no running job at its merge on a merge hold, an overlap or a second review's approval (nor on `lane_cap` over an open overlap, or over a merge hold with the merge next; t-1383), has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events (a job whose supervisor is gone has no activity, so its ticket events decide), or an open PR with no running job, no ticket event inside [`STALL_MINUTES`] and, inside the same time, no read of its head's checks that showed one running (a check still running once the wait is `[waits] ci_minutes` old holds nothing back) |
+//! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition, with no hold, and not waiting with no running job at its merge on a merge hold, an overlap or a second review's approval (nor on `lane_cap` over an open overlap, or over a merge hold with the merge next; t-1383; nor on a `lane_cap` wait on a connected host with no lane or job slot free, its window counting from when one frees; t-2774), has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events (a job whose supervisor is gone has no activity, so its ticket events decide), or an open PR with no running job, no ticket event inside [`STALL_MINUTES`] and, inside the same time, no read of its head's checks that showed one running (a check still running once the wait is `[waits] ci_minutes` old holds nothing back) |
 //! | `churn:<ticket>` | the open ticket's last two parks share a reason, or [`CHURN_MERGES`] main merges or repairs came since its last green head |
 //! | `build-blockage:<host>` | the same holders fill all build slots for two hours |
 //! | `idle:<host>` | the connected host has had a lane free [`IDLE_MINUTES`] while a ticket it may take has waited on a lane as long |
@@ -16,16 +16,18 @@
 //! Holds: the three reads and the pass that opens and closes them. Edit it
 //! for: a threshold, or what one of the three counts.
 
+use super::merge_stall::Histories;
 use super::*;
+use crate::ports::github::reader::reading;
 use crate::store::{EventRow, OpenWait, Ticket, mark_bar};
 
 /// Minutes with no activity before a running job or open PR is stalled.
-pub const STALL_MINUTES: i64 = 45;
+pub(crate) const STALL_MINUTES: i64 = 45;
 /// Minutes a ticket waits on a lane, and a lane stays free on a host it may
 /// take, before the host's capacity counts as idle.
-pub const IDLE_MINUTES: i64 = 10;
+pub(crate) const IDLE_MINUTES: i64 = 10;
 /// Main merges or repairs since the last green head that make churn.
-pub const CHURN_MERGES: usize = 3;
+pub(crate) const CHURN_MERGES: usize = 3;
 /// Seconds between two passes of the watch: a tick may come every few.
 const WATCH_SECS: u64 = 60;
 
@@ -33,7 +35,7 @@ const WATCH_SECS: u64 = 60;
 const KINDS: [&str; 4] = ["stall", "churn", "idle", "build-blockage"];
 
 /// Whether condition `name` is one of the watch's.
-pub fn watched(name: &str) -> bool {
+pub(crate) fn watched(name: &str) -> bool {
     name.split_once(':')
         .is_some_and(|(kind, _)| KINDS.contains(&kind))
 }
@@ -81,11 +83,7 @@ pub(super) fn reconcile_ticket_prs(
     mut read: impl FnMut(&str, crate::types::PrNumber) -> Option<crate::ports::github::PrState>,
 ) -> Result<(), StoreError> {
     use crate::ports::github::PrState;
-    for ticket in store
-        .list_tickets()?
-        .into_iter()
-        .filter(|t| t.state == TicketState::Open)
-    {
+    for ticket in store.open_tickets()? {
         let events = store.events(ticket.id)?;
         let Some(at) = events.iter().rposition(|e| e.name == "open_pr.done") else {
             continue;
@@ -164,6 +162,7 @@ impl Dispatcher {
                 }
                 _ => {}
             }
+            let _reading = reading("dispatcher::refresh_ticket_prs");
             match self.lanes.ticket_pr_state(repo, pr) {
                 Ok(state) => state,
                 Err(error) => {
@@ -176,6 +175,7 @@ impl Dispatcher {
         }
         self.end_unwaited_ci();
         self.fire_main_waits();
+        self.fire_run_waits();
     }
 }
 
@@ -184,13 +184,15 @@ impl Dispatcher {
 /// `job`, the newest activity of its running job (its job dir's last
 /// `events.jsonl` write or its stored session log), that alone decides, and
 /// ticket events never do; with none (an open PR with no running job, or a
-/// running job whose activity cannot be read), `events`' last alone. `wait` is
-/// the ticket's open wait.
+/// running job whose activity cannot be read), `events`' last alone, but not
+/// before `floor` (a lane wait's free-since, t-2774). `wait` is the ticket's
+/// open wait.
 pub(super) fn stall(
     events: &[EventRow],
     job: Option<Timestamp>,
     now: Timestamp,
     wait: Option<&OpenWait>,
+    floor: Option<Timestamp>,
 ) -> Option<String> {
     let last = events.iter().rev().find(|event| {
         !matches!(
@@ -199,7 +201,8 @@ pub(super) fn stall(
         )
     })?;
     let minutes = (now.0 - last.at.0) / 60_000;
-    let quiet = job.map_or(minutes, |job| (now.0 - job.0) / 60_000);
+    let since = floor.map_or(last.at, |floor| floor.max(last.at));
+    let quiet = job.map_or((now.0 - since.0) / 60_000, |job| (now.0 - job.0) / 60_000);
     if quiet < STALL_MINUTES {
         return None;
     }
@@ -280,16 +283,22 @@ pub(super) fn supervisor_gone(dir: &std::path::Path) -> bool {
 }
 
 /// Whether a ticket's open `wait` is a deliberate wait at its merge (t-1227):
-/// reason `merge`, caused by a merge hold, an overlapping ticket ahead or a
-/// second review's approval. A merge hold set on a ticket still before its
-/// merge, at CI or review, does not count: that wait is not the hold's.
+/// another ticket's `merge_lock`, or reason `merge` caused by a merge hold,
+/// an overlapping ticket ahead or a second review's approval. A self-lock
+/// wait has no ticket ahead to watch and must still be checked for a stall.
+/// A merge hold set before the merge, at CI or review, does not count.
 pub(super) fn merge_held(wait: Option<&OpenWait>) -> bool {
     wait.is_some_and(|wait| {
-        wait.reason == "merge"
-            && matches!(
-                wait.cause.as_deref(),
-                Some("merge_hold" | waits::OVERLAP | "second_review" | "blocker")
-            )
+        (wait.reason == "merge_lock"
+            && wait
+                .cause
+                .as_deref()
+                .is_some_and(|cause| cause != wait.ticket.to_string()))
+            || (wait.reason == "merge"
+                && matches!(
+                    wait.cause.as_deref(),
+                    Some("merge_hold" | waits::OVERLAP | "second_review" | "blocker")
+                ))
     })
 }
 
@@ -379,7 +388,9 @@ impl Dispatcher {
     /// Called immediately before the activation engine, independently of
     /// the watch's once-a-minute throttle.
     pub(super) fn recheck_watch(&mut self) -> Result<(), StoreError> {
-        let holds = self.watch_holds(self.clock.now())?;
+        let tickets = self.open_histories()?;
+        self.recheck_merge_stalls(&tickets)?;
+        let holds = self.watch_holds(self.clock.now(), &tickets)?;
         self.idle_pending.retain(|name| holds.contains_key(name));
         self.idle_ready.retain(|name| holds.contains_key(name));
         for open in self.store.open_conditions()? {
@@ -407,7 +418,11 @@ impl Dispatcher {
     fn watch_selected(&mut self, only_idle: bool, allow_idle: bool) -> Result<(), StoreError> {
         let now = self.clock.now();
         self.second_review_late(now)?;
-        let holds = self.watch_holds(now)?;
+        let tickets = self.open_histories()?;
+        if !only_idle {
+            self.watch_merge_stall(now, &tickets)?;
+        }
+        let holds = self.watch_holds(now, &tickets)?;
         let open = self.store.open_conditions()?;
         for (name, detail) in &holds {
             let idle = name.starts_with("idle:");
@@ -557,8 +572,9 @@ impl Dispatcher {
     pub(super) fn note_idle_tick(&mut self, now: Timestamp) -> Result<(), StoreError> {
         // This reading follows the tick's claim attempt. Only a condition
         // present at two consecutive such readings has survived a full tick.
+        let tickets = self.open_histories()?;
         let idle_now: BTreeSet<String> = self
-            .watch_holds(now)?
+            .watch_holds(now, &tickets)?
             .into_keys()
             .filter(|name| name.starts_with("idle:"))
             .collect();
@@ -568,7 +584,11 @@ impl Dispatcher {
     }
 
     /// Each watch condition that holds now, with its detail.
-    fn watch_holds(&mut self, now: Timestamp) -> Result<BTreeMap<String, String>, StoreError> {
+    fn watch_holds(
+        &mut self,
+        now: Timestamp,
+        tickets: &Histories,
+    ) -> Result<BTreeMap<String, String>, StoreError> {
         let mut holds = BTreeMap::new();
         self.build_blockages.retain(|host, _| {
             self.config.hosts.contains_key(host) || host == crate::store::REVIEW_WORKER
@@ -640,23 +660,16 @@ impl Dispatcher {
         // claim leaves one.
         let running = running_jobs(&self.config, &self.shared);
         let waits = self.store.open_waits()?;
-        let open: Vec<Ticket> = self
-            .store
-            .list_tickets()?
-            .into_iter()
-            .filter(|ticket| ticket.state == TicketState::Open)
-            .collect();
-        for ticket in &open {
+        for (ticket, events) in tickets {
             let id = ticket.id;
-            let events = self.store.history(id)?;
-            if let Some(detail) = churn(&events)
-                && !self.store.churn_acknowledged(id, &events)?
+            if let Some(detail) = churn(events)
+                && !self.store.churn_acknowledged(id, events)?
             {
                 holds.insert(format!("churn:{id}"), detail);
             }
-            if stopped(&events).is_some()
+            if stopped(events).is_some()
                 || waiting.contains(&id)
-                || !(running.contains(&id) || pr_open(&events))
+                || !(running.contains(&id) || pr_open(events))
                 || self.store.is_held(id)?
             {
                 continue;
@@ -677,7 +690,7 @@ impl Dispatcher {
             // ahead) runs no job and waits on that hold: no stall (t-1227).
             // The hold's clear is a ticket event, so the clock restarts there.
             if !running.contains(&id)
-                && (merge_held(wait) || self.lane_capped_merge_wait(ticket, &events, wait)?)
+                && (merge_held(wait) || self.lane_capped_merge_wait(ticket, events, wait)?)
             {
                 continue;
             }
@@ -687,10 +700,26 @@ impl Dispatcher {
                 true => job_activity(&self.store, &self.config.jobs.state, id)?,
                 false => None,
             };
-            if !running.contains(&id) && self.checks_hold_stall(id, &events, now)? {
+            if !running.contains(&id) && self.checks_hold_stall(id, events, now)? {
                 continue;
             }
-            if let Some(detail) = stall(&events, job, now, wait) {
+            // A ticket queued for a lane on a connected host runs no job
+            // (t-2774): none while that host has no lane or job slot free.
+            // A lane that frees starts the quiet clock, so a ticket not picked
+            // up within the window after it is still reported.
+            let mut floor = None;
+            if let Some(host) = wait
+                .filter(|wait| wait.reason == "lane_cap" && !running.contains(&id))
+                .and_then(|wait| wait.host.as_deref())
+                .filter(|host| connected(&self.config, &self.shared, host))
+            {
+                if self.free_lanes(host)? == 0 {
+                    continue;
+                }
+                // A lane not yet noted free this pass starts its clock now.
+                floor = Some(self.lanes_free_since.get(host).copied().unwrap_or(now));
+            }
+            if let Some(detail) = stall(events, job, now, wait, floor) {
                 holds.insert(format!("stall:{id}"), detail);
             }
         }
@@ -708,7 +737,8 @@ impl Dispatcher {
                 .iter()
                 .filter(|wait| matches!(wait.reason.as_str(), "lane_cap" | "outranked"))
             {
-                let Some(ticket) = open.iter().find(|ticket| ticket.id == wait.ticket) else {
+                let Some((ticket, _)) = tickets.iter().find(|(ticket, _)| ticket.id == wait.ticket)
+                else {
                     continue;
                 };
                 // Only a ticket admission could run here: its marks, its repo
@@ -773,7 +803,11 @@ impl Dispatcher {
     }
 
     /// The step `ticket` runs or waits at next, by its record alone.
-    fn next_step(&self, ticket: &Ticket, events: &[EventRow]) -> Option<crate::conductor::Step> {
+    pub(super) fn next_step(
+        &self,
+        ticket: &Ticket,
+        events: &[EventRow],
+    ) -> Option<crate::conductor::Step> {
         use crate::conductor::{Facts, Position, place};
         let events = crate::conductor::event_read::lenient(events);
         match place(self.config.shape(ticket), &Facts::fold(&events), None).position {
@@ -835,10 +869,10 @@ mod tests {
     #[test]
     fn a_ticket_with_no_event_for_45_minutes_is_stalled() {
         let events = vec![event(1, "claim.done", json!({}), 0)];
-        assert_eq!(stall(&events, None, Timestamp(44 * MIN), None), None);
-        let detail = stall(&events, None, Timestamp(45 * MIN), None).unwrap();
+        assert_eq!(stall(&events, None, Timestamp(44 * MIN), None, None), None);
+        let detail = stall(&events, None, Timestamp(45 * MIN), None, None).unwrap();
         assert!(detail.contains("claim.done at 45 minutes ago"), "{detail}");
-        assert_eq!(stall(&[], None, Timestamp(99 * MIN), None), None);
+        assert_eq!(stall(&[], None, Timestamp(99 * MIN), None, None), None);
     }
 
     /// t-1167: a running job's own activity inside the window keeps its
@@ -847,11 +881,11 @@ mod tests {
     fn a_running_jobs_own_activity_decides_its_stall() {
         let events = vec![event(1, "job.model_picked", json!({}), 0)];
         let live = Some(Timestamp(10 * MIN));
-        assert_eq!(stall(&events, live, Timestamp(54 * MIN), None), None);
+        assert_eq!(stall(&events, live, Timestamp(54 * MIN), None, None), None);
         // A recent ticket event does not keep a quiet running job live.
         let busy = vec![event(1, "job.model_picked", json!({}), 50 * MIN)];
-        assert!(stall(&busy, live, Timestamp(55 * MIN), None).is_some());
-        let detail = stall(&events, live, Timestamp(55 * MIN), None).unwrap();
+        assert!(stall(&busy, live, Timestamp(55 * MIN), None, None).is_some());
+        let detail = stall(&events, live, Timestamp(55 * MIN), None, None).unwrap();
         assert!(detail.contains("last wrote 45 minutes ago"), "{detail}");
     }
 

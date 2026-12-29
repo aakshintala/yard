@@ -9,7 +9,7 @@ impl Store {
     /// Every topic for tests and diagnostics that explicitly need the whole
     /// board. Request paths use live sets and keyed metadata pages.
     #[cfg(test)]
-    pub fn all_topics(&self) -> Result<Vec<Topic>, StoreError> {
+    pub(crate) fn all_topics(&self) -> Result<Vec<Topic>, StoreError> {
         let mut topics = Vec::new();
         self.visit_topics(|topic| {
             topics.push(topic);
@@ -46,7 +46,7 @@ impl Store {
 
     /// The roots of the topics that continue the topic of root `root`:
     /// each root whose `reply_to` is a post of that topic, oldest first.
-    pub fn continued_in(&self, root: i64) -> Result<Vec<i64>, StoreError> {
+    pub(crate) fn continued_in(&self, root: i64) -> Result<Vec<i64>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT r.id FROM posts r WHERE r.topic IS NULL
                AND EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = r.id)
@@ -61,7 +61,7 @@ impl Store {
     /// `reply_to`, the plain pointer a root may carry (console-api.md,
     /// `POST /api/topics`). A post in a thread names no addressee, so a
     /// root is written with none and pointed here after.
-    pub fn point_continues(&self, to: i64, from: i64) -> Result<(), StoreError> {
+    pub(crate) fn point_continues(&self, to: i64, from: i64) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE posts SET reply_to = ?2 WHERE id = ?1 AND topic IS NULL AND reply_to IS NULL",
             params![to, from],
@@ -71,7 +71,7 @@ impl Store {
 
     /// Write the `event` in the thread of root `from` that says the thread
     /// of root `to` continues it.
-    pub fn note_continued(&self, from: i64, to: i64) -> Result<Post, StoreError> {
+    pub(crate) fn note_continued(&self, from: i64, to: i64) -> Result<Post, StoreError> {
         let root = self.post(from)?;
         self.topic_event(&root, Some(to), format!("Continues in #{to}"))
     }
@@ -120,7 +120,7 @@ impl Store {
     /// alert or a question root addressed to `owner`, and then nothing is
     /// written. One already dismissed, answered, resolved or closed changes
     /// nothing. Returns how many left Needs you.
-    pub fn dismiss_waiting(&self, roots: &[i64]) -> Result<usize, StoreError> {
+    pub(crate) fn dismiss_waiting(&self, roots: &[i64]) -> Result<usize, StoreError> {
         if roots.is_empty() {
             return Err(StoreError::Board(
                 "name at least one alert or question".to_string(),
@@ -197,7 +197,7 @@ impl Store {
     }
 
     /// Whether `name` is subscribed to the thread of root `root`.
-    pub fn is_subscribed(&self, root: i64, name: &str) -> Result<bool, StoreError> {
+    pub(crate) fn is_subscribed(&self, root: i64, name: &str) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM subscriptions WHERE topic = ?1 AND name = ?2)",
             params![root, name],
@@ -230,7 +230,7 @@ impl Store {
 
     /// The subscribers of the thread of root `root`, in the order they
     /// subscribed, ties broken by name.
-    pub fn subscribers(&self, root: i64) -> Result<Vec<String>, StoreError> {
+    pub(crate) fn subscribers(&self, root: i64) -> Result<Vec<String>, StoreError> {
         Ok(self
             .subscriptions(root)?
             .into_iter()
@@ -242,7 +242,7 @@ impl Store {
     /// owner, to the thread `id` is in (console-api.md, The board,
     /// Subscriptions). Subscribing again changes nothing. Returns the
     /// root's id.
-    pub fn subscribe_topic(&self, id: i64, name: &str) -> Result<i64, StoreError> {
+    pub(crate) fn subscribe_topic(&self, id: i64, name: &str) -> Result<i64, StoreError> {
         self.check_subscriber(name)?;
         let tx = self.join()?;
         let root = self.topic_root(id)?;
@@ -256,7 +256,7 @@ impl Store {
     /// `yard topic unsubscribe`: `name` stops getting the posts of the
     /// thread `id` is in. Unsubscribing a thread `name` is not subscribed
     /// to changes nothing. Returns the root's id.
-    pub fn unsubscribe_topic(&self, id: i64, name: &str) -> Result<i64, StoreError> {
+    pub(crate) fn unsubscribe_topic(&self, id: i64, name: &str) -> Result<i64, StoreError> {
         self.check_subscriber(name)?;
         let tx = self.join()?;
         let root = self.topic_root(id)?;
@@ -286,7 +286,7 @@ impl Store {
     /// from `yardd` to a role written since Amendment 15, a park written
     /// before a park's notice went in no thread). A post recording a press
     /// of a button is no root, and nor is a park's notice since then.
-    pub fn is_root(&self, post: &Post) -> Result<bool, StoreError> {
+    pub(crate) fn is_root(&self, post: &Post) -> Result<bool, StoreError> {
         Ok(post.topic.is_none()
             && match post.kind {
                 PostKind::Question => true,
@@ -305,7 +305,7 @@ impl Store {
 
     /// Whether `post` records a press of a button ([`Store::action_post`]):
     /// a `post` to `all` in no thread that is no root.
-    pub fn is_press(&self, post: &Post) -> Result<bool, StoreError> {
+    pub(crate) fn is_press(&self, post: &Post) -> Result<bool, StoreError> {
         Ok(post.kind == PostKind::Post
             && post.topic.is_none()
             && post.addressee == "all"
@@ -323,7 +323,12 @@ impl Store {
     /// alert to it whose cause `yardd` does not see. Every other resolution
     /// is refused, and so is one of a thread already settled, writing
     /// nothing.
-    pub fn resolve_topic(&self, id: i64, by: &str, text: Option<&str>) -> Result<Post, StoreError> {
+    pub(crate) fn resolve_topic(
+        &self,
+        id: i64,
+        by: &str,
+        text: Option<&str>,
+    ) -> Result<Post, StoreError> {
         self.resolve_topic_seen(id, by, text, None)
     }
 
@@ -331,7 +336,7 @@ impl Store {
     /// topic holds a post after `seen` that is not an `event` and not
     /// `by`'s own. With no `seen`, an activation's resolution is checked
     /// against what its session has read ([`Store::activation_seen`]).
-    pub fn resolve_topic_seen(
+    pub(crate) fn resolve_topic_seen(
         &self,
         id: i64,
         by: &str,
@@ -437,7 +442,7 @@ impl Store {
     /// owner renames any thread; a role, one it is subscribed to. Posts stay
     /// as written. Fails, writing nothing, on a title [`check_title`]
     /// refuses.
-    pub fn rename_topic(&self, id: i64, by: &str, title: &str) -> Result<Post, StoreError> {
+    pub(crate) fn rename_topic(&self, id: i64, by: &str, title: &str) -> Result<Post, StoreError> {
         let title = self.redacted(&check_title(title).map_err(StoreError::Board)?);
         if by != OWNER && !self.routing.roles.iter().any(|role| role == by) {
             return Err(StoreError::Board(format!(
@@ -470,7 +475,7 @@ impl Store {
     /// (console-api.md, `refs[]`, `made_here`), ascending: one whose subject
     /// is a post or topic among `posts`, or a park event of ticket `parked`
     /// (each with the seq, for the caller to match to its park thread).
-    pub fn tickets_filed_from(
+    pub(crate) fn tickets_filed_from(
         &self,
         posts: &[i64],
         parked: Option<TicketId>,
@@ -541,7 +546,7 @@ impl Store {
     /// The id before the first post written at or after `at`, or the newest
     /// post's: a lower bound for reading the posts of a recent window by
     /// key, not by a scan of every post.
-    pub fn post_id_before(&self, at: Timestamp) -> Result<i64, StoreError> {
+    pub(crate) fn post_id_before(&self, at: Timestamp) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
             "SELECT COALESCE((SELECT MIN(id) FROM posts WHERE at >= ?1) - 1,
                              (SELECT COALESCE(MAX(id), 0) FROM posts))",
@@ -557,7 +562,8 @@ impl Store {
 
     /// The settled topics `name` is subscribed to: a root question
     /// answered, or resolved by `yardd`; oldest first.
-    pub fn settled_topics(&self, name: &str) -> Result<Vec<Topic>, StoreError> {
+    #[cfg(test)]
+    pub(crate) fn settled_topics(&self, name: &str) -> Result<Vec<Topic>, StoreError> {
         self.topics_of(name, false)
     }
 
@@ -609,7 +615,7 @@ impl Store {
     /// list, for the console to apply its exact rules to: their cost is set
     /// by what they show, not by how many topics have closed (t-1189).
     /// Oldest first.
-    pub fn live_topics(&self) -> Result<Vec<Topic>, StoreError> {
+    pub(crate) fn live_topics(&self) -> Result<Vec<Topic>, StoreError> {
         let snapshot = match self.conn.is_autocommit() {
             true => Some(rusqlite::Transaction::new_unchecked(
                 &self.conn,
@@ -679,7 +685,7 @@ impl Store {
     /// When the newest post of channel `work` was written, closed topics
     /// included: none with no topic in it. From `topic_last`, so it costs
     /// no more with more closed topics (t-1189).
-    pub fn work_last(&self, work: i64) -> Result<Option<i64>, StoreError> {
+    pub(crate) fn work_last(&self, work: i64) -> Result<Option<i64>, StoreError> {
         Ok(self.conn.query_row(
             "SELECT MAX(last_at) FROM topic_last WHERE work = ?1",
             [work],
@@ -688,7 +694,7 @@ impl Store {
     }
 
     /// When the newest post of a Direct thread with `role` was written.
-    pub fn direct_last(&self, role: &str) -> Result<Option<i64>, StoreError> {
+    pub(crate) fn direct_last(&self, role: &str) -> Result<Option<i64>, StoreError> {
         Ok(self.conn.query_row(
             "SELECT MAX(last_at) FROM topic_last WHERE direct_role = ?1",
             [role],
@@ -698,7 +704,7 @@ impl Store {
 
     /// When the newest post of a thread of the owner's with no channel that
     /// is Direct with none of `roles` was written.
-    pub fn general_last(&self, roles: &[&str]) -> Result<Option<i64>, StoreError> {
+    pub(crate) fn general_last(&self, roles: &[&str]) -> Result<Option<i64>, StoreError> {
         // Eligibility is maintained when a topic or its posts change.
         let mut newest: Option<i64> = self
             .conn
@@ -888,7 +894,7 @@ impl Store {
     /// control. Refused, writing nothing, when `post` is in no thread, or
     /// `quoted` is `post` itself or no earlier post of its thread. Call it in
     /// the transaction that wrote `post`, so a refusal leaves no post either.
-    pub fn quote_post(&self, post: &Post, quoted: i64) -> Result<(), StoreError> {
+    pub(crate) fn quote_post(&self, post: &Post, quoted: i64) -> Result<(), StoreError> {
         let Some(root) = post.topic else {
             return Err(StoreError::Board(format!(
                 "--quote names a post of the reply's thread; post {} opens a thread, so it \
@@ -923,7 +929,11 @@ impl Store {
     /// holds a waiting question from another ticket or none is left as it is,
     /// as one event would settle that question too. Returns the roots
     /// withdrawn.
-    pub fn withdraw_questions(&self, ticket: TicketId, text: &str) -> Result<Vec<i64>, StoreError> {
+    pub(crate) fn withdraw_questions(
+        &self,
+        ticket: TicketId,
+        text: &str,
+    ) -> Result<Vec<i64>, StoreError> {
         let roots: Vec<i64> = self
             .conn
             .prepare(
@@ -963,7 +973,12 @@ impl Store {
     /// `Board` when the root is not a question to the owner that `by`
     /// asked, or `why` is empty; [`StoreError::Settled`] when it is already
     /// answered or withdrawn.
-    pub fn withdraw_question(&self, id: i64, by: &str, why: &str) -> Result<Post, StoreError> {
+    pub(crate) fn withdraw_question(
+        &self,
+        id: i64,
+        by: &str,
+        why: &str,
+    ) -> Result<Post, StoreError> {
         check_sender(by)?;
         let why = why.trim();
         if why.is_empty() {
@@ -996,7 +1011,7 @@ impl Store {
 
     /// The posts of the thread of root `root` that quote one, each with the
     /// post it quotes.
-    pub fn quotes_in(&self, root: i64) -> Result<HashMap<i64, i64>, StoreError> {
+    pub(crate) fn quotes_in(&self, root: i64) -> Result<HashMap<i64, i64>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT id, quote FROM posts WHERE (id = ?1 OR topic = ?1) AND quote IS NOT NULL",
         )?;

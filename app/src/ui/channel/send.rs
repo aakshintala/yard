@@ -12,7 +12,7 @@ use crate::client::picture::WriteError;
 use crate::client::thread::Post;
 use crate::client::topics::{self, Page, Row};
 use crate::ui::attach::{self, Target};
-use crate::ui::compose::{Draft, Saved};
+use crate::ui::compose::{Draft, Named, Saved};
 use crate::ui::{State, home, signin};
 
 /// Whether a send that got no answer went through, as the read after it says.
@@ -34,6 +34,9 @@ pub(super) enum Check {
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Unsure {
     pub(super) text: String,
+    /// Work slug sent to, or an empty string for General; absent in older saved sends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) destination: Option<String>,
     /// The files the send carried: they leave the draft if it went.
     #[serde(default)]
     pub(super) files: Vec<u64>,
@@ -82,6 +85,8 @@ pub(super) struct Proof {
     pub(super) failed: bool,
     /// On a role's page, its standing topic as read with the newest page.
     pub(super) standing: Option<direct::Standing>,
+    /// A separate destination read when the send went to another work channel.
+    pub(super) destination: Option<(Result<Page, ReadError>, Vec<u64>, bool)>,
 }
 
 /// Reads the thread of each row of `page` that may be the send `u` and whose text was cut.
@@ -136,6 +141,9 @@ fn send_as(st: &mut State, again: bool) {
         return;
     }
     let mut new = c.draft.sending(&c.names);
+    let destination = new.work.clone().or_else(|| {
+        c.draft.named().contains(&Named::Channel(None)).then(String::new)
+    });
     c.sending = true;
     c.line = None;
     c.unsure = None;
@@ -146,6 +154,7 @@ fn send_as(st: &mut State, again: bool) {
     let since = now_ms();
     let fetch = Arc::clone(&st.fetch);
     let text = new.text.clone();
+    let fallback_destination = destination.clone();
     let spawned = rune::task::spawn("new-thread", move || {
         let up = attach::upload(&*fetch, &origin, dir.as_deref(), &files, since, &wake);
         let sent = match &up.failed {
@@ -153,21 +162,22 @@ fn send_as(st: &mut State, again: bool) {
                 new.files = up.all();
                 Some(topics::start(&*fetch, &origin, &new))
             }
+            Some((_, WriteError::SignIn)) => Some(Err(WriteError::SignIn)),
             Some(_) => None,
         };
-        handle.update(move |st, _| sent_landed(st, &place, text, since, up, sent, again));
+        handle.update(move |st, _| sent_landed(st, &place, (text, destination), since, up, sent, again));
     });
     if spawned.is_err() {
         // The box is read-only while it sends, so it still holds what was to be sent.
-        let held = find(st).map(|c| (c.place.clone(), c.draft.sending(&c.names).text));
-        if let Some((place, text)) = held {
+        let held = find(st).map(|c| (c.place.clone(), c.draft.sending(&c.names)));
+        if let Some((place, new)) = held {
             let none = attach::Uploads {
                 at: since,
                 ids: Vec::new(),
                 failed: None,
             };
             let no = Some(Err(WriteError::NoAnswer));
-            sent_landed(st, &place, text, since, none, no, again);
+            sent_landed(st, &place, (new.text, fallback_destination), since, none, no, again);
         }
     }
 }
@@ -175,15 +185,33 @@ fn send_as(st: &mut State, again: bool) {
 fn sent_landed(
     st: &mut State,
     place: &Place,
-    text: String,
+    (text, destination): (String, Option<String>),
     since: i64,
     up: attach::Uploads,
     sent: Option<Result<(), WriteError>>,
     again: bool,
 ) {
-    let Some(c) = find(st).filter(|c| c.place == *place) else {
-        return left(st, place, text, since, up, sent);
-    };
+    if find(st).is_none_or(|c| c.place.key() != place.key()) {
+        let retained = st.nav.entries().iter().rev().copied().find(|id| {
+            matches!(st.screen(*id), crate::ui::Screen::Channel(c) if c.sending && c.place.key() == place.key())
+        });
+        let success = matches!(sent, Some(Ok(())));
+        left(st, place, text.clone(), destination.clone(), since, up, sent);
+        if let Some(id) = retained {
+            let files = attach::restored(st, &place.key());
+            let unsure = crate::prefs::get::<Unsure>(&st.prefs, &place.unsure_key());
+            if let Some((_, crate::ui::Screen::Channel(c))) = st.screens.iter_mut().find(|(i, _)| *i == id) {
+                c.sending = false;
+                c.files = files;
+                c.unsure = unsure;
+                if success && c.draft.sending(&c.names).text == text {
+                    c.draft = c.blank();
+                }
+            }
+        }
+        return;
+    }
+    let Some(c) = find(st) else { return };
     c.sending = false;
     attach::uploaded(st, Target::NewThread, &up);
     let Some(c) = find(st) else {
@@ -204,6 +232,7 @@ fn sent_landed(
         Some(Err(WriteError::NoAnswer)) => {
             let unsure = Unsure {
                 text,
+                destination,
                 files: up.all(),
                 since,
                 read: None,
@@ -244,6 +273,7 @@ fn left(
     st: &mut State,
     place: &Place,
     text: String,
+    destination: Option<String>,
     since: i64,
     up: attach::Uploads,
     sent: Option<Result<(), WriteError>>,
@@ -265,6 +295,7 @@ fn left(
         Some(Err(WriteError::NoAnswer)) => {
             let unsure = Unsure {
                 text,
+                destination,
                 files: up.all(),
                 since,
                 read: None,

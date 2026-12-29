@@ -37,7 +37,7 @@ pub enum DeployStep {
 
 impl DeployStep {
     /// The step's name in the store and in what a person reads.
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             DeployStep::Fetch => "fetch",
             DeployStep::Drain => "drain",
@@ -64,42 +64,42 @@ impl DeployStep {
 /// the config's holds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostCaps {
-    pub lanes: Option<u32>,
-    pub builds: Option<u32>,
-    pub jobs: Option<u32>,
+    pub(crate) lanes: Option<u32>,
+    pub(crate) builds: Option<u32>,
+    pub(crate) jobs: Option<u32>,
 }
 
 /// One deploy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deploy {
     pub id: i64,
-    pub commit: String,
-    pub step: DeployStep,
+    pub(crate) commit: String,
+    pub(crate) step: DeployStep,
     /// The counter of the last request asked of the updater, 0 for none.
-    pub request: i64,
+    pub(crate) request: i64,
     /// Each host's caps before the drain.
-    pub caps: BTreeMap<String, HostCaps>,
-    pub started_at: Timestamp,
+    pub(crate) caps: BTreeMap<String, HostCaps>,
+    pub(crate) started_at: Timestamp,
     /// When the updater's result file said the build is kept.
-    pub confirmed_at: Option<Timestamp>,
+    pub(crate) confirmed_at: Option<Timestamp>,
     /// The hosts `--without` left out.
-    pub without: Vec<String>,
+    pub(crate) without: Vec<String>,
     /// When the step began; `None` in the first one.
-    pub step_at: Option<Timestamp>,
+    pub(crate) step_at: Option<Timestamp>,
     /// When the drain began.
-    pub drained_at: Option<Timestamp>,
+    pub(crate) drained_at: Option<Timestamp>,
     /// What yardd chose to do with the new build, once it chose.
-    pub ending: Option<Ending>,
+    pub(crate) ending: Option<Ending>,
     /// When the chief was told that the build is still not confirmed.
-    pub told_at: Option<Timestamp>,
+    pub(crate) told_at: Option<Timestamp>,
     /// Whether it goes back to the build before.
-    pub rollback: bool,
+    pub(crate) rollback: bool,
     /// [`Store::schema`] as the deploy began; `None` in a row from before it
     /// was recorded.
-    pub schema_before: Option<String>,
+    pub(crate) schema_before: Option<String>,
     /// Yard's own repo as the deploy began, which it uses to its end; `None`
     /// when none was known.
-    pub own_repo: Option<String>,
+    pub(crate) own_repo: Option<String>,
 }
 
 impl Deploy {
@@ -109,12 +109,12 @@ impl Deploy {
     }
 
     /// The id of the last request asked of the updater.
-    pub fn request_id(&self) -> String {
+    pub(crate) fn request_id(&self) -> String {
         format!("{}-{}", self.name(), self.request)
     }
 
     /// What it is, for a person: a deploy or a rollback, and of which build.
-    pub fn what(&self) -> String {
+    pub(crate) fn what(&self) -> String {
         match self.rollback {
             true => format!("a rollback to {}", self.commit),
             false => format!("a deploy of {}", self.commit),
@@ -160,7 +160,7 @@ impl Store {
 
     /// [`Store::begin_deploy`], with the hosts `without` left out of it, and
     /// `own_repo` as yard's own to its end.
-    pub fn begin_deploy_without(
+    pub(crate) fn begin_deploy_without(
         &self,
         commit: &str,
         hosts: &[String],
@@ -172,7 +172,7 @@ impl Store {
 
     /// [`Store::begin_deploy_without`], for a rollback to `commit`, the build
     /// before.
-    pub fn begin_rollback(
+    pub(crate) fn begin_rollback(
         &self,
         commit: &str,
         hosts: &[String],
@@ -216,13 +216,13 @@ impl Store {
     /// The store's schema, as text that changes with every migration that
     /// runs, a squash of them too: how many squashes its baseline holds, how
     /// many migrations it records, and the last of them by name.
-    pub fn schema(&self) -> Result<String, StoreError> {
+    pub(crate) fn schema(&self) -> Result<String, StoreError> {
         schema_of(&self.conn)
     }
 
     /// The newest deploy that was kept: the one that put in the build that
     /// runs, unless a build was installed by hand since.
-    pub fn last_kept_deploy(&self) -> Result<Option<Deploy>, StoreError> {
+    pub(crate) fn last_kept_deploy(&self) -> Result<Option<Deploy>, StoreError> {
         let last = self.last_deploy("outcome = 'done'")?;
         Ok(last.map(|(deploy, _)| deploy))
     }
@@ -245,14 +245,15 @@ impl Store {
     }
 
     /// The deploy that runs now, if one does.
-    pub fn deploy(&self) -> Result<Option<Deploy>, StoreError> {
+    pub(crate) fn deploy(&self) -> Result<Option<Deploy>, StoreError> {
         let last = self.last_deploy("ended_at IS NULL")?;
         Ok(last.map(|(deploy, _)| deploy))
     }
 
     /// The newest deploy, when it ended with `outcome`; `None` while one
     /// runs.
-    pub fn deploy_ended(&self, outcome: &str) -> Result<Option<Deploy>, StoreError> {
+    #[cfg(test)]
+    pub(crate) fn deploy_ended(&self, outcome: &str) -> Result<Option<Deploy>, StoreError> {
         let last = self.last_deploy("TRUE")?;
         Ok(last
             .filter(|(_, ended)| ended.as_deref() == Some(outcome))
@@ -263,7 +264,7 @@ impl Store {
     /// order `request` ended there with `outcome`. `false`, and nothing
     /// posted, when they were told of that before: the record commits with
     /// the post, so once holds over restarts.
-    pub fn alert_host_left_out(
+    pub(crate) fn alert_host_left_out(
         &self,
         to: &str,
         (request, host, outcome): (&str, &str, &str),
@@ -284,7 +285,7 @@ impl Store {
     }
 
     /// Alert `to` with `body`, from `yardd`.
-    pub fn alert_naming_hosts(&self, to: &str, body: String) -> Result<(), StoreError> {
+    pub(crate) fn alert_naming_hosts(&self, to: &str, body: String) -> Result<(), StoreError> {
         self.joined(|| {
             self.new_post(&NewPost {
                 sender: YARDD.to_string(),
@@ -379,7 +380,7 @@ impl Store {
     /// The name of the deploy whose new build is not confirmed: until it is,
     /// yardd only answers. It starts no job, activation or pass, writes
     /// nothing to GitHub, and issues, rotates and revokes no token.
-    pub fn unconfirmed_deploy(&self) -> Result<Option<String>, StoreError> {
+    pub(crate) fn unconfirmed_deploy(&self) -> Result<Option<String>, StoreError> {
         Ok(unconfirmed(&self.conn)?.map(name))
     }
 
@@ -387,7 +388,7 @@ impl Store {
     /// whose replacement was first used while it was not
     /// ([`Store::token_used`]). `false`, and nothing changed, when `id` is
     /// not the unconfirmed deploy.
-    pub fn confirm_deploy(&self, id: i64) -> Result<bool, StoreError> {
+    pub(crate) fn confirm_deploy(&self, id: i64) -> Result<bool, StoreError> {
         self.atomically(|| {
             if unconfirmed(&self.conn)? != Some(id) {
                 return Ok(false);
@@ -404,7 +405,7 @@ impl Store {
     /// Record that the chief is told of unconfirmed deploy `id`, in the
     /// caller's transaction with the post. `false`, and nothing recorded,
     /// when they were told before or `id` is not the unconfirmed deploy.
-    pub fn tell_deploy(&self, id: i64) -> Result<bool, StoreError> {
+    pub(crate) fn tell_deploy(&self, id: i64) -> Result<bool, StoreError> {
         self.joined(|| {
             if unconfirmed(&self.conn)? != Some(id) {
                 return Ok(false);
@@ -420,7 +421,7 @@ impl Store {
     /// on, each host's caps go back to those from before it. An unconfirmed
     /// deploy's end revokes the tokens [`Store::confirm_deploy`] would.
     /// `false`, and nothing changed, when it does not run.
-    pub fn end_deploy(&self, id: i64, outcome: &str) -> Result<bool, StoreError> {
+    pub(crate) fn end_deploy(&self, id: i64, outcome: &str) -> Result<bool, StoreError> {
         self.joined(|| {
             let Some(deploy) = self.deploy()?.filter(|deploy| deploy.id == id) else {
                 return Ok(false);

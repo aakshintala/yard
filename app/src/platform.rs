@@ -22,7 +22,7 @@ use rune::{AppHandle, FileDialogOptions, Tx};
 use serde_json::Value;
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-pub mod device;
+pub(crate) mod device;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod keychain;
 #[cfg(all(target_os = "macos", not(test)))]
@@ -34,8 +34,9 @@ mod passkey;
 
 /// Why the device gave no passkey assertion.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PasskeyError {
+pub(crate) enum PasskeyError {
     /// The owner closed the device's prompt.
+    #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
     Cancelled,
     /// The device could not ask, or failed; the words say how.
     Failed(String),
@@ -45,7 +46,7 @@ pub enum PasskeyError {
 /// object), it asks the owner for their face, finger or PIN and gives the assertion as the page's
 /// `PublicKeyCredential.toJSON()` does. It blocks until the owner answers: call it off the UI
 /// thread.
-pub trait Passkey: Send + Sync {
+pub(crate) trait Passkey: Send + Sync {
     fn get(&self, options: &Value) -> Result<Value, PasskeyError>;
     /// Makes a new passkey on this device from the WebAuthn creation options `yardd` sends (its
     /// `publicKey` object) and gives it as the page's `PublicKeyCredential.toJSON()` does. It
@@ -54,7 +55,7 @@ pub trait Passkey: Send + Sync {
 }
 
 /// A device with no passkey: Linux, and a run with no window.
-pub struct NoPasskey;
+pub(crate) struct NoPasskey;
 
 impl Passkey for NoPasskey {
     fn get(&self, _options: &Value) -> Result<Value, PasskeyError> {
@@ -70,7 +71,7 @@ impl Passkey for NoPasskey {
 
 /// The passkey of this device: AuthenticationServices on the Mac and the iPhone, reached on the
 /// UI thread through `handle`, and [`NoPasskey`] elsewhere, under test and with no window.
-pub fn passkey<S: 'static>(handle: Option<&AppHandle<S>>) -> Arc<dyn Passkey> {
+pub(crate) fn passkey<S: 'static>(handle: Option<&AppHandle<S>>) -> Arc<dyn Passkey> {
     #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
     if let Some(handle) = handle {
         return Arc::new(passkey::Device::new(handle.clone()));
@@ -81,7 +82,7 @@ pub fn passkey<S: 'static>(handle: Option<&AppHandle<S>>) -> Arc<dyn Passkey> {
 
 /// Shows `n` on the app's Dock icon or the iPhone's home screen icon, or nothing for 0. A no-op
 /// elsewhere and under test. The iPhone's goes through `rune-notify`, which sets it there only.
-pub fn set_badge(n: u32) {
+pub(crate) fn set_badge(n: u32) {
     #[cfg(all(target_os = "macos", not(test)))]
     let _ = rune::taskbar::set_app_badge((n > 0).then_some(n));
     #[cfg(all(target_os = "ios", not(test)))]
@@ -98,13 +99,13 @@ thread_local! {
 
 /// Test only: each count [`set_badge`] was given on this thread, in turn.
 #[cfg(test)]
-pub fn badges() -> Vec<u32> {
+pub(crate) fn badges() -> Vec<u32> {
     BADGES.with(|b| b.borrow().clone())
 }
 
 /// Opens the system's character picker, the one Control-Command-Space opens, at the caret of the
 /// focused field. A no-op off the Mac; under test, counted.
-pub fn character_palette() {
+pub(crate) fn character_palette() {
     #[cfg(all(target_os = "macos", not(test)))]
     mac::character_palette();
     #[cfg(test)]
@@ -118,12 +119,12 @@ thread_local! {
 
 /// Test only: how many times [`character_palette`] was asked for on this thread.
 #[cfg(test)]
-pub fn palettes() -> u32 {
+pub(crate) fn palettes() -> u32 {
     PALETTES.with(|p| p.get())
 }
 
 /// What the picker gave: the file's bytes, `None` when the owner cancelled, or why none came.
-pub type Picked = Result<Option<Vec<u8>>, String>;
+pub(crate) type Picked = Result<Option<Vec<u8>>, String>;
 
 /// The largest file read from the open panel: far over what any photo needs, and under what
 /// would strain the device's memory.
@@ -136,7 +137,7 @@ const KINDS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 /// Asks the owner for one picture: from the photo library on iPhone (`Tx::pick_photos`), from
 /// the open panel on the Mac (`Tx::open_file`) and, in a test or a run with no window, from
 /// Rune's scripted dialog. `done` runs with the answer on a later frame.
-pub fn pick_picture<S: 'static>(tx: &mut Tx, done: fn(&mut S, Picked)) {
+pub(crate) fn pick_picture<S: 'static>(tx: &mut Tx, done: fn(&mut S, Picked)) {
     #[cfg(all(target_os = "ios", not(test)))]
     tx.pick_photos(
         PhotoPickerOptions::new(),
@@ -173,26 +174,26 @@ pub fn pick_picture<S: 'static>(tx: &mut Tx, done: fn(&mut S, Picked)) {
 /// Where files to attach come from: the photo library or the Files picker on iPhone. On the Mac
 /// both are the open panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum From {
+pub(crate) enum From {
     Photos,
     Files,
 }
 
 /// What the file pickers gave: each file's name and bytes, none when the owner cancelled, or why
 /// one could not be read.
-pub type PickedFiles = Result<Vec<(String, Vec<u8>)>, String>;
+pub(crate) type PickedFiles = Result<Vec<(String, Vec<u8>)>, String>;
 
 #[cfg(test)]
 thread_local! {
     /// The source the last picker of this test thread was asked for.
-    pub static LAST_PICK: std::cell::Cell<Option<From>> = const { std::cell::Cell::new(None) };
+    pub(crate) static LAST_PICK: std::cell::Cell<Option<From>> = const { std::cell::Cell::new(None) };
 }
 
 /// Asks the owner for up to `most` files to attach: from the photo library (`Tx::pick_photos`)
 /// or the Files picker (`Tx::pick_files`) on iPhone, from the open panel on the Mac
 /// (`Tx::open_files`) and, in a test or a run with no window, from Rune's scripted dialog. `done`
 /// runs with the answer on a later frame.
-pub fn pick_files<S: 'static>(
+pub(crate) fn pick_files<S: 'static>(
     tx: &mut Tx,
     from: From,
     most: usize,
@@ -277,12 +278,12 @@ fn read_handle(handle: &FileHandle) -> Result<(String, Vec<u8>), String> {
 }
 
 /// The first `most` of `paths`, each read whole with its name.
-pub fn read_all(paths: &[std::path::PathBuf], most: usize) -> PickedFiles {
+pub(crate) fn read_all(paths: &[std::path::PathBuf], most: usize) -> PickedFiles {
     paths.iter().take(most).map(|p| read_file(p)).collect()
 }
 
 /// A file's name and bytes, unless it is over [`MOST`].
-pub fn read_file(path: &std::path::Path) -> Result<(String, Vec<u8>), String> {
+pub(crate) fn read_file(path: &std::path::Path) -> Result<(String, Vec<u8>), String> {
     let name = path
         .file_name()
         .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
@@ -295,7 +296,7 @@ pub fn read_file(path: &std::path::Path) -> Result<(String, Vec<u8>), String> {
 }
 
 /// Opens `url` in the system's browser. A test reads the request instead.
-pub fn open_url(st: &mut crate::ui::State, tx: &mut Tx, url: &str) {
+pub(crate) fn open_url(st: &mut crate::ui::State, tx: &mut Tx, url: &str) {
     #[cfg(target_os = "linux")]
     {
         if tx

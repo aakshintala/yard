@@ -155,5 +155,10 @@
       ]
     }
   ],
-  "closed_at": 1796219280000
+  "closed_at": 1796219280000,
+  "comments": {
+    "count": 0,
+    "to": null,
+    "topic": null
+  }
 }

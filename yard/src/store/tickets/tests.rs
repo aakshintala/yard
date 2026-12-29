@@ -82,6 +82,34 @@ fn reopened_ticket_needs_a_new_push_to_pass_its_blocker() {
 }
 
 #[test]
+fn a_blocker_added_after_the_pass_began_refuses_the_next_job() {
+    use crate::ports::job_runner::JobKind;
+    let (store, _) = store();
+    let id = ticket(&store, "work", &[]).id;
+    let on = ticket(&store, "first", &[]).id;
+    let lease = Duration::from_secs(60);
+    store.claim(id, "lane", lease).unwrap();
+    let run = store.start_run(id, "lane").unwrap();
+    let held = crate::store::Held {
+        ticket: id,
+        holder: "lane",
+        lease,
+    };
+    store.block(id, on).unwrap();
+    assert!(matches!(
+        store.reserve_job(held, run, JobKind::Build, true),
+        Err(StoreError::Blocked { .. })
+    ));
+    assert!(matches!(
+        store.reserve_review_job(held, run, JobKind::Review, None, 0, true),
+        Err(StoreError::Blocked { .. })
+    ));
+    assert_eq!(store.unfinished_jobs(id).unwrap(), []);
+    // A close job starts whatever blocks the ticket.
+    store.reserve_job(held, run, JobKind::Check, false).unwrap();
+}
+
+#[test]
 fn returning_a_reopened_unmerged_run_withdraws_its_question() {
     use crate::store::{NewPost, PostKind};
     let (store, _) = store();
@@ -1099,6 +1127,70 @@ fn a_held_ticket_cannot_be_claimed_except_to_close_it_and_a_claimed_one_cannot_b
         Err(StoreError::AlreadyClaimed { .. })
     ));
     assert_eq!(store.holds(id).unwrap(), Vec::new());
+}
+
+#[test]
+fn a_parked_claimed_ticket_can_be_held_only_after_its_job_ends() {
+    use crate::ports::job_runner::{JobKind, JobState};
+    let (store, _) = store();
+    let id = ticket(&store, "flake", &[]).id;
+    store.claim(id, "lane", Duration::from_secs(60)).unwrap();
+    let run = store.start_run(id, "worker").unwrap();
+    let job = store.new_job(run, id, JobKind::Build).unwrap();
+    store
+        .append_event(
+            id,
+            "parked",
+            &serde_json::json!({"step":"build", "reason":"job_failed", "seen":"failed", "logs":[]}),
+        )
+        .unwrap();
+    assert!(store.parked(id).unwrap());
+    assert!(store.hold(id, &Hold::Sighting).is_err());
+    assert!(store.parked(id).unwrap());
+    assert!(!store.is_held(id).unwrap());
+    store
+        .finish_job(job.id, JobState::Failed, "", None)
+        .unwrap();
+    store.hold(id, &Hold::Sighting).unwrap();
+    assert!(store.is_claimed(id).unwrap());
+    assert!(store.is_held(id).unwrap());
+    assert!(!store.parked(id).unwrap());
+    assert!(store.parks().unwrap().iter().all(|park| park.ticket != id));
+    // The claim outlives the park, so a second hold and a replacement must
+    // still work, as they do when a command names more than one hold.
+    let issue = Hold::Issue {
+        issue: IssueNumber(12),
+    };
+    let until = Timestamp(store.now().0 + 60_000);
+    let later = Timestamp(store.now().0 + 120_000);
+    store.hold(id, &issue).unwrap();
+    store.hold(id, &Hold::Date { until }).unwrap();
+    store.hold(id, &Hold::Date { until: later }).unwrap();
+    store.hold(id, &Hold::Sighting).unwrap();
+    assert_eq!(
+        store.holds(id).unwrap(),
+        vec![Hold::Date { until: later }, Hold::Sighting, issue]
+    );
+    let running = store.new_job(run, id, JobKind::Build).unwrap();
+    assert!(matches!(
+        store.hold(id, &Hold::Sighting),
+        Err(StoreError::AlreadyClaimed { .. })
+    ));
+    store
+        .finish_job(running.id, JobState::Failed, "", None)
+        .unwrap();
+    store.release_claim(id, "lane").unwrap();
+    assert!(matches!(
+        store.claim(id, "lane", Duration::from_secs(60)),
+        Err(StoreError::Held(_))
+    ));
+    store.clear_hold(id, Some(&Hold::Sighting)).unwrap();
+    assert!(matches!(
+        store.claim(id, "lane", Duration::from_secs(60)),
+        Err(StoreError::Held(_))
+    ));
+    store.clear_hold(id, None).unwrap();
+    store.claim(id, "lane", Duration::from_secs(60)).unwrap();
 }
 
 #[test]

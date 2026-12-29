@@ -20,11 +20,11 @@ pub const LOST_UNREAD: &str = "lost: its job dir or exit file is missing and no 
 /// One conductor invocation on a ticket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Run {
-    pub id: RunId,
-    pub ticket: TicketId,
-    pub host: String,
-    pub started_at: Timestamp,
-    pub ended_at: Option<Timestamp>,
+    pub(crate) id: RunId,
+    pub(crate) ticket: TicketId,
+    pub(crate) host: String,
+    pub(crate) started_at: Timestamp,
+    pub(crate) ended_at: Option<Timestamp>,
     /// How the run ended: `done`, `wait`, `park`, `error`, `claim_lost`, or
     /// `needs_yardd` (a `--direct` run stopped before a job only `yardd` can
     /// read).
@@ -35,7 +35,7 @@ pub struct Run {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Job {
     pub id: JobId,
-    pub run: RunId,
+    pub(crate) run: RunId,
     pub kind: JobKind,
     /// The name this attempt is started under, so a job whose handle was lost
     /// can be asked for again.
@@ -61,11 +61,11 @@ pub struct Job {
     /// The ticket tier whose model list the job's model was picked from,
     /// recorded with the model. Empty for a check, and for a job recorded
     /// before the tier was kept.
-    pub tier: Option<Tier>,
+    pub(crate) tier: Option<Tier>,
     /// The commit a check or build was started on, recorded before it starts.
     /// Empty for other jobs and older builds.
     pub commit: Option<CommitSha>,
-    pub started_at: Timestamp,
+    pub(crate) started_at: Timestamp,
     pub ended_at: Option<Timestamp>,
 }
 
@@ -87,7 +87,7 @@ impl Job {
     /// reservation still open, or ended by `end_unstarted_job` because no
     /// entry passed the pick, is not work started, so the ticket it belongs
     /// to is still launching (`docs/design/models.md` section 3).
-    pub fn started(&self) -> bool {
+    pub(crate) fn started(&self) -> bool {
         self.state.is_some() && !self.never_started()
     }
 }
@@ -99,31 +99,31 @@ pub struct Spent {
     /// The jobs that ran a model, ended or not: every job but a check. A
     /// job still running has given nothing yet, so it makes every figure
     /// partial.
-    pub jobs: usize,
-    pub cost_usd: f64,
+    pub(crate) jobs: usize,
+    pub(crate) cost_usd: f64,
     /// How many of `jobs` gave a cost.
-    pub cost_jobs: usize,
+    pub(crate) cost_jobs: usize,
     /// How many of `jobs` ran and ended with no cost given. One that still
     /// runs, or never started, is not missing its cost.
-    pub no_cost_jobs: usize,
+    pub(crate) no_cost_jobs: usize,
     /// How much of `cost_usd` is the runner's estimate; a cost whose record
     /// lacks the flag counts as estimated.
-    pub estimated_usd: f64,
+    pub(crate) estimated_usd: f64,
     /// Input, output, cache read and cache write, in that order.
-    pub tokens: Vec<TokenSum>,
+    pub(crate) tokens: Vec<TokenSum>,
 }
 
 /// One kind of token, summed over the jobs that gave it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TokenSum {
     /// `input`, `output`, `cache_read` or `cache_write`.
-    pub kind: &'static str,
-    pub total: u64,
-    pub jobs: usize,
+    pub(crate) kind: &'static str,
+    pub(crate) total: u64,
+    pub(crate) jobs: usize,
 }
 
 impl Spent {
-    pub fn of(jobs: &[Job]) -> Spent {
+    pub(crate) fn of(jobs: &[Job]) -> Spent {
         let ended: Vec<&Usage> = jobs
             .iter()
             .filter(|job| job.kind != JobKind::Check)
@@ -163,7 +163,7 @@ impl Spent {
 
     /// One line: the cost, then the tokens by kind, each marked with the job
     /// count behind it when some jobs did not give it.
-    pub fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         let of = |given: usize| match given == self.jobs {
             true => String::new(),
             false => format!(" ({given} of {} jobs)", self.jobs),
@@ -298,7 +298,7 @@ impl Store {
 
     /// Whether a run of the ticket started after the event numbered `seq`
     /// was written.
-    pub fn ran_after(&self, ticket: TicketId, seq: i64) -> Result<bool, StoreError> {
+    pub(crate) fn ran_after(&self, ticket: TicketId, seq: i64) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM runs WHERE ticket_id = ?1 AND COALESCE(after_seq, 0) >= ?2)",
             params![ticket.0, seq],
@@ -333,7 +333,7 @@ impl Store {
     /// a close request causes), or a `--direct` run that stopped for `yardd`
     /// (`needs_yardd`), neither counts nor breaks the count, and a run
     /// recorded before runs noted their event is taken to precede every event.
-    pub fn errors_in_a_row(&self, ticket: TicketId, seq: i64) -> Result<u32, StoreError> {
+    pub(crate) fn errors_in_a_row(&self, ticket: TicketId, seq: i64) -> Result<u32, StoreError> {
         let count = self.conn.query_row(
             "SELECT COUNT(*) FROM runs
              WHERE ticket_id = ?1 AND COALESCE(after_seq, 0) >= ?2 AND outcome = 'error'
@@ -350,13 +350,21 @@ impl Store {
     /// one transaction that the caller's live claim fences. `true` means the
     /// job was left behind by an earlier pass. Two conductors can never both
     /// be told to start a job for the same ticket.
-    pub fn reserve_job(
+    ///
+    /// With `blockable`, a ticket an open blocker keeps from starting
+    /// anything gets [`StoreError::Blocked`] and nothing reserved, unless its
+    /// job of this kind is under way. The blockers are read in the same
+    /// transaction, so none can be added between the check and the job.
+    pub(crate) fn reserve_job(
         &self,
         held: Held<'_>,
         run: RunId,
         kind: JobKind,
+        blockable: bool,
     ) -> Result<(Job, bool), StoreError> {
-        self.while_held(held, || self.unfinished_or_new(held.ticket, run, kind))
+        self.while_held(held, || {
+            self.unfinished_or_new(held.ticket, run, kind, None, blockable)
+        })
     }
 
     fn unfinished_or_new(
@@ -364,8 +372,23 @@ impl Store {
         ticket: TicketId,
         run: RunId,
         kind: JobKind,
+        node: Option<&str>,
+        blockable: bool,
     ) -> Result<(Job, bool), StoreError> {
-        match self.unfinished_job(ticket, kind)? {
+        let job = self.unfinished_job_of(ticket, kind, node)?;
+        // With `node`, only that node's own job counts as under way.
+        let under_way = || match (node, &job) {
+            (None, _) => self.job_under_way(ticket, Some(kind)),
+            (Some(_), Some(job)) => Ok(job.handle.is_some() || self.handoff(job.id)?.is_some()),
+            (Some(_), None) => Ok(false),
+        };
+        if blockable && !self.blocker_allows_pass(ticket)? && !under_way()? {
+            let by = self.open_blockers(ticket)?;
+            if !by.is_empty() {
+                return Err(StoreError::Blocked { ticket, by });
+            }
+        }
+        match job {
             Some(job) => Ok((job, true)),
             None => Ok((self.new_job(run, ticket, kind)?, false)),
         }
@@ -374,19 +397,26 @@ impl Store {
     /// [`Store::reserve_job`] for a review whose order was built from a record
     /// holding `placements` `ticket.placed`: `None`, with nothing reserved,
     /// when the ticket has been placed since. So a job newer than a placement
-    /// always carries it (t-1773).
-    pub fn reserve_review_job(
+    /// always carries it (t-1773). With `node`, a group's review node, the
+    /// job taken up or made is that node's.
+    pub(crate) fn reserve_review_job(
         &self,
         held: Held<'_>,
         run: RunId,
         kind: JobKind,
+        node: Option<&str>,
         placements: u32,
+        blockable: bool,
     ) -> Result<Option<(Job, bool)>, StoreError> {
         self.while_held(held, || {
             if self.placed_since(held.ticket, placements)? {
                 return Ok(None);
             }
-            self.unfinished_or_new(held.ticket, run, kind).map(Some)
+            let reserved = self.unfinished_or_new(held.ticket, run, kind, node, blockable)?;
+            if let Some(node) = node {
+                self.set_job_producer(reserved.0.id, node)?;
+            }
+            Ok(Some(reserved))
         })
     }
 
@@ -449,7 +479,7 @@ impl Store {
 
     /// The family recorded on the ticket's latest build job: a fix job
     /// prefers it.
-    pub fn build_family(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+    pub(crate) fn build_family(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
         let family = self
             .conn
             .query_row(
@@ -466,7 +496,7 @@ impl Store {
     /// The families recorded on the ticket's build and fix jobs: the models
     /// that wrote its change. A job that gave up with nothing changed
     /// (`job.retried`, rule `gave_up`) wrote none. Sorted, each once.
-    pub fn author_families(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
+    pub(crate) fn author_families(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT DISTINCT family FROM jobs JOIN runs ON runs.id = jobs.run_id
              WHERE runs.ticket_id = ?1 AND kind IN (?2, ?3) AND family IS NOT NULL
@@ -487,7 +517,7 @@ impl Store {
     /// The families recorded on the ticket's plan jobs: a plan verify may
     /// not run on one of them but at its list's last entry (models.md
     /// section 3). Sorted, each once.
-    pub fn planner_families(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
+    pub(crate) fn planner_families(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT DISTINCT family FROM jobs JOIN runs ON runs.id = jobs.run_id
              WHERE runs.ticket_id = ?1 AND kind = ?2 AND family IS NOT NULL
@@ -522,7 +552,11 @@ impl Store {
 
     /// Record the findings a verify job is started with, before the runner
     /// is asked to start it (t-1529). A retry retains the first input list.
-    pub fn set_job_sent(&self, job: JobId, findings: &[FindingId]) -> Result<(), StoreError> {
+    pub(crate) fn set_job_sent(
+        &self,
+        job: JobId,
+        findings: &[FindingId],
+    ) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE jobs SET sent_findings = ?2 WHERE id = ?1 AND sent_findings IS NULL",
             params![job.0, serde_json::to_string(findings)?],
@@ -532,7 +566,7 @@ impl Store {
 
     /// The findings recorded by [`Store::set_job_sent`]; none for a job that
     /// is no verify, or from before they were recorded.
-    pub fn job_sent(&self, job: JobId) -> Result<Option<Vec<FindingId>>, StoreError> {
+    pub(crate) fn job_sent(&self, job: JobId) -> Result<Option<Vec<FindingId>>, StoreError> {
         let sent: Option<String> = self.conn.query_row(
             "SELECT sent_findings FROM jobs WHERE id = ?1",
             params![job.0],
@@ -544,7 +578,7 @@ impl Store {
     /// Take no verdict from `job` from now on: [`Store::end_job_with_form`]
     /// refuses one, across a restart too. One it already recorded stands
     /// (t-1537).
-    pub fn close_verdict(&self, job: JobId) -> Result<(), StoreError> {
+    pub(crate) fn close_verdict(&self, job: JobId) -> Result<(), StoreError> {
         self.conn
             .execute("UPDATE jobs SET verdict_closed = 1 WHERE id = ?1", [job.0])?;
         Ok(())
@@ -616,15 +650,26 @@ impl Store {
         ticket: TicketId,
         kind: JobKind,
     ) -> Result<Option<Job>, StoreError> {
+        self.unfinished_job_of(ticket, kind, None)
+    }
+
+    /// [`Store::unfinished_job`] without the jobs another `node` produced.
+    pub fn unfinished_job_of(
+        &self,
+        ticket: TicketId,
+        kind: JobKind,
+        node: Option<&str>,
+    ) -> Result<Option<Job>, StoreError> {
         let job = self
             .conn
             .query_row(
                 &format!(
                     "SELECT {JOB_COLUMNS} FROM jobs JOIN runs ON runs.id = jobs.run_id
                      WHERE runs.ticket_id = ?1 AND kind = ?2 AND state IS NULL
+                       AND (?3 IS NULL OR producer IS NULL OR producer = ?3)
                      ORDER BY jobs.id DESC LIMIT 1"
                 ),
-                params![ticket.0, text(&kind)?],
+                params![ticket.0, text(&kind)?, node],
                 job_from,
             )
             .optional()?;
@@ -668,7 +713,7 @@ impl Store {
     }
 
     /// How many jobs that have not ended started before `before`.
-    pub fn jobs_running_since(&self, before: Timestamp) -> Result<i64, StoreError> {
+    pub(crate) fn jobs_running_since(&self, before: Timestamp) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
             "SELECT COUNT(*) FROM jobs WHERE state IS NULL AND started_at < ?1",
             [before.0],
@@ -680,7 +725,7 @@ impl Store {
     /// 9a): the review worker's jobs too, on every host. A row with no handle
     /// is queued, a helper belongs to a role's activation, which goes on, and
     /// a check runs on through the restart; the drain waits for none of them.
-    pub fn jobs_a_drain_waits_for(&self) -> Result<i64, StoreError> {
+    pub(crate) fn jobs_a_drain_waits_for(&self) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
             "SELECT COUNT(*) FROM jobs
              WHERE state IS NULL AND handle IS NOT NULL AND kind NOT IN (?1, ?2)",
@@ -693,7 +738,7 @@ impl Store {
     /// ended before `since`: a job still running, or one that ended at or
     /// after `since`, gets it. The read and the write are one transaction, so
     /// no job ends between them (it joins the caller's, when there is one). Returns whether it appended.
-    pub fn append_unless_ended_before(
+    pub(crate) fn append_unless_ended_before(
         &self,
         ticket: TicketId,
         job: JobId,
@@ -812,7 +857,7 @@ impl Store {
     /// `blocked: <kind>` read from its text), else what yardd's own end of it
     /// says (`lost`, `stopped`, `discarded`, `not started`), else
     /// `no_result`: the harness ended well with no result yard reads.
-    pub fn failure_reason(
+    pub(crate) fn failure_reason(
         &self,
         job: JobId,
         log: &str,
@@ -848,7 +893,7 @@ impl Store {
     /// together, so a pass that dies between them leaves the job unfinished
     /// and the next pass adopts it rather than starting another. A later call
     /// replaces an end not yet written.
-    pub fn end_job_with_next_write(
+    pub(crate) fn end_job_with_next_write(
         &self,
         ticket: TicketId,
         job: JobId,
@@ -873,14 +918,14 @@ impl Store {
     /// with the job end [`Store::end_job_with_next_write`] left. A job's
     /// outcome and its end then land together whatever else the pass records
     /// about the job.
-    pub fn append_with_next_write(&self, ticket: TicketId, name: &str, payload: &Value) {
+    pub(crate) fn append_with_next_write(&self, ticket: TicketId, name: &str, payload: &Value) {
         let event = (ticket, name.to_string(), payload.clone());
         self.ending.borrow_mut().events.push(event);
     }
 
     /// The payload of the first event named `name` held for `ticket` and not
     /// yet written by [`Store::append_with_next_write`].
-    pub fn held_event(&self, ticket: TicketId, name: &str) -> Option<Value> {
+    pub(crate) fn held_event(&self, ticket: TicketId, name: &str) -> Option<Value> {
         let pending = self.ending.borrow();
         let held = pending.events.iter();
         let mut held = held.filter(|(held, event, _)| *held == ticket && event == name);
@@ -890,7 +935,7 @@ impl Store {
     /// Drop a job end, and events held with it, not yet written. The job
     /// stays unfinished, for the next pass to adopt. A pass calls this as it
     /// ends.
-    pub fn forget_job_end(&self) {
+    pub(crate) fn forget_job_end(&self) {
         self.ending.take();
     }
 
@@ -938,13 +983,13 @@ impl Store {
     /// progress, ahead of a write that refuses while the job runs (a move of
     /// its placement). It is still written once, and rolls back with the
     /// write.
-    pub fn write_job_end_now(&self, ticket: TicketId) -> Result<(), StoreError> {
+    pub(crate) fn write_job_end_now(&self, ticket: TicketId) -> Result<(), StoreError> {
         self.write_job_end(ticket).map(drop)
     }
 
     /// [`Store::finish_job`] and the append of one event, in one transaction
     /// that the caller's live claim fences: both are written, or neither.
-    pub fn finish_job_held(
+    pub(crate) fn finish_job_held(
         &self,
         held: Held<'_>,
         job: JobId,
@@ -960,11 +1005,21 @@ impl Store {
 
     /// The ids of `ticket`'s jobs a `job.stopped` names: `yard job stop`
     /// or a close stopped each, whether or not it has ended since.
-    pub fn stopped_job_ids(&self, ticket: TicketId) -> Result<Vec<JobId>, StoreError> {
+    pub(crate) fn stopped_job_ids(&self, ticket: TicketId) -> Result<Vec<JobId>, StoreError> {
         Ok(self
             .events(ticket)?
             .iter()
             .filter(|row| row.name == "job.stopped")
+            .filter_map(|row| row.payload["job"].as_i64().map(JobId))
+            .collect())
+    }
+
+    /// The checks a placement ended (`check.superseded`).
+    pub fn superseded_checks(&self, ticket: TicketId) -> Result<Vec<JobId>, StoreError> {
+        Ok(self
+            .events(ticket)?
+            .iter()
+            .filter(|row| row.name == "check.superseded")
             .filter_map(|row| row.payload["job"].as_i64().map(JobId))
             .collect())
     }
@@ -984,7 +1039,7 @@ impl Store {
     /// `ticket`'s jobs that ran and ended with no session run stored: its
     /// checks, and a model job from before the session log. One that never
     /// started ran nothing and is left out.
-    pub fn jobs_without_session(&self, ticket: TicketId) -> Result<Vec<Job>, StoreError> {
+    pub(crate) fn jobs_without_session(&self, ticket: TicketId) -> Result<Vec<Job>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT job FROM session_runs WHERE ticket = ?1")?;
@@ -1099,11 +1154,11 @@ mod tests {
 
         store.claim(id, "lane-a", lease).unwrap();
         let (first, left_behind) = store
-            .reserve_job(held("lane-a"), run, JobKind::Build)
+            .reserve_job(held("lane-a"), run, JobKind::Build, true)
             .unwrap();
         assert!(!left_behind);
         let again = store
-            .reserve_job(held("lane-a"), run, JobKind::Build)
+            .reserve_job(held("lane-a"), run, JobKind::Build, true)
             .unwrap();
         assert_eq!(again, (first.clone(), true));
 
@@ -1111,10 +1166,10 @@ mod tests {
         // is refused, and the second is handed the job already there.
         clock.advance(lease * 2);
         store.claim(id, "lane-b", lease).unwrap();
-        let lost = store.reserve_job(held("lane-a"), run, JobKind::Build);
+        let lost = store.reserve_job(held("lane-a"), run, JobKind::Build, true);
         assert!(matches!(lost, Err(StoreError::ClaimLost { .. })));
         let taken = store
-            .reserve_job(held("lane-b"), run, JobKind::Build)
+            .reserve_job(held("lane-b"), run, JobKind::Build, true)
             .unwrap();
         assert_eq!(taken, (first, true));
         assert_eq!(store.jobs(id).unwrap().len(), 1);

@@ -49,7 +49,22 @@ impl Store {
         subject: Subject,
         ticket: Option<TicketId>,
     ) -> Result<bool, StoreError> {
-        let roots: Vec<i64> = match (subject.kind, subject.id) {
+        for root in self.subject_roots(role, subject, ticket)? {
+            if self.attached_live(root)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Threads belonging to a subject, not other threads the run visited.
+    pub(super) fn subject_roots(
+        &self,
+        role: &str,
+        subject: Subject,
+        ticket: Option<TicketId>,
+    ) -> Result<Vec<i64>, StoreError> {
+        Ok(match (subject.kind, subject.id) {
             (SubjectKind::Topic, Some(id)) => vec![id],
             (SubjectKind::Post, Some(id)) | (SubjectKind::Due, Some(id))
                 if subject.kind == SubjectKind::Post || subject.wake == Some(Wake::Post) =>
@@ -69,20 +84,14 @@ impl Store {
                 None => Vec::new(),
             },
             _ => Vec::new(),
-        };
-        for root in roots {
-            if self.attached_live(root)?.is_some() {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        })
     }
 
     /// Attach `role`'s live session to the topic `id` is in (section 8), or,
     /// when it is attached already, renew its heartbeat. Refused, naming
     /// the holder, while another role's heartbeat is fresh, and on a closed
     /// topic. Returns the topic's root id.
-    pub fn attach_topic(&self, id: i64, role: &str) -> Result<i64, StoreError> {
+    pub(crate) fn attach_topic(&self, id: i64, role: &str) -> Result<i64, StoreError> {
         let tx = self.join()?;
         let topic = self.topic(id)?;
         if !topic.open {
@@ -138,7 +147,7 @@ impl Store {
 
     /// Detach `role`'s session from the topic `id` is in. Refused when
     /// another role holds it.
-    pub fn detach_topic(&self, id: i64, role: &str) -> Result<i64, StoreError> {
+    pub(crate) fn detach_topic(&self, id: i64, role: &str) -> Result<i64, StoreError> {
         let tx = self.join()?;
         let root = self.topic_root(id)?.id;
         let holder: Option<String> = self
@@ -168,7 +177,7 @@ impl Store {
 
     /// Open a topic with `new` and attach `new.sender`'s session to it, in
     /// one transaction (`yard topic attach --new`).
-    pub fn open_attached(&self, new: &NewPost) -> Result<Post, StoreError> {
+    pub(crate) fn open_attached(&self, new: &NewPost) -> Result<Post, StoreError> {
         let tx = self.transaction()?;
         if !new.kind.opens_topic() {
             return Err(StoreError::Activation(format!(

@@ -250,6 +250,15 @@ impl Stream for Parser {
     fn in_tool(&self) -> bool {
         !self.running_tools.is_empty()
     }
+    fn in_flight(&self) -> crate::InFlight {
+        if let Some((name, _)) = self.running_tools.values().next() {
+            crate::InFlight::ToolCall { name: name.clone() }
+        } else if self.session.is_some() && self.result.is_none() {
+            crate::InFlight::ModelRequest { after_tool: None }
+        } else {
+            crate::InFlight::Neither
+        }
+    }
     fn flush(&mut self) -> Vec<Event> {
         self.running_tools
             .drain()
@@ -324,8 +333,9 @@ pub(crate) fn attempt(
         Err(e) => {
             return Outcome {
                 error: Some(format!(
-                    "Antigravity program missing or unavailable on {}: {e}",
-                    host_name()
+                    "Antigravity program missing or unavailable on {}: {}",
+                    host_name(),
+                    process::spawn_failure(spec, &e)
                 )),
                 is_error: Some(true),
                 session_id: spec.resume.clone(),
@@ -339,6 +349,7 @@ pub(crate) fn attempt(
             is_error: Some(true),
             session_id: spec.resume.clone(),
             ended: login.ended,
+            in_flight: login.in_flight,
             exit_code: login.code,
             ..Outcome::default()
         };
@@ -382,7 +393,7 @@ pub(crate) fn attempt(
         Err(e) => {
             return parser.finish(
                 false,
-                format!("{}: {e}", spec.program),
+                process::spawn_failure(spec, &e),
                 spec.resume.as_deref(),
             );
         }
@@ -397,6 +408,7 @@ pub(crate) fn attempt(
     let watched = process::watch(child, &mut parser, None, spec, handle, clock, on);
     let mut out = parser.finish(watched.clean, watched.stderr, spec.resume.as_deref());
     out.ended = watched.ended;
+    out.in_flight = watched.in_flight;
     out.exit_code = watched.code;
     out.version = crate::version(spec.driver, &spec.program)
         .ok()

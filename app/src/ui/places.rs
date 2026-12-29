@@ -174,6 +174,32 @@ fn reveal(st: &mut State) -> bool {
     true
 }
 
+/// Finds a retained thread for the completion of one of its writes.
+pub(super) fn kept_thread(st: &mut State, id: u64, uid: u64) -> Option<&mut thread::Thread> {
+    st.places.kept.values_mut().find_map(|s| match s {
+        Screen::Thread(t) if t.id == id && t.uid() == uid => Some(t),
+        _ => None,
+    })
+}
+
+/// A successful Mark unread closes the screen that was kept while its write was out.
+pub(super) fn forget_unread(st: &mut State, id: u64) {
+    st.places
+        .kept
+        .retain(|_, s| !matches!(s, Screen::Thread(t) if t.id == id && t.left));
+}
+
+/// A refused Mark unread lets a retained screen read again.
+pub(super) fn unread_stayed(st: &mut State, id: u64) {
+    for s in st.places.kept.values_mut() {
+        if let Screen::Thread(t) = s
+            && t.id == id
+        {
+            t.left = false;
+        }
+    }
+}
+
 /// Takes the open thread off the stack and keeps it for the place in the main column, or
 /// forgets the one kept for it when none is open. Leaves only Home on the stack. Changes
 /// nothing kept while the place is not on the stack (Home, Settings or a tab took it).
@@ -338,6 +364,7 @@ pub(super) fn arrive(st: &mut State, to: Option<Spot>) {
         return;
     };
     if let Screen::Thread(t) = &mut screen {
+        thread::reconcile_kept_send(st, t);
         thread::keep::to_newest(t);
         st.places.scroll = Some((t.uid(), thread::keep::rewind(t)));
     }
