@@ -920,6 +920,28 @@ mod tests {
     }
 
     #[test]
+    fn yielding_merge_turn_keeps_first_wait_place() {
+        let (store, _) = store();
+        let repo = "example/widgets";
+        let holder = ticket(&store, "holder", &[]).id;
+        let first = ticket(&store, "first", &[]).id;
+        let other = ticket(&store, "other", &[]).id;
+        let later = ticket(&store, "later", &[]).id;
+        assert_eq!(store.take_merge_lock(repo, holder, "h", LEASE).unwrap(), None);
+        assert_eq!(store.take_merge_lock(repo, first, "f", LEASE).unwrap(), Some(holder));
+        store.release_merge_lock(repo, holder, "h").unwrap();
+        assert_eq!(store.take_merge_lock(repo, first, "f", LEASE).unwrap(), None);
+        // The first ticket yields because its check cannot get a slot.
+        store.release_merge_lock(repo, first, "f").unwrap();
+        assert_eq!(store.take_merge_lock(repo, other, "o", LEASE).unwrap(), None);
+        assert_eq!(store.take_merge_lock(repo, later, "l", LEASE).unwrap(), Some(other));
+        assert_eq!(store.take_merge_lock(repo, first, "f", LEASE).unwrap(), Some(other));
+        // The other ticket merges and moves main; first still arrived earlier.
+        store.release_merge_lock(repo, other, "o").unwrap();
+        assert_eq!(store.take_merge_lock(repo, later, "l", LEASE).unwrap(), Some(first));
+    }
+
+    #[test]
     fn longest_merge_lock_waiter_goes_before_a_later_caller() {
         let (store, clock) = store();
         let holder = ticket(&store, "holder", &[]).id;
