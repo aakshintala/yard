@@ -130,6 +130,8 @@ impl BuildSlots {
             began: taken.monotonic().saturating_sub(age),
             asked: true,
             stops: stops.unwrap_or(0),
+            granted: false,
+            left_merge: 0,
         };
         taken.tickets.insert(ticket, place);
     }
