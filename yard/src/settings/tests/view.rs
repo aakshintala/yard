@@ -102,6 +102,7 @@ fn every_operating_key_names_its_input_with_its_bound() {
         ("merge_lock_lease_secs", int(60, Some(600), "seconds")),
         ("store.wait_days", int(1, Some(90), "days")),
         ("store.github_call_days", int(1, None, "days")),
+        ("started_limit", int(1, None, "count")),
         ("dispatch_stop_after", int(2, Some(50), "count")),
         (
             "console.file_max_bytes",

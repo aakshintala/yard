@@ -17,7 +17,7 @@ use super::step::{ParkReport, Step};
 use crate::ports::git::Worktree;
 use crate::ports::github::RunAttempt;
 use crate::ports::job_runner::{Description, Diagnosis, JobKind};
-use crate::store::{Cause, Causes, EventRow, ReviewKind};
+use crate::ticket_state::values::{Cause, Causes, EventRow, ReviewKind};
 use crate::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, ReviewId, TicketId, Tier};
 
 /// A step that finishes appends `<step>.done`. A name this build does not know
@@ -1963,7 +1963,7 @@ fn ci() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conductor::{ParkReason, Step};
+    use crate::ticket_state::step::{ParkReason, Step};
     use crate::types::Timestamp;
 
     fn row(name: &str, payload: Value) -> EventRow {

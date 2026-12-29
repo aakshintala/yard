@@ -19,12 +19,12 @@ mod plan_placed;
 mod round_limit;
 mod rounds;
 mod surveyor;
-use crate::conductor::measure::Full;
-use crate::conductor::pipeline::Pipeline;
 use crate::ports::git::Worktree;
 use crate::ports::github::{Check, Mergeable, PrWait};
 use crate::ports::job_runner::{Diagnosis, JobKind};
 use crate::store::{Cause, ReviewKind};
+use crate::ticket_state::measure::Full;
+use crate::ticket_state::pipeline::Pipeline;
 use crate::types::{JobId, PrNumber, ReviewId, TicketId, Tier};
 
 fn sha(text: &str) -> CommitSha {
