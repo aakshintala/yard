@@ -5,13 +5,13 @@
 use super::*;
 use crate::ports::clock::fake::FakeClock;
 
-const HELD: &str = "example/widgets";
-const OTHER: &str = "example/other";
+pub(super) const HELD: &str = "example/widgets";
+pub(super) const OTHER: &str = "example/other";
 
 /// Passes that hold their lane until the test opens them, so a tick's
 /// starts stay running.
 #[derive(Default)]
-struct Gate {
+pub(super) struct Gate {
     /// Whether every host's harness refuses a step (a gap in the fit).
     gap: std::sync::atomic::AtomicBool,
     open: std::sync::Mutex<BTreeSet<TicketId>>,
@@ -19,7 +19,7 @@ struct Gate {
 }
 
 impl Gate {
-    fn open(&self, id: TicketId) {
+    pub(super) fn open(&self, id: TicketId) {
         self.open.lock().unwrap().insert(id);
         self.moved.notify_all();
     }
@@ -69,17 +69,17 @@ impl Lanes for Gate {
     }
 }
 
-struct Rig {
-    store: Store,
-    shared: Arc<Shared>,
-    gate: Arc<Gate>,
-    dispatcher: Dispatcher,
-    _dir: TempDir,
+pub(super) struct Rig {
+    pub(super) store: Store,
+    pub(super) shared: Arc<Shared>,
+    pub(super) gate: Arc<Gate>,
+    pub(super) dispatcher: Dispatcher,
+    pub(super) _dir: TempDir,
 }
 
 /// The service host with 2 lanes, `held` of them held for `example/widgets`,
 /// and a second repo, `example/other`, with no hold.
-fn rig(name: &str, held: u32, edit: impl FnOnce(&mut Config)) -> Rig {
+pub(super) fn rig(name: &str, held: u32, edit: impl FnOnce(&mut Config)) -> Rig {
     let (config, dir) = config(name);
     let mut config = one_build_entry(config, 2);
     let host = config.service.host.clone();
@@ -110,14 +110,14 @@ fn rig(name: &str, held: u32, edit: impl FnOnce(&mut Config)) -> Rig {
 }
 
 impl Rig {
-    fn ticket_of(&self, title: &str, repo: &str) -> TicketId {
+    pub(super) fn ticket_of(&self, title: &str, repo: &str) -> TicketId {
         let mut new = new_ticket(title, &[]);
         new.repo = repo.to_string();
         self.store.new_ticket(&new).unwrap().id
     }
 
     /// Let `id`'s pass end and wait until its lane is free again.
-    fn finish(&self, id: TicketId) {
+    pub(super) fn finish(&self, id: TicketId) {
         self.gate.open(id);
         for _ in 0..2000 {
             if !self.shared.lock().running.contains(&id) {

@@ -31,8 +31,7 @@ pub struct GithubCall {
     /// `granted`, `refused`, `unconfigured` or `github_error`. `None` on a
     /// row for one HTTP request.
     pub outcome: Option<String>,
-    /// The part of yard that read one pull request; `None` for every other
-    /// request.
+    /// The part of yard that made the request, when named.
     pub caller: Option<String>,
 }
 
@@ -44,6 +43,15 @@ pub(crate) struct GithubAllowance {
     /// Unix seconds, as GitHub reports it.
     pub(crate) reset: i64,
     pub(crate) window: i64,
+}
+
+/// Counts for one caller or ticket over all routes in the last hour.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct GithubUsageCount {
+    pub(crate) name: Option<String>,
+    pub(crate) charged: i64,
+    pub(crate) unchanged: i64,
+    pub(crate) unanswered: i64,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -98,6 +106,35 @@ impl Store {
                 limit: row.get(2)?,
                 reset: row.get(3)?,
                 window: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Last-hour request counts across all routes; unanswered calls are not
+    /// assumed to have spent an allowance.
+    pub(crate) fn github_usage_counts(
+        &self,
+        by_ticket: bool,
+    ) -> Result<Vec<GithubUsageCount>, StoreError> {
+        let group = if by_ticket {
+            "CAST(ticket AS TEXT)"
+        } else {
+            "caller"
+        };
+        let sql = format!(
+            "SELECT {group}, SUM(status IS NOT NULL AND status != 304),
+            COALESCE(SUM(status = 304), 0), SUM(status IS NULL) FROM github_calls
+            WHERE at >= ?1 AND method != 'gh-token' GROUP BY {group}
+            ORDER BY 2 DESC, 3 DESC, 1"
+        );
+        let mut statement = self.conn.prepare(&sql)?;
+        let rows = statement.query_map([self.now().0 - 3_600_000], |row| {
+            Ok(GithubUsageCount {
+                name: row.get(0)?,
+                charged: row.get(1)?,
+                unchanged: row.get(2)?,
+                unanswered: row.get(3)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -261,6 +298,57 @@ mod tests {
         assert!(
             big_steps * 5 <= small_steps.max(1) * 6,
             "SQL steps: {small_steps}k vs {big_steps}k"
+        );
+    }
+
+    #[test]
+    fn usage_counts_exclude_old_calls_and_handouts_and_order_groups() {
+        let (store, clock) = store();
+        let mut old = call("/old", Some(200));
+        old.caller = Some("old".into());
+        old.ticket = Some(TicketId(99));
+        store.record_github_call(&old).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let mut boundary = call("/boundary", Some(304));
+        boundary.caller = Some("beta".into());
+        boundary.ticket = Some(TicketId(2));
+        store.record_github_call(&boundary).unwrap();
+        clock.advance(Duration::from_secs(3600));
+        for (caller, ticket, status) in [
+            ("beta", 2, Some(200)),
+            ("alpha", 1, Some(200)),
+            ("alpha", 1, Some(200)),
+            ("gamma", 3, Some(200)),
+            ("gamma", 3, Some(304)),
+            ("aardvark", 4, Some(200)),
+        ] {
+            let mut request = call("/new", status);
+            request.caller = Some(caller.into());
+            request.ticket = Some(TicketId(ticket));
+            store.record_github_call(&request).unwrap();
+        }
+        let mut handout = call("/token", Some(200));
+        handout.method = "gh-token".into();
+        handout.caller = Some("handout".into());
+        handout.ticket = Some(TicketId(88));
+        store.record_github_call(&handout).unwrap();
+        assert_eq!(
+            serde_json::to_value(store.github_usage_counts(false).unwrap()).unwrap(),
+            serde_json::json!([
+                {"name":"alpha", "charged":2, "unchanged":0, "unanswered":0},
+                {"name":"beta", "charged":1, "unchanged":1, "unanswered":0},
+                {"name":"gamma", "charged":1, "unchanged":1, "unanswered":0},
+                {"name":"aardvark", "charged":1, "unchanged":0, "unanswered":0}
+            ])
+        );
+        assert_eq!(
+            serde_json::to_value(store.github_usage_counts(true).unwrap()).unwrap(),
+            serde_json::json!([
+                {"name":"1", "charged":2, "unchanged":0, "unanswered":0},
+                {"name":"2", "charged":1, "unchanged":1, "unanswered":0},
+                {"name":"3", "charged":1, "unchanged":1, "unanswered":0},
+                {"name":"4", "charged":1, "unchanged":0, "unanswered":0}
+            ])
         );
     }
 

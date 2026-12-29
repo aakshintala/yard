@@ -39,7 +39,10 @@ mod standup_tests;
 pub(crate) use nav::nav;
 pub(crate) use needs_you::{needs_you, needs_you_count};
 use needs_you::{needs_you_with, owner_parks};
-use show::{answers, ci_failed, pointer, post_json, question_json, thread_summary, topic_rows};
+use show::{
+    answers, ci_failed, pointer, post_json, question_json, thread_summary, thread_summary_with,
+    topic_rows,
+};
 
 /// Closed topics to a page of `GET /api/topics`.
 pub(crate) const PAGE: usize = 20;
@@ -127,10 +130,6 @@ fn replies_shown(topic: &Topic) -> usize {
 }
 
 /// The topic summary: the shape needs-you and the lists share.
-fn summary(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
-    summary_with(store, topic, None)
-}
-
 fn summary_with(
     store: &Store,
     topic: &Topic,

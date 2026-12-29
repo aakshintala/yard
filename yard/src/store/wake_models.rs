@@ -52,7 +52,9 @@ impl Store {
         let before = self
             .owner_wake
             .replace(self.owner_wake.get() || self.owners_own(post)?);
+        let post_before = self.post_wake.replace(true);
         let out = queueing();
+        self.post_wake.set(post_before);
         self.owner_wake.set(before);
         out
     }

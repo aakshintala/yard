@@ -3,7 +3,7 @@
 
 use super::{Early, Home, Lists, Read, TITLE_GONE, find, open_needs};
 use crate::client::ReadError;
-use crate::client::inbox::{self, Unread};
+use crate::client::inbox;
 use crate::client::nav;
 use crate::client::needs_you::{self, NeedsYou};
 use crate::ui::{State, channel, mark, needs};
@@ -175,6 +175,7 @@ pub(in crate::ui) fn tick_nav(st: &mut State) -> bool {
 /// that must answer, and gives the tickets count; Needs you keeps what it showed when its read
 /// fails.
 fn reread(st: &mut State) {
+    st.last.start_recent_inbox();
     let (next, clock) = (st.attempt + 1, st.clock);
     let Some(home) = find(st) else {
         return;
@@ -197,6 +198,7 @@ fn reread(st: &mut State) {
             nav,
             needs: None,
             unread: None,
+            unread_needs: None,
         })
     };
     crate::ui::read(st, origin, get, |st, _, answer| {
@@ -241,11 +243,15 @@ fn reread(st: &mut State) {
                 let early = std::mem::take(&mut home.early);
                 let needs_answered = early.needs.is_some();
                 lists.needs = early.needs.flatten();
-                lists.unread = early.unread.flatten();
+                if let Some(inbox) = early.unread.flatten() {
+                    lists.unread = Some(inbox.unread);
+                    lists.unread_needs = Some(inbox.needs);
+                }
                 if let Read::Ready(last) = &home.read {
                     lists.needs = lists.needs.or_else(|| last.needs.clone());
                     lists.tickets = lists.tickets.or(last.tickets);
                     lists.unread = lists.unread.or_else(|| last.unread.clone());
+                    lists.unread_needs = lists.unread_needs.or_else(|| last.unread_needs.clone());
                 }
                 let count = crate::ui::mac::count(&lists.nav);
                 let landed = lists.nav.clone();
@@ -256,6 +262,7 @@ fn reread(st: &mut State) {
                 } else if needs_answered {
                     home.want_inbox = false;
                 }
+                super::super::recent::sync_inbox(st);
                 channel::nav_landed(st);
                 crate::ui::thread::nav_landed(st, &origin, &landed);
                 crate::ui::mac::badge(st, count);
@@ -286,7 +293,7 @@ fn reread(st: &mut State) {
     crate::ui::part(
         st,
         origin,
-        |f, o| inbox::get(f, o).map(|i| i.unread),
+        inbox::get,
         unread_landed,
     );
 }
@@ -321,7 +328,8 @@ fn needs_landed(st: &mut State, got: Option<NeedsYou>) {
 }
 
 /// Inbox's Unread read of this pass landed.
-fn unread_landed(st: &mut State, got: Option<Vec<Unread>>) {
+fn unread_landed(st: &mut State, got: Option<inbox::Inbox>) {
+    if got.is_some() { st.last.finish_recent_inbox(); }
     let Some(home) = find(st) else { return };
     home.unread_pending = false;
     finish_pull(home);
@@ -329,9 +337,11 @@ fn unread_landed(st: &mut State, got: Option<Vec<Unread>>) {
         home.early.unread = Some(got);
         return;
     };
-    if got.is_some() {
-        lists.unread = got;
+    if let Some(inbox) = got {
+        lists.unread = Some(inbox.unread);
+        lists.unread_needs = Some(inbox.needs);
     }
+    super::super::recent::sync_inbox(st);
     land_needs(st);
 }
 

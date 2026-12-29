@@ -71,6 +71,9 @@ pub(crate) mod signed_answer;
 #[cfg(debug_assertions)]
 #[path = "restarts/stopping.rs"]
 mod stopping;
+#[cfg(debug_assertions)]
+#[path = "restarts/waits.rs"]
+mod waits;
 #[path = "restarts/worker.rs"]
 pub(crate) mod worker;
 #[path = "restarts/worker_cases.rs"]

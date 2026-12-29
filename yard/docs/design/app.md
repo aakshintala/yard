@@ -57,6 +57,20 @@ The app's own flags sit beside Rune's `--text-scale`; `app/src/flags.rs` reads t
 
 `scrolling` opens the listed channel with the most open threads, waits for its list to be laid out and its threads read, and glides it from its foot to its top and back every 5 seconds; a trip turns round only once every older page is read and the list is at its top. When that list is no taller than its view, it tries the next channel, longest first. When none is taller than its view, so no channel scrolls, it prints `yard-app: measuring scrolling: unavailable, no list scrolls` and exits 3 without measuring (D-763-2). The live step-4 run is t-826's (D-763-1).
 
+## How a channel draws its list
+
+A channel, a role's page and a Direct conversation build and lay out only the rows near the screen, however many are loaded (t-2224), through Rune's virtualised list, which takes rows of differing heights and stays at the foot. A row is a day line, a thread's entry or a message.
+
+- A jump (the unread pill's step, a link to a post, the place a page was left) names its row, built or not, and scrolls to it.
+- An older page lands above with what is on screen unmoved.
+- Only a row that is built and on screen is read: an entry after its second there, a Direct conversation's newest post once it is in view.
+- Tab and Shift-Tab go on from row to row through every loaded thread.
+- The accessibility tree holds the built rows and some beyond the screen. A VoiceOver swipe moves to the next of them, and Rune scrolls what VoiceOver focuses into view, which builds the rows after it; a page scroll builds them too. UNVERIFIED on a device: a test covers the swipe with those same requests, without VoiceOver itself.
+
+Rejected: a plain column of every loaded row, whose cost per redraw grew with each page read; a list of our own.
+
+The thread view does not use it: it draws only the last 100 posts at first.
+
 ## Thread and post controls
 
 What each control does is `console-api.md`'s: The thread's bar, A post's actions and Quoting a part of a post. This section says how the app reaches them on each platform. The swipe's tray is Rune's `SwipeRow`, the long press and right click its context menu, and the post's menu Rune's `Menu`. The app builds only the swipe's gesture, below, since Rune's commits only past a share of the row's width.
@@ -370,6 +384,12 @@ At first launch the app shows one field: the console's address.
 - The typed address: the field shows these lines and no others: "Type the console's address", "The address must start with https", "That is not an address", "Could not reach Yard at <origin>", "That address did not answer as Yard" and "Could not save the address".
 - On a later launch Home opens at once. When its read fails it shows "Try again" and "Change address". A kept address is replaced only by one that passes. "Change address" is also at the foot of Settings.
 
+## Writes during an update
+
+The app implements console-api.md's update-refusal rule (t-2412): it keeps the submitted request, leaves its send control busy, and shows the updating line over the window until the write finishes. More than one waiting write shares the line; finishing one does not hide it while another waits. The waiting work runs off the UI thread, so the app stays usable, and navigating away does not send another copy. A signed write asks for a fresh one-use challenge on each retry, since an update can outlast a challenge.
+
+Closing the app stops the retry. Reply and new-post drafts, attached files and question notes stay in the app's settings as before; submitted form values are kept there too until accepted. Relaunching restores the text as a draft, not an automatic send. A reply whose outcome is unknown still reads back before Send is offered. If an answer no longer fits when the update ends, its ordinary refusal shows, with no more automatic attempts. This adds no retry to the break-glass browser pages (D-2412-1).
+
 ## Sign-in
 
 The app signs in with the passkey the console already holds. Every read wants a reader, as on the page (`console-api.md`, "Every read wants a reader"): every request to the console carries the kept session's token, and a read that answers 401 `sign_in` opens the sheet below, as a write does. A 403 `forbidden` opens none.
@@ -592,7 +612,7 @@ The Unread heading has "Mark all read" at its right, the words a channel uses, a
 - The rows go when the console takes the write, except one that has since had a later post. Needs you is unchanged.
 - A write that fails leaves the rows and shows the error under the heading. A second press while one is in flight sends nothing.
 
-The Unread row and Recent's row share one layout. From 900 points wide, on the Mac, a row has 18 points above and below its press row and 6 points between its lines; below 900 points it keeps 12 and 2. Recent's list is at most 1000 points wide and centred in its card, dividers and "Show older" included; its scroll area stays the full width. On Recent a read row's preview is `text_muted` at every width, and an unread row's stays `text_base`; the name is `text_base` on both.
+The Unread row and Recent's row share one layout. Recent also offers All and Unread filters while Inbox remains available. Its Unread filter combines the Inbox unread threads with unread or marked Needs you threads, once each in newest-post order; its count and "All read." empty state describe that combined list. Mark all read on either filter uses the Inbox write and leaves Needs you threads untouched. Pulling refreshes both Home's combined read and Recent, and Back keeps the filter and scroll position. From 900 points wide, on the Mac, a row has 18 points above and below its press row and 6 points between its lines; below 900 points it keeps 12 and 2. Recent's list is at most 1000 points wide and centred in its card, dividers and "Show older" included; its scroll area stays the full width. On Recent a read row's preview is `text_muted` at every width, and an unread row's stays `text_base`; the name is `text_base` on both.
 
 ## The ticket a thread is about
 

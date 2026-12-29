@@ -183,7 +183,7 @@ fn a_host_check_waits_for_its_named_ci_check() {
     let retakes = Cell::new(0);
     let retake = || {
         retakes.set(retakes.get() + 1);
-        Ok(())
+        Ok(true)
     };
     conductor.retake = Some(&retake);
     assert_eq!(
@@ -388,7 +388,7 @@ fn a_pass_takes_its_lane_back_before_work_and_not_to_read_pending_checks() {
     let calls = std::cell::RefCell::new(Vec::new());
     let retake = || {
         calls.borrow_mut().push((mac.reached.get(), fixes()));
-        Ok(())
+        Ok(true)
     };
     let mut conductor = checked_on(&world, &mac, "test-host");
     conductor.retake = Some(&retake);
@@ -804,7 +804,7 @@ fn a_second_host_check_failure_after_a_fix_moves_the_fix_round_to_the_mac() {
         if failed && !stopped.replace(true) {
             return Err(StoreError::NoTicket(ticket));
         }
-        Ok(())
+        Ok(true)
     };
     conductor.retake = Some(&retake);
     assert!(conductor.run(ticket).is_err());
