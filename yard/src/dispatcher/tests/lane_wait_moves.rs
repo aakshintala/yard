@@ -86,6 +86,77 @@ fn failed_over_cap_write_does_not_strand_a_waiter() {
     );
 }
 
+#[test]
+fn failed_over_cap_write_releases_a_review_worker_slot() {
+    let rig = rig("over-cap-review-write-fails", |config| {
+        let host = config.hosts.get_mut(&config.service.host).unwrap();
+        host.lanes = 2;
+        host.builds = 1;
+    });
+    rig.store
+        .set_caps(
+            &rig.from,
+            crate::store::Caps {
+                lanes: 1,
+                builds: 1,
+            },
+        )
+        .unwrap();
+    let review_slots = rig.shared.slots(crate::store::REVIEW_WORKER);
+    review_slots.set_cap(1);
+    rig.filler(&rig.from);
+    let id = ticket(&rig.store, "review slot waiter", &[]).id;
+    rig.store
+        .set_priority(id, crate::types::Priority::Urgent, "chief", Some("urgent"))
+        .unwrap();
+    rig.store
+        .append_event(id, "placed", &json!({"host": rig.from}))
+        .unwrap();
+    let who = holder(&rig.from);
+    let lease = Duration::from_secs(3600);
+    rig.store.claim(id, &who, lease).unwrap();
+    let run = rig.store.start_run(id, &rig.from).unwrap();
+    let job = rig.store.new_job(run, id, JobKind::Review).unwrap();
+    rig.store
+        .order_review(&job.key, &crate::types::CommitSha("head".into()))
+        .unwrap();
+    rig.store.record_slot_wait(id, &job.key, "full").unwrap();
+    rig.store
+        .begin_slot_wait(crate::store::Held {
+            ticket: id,
+            holder: &who,
+            lease,
+        })
+        .unwrap();
+    let db = rusqlite::Connection::open(&rig.dispatcher.config.database).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_over_cap BEFORE INSERT ON events WHEN NEW.name = 'lane.over_cap' BEGIN SELECT RAISE(ABORT, 'injected over-cap write failure'); END;").unwrap();
+    let attempt = || {
+        admit(
+            &rig.store,
+            &rig.dispatcher.config,
+            &*rig.lanes,
+            &rig.shared,
+            id,
+            None,
+            &mut Default::default(),
+        )
+    };
+    let error = attempt().unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("injected over-cap write failure")
+    );
+    assert!(!rig.shared.lock().running.contains(&id));
+    assert!(
+        review_slots.kept().is_none(),
+        "failed admission must release the review worker's slot"
+    );
+    db.execute_batch("DROP TRIGGER fail_over_cap;").unwrap();
+    assert_eq!(attempt().unwrap().unwrap(), rig.from);
+    assert_eq!(review_slots.kept().map(|(ticket, _)| ticket), Some(id));
+}
+
 pub(super) type OnPass = Box<dyn Fn(TicketId, &str, &Shared, &Store) + Send>;
 
 /// Each pass claims its ticket on the host it runs on, as the conductor's
