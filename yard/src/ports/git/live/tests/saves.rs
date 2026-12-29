@@ -77,10 +77,126 @@ fn a_saved_head_goes_to_its_branch_and_a_branch_past_it_is_refused() {
 fn a_kept_save_already_on_the_branch_needs_no_wip_ref() {
     let sandbox = Sandbox::new();
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
-    sandbox.write(&worktree.path, ".github/workflows/check.yml", "name: check\n");
-    let saved = sandbox.git.keep_refused_save(REPO, TICKET, &worktree).unwrap();
-    sandbox.run(&worktree.path, &["push", "origin", &format!("{}:refs/heads/fix/out", saved.0)]);
-    assert!(!sandbox.git.push_saved(REPO, TICKET, &saved, "fix/out").unwrap());
+    sandbox.write(
+        &worktree.path,
+        ".github/workflows/check.yml",
+        "name: check\n",
+    );
+    let saved = sandbox
+        .git
+        .keep_refused_save(REPO, TICKET, &worktree)
+        .unwrap();
+    sandbox.run(
+        &worktree.path,
+        &["push", "origin", &format!("{}:refs/heads/fix/out", saved.0)],
+    );
+    assert!(
+        !sandbox
+            .git
+            .push_saved(REPO, TICKET, &saved, "fix/out")
+            .unwrap()
+    );
+}
+
+/// A kept save is refused before the remote branch is created; after a
+/// grant holder pushes that exact commit it can be handed back unchanged.
+#[test]
+fn a_kept_workflow_save_names_the_manual_push_before_writing() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(
+        &worktree.path,
+        ".github/workflows/check.yml",
+        "name: check\n",
+    );
+    let saved = sandbox
+        .git
+        .keep_refused_save(REPO, TICKET, &worktree)
+        .unwrap();
+    let error = sandbox
+        .git
+        .push_saved(REPO, TICKET, &saved, "fix/out")
+        .unwrap_err()
+        .to_string();
+    for expected in [
+        TICKET.to_string(),
+        saved.0.clone(),
+        "fix/out".into(),
+        ".github/workflows/check.yml".into(),
+        "holder of the workflows grant, else the owner".into(),
+        "unforced".into(),
+    ] {
+        assert!(error.contains(&expected), "{error}");
+    }
+    let remote = sandbox.root.join("remote.git");
+    assert!(
+        sandbox
+            .run(&remote, &["for-each-ref", "refs/heads/fix/out"])
+            .is_empty()
+    );
+    sandbox.run(
+        &worktree.path,
+        &["push", "origin", &format!("{}:refs/heads/fix/out", saved.0)],
+    );
+    assert!(
+        !sandbox
+            .git
+            .push_saved(REPO, TICKET, &saved, "fix/out")
+            .unwrap()
+    );
+}
+
+/// A stale wip ref must never replace the newest kept work. Workflows
+/// already on the destination branch (or inherited from main) need no grant.
+#[test]
+fn a_kept_save_with_no_workflow_change_left_uses_the_kept_ref_not_stale_wip() {
+    for (workflow_on_branch, stale_wip) in
+        [(false, false), (true, false), (false, true), (true, true)]
+    {
+        let sandbox = Sandbox::new();
+        if !workflow_on_branch {
+            sandbox.push_to_main("workflow", ".github/workflows/check.yml", "name: check\n");
+        }
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let stale = stale_wip.then(|| sandbox.git.save_wip(&worktree).unwrap());
+        if workflow_on_branch {
+            sandbox.write(
+                &worktree.path,
+                ".github/workflows/check.yml",
+                "name: check\n",
+            );
+            sandbox.git.commit(&worktree, "t-7: workflow").unwrap();
+            sandbox.run(
+                &worktree.path,
+                &["push", "origin", "HEAD:refs/heads/fix/out"],
+            );
+        }
+        sandbox.write(&worktree.path, "new-work", "latest work\n");
+        let saved = sandbox
+            .git
+            .keep_refused_save(REPO, TICKET, &worktree)
+            .unwrap();
+        assert_ne!(Some(&saved), stale.as_ref());
+        assert!(
+            sandbox
+                .git
+                .push_saved(REPO, TICKET, &saved, "fix/out")
+                .unwrap()
+        );
+        assert_eq!(sandbox.remote_head("fix/out"), saved.0);
+        if let Some(stale) = stale {
+            assert_eq!(sandbox.remote_head("refs/yard/wip/yard/t-7"), stale.0);
+        } else {
+            assert!(
+                sandbox
+                    .run(
+                        &sandbox.root.join("remote.git"),
+                        &["for-each-ref", "refs/yard/wip/"]
+                    )
+                    .is_empty()
+            );
+        }
+    }
 }
 
 /// A dirty worktree's save is one commit on the head holding its files,
