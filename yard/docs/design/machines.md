@@ -1,6 +1,6 @@
 # Design: how yard uses a rented machine
 
-Status: design. Nothing here is built. Written against `cae4c95de964`. The services were checked against their public documentation on 2026-12-24. A boat.dev trial ran on 2026-12-24 and ended early on 2026-12-25, when rented machines were dropped.
+Status: design. The isolated check-machine rental port, fake and boat.dev adapter are built; rented lane hosts and their orchestration are not. Written against `cae4c95de964`. The services were checked against their public documentation on 2026-12-24. A boat.dev trial ran on 2026-12-24 and ended early on 2026-12-25, when rented machines were dropped.
 
 Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The rented machines design is not planned.
 
@@ -29,6 +29,12 @@ Words used here:
 | Adapter | The code that implements the operations for one service |
 
 One rule decides most of what follows, as in code-hosts.md: **the service reports facts, and yard judges them.** Whether a machine is idle, dead, over its limit or worth waking are yard's rules, written once. No adapter answers any of them.
+
+## Check machines
+
+A check machine is a smaller rental: it has no yard worker, private network, Yard, GitHub or AI key. Its isolated `Rental` port and boat.dev adapter do not send checks or contact the service on their own. Settings and a check scheduler are separate work. Create uses a unique label, reads every page before sending, adopts the one match and refuses multiple matches. The caller serializes creates for a label. It sends an idempotency key and requires disk retention, no account environment and no monitoring. There is no `machine_ops` table for check machines.
+
+The port reads machine state and costs, starts, stops and sets an absolute deadline, runs commands synchronously or detached, polls and stops detached commands and reads files. A missing answer to a command start does not mean the command failed to start. Unknown service states stay unknown. Deadlines are converted to the service's remaining seconds at the call; a repeated absolute deadline must not extend the machine's life. The key is read from its file for each request and is not logged or returned in an error. Check-machine pricing uses the service's current default rate and size multipliers; a missing rate stays missing. Real-service behaviour and the trial's timings remain unverified by these local-server tests.
 
 ## Weak points
 

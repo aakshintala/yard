@@ -1,18 +1,62 @@
-setting "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+section "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
-- "jobs.job_timeout_secs" 68 14 306 21 bg=#e0e0e0 ink=#202020
-setting-value "" 16 64 194 28 bg=#e0e0e0 ink=#202020
-- "7200" 24 70 178 16 bg=#e0e0e0 ink=#202020 label="Value"
-setting-unit "seconds" 218 68 52 20 bg=#e0e0e0 ink=#606060
-setting-less "" 278 56 44 44 bg=#e0e0e0 ink=#202020 label="Less"
-setting-more "" 330 56 44 44 bg=#e0e0e0 ink=#202020 label="More"
-setting-bound "60 to 86400" 16 108 358 12 bg=#e0e0e0 ink=#606060
-setting-why "" 16 128 358 28 bg=#e0e0e0 ink=#808080
-setting-set "" 16 164 44 24 bg=#e0e0e0 ink=#202020 label="Set"
-- "Set" 28 166 20 20 bg=#e0e0e0 ink=#202020
-setting-clear "" 68 164 119 24 bg=#e0e0e0 ink=#202020 label="Use the default"
-- "Use the default" 80 166 95 20 bg=#e0e0e0 ink=#202020
-- "Default 3600" 16 196 358 12 bg=#e0e0e0 ink=#606060
+- "Limits and timeouts" 68 14 306 21 bg=#e0e0e0 ink=#202020
+- "jobs" 0 56 390 42 bg=#e0e0e0 ink=#202020
+- "job_timeout_secs" 32 108 326 20 bg=#e0e0e0 ink=#202020
+- "Default 3600 seconds. Set by owner: the big builds run long this week" 32 132 326 24 bg=#e0e0e0 ink=#606060
+- "7200" 40 178 56 16 bg=#e0e0e0 ink=#202020 label="Value of jobs.job_timeout_secs"
+- "seconds" 112 176 52 20 bg=#e0e0e0 ink=#606060
+- "60 to 86400" 32 216 326 12 bg=#e0e0e0 ink=#606060
+- "Set" 44 274 20 20 bg=#e0e0e0 ink=#202020
+- "Cancel" 96 274 43 20 bg=#e0e0e0 ink=#202020
+- "Use the default" 172 274 95 20 bg=#e0e0e0 ink=#202020
+- "waits" 0 306 390 42 bg=#e0e0e0 ink=#202020
+- "ci_minutes" 32 370 326 20 bg=#e0e0e0 ink=#202020
+- "30" 40 424 56 16 bg=#e0e0e0 ink=#202020 label="Value of waits.ci_minutes"
+- "minutes" 112 422 48 20 bg=#e0e0e0 ink=#606060
+- "alerts" 0 464 390 42 bg=#e0e0e0 ink=#202020
+- "host" 32 516 298 20 bg=#e0e0e0 ink=#202020
+- "switchyard" 32 540 298 12 bg=#e0e0e0 ink=#606060
+- "store" 0 562 390 42 bg=#e0e0e0 ink=#202020
+- "wait_days" 32 626 326 20 bg=#e0e0e0 ink=#202020
+- "90" 40 680 56 16 bg=#e0e0e0 ink=#202020 label="Value of store.wait_days"
+- "days" 112 678 29 20 bg=#e0e0e0 ink=#606060
+- "limits" 0 720 390 42 bg=#e0e0e0 ink=#202020
+- "pass_errors" 32 784 326 20 under the bar
+- "3" 40 838 56 16 under the bar label="Value of limits.pass_errors"
+- "saved_work_days" 32 901 326 20 empty
+- "30" 40 955 56 16 empty label="Value of limits.saved_work_days"
+- "days" 112 953 29 20 empty
+- "git_timeout_secs" 32 1018 326 20 empty
+- "600" 40 1072 56 16 empty label="Value of limits.git_timeout_secs"
+- "seconds" 112 1070 52 20 empty
+- "github_timeout_secs" 32 1135 326 20 empty
+- "30" 40 1189 56 16 empty label="Value of limits.github_timeout_secs"
+- "seconds" 112 1187 52 20 empty
+- "console" 0 1229 390 42 empty
+- "file_max_bytes" 32 1293 326 20 empty
+- "9.54" 40 1339 56 16 empty label="Value of console.file_max_bytes"
+- "MB" 138 1371 20 20 empty
+- "files_max_total_bytes" 32 1426 326 20 empty
+- "4.66" 40 1472 56 16 empty label="Value of console.files_max_total_bytes"
+- "GB" 139 1504 18 20 empty
+- "file_kinds" 32 1547 298 20 empty
+- "png, jpeg, webp, gif, pdf, html, svg, markdown, csv, json, text" 32 1571 298 24 empty
+- "silent_minutes" 32 1628 326 20 empty
+- "120" 40 1682 56 16 empty label="Value of console.silent_minutes"
+- "minutes" 112 1680 48 20 empty
+- "yardd_replies_to" 32 1745 326 20 empty
+- "surveyor" 121 1787 55 20 empty
+- "workflow_diff_max_lines" 32 1842 326 20 empty
+- "200" 40 1896 56 16 empty label="Value of console.workflow_diff_max_lines"
+- "service" 0 1936 390 42 empty
+- "lane_wait_move_secs" 32 2000 326 20 empty
+- "1800" 40 2054 56 16 empty label="Value of service.lane_wait_move_secs"
+- "seconds" 112 2052 52 20 empty
+- "Other" 0 2094 390 42 empty
+- "merge_lock_lease_secs" 32 2158 326 20 empty
+- "60" 40 2212 56 16 empty label="Value of merge_lock_lease_secs"
+- "seconds" 112 2210 52 20 empty
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 72 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 36 813 31 12 bg=#e0e0e0 ink=#2080e0
