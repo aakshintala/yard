@@ -120,18 +120,16 @@ pub(crate) enum ColumnKind {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)]
 pub(crate) struct Column {
-    id: String,
-    title: String,
-    kind: Option<ColumnKind>,
-    width: Option<f64>,
-    format: Option<Format>,
+    pub id: String,
+    pub title: String,
+    pub kind: Option<ColumnKind>,
+    pub width: Option<f64>,
+    pub format: Option<Format>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
-#[allow(dead_code)]
 pub(crate) enum Cell {
     String(String),
     Number(f64),
@@ -157,20 +155,18 @@ pub(crate) struct Event {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)]
 pub(crate) struct Node {
-    id: String,
-    title: String,
-    subtitle: Option<String>,
+    pub id: String,
+    pub title: String,
+    pub subtitle: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)]
 pub(crate) struct Edge {
-    from: String,
-    to: String,
-    label: Option<String>,
+    pub from: String,
+    pub to: String,
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -225,10 +221,8 @@ pub(crate) enum Part {
         columns: Vec<Column>,
         rows: Option<Vec<Row>>,
         from: Option<TableFrom>,
-        #[allow(dead_code)]
         search: Option<bool>,
         filters: Option<Vec<String>>,
-        #[allow(dead_code)]
         sort: Option<bool>,
         group: Option<String>,
         totals: Option<Vec<String>>,

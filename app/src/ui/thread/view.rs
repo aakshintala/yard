@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::ui::Fit as _;
-use rune::{Align, El, LocalTime, ScrollSpec, col, el, row, text};
+use rune::{El, LocalTime, ScrollSpec, col, el, row, text};
 use rune_kit::markdown::{Case, Dialect, Highlight};
 use rune_kit::search::Fold;
 use rune_kit::{Button, ButtonVariant, Kit};
@@ -225,16 +225,8 @@ pub(in crate::ui) fn tick_mark(t: &Thread, p: &Post, k: &Kit) -> El {
 /// One post: the writer's mark, name and time over the text, or the text alone when it follows
 /// the same writer within five minutes.
 fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
-    let key = format!("post-{}", p.id);
     if p.kind == "event" {
-        return col().key(key).w_full().py(4.0).child(
-            text(p.text.clone())
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .wrap()
-                .w_full()
-                .align(Align::Center),
-        );
+        return conversation::event(p, k);
     }
     let extra = super::super::owner_cards::header(t, p, k);
     let (mut said, ticked) = match (&t.read, &p.question) {
@@ -318,8 +310,10 @@ pub(super) fn posts(
         }
         let grouped = !new_day
             && p.kind != "event"
+            // A post that names its model keeps its header.
+            && model_pick::written_by(p, t.nav.as_ref()).is_none()
             && last.is_some_and(|l| {
-                l.kind != "event" && l.sender == p.sender && p.at - l.at <= GROUP_MS
+                l.kind != "event" && l.sender == p.sender && l.model == p.model && p.at - l.at <= GROUP_MS
             });
         out = out.child(post(t, p, grouped, k, phone));
         last = Some(p);
@@ -410,6 +404,33 @@ fn top(thread: Option<&client::Thread>, k: &Kit, phone: bool) -> El {
     out
 }
 
+/// The reply box's model and effort picker, with the thread's picks. None while the box edits
+/// a post: the pick is the thread's, not the edit's.
+fn picker(t: &Thread, device: &Device, k: &Kit) -> Option<El> {
+    let Read::Ready(thread) = &t.read else {
+        return None;
+    };
+    if t.editing() {
+        return None;
+    }
+    let to = Target::Reply(t.id);
+    let picked = |pending: &Option<String>, kept: &Option<String>| {
+        pending.clone().or(kept.clone()).filter(|v| v != "auto")
+    };
+    model_pick::control(
+        to,
+        model_pick::offer_thread(thread, t.nav.as_ref()),
+        &Picked {
+            model: picked(&t.pending.model, &thread.model_pick),
+            effort: picked(&t.pending.effort, &thread.effort_pick),
+        },
+        device.picking == Some(to),
+        false,
+        device.phone,
+        k,
+    )
+}
+
 /// The reply box: two lines growing with its text, and Send. Return sends on a hardware keyboard and
 /// makes a new line on a touch one, where Send sends.
 fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
@@ -477,7 +498,8 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         false => !t.sending && !t.checking() && !empty,
     };
     if device.phone {
-        let parts = super::super::phone_box::reply(t, field, chips, ready);
+        let mut parts = super::super::phone_box::reply(t, field, chips, ready);
+        parts.picker = picker(t, device, k);
         return out.child(conversation::box_view(conversation::BoxParts::Phone(parts), device, k));
     }
     out = out.children(chips);
@@ -501,6 +523,7 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         send: button,
         sending: t.sending,
         attach: !editing,
+        picker: picker(t, device, k),
     };
     out.child(conversation::box_view(conversation::BoxParts::Mac(parts), device, k))
 }
@@ -541,7 +564,10 @@ pub(crate) fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
                 Some(s) => standup::view(t, thread, s, shown, k, device.phone),
                 None => posts(t, shown, |_| true, &mut None, k, device.phone),
             };
-            content.child(drawn).children(newer(t, k))
+            content
+                .child(drawn)
+                .children(newer(t, k))
+                .children(conversation::activity(thread, (device.now)(), k))
         }
         Read::Loading => content.child(
             text("Loading")
@@ -627,4 +653,3 @@ pub(crate) fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         .children(finder::bar(t, k))
         .child(reply(t, k, device))
 }
-

@@ -320,6 +320,15 @@ fn a_dead_supervisors_detached_fiber_tool_ends_with_the_job() {
     });
 }
 
+/// The prompt cannot arrive before its session has been reported.
+fn wait_for_live_session(dir: &Path) {
+    assert!(
+        dir.join("session").exists(),
+        "prompt arrived before session was recorded"
+    );
+    assert!(!dir.join("exit").exists(), "supervisor already exited");
+}
+
 /// Recovery closes a generating session before publishing a lost result.
 #[test]
 fn a_dead_supervisors_generating_session_is_closed_before_lost() {
@@ -332,7 +341,7 @@ fn a_dead_supervisors_generating_session_is_closed_before_lost() {
     let job = runner.start(&key(9), &setup.spec(JobKind::Build)).unwrap();
     wait_for_file(&home.join("turn-1"));
     let dir = setup.job_dir(&key(9));
-    wait_for_file(&dir.join("session"));
+    wait_for_live_session(&dir);
     let path = dir.join(ORDER);
     let mut order: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     order["env"] = json!([["FIBER_HOME", p(&home)]]);
@@ -360,13 +369,21 @@ fn a_dead_supervisors_unconfirmed_close_does_not_publish_lost() {
     let job = runner.start(&key(9), &setup.spec(JobKind::Build)).unwrap();
     wait_for_file(&home.join("turn-1"));
     let dir = setup.job_dir(&key(9));
-    wait_for_file(&dir.join("session"));
+    wait_for_live_session(&dir);
     let path = dir.join(ORDER);
     let mut order: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     order["env"] = json!([["FIBER_HOME", p(&home)]]);
     fs::write(path, order.to_string()).unwrap();
     kill_supervisor(&setup, &key(9));
-    let result = runner.wait_for(&job, Duration::ZERO);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let result = loop {
+        let result = runner.wait_for(&job, Duration::ZERO);
+        if !matches!(result, Ok(None)) {
+            break result;
+        }
+        assert!(Instant::now() < deadline, "supervisor did not stop");
+        thread::sleep(Duration::from_millis(10));
+    };
     assert!(home.join("close-rejected").exists());
     assert!(
         result.is_err(),
