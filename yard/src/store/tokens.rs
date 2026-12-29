@@ -377,6 +377,27 @@ impl Store {
             .map(|(token, _)| token))
     }
 
+    /// The identity of token `id` if its expiry, claim and activation still
+    /// permit use. Unlike `token_used`, this validates without any mark or
+    /// rotation, including for a worker's refused command during a deploy.
+    pub(crate) fn usable_token_identity(&self, id: i64) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT identity FROM tokens WHERE id = ?1 AND revoked_at IS NULL
+                 AND (expires_at IS NULL OR expires_at > ?2) AND {}
+                 AND (activation_id IS NULL OR EXISTS (
+                     SELECT 1 FROM activations WHERE activations.id = tokens.activation_id
+                     AND activations.state = 'running'))",
+                    claim_lives("?2")
+                ),
+                params![id, self.now().0],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Record that token `id` was just used, from `from`, if it is still
     /// live, for a lane token its claim lives, and for an activation token the
     /// activation is `running`: `false`, and nothing recorded, when it is not.
@@ -389,6 +410,16 @@ impl Store {
     pub fn token_used(&self, id: i64, from: &str) -> Result<bool, StoreError> {
         let tx = self.transaction()?;
         let now = self.now();
+        // Reads and explicitly refused commands must not leave a token-use
+        // mark in a store that an undo can replace. Worker traffic keeps
+        // its existing deploy allowance, including held rotations.
+        if super::deploys::unconfirmed(&tx)?.is_some() {
+            match self.usable_token_identity(id)? {
+                None => return Ok(false),
+                Some(identity) if !identity.starts_with("worker:") => return Ok(true),
+                Some(_) => {}
+            }
+        }
         let Some(identity) = tx
             .query_row(
                 &format!(
@@ -479,7 +510,9 @@ impl Store {
     pub(crate) fn list_tokens(&self, actor: &str) -> Result<Vec<Token>, StoreError> {
         let tx = self.transaction()?;
         let tokens = self.live_tokens_in(&tx)?;
-        audit(&tx, actor, "token.list", "all tokens", self.now())?;
+        if super::deploys::unconfirmed(&tx)?.is_none() {
+            audit(&tx, actor, "token.list", "all tokens", self.now())?;
+        }
         tx.commit()?;
         Ok(tokens)
     }

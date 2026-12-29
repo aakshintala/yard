@@ -143,6 +143,20 @@ fn the_owning_role_reads_a_failed_checks_log_from_yardds_host_and_a_workers() {
     let out = world.ask(&role, &[&job.0.to_string()]).unwrap();
     assert!(out.text.contains("still running"), "{}", out.text);
     assert!(out.text.ends_with("half way\n"), "{}", out.text);
+    // An ended local job can record a status rather than a path.
+    let (job, dir) = world.job(JobKind::Build, "test-host");
+    std::fs::write(dir.join("stdout"), LOG).unwrap();
+    world
+        .store
+        .finish_job(job, JobState::Failed, "lost: stopped", None)
+        .unwrap();
+    assert!(
+        world
+            .ask(&role, &[&job.0.to_string()])
+            .unwrap()
+            .text
+            .ends_with("last line\n")
+    );
 }
 
 #[test]
@@ -211,6 +225,48 @@ fn the_chief_the_owner_and_admin_read_a_log_of_a_repo_they_do_not_own() {
             .unwrap_or_else(|error| panic!("{}: {error}", actor.name()));
         assert!(out.text.ends_with("last line\n"), "{}", out.text);
     }
+}
+
+#[test]
+fn a_worker_fetch_failure_still_prints_the_retained_tail() {
+    use std::io::{Seek, SeekFrom, Write};
+    let world = world("cut-worker-missing");
+    let role = world.owning();
+    let (job, dir) = world.job(JobKind::Build, "box");
+    let path = dir.join("stdout");
+    let mut copy = std::fs::File::create(&path).unwrap();
+    copy.seek(SeekFrom::Start(crate::ports::job_runner::remote::KEEP))
+        .unwrap();
+    copy.write_all(b"retained tail\n").unwrap();
+    world.failed(job, &path);
+    let peer = world.peers[0].try_clone().unwrap();
+    let connection = world.server.shared.workers.get("box").unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(peer).lines() {
+            if let Ok(Message::Fetch { id, .. }) = serde_json::from_str(&line.unwrap()) {
+                connection.receive(Message::Error {
+                    id,
+                    error: crate::worker::protocol::CallError {
+                        kind: "failed".into(),
+                        message: "cleaned up".into(),
+                        wait_secs: None,
+                    },
+                });
+            }
+        }
+    });
+    let out = world.ask(&role, &[&job.0.to_string()]).unwrap();
+    assert!(out.text.contains("only the end"), "{}", out.text);
+    assert!(out.text.ends_with("retained tail\n"), "{}", out.text);
+    let file = dir.join("whole.log");
+    let result = crate::cli::job_log::write_out(job.0, &file, &mut |command, _| {
+        let actor = actor::Actor::Identity(format!("role:{role}"));
+        world
+            .run(actor, command)
+            .map_err(crate::cli::CliError::Service)
+    });
+    assert!(result.is_err());
+    assert!(!file.exists());
 }
 
 #[test]

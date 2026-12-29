@@ -98,6 +98,15 @@ fn a_new_thread_to_all_reaches_starts_and_subscribes_every_role_once() {
         let id = opened(&world, &phone, body);
         reaches(&world, id, id, &ROLES, &[]);
     }
+    // Naming two of three roles must not deliver to or start the third.
+    let id = opened(
+        &world,
+        &phone,
+        json!({"text": "Both of you?", "to": ["flywheel", "switchyard"]}),
+    );
+    reaches(&world, id, id, &["flywheel", "switchyard"], &[]);
+    assert_eq!(world.store.post(id).unwrap().addressee, "flywheel");
+
     // A name that is no role is still refused beside `all`.
     let body = json!({"text": "Status?", "to": ["all", "nobody"]});
     refused(&world, &phone, "/api/topics", body, "400");

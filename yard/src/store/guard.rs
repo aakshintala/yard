@@ -266,10 +266,12 @@ impl Store {
         };
         let tx = self.join()?;
         let decisions = self.repo_decisions_matching(None, None, None, Some(seen), false)?;
-        self.conn.execute(
-            "UPDATE activations SET seen_at = ?2 WHERE id = ?1",
-            params![id, self.horizon()?],
-        )?;
+        if self.unconfirmed_deploy()?.is_none() {
+            self.conn.execute(
+                "UPDATE activations SET seen_at = ?2 WHERE id = ?1",
+                params![id, self.horizon()?],
+            )?;
+        }
         if let Some(tx) = tx {
             tx.commit()?;
         }

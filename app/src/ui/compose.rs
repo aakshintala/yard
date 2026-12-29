@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use super::attach::Attached;
 use super::display_names::{self, Display, Typed};
+use super::model_pick::Picked;
 use super::{links, rich};
 use crate::client::nav::Nav;
 use crate::client::topics::{NewThread, To};
@@ -93,6 +94,8 @@ pub(crate) struct Saved {
     /// The Mac box's Markdown, with its marks; `text` is its plain text, which the picks index.
     #[serde(default)]
     markdown: Option<String>,
+    #[serde(default)]
+    picked: Picked,
 }
 
 /// One row of a panel.
@@ -201,6 +204,8 @@ pub(crate) struct Draft {
     /// Where the box stands, and so where its message goes when the text names nowhere else:
     /// a channel, or a role's page. It is never written into the text.
     start: Option<Named>,
+    /// The model and effort picked for the message, sent with it and kept with the draft.
+    pub(crate) picked: Picked,
     /// The names of the last edit or key, which a pick from the panel is written with.
     names: Names,
 }
@@ -214,6 +219,7 @@ impl Draft {
             picks: Vec::new(),
             panel: None,
             start: None,
+            picked: Picked::default(),
             names: Names::default(),
         }
     }
@@ -260,6 +266,7 @@ impl Draft {
             text: self.edit.text.clone(),
             picks: self.live().into_iter().cloned().collect(),
             markdown: self.edit.is_rich().then(|| rich::to_markdown(&self.edit)),
+            picked: self.picked.clone(),
         }
     }
 
@@ -291,6 +298,7 @@ impl Draft {
         d.edit.set_caret(saved.text.len());
         d.last = saved.text;
         d.picks = saved.picks;
+        d.picked = saved.picked;
         d.picks = d.live().into_iter().cloned().collect();
         if d.edit.is_rich() {
             for p in d.picks.clone() {
@@ -875,7 +883,7 @@ impl Draft {
         }
         cc.retain(|r| !tags.contains(r));
         let text = rich::to_markdown(&self.edit).trim().to_owned();
-        match channel {
+        let new = match channel {
             Some(Some(slug)) => NewThread {
                 text,
                 work: Some(slug),
@@ -883,6 +891,7 @@ impl Draft {
                 tags,
                 cc,
                 files: Vec::new(),
+                ..NewThread::default()
             },
             Some(None) if tags.len() == 1 => NewThread {
                 text,
@@ -891,6 +900,7 @@ impl Draft {
                 tags,
                 cc,
                 files: Vec::new(),
+                ..NewThread::default()
             },
             _ => {
                 let to = match tags.len() {
@@ -905,8 +915,14 @@ impl Draft {
                     tags,
                     cc,
                     files: Vec::new(),
+                    ..NewThread::default()
                 }
             }
+        };
+        NewThread {
+            model: self.picked.model.clone(),
+            effort: self.picked.effort.clone(),
+            ..new
         }
     }
 }

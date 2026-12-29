@@ -658,8 +658,8 @@ sweep_minutes = 15
 # auto_mode_rules = "auto-mode.json"
 #
 # roles.d/coordinator.toml, every key optional:
-# Open commitments the role may have at most. Default 30.
-# commitments_cap = 30
+# Open commitments the role may have at most. Default 45.
+# commitments_cap = 45
 # Whether yardd starts the role's activations. Default true; a role with
 # false is a long session.
 # activations = true

@@ -37,8 +37,16 @@ pub(super) fn status_history(
                 Some(percent) => format!("{percent:.1}%"),
                 None => "-".to_string(),
             };
+            let allocator = sample.allocator.map_or_else(String::new, |a| {
+                format!(
+                    "  allocator in-use {} free {} arenas {}",
+                    megabytes(Some(a.in_use_bytes)),
+                    megabytes(Some(a.free_bytes)),
+                    a.arenas.map_or_else(|| "-".to_string(), |n| n.to_string()),
+                )
+            });
             format!(
-                "{}  memory {} (peak {})  cpu {cpu}",
+                "{}  memory {} (peak {})  cpu {cpu}{allocator}",
                 crate::store::format_at(sample.at),
                 megabytes(sample.now_bytes),
                 megabytes(sample.peak_bytes),
@@ -51,6 +59,7 @@ pub(super) fn status_history(
             "now_bytes": sample.now_bytes,
             "peak_bytes": sample.peak_bytes,
             "cpu_percent": sample.cpu_percent,
+            "allocator": sample.allocator,
         })).collect::<Vec<_>>(),
     });
     let text = match lines.is_empty() {
@@ -81,6 +90,11 @@ mod tests {
             now_bytes,
             peak_bytes: now_bytes,
             cpu_percent,
+            allocator: now_bytes.map(|_| crate::memory::Allocator {
+                in_use_bytes: 12 << 20,
+                free_bytes: 72 << 20,
+                arenas: Some(87),
+            }),
         };
         for kept in [
             sample(86_399_999, Some(1 << 20), None),
@@ -92,10 +106,19 @@ mod tests {
         let (value, text) = status_history(&config, &clock).unwrap();
         assert_eq!(
             text,
-            "1970-01-02T23:55Z  memory 84 MB (peak 84 MB)  cpu 130.5%\n\
+            "1970-01-02T23:55Z  memory 84 MB (peak 84 MB)  cpu 130.5%  allocator in-use 12 MB free 72 MB arenas 87\n\
              1970-01-03T00:00Z  memory - (peak -)  cpu -"
         );
         assert_eq!(value["samples"][0]["cpu_percent"], 130.5);
         assert_eq!(value["samples"][1]["now_bytes"], Value::Null);
+        assert_eq!(
+            value["samples"][0]["allocator"],
+            json!({
+                "in_use_bytes": 12582912,
+                "free_bytes": 75497472,
+                "arenas": 87,
+            })
+        );
+        assert_eq!(value["samples"][1]["allocator"], Value::Null);
     }
 }

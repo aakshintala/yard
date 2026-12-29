@@ -53,6 +53,19 @@ fn a_missing_program_and_a_missing_login_each_fail() {
         &dir,
         "test \"$1\" = auth && echo secret; test \"$1 $2\" != 'auth status'",
     );
+    // The socket peer has the same user as this doctor. Other doctor checks
+    // also connect, so accept and close their requests until the test ends.
+    let listener = UnixListener::bind(&config.service.socket).unwrap();
+    let stopping = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop = stopping.clone();
+    let yardd = std::thread::spawn(move || {
+        while let Ok((stream, _)) = listener.accept() {
+            drop(stream);
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+        }
+    });
     assert_eq!(
         said(&config),
         (
@@ -81,6 +94,37 @@ fn a_missing_program_and_a_missing_login_each_fail() {
             Some("program no-such-claude is missing in this user's account".to_string()),
             None
         )
+    );
+    stopping.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = UnixStream::connect(&config.service.socket);
+    yardd.join().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unknown_when_daemon_account_cannot_be_determined() {
+    let dir = temp_dir("role-tool-unknown-daemon");
+    let mut config = with_role(&dir, "exit 0");
+    config.harness.get_mut("claude").unwrap().program = "no-such-claude".to_string();
+    let (problem, note) = said(&config);
+    assert!(problem.is_none(), "unexpected failure: {problem:?}");
+    assert!(note.as_deref().is_some_and(|note| note.contains("unknown")));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_different_daemon_user_is_unknown_not_a_failure() {
+    let dir = temp_dir("role-tool-other-user");
+    let mut config = with_role(&dir, "exit 0");
+    config.harness.get_mut("claude").unwrap().program = "no-such-claude".to_string();
+    // SAFETY: geteuid cannot fail. The injected peer is a different user.
+    let other = unsafe { libc::geteuid() }.wrapping_add(1);
+    let found = checks_with_daemon_user(&config, None, || Ok(other));
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].problem, None);
+    assert_eq!(
+        found[0].note.as_deref(),
+        Some("tool unknown: doctor is not running as yardd's user")
     );
     let _ = fs::remove_dir_all(&dir);
 }
