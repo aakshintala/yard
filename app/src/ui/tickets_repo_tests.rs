@@ -228,7 +228,10 @@ fn a_kept_repository_holds_after_a_relaunch_while_it_is_the_only_one_read() {
         assert_eq!(rows(&rt), ["t-8"], "{size:?}");
         assert_eq!(times(&rt, "Fiber"), 0, "{size:?}");
         let asked = fake.asked();
-        let closed: Vec<_> = asked.iter().filter(|u| u.contains("state=closed")).collect();
+        let closed: Vec<_> = asked
+            .iter()
+            .filter(|u| u.contains("state=closed"))
+            .collect();
         assert!(!closed.is_empty(), "{size:?}");
         assert!(
             closed.iter().all(|u| u.ends_with("&repo=a/fiber")),
@@ -269,10 +272,7 @@ fn done_reads_the_chosen_repository_and_a_repository_of_a_closed_page_stays() {
     assert_eq!(rows(&rt), ["t-3", "t-8"]);
     assert_line(&rt, MAC, "3 tickets");
     // No ticket of a/extra is held now, and it is still a choice; pressed, it stays.
-    fake.serve(
-        "/api/tickets?state=closed&repo=a/extra",
-        page(&[], None),
-    );
+    fake.serve("/api/tickets?state=closed&repo=a/extra", page(&[], None));
     click(&mut rt, "tickets-repo-a/extra");
     until(&mut rt, done_read);
     rt.frame(1.0 / 60.0);
@@ -304,7 +304,10 @@ fn a_closed_page_of_the_earlier_choice_that_lands_late_is_not_drawn() {
     click(&mut rt, "tickets-repo-a/fiber");
     let watch = Arc::clone(&fake);
     until(&mut rt, move |_| {
-        watch.asked().iter().any(|url| url.ends_with("&repo=a/fiber"))
+        watch
+            .asked()
+            .iter()
+            .any(|url| url.ends_with("&repo=a/fiber"))
     });
     click(&mut rt, "tickets-repo-a/yard");
     until(&mut rt, done_read);

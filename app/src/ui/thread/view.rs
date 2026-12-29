@@ -152,10 +152,14 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
         _ => doc,
     };
     let tick = tick::Tick::of(tick::On::Thread(t.id), p);
-    let (markdown, ticked) =
-        tick::drawn(shown, tick.as_ref(), image::has_tile(&p.files), doc, k, |shown| {
-            links::drawn(shown).highlights(marks(t, p, shown))
-        });
+    let (markdown, ticked) = tick::drawn(
+        shown,
+        tick.as_ref(),
+        image::has_tile(&p.files),
+        doc,
+        k,
+        |shown| links::drawn(shown).highlights(marks(t, p, shown)),
+    );
     let mut out = col().w_full().min_w(0.0).gap(4.0).child(
         el().key(format!("body-{}", p.id))
             .w_full()
@@ -219,7 +223,13 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
 /// The tick on a folded question card, in place of the plain check: the owner's answer's tick,
 /// the same bare check as under a post (`tick.rs`).
 pub(in crate::ui) fn tick_mark(t: &Thread, p: &Post, k: &Kit) -> El {
-    tick::Tick::new(tick::On::Thread(t.id), p.id, &p.picked_up, p.picked_up_by_all).glyph(k)
+    tick::Tick::new(
+        tick::On::Thread(t.id),
+        p.id,
+        &p.picked_up,
+        p.picked_up_by_all,
+    )
+    .glyph(k)
 }
 
 /// One post: the writer's mark, name and time over the text, or the text alone when it follows
@@ -500,7 +510,11 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
     if device.phone {
         let mut parts = super::super::phone_box::reply(t, field, chips, ready);
         parts.picker = picker(t, device, k);
-        return out.child(conversation::box_view(conversation::BoxParts::Phone(parts), device, k));
+        return out.child(conversation::box_view(
+            conversation::BoxParts::Phone(parts),
+            device,
+            k,
+        ));
     }
     out = out.children(chips);
     let press = move |st: &mut State| send(st, id);
@@ -525,7 +539,11 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         attach: !editing,
         picker: picker(t, device, k),
     };
-    out.child(conversation::box_view(conversation::BoxParts::Mac(parts), device, k))
+    out.child(conversation::box_view(
+        conversation::BoxParts::Mac(parts),
+        device,
+        k,
+    ))
 }
 
 pub(crate) fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
