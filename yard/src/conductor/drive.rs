@@ -93,7 +93,7 @@ mod notes;
 mod overlap;
 pub(crate) use model_pin::{ParkedJob, parked_job};
 use model_pin::{chosen_by, pin_gone_why, pinned_why};
-pub(crate) use overlap::overlap_open;
+pub(crate) use overlap::{overlap_open, overlap_stands};
 mod amend;
 mod check_repeat;
 pub use check_repeat::log_failures;
@@ -147,6 +147,7 @@ use filing::*;
 pub use fix_ci::FIX_CI_BRIEF;
 use forms::*;
 pub use forms::{ends_by_form, ends_only_through_tool, is_reviewer, leaves_no_work};
+pub use group_check::RERUN_FIRST_BRIEF;
 use group_run::{Member, Running};
 pub use host_checks::OtherHosts;
 use plan_steps::with_plan;
@@ -200,7 +201,7 @@ pub struct Conductor<'a> {
     /// pass goes past reading, with no store transaction open; it never
     /// refuses, and a second call does nothing. `None` where no lanes are
     /// counted (a direct run, most tests).
-    pub retake: Option<&'a dyn Fn() -> Result<(), StoreError>>,
+    pub retake: Option<&'a dyn Fn() -> Result<bool, StoreError>>,
     /// Set when a job starting now is told that main is red; false as a
     /// conductor is built.
     pub told_main_red: std::sync::atomic::AtomicBool,
@@ -209,8 +210,9 @@ pub struct Conductor<'a> {
 impl Conductor<'_> {
     /// Take the ticket's lane back, before work that reading GitHub, the
     /// store and local git is not: a step, a fresh worktree or a host check.
-    fn takes_lane_back(&self) -> Result<(), ConductorError> {
-        self.retake.map_or(Ok(()), |retake| Ok(retake()?))
+    /// `false` when the ticket must first wait for a free lane.
+    fn takes_lane_back(&self) -> Result<bool, ConductorError> {
+        self.retake.map_or(Ok(true), |retake| Ok(retake()?))
     }
 
     /// The hosts the ticket may be marked for, as they stand now.
@@ -1044,7 +1046,10 @@ impl Conductor<'_> {
                     // Before a relocation, a tier raise or a PR body write
                     // changes the record the stop must leave as it is.
                     .and_then(|()| Ok(self.needs_yardd(step, ticket)?))
-                    .and_then(|()| Ok(self.takes_lane_back()?))
+                    .and_then(|()| match self.takes_lane_back()? {
+                        true => Ok(()),
+                        false => Err(Halt::Wait(step, Wait::Lane)),
+                    })
                     .and_then(|()| self.relocate(&mut located, step, ticket, &facts))
                     .and_then(|moved| match moved {
                         true => Ok(()),

@@ -47,10 +47,7 @@ fn a_pick_is_kept_per_direct_thread_and_a_half_left_out_stays() {
     let second = open(&world, &phone, json!({}));
     let path = format!("/api/topics/{first}/model");
     ok(&world, &phone, &path, json!({"effort": "high"}));
-    assert_eq!(
-        picks(&read(&world, first)),
-        json!(["opus", "high", "Sonnet"])
-    );
+    assert_eq!(picks(&read(&world, first)), json!(["opus", "high", "Opus"]));
     assert_eq!(
         picks(&read(&world, second)),
         json!(["auto", "auto", "Sonnet"])
@@ -77,17 +74,14 @@ fn a_pick_is_kept_per_direct_thread_and_a_half_left_out_stays() {
     );
     assert_eq!(
         picks(&read(&world, first)),
-        json!(["haiku", "medium", "Sonnet"])
+        json!(["haiku", "medium", "Opus"])
     );
     // An ordinary owner topic keeps a pick as a Direct thread does.
     let body = json!({"text": "A topic.", "tags": ["flywheel"], "model": "opus"});
     let topic = ok(&world, &phone, "/api/topics", body)["topic"]
         .as_i64()
         .unwrap();
-    assert_eq!(
-        picks(&read(&world, topic)),
-        json!(["opus", "auto", "Sonnet"])
-    );
+    assert_eq!(picks(&read(&world, topic)), json!(["opus", "auto", "Opus"]));
     let page = json_of(&world, "/api/direct/flywheel");
     let rows: Vec<Value> = page["topics"]
         .as_array()
@@ -132,23 +126,17 @@ fn a_thread_that_continues_another_has_its_own_pick() {
         &phone,
         json!({"continues": first, "model": "haiku"}),
     );
-    assert_eq!(
-        picks(&read(&world, first)),
-        json!(["opus", "auto", "Sonnet"])
-    );
+    assert_eq!(picks(&read(&world, first)), json!(["opus", "auto", "Opus"]));
     assert_eq!(
         picks(&read(&world, second)),
-        json!(["haiku", "auto", "Sonnet"])
+        json!(["haiku", "auto", "Opus"])
     );
     let path = format!("/api/topics/{second}/model");
     ok(&world, &phone, &path, json!({"effort": "high"}));
-    assert_eq!(
-        picks(&read(&world, first)),
-        json!(["opus", "auto", "Sonnet"])
-    );
+    assert_eq!(picks(&read(&world, first)), json!(["opus", "auto", "Opus"]));
     assert_eq!(
         picks(&read(&world, second)),
-        json!(["haiku", "high", "Sonnet"])
+        json!(["haiku", "high", "Opus"])
     );
 }
 

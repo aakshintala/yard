@@ -1736,6 +1736,68 @@ fn the_status_gives_the_outage_line_in_the_console_zone() {
     assert_eq!(api["outage"]["text"], text, "{api}");
 }
 
+/// worker.md section 6a: a ticket waiting at its merge without a lane is
+/// counted as waiting to merge, by `yard status` and System alike. One that
+/// keeps its lane, as unsaved work does, is a lane held.
+#[test]
+fn status_and_system_count_a_ticket_held_at_merge_as_waiting_to_merge() {
+    use crate::store::{Reason, Waiting};
+    let world = world("system-at-merge", Duration::from_secs(5));
+    world.store.start_yardd_run().unwrap();
+    world.store.yardd_ticked().unwrap();
+    let waits = |title: &str, reason: Reason, cause: Option<&str>, holds: bool| {
+        let id = ticket(&world, title, &[]);
+        world.store.claim(id, &holder("lane-host"), LEASE).unwrap();
+        let mut row = Waiting::new(reason).on("lane-host").holding(holds);
+        row.cause = cause.map(str::to_string);
+        world.store.wait_set(id, &row).unwrap();
+        id.to_string()
+    };
+    let checks = waits("checks", Reason::Ci, None, false);
+    waits("held", Reason::Merge, Some("merge_hold"), false);
+    // Its hold cleared and no lane has been free since.
+    waits("cleared", Reason::Merge, Some("hold_over"), false);
+    let unsaved = waits("unsaved", Reason::Merge, Some("merge_hold"), true);
+
+    let system = json_of(&world, "/api/system");
+    let host = &system["hosts"][0];
+    assert_eq!(
+        [
+            &host["lanes_busy"],
+            &host["lanes_released"],
+            &host["lanes_at_merge"],
+            &host["lanes_held_parked"]
+        ],
+        [1, 1, 2, 0]
+    );
+    let running: Vec<&str> = system["running"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["ticket"].as_str().unwrap())
+        .collect();
+    assert_eq!(running, [unsaved.as_str(), checks.as_str()]);
+
+    let clock: Arc<dyn Clock> = world.clock.clone();
+    let (value, text) =
+        crate::service::server::status(&world.config, &clock, &world.shared).unwrap();
+    for lanes in [&value["lanes"], &value["hosts"][0]["lanes"]] {
+        assert_eq!(
+            [&lanes["in_use"], &lanes["released"], &lanes["at_merge"]],
+            [1, 1, 2],
+            "{lanes}"
+        );
+    }
+    for line in [
+        "\non checks without a lane: 1\n",
+        "\nwaiting to merge without a lane: 2",
+        "; on checks without a lane 1",
+        "; waiting to merge without a lane 2",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+}
+
 /// `stalled` and the nav's state appear 5 minutes after the last tick ended,
 /// or twice `tick_secs` when longer, not while paused, and go after the next
 /// tick.
