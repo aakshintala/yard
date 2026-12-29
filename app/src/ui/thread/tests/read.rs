@@ -1,6 +1,7 @@
 //! Drawing a thread, its windows of posts, its reads and where the view sits.
 
 use super::*;
+use crate::ui_tests::header_space;
 
 #[test]
 fn thread_10_draws_markdown_day_lines_and_ticks_at_390_1200_and_1000() {
@@ -97,6 +98,7 @@ fn two_posts_by_the_owner_a_minute_apart_each_show_their_name_and_time() {
     let rt = opened(&fake, PHONE, 10);
     let name = crate::ui::home::name("owner");
     assert_eq!(texts(&rt).iter().filter(|t| **t == name).count(), 2, "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&hm(at)), "the first post's time: {:?}", texts(&rt));
     assert!(texts(&rt).contains(&hm(at + 60_000)), "the second post's time: {:?}", texts(&rt));
 }
 
@@ -113,18 +115,6 @@ fn an_event_between_two_posts_by_one_writer_has_no_header_and_each_post_keeps_it
     assert_eq!(texts(&rt).iter().filter(|t| **t == name).count(), 2, "{:?}", texts(&rt));
     assert!(texts(&rt).contains(&"Something happened.".to_owned()), "{:?}", texts(&rt));
     assert!(!texts(&rt).contains(&hm(at + 60_000)), "an event shows no time: {:?}", texts(&rt));
-}
-
-/// The space from post `id`'s row top to its own writer's name: the padding above its header.
-/// The name is the nearest one at or below the row's top.
-fn header_space(rt: &Runtime<State>, name: &str, id: u64) -> f32 {
-    let row = rect(rt, &format!("post-{id}"));
-    let name_top = crate::ui_tests::on_screen(rt)
-        .into_iter()
-        .filter(|e| !e.exiting && e.text.as_deref() == Some(name) && e.rect[1] >= row[1] - 0.5)
-        .map(|e| e.rect[1])
-        .fold(f32::MAX, f32::min);
-    name_top - row[1]
 }
 
 #[test]

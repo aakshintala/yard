@@ -213,6 +213,16 @@ fn a_second_owner_post_a_minute_after_the_alert_shows_its_own_time_and_the_alert
         "{:?}",
         texts(&rt)
     );
+    assert!(
+        texts(&rt).contains(&crate::ui::conversation::hm(at)),
+        "the alert's time: {:?}",
+        texts(&rt)
+    );
+    assert!(
+        texts(&rt).contains(&crate::ui::conversation::hm(at + 60_000)),
+        "the second post's time: {:?}",
+        texts(&rt)
+    );
 }
 
 #[test]

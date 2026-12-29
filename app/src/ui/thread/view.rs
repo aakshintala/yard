@@ -280,12 +280,15 @@ pub(in crate::ui) fn at(t: &Thread, p: &Post) -> post_actions::At {
 }
 
 /// The posts of `shown` that `keep` takes, with a line for each day. Every post has its own
-/// header. `above` is the time of the post drawn before these, and is left at the last one's.
+/// header. `above` is the time of the post drawn before these, and is left at the last one's;
+/// `headed` is the day of the last post drawn with a header, and is left at that one's. Parts
+/// drawn one after another share both.
 pub(super) fn posts(
     t: &Thread,
     shown: &[Post],
     keep: impl Fn(&Post) -> bool,
     above: &mut Option<i64>,
+    headed: &mut Option<i64>,
     k: &Kit,
     phone: bool,
 ) -> El {
@@ -295,14 +298,13 @@ pub(super) fn posts(
         Read::Ready(thread) => cards::folded(thread, shown),
         _ => HashSet::new(),
     };
-    // The day of the last post drawn with a header. An event has no header, so it does not make
-    // the next post's header the day's first: that post keeps the smaller space.
-    let mut headed: Option<i64> = None;
+    // An event has no header, so it does not make the next post's header the day's first: that
+    // post keeps the smaller space.
     for p in shown.iter().filter(|p| keep(p) && !folded.contains(&p.id)) {
         let new_day = above.replace(p.at).is_none_or(|at| day(at) != day(p.at));
-        let first = headed != Some(day(p.at));
+        let first = *headed != Some(day(p.at));
         if p.kind != "event" {
-            headed = Some(day(p.at));
+            *headed = Some(day(p.at));
         }
         if new_day {
             out = out.child(
@@ -539,7 +541,7 @@ pub(crate) fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
             let shown = window(t, &thread.posts);
             let drawn = match &thread.standup {
                 Some(s) => standup::view(t, thread, s, shown, k, device.phone),
-                None => posts(t, shown, |_| true, &mut None, k, device.phone),
+                None => posts(t, shown, |_| true, &mut None, &mut None, k, device.phone),
             };
             content.child(drawn).children(newer(t, k))
         }
