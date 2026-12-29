@@ -73,6 +73,8 @@ mod job_retries;
 mod lost_hub_live;
 #[path = "end_to_end/merge_conflicts.rs"]
 mod merge_conflicts;
+#[path = "end_to_end/merge_diagnosis.rs"]
+mod merge_diagnosis;
 #[path = "end_to_end/merge_follow_ups.rs"]
 mod merge_follow_ups;
 #[path = "end_to_end/merge_generated.rs"]
