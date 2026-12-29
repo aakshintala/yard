@@ -129,7 +129,7 @@ One table per moved role, in `roles.d` (below, "Where a role's table lives"). A 
 | `wake_models` | none | A table, `[roles.<name>.wake_models]`, naming a model by what woke the role: `reminder`, `alert`, `status`, `status_prep`, `post`, `topic`, `wake_on` and `park.<reason>` for any park reason. Each value has the form of `model`, and the first entry it gives at the normal tier is used. Config load refuses an unknown key or park reason, and an entry `model` itself would be refused for. A wake with no entry runs on `model` (section 10, "The model of a session") |
 | `lessons_always_max_bytes` | `8000` | Budget for the rendered `always` lessons, the brief's part 3. Adding an `always` lesson past it is refused |
 | `lessons_matched_max_bytes` | `8000` | Budget for the rendered matched lessons, part 5 |
-| `commitments_cap` | `30` | Open commitments at most |
+| `commitments_cap` | `45` | Open commitments at most |
 | `commitments_max_bytes` | `8000` | Budget for the rendered commitments, part 4 |
 | `subject_max_bytes` | `26000` | Budget for the subject, part 6; at least 8192 for the triage role, whose triage brief keeps `briefs/triage.md` whole and a line for every role, each charter cut to fit (console-api.md (Where a new thread goes)) |
 | `decisions_max_bytes` | `6000` | Budget for decisions, part 7: same-ticket decisions, those on joined tickets, then live `repo` decisions (section 2b) |

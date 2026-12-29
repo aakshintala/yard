@@ -307,7 +307,7 @@ Only 3 keys qualify, so all are listed, not ten. A key stays in group 2 whenever
 | `roles.<name>.owner_threads.haiku` | none (`start` required in the table) | activations/wake_model.rs:156 | 2 | Reserved for owner threads; a team sets the model and cost when they ship. |
 | `roles.<name>.owner_threads.sonnet` | none (`start` required in the table) | activations/wake_model.rs:156 | 2 | Reserved for owner threads; a team sets the model and cost when they ship. |
 | `roles.<name>.charter_max_bytes` | 12000 | brief.rs:549 | 2 | A role with a longer charter; a cost per brief. |
-| `roles.<name>.commitments_cap` | 30 | cli/tickets.rs:28 | 2 | A role that carries more work, such as a chief on a new project. |
+| `roles.<name>.commitments_cap` | 45 | cli/tickets.rs:28 | 2 | A role that carries more work, such as a chief on a new project. |
 | `roles.<name>.lessons_always_max_bytes` | 8000 | brief/lessons.rs:23 | 2 | A team trading brief cost for more lessons. |
 | `roles.<name>.lessons_matched_max_bytes` | 8000 | brief/lessons.rs:213 | 2 | A team trading brief cost for more lessons. |
 | `roles.<name>.commitments_max_bytes` | 8000 | brief/lessons.rs:175 | 2 | A role with many commitments; a cost per brief. |

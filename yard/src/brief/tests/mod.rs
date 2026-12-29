@@ -1382,6 +1382,40 @@ fn a_full_store_keeps_every_part_within_budget_with_its_left_out_counts() {
     assert!(tickets <= SAME_TICKET_CAP);
 }
 
+/// A role at the default cap of 45 open commitments, each with a 400-byte
+/// text and none on the subject, keeps its commitments part within 8000
+/// bytes, and what it leaves out is counted with the command that lists it.
+#[test]
+fn forty_five_open_commitments_stay_within_the_commitments_budget() {
+    let (store, _) = store();
+    let elsewhere = ticket(&store, "elsewhere", &[]).id;
+    let mut first = None;
+    for n in 0..45 {
+        let head = format!("commitment {n} ");
+        let text = format!(
+            "{head}{}",
+            "x".repeat(crate::store::TEXT_MAX_BYTES - head.len())
+        );
+        let commitment = store
+            .add_commitment(ROLE, &format!("ticket:{elsewhere}:merged"), &text, 45)
+            .unwrap();
+        first.get_or_insert(commitment.id);
+    }
+    let role = Role::default();
+    assert_eq!(role.commitments_max_bytes, 8000);
+    // A due subject lists every open commitment and is about no ticket of
+    // these, so none is on the subject.
+    let built = brief_with(&store, &role, &format!("due:{}", first.unwrap()));
+    fits(&built);
+    let commitments = part(&built, "Commitments");
+    let shown = commitments.matches("\n- C-").count();
+    let left = commitments
+        .lines()
+        .find(|line| line.contains("commitments left out"))
+        .map_or(0, |line| line.split(' ').next().unwrap().parse().unwrap());
+    assert_eq!(shown + left, 45, "{commitments}");
+}
+
 #[test]
 fn matched_lessons_order_by_last_applied_then_newest_added_then_id() {
     let (store, clock) = store();
