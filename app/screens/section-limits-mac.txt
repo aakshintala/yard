@@ -1,0 +1,86 @@
+home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 567 bg=#e0e0e0 ink=#202020
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
+- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
+recent "" 0 145 300 36 bg=#e0e0e0 ink=#202020 label="Recent"
+- "Recent" 16 153 43 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 181 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "Identities" 48 293 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 297 5 12 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 401 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 429 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 483 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 470 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 474 5 12 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 521 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 508 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 559 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 546 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 597 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 584 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 622 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 651 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 691 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 695 9 12 bg=#e0e0e0 ink=#e0e0e0
+home-system "" 0 719 300 36 bg=#e0e0e0 ink=#e0e0e0 label="System"
+- "System" 16 727 268 20 empty
+side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+side-glance "" 49 676 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
+main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
+section "" 300 36 792 676 bg=#e0e0e0 ink=#202020
+back "" 316 38 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Limits and timeouts" 368 50 708 21 bg=#e0e0e0 ink=#202020
+- "jobs" 356 92 680 42 bg=#e0e0e0 ink=#202020
+- "job_timeout_secs" 388 144 588 20 bg=#e0e0e0 ink=#202020
+- "7200 seconds" 388 168 588 12 bg=#e0e0e0 ink=#606060
+- "Default 3600 seconds. Set by owner: the big builds run long this week" 388 184 588 12 bg=#e0e0e0 ink=#606060
+- "waits" 356 206 680 42 bg=#e0e0e0 ink=#202020
+- "ci_minutes" 388 258 588 20 bg=#e0e0e0 ink=#202020
+- "30 minutes" 388 282 588 12 bg=#e0e0e0 ink=#606060
+- "alerts" 356 304 680 42 bg=#e0e0e0 ink=#202020
+- "host" 388 356 588 20 bg=#e0e0e0 ink=#202020
+- "switchyard" 388 380 588 12 bg=#e0e0e0 ink=#606060
+- "store" 356 402 680 42 bg=#e0e0e0 ink=#202020
+- "wait_days" 388 454 588 20 bg=#e0e0e0 ink=#202020
+- "90 days" 388 478 588 12 bg=#e0e0e0 ink=#606060
+- "limits" 356 500 680 42 bg=#e0e0e0 ink=#202020
+- "pass_errors" 388 552 588 20 bg=#e0e0e0 ink=#202020
+- "3" 388 576 588 12 bg=#e0e0e0 ink=#606060
+- "saved_work_days" 388 609 588 20 bg=#e0e0e0 ink=#202020
+- "30 days" 388 633 588 12 bg=#e0e0e0 ink=#606060
+- "git_timeout_secs" 388 666 588 20 bg=#e0e0e0 ink=#202020
+- "600 seconds" 388 690 588 12 bg=#e0e0e0 ink=#606060
+- "github_timeout_secs" 388 723 588 20 empty
+- "30 seconds" 388 747 588 12 empty
+- "console" 356 769 680 42 empty
+- "file_max_bytes" 388 821 588 20 empty
+- "9.5 MB" 388 845 588 12 empty
+- "files_max_total_bytes" 388 878 588 20 empty
+- "4.7 GB" 388 902 588 12 empty
+- "file_kinds" 388 935 588 20 empty
+- "png, jpeg, webp, gif, pdf, html, svg, markdown, csv, json, text" 388 959 588 12 empty
+- "silent_minutes" 388 992 588 20 empty
+- "120 minutes" 388 1016 588 12 empty
+- "yardd_replies_to" 388 1049 588 20 empty
+- "surveyor" 388 1073 588 12 empty
+- "workflow_diff_max_lines" 388 1106 588 20 empty
+- "200" 388 1130 588 12 empty
+- "service" 356 1152 680 42 empty
+- "lane_wait_move_secs" 388 1204 588 20 empty
+- "1800 seconds" 388 1228 588 12 empty
+- "Other" 356 1250 680 42 empty
+- "merge_lock_lease_secs" 388 1302 588 20 empty
+- "60 seconds" 388 1326 588 12 empty

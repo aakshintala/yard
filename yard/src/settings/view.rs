@@ -222,6 +222,7 @@ pub(super) fn shown(config: &Config, key: &Key) -> String {
                 .unwrap_or_default(),
                 "close_issue" => serde_json::to_string(&repo.close_issue).unwrap_or_default(),
                 "file_flake_tickets" => repo.file_flake_tickets.to_string(),
+                "merge_skip_repeat" => repo.merge_skip_repeat.to_string(),
                 "alert_workflows" => repo::workflows(repo),
                 "fix_cancel_after_secs" => repo.fix_cancel_after_secs.to_string(),
                 "share_percent" => repo.share_percent.to_string(),
@@ -292,6 +293,10 @@ pub(super) fn shown(config: &Config, key: &Key) -> String {
                 console.workflow_diff_max_lines
             })
             .to_string(),
+        ["started_limit"] => config
+            .started_limit
+            .map(|n| n.to_string())
+            .unwrap_or_default(),
         ["dispatch_stop_after"] => config.dispatch_stop_after.to_string(),
         // With no [console] table, the defaults the upload check uses.
         ["console", name] => {

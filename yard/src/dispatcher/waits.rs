@@ -257,6 +257,9 @@ pub enum Unplaced {
         repo: String,
     },
     Unread(String),
+    OwnWork {
+        hosts: Vec<String>,
+    },
     NoHost {
         repo: String,
     },
@@ -311,6 +314,11 @@ impl fmt::Display for Unplaced {
             Unplaced::Unread(host) => {
                 write!(f, "{host} has sent no reading of its disks and memory yet")
             }
+            Unplaced::OwnWork { hosts } => write!(
+                f,
+                "ordinary work waits: {} has host-specific work of equal or higher priority",
+                hosts.join(", ")
+            ),
             Unplaced::NoHost { repo } => write!(f, "no connected host lists {repo}"),
             Unplaced::KindWait { kind, label, repo } => write!(
                 f,
@@ -360,6 +368,7 @@ impl Unplaced {
                 }
             },
             Unplaced::OnlyMarked { .. }
+            | Unplaced::OwnWork { .. }
             | Unplaced::Unread(_)
             | Unplaced::NoHost { .. }
             | Unplaced::KindWait { .. }
@@ -378,6 +387,7 @@ impl Unplaced {
             }
             Unplaced::HeldFor { marked, .. } => Some(marked),
             Unplaced::OnlyMarked { .. }
+            | Unplaced::OwnWork { .. }
             | Unplaced::NoHost { .. }
             | Unplaced::KindWait { .. }
             | Unplaced::KindHeld { .. }

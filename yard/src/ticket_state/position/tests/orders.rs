@@ -38,7 +38,7 @@
 //! failing for ever. `tests/end_to_end/check_failures.rs` covers those parks.
 
 use super::*;
-use crate::conductor::position::facts::LOST_CHECKS;
+use crate::ticket_state::position::facts::LOST_CHECKS;
 use std::collections::{BTreeSet, HashSet, VecDeque};
 
 /// Moves from `claim.done` that the breadth-first search goes to.
@@ -444,6 +444,7 @@ fn step_moves(shape: Shape, events: &[Event], facts: &Facts, run: Step) -> Vec<M
                     added: 1,
                     dropped: 0,
                     full,
+                    skipped: None,
                     merge_commit: None,
                     follow_ups: Vec::new(),
                 };

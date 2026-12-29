@@ -2,7 +2,7 @@
 //! verdict, whichever attempt GitHub cancelled (t-913).
 
 use super::*;
-use crate::conductor::{CI_CANCELLED_FOR_FIX, CI_REQUEUED};
+use crate::ticket_state::{CI_CANCELLED_FOR_FIX, CI_REQUEUED};
 use serde_json::json;
 
 fn cancelled_for_fix(payload: serde_json::Value) -> Vec<Event> {

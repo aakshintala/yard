@@ -17,7 +17,7 @@ use super::step::{ParkReport, Step};
 use crate::ports::git::Worktree;
 use crate::ports::github::RunAttempt;
 use crate::ports::job_runner::{Description, Diagnosis, JobKind};
-use crate::store::{Cause, Causes, EventRow, ReviewKind};
+use crate::ticket_state::values::{Cause, Causes, EventRow, ReviewKind};
 use crate::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, ReviewId, TicketId, Tier};
 
 /// A step that finishes appends `<step>.done`. A name this build does not know
@@ -744,6 +744,11 @@ pub enum Event {
         dropped: u32,
         #[serde(default)]
         full: Option<Full>,
+        /// The measure past which a conflict repair was, when the repo's
+        /// `merge_skip_repeat` sent it to the `merge` review alone after a
+        /// clean repeat review; `full` is then null.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skipped: Option<Full>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         merge_commit: Option<CommitSha>,
         /// The job's commits after the merge, oldest first, so the PR note
@@ -1957,7 +1962,7 @@ fn ci() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conductor::{ParkReason, Step};
+    use crate::ticket_state::step::{ParkReason, Step};
     use crate::types::Timestamp;
 
     fn row(name: &str, payload: Value) -> EventRow {
