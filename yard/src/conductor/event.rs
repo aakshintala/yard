@@ -686,9 +686,9 @@ pub enum Event {
     #[serde(rename = "merge.overlap_done")]
     MergeOverlapDone { reason: OverlapDone },
     /// The fix job `job` finished the merge as `commit`: a merge commit of the
-    /// head before and `main`, or single-parent commits of the job's after one
-    /// (t-802), with no conflict marker left in `files`. `main` is the commit
-    /// merged, the merge commit's second parent, which may be a later main than
+    /// head before and `main`, followed by single-parent commits or merges of
+    /// current main, with no conflict marker left in `files`. `main` is the
+    /// newest main commit merged, which may be later than
     /// the one `merge.repair_started` names. `commit` is the head from here on,
     /// not yet checked. `merge.resolved` is appended with it: under its
     /// measures the reviews recorded before it still count and the resolution
@@ -716,16 +716,19 @@ pub enum Event {
     /// `commit` adds and removes, conflict-marker lines and files matching
     /// `merge_uncounted` left out. `full` names the measure past which the
     /// resolution was (`unconflicted`, `added`, `dropped`, `binary` or
-    /// `always_full`), or is null; when set, the code and behaviour reviews run
+    /// `always_full`, or `multiple_merges` when the repair merged main more
+    /// than once), or is null; when set, the code and behaviour reviews run
     /// again on `commit` and no `merge` review runs. All three are 0, 0 and
     /// null in records from before them.
     ///
     /// `merge_commit` is set when the repair job committed after its merge
     /// (t-802): `commit` is then the head and `merge_commit` the merge;
     /// `conflicted`, `differs` and the remerge-diff counts read the merge
-    /// commit, and `added` and `dropped` also count `git diff <merge_commit>
-    /// <head>` (before any renumber commit) under the same rules, which is
-    /// never `unconflicted`. `follow_ups` names those commits, and the merge
+    /// commit. For a single merge, `added` and `dropped` also count `git diff
+    /// <merge_commit> <head>` (before any renumber commit) under the same
+    /// rules, which is never `unconflicted`. Multiple merges instead force full
+    /// reviews without counting later main's changes as the job's text.
+    /// `follow_ups` names those commits, and the merge
     /// review and the PR note read them from it. A merge git makes clean (a
     /// later main removed the conflict) has no resolution diff, but commits
     /// after it are measured and recorded the same way, with `conflicted` and
@@ -1926,10 +1929,23 @@ pub const CI_CANCELLED_FOR_FIX: &str = "ci.cancelled_for_fix";
 /// refused cancel removes no-verdict protection for that attempt.
 pub const CI_REQUEUED: &str = "ci.requeued";
 
-/// Whether `name` is one of yardd's notes on a red main's fix going first.
+/// The one rerun yard asked of a PR run that ended `cancelled`: `{run,
+/// attempt}`, the attempt that was cancelled. Written before the request. The
+/// run ended `cancelled` on a later attempt parks the ticket; an unpark
+/// forgets the record.
+pub const CI_CANCELLED_RERUN: &str = "ci.cancelled_rerun";
+
+/// Whether `name` is one of yardd's notes on a red main's fix going first, or
+/// on the rerun of a cancelled run.
 /// They are yardd's, not the ticket's: they neither join nor break a run.
 pub fn is_fix_first_note(name: &str) -> bool {
-    [TICKET_EVICTED, CI_CANCELLED_FOR_FIX, CI_REQUEUED].contains(&name)
+    [
+        TICKET_EVICTED,
+        CI_CANCELLED_FOR_FIX,
+        CI_REQUEUED,
+        CI_CANCELLED_RERUN,
+    ]
+    .contains(&name)
 }
 
 /// The host and source of a sighting CI made, and of one recorded before
