@@ -146,9 +146,6 @@ fn a_running_own_job_keeps_new_ordinary_work_off() {
     rig.fill("rh2");
     let plain = rig.ticket(&[]);
     let own = rig.ticket(&[LABEL]);
-    rig.store
-        .claim(own.id, &holder("mac"), Duration::from_secs(3600))
-        .unwrap();
     let slots = rig.shared.slots("mac");
     slots.set_cap(2);
     let need = crate::service::gate::Need::of(&rig.config, &rig.repo, own.id);
@@ -253,6 +250,86 @@ fn host_checks_keep_ordinary_work_off_only_while_queued_or_running() {
     slots.set_cap(2);
     slots.take("local-check", Duration::ZERO, &need).unwrap();
     assert_eq!(rig.place(&plain), Ok("mac".to_string()));
+}
+
+#[test]
+fn placed_ticket_reaches_its_full_host_despite_other_hosts_own_work() {
+    let rig = waiting_rig("own-placed-full");
+    rig.fill("rh2");
+    let plain = rig.ticket(&[]);
+    rig.store
+        .append_event(plain.id, PLACED, &serde_json::json!({"host":"rh2"}))
+        .unwrap();
+    let _own = rig.ticket(&[LABEL]);
+    assert!(rig.place(&plain).is_ok());
+    let mut dispatcher = Dispatcher::new(
+        rig.config.clone(),
+        rig.clock.clone(),
+        Arc::new(Idle),
+        rig.shared.clone(),
+    )
+    .unwrap();
+    dispatcher.tick().unwrap();
+    dispatcher.settle();
+    let wait = rig.store.open_wait(plain.id).unwrap().unwrap();
+    assert_eq!(wait.reason, "lane_cap");
+    assert_eq!(wait.host.as_deref(), Some("rh2"));
+}
+
+#[test]
+fn full_or_guarded_host_does_not_report_own_work_as_the_obstacle() {
+    for guarded in [false, true] {
+        let rig = rig("own-unavailable", &[("mac", "mac")]);
+        let plain = rig.ticket(&[]);
+        let _own = rig.ticket(&[LABEL]);
+        if guarded {
+            rig.shared.slots("mac").set_gauges(Some(Gauges {
+                cpu_pressure: Some(85),
+                max_cpu_pressure: Some(40),
+                ..Default::default()
+            }));
+            assert_eq!(rig.place(&plain).unwrap_err().reason(), Reason::Cpu);
+        } else {
+            rig.fill("mac");
+            assert!(rig.place(&plain).is_ok());
+        }
+    }
+}
+
+#[test]
+fn persisted_remote_host_check_waits_keep_ordinary_work_off() {
+    for waiting in [
+        Waiting::new(Reason::BuildSlot).on("mac"),
+        Waiting::new(Reason::Merge).on("mac").cause("host_check"),
+    ] {
+        let mut rig = waiting_rig("own-persisted-check");
+        rig.config
+            .repos
+            .get_mut(&rig.repo)
+            .unwrap()
+            .host_checks
+            .push(crate::config::HostCheck {
+                name: "mac-tests".into(),
+                host: "mac".into(),
+                paths: Vec::new(),
+                command: "true".into(),
+            });
+        rig.fill("rh2");
+        let plain = rig.ticket(&[]);
+        let check = rig.ticket(&[]);
+        rig.store
+            .append_event(check.id, PLACED, &serde_json::json!({"host":"rh2"}))
+            .unwrap();
+        rig.store
+            .claim(check.id, &holder("rh2"), Duration::from_secs(3600))
+            .unwrap();
+        rig.store.wait_set(check.id, &waiting).unwrap();
+        assert_eq!(rig.place(&plain).unwrap_err().reason(), Reason::Host);
+        rig.store
+            .append_event(check.id, "parked", &serde_json::json!({}))
+            .unwrap();
+        assert_eq!(rig.place(&plain), Ok("mac".to_string()));
+    }
 }
 
 #[test]

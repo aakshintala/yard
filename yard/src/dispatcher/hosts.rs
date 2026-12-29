@@ -548,12 +548,6 @@ pub fn placement(
             barred = true;
             continue;
         }
-        if placed_on.as_deref() != Some(host)
-            && super::own_work::has_own_work(store, config, shared, ticket, host)?
-        {
-            own_work.push(host.clone());
-            continue;
-        }
         match unfit(host) {
             Fit::Fits => {}
             Fit::Gap(step) => {
@@ -601,6 +595,13 @@ pub fn placement(
             if guarded.as_ref().is_none_or(|(most, ..)| score > *most) {
                 guarded = Some((score, host.clone(), limit, why));
             }
+            continue;
+        }
+        if placed_on.is_none()
+            && score > 0
+            && super::own_work::has_own_work(store, config, shared, ticket, host)?
+        {
+            own_work.push(host.clone());
             continue;
         }
         let pick = match rule.spares(kind) {

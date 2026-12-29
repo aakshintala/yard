@@ -39,6 +39,16 @@ pub(super) fn has_own_work(
     let needs = shared.slots(host).work_needs();
     let active: BTreeSet<_> = needs.iter().filter_map(|need| need.ticket).collect();
     let jobs = shared.slots(host).job_tickets();
+    let waits: BTreeSet<_> = store
+        .open_waits()?
+        .into_iter()
+        .filter(|wait| {
+            wait.host.as_deref() == Some(host)
+                && (wait.reason == "build_slot"
+                    || (wait.reason == "merge" && wait.cause.as_deref() == Some("host_check")))
+        })
+        .map(|wait| wait.ticket)
+        .collect();
     let mut candidates: BTreeSet<_> = store
         .ready_ordered()?
         .into_iter()
@@ -47,6 +57,7 @@ pub(super) fn has_own_work(
     candidates.extend(store.held_by(&holder(host))?);
     candidates.extend(active.iter().copied());
     candidates.extend(jobs.iter().copied());
+    candidates.extend(waits.iter().copied());
     candidates.extend(shared.slots(host).job_waiting());
     for id in candidates {
         if id == ticket.id || store.effective_priority(id)?.level > level {
@@ -62,13 +73,16 @@ pub(super) fn has_own_work(
             continue;
         }
         let on = pinned(&events, config);
-        let host_check = active.contains(&id)
+        let host_check = (active.contains(&id) || waits.contains(&id))
             && on.as_deref().unwrap_or(&config.service.host) != host
             && config
                 .repos
                 .get(&other.repo)
                 .is_some_and(|repo| repo.host_checks.iter().any(|check| check.host == host));
         if host_check {
+            if waits.contains(&id) {
+                return Ok(true);
+            }
             if needs
                 .iter()
                 .any(|need| need.ticket == Some(id) && need.first)
