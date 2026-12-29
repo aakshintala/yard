@@ -871,6 +871,80 @@ fn a_blocked_merge_repair_whose_save_failed_is_not_reset() {
     let events = world.store.events(ticket).unwrap();
     let failed = events.iter().filter(|e| e.name == "wip.failed").count();
     assert_eq!(failed, 1);
+
+    unpark(&world, ticket);
+    conflict_against(&world, 1);
+    let report = world.run(ticket);
+    assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 2);
+    assert_eq!(times(&world, ticket, "merge.repaired"), 1);
+}
+
+/// The fake conductor sees the actual open merge left after a failed save.
+/// A second merge must start a repair, not park on Git's MERGE_HEAD refusal.
+#[test]
+fn a_failed_save_unpark_reaches_a_repair_on_the_real_open_merge() {
+    use super::merge_follow_ups::{git_in, real_worktree};
+    use yard::ports::job_runner::{Blocked, BlockedKind};
+
+    let world = World::new();
+    let ticket = ci_failed_after_main_moved(&world);
+    conflict_against(&world, 1);
+    world.jobs.script(
+        JobKind::Fix,
+        JobState::Failed,
+        JobOutput::Blocked(Blocked {
+            kind: BlockedKind::Denied,
+            text: "workflow save push refused".to_string(),
+            command: None,
+            cwd: None,
+            refused: None,
+            reading: None,
+        }),
+    );
+    world.git.fail_next_wip_saves(2);
+    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+    assert!(world.git.merging());
+
+    let root = hermetic::temp_path("failed-save-open-merge");
+    let (git, worktree) = real_worktree(&root, ticket);
+    let path = worktree.path.join("app/Cargo.toml");
+    std::fs::write(&path, "branch\n").unwrap();
+    git.commit(&worktree, "branch change").unwrap();
+    assert!(matches!(
+        git.merge_main(&worktree),
+        Ok(MergeMain::Conflict { .. })
+    ));
+    std::fs::write(&path, "unsaved resolution\n").unwrap();
+    let workflow = worktree.path.join(".github/workflows/check.yml");
+    std::fs::create_dir_all(workflow.parent().unwrap()).unwrap();
+    std::fs::write(&workflow, "name: unsaved workflow\n").unwrap();
+    git_in(
+        &worktree.path,
+        &["add", "app/Cargo.toml", ".github/workflows/check.yml"],
+    );
+    world.git.merge_main_in(git, worktree.clone());
+    unpark(&world, ticket);
+    conflict_against(&world, 1);
+    let report = world.run(ticket);
+    assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 2);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "unsaved resolution\n"
+    );
+    assert_eq!(
+        git_in(&worktree.path, &["show", ":app/Cargo.toml"]),
+        "unsaved resolution"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&workflow).unwrap(),
+        "name: unsaved workflow\n"
+    );
+    assert_eq!(
+        git_in(&worktree.path, &["show", ":.github/workflows/check.yml"]),
+        "name: unsaved workflow"
+    );
 }
 
 /// The fake job runner, with `pick` running `before` first: it runs after

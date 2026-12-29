@@ -566,7 +566,7 @@ fn a_repair_that_died_after_the_renumber_commit_judges_the_jobs_head_and_renumbe
 // t-762, D-762-1: git refuses a merge of main for the worktree's own files.
 
 /// Runs `git` in `dir` and gives its output; a failure fails the test.
-fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+pub(super) fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
     let output = hermetic::command("git")
         .args(args)
         .current_dir(dir)
@@ -578,7 +578,7 @@ fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
 
 /// A bare remote whose main holds `app/Cargo.toml`, a clone of it where live
 /// git makes worktrees, and the ticket's worktree on a branch at main.
-fn real_worktree(root: &std::path::Path, ticket: TicketId) -> (LiveGit, Worktree) {
+pub(super) fn real_worktree(root: &std::path::Path, ticket: TicketId) -> (LiveGit, Worktree) {
     let _ = std::fs::remove_dir_all(root);
     std::fs::create_dir_all(root).unwrap();
     git_in(
