@@ -366,7 +366,15 @@ fn a_dead_supervisors_unconfirmed_close_does_not_publish_lost() {
     order["env"] = json!([["FIBER_HOME", p(&home)]]);
     fs::write(path, order.to_string()).unwrap();
     kill_supervisor(&setup, &key(9));
-    let result = runner.wait_for(&job, Duration::ZERO);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let result = loop {
+        let result = runner.wait_for(&job, Duration::ZERO);
+        if !matches!(result, Ok(None)) {
+            break result;
+        }
+        assert!(Instant::now() < deadline, "supervisor did not stop");
+        thread::sleep(Duration::from_millis(10));
+    };
     assert!(home.join("close-rejected").exists());
     assert!(
         result.is_err(),
