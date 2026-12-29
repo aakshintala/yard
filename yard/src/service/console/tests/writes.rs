@@ -1351,7 +1351,7 @@ fn stop_lane_is_refused_while_a_deploy_is_not_confirmed() {
         .unwrap();
     let body = json!({"ticket": id.to_string(), "why": "wrong approach"}).to_string();
 
-    let (code, value) = press(&world, &phone, "/api/actions/stop-lane", &body);
+    let (code, value) = post_json(world.addr, &phone, "/api/actions/stop-lane", &body);
 
     assert_eq!(code, "409", "{value}");
     assert!(value.to_string().contains(&deploy.name()), "{value}");
@@ -1668,7 +1668,7 @@ fn restart_workers_is_refused_while_a_deploy_is_not_confirmed() {
         .deploy_step(deploy.id, crate::store::DeployStep::Workers)
         .unwrap();
 
-    let (code, value) = press(&world, &phone, "/api/actions/restart-workers", "{}");
+    let (code, value) = post_json(world.addr, &phone, "/api/actions/restart-workers", "{}");
 
     assert_eq!(code, "409", "{value}");
     assert!(value.to_string().contains(&deploy.name()), "{value}");
