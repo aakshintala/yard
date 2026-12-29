@@ -229,10 +229,26 @@ or cheaper, which the preflight's test-time figures cannot show:
 
 * t-2636's recompilation measurement, if it shows that a crate split would
   cut rebuild time for a common change by a clear margin; and
-* t-2576's memory measurement of compiling the tests, if it shows that
-  smaller crates would keep a compile inside the slot's memory limit.
+* t-2576's memory measurement of compiling the tests: its completed
+  [study](compile-memory.md) supplies 6.93 GiB for unsplit yard's cold test
+  compile at `82b4d5eb3`, but every smaller-crate peak remains unmeasured.
+  t-2932 used its allowed design fallback: [store-crate.md](store-crate.md)
+  names the upward references and five preparation/extraction pieces because
+  cutting them is not one reviewable move. This is reason to prepare a
+  memory experiment, not evidence that extraction meets the slot limit.
 
-Until one of these gives that reason, tickets 2 to 12 are not filed.
+For the memory route, keep every CI test and measure store and the remaining
+library on the same host, cold and after one-line edits in each. Stop if
+store's test compile is not below 3 GB or a combined one-line rebuild is more
+than 20% slower than its unsplit baseline. A temporary store crate is allowed
+only as that full-test experiment, not as the permanent selection umbrella
+forbidden in section 2. No ports extraction ticket is justified yet: require
+store's measured pass and a remaining bottleneck first. The reference audit
+and preparation do not authorize reduced checks or waive second-role approval.
+
+Tickets 2 to 12 remain unfiled on the preflight's evidence. Reconsider a move
+only with the applicable measured result above; do not treat the unmeasured
+memory estimates as a passing profitability or memory gate.
 
 ## 4. Every suite test keeps an owner
 

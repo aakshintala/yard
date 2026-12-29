@@ -9,6 +9,7 @@ pub mod fake;
 mod fiber_env;
 pub(crate) mod format;
 pub mod live;
+pub(crate) mod output;
 pub(crate) mod peak_mem;
 pub(crate) mod pin;
 pub(crate) mod placed;
@@ -1151,6 +1152,13 @@ pub trait JobRunner {
     /// Stop the job started under `key` and return once it no longer runs.
     /// A job that already ended, or was never started, is left as it is.
     fn stop(&self, key: &str) -> Result<(), PortError>;
+
+    /// Wait until a stop already under way has recorded its outcome before
+    /// the conductor reads stopped jobs. Call with no store or slot lock held.
+    /// Runners without a stop fence have nothing to wait for.
+    fn await_stop(&self, ticket: TicketId) {
+        let _ = ticket;
+    }
 
     /// Block until the job ends.
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError>;

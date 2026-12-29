@@ -166,6 +166,10 @@ impl BuildSlots {
             Some((_, ledger)) => ledger.stops(ticket),
             None => None,
         };
+        let left_merge = match self.ledger.get() {
+            Some((_, ledger)) if need.first => ledger.left_merge(ticket),
+            _ => None,
+        };
         let mut taken = self.lock();
         for (reaped, number) in taken.reap() {
             self.log("free", &reaped, number, Some("claim overdue"));
@@ -181,7 +185,7 @@ impl BuildSlots {
             return true;
         }
         taken.unkeep(ticket);
-        let began = taken.place_of(ticket, stops, now);
+        let began = taken.place_of(ticket, need.first, stops, left_merge, now);
         // A higher-ranked fix, urgent build or merge check may take the
         // kept slot before any command claims it.
         let may = taken

@@ -332,7 +332,7 @@ fn merge_hold(world: &World, ticket: TicketId, why: &str) -> Output {
 }
 
 /// move.md section 3, Merge holds: a merge-held ticket runs every step up to
-/// its merge and waits there, keeping its lane, unparked; only
+/// its merge and waits there, giving up its lane, unparked; only
 /// `--merge-only --clear` releases it, and the next pass merges it.
 #[test]
 fn a_merge_held_ticket_reaches_its_merge_and_waits_until_the_hold_is_cleared() {
@@ -361,11 +361,11 @@ fn a_merge_held_ticket_reaches_its_merge_and_waits_until_the_hold_is_cleared() {
     assert!(world.store.parks().unwrap().is_empty());
     let status = world.ask(&["status"]);
     assert_eq!(status.value["merge_held"][0]["ticket"], json!(a));
-    assert_eq!(status.value["merge_held_lanes"], 1);
+    assert_eq!(status.value["merge_held_lanes"], 0);
     assert!(
         status
             .text
-            .contains(&format!("merge held: {a} (1 lanes held by merge holds)")),
+            .contains(&format!("merge held: {a} (0 lanes held by merge holds)")),
         "{}",
         status.text
     );

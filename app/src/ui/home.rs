@@ -91,7 +91,7 @@ pub(crate) struct Home {
 #[derive(Default)]
 struct Early {
     needs: Option<Option<NeedsYou>>,
-    unread: Option<Option<Vec<Unread>>>,
+    unread: Option<Option<crate::client::inbox::Inbox>>,
 }
 
 // Home holds one; its size does not matter.
@@ -113,6 +113,7 @@ pub(crate) struct Lists {
     pub(crate) tickets: Option<u32>,
     /// Inbox's Unread: every other unread thread; the last list stays when a read fails.
     pub(crate) unread: Option<Vec<Unread>>,
+    pub(crate) unread_needs: Option<Vec<Unread>>,
 }
 
 impl Home {
@@ -155,6 +156,7 @@ impl Home {
             nav,
             needs: None,
             unread: None,
+            unread_needs: None,
         };
         Home::new(origin, Read::Ready(lists))
     }
@@ -381,13 +383,14 @@ fn channel(nav: &Nav, work: Option<&str>) -> String {
 }
 
 /// The health dot (console-api.md, "The health dot" and "One set of status marks"): the Good mark
-/// while yard runs, the Paused mark and "Paused" while paused, the Bad mark and "Down" while
-/// `yardd` does not answer. Its word is its accessible name, and it opens System.
+/// while yard runs, the Paused mark and "Paused" while paused, the Bad mark and "Stalled" while
+/// its dispatcher is stalled, the Bad mark and "Down" while `yardd` does not answer. Its word is its accessible name, and it opens System.
 fn health_dot(health: Option<Health>, k: &Kit) -> El {
     use super::system_page::{Mark, mark};
     let (m, word) = match health {
         None => (Mark::Good, "Running"),
         Some(Health::Paused) => (Health::Paused.mark(), "Paused"),
+        Some(Health::Stalled) => (Health::Stalled.mark(), "Stalled"),
         Some(Health::Down) => (Health::Down.mark(), "Down"),
     };
     let mut out = row()
@@ -477,6 +480,9 @@ pub(super) fn open_direct(
         }),
         None => Box::new(move |st: &mut State| {
             let place = super::channel::Place::Role(role.clone());
+            if matches!(st.top(), Screen::Recent(_)) && st.width.get() < super::WIDE {
+                return super::channel::open_over_at(st, place, last);
+            }
             match last {
                 Some(post) => super::channel::open_at(st, place, post),
                 None => super::channel::open(st, place),
@@ -895,6 +901,7 @@ fn list(home: &Home, body: El, least: f32, k: &Kit) -> El {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Health {
     Paused,
+    Stalled,
     Down,
 }
 
@@ -903,7 +910,7 @@ impl Health {
     pub(crate) fn colour(self, k: &Kit) -> rune::Color {
         match self {
             Health::Paused => k.c.warning.fg,
-            Health::Down => k.c.danger.fg,
+            Health::Stalled | Health::Down => k.c.danger.fg,
         }
     }
 
@@ -911,19 +918,21 @@ impl Health {
     pub(super) fn mark(self) -> super::system_page::Mark {
         match self {
             Health::Paused => super::system_page::Mark::Paused,
-            Health::Down => super::system_page::Mark::Bad,
+            Health::Stalled | Health::Down => super::system_page::Mark::Bad,
         }
     }
 
     pub(crate) fn word(self) -> &'static str {
         match self {
             Health::Paused => "paused",
+            Health::Stalled => "stalled",
             Health::Down => "down",
         }
     }
 }
 
-/// Down while Home has no answer from `yardd`, paused while the nav says so, else `None`, for
+/// Down while Home has no answer from `yardd`, paused or stalled while the nav says so, else
+/// `None`, for
 /// Home wherever it is in the stack.
 pub(super) fn health(st: &State) -> Option<Health> {
     st.screens.iter().find_map(|(_, s)| match s {
@@ -936,14 +945,18 @@ pub(super) fn health(st: &State) -> Option<Health> {
 fn health_of(home: &Home) -> Option<Health> {
     match &home.read {
         _ if home.down => Some(Health::Down),
-        Read::Ready(lists) if lists.nav.system.state == "paused" => Some(Health::Paused),
+        Read::Ready(lists) => match lists.nav.system.state.as_str() {
+            "paused" => Some(Health::Paused),
+            "stalled" => Some(Health::Stalled),
+            _ => None,
+        },
         _ => None,
     }
 }
 
 /// "Yard" and yard's own places (console-api.md, "The left column" and Home): Tickets with the
 /// open count in plain quiet figures, System with the health dot and its word while yard is
-/// paused or down.
+/// paused, stalled or down.
 fn yard(lists: Option<&Lists>, health: Option<Health>, k: &Kit) -> El {
     let mut tickets = press_row(
         "home-tickets".into(),

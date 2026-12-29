@@ -21,6 +21,7 @@
 //! A 403 for a PR that changes a workflow file is a clear refusal no retry
 //! cures: the ticket parks `merge_workflow` at once (t-909).
 
+use crate::ports::github::reader::reading;
 use std::time::Duration;
 
 use super::{Conductor, Facts, Halt, MergeLock, merge_lock_wait};
@@ -199,6 +200,7 @@ impl Conductor<'_> {
                 break;
             }
             let left = Duration::from_millis((deadline.0 - now.0).max(0) as u64);
+            let _reading = reading("conductor::read_back_merge");
             match github.fetch_pr_within(&ticket.repo, pr, left) {
                 Ok(PrSnapshot {
                     state: PrState::Merged,

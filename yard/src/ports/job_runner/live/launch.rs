@@ -141,13 +141,12 @@ impl LiveJobRunner {
             )];
             // A warm-up is no activation and reaches `yardd` as nobody.
             if !job.warm_up {
-                order.env.splice(
-                    0..0,
-                    [
-                        ("YARD_ACTIVATION".to_string(), job.id.to_string()),
-                        ("YARD_TOKEN".to_string(), job.token.clone()),
-                    ],
-                );
+                order
+                    .env
+                    .insert(0, ("YARD_ACTIVATION".to_string(), job.id.to_string()));
+                order.token = Some(LaneToken(job.token.clone()));
+            } else {
+                order.token = None;
             }
             // The role's output cap, for Claude Code's own limit on the output
             // one command reads back (roles.md section 1); none when unset.
@@ -274,7 +273,13 @@ impl LiveJobRunner {
             .as_ref()
             .map(|_| self.config.session_keep_days);
         if let Some(failure) = &spec.repair {
-            let output = check_output(&self.config.state, &failure.log);
+            let redactor = super::super::output::Redactor::new(
+                self.output_secrets()
+                    .into_iter()
+                    .chain(spec.token.iter().map(|t| t.0.clone())),
+            )
+            .map_err(|error| failed(error.to_string()))?;
+            let output = check_output(&self.config.state, &failure.log, &redactor);
             let repair = briefs.read(REPAIR_BRIEF).map_err(failed)?;
             let (rules, details) = split_static(repair.trim_end(), REPAIR_FAILURE);
             // A placed repair on an unchecked head with no failed check on
@@ -287,7 +292,7 @@ impl LiveJobRunner {
                     if job_log(&self.config.state, &named.log).is_err() {
                         named.log.clear();
                     }
-                    repair_section(details, &named, &output)
+                    redactor.text(&repair_section(details, &named, &output))
                 }
             };
             // A repair that resumes the session that wrote the code is
@@ -370,9 +375,18 @@ impl LiveJobRunner {
         // recorded is the one that runs, so the settings the worker reads back
         // from it to process the result are the ones the job ran with.
         let recorded = read(&dir.join(ORDER))?;
-        let recorded: Option<Order> = recorded.and_then(|text| serde_json::from_str(&text).ok());
+        let mut recorded: Option<Order> =
+            recorded.and_then(|text| serde_json::from_str(&text).ok());
+        // Older activation orders may contain a token in their environment.
+        // Never use one recovered from a job directory.
+        if let Some(recorded) = &mut recorded
+            && recorded.kind == JobKind::Activation
+        {
+            recorded.env.retain(|(name, _)| name != "YARD_TOKEN");
+        }
         // The token is not on disk: it comes with this launch, in the order
         // or, on another host, beside the API's address.
+        let activation_token = order.token.clone();
         let token = order
             .token
             .clone()
@@ -408,14 +422,15 @@ impl LiveJobRunner {
             let mut tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
             tokens.insert(key.to_string(), token.clone());
         }
-        // An activation's token is in its order's environment: no lane
-        // token to set, and none to remove, but it reaches `yardd` as its
-        // token says all the same.
+        // Activations use only their own token, never the host's lane token.
         let mut command = match kind {
             JobKind::Activation => {
                 let mut command = command;
-                if order.env.iter().any(|(name, _)| name == "YARD_TOKEN") {
+                if let Some(token) = &activation_token {
+                    command.env("YARD_TOKEN", &token.0);
                     self.reach_as_lane(&mut command)?;
+                } else {
+                    command.env_remove("YARD_TOKEN");
                 }
                 command
             }

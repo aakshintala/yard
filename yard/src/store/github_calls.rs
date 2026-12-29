@@ -31,6 +31,8 @@ pub struct GithubCall {
     /// `granted`, `refused`, `unconfigured` or `github_error`. `None` on a
     /// row for one HTTP request.
     pub outcome: Option<String>,
+    /// The part of yard that made the request, when named.
+    pub caller: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -43,12 +45,32 @@ pub(crate) struct GithubAllowance {
     pub(crate) window: i64,
 }
 
+/// Counts for one caller or ticket over all routes in the last hour.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct GithubUsageCount {
+    pub(crate) name: Option<String>,
+    pub(crate) charged: i64,
+    pub(crate) unchanged: i64,
+    pub(crate) unanswered: i64,
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub(crate) struct GithubRouteCount {
     pub(crate) app: String,
     pub(crate) method: String,
     pub(crate) route: String,
     pub(crate) count: i64,
+    pub(crate) caller: Option<String>,
+}
+
+impl GithubRouteCount {
+    /// The route as a count line names it, with the caller when one is kept.
+    pub(crate) fn name(&self) -> String {
+        match &self.caller {
+            Some(caller) => format!("{} {} by {caller}", self.method, self.route),
+            None => format!("{} {}", self.method, self.route),
+        }
+    }
 }
 
 impl Store {
@@ -89,12 +111,42 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Last-hour request counts across all routes; unanswered calls are not
+    /// assumed to have spent an allowance.
+    pub(crate) fn github_usage_counts(
+        &self,
+        by_ticket: bool,
+    ) -> Result<Vec<GithubUsageCount>, StoreError> {
+        let group = if by_ticket {
+            "CAST(ticket AS TEXT)"
+        } else {
+            "caller"
+        };
+        let sql = format!(
+            "SELECT {group}, SUM(status IS NOT NULL AND status != 304),
+            COALESCE(SUM(status = 304), 0), SUM(status IS NULL) FROM github_calls
+            WHERE at >= ?1 AND method != 'gh-token' GROUP BY {group}
+            ORDER BY 2 DESC, 3 DESC, 1"
+        );
+        let mut statement = self.conn.prepare(&sql)?;
+        let rows = statement.query_map([self.now().0 - 3_600_000], |row| {
+            Ok(GithubUsageCount {
+                name: row.get(0)?,
+                charged: row.get(1)?,
+                unchanged: row.get(2)?,
+                unanswered: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Requests in the last hour, including retries but not token handouts.
     pub(crate) fn github_route_counts(&self) -> Result<Vec<GithubRouteCount>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT app, method, route, COUNT(*) AS calls FROM github_calls
+            "SELECT app, method, route, COUNT(*) AS calls, caller FROM github_calls
              WHERE at >= ?1 AND method != 'gh-token'
-             GROUP BY app, method, route ORDER BY calls DESC, app, method, route",
+             GROUP BY app, method, route, caller
+             ORDER BY calls DESC, app, method, route, caller",
         )?;
         let rows = statement.query_map([self.now().0 - 3_600_000], |row| {
             Ok(GithubRouteCount {
@@ -102,6 +154,7 @@ impl Store {
                 method: row.get(1)?,
                 route: row.get(2)?,
                 count: row.get(3)?,
+                caller: row.get(4)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -109,8 +162,8 @@ impl Store {
 
     pub(crate) fn record_github_call(&self, call: &GithubCall) -> Result<(), StoreError> {
         self.conn.execute(
-            "INSERT INTO github_calls (at, app, method, route, status, remaining, ticket, actor, outcome, rate_limit, rate_reset, rate_resource, installation_token)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            "INSERT INTO github_calls (at, app, method, route, status, remaining, ticket, actor, outcome, rate_limit, rate_reset, rate_resource, installation_token, caller)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 self.now().0,
                 call.app,
@@ -125,6 +178,7 @@ impl Store {
                 call.rate_reset,
                 call.rate_resource,
                 call.installation_token,
+                call.caller,
             ],
         )?;
         Ok(())
@@ -163,7 +217,7 @@ impl Store {
         since: Timestamp,
     ) -> Result<Vec<(Timestamp, GithubCall)>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT at, app, method, route, status, remaining, ticket, actor, outcome, rate_limit, rate_reset, rate_resource, installation_token FROM github_calls
+            "SELECT at, app, method, route, status, remaining, ticket, actor, outcome, rate_limit, rate_reset, rate_resource, installation_token, caller FROM github_calls
              WHERE at >= ?1 ORDER BY id",
         )?;
         let rows = statement.query_map([since.0], |row| {
@@ -182,6 +236,7 @@ impl Store {
                     rate_reset: row.get(10)?,
                     rate_resource: row.get(11)?,
                     installation_token: row.get(12)?,
+                    caller: row.get(13)?,
                 },
             ))
         })?;
@@ -211,6 +266,7 @@ mod tests {
             ticket: None,
             actor: None,
             outcome: None,
+            caller: None,
         }
     }
 
@@ -246,6 +302,57 @@ mod tests {
     }
 
     #[test]
+    fn usage_counts_exclude_old_calls_and_handouts_and_order_groups() {
+        let (store, clock) = store();
+        let mut old = call("/old", Some(200));
+        old.caller = Some("old".into());
+        old.ticket = Some(TicketId(99));
+        store.record_github_call(&old).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let mut boundary = call("/boundary", Some(304));
+        boundary.caller = Some("beta".into());
+        boundary.ticket = Some(TicketId(2));
+        store.record_github_call(&boundary).unwrap();
+        clock.advance(Duration::from_secs(3600));
+        for (caller, ticket, status) in [
+            ("beta", 2, Some(200)),
+            ("alpha", 1, Some(200)),
+            ("alpha", 1, Some(200)),
+            ("gamma", 3, Some(200)),
+            ("gamma", 3, Some(304)),
+            ("aardvark", 4, Some(200)),
+        ] {
+            let mut request = call("/new", status);
+            request.caller = Some(caller.into());
+            request.ticket = Some(TicketId(ticket));
+            store.record_github_call(&request).unwrap();
+        }
+        let mut handout = call("/token", Some(200));
+        handout.method = "gh-token".into();
+        handout.caller = Some("handout".into());
+        handout.ticket = Some(TicketId(88));
+        store.record_github_call(&handout).unwrap();
+        assert_eq!(
+            serde_json::to_value(store.github_usage_counts(false).unwrap()).unwrap(),
+            serde_json::json!([
+                {"name":"alpha", "charged":2, "unchanged":0, "unanswered":0},
+                {"name":"beta", "charged":1, "unchanged":1, "unanswered":0},
+                {"name":"gamma", "charged":1, "unchanged":1, "unanswered":0},
+                {"name":"aardvark", "charged":1, "unchanged":0, "unanswered":0}
+            ])
+        );
+        assert_eq!(
+            serde_json::to_value(store.github_usage_counts(true).unwrap()).unwrap(),
+            serde_json::json!([
+                {"name":"1", "charged":2, "unchanged":0, "unanswered":0},
+                {"name":"2", "charged":1, "unchanged":1, "unanswered":0},
+                {"name":"3", "charged":1, "unchanged":1, "unanswered":0},
+                {"name":"4", "charged":1, "unchanged":0, "unanswered":0}
+            ])
+        );
+    }
+
+    #[test]
     fn route_counts_are_sql_grouped_ordered_and_only_last_hour_requests() {
         let (store, clock) = store();
         store.record_github_call(&call("/old", Some(200))).unwrap();
@@ -263,6 +370,22 @@ mod tests {
                 .map(|r| (r.route.as_str(), r.count))
                 .collect::<Vec<_>>(),
             [("/a", 3), ("/b", 2), ("/c", 1)]
+        );
+        // Calls of one route count apart for each caller.
+        for caller in ["x", "y", "y"] {
+            let mut read = call("/d", Some(200));
+            read.caller = Some(caller.into());
+            store.record_github_call(&read).unwrap();
+        }
+        let counts = store.github_route_counts().unwrap();
+        let named: Vec<_> = counts
+            .iter()
+            .filter(|r| r.route == "/d")
+            .map(|r| (r.name(), r.count))
+            .collect();
+        assert_eq!(
+            named,
+            [("GET /d by y".into(), 2), ("GET /d by x".into(), 1)]
         );
     }
 

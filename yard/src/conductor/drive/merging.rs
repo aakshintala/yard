@@ -1,6 +1,7 @@
 //! The merge lock, merges of main and the merge check.
 
 use super::*;
+use crate::ports::github::reader::reading;
 
 impl Conductor<'_> {
     /// Take the repo's merge lock for this pass, or the wait on the ticket
@@ -224,7 +225,14 @@ impl Conductor<'_> {
                 if let Some(event) = &failure {
                     self.append(ticket, event)?;
                 }
-                self.start_merge_repair(ticket, step, worktree, main, paths, failed)?;
+                self.start_merge_repair(
+                    ticket,
+                    step,
+                    worktree,
+                    main,
+                    paths,
+                    (failed, check_failed),
+                )?;
                 Ok(true)
             }
             MergeMain::UpToDate => Ok(false),
@@ -328,7 +336,14 @@ impl Conductor<'_> {
                 (commit, Some(base))
             }
             MergeMain::Conflict { main, paths } => {
-                self.start_merge_repair(ticket.id, step, worktree, main, paths, Vec::new())?;
+                self.start_merge_repair(
+                    ticket.id,
+                    step,
+                    worktree,
+                    main,
+                    paths,
+                    (Vec::new(), Vec::new()),
+                )?;
                 return Ok(false);
             }
         };
@@ -433,11 +448,14 @@ impl Conductor<'_> {
                 "" => "no exit recorded",
                 exit => exit,
             };
+            let refusal = super::checks::refusal_line(exit, &result.log)
+                .map(|line| format!("\n{line}"))
+                .unwrap_or_default();
             return Err(Halt::Park(ParkReport {
                 step: Step::Merge,
                 reason: ParkReason::JobFailed,
                 seen: format!(
-                    "the merge check on {short} did not run to a result: {exit}; no repair job started"
+                    "the merge check on {short} did not run to a result: {exit}; no repair job started{refusal}"
                 ),
                 logs: vec![result.log],
             }));
@@ -511,8 +529,9 @@ impl Conductor<'_> {
         worktree: &Worktree,
         main: CommitSha,
         files: Vec<String>,
-        failed: Vec<String>,
+        failures: (Vec<String>, Vec<String>),
     ) -> Result<(), Halt> {
+        let (failed, check_failed) = failures;
         self.overlap_gate(ticket, step, worktree, &files)?;
         // A head past the record is the work a stopped job left, which the
         // merge committed: the repair merges onto it, and reviews see it.
@@ -533,12 +552,40 @@ impl Conductor<'_> {
                 files,
                 after_job,
                 failed,
+                check_failed,
             },
         )?;
         if !generated.is_empty() {
             self.git.take_main(worktree, &generated)?;
         }
         Ok(())
+    }
+
+    /// Paths to inspect for markers after a repair. A resumed merge records no
+    /// paths so that its unsaved generated files are not replaced. Recreate
+    /// its conflict list from the repair merge's parents only for judgment.
+    pub(super) fn repair_marker_paths(
+        &self,
+        worktree: &Worktree,
+        merge: &CommitSha,
+        files: &[String],
+    ) -> Result<Vec<String>, PortError> {
+        if !files.is_empty() {
+            return Ok(files.to_vec());
+        }
+        let parents = self.git.parents(worktree, merge)?;
+        let [ours, theirs] = &parents[..] else {
+            return Err(PortError::Failed {
+                port: "git",
+                message: format!("repair merge {merge} does not have two parents"),
+            });
+        };
+        let paths = self.git.merge_tree(worktree, ours, theirs)?.conflicted;
+        let generated = self.generated_files(&paths);
+        Ok(paths
+            .into_iter()
+            .filter(|path| !generated.contains(path))
+            .collect())
     }
 
     /// [`Conductor::append_merge`] with the `merge.resolved` already worked
@@ -575,19 +622,22 @@ impl Conductor<'_> {
         worktree: &Worktree,
         commit: &CommitSha,
     ) -> Result<Option<Event>, ConductorError> {
-        self.merge_resolved_to(worktree, commit, commit)
+        self.merge_resolved_to(worktree, commit, commit, false)
     }
 
     /// [`Conductor::merge_resolved`] of `merge` with the job's commits after
     /// it up to `head` (t-802): their diff from the merge adds its lines to
     /// the counts, and the event names `head` with `merge` as its
     /// `merge_commit`. With `head` the merge itself, the same as
-    /// `merge_resolved`.
+    /// `merge_resolved`. With `after_clean_repeat`, a conflict repair of a
+    /// ticket whose latest reviews were a clean repeat, the repo's
+    /// `merge_skip_repeat` may leave it to the `merge` review.
     pub(super) fn merge_resolved_to(
         &self,
         worktree: &Worktree,
         merge: &CommitSha,
         head: &CommitSha,
+        after_clean_repeat: bool,
     ) -> Result<Option<Event>, ConductorError> {
         let resolution = self.git.resolution(worktree, merge)?;
         let follow_up = match head == merge {
@@ -602,13 +652,16 @@ impl Conductor<'_> {
             None => Resolution::default(),
         };
         let measured = measure(&resolution, &follow_up.files, &self.settings().merge());
+        let (full, skipped) =
+            measured.after_repeat(after_clean_repeat && self.settings().merge_skip_repeat());
         Ok(Some(Event::MergeResolved {
             commit: head.clone(),
             conflicted: resolution.conflicted,
             differs: resolution.differs,
             added: measured.added,
             dropped: measured.dropped,
-            full: measured.full,
+            full,
+            skipped,
             merge_commit: (head != merge).then(|| merge.clone()),
             follow_ups: follow_up.commits,
         }))
@@ -632,6 +685,7 @@ impl Conductor<'_> {
             facts.merged || facts.finished || facts.close_reason.is_some(),
         ) {
             (Some(pr), Some(pushed), Some(_), false) => {
+                let _reading = reading("conductor::read_pr");
                 let mut read =
                     self.code_host
                         .for_ticket(ticket.id)

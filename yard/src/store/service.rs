@@ -295,11 +295,10 @@ impl Store {
                     jobs.started_at
              FROM jobs JOIN runs ON runs.id = jobs.run_id
              JOIN tickets ON tickets.id = runs.ticket_id
-             WHERE {filter} AND jobs.kind != ?2"
+             WHERE {filter} AND jobs.kind != 'check'"
         ))?;
-        let check = super::text(&JobKind::Check)?;
         let rows = statement
-            .query_map(params![value, check], |row| {
+            .query_map(params![value], |row| {
                 Ok(CostRow {
                     ticket: row.get(0)?,
                     kind: row.get(1)?,

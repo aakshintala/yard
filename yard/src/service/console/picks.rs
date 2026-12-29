@@ -1,7 +1,7 @@
 //! The owner's model and effort pick per thread: its writes, and what the
 //! reads say of it and of each reply's model
-//! (`docs/design/console-api.md`, "Model picks"). No run is chosen by a
-//! pick yet.
+//! (`docs/design/console-api.md`, "Model picks"). Which model a pick gives
+//! a run is in `activations/wake_model.rs`.
 //!
 //! Holds: The values a pick takes, and the names models are shown by.
 //!

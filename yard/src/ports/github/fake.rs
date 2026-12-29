@@ -150,6 +150,8 @@ pub struct FakeCodeHost {
     fail_workflow_reads: Cell<bool>,
     fail_log_reads: Cell<u32>,
     fail_cancel: Cell<bool>,
+    lose_cancel_answer: Cell<bool>,
+    lose_rerun_answer: Cell<bool>,
     cancels_attempt: Cell<Option<u32>>,
     before_cancel: RefCell<Option<Box<dyn Fn() + Send>>>,
     /// How many times either read was asked.
@@ -273,6 +275,8 @@ impl FakeCodeHost {
             fail_workflow_reads: Cell::new(false),
             fail_log_reads: Cell::new(0),
             fail_cancel: Cell::new(false),
+            lose_cancel_answer: Cell::new(false),
+            lose_rerun_answer: Cell::new(false),
             cancels_attempt: Cell::new(None),
             before_cancel: RefCell::new(None),
             workflow_reads: Cell::new(0),
@@ -409,9 +413,19 @@ impl FakeCodeHost {
         self.cancels_attempt.set(Some(attempt));
     }
 
-    /// Make [`GitHub::cancel_run`] fail, or answer again.
+    /// Refuse a cancel with a definite client error, or answer normally.
     pub fn fail_cancel(&self, fail: bool) {
         self.fail_cancel.set(fail);
+    }
+
+    /// Accept the next cancel, but lose its answer.
+    pub fn lose_cancel_answer(&self) {
+        self.lose_cancel_answer.set(true);
+    }
+
+    /// Accept the next rerun, advance its attempt, but lose its answer.
+    pub fn lose_rerun_answer(&self) {
+        self.lose_rerun_answer.set(true);
     }
 
     /// Make the next `times` calls of [`GitHub::failed_logs`] fail.
@@ -1560,7 +1574,9 @@ impl GitHub for FakeCodeHost {
         let mut runs: Vec<RunAttempt> = on.map(|(_, run, _)| *run).collect();
         for pr in self.prs.borrow().iter().filter(|pr| pr.head == *commit) {
             for check in pr.checks.iter().filter(|c| c.state == CheckState::Failed) {
-                let run = check.run.unwrap_or(RunAttempt { run: 1, attempt: 1 });
+                let Some(run) = check.run else {
+                    continue;
+                };
                 if !runs.contains(&run) {
                     runs.push(run);
                 }
@@ -1770,7 +1786,7 @@ impl GitHub for FakeCodeHost {
             hook();
         }
         if self.fail_cancel.get() {
-            return Err(failed("GitHub did not answer".to_string()));
+            return Err(super::cancel_refused("GitHub answered 422"));
         }
         let mut fix_runs = self.fix_runs.borrow_mut();
         // The run's current attempt, which a rerun since the listing moved.
@@ -1784,12 +1800,25 @@ impl GitHub for FakeCodeHost {
         }
         fix_runs.0.retain(|active| active.run.run != run.run);
         fix_runs.1.push(("cancel", current));
+        if self.lose_cancel_answer.replace(false) {
+            return Err(failed("GitHub did not answer".to_string()));
+        }
         Ok(current)
     }
 
     fn rerun_run(&self, repo: &str, run: RunAttempt) -> Result<(), PortError> {
         let _moved = self.main_state.forget_after(repo);
         self.fix_runs.borrow_mut().1.push(("rerun", run));
+        if self.lose_rerun_answer.replace(false) {
+            for (_, current) in self.commit_runs.borrow_mut().iter_mut() {
+                if current.run.run == run.run {
+                    current.run.attempt += 1;
+                    current.status = "in_progress".into();
+                    current.conclusion = None;
+                }
+            }
+            return Err(failed("GitHub did not answer".to_string()));
+        }
         Ok(())
     }
 

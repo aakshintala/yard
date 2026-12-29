@@ -8,7 +8,7 @@ use std::io::BufRead;
 fn status_includes_github_allowance_until_expiry() {
     use crate::ports::clock::{Clock, fake::FakeClock};
     use crate::store::GithubCall;
-    use crate::types::Timestamp;
+    use crate::types::{TicketId, Timestamp};
     let dir = crate::testing::TempDir::new("status", "github-usage");
     let config = Config::parse(&crate::config::testing::full("yard.db"), dir.path()).unwrap();
     let fake = Arc::new(FakeClock::new(Timestamp(1000)));
@@ -25,9 +25,10 @@ fn status_includes_github_allowance_until_expiry() {
             rate_reset: Some(3600),
             rate_resource: Some("core".into()),
             installation_token: Some(true),
-            ticket: None,
+            ticket: Some(TicketId(7)),
             actor: None,
             outcome: None,
+            caller: Some("conductor".into()),
         })
         .unwrap();
     let shared = Shared::new(1);
@@ -35,6 +36,14 @@ fn status_includes_github_allowance_until_expiry() {
     assert_eq!(
         value["github"][0]["allowance"],
         json!({"remaining":900,"limit":5000,"reset":3600})
+    );
+    assert_eq!(
+        value["github_callers"],
+        json!([{"name":"conductor", "charged":1, "unchanged":0, "unanswered":0}])
+    );
+    assert_eq!(
+        value["github_tickets"],
+        json!([{"name":"7", "charged":1, "unchanged":0, "unanswered":0}])
     );
     assert!(text.contains("github agents: 900 of 5000 remaining; resets 3600"));
     fake.advance(Duration::from_secs(3600));
@@ -396,7 +405,7 @@ fn a_token_gh_token_issued_is_redacted_from_a_pr_body_the_conductor_sends() {
         .find(|sent| sent.line == "PATCH /repos/example/widgets/pulls/7")
         .unwrap();
     let body: Value = serde_json::from_str(&patch.body).unwrap();
-    assert_eq!(body["body"], "the job used [redacted] to push");
+    assert_eq!(body["body"], "the job used [secret removed] to push");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -647,6 +656,49 @@ fn helper_reads_are_held_to_the_table_under_every_enforce_mode() {
             .command;
             assert!(
                 server.admit(&command, "", &caller).is_err(),
+                "{enforce:?} {args:?}"
+            );
+        }
+    }
+}
+
+/// identities.md, section 1: the owner token writes no role's status and
+/// withdraws no card, under every `enforce` value; its plain `status` and
+/// `card check` still pass the server's guard.
+#[test]
+fn owner_token_status_and_card_writes_are_refused_by_the_server_under_every_enforce_mode() {
+    let caller = actor::Caller {
+        actor: actor::Actor::Identity(actor::OWNER_IDENTITY.to_string()),
+        token: Presented::None,
+    };
+    for enforce in [Enforce::Off, Enforce::Warn, Enforce::On] {
+        let mut server = quiet_server();
+        let mut config = server.config.get().as_ref().clone();
+        config.identity.enforce = enforce;
+        server.config = config.into();
+        for args in [
+            &["status", "--role", "surveyor", "--doing", "working"][..],
+            &["card", "withdraw", "1", "--by", "surveyor", "--why", "moot"],
+        ] {
+            let command = crate::cli::Cli::try_parse_from(
+                std::iter::once("yard").chain(args.iter().copied()),
+            )
+            .unwrap()
+            .command;
+            let refused = server.admit(&command, "", &caller);
+            assert!(
+                matches!(&refused, Err(CliError::Service(text)) if text.contains("may not")),
+                "{enforce:?} {args:?}: {refused:?}"
+            );
+        }
+        for args in [&["status"][..], &["card", "check", "card.json"]] {
+            let command = crate::cli::Cli::try_parse_from(
+                std::iter::once("yard").chain(args.iter().copied()),
+            )
+            .unwrap()
+            .command;
+            assert!(
+                server.admit(&command, "", &caller).is_ok(),
                 "{enforce:?} {args:?}"
             );
         }

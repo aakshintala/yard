@@ -106,6 +106,12 @@ impl JobRunner for Held {
         self.changed.notify_all();
         Ok(JobState::Succeeded)
     }
+    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        if timeout.is_zero() && !self.ended.lock().unwrap().contains(&job.0) {
+            return Ok(None);
+        }
+        self.wait(job).map(Some)
+    }
     fn result(&self, _: &JobHandle) -> Result<JobResult, PortError> {
         Ok(JobResult {
             log: String::new(),
@@ -199,6 +205,35 @@ fn run(
             gate.wait(&handle).unwrap();
         })
     })
+}
+
+#[test]
+fn a_job_end_waits_for_the_stop_record_before_reading_it() {
+    let starts = Starts::default();
+    let id = crate::types::TicketId(1);
+    let stop = starts.stop(id);
+    let returned = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let jobs = Held::default();
+            let slots = BuildSlots::new(1);
+            let (store, _) = store();
+            let mut gate = gate(&jobs, &slots, &store, FOREVER);
+            gate.starts = &starts;
+            gate.await_stop(id);
+            returned.store(true, Ordering::SeqCst);
+            starts.wake();
+        });
+        starts.until_a_start_waits(id, || returned.load(Ordering::SeqCst));
+        let premature = returned.load(Ordering::SeqCst);
+        drop(stop);
+        reader.join().unwrap();
+        assert!(
+            !premature,
+            "job end read the stop record before Stop returned"
+        );
+        assert!(returned.load(Ordering::SeqCst));
+    });
 }
 
 #[test]

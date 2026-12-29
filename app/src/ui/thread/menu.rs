@@ -262,6 +262,7 @@ pub(in crate::ui) fn mark_read_listed(st: &mut State, id: u64, post: Option<u64>
 
 /// A Mark unread that was not taken: the screen reads as before.
 fn stayed(st: &mut State, id: u64) {
+    crate::ui::places::unread_stayed(st, id);
     for (_, s) in &mut st.screens {
         if let Screen::Thread(t) = s
             && t.id == id
@@ -625,12 +626,14 @@ pub(in crate::ui) fn as_written(st: &State, id: u64, th: &mut client::Thread) {
 /// Sends `POST /api/topics/{id}/{what}` with `body`; `done` is the line shown once it lands.
 fn send(st: &mut State, id: u64, what: &'static str, body: Value, done: &'static str, after: After) {
     let Some(origin) = st.kept() else { return };
+    let version = st.last.recent_unread_version(&origin, id);
+    let from = origin.clone();
     // With no handle (a `--snap` run) nothing is sent and nothing changes.
     let _ = crate::ui::run(
         st,
         {
             let body = body.clone();
-            move |fetch| client::act(fetch, &origin, id, what, &body)
+            move |fetch| client::act(fetch, &from, id, what, &body)
         },
         move |st, answer, tx| match answer {
             Ok(_) => {
@@ -639,11 +642,16 @@ fn send(st: &mut State, id: u64, what: &'static str, body: Value, done: &'static
                     After::Title(title) => retitle(st, id, title),
                     After::Follow(on) => set_followed(st, id, *on),
                     After::Unread => {
+                        crate::ui::recent::written(st, &origin, id, None);
+                        crate::ui::places::forget_unread(st, id);
                         if matches!(st.top(), Screen::Thread(t) if t.id == id) {
                             crate::ui::places::close_thread(st);
                         }
                     }
-                    After::Read => {
+                    After::Read if st.last.recent_unread_version(&origin, id) == version => {
+                        if let Some(post) = body.get("post").and_then(Value::as_u64) {
+                            crate::ui::recent::written(st, &origin, id, Some((post, true)));
+                        }
                         for (_, s) in &mut st.screens {
                             if let Screen::Thread(t) = s
                                 && t.id == id
@@ -653,6 +661,7 @@ fn send(st: &mut State, id: u64, what: &'static str, body: Value, done: &'static
                             }
                         }
                     }
+                    After::Read => {}
                 }
                 attach::notice(st, done.to_owned(), tx);
                 crate::ui::home::refresh(st);

@@ -51,7 +51,7 @@ type Job = Arc<dyn Fn(&dyn Fetch, &str) -> Result<Sent, String> + Send + Sync>;
 /// Runs `job` off the UI thread with the kept origin, and lands what it gives. `again` when it
 /// is the one made by itself after sign-in, which is not made a third time.
 fn work(st: &mut State, job: Job, again: bool) {
-    let (Some(handle), Some(origin)) = (st.handle.clone(), st.kept()) else {
+    let Some(origin) = st.kept() else {
         return;
     };
     let Some(p) = find(st) else {
@@ -59,13 +59,11 @@ fn work(st: &mut State, job: Job, again: bool) {
     };
     p.busy = true;
     p.line = Some("Sending".into());
-    let fetch = Arc::clone(&st.fetch);
     let retry = (!again).then(|| Arc::clone(&job));
-    let spawned = rune::task::spawn("picture", move || {
-        let answer = job(&*fetch, &origin);
-        handle.update(move |st, _| landed(st, answer, retry));
+    let started = super::run(st, move |fetch| job(fetch, &origin), move |st, answer, _| {
+        landed(st, answer, retry);
     });
-    if spawned.is_err() {
+    if !started {
         landed(st, Ok((Err(WriteError::NoAnswer), None)), None);
     }
 }
@@ -164,7 +162,7 @@ fn remove(st: &mut State) {
     );
 }
 
-pub(crate) fn view(p: &Picture, k: &Kit, back: bool, _device: &Device) -> El {
+pub(crate) fn view(p: &Picture, k: &Kit, back: bool, device: &Device) -> El {
     let now = if p.hash.is_some() {
         "Your picture now."
     } else {
@@ -223,7 +221,7 @@ pub(crate) fn view(p: &Picture, k: &Kit, back: bool, _device: &Device) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
-                .child(body),
+                .child(super::settings::column(body, k, device)),
         )
 }
 

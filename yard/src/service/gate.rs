@@ -307,6 +307,12 @@ pub trait HoldLedger: Send + Sync {
     fn stops(&self, _ticket: crate::types::TicketId) -> Option<i64> {
         None
     }
+    /// A number that changes each time `ticket` leaves the merge step, which
+    /// ends the place a merge or host check of it was served in. `None` when
+    /// it cannot be read.
+    fn left_merge(&self, _ticket: crate::types::TicketId) -> Option<i64> {
+        None
+    }
     /// Whether `hold`, a run's, is past its deadline at `now_ms`.
     fn passed(&self, hold: &crate::store::SlotHold, now_ms: i64) -> bool {
         hold.until_ms.is_some_and(|until| until < now_ms)

@@ -93,10 +93,11 @@ mod notes;
 mod overlap;
 pub(crate) use model_pin::{ParkedJob, parked_job};
 use model_pin::{chosen_by, pin_gone_why, pinned_why};
-pub(crate) use overlap::overlap_open;
+pub(crate) use overlap::{overlap_open, overlap_stands};
 mod amend;
 mod check_repeat;
 pub use check_repeat::log_failures;
+mod cancelled_run;
 mod checks;
 mod ci_ended;
 mod ci_excepted;
@@ -146,6 +147,7 @@ use filing::*;
 pub use fix_ci::FIX_CI_BRIEF;
 use forms::*;
 pub use forms::{ends_by_form, ends_only_through_tool, is_reviewer, leaves_no_work};
+pub use group_check::RERUN_FIRST_BRIEF;
 use group_run::{Member, Running};
 pub use host_checks::OtherHosts;
 use plan_steps::with_plan;
@@ -199,7 +201,7 @@ pub struct Conductor<'a> {
     /// pass goes past reading, with no store transaction open; it never
     /// refuses, and a second call does nothing. `None` where no lanes are
     /// counted (a direct run, most tests).
-    pub retake: Option<&'a dyn Fn() -> Result<(), StoreError>>,
+    pub retake: Option<&'a dyn Fn() -> Result<bool, StoreError>>,
     /// Set when a job starting now is told that main is red; false as a
     /// conductor is built.
     pub told_main_red: std::sync::atomic::AtomicBool,
@@ -208,8 +210,9 @@ pub struct Conductor<'a> {
 impl Conductor<'_> {
     /// Take the ticket's lane back, before work that reading GitHub, the
     /// store and local git is not: a step, a fresh worktree or a host check.
-    fn takes_lane_back(&self) -> Result<(), ConductorError> {
-        self.retake.map_or(Ok(()), |retake| Ok(retake()?))
+    /// `false` when the ticket must first wait for a free lane.
+    fn takes_lane_back(&self) -> Result<bool, ConductorError> {
+        self.retake.map_or(Ok(true), |retake| Ok(retake()?))
     }
 
     /// The hosts the ticket may be marked for, as they stand now.
@@ -711,11 +714,13 @@ impl Conductor<'_> {
             });
         };
         let run = self.store.start_run(id, &self.host)?;
-        let result = self.drive(&ticket, run);
+        // The last read of the PR, so keeping the conditions reads it no more.
+        let mut read = None;
+        let result = self.drive(&ticket, run, &mut read);
         // A failure to keep the conditions is not the pass failing: the next
         // pass keeps them again.
         if let Ok(report) = &result
-            && let Err(error) = self.track_conditions(&ticket, &report.outcome)
+            && let Err(error) = self.track_conditions(&ticket, &report.outcome, read)
         {
             eprintln!("yardd: conditions of {id}: {error}");
         }
@@ -726,7 +731,12 @@ impl Conductor<'_> {
         result
     }
 
-    fn drive(&self, ticket: &Ticket, run: RunId) -> Result<Report, ConductorError> {
+    fn drive(
+        &self,
+        ticket: &Ticket,
+        run: RunId,
+        last_read: &mut Option<PrRead>,
+    ) -> Result<Report, ConductorError> {
         let mut alerts = Vec::new();
         // Whether this pass has found the worktree where the record has it.
         let mut located = false;
@@ -762,6 +772,7 @@ impl Conductor<'_> {
                 }
                 Err(error) => return Err(error.into()),
             };
+            last_read.clone_from(&pr);
             // A stale head is judged against the worktree's history, which
             // may not be where the record has it: find it, or re-root it
             // from the pushed branch, before git is asked anything there.
@@ -835,14 +846,65 @@ impl Conductor<'_> {
                 } => match self.overlap_holds(ticket.id, step)? {
                     Some(position) => position,
                     None if step == Step::WaitCi => {
-                        match self.park_ci_missing(ticket.id, &facts, mergeable)? {
-                            Some(report) => {
+                        match self.park_ci_missing(ticket, &facts, mergeable, &mut located) {
+                            Ok((Some(report), _)) => {
                                 return Ok(Report {
                                     outcome: Outcome::Park(report),
                                     alerts,
                                 });
                             }
-                            None => derived.position,
+                            Ok((None, true)) => Position::Run(Step::MergeMain),
+                            Ok((None, false)) => derived.position,
+                            Err(Halt::Superseded) => continue,
+                            Err(Halt::Park(report)) => Position::Park(report),
+                            Err(Halt::Parked(report)) => {
+                                return Ok(Report {
+                                    outcome: Outcome::Park(report),
+                                    alerts,
+                                });
+                            }
+                            Err(Halt::Wait(step, on)) => {
+                                return Ok(Report {
+                                    outcome: Outcome::Wait { step, on },
+                                    alerts,
+                                });
+                            }
+                            Err(Halt::Error(ConductorError::Port(PortError::HostDown {
+                                host,
+                            }))) => {
+                                return Ok(Report {
+                                    outcome: Outcome::Wait {
+                                        step,
+                                        on: Wait::HostDown(host),
+                                    },
+                                    alerts,
+                                });
+                            }
+                            Err(Halt::Error(ConductorError::Port(PortError::NoTools { host }))) => {
+                                return Ok(Report {
+                                    outcome: Outcome::Wait {
+                                        step,
+                                        on: Wait::NoTools(host),
+                                    },
+                                    alerts,
+                                });
+                            }
+                            Err(Halt::Error(ConductorError::Port(PortError::RateLimited {
+                                port,
+                                wait,
+                                held_by,
+                                ..
+                            }))) => {
+                                return Ok(Report {
+                                    outcome: Outcome::Wait {
+                                        step,
+                                        on: limited(port, wait, held_by),
+                                    },
+                                    alerts,
+                                });
+                            }
+                            Err(Halt::Error(error)) => return Err(error),
+                            Err(Halt::Running) => return Err(NO_MEMBER),
                         }
                     }
                     None => derived.position,
@@ -853,6 +915,15 @@ impl Conductor<'_> {
             if position == Position::Run(Step::Merge) {
                 self.ci_end(ticket, &facts, pr.as_ref(), Vec::new(), Vec::new())?;
             }
+            // Read before the merge hold covers it: a rerun is not the merge,
+            // so it goes on while the ticket is held.
+            let checks_pending = match &position {
+                Position::Wait {
+                    step: step @ (Step::WaitCi | Step::Merge),
+                    on: Wait::ChecksPending,
+                } => Some(*step),
+                _ => None,
+            };
             // The merge hold wins over every other wait at merge (D-252-1):
             // a pending check, a PR read that is stale or has no checks, or
             // an exhausted run of refusals shows the hold, not itself. Work that is not the merge (a rerun, a merge of
@@ -891,6 +962,14 @@ impl Conductor<'_> {
             if self.closed_on_main_while_waiting(ticket.id, &position, &facts)? {
                 continue;
             }
+            // A cancelled run nothing will replace is rerun, once.
+            let position = match checks_pending {
+                Some(step) => match self.rerun_cancelled(ticket, &facts, pr.as_ref(), step)? {
+                    Some(report) => Position::Park(report),
+                    None => position,
+                },
+                None => position,
+            };
             let outcome = match position {
                 Position::Finished => Outcome::Done,
                 // A host check runs while CI does, so the merge waits for the
@@ -906,7 +985,7 @@ impl Conductor<'_> {
                         .and_then(|moved| match moved {
                             true => Ok(true),
                             false => self
-                                .host_checks(ticket, run, &facts, Step::WaitCi)
+                                .host_checks(ticket, run, &facts, Step::WaitCi, pr.as_ref())
                                 .map(|()| false),
                         }) {
                         Ok(true) => continue,
@@ -967,7 +1046,10 @@ impl Conductor<'_> {
                     // Before a relocation, a tier raise or a PR body write
                     // changes the record the stop must leave as it is.
                     .and_then(|()| Ok(self.needs_yardd(step, ticket)?))
-                    .and_then(|()| Ok(self.takes_lane_back()?))
+                    .and_then(|()| match self.takes_lane_back()? {
+                        true => Ok(()),
+                        false => Err(Halt::Wait(step, Wait::Lane)),
+                    })
                     .and_then(|()| self.relocate(&mut located, step, ticket, &facts))
                     .and_then(|moved| match moved {
                         true => Ok(()),

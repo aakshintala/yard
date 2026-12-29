@@ -1,5 +1,5 @@
-# Yard's own pipeline. Add this table to the live settings and select
-# pipeline = "yard" for Yard's repo after deployment.
+# Yard's reviews-first trial (P-18467). Adding this file changes no live
+# settings; yard's role selects it after deployment.
 [pipeline.yard]
 rounds_node = "fix"
 
@@ -17,43 +17,49 @@ done = "build"
 [pipeline.yard.build]
 type = "job"
 brief = "build"
-done = "verdicts"
-
-[pipeline.yard.verdicts]
-type = "group"
-members = ["check", "code_review", "behaviour_review"]
-pass = "second_review"
-fail = "fix"
+done = "code_review"
 
 [pipeline.yard.check]
 type = "check"
+pass = "publish"
+fail = "repair"
+
+[pipeline.yard.repair]
+type = "job"
+brief = "repair"
+limit = { park = 2, reason = "job_failed" }
+done = "code_review"
 
 [pipeline.yard.code_review]
 type = "review"
 kind = "code"
+approved = "behaviour_review"
+findings = "behaviour_review"
 
 [pipeline.yard.behaviour_review]
 type = "review"
 kind = "behaviour"
+approved = "second_review"
+findings = "fix"
 
 [pipeline.yard.second_review]
 type = "review"
 kind = "code"
 when = "second_review"
-approved = "publish"
+approved = "check"
 findings = "fix"
 
 [pipeline.yard.fix]
 type = "job"
 brief = "fix"
 limit = { alert = 4, park = 6, reason = "round_limit" }
-done = "verdicts"
+done = "code_review"
 
 [pipeline.yard.fix_ci]
 type = "job"
 brief = "fix-ci"
 limit = { alert = 3, park = 5, reason = "ci_failed" }
-done = "verdicts"
+done = "code_review"
 
 [pipeline.yard.publish]
 type = "publish"

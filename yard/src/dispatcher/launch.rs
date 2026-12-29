@@ -12,6 +12,7 @@ impl Dispatcher {
             apply_caps(&self.store, &self.config, &self.shared, host)?;
         }
         apply_review_job_cap(&self.shared);
+        end_merge_waits(&self.store, &self.config, &self.shared)?;
         // Before placement: a moved ticket is placed on its new host and
         // starts there this tick.
         self.move_waited()?;
@@ -82,6 +83,26 @@ impl Dispatcher {
             positions.insert(id, at);
         }
         let mut queue = Queue::new(places);
+        // Compare repos by lanes actually held, not by unrelated milestone
+        // positions. The count spans hosts; admission still chooses a host.
+        let mut held = Vec::new();
+        for host in self.config.hosts.keys() {
+            held.extend(self.store.held_by(&holder(host))?);
+        }
+        let mut counted: BTreeSet<TicketId> = admits::lanes_in_use(
+            &self.store,
+            &held,
+            &state.running,
+            &state.harness_resumed,
+            None,
+        )?
+        .taking
+        .into_iter()
+        .collect();
+        let mut repo_lanes: BTreeMap<String, usize> = BTreeMap::new();
+        for id in &counted {
+            *repo_lanes.entry(self.store.ticket(*id)?.repo).or_default() += 1;
+        }
         let mut medians = Medians::new();
         let mut launched = Vec::new();
         let mut unplaced = std::collections::BTreeMap::new();
@@ -171,7 +192,7 @@ impl Dispatcher {
             while let Some((id, mut host)) = candidates
                 .next()
                 .or_else(|| {
-                    let id = queue.pick(&shares.repos)?;
+                    let id = queue.pick_fair(&shares.repos, &repo_lanes)?;
                     Some((id, hosts.get(&id).cloned().flatten()))
                 })
                 .or_else(|| closes.next())
@@ -310,7 +331,11 @@ impl Dispatcher {
                                 if !backing_off {
                                     let row = match state.launch_paused(&ticket.repo) {
                                         true => paused_row(id)?,
-                                        false => Some(why.waiting(placed)),
+                                        false => Some(self.capacity_wait(
+                                            why.waiting(placed),
+                                            &ticket,
+                                            placed,
+                                        )),
                                     };
                                     rows.push((id, row));
                                 }
@@ -429,7 +454,13 @@ impl Dispatcher {
                     // A lane wait the repo's `host_for_label` kept on one
                     // kind of host says so (worker.md section 6).
                     let rule = kind_rule(&self.config, &ticket);
-                    let row = row.map(|row| kinds::with_lane_note(&rule, row));
+                    let row = row.map(|row| {
+                        self.capacity_wait(
+                            kinds::with_lane_note(&rule, row),
+                            &ticket,
+                            keys.get(&id).is_some_and(|key| !key.unplaced),
+                        )
+                    });
                     rows.push((id, row));
                 }
                 if let Ok(on) = &admitted
@@ -442,6 +473,9 @@ impl Dispatcher {
                     // One released counts once its pass takes a lane back.
                     if !released.contains(&id) {
                         shares.take(id, &ticket.repo);
+                        if counted.insert(id) {
+                            *repo_lanes.entry(ticket.repo.clone()).or_default() += 1;
+                        }
                     }
                     // Let in with nothing holding it. The wait its last pass
                     // ended in is over: a ticket holding a lane has no row
@@ -509,6 +543,19 @@ impl Dispatcher {
         }
         state.unplaced = unplaced;
         Ok(launched)
+    }
+
+    /// Attribute only new, unplaced capacity waits; placed rows and history stay intact.
+    fn capacity_wait(&self, mut row: Waiting, ticket: &Ticket, placed: bool) -> Waiting {
+        if !placed
+            && matches!(
+                row.reason,
+                Reason::LaneCap | Reason::JobCap | Reason::Outranked
+            )
+        {
+            row.host = hosts::sole_host(&self.config, &self.shared, ticket);
+        }
+        row
     }
 
     /// Hold no freed build slot for a waiting ticket that cannot start now

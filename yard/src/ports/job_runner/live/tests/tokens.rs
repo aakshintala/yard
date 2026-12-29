@@ -34,6 +34,82 @@ fn a_model_job_gets_its_lane_token_in_its_environment_only() {
 }
 
 #[test]
+fn activation_token_is_only_in_child_environment() {
+    let setup = Setup::new("activation-token-private");
+    let runner = setup.runner();
+    setup.record("DONE", "Finished.");
+    let token = "synthetic-role-token";
+    let spec = JobSpec {
+        kind: JobKind::Activation,
+        activation: Some(super::super::super::ActivationJob {
+            warm_up: false,
+            command_output_max_chars: None,
+            outputs: None,
+            id: 9,
+            model: "example/role:high".to_string(),
+            timeout_ms: 60_000,
+            token: token.to_string(),
+            compact_window_tokens: 120_000,
+            prompt_cache: None,
+            role_tools: None,
+            auto_mode_settings: None,
+            owner_messages: Vec::new(),
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let key = "t-0-activation-1000-9";
+    // A worker receives the same order over its serialized launch protocol.
+    let order = runner.prepare(&spec).unwrap();
+    let wire = serde_json::to_string(&order).unwrap();
+    let order: Order = serde_json::from_str(&wire).unwrap();
+    let job = runner.launch(key, &order).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(fs::read_to_string(setup.bin("run-1.token")).unwrap(), token);
+    assert!(
+        nowhere_under(&setup.job_dir(key), token),
+        "role token persisted in the job directory"
+    );
+    assert!(setup.job_dir(key).join(TOKENED).exists());
+    assert!(setup.runner().lost_token(key));
+    let saved: Order =
+        serde_json::from_str(&fs::read_to_string(setup.job_dir(key).join(ORDER)).unwrap()).unwrap();
+    assert!(saved.token.is_none());
+    assert!(!saved.env.iter().any(|(name, _)| name == "YARD_TOKEN"));
+}
+
+#[test]
+fn activation_does_not_reuse_a_token_from_an_old_order() {
+    let setup = Setup::new("activation-old-order");
+    let runner = setup.runner();
+    setup.record("DONE", "Finished.");
+    let mut order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
+    order.kind = JobKind::Activation;
+    order
+        .env
+        .push(("YARD_TOKEN".into(), "old-role-token".into()));
+    let key = "t-0-activation-1000-9";
+    runner.write_order(key, &order).unwrap();
+    order.env.clear();
+    let job = setup.runner().launch(key, &order).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(
+        fs::read_to_string(setup.bin("run-1.token")).unwrap(),
+        "unset"
+    );
+    assert!(
+        fs::read_to_string(setup.job_dir(key).join(ORDER))
+            .unwrap()
+            .contains("old-role-token")
+    );
+}
+
+#[test]
 fn activation_git_uses_its_role_token_without_changing_other_helpers() {
     use crate::service::actor::{Actor, hash, resolve_bearer};
     use crate::types::Timestamp;
@@ -313,7 +389,7 @@ fn a_base_run_gets_the_lane_token_of_its_check_in_its_environment_only() {
         let mut config = setup.config();
         config.check = setup.script(
             "check.sh",
-            "echo \"token=${YARD_TOKEN-unset}\"\n\
+            "case ${YARD_TOKEN-unset} in yard_lane_base) echo token=base;; unset) echo token=unset;; *) echo token=wrong;; esac\n\
              echo 'test widgets::a ... FAILED'\n\
              exit 101\n",
         );
@@ -332,11 +408,14 @@ fn a_base_run_gets_the_lane_token_of_its_check_in_its_environment_only() {
             runner.wait_for(&job, wait::bound()).unwrap(),
             Some(JobState::Failed)
         );
-        let want = format!("token={}", token.unwrap_or("unset"));
+        let want = match token {
+            Some(_) => "token=base",
+            None => "token=unset",
+        };
         for dir in [key.to_string(), base_key(key)] {
             let log =
                 fs::read_to_string(setup.root.join("state").join(dir).join("stdout")).unwrap();
-            assert!(log.contains(&want), "{log}");
+            assert!(log.contains(want), "{log}");
         }
         let order = fs::read_to_string(setup.root.join("state").join(key).join(ORDER)).unwrap();
         assert!(!order.contains("yard_lane_base"), "{order}");
@@ -359,7 +438,7 @@ fn a_restarted_runner_reruns_a_check_only_once_it_has_a_new_token() {
         let mut config = setup.config();
         config.check = setup.script(
             "check.sh",
-            "echo \"token=${YARD_TOKEN-unset}\"\n\
+            "case ${YARD_TOKEN-unset} in yard_lane_gone) echo token=original;; yard_lane_new) echo token=new;; unset) echo token=unset;; *) echo token=wrong;; esac\n\
              echo 'test widgets::a ... FAILED'\n\
              exit 101\n",
         );
@@ -409,7 +488,7 @@ fn a_restarted_runner_reruns_a_check_only_once_it_has_a_new_token() {
             assert!(!lost(&restarted));
         }
         let want = match token {
-            Some(_) => "token=yard_lane_new",
+            Some(_) => "token=new",
             None => "token=unset",
         };
         for dir in [&rerun, &base] {
@@ -596,14 +675,17 @@ fn a_wait_on_a_check_whose_token_a_restart_lost_is_not_an_error() {
 fn a_check_gets_its_lane_token_in_its_environment_only() {
     let setup = Setup::new("lane-token-check");
     let mut config = setup.config();
-    config.check = "printf 'token=%s' \"$YARD_TOKEN\"".to_string();
+    config.check = setup.script(
+        "check.sh",
+        "test \"$YARD_TOKEN\" = yard_lane_check && printf 'token=present'",
+    );
     let runner = LiveJobRunner::new(config);
     let mut spec = setup.spec(JobKind::Check);
     spec.token = Some(LaneToken("yard_lane_check".to_string()));
     let job = runner.start("t-3-check-1-1", &spec).unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
-    assert!(log.contains("token=yard_lane_check"), "{log}");
+    assert!(log.contains("token=present"), "{log}");
     let order = fs::read_to_string(setup.root.join("state/t-3-check-1-1").join(ORDER)).unwrap();
     assert!(!order.contains("yard_lane_check"), "{order}");
 }
