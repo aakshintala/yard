@@ -17,6 +17,7 @@
 //! section 10).
 
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -534,21 +535,14 @@ impl Store {
             .ok_or_else(|| StoreError::Lookup("the store is not a file: no query runs".into()))
     }
 
-    /// The number a `count:` commitment's `sql` returns, read as `role`'s
-    /// `yard query` would read it, whoever the caller is, in at most
-    /// [`COUNT_TIME`]. It must be one row of one whole number; NULL is 0.
+    /// [`count_at`] on this store's file.
     pub(super) fn count_as(&self, role: &str, sql: &str) -> Result<i64, StoreError> {
-        let result = run_timed(self.query_path()?, Some(role.to_string()), sql, COUNT_TIME)?;
-        let number = match (result.rows.as_slice(), result.columns.len(), result.more) {
-            ([row], 1, false) => match &row[0] {
-                serde_json::Value::Null if !result.non_finite => Some(0),
-                value => value.as_i64(),
-            },
-            _ => None,
-        };
-        number.ok_or_else(|| {
-            StoreError::Count("--query must return one row with one whole number".to_string())
-        })
+        count_at(Path::new(&self.query_path()?), role, sql)
+    }
+
+    /// The store's file, for a count check to open.
+    pub(crate) fn count_path(&self) -> Result<PathBuf, StoreError> {
+        self.query_path().map(PathBuf::from)
     }
 
     /// The tables `yard query` reads that the store has, with their
@@ -583,6 +577,27 @@ impl Store {
         self.record_lookup("query", counted)?;
         result
     }
+}
+
+/// The number a `count:` commitment's `sql` returns from the store at
+/// `path`, read as `role`'s `yard query` would read it, whoever the caller
+/// is, in at most [`COUNT_TIME`]. It must be one row of one whole number;
+/// NULL is 0. A statement past the time is abandoned on its thread, so a
+/// caller that goes on checking runs this in a process it then ends
+/// (`yard count-check`).
+pub fn count_at(path: &Path, role: &str, sql: &str) -> Result<i64, StoreError> {
+    let path = path.to_string_lossy().into_owned();
+    let result = run_timed(path, Some(role.to_string()), sql, COUNT_TIME)?;
+    let number = match (result.rows.as_slice(), result.columns.len(), result.more) {
+        ([row], 1, false) => match &row[0] {
+            serde_json::Value::Null if !result.non_finite => Some(0),
+            value => value.as_i64(),
+        },
+        _ => None,
+    };
+    number.ok_or_else(|| {
+        StoreError::Count("--query must return one row with one whole number".to_string())
+    })
 }
 
 /// [`run_query`] on a thread of its own, waited for at most `time`.
@@ -854,7 +869,7 @@ fn run_query_try(
                 }),
             }
         };
-        let numbered = ticket_ids::numbered(sql).map_err(StoreError::Lookup)?;
+        let numbered = ticket_ids::numbered(sql, aliases).map_err(StoreError::Lookup)?;
         let mut statement = match conn.prepare(&numbered) {
             Ok(statement) => statement,
             Err(error) => {
@@ -1166,6 +1181,13 @@ mod tests {
                 "SELECT count(*) FROM (SELECT * FROM (SELECT t.id one FROM tickets t))
                      WHERE one = 't-#'",
                 "SELECT count(*) FROM (SELECT id AS wanted FROM tickets WHERE wanted = 't-#')",
+                "SELECT count(*) FROM ((SELECT id FROM tickets)) WHERE id = 't-#'",
+                "SELECT count(*) FROM (tickets) WHERE id = 't-#'",
+                "SELECT count(*) FROM jobs JOIN ((SELECT id FROM tickets)) AS chosen ON chosen.id = 't-#' WHERE key = 't-#'",
+                "SELECT count(*) FROM (SELECT key AS ticket, count(*) FROM jobs GROUP BY key HAVING ticket = 't-#')",
+                // The missing ticket_id triggers the alias-view retry. On that
+                // view SQLite resolves ticket to the new column, not key.
+                "SELECT count(*) FROM (SELECT key AS ticket, ticket_id FROM jobs WHERE ticket = 't-#')",
                 "SELECT count(*) FROM (SELECT ticket_id FROM events WHERE name = 'probe')
                      WHERE ticket_id = 't-#'",
                 // Text is compared as written.
