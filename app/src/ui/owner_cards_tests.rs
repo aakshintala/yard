@@ -202,15 +202,14 @@ fn a_second_owner_post_a_minute_after_the_alert_shows_its_own_time_and_the_alert
         let mut second = t["posts"][0].clone();
         second["id"] = 99.into();
         second["sender"] = "owner".into();
-        second["kind"] = "reply".into();
         second["at"] = (at + 60_000).into();
-        second["text"] = "A second owner post.".into();
-        second.as_object_mut().unwrap().remove("question");
+        second["text"] = "A second owner card.".into();
         t["posts"].as_array_mut().unwrap().push(second);
     });
     let rt = opened(&fake, TALL);
-    // The alert root keeps its Dismiss; the second post has a header of its own. Dismiss only
-    // ever sits on a thread's first post (`owner_cards::header`), so the second post has none.
+    // The alert root keeps its Dismiss while a second owner card sits a minute later in the same
+    // thread. Dismiss only ever sits on a thread's first post (`owner_cards::header`), so the
+    // second card has none; its own Dismiss is checked in a thread of its own below.
     assert!(has(&rt, "dismiss-60") && shows(&rt, "Dismiss"));
     let name = crate::ui::home::name("owner");
     assert_eq!(
