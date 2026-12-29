@@ -6,15 +6,7 @@
 //!
 //! Edit it for: How `yardd`'s memory is measured, limited or given back.
 
-/// `yardd` holds less than this of its own an hour after it starts.
-pub(crate) const NOW_LIMIT_MB: u64 = 150;
-
-/// `yardd`'s peak since it started stays under this.
-pub(crate) const PEAK_LIMIT_MB: u64 = 300;
-
-/// About the most memory one dispatcher pass holds in decoded ticket
-/// histories so as not to load them again. Dropped when the pass ends.
-pub(crate) const PASS_HISTORY_LIMIT_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) use crate::values::constants::{NOW_LIMIT_MB, PASS_HISTORY_LIMIT_BYTES, PEAK_LIMIT_MB};
 
 /// What this process holds. On Linux `now` is its anonymous resident memory
 /// (`RssAnon`) and `peak` the kernel's high-water mark (`VmHWM`), which

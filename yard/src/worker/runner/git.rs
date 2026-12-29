@@ -138,6 +138,10 @@ impl Runner {
                 GitCall::WorktreeOn { repo, branch } => json(serde_json::to_value(
                     git.worktree_on(&repo, ticket, &branch)?,
                 )),
+                GitCall::SetAsideSavedCopies { worktree } => {
+                    git.set_aside_saved_copies(&worktree)?;
+                    json(serde_json::to_value(()))
+                }
                 GitCall::Changed { worktree } => {
                     json(serde_json::to_value(git.changed(&worktree)?))
                 }

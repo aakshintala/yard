@@ -2037,7 +2037,7 @@ A Direct thread is the owner and one role subscribed. A talk with several roles 
 | Item | Rule |
 |---|---|
 | Refused | A send `yardd` answered with anything but success is certain: the draft stays with the refusal's words |
-| No answer | A send with no reply (timeout, connection lost after the request left) is uncertain. The draft stays and Send is not offered at once. As soon as `yardd` answers, the page reads back: a reply reads the thread; a new thread reads the list of the channel it was sent to, even if the draft's pick changes or the app restarts. Older saved uncertain sends without a destination read the open page as before |
+| No answer | A send with no reply (timeout, connection lost after the request left) is uncertain. The draft stays and Send is not offered at once. As soon as `yardd` answers, the page reads back: a reply reads the thread; a new thread reads its actual destination from the sent request, even if the draft's pick changes or the app restarts. A Direct send reads that role's Direct list; an unaddressed send checks General and, if not found there, the owner's threads, since triage may place it in Direct. If either read needed to settle it fails, Send stays off. Older saved uncertain sends without a destination read the open page as before |
 | Read-back | A post by the owner whose text equals the draft's, at or after the moment the send started, means the send happened: the draft is cleared and the page shows that post. Otherwise the draft stays under the line "This may not have sent." with Send again. If the read-back fails, the draft stays under that line, Send stays off, and the next refresh reads back again. Nothing is sent again without the owner pressing Send |
 
 ### Text cut short

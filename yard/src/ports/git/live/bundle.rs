@@ -30,21 +30,7 @@ use crate::types::{CommitSha, TicketId};
 
 mod jobs;
 
-/// Which commit a bundle carries.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Outgoing {
-    /// The worktree's head, for [`Git::push`].
-    Head,
-    /// What [`Git::save_wip`] saves.
-    Wip,
-    /// What [`Git::save_closed`] saves; nothing when there is no worktree.
-    Closed,
-    /// A commit the worktree already holds, which a close parked for its
-    /// taker recorded (`close.held`): the park gives that commit, not a new
-    /// snapshot of the worktree.
-    Commit(CommitSha),
-}
+pub use crate::values::git::Outgoing;
 
 /// The runner's reply to a `bundle` call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

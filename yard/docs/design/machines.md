@@ -32,9 +32,29 @@ One rule decides most of what follows, as in code-hosts.md: **the service report
 
 ## Check machines
 
-A check machine is a smaller rental: it has no yard worker, private network, Yard, GitHub or AI key. Its isolated `Rental` port and boat.dev adapter do not send checks or contact the service on their own. Settings and a check scheduler are separate work. Create uses a unique label, reads every page before sending, adopts the one match and refuses multiple matches. The caller serializes creates for a label. It sends an idempotency key and requires disk retention, no account environment and no monitoring. There is no `machine_ops` table for check machines.
+A check machine is a smaller rental: it has no yard worker, private network, Yard, GitHub or AI key. Its isolated `Rental` port and boat.dev adapter do not send checks or contact the service on their own. Settings are built; a check scheduler is separate work. Create uses a unique label, reads every page before sending, adopts the one match and refuses multiple matches. The caller serializes creates for a label. It sends an idempotency key and requires disk retention, no account environment and no monitoring. There is no `machine_ops` table for check machines.
 
 The port reads machine state and costs, starts, stops and sets an absolute deadline, runs commands synchronously or detached, polls and stops detached commands and reads files. A missing answer to a command start does not mean the command failed to start. Unknown service states stay unknown. Deadlines are converted to the service's remaining seconds at the call; a repeated absolute deadline must not extend the machine's life. The key is read from its file for each request and is not logged or returned in an error. Check-machine pricing uses the service's current default rate and size multipliers; a missing rate stays missing. Real-service behaviour and the trial's timings remain unverified by these local-server tests.
+
+### Check-machine settings
+
+```toml
+[rentals.boat]
+kind = "boat"
+key_credential = "boat-key" # or key_path, relative to yard.toml
+
+[check_machines]
+enabled = true
+rental = "boat"
+repos = ["example/widgets"]
+machines = 1
+size = "default"
+monthly_limit_usd = 40.0
+timeout_mins = 40
+setup_script = "setup-check-machine.sh"
+```
+
+Both tables are optional. With no settings, checks stay local. `enabled` defaults to false, `machines` to 1, `size` to `default`, and `timeout_mins` to 40. The script is optional and names a file beside `yard.toml`, not `prepare-check.sh`. A rental uses exactly one nonempty `key_path` or file-name `key_credential`, and the key is not read at load. Load refuses unknown keys or rental kinds, an unknown rental, an unlisted repo, a nonpositive or nonfinite limit, zero machines or timeout, an empty size, and an enabled configuration without a rental or limit. These settings alone never start a machine or send a check.
 
 ## Weak points
 
@@ -335,7 +355,7 @@ Preparing one check, run as `lane` before each check:
 - The kept trees (the build directory, cargo's and rustup's downloads and tools) are writable by `lane`. Code from an earlier ticket can change them, and a later check trusts them. Only the older Fiber binary is root-owned.
 - Free space is checked against the amount the check needs. When short after that cleaning, it removes the build directory, then cargo's downloads if still short. It prints what it removed and the space left. If still short, it exits 75.
 
-The check-machine table's setting names the setup script: a copy of `setup-check-machine.sh` beside `yard.toml`. That setting is t-2689's and is not built yet; until it is, the setup script is run by hand. No setting names `prepare-check.sh`: how yard sends and runs it is t-2685's. Both scripts are run by hand until then.
+The check-machine table's `setup_script` names a copy of `setup-check-machine.sh` beside `yard.toml`. No setting names `prepare-check.sh`: how yard sends and runs it is t-2685's. Both scripts are run by hand until then.
 
 ## 6. Paper check
 
