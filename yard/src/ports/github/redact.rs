@@ -1,8 +1,8 @@
 //! The one redaction pass every free-text field yard sends to GitHub goes
 //! through (descriptions.md, section 4): PR titles and bodies, issue
 //! comments, resolution notes and close reasons, whoever wrote them. It
-//! works on values yardd knows, and on the shapes of a GitHub token and a
-//! home path.
+//! works on values yardd knows, using the shared job-output secret remover,
+//! and adds host and path privacy masks.
 
 use std::path::{Path, PathBuf};
 
@@ -12,7 +12,7 @@ use super::{
 };
 use crate::config::Config;
 use crate::ports::PortError;
-use crate::session_log::GITHUB_TOKEN;
+use crate::session_log::{LogRules, Redactor as SecretRemover};
 use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId, Timestamp};
 
 /// What [`Redactor::redact`] removes.
@@ -23,7 +23,7 @@ pub struct Redactor<'a> {
 }
 
 /// What a redaction replaced, by kind (t-1896): a host name, a home path cut
-/// to `~`, a secret or token replaced by `[redacted]`, a path inside a
+/// to `~`, a secret or token replaced by `[secret removed]`, a path inside a
 /// worktree cut or masked. Text the sender typed as a mask is not counted.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Masks {
@@ -40,7 +40,7 @@ impl Masks {
         [
             ("[host]", self.host),
             ("~", self.home),
-            ("[redacted]", self.redacted),
+            ("[secret removed]", self.redacted),
             ("worktree path", self.worktree),
         ]
         .into_iter()
@@ -168,6 +168,11 @@ impl Known {
         Known::new(secrets, Some(&config.worktrees), hosts)
     }
 
+    /// Exact values for the job-output boundary; no host or path masks.
+    pub(crate) fn into_secrets(self) -> Vec<String> {
+        self.secrets
+    }
+
     /// `text` with every secret, every value in `held`, every GitHub token
     /// by its shape, each yard token `issued` accepts, worktree root, home
     /// path and host name replaced.
@@ -233,42 +238,18 @@ impl Known {
     }
 }
 
-/// `text` with every value in `values` and every GitHub token replaced. All
-/// are looked for in `text` as it came, and matches that overlap are removed
-/// as one, so a value inside a token cannot leave the rest of it behind.
+/// Shared job-output secret removal, retaining counts for the sender's notice.
 fn secrets_removed<'v>(
     text: &str,
     values: impl Iterator<Item = &'v String>,
     masks: &mut Masks,
 ) -> String {
-    let mut found: Vec<(usize, usize)> = GITHUB_TOKEN
-        .find_iter(text)
-        .map(|token| (token.start(), token.end()))
-        .collect();
-    for value in values {
-        found.extend(
-            text.match_indices(value.as_str())
-                .map(|(at, value)| (at, at + value.len())),
-        );
-    }
-    found.sort_unstable();
-    let mut merged: Vec<(usize, usize)> = Vec::new();
-    for (start, end) in found {
-        match merged.last_mut() {
-            Some(last) if start < last.1 => last.1 = last.1.max(end),
-            _ => merged.push((start, end)),
-        }
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    for (start, end) in merged {
-        out.push_str(&text[at..start]);
-        out.push_str("[redacted]");
-        masks.redacted += 1;
-        at = end;
-    }
-    out.push_str(&text[at..]);
-    out
+    #[allow(clippy::expect_used)] // fixed patterns and regex-escaped exact values
+    let remover = SecretRemover::new(&LogRules::default(), values.cloned().collect(), None)
+        .expect("built-in secret patterns and escaped values are valid");
+    let (text, removed) = remover.remove_output_counted(text);
+    masks.redacted += removed as usize;
+    text
 }
 
 /// `word` with each yard token `issued` accepts replaced: a token may sit
@@ -291,7 +272,7 @@ fn issued_tokens(word: &str, issued: &dyn Fn(&str) -> bool, masks: &mut Masks) -
         match end {
             Some(end) => {
                 out.push_str(&word[from..start]);
-                out.push_str("[redacted]");
+                out.push_str("[secret removed]");
                 masks.redacted += 1;
                 from = end;
                 at = end;
@@ -1052,8 +1033,35 @@ mod tests {
         );
         assert_eq!(
             redactor().redact(&text),
-            "Token [redacted] and [redacted]. Edited src/a.rs and ~/notes.txt; ran on \
+            "Token [secret removed] and [secret removed]. Edited src/a.rs and ~/notes.txt; ran on \
              [host]. and [host]."
+        );
+    }
+
+    #[test]
+    fn outbound_text_removes_the_same_key_as_job_output() {
+        let key = format!("sk-ant-{}", "a1B2".repeat(8));
+        let text = format!("failure: {key}");
+        let shared = crate::session_log::Redactor::new(
+            &crate::session_log::LogRules::default(),
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(shared.remove_output(&text), "failure: [secret removed]");
+        let outbound = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
+        assert_eq!(outbound.redact(&text), "failure: [secret removed]");
+        let code_host = crate::ports::github::fake::FakeCodeHost::new();
+        let github = Redacting {
+            code_host: &code_host,
+            redactor: &outbound,
+        };
+        github
+            .upsert_comment("example/app", IssueNumber(1), "result", &text)
+            .unwrap();
+        assert_eq!(
+            code_host.comments(),
+            vec![(IssueNumber(1), "result\n\nfailure: [secret removed]".into())]
         );
     }
 
@@ -1075,7 +1083,7 @@ mod tests {
             ] {
                 assert_eq!(
                     redactor.redact(&format!("{before}{token}{after}")),
-                    format!("{before}[redacted]{after}")
+                    format!("{before}[secret removed]{after}")
                 );
             }
         }
@@ -1088,9 +1096,9 @@ mod tests {
         let loaded = token[12..24].to_string();
         let redactor = Redactor::new(vec![loaded], Box::new(|_| false), None, Vec::new());
         let text = format!("saw {token}.");
-        assert_eq!(redactor.redact(&text), "saw [redacted].");
+        assert_eq!(redactor.redact(&text), "saw [secret removed].");
         let held = [token[..12].to_string(), token[8..20].to_string()];
-        assert_eq!(redactor.redact_with(&text, &held), "saw [redacted].");
+        assert_eq!(redactor.redact_with(&text, &held), "saw [secret removed].");
     }
 
     #[test]
@@ -1106,8 +1114,14 @@ mod tests {
             None,
             Vec::new(),
         );
-        assert_eq!(redactor.redact(&text), "prefix[redacted]x and [redacted].");
-        assert_eq!(redactor.redact(&format!("a_{issued}")), "a_[redacted]");
+        assert_eq!(
+            redactor.redact(&text),
+            "prefix[secret removed]x and [secret removed]."
+        );
+        assert_eq!(
+            redactor.redact(&format!("a_{issued}")),
+            "a_[secret removed]"
+        );
     }
 
     #[test]
@@ -1156,7 +1170,7 @@ mod tests {
             "{TOKEN} {token} ghs_loadedsecretvalue. \
              /Users/someone/yard-run/worktrees/acme/app/t-3/src/a.rs, \
              /srv/w/o/r/t-12/x/y.rs, /home/stranger/notes.txt, \
-             LANE-HOST and node.tail1234.ts.net. [host] ~ [redacted]"
+             LANE-HOST and node.tail1234.ts.net. [host] ~ [secret removed]"
         );
         let issued = |word: &str| word == TOKEN;
         let (out, masks) = redactor
@@ -1164,11 +1178,16 @@ mod tests {
             .redact_hosts_counted(&text, &[], &issued, true);
         assert_eq!(
             out,
-            "[redacted] [redacted] [redacted]. src/a.rs, x/y.rs, ~/notes.txt, [host] and [host]. [host] ~ [redacted]"
+            "[secret removed] [secret removed] [secret removed]. src/a.rs, x/y.rs, ~/notes.txt, [host] and [host]. [host] ~ [secret removed]"
         );
         assert_eq!(
             masks.summary(),
-            ["[host] x2", "~ x1", "[redacted] x3", "worktree path x2"]
+            [
+                "[host] x2",
+                "~ x1",
+                "[secret removed] x3",
+                "worktree path x2"
+            ]
         );
     }
 

@@ -27,7 +27,7 @@ Counts are possible exposure, not observed incidents: starts in the ticket's 57-
    > Under a finding a verify kept open is that verify's file, line and reason (`why`):
    > Run every build and test command through `yard slot run -- <command>`, except as stated below:
    > Leave your changes uncommitted: yard commits them.
-   Apply the same paragraph breaks to the repo override at `yard/deploy/briefs/yard/fix.md:5`. This does not replace or change the slot or test-writing wording.
+   Yard has no repo override of this brief, so the same paragraph breaks apply to `yard/briefs/fix.md:5` alone. This does not replace or change the slot or test-writing wording.
 
 7. **Repeat fix, at most 262.7 starts/day; `yard/briefs/fix-again.md:1` — suspected.** The single dense paragraph may conceal that the assumption must be checked before changing code. **Replace line 1:**
    > For each finding marked as kept open, first write one sentence stating the earlier fix's assumption. Check it by reading code or running a command before changing code. If false, fix the real cause rather than extending that fix; if true, say what the fix missed. Put the sentence and the check's result in `approach`.

@@ -51,6 +51,7 @@ pub(crate) fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value
         Ok(kept)
     })?;
     threads.truncate(page.threads.len());
-    let topics = topic_rows(store, roles, &threads, None)?;
+    let jobs = store.running_activations()?;
+    let topics = topic_rows(store, roles, &threads, Some(&jobs))?;
     Ok(json!({ "topics": topics, "next_before": page.next_before }))
 }

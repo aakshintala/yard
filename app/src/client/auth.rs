@@ -11,7 +11,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 
-use super::picture::{self, WriteError, Written};
+use super::picture::{WriteError, Written};
 use super::{Fetch, Method, NoAnswer};
 use crate::platform::{Passkey, PasskeyError};
 
@@ -262,15 +262,7 @@ pub(crate) fn signed(
     path: &str,
     body: &Value,
 ) -> Result<Written, WriteError> {
-    let text = body.to_string();
-    let (name, value) = one_use(fetch, passkey, origin, path, &text)?;
-    picture::write_with(
-        fetch,
-        Method::Json,
-        &format!("{origin}{path}"),
-        text.as_bytes(),
-        &[(name, &value)],
-    )
+    super::signed::write(fetch, passkey, origin, path, body.to_string().as_bytes())
 }
 
 #[cfg(test)]
