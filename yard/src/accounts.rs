@@ -1,6 +1,7 @@
 //! Unix users and groups by name and by id, from the system's databases.
 //!
-//! Edit it for: A lookup of a user or group.
+//! Edit it for: A lookup of a user or group, or validating a dedicated role
+//! account against the OS account database.
 
 use std::ffi::{CStr, CString};
 
@@ -183,6 +184,34 @@ pub fn group_name(gid: u32) -> Option<String> {
         let name = unsafe { CStr::from_ptr(entry.gr_name) };
         return Some(name.to_string_lossy().into_owned());
     }
+}
+
+/// Validate a freshly provisioned role account. Existing local accounts do
+/// not opt into this stricter boundary. The administrator, not a caller's
+/// environment, supplies the mapping and expected home.
+pub(crate) fn dedicated_role(name: &str, expected_home: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let (uid, gid) = user(name).ok_or("role account does not exist")?;
+    if !name.starts_with("yard-role-") || uid == 0 || name == "yard-role-" {
+        return Err("target needs a dedicated yard-role account".into());
+    }
+    // SAFETY: geteuid has no preconditions.
+    if uid != unsafe { libc::geteuid() } {
+        return Err("runner uid does not match the target account".into());
+    }
+    if home(name).as_deref() != Some(expected_home) {
+        return Err("target home differs from the account database".into());
+    }
+    if group_name(gid).as_deref() != Some(name)
+        || groups(name).is_none_or(|groups| groups.iter().any(|group| *group != gid))
+    {
+        return Err("target account must belong only to its own group".into());
+    }
+    let meta = std::fs::symlink_metadata(expected_home).map_err(|e| e.to_string())?;
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o777 != 0o700 {
+        return Err("target home must be a private account-owned directory (0700)".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

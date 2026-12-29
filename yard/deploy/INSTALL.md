@@ -890,6 +890,95 @@ sudo sh deploy/install-update-helper.sh lane owner/name    # a lane host
 
 It adds both services to the helper's `services` and puts the gate on them, so a deploy moves the review worker to the new build. Until then no deploy restarts them, so one that waits for `worker:review` is undone on every host.
 
+## A new target machine's role account
+
+This is ticket 2's opt-in provisioning foundation from
+[role-machines.md section 4](../docs/design/role-machines.md#4-accounts-and-access),
+not permission to enable remote placement. Tickets 3–7 and the chosen harness's
+role support must land first. Existing local roles and the shared account keep
+their existing setup below. Do not copy conversations, homes or logins to a new
+target machine. Every provisioning step requires administrator/owner approval.
+
+`deploy/provision-role.py` runs as root on Linux or macOS. It refuses to adopt
+an existing account or overwrite a mapping. It creates a dedicated account,
+private home and jobs/tmp/session/clones/worktrees (0700), a runner socket
+accessible only to that account and the selected service peer, and protected
+root-owned configuration and policy. It installs no tool or login and grants
+no sudo, admin, worker token, store or signing access. Explicit repo credentials
+and tool logins require a separate owner grant. A harness that requires the
+person's unlocked Keychain or desktop remains unavailable, not a fallback to
+that person's login.
+
+Prepare root-owned non-writable parent directories: `/etc/yard` and `/var/lib`
+on Linux; `/Library/Yard`, `/Library/Yard/config`, `/Library/Yard/run` on a Mac.
+The service peer must already have its own non-root account. Supply **existing**
+protected locations: every owner home, another role's home, the store, keys
+and worker tokens. A missing location is not proof of protection. On a worker
+without a local store/key, use administrator-created private canary files for
+those probes, never copy the actual store or key onto that worker. All actual
+sensitive locations on that machine must also be included. For the first role,
+create a separate private administrator-owned canary directory for the
+other-role-home probe; replace it with the real second role home when present.
+These probes check actual reads as the role account; world-readable owner files
+must be protected by the administrator before provisioning can pass.
+
+From `yard/`, replace the example paths with the approved machine-local ones:
+
+```sh
+sudo python3 deploy/provision-role.py --role <name> --service-user yard-worker \
+  --owner-home <protected-owner-home> --other-role-home <protected-other-role-home> \
+  --store <protected-store-or-canary> --key <protected-key-or-canary> \
+  --worker-token <protected-worker-token> --settings <approved-settings.json> \
+  --system <approved-fixed-brief.md>
+```
+
+Repeat `--owner-home`, `--other-role-home`, `--key` and `--worker-token` for
+additional protected locations. Settings and fixed brief come from the trusted
+service/administrator, never the role. Provisioning prints the mapping file and
+policy digest, never credential contents. On Linux these are
+`/etc/yard/target-role-<name>.json` and the adjacent `.toml`; on a Mac they are
+under `/Library/Yard/config`. The mapping binds stable role identity to the
+machine's uid/gid, private home, runner socket and service peer uid. Uids need
+not agree across machines. It is administrator-controlled, not a placement
+setting. Partial provisioning fails closed and may leave an account/files for
+an administrator to inspect; the installer never automatically deletes them.
+
+Restart the service peer to pick up its membership in the role's private socket
+group. On Linux, `sudo systemctl daemon-reload` then
+`sudo systemctl enable --now yard-target-role-runner@<name>`. On a Mac, use
+`sudo launchctl bootstrap system /Library/LaunchDaemons/com.yard.target-role.<name>.plist`.
+This is a **system-domain LaunchDaemon**, not the person's LaunchAgent. Both
+start with an empty login environment and the role's own HOME/PATH. The runner
+also discards inherited environment at startup and verifies its actual account,
+private directories, protected configuration and policy. No staff/admin group,
+Keychain, browser session, connector or SSH agent is inherited.
+
+Before any use, and again after account/group/file changes, run:
+
+```sh
+sudo python3 deploy/provision-role.py --check <protected-mapping.json>
+```
+
+It refuses changed uid/gid/home, group sharing, login shell/password, sudo,
+nonprivate directories, missing protected evidence, or any protected read that
+succeeds. No production account or login was exercised by the hermetic tests;
+run this native check on each approved Linux/Mac target before rollout.
+
+Install a new approved policy without editing an existing bundle:
+
+```sh
+sudo python3 deploy/provision-role.py --install-policy <protected-mapping.json> \
+  --settings <approved-settings.json> --system <approved-fixed-brief.md>
+```
+
+The printed lowercase SHA-256 identifies settings then fixed brief, each prefixed
+by its u64 big-endian byte length. Files live in the root-owned policy directory
+under `<digest>/settings.json` and `<digest>/system.md`, mode 0444. Neither files
+nor parents may be role-writable or symlinks. A `role_launch` order must name the
+mapped role and that digest; wrong peer uid, role, digest or ordinary lane/git
+calls are refused. This ticket does not provide the worker routing/relay that
+will eventually send that order, nor a way to select a remote placement.
+
 ## A role's own runner
 
 **Before upgrading a host already using `enforce = "on"`:** every role with activations on must have its own distinct `account`, different from yardd's user and every other activated role's account. Set up each account and runner below and check its home is 0700 and its groups are its own and `yard-clients`, never `yard` or `yard-worker`. Run `sudo yard check-perms` with the new build before switching; if the accounts are not ready, turn enforcement down before upgrading (the new build cannot load the old config with enforcement on). To remove an account later, turn enforcement down first. The chief's own session is not counted.

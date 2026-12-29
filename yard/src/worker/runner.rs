@@ -54,6 +54,8 @@ mod watch;
 
 use git::{git, git_out};
 pub(crate) use role::RoleRunner;
+#[cfg(test)]
+pub(crate) use role::TargetAccount;
 pub(crate) use tool::probe as probe_tool;
 pub(crate) use tools::TOOLS_GONE;
 pub(crate) use tools::link_version;
@@ -302,7 +304,42 @@ impl Runner {
     }
 
     fn call(self: Arc<Runner>, peer: &Peer, message: Message, arrived: Instant) {
+        if let Some(target) = self
+            .config
+            .role
+            .as_ref()
+            .and_then(|role| role.target.as_ref())
+            && let Err(reason) = target.call(&message)
+        {
+            if let Some(id) = message.id() {
+                peer.send(&Message::Error {
+                    id,
+                    error: CallError::from_port(&failed(reason)),
+                });
+            }
+            return;
+        }
         let (id, answer) = match message {
+            Message::RoleLaunch {
+                id,
+                key,
+                role,
+                policy_digest,
+                order,
+                token,
+            } => {
+                let order = self
+                    .config
+                    .role
+                    .as_ref()
+                    .and_then(|role| role.target.as_ref())
+                    .ok_or_else(|| failed("runner has no target role mapping".into()))
+                    .and_then(|target| target.order(&role, &policy_digest, &order).map_err(failed));
+                (
+                    id,
+                    order.and_then(|order| self.launch(peer, &key, &order, token, arrived)),
+                )
+            }
             Message::Launch {
                 id,
                 key,
@@ -1317,6 +1354,22 @@ struct Args {
 pub fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), super::WorkerError> {
     let args = <Args as clap::Parser>::parse_from(args);
     let config = WorkerConfig::load(&args.config)?;
+    if let Some(target) = config.role.as_ref().and_then(|role| role.target.as_ref()) {
+        target
+            .setup(&config, &args.config)
+            .map_err(super::WorkerError::Unconfined)?;
+        // Before any threads start: never inherit the administrator's login,
+        // agents, connectors, tool-config overrides or desktop session.
+        for (name, _) in std::env::vars_os() {
+            // SAFETY: this CLI has not started any threads.
+            unsafe { std::env::remove_var(name) };
+        }
+        // SAFETY: as above; both values come from the protected mapping.
+        unsafe {
+            std::env::set_var("HOME", &target.home);
+            std::env::set_var("PATH", &config.path);
+        }
+    }
     if config.role.is_some() && !args.confined {
         return Err(super::WorkerError::Unconfined(
             "a role's runner starts only with --confined".to_string(),
