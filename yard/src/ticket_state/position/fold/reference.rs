@@ -579,6 +579,7 @@ impl Facts {
                         facts.ci_fix_verify.get_or_insert_with(|| CiFixVerify {
                             from: before,
                             alone: !waiting,
+                            has_ci_fix: false,
                             fixes: Vec::new(),
                         }).fixes.push((*job, checks));
                         facts.fix_unverified = true;
@@ -1064,15 +1065,16 @@ impl Facts {
                         let checks = failure
                             .map(|failure| [failure.checks, failure.new].concat())
                             .unwrap_or_default();
-                        facts
+                        let verify = facts
                             .ci_fix_verify
                             .get_or_insert_with(|| CiFixVerify {
                                 from: before,
                                 alone: !waiting,
+                                has_ci_fix: false,
                                 fixes: Vec::new(),
-                            })
-                            .fixes
-                            .push((*job, checks));
+                            });
+                        verify.has_ci_fix = true;
+                        verify.fixes.push((*job, checks));
                         facts.fix_unverified = true;
                     }
                     if facts.fix_owed == Some(ParkReason::CiFailed) {
