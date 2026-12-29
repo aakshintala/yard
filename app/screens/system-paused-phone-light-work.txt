@@ -38,15 +38,19 @@ system-panel "" 0 219 390 358 bg=#e0e0e0 ink=#202020 label="Work"
 - "3 waiting, median 10 min, longest 30 min" 142 365 211 20 bg=#e0e0e0 ink=#606060
 - "Writing and fixing" 16 389 108 20 bg=#e0e0e0 ink=#202020
 - "0" 134 389 7 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 151 389 47 20 bg=#e0e0e0 ink=#606060
 - "Review" 16 413 44 20 bg=#e0e0e0 ink=#202020
 - "0" 70 413 7 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 87 413 47 20 bg=#e0e0e0 ink=#606060
 - "Checks" 16 437 46 20 bg=#e0e0e0 ink=#202020
 - "0" 72 437 7 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 89 437 47 20 bg=#e0e0e0 ink=#606060
 - "GitHub tests" 16 461 76 20 bg=#e0e0e0 ink=#202020
 - "1" 102 461 5 20 bg=#e0e0e0 ink=#202020
 - "1 waiting, median 8 min, longest 8 min" 116 461 197 20 bg=#e0e0e0 ink=#606060
 - "Waiting to merge" 16 485 104 20 bg=#e0e0e0 ink=#202020
 - "0" 130 485 7 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 147 485 47 20 bg=#e0e0e0 ink=#606060
 rounds-fold "" 16 521 358 32 bg=#e0e0e0 ink=#202020 label="Rounds and waits"
 - "Rounds and waits" 16 527 118 21 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000

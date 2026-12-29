@@ -57,8 +57,10 @@ system-panel "" 0 55 390 1398 under the bar label="Work"
 - "2 waiting, median 4 min, longest 12 min" 142 355 204 20 bg=#e0e0e0 ink=#606060
 - "Writing and fixing" 16 379 108 20 bg=#e0e0e0 ink=#202020
 - "3" 134 379 7 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 151 379 47 20 bg=#e0e0e0 ink=#606060
 - "Review" 16 403 44 20 bg=#e0e0e0 ink=#202020
 - "1" 70 403 5 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 85 403 47 20 bg=#e0e0e0 ink=#606060
 - "Checks" 16 427 46 20 bg=#e0e0e0 ink=#202020
 - "2" 72 427 7 20 bg=#e0e0e0 ink=#202020
 - "1 waiting, median 2 min, longest 2 min" 89 427 197 20 bg=#e0e0e0 ink=#606060

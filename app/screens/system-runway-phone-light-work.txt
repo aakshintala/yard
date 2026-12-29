@@ -44,16 +44,22 @@ system-panel "" 0 177 390 424 bg=#e0e0e0 ink=#202020 label="Work"
 - "0 stopped" 73 365 301 12 bg=#e0e0e0 ink=#606060
 - "Lane or next job" 16 389 99 20 bg=#e0e0e0 ink=#202020
 - "0" 125 389 7 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 142 389 47 20 bg=#e0e0e0 ink=#606060
 - "Writing and fixing" 16 413 108 20 bg=#e0e0e0 ink=#202020
 - "2" 134 413 7 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 150 413 47 20 bg=#e0e0e0 ink=#606060
 - "Review" 16 437 44 20 bg=#e0e0e0 ink=#202020
 - "0" 70 437 7 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 87 437 47 20 bg=#e0e0e0 ink=#606060
 - "Checks" 16 461 46 20 bg=#e0e0e0 ink=#202020
 - "0" 72 461 7 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 89 461 47 20 bg=#e0e0e0 ink=#606060
 - "GitHub tests" 16 485 76 20 bg=#e0e0e0 ink=#202020
 - "0" 102 485 7 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 119 485 47 20 bg=#e0e0e0 ink=#606060
 - "Waiting to merge" 16 509 104 20 bg=#e0e0e0 ink=#202020
 - "0" 130 509 7 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 147 509 47 20 bg=#e0e0e0 ink=#606060
 rounds-fold "" 16 545 358 32 bg=#e0e0e0 ink=#202020 label="Rounds and waits"
 - "Rounds and waits" 16 551 118 21 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000

@@ -642,6 +642,7 @@ fn work_says_the_tickets_in_each_phase_and_the_stopped_ones() {
         "Lane or next job",
         "2 waiting, median 4 min, longest 12 min",
         "Writing and fixing",
+        "0 waiting",
         "GitHub tests",
         "Waiting to merge",
         "2 stopped",

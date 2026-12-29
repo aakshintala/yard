@@ -248,19 +248,11 @@ pub(super) fn phases(sys: &client::System, down: Option<i64>, k: &Kit) -> Option
                     .font(k.ty.small_medium)
                     .color(k.c.text_base),
             );
+        let mut waiting = format!("{} waiting", p.waiting);
         if let (Some(median), Some(longest)) = (p.median_ms, p.longest_ms) {
-            line = line.child(
-                text(format!(
-                    "{} waiting, median {}, longest {}",
-                    p.waiting,
-                    span(median),
-                    span(longest)
-                ))
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .wrap(),
-            );
+            waiting += &format!(", median {}, longest {}", span(median), span(longest));
         }
+        line = line.child(text(waiting).font(k.ty.small).color(k.c.text_muted).wrap());
         body = body.child(line);
     }
     let out = section(

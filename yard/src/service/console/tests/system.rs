@@ -161,6 +161,22 @@ fn api_system_counts_the_started_tickets_of_every_repo_by_phase() {
     let merge = filed(two);
     reviewed(&world, merge);
     wait(merge, Reason::MergeLock);
+    // Merged, with after-merge work still to do: in no phase, and a park of
+    // that work is not counted as stopped.
+    let merged = Event::Merged {
+        pr: PrNumber(7),
+        commit: sha("b"),
+    };
+    for (repo, stop) in [(one, false), (two, true)] {
+        let id = filed(repo);
+        reviewed(&world, id);
+        append(&world, id, std::slice::from_ref(&merged));
+        if stop {
+            let payload =
+                json!({"step": "after_merge", "reason": "ci_failed", "seen": "red", "logs": []});
+            world.store.append_event(id, "parked", &payload).unwrap();
+        }
+    }
     // Stopped: in no phase.
     for repo in [one, two] {
         let id = started(repo, &[]);

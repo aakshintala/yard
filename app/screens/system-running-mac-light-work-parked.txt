@@ -88,8 +88,10 @@ system-panel "" 300 192 892 395 bg=#e0e0e0 ink=#202020 label="Work"
 - "2 waiting, median 4 min, longest 12 min" 458 375 204 20 bg=#e0e0e0 ink=#606060
 - "Writing and fixing" 332 399 108 20 bg=#e0e0e0 ink=#202020
 - "3" 450 399 7 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 467 399 47 20 bg=#e0e0e0 ink=#606060
 - "Review" 332 423 44 20 bg=#e0e0e0 ink=#202020
 - "1" 386 423 5 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 401 423 47 20 bg=#e0e0e0 ink=#606060
 - "Checks" 332 447 46 20 bg=#e0e0e0 ink=#202020
 - "2" 388 447 7 20 bg=#e0e0e0 ink=#202020
 - "1 waiting, median 2 min, longest 2 min" 405 447 197 20 bg=#e0e0e0 ink=#606060

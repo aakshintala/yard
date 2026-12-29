@@ -94,13 +94,16 @@ system-panel "" 300 192 892 439 bg=#e0e0e0 ink=#202020 label="Work"
 - "1 waiting, median 1 h, longest 1 h" 456 419 168 20 bg=#e0e0e0 ink=#606060
 - "Writing and fixing" 332 443 108 20 bg=#e0e0e0 ink=#202020
 - "2" 450 443 7 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 466 443 47 20 bg=#e0e0e0 ink=#606060
 - "Review" 332 467 44 20 bg=#e0e0e0 ink=#202020
 - "0" 386 467 7 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 403 467 47 20 bg=#e0e0e0 ink=#606060
 - "Checks" 332 491 46 20 bg=#e0e0e0 ink=#202020
 - "1" 388 491 5 20 bg=#e0e0e0 ink=#202020
 - "1 waiting, median 15 min, longest 15 min" 403 491 206 20 bg=#e0e0e0 ink=#606060
 - "GitHub tests" 332 515 76 20 bg=#e0e0e0 ink=#202020
 - "0" 418 515 7 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 435 515 47 20 bg=#e0e0e0 ink=#606060
 - "Waiting to merge" 332 539 104 20 bg=#e0e0e0 ink=#202020
 - "2" 446 539 7 20 bg=#e0e0e0 ink=#202020
 - "2 waiting, median 1 h 30 min, longest 2 h" 463 539 211 20 bg=#e0e0e0 ink=#606060

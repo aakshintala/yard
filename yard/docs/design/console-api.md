@@ -2352,7 +2352,7 @@ Overview's one line each for Work, Machines and Fuel, saying how each stands (D-
 
 ### Phases
 
-A section of the Work tab headed "Phases", for all repos together: where tickets pile up (t-2911). One line each for "Lane or next job", "Writing and fixing", "Review", "Checks", "GitHub tests" and "Waiting to merge": the tickets in it now, and with any waiting "<m> waiting, median <time>, longest <time>". Under them "<n> stopped". A server without `phases` draws no section. It reads and shows; it limits nothing.
+A section of the Work tab headed "Phases", for all repos together: where tickets pile up (t-2911). One line each for "Lane or next job", "Writing and fixing", "Review", "Checks", "GitHub tests" and "Waiting to merge": the tickets in it now and "<m> waiting", followed with any waiting by ", median <time>, longest <time>". Under them "<n> stopped". A server without `phases` draws no section. It reads and shows; it limits nothing.
 
 | Item | Rule |
 |---|---|
