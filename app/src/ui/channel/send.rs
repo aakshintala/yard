@@ -10,8 +10,8 @@ use crate::client::picture::WriteError;
 use crate::client::thread::Post;
 use crate::client::topics::{self, Page, Row};
 use crate::ui::attach::{self, Target};
-use crate::ui::compose::{Draft, Named, Saved};
-use crate::ui::{State, home, signin};
+use crate::ui::compose::{Draft, Saved};
+use crate::ui::{State, home, model_pick, signin};
 
 /// Whether a send that got no answer went through, as the read after it says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -32,7 +32,8 @@ pub(super) enum Check {
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Unsure {
     pub(super) text: String,
-    /// Work slug sent to, or an empty string for General; absent in older saved sends.
+    /// Work slug, empty for General, `role:<id>` for Direct, or `owner:*` for an
+    /// unaddressed send that may appear in General or triage's Direct list. Absent on older sends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) destination: Option<String>,
     /// The files the send carried: they leave the draft if it went.
@@ -118,6 +119,19 @@ pub(super) fn now_ms() -> i64 {
     crate::profile::now_ms()
 }
 
+/// The list to read back, derived from the request actually sent, not the open page.
+pub(super) fn destination(new: &topics::NewThread) -> String {
+    if let Some(work) = &new.work {
+        work.clone()
+    } else if let Some(topics::To::One(role)) = &new.to {
+        format!("role:{role}")
+    } else if new.to.is_none() && new.tags.is_empty() {
+        "owner:*".into()
+    } else {
+        String::new()
+    }
+}
+
 /// Sends the box: uploads each file attached, then starts the thread its picks give with them
 /// once every upload has gone, then reads the list again. A failed upload leaves it unsent.
 pub(in crate::ui) fn send(st: &mut State) {
@@ -147,9 +161,13 @@ fn send_as(st: &mut State, again: bool) {
         return;
     }
     let mut new = c.draft.sending(&c.names);
-    let destination = new.work.clone().or_else(|| {
-        c.draft.named().contains(&Named::Channel(None)).then(String::new)
-    });
+    // A pick the box no longer offers, such as after another role is named, is not sent.
+    if c.nav.is_some() {
+        let offer = model_pick::offer_new(&new, c.nav.as_ref());
+        let picked = offer.fit(&c.draft.picked);
+        (new.model, new.effort) = (picked.model, picked.effort);
+    }
+    let destination = Some(destination(&new));
     c.sending = true;
     c.line = None;
     c.unsure = None;

@@ -453,10 +453,8 @@ fn a_role_table_sets_its_caps_and_budgets_and_refuses_unknown_keys() {
         ),
         (5, 600, 700)
     );
-    assert_eq!(
-        config.role("surveyor").commitments_cap,
-        Role::default().commitments_cap
-    );
+    assert_eq!(config.role("surveyor").commitments_cap, 45);
+    assert_eq!(Role::default().commitments_cap, 45);
     let unknown = full + "\n[roles.flywheel]\nlessons_max_bytes = 1\n";
     let error = crate::config::testing::parse(&unknown, Path::new("")).unwrap_err();
     assert!(error.to_string().contains("unknown field"), "{error}");
