@@ -1687,6 +1687,8 @@ Whatever is not in a session's context can be looked up, and the brief says wher
 
 Reason: text stored word for word and searched by the session at the time of the question keeps what a summary written beforehand loses. The store already is such a log. What a role lacked was a free way to query it.
 
+The `github_call_log` query view exposes only request metadata (including route templates, caller, ticket and response allowance fields), not tokens or bodies. It excludes `gh-token` handout rows; direct reads of `github_calls` are refused, including through a query-defined view. See order.md, "Steady GitHub request budget".
+
 Query text output cuts each escaped cell to 200 bytes on a character boundary and its header and rows to 4,000 bytes; a last line counts bytes cut from displayed cells or the header and returned rows left out, and names `--full`. `--full` prints complete cells and every returned row, but does not change the 500-row or five-second store limits; when more rows matched, the output still says to narrow the SELECT. JSON is unchanged by either flag or text limit. `--schema` is unchanged.
 
 ### What the harness must do

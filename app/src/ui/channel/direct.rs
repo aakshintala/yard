@@ -233,6 +233,7 @@ fn as_row(p: &Post, t: &DmThread) -> Row {
         at: p.at,
         last_at: t.last_at,
         from: Some(p.sender.clone()),
+        work: None,
         replies: t.replies,
         owes: Vec::new(),
         root_text: p.text.clone(),
