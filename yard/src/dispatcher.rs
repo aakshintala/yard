@@ -61,22 +61,22 @@ use crate::store::{
 };
 use crate::types::{TicketId, Timestamp};
 
-pub mod builds;
+pub(crate) mod builds;
 mod cpu;
-pub mod quota_feed;
+pub(crate) mod quota_feed;
 pub mod release;
 mod waits;
-pub mod wake;
+pub(crate) mod wake;
 mod workflow_alerts;
-pub use waits::{HeldFor, LaneKey, OVERLAP, Refusal, Unplaced, placed_word, wait_waiting};
-pub use wake::Wake;
+pub(crate) use waits::{HeldFor, LaneKey, OVERLAP, Refusal, Unplaced, placed_word, wait_waiting};
+pub(crate) use wake::Wake;
 
 mod admits;
 mod backup;
 mod ci_ends;
 mod main_waits;
 mod run_waits;
-pub use backup::{BackupRun, BackupRuns};
+pub(crate) use backup::BackupRuns;
 pub(crate) use backup::{Made as BackupMade, now as backup_now};
 mod fit;
 mod fix_first;
@@ -92,14 +92,16 @@ mod moves;
 mod own_samples;
 mod passes;
 mod progress;
+#[cfg(test)]
+pub(crate) use progress::LONG_TICK_MINUTES;
+pub(crate) use progress::TickProgress;
 use progress::TickRunning;
 pub(crate) use progress::counts;
-pub use progress::{LONG_TICK_MINUTES, LongTick, TickProgress};
 mod quarantine_read;
 mod reserve;
 mod serving;
 mod share;
-pub use share::{Place, Queue, Share, Shares};
+pub(crate) use share::{Queue, Share, Shares};
 mod upkeep;
 mod urgent;
 mod watch;
@@ -120,21 +122,21 @@ pub use hosts::{
     open_prs, pinned, place_ready, placement, running_jobs, serves,
 };
 use hosts::{PIPELINE, Tiers, pipeline_rank, repo_lanes, resume_harness_wait};
-pub use kinds::{KindRule, host_kind, kind_rule};
-pub use main_fix::{Filed, GREEN_LOOKBACK, MainRun, read_main_run, read_main_run_at};
+pub(crate) use kinds::{KindRule, host_kind, kind_rule};
+pub(crate) use main_fix::{Filed, GREEN_LOOKBACK, MainRun, read_main_run, read_main_run_at};
 pub use passes::{Medians, brake, brake_noting, note_stop, park_here, park_stopped, pass};
 pub(crate) use passes::{admitted_row, take_lane_back, write_wait};
 use passes::{cut_name, stands_down, stop_jobs, sweep_conflict};
 #[cfg(test)]
 use passes::{median, no_model_notice};
 use reserve::held_from;
-pub use reserve::{reserve_use, reserves};
+pub(crate) use reserve::{reserve_use, reserves};
 
 /// Event names that stop a ticket until one of [`RELEASES`] follows.
-pub const STOPS: [&str; 2] = ["parked", SPEND_STOPPED];
+pub(crate) const STOPS: [&str; 2] = ["parked", SPEND_STOPPED];
 /// Event names that release a stop: an unpark, or a close request, which
 /// must run.
-pub const RELEASES: [&str; 2] = [UNPARKED, "close.requested"];
+pub(crate) const RELEASES: [&str; 2] = [UNPARKED, "close.requested"];
 /// Appended by `yardd`, not the conductor, when the spend brake stopped the
 /// ticket, at launch or before one of its jobs starts. `measure` is always
 /// `cost`. `cost_usd` is the ticket's cost and `median_cost_usd` the upper
@@ -156,13 +158,13 @@ pub const RELEASES: [&str; 2] = [UNPARKED, "close.requested"];
 /// round, `(was about to send a CI fix round for <checks>)`, which the console
 /// adds to the park's `seen` (t-847). The store call that appends it sets
 /// `for`, the taker, as for `parked`.
-pub const SPEND_STOPPED: &str = "spend.stopped";
+pub(crate) const SPEND_STOPPED: &str = "spend.stopped";
 /// Appended by `yard unpark`: the ticket may run again.
-pub const UNPARKED: &str = "unparked";
+pub(crate) const UNPARKED: &str = "unparked";
 /// Appended by the Claim step under the claim, before the worktree is made,
 /// when the record does not already place the ticket there: `{host}`, the host
 /// the ticket runs on from then on. One with none runs on `[service] host`.
-pub const PLACED: &str = "placed";
+pub(crate) const PLACED: &str = "placed";
 /// Appended by `yard ticket mark <id> host:<name>` on a placed ticket, in one
 /// transaction with the mark and the release of every claim on the ticket; or
 /// by `yardd` after a wait for a lane (`by: "yardd"`, `why: "lane_wait"`, no
@@ -177,21 +179,21 @@ pub const PLACED: &str = "placed";
 /// `workflow_edit` park, and, without `--from-branch`, unless a `wip.saved`
 /// follows the last job's end. A parked ticket stays parked, and its topic gets
 /// "Moved from <from> to <to> by <by>". Like `park.moved`, an annotation.
-pub const PLACEMENT_MOVED: &str = "placement.moved";
+pub(crate) const PLACEMENT_MOVED: &str = "placement.moved";
 /// Appended by admission: `{host}` when an urgent ticket back from a
 /// build-slot wait took a lane on `host` over the cap, `{host: null}` when it
 /// next takes a lane without going over. The latest one says whose lane is
 /// the one over a host's cap, across a restart (order.md section 4).
 pub(crate) const LANE_OVER_CAP: &str = "lane.over_cap";
 /// The brake needs this many merged tickets before a median means anything.
-pub const MIN_MERGED: usize = 3;
+pub(crate) const MIN_MERGED: usize = 3;
 
 /// The tests' pass-error limit: the default, which their configs keep.
 #[cfg(test)]
 pub(crate) const MAX_ERRORS: u32 = crate::config::Limits::DEFAULT.pass_errors;
 
 /// How long the ref a close saved unmerged work to is kept: 30 days.
-pub const SAVED_WORK_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+pub(crate) const SAVED_WORK_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// A full host's slot numbers, holder keys and recorded start times.
 type BuildSlotSnapshot = BTreeMap<u32, (String, Option<i64>)>;
@@ -315,6 +317,7 @@ impl Dispatcher {
         store.start_yardd_run()?;
         store.refresh_round_alerts()?;
         let started_at = clock.now().0;
+        shared.tick.mark_ended(clock.as_ref());
         let mut dispatcher = Dispatcher {
             live,
             config: crate::settings::in_force(&file, &store)?,
@@ -458,14 +461,15 @@ impl Dispatcher {
     }
 
     /// Read the `[quota] feed` through `fetch` instead of over HTTP.
-    pub fn read_quota_feed_with(&mut self, fetch: quota_feed::Fetch) {
+    #[cfg(test)]
+    pub(crate) fn read_quota_feed_with(&mut self, fetch: quota_feed::Fetch) {
         self.quota_feed = quota_feed::Reader::new(fetch);
     }
 
     /// Tick forever: `tick_secs` apart, or sooner when the wake signal is
     /// raised (pipeline.md, "Tick cadence"). A tick that panics is logged
     /// and the next tick runs as usual.
-    pub fn run(mut self) {
+    pub(crate) fn run(mut self) {
         hold_first_tick();
         let shared = self.shared.clone();
         loop {

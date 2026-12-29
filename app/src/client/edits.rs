@@ -9,18 +9,18 @@ use super::{Fetch, Method, NoAnswer, ReadError};
 
 /// A text a post held before an edit replaced it.
 #[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
-pub struct Version {
-    pub revision: u64,
-    pub text: String,
+pub(crate) struct Version {
+    pub(crate) revision: u64,
+    pub(crate) text: String,
     /// Who made the edit that replaced it.
-    pub by: String,
+    pub(crate) by: String,
     /// When that edit replaced it, in milliseconds since 1970 UTC.
-    pub at: i64,
+    pub(crate) at: i64,
 }
 
 /// What a Save did.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Saved {
+pub(crate) enum Saved {
     /// The post holds the text, at this revision.
     Done(u64),
     /// Refused: the post changed since the revision sent. It is at `revision` now, holding `text`.
@@ -39,7 +39,7 @@ struct Answered {
 
 /// `POST <origin>/api/posts/{post}/edit`: replaces the post's text with `text`, unless it is no
 /// longer at revision `at`.
-pub fn save(
+pub(crate) fn save(
     fetch: &dyn Fetch,
     origin: &str,
     post: u64,
@@ -66,6 +66,10 @@ pub fn save(
 }
 
 /// `GET <origin>/api/posts/{post}/history`: the texts the post held before, oldest first.
-pub fn history(fetch: &dyn Fetch, origin: &str, post: u64) -> Result<Vec<Version>, ReadError> {
+pub(crate) fn history(
+    fetch: &dyn Fetch,
+    origin: &str,
+    post: u64,
+) -> Result<Vec<Version>, ReadError> {
     super::read(fetch, &format!("{origin}/api/posts/{post}/history"))
 }

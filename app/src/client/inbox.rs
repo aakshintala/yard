@@ -7,7 +7,7 @@ use serde::Deserialize;
 use super::{Fetch, ReadError};
 
 /// `GET <origin>/api/inbox`.
-pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<Inbox, ReadError> {
+pub(crate) fn get(fetch: &dyn Fetch, origin: &str) -> Result<Inbox, ReadError> {
     let mut inbox: Inbox = super::read(fetch, &format!("{origin}/api/inbox"))?;
     for u in &mut inbox.unread {
         u.mark = inbox.mark;
@@ -16,71 +16,71 @@ pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<Inbox, ReadError> {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Inbox {
+pub(crate) struct Inbox {
     /// Every other thread the owner is subscribed to that holds an unread post, the latest post
     /// first.
-    pub unread: Vec<Unread>,
+    pub(crate) unread: Vec<Unread>,
     /// The number of the newest unread mark this read saw, which Mark all read sends.
     #[serde(default)]
-    pub mark: u64,
+    pub(crate) mark: u64,
 }
 
 /// One unread thread: an entry as a channel's read gives it, with its place and latest post.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Unread {
-    pub id: u64,
-    pub title: String,
+pub(crate) struct Unread {
+    pub(crate) id: u64,
+    pub(crate) title: String,
     /// [`Inbox::mark`] of the read that held this row ([`get`]).
     #[serde(skip)]
-    pub mark: u64,
+    pub(crate) mark: u64,
     /// Where the thread is: "#<slug>", "Direct" for a standing topic, "Direct · <role>" for a
     /// thread inside one, a role's name for another Direct thread, or "General".
     #[serde(default)]
-    pub place: String,
+    pub(crate) place: String,
     #[serde(default)]
-    pub root_text: String,
+    pub(crate) root_text: String,
     /// Time of the newest post, in milliseconds.
     #[serde(default)]
-    pub last_at: i64,
-    pub last: Last,
+    pub(crate) last_at: i64,
+    pub(crate) last: Last,
     /// The newest post's id.
     #[serde(default)]
-    pub last_id: Option<u64>,
+    pub(crate) last_id: Option<u64>,
     /// The role, when the thread is that role's standing topic with the owner: its Direct
     /// conversation (app.md, Inbox rows; t-1169).
     #[serde(default)]
-    pub direct_role: Option<String>,
+    pub(crate) direct_role: Option<String>,
     /// In a standing topic, the thread inside the conversation its newest post is in.
     #[serde(default)]
-    pub direct_thread: Option<DirectThread>,
+    pub(crate) direct_thread: Option<DirectThread>,
     /// The ticket its root is about.
     #[serde(default)]
-    pub ticket: Option<String>,
+    pub(crate) ticket: Option<String>,
     /// The current title of the root's ticket; none without a ticket the console can read.
     #[serde(default)]
-    pub ticket_title: Option<String>,
+    pub(crate) ticket_title: Option<String>,
 }
 
 /// A thread inside a Direct conversation: its top-level message's id and headline.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct DirectThread {
-    pub id: u64,
-    pub title: String,
+pub(crate) struct DirectThread {
+    pub(crate) id: u64,
+    pub(crate) title: String,
 }
 
 impl Unread {
     /// The role whose Direct conversation this is: the read's `direct_role`. `yardd` names a
     /// standing topic by its role and places it "Direct" (t-1257); the app never reads its root.
-    pub fn direct(&self) -> Option<String> {
+    pub(crate) fn direct(&self) -> Option<String> {
         self.direct_role.clone().filter(|r| !r.is_empty())
     }
 }
 
 /// A thread's latest post: its sender and first line.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Last {
-    pub by: String,
-    pub line: String,
+pub(crate) struct Last {
+    pub(crate) by: String,
+    pub(crate) line: String,
 }
 
 #[cfg(test)]

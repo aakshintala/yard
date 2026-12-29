@@ -21,6 +21,8 @@ pub(super) struct Yardd {
     pub(super) own: FakeHelper,
     pub(super) text: String,
     pub(super) dir: TempDir,
+    /// The config the listener serves from, which a test may reload.
+    pub(super) config: crate::config::Live,
 }
 
 /// One lane host: its worker, serving, and its helper.
@@ -73,8 +75,9 @@ pub(super) fn yardd_restarting(
     let own = FakeHelper::start(&quick(&dir).dir, own, move |commit| restarted(&on, commit));
     let short = &build[..12];
     shared.helpers.set(own.helper.clone(), short, "ghs_x");
+    let live = crate::config::Live::from(config.clone());
     let listener = Listener {
-        config: crate::config::Live::from(config.clone()),
+        config: live.clone(),
         yard: yard_binary(),
         shared: shared.clone(),
         silence: crate::service::workers::SILENCE,
@@ -89,6 +92,7 @@ pub(super) fn yardd_restarting(
         own,
         text,
         dir,
+        config: live,
     }
 }
 

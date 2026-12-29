@@ -777,6 +777,65 @@ pub(super) fn place_at(world: &World, ticket: TicketId, node: &str, text: &str) 
         .unwrap();
 }
 
+#[test]
+fn a_placement_during_a_running_repair_starts_another_repair() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.jobs.script(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&["widgets::holds_three"], &[]),
+    );
+    let builds = std::cell::Cell::new(0);
+    let place = std::cell::Cell::new(false);
+    let started = |kind| {
+        if kind == JobKind::Build {
+            builds.set(builds.get() + 1);
+            place.set(builds.get() == 2);
+        }
+        Ok(())
+    };
+    let wait = || {
+        if place.replace(false) {
+            place_at_repair(&world, ticket, "t2245 new repair decision");
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &wait,
+    };
+    let conductor = Conductor {
+        fresh: None,
+        hosts: None,
+        others: None,
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    conductor.run(ticket).unwrap();
+    let builds = jobs_of(&world, JobKind::Build);
+    assert!(builds.len() >= 3, "{:?}", world.record(ticket));
+    let kinds: Vec<_> = world.jobs.started().iter().map(|job| job.kind).collect();
+    assert_eq!(
+        &kinds[..5],
+        &[
+            JobKind::Questions,
+            JobKind::Build,
+            JobKind::Check,
+            JobKind::Build,
+            JobKind::Build
+        ],
+        "{kinds:?}"
+    );
+    assert_eq!(kinds[5], JobKind::Check, "{kinds:?}");
+    assert!(
+        builds[2].brief.contains("t2245 new repair decision"),
+        "{}",
+        builds[2].brief
+    );
+}
+
 /// t-1534: a head whose check was stopped has no result. A placement at
 /// `repair` runs the repair next, not that check again, and buys one repair.
 /// With no failed check on record the brief carries the decision alone.

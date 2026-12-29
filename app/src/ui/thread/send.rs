@@ -21,7 +21,7 @@ fn keep_closed_unsure(st: &mut State, origin: &str, id: u64, post: u64, sent: ca
 ///
 /// The send is kept, by thread, before the request goes out (D-475-1): whichever screen of the
 /// thread is open when the answer comes, or none, the answer settles it.
-pub fn send(st: &mut State, id: u64) {
+pub(crate) fn send(st: &mut State, id: u64) {
     if edit::active(st, id) {
         return edit::save(st, id, false);
     }
@@ -41,7 +41,7 @@ enum Sending {
 
 /// The question card's Send answer: the option picked on it, the card's own note, and the
 /// files attached in the box; the box's draft stays (t-1166). Nothing goes with no option picked.
-pub fn send_answer(st: &mut State, id: u64, tx: &mut Tx) {
+pub(crate) fn send_answer(st: &mut State, id: u64, tx: &mut Tx) {
     if edit::blocked(st, id, tx) {
         return;
     }
@@ -50,7 +50,7 @@ pub fn send_answer(st: &mut State, id: u64, tx: &mut Tx) {
 
 /// A card's Close with note: the card's own note and the files attached in the box, choosing
 /// nothing; the box's draft stays, as for [`send_answer`].
-pub fn send_close(st: &mut State, id: u64, post: u64, tx: &mut Tx) {
+pub(crate) fn send_close(st: &mut State, id: u64, post: u64, tx: &mut Tx) {
     if edit::blocked(st, id, tx) {
         return;
     }

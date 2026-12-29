@@ -19,7 +19,7 @@ pub(crate) fn alive(lock: &str) -> bool {
 }
 
 /// What the host says of a process's start time.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Start {
     /// The process runs, and started then.
     At(String),
@@ -42,6 +42,59 @@ pub(super) fn read_start(pid: u32) -> Start {
         return Start::Unreadable;
     };
     classify_ps(out.status.success(), &out.stdout, pid_exists(pid))
+}
+
+/// One process-state look for the live supervisor locks in a jobs listing.
+/// Missing or malformed rows remain unreadable, never proof that a live pid died.
+pub(crate) fn lock_starts<'a>(locks: impl Iterator<Item = &'a str>) -> HashMap<u32, Start> {
+    let pids: HashSet<u32> = locks
+        .filter_map(|lock| {
+            let (pid, start) = lock.trim().split_once(' ')?;
+            let pid = pid.parse().ok()?;
+            (!start.trim().is_empty() && pid_exists(pid)).then_some(pid)
+        })
+        .collect();
+    if pids.is_empty() {
+        return HashMap::new();
+    }
+    let list = pids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let Ok(out) = Command::new("ps")
+        .args(["-o", "pid=,stat=,lstart=", "-p", &list])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return HashMap::new();
+    };
+    let mut starts = HashMap::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let line = line.trim();
+        let Some(at) = line.find(char::is_whitespace) else {
+            continue;
+        };
+        let Ok(pid) = line[..at].parse::<u32>() else {
+            continue;
+        };
+        if pids.contains(&pid) {
+            starts.insert(
+                pid,
+                classify_ps(out.status.success(), line[at..].trim().as_bytes(), true),
+            );
+        }
+    }
+    starts
+}
+
+/// Apply a shared look with the same conservative fallback as a single check.
+pub(crate) fn lock_held_from(lock: &str, starts: &HashMap<u32, Start>) -> bool {
+    lock_held_with(lock, |pid| {
+        starts.get(&pid).cloned().unwrap_or(Start::Unreadable)
+    })
 }
 
 /// Whether `pid` names a process now (signal 0 reaches it, or is refused).
@@ -104,6 +157,13 @@ pub(super) fn lock_held_with(lock: &str, start_of: impl Fn(u32) -> Start) -> boo
 #[cfg(test)]
 mod lock_held_tests {
     use super::*;
+
+    /// A shared look that omits a live supervisor must not lose its job.
+    #[test]
+    fn a_missing_shared_start_keeps_a_live_supervisor_running() {
+        let lock = format!("{} Thu Jan  1 00:00:00 1970", std::process::id());
+        assert!(lock_held_from(&lock, &HashMap::new()));
+    }
 
     /// A recorded start time the host cannot now read falls back to the pid.
     #[test]
@@ -434,16 +494,16 @@ pub(crate) const CHECK_ID: &str = "YARD_CHECK_ID";
 #[derive(Debug, Default)]
 pub(in crate::ports::job_runner) struct Left {
     /// Processes the check started that still ran after the kills.
-    pub running: Vec<i32>,
+    pub(crate) running: Vec<i32>,
     /// Orphans of this user that began while the check ran and whose
     /// environment the host would not show, so they could not be told from
     /// the check's own. Always empty on Linux while orphans are adopted ([`may_be_the_checks`]).
-    pub unread: Vec<i32>,
+    pub(crate) unread: Vec<i32>,
 }
 
 impl Left {
     /// The line the check's log carries for what is left, if any.
-    pub fn note(&self) -> Option<String> {
+    pub(crate) fn note(&self) -> Option<String> {
         let mut parts = Vec::new();
         if !self.running.is_empty() {
             parts.push(format!(

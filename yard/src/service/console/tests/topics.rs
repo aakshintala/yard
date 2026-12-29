@@ -287,6 +287,10 @@ fn topic_reads_rebuild_the_fixtures() {
             },
         )
         .unwrap();
+    // The owner's ticks: one root every role it names picked up, one only one of them did.
+    at(&world, 1_796_212_000_000);
+    world.store.pick_up("surveyor", &[101]).unwrap();
+    world.store.pick_up("flywheel", &[100]).unwrap();
     at(&world, 1_796_213_000_000);
     board.reply(212, "owner", PostKind::Post, 1, R212);
     at(&world, 1_796_216_000_000);

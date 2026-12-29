@@ -46,12 +46,12 @@ fn with_dropped<T>(f: impl FnOnce(&mut Dropped) -> T) -> T {
 }
 
 /// Every row of `rows` read, or the error of the first that does not parse.
-pub fn strict(rows: &[EventRow]) -> Result<Vec<Event>, StoreError> {
+pub(crate) fn strict(rows: &[EventRow]) -> Result<Vec<Event>, StoreError> {
     rows.iter().map(strict_one).collect()
 }
 
 /// `row` read, or an error naming its ticket, seq and name.
-pub fn strict_one(row: &EventRow) -> Result<Event, StoreError> {
+pub(crate) fn strict_one(row: &EventRow) -> Result<Event, StoreError> {
     Event::from_row(row).map_err(|source| StoreError::BadEvent {
         ticket: row.ticket,
         seq: row.seq,
@@ -61,12 +61,12 @@ pub fn strict_one(row: &EventRow) -> Result<Event, StoreError> {
 }
 
 /// Every row of `rows` that parses; each that does not is logged and counted.
-pub fn lenient(rows: &[EventRow]) -> Vec<Event> {
+pub(crate) fn lenient(rows: &[EventRow]) -> Vec<Event> {
     rows.iter().filter_map(lenient_one).collect()
 }
 
 /// `row` read; `None`, logged and counted, when it does not parse.
-pub fn lenient_one(row: &EventRow) -> Option<Event> {
+pub(crate) fn lenient_one(row: &EventRow) -> Option<Event> {
     match Event::from_row(row) {
         Ok(event) => Some(event),
         Err(error) => {
@@ -84,12 +84,12 @@ pub fn lenient_one(row: &EventRow) -> Option<Event> {
 }
 
 /// How many rows [`lenient`] dropped since start.
-pub fn dropped_count() -> u64 {
+pub(crate) fn dropped_count() -> u64 {
     with_dropped(|dropped| dropped.count)
 }
 
 /// The `yard status` line for the rows dropped since start; `None` when none.
-pub fn status_line() -> Option<String> {
+pub(crate) fn status_line() -> Option<String> {
     with_dropped(|dropped| {
         let (ticket, seq, name) = dropped.latest.as_ref()?;
         Some(format!(
