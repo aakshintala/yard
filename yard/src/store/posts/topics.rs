@@ -555,6 +555,10 @@ impl Store {
     /// Read just the replies after a cursor, retaining the current thread state
     /// and newest visible post even when neither is in the returned slice.
     pub(crate) fn topic_after(&self, id: i64, after: i64) -> Result<(Topic, i64), StoreError> {
+        self.reading(|| self.topic_after_in_snapshot(id, after))
+    }
+
+    fn topic_after_in_snapshot(&self, id: i64, after: i64) -> Result<(Topic, i64), StoreError> {
         let root = self.topic_root(id)?;
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM posts WHERE topic = ?1 AND id > ?2 AND kind <> 'closed' ORDER BY id"
