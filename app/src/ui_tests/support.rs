@@ -636,6 +636,13 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "ticket-tab-runs",
         "ticket-main",
         "ticket-facts",
+        "ticket-comments",
+        "ticket-comments-heading",
+        "ticket-comments-earlier",
+        "ticket-comment",
+        "ticket-comment-send",
+        "ticket-comment-error",
+        "thread-working",
         "ticket-builder",
         "session",
         "session-totals",
@@ -770,6 +777,12 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         .iter()
         .position(|e| e.key.as_deref() == Some("home-bar"))
         .map(|at| (at, all[at].rect));
+    // A post menu can overlap the wide working line. Sample the uncovered left part, not
+    // the menu's text, when the line itself starts to the left of the menu.
+    let post_menu = all
+        .iter()
+        .position(|e| e.key.as_deref() == Some("post-menu-menu"))
+        .map(|at| (at, all[at].rect));
     let list = all
         .iter()
         .position(|e| e.key.as_deref() == Some("system-list"))
@@ -898,7 +911,17 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
             });
         let top_sliver =
             text.is_some() && list.is_some_and(|(at, ly)| i > at && sliver_below(e.rect, ly));
-        let seen = seen.map(|[x, y, w, h]| {
+        let seen = seen.map(|[x, y, mut w, h]| {
+            if key == Some("thread-working")
+                && let Some((at, [mx, my, _, mh])) = post_menu
+                && i < at
+                && x < mx
+                && x + w > mx
+                && y < my + mh
+                && y + h > my
+            {
+                w = mx - x;
+            }
             if text.is_some() && y + h > foot + 0.5 {
                 [x, y, w, (foot - y).max(0.0)]
             } else {

@@ -84,27 +84,28 @@ thread-more "" 902 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 - "Expand" 966 52 46 20 bg=#e0e0e0 ink=#202020
 thread-close "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Close"
 thread-posts "" 628 89 464 447 bg=#e0e0e0 ink=#202020
-thread-top "" 644 195 432 16 bg=#e0e0e0 ink=#e0e0e0
-- "Fri 2 Jan 1970" 824 226 73 12 bg=#e0e0e0 ink=#606060
-- "Reply" 667 266 29 12 bg=#e0e0e0 ink=#202020
-- "Flywheel" 682 254 56 20 bg=#e0e0e0 ink=#202020
-- "00:00" 744 258 31 12 bg=#e0e0e0 ink=#808080
-- "All is well." 682 276 394 22 bg=#e0e0e0 ink=#202020
-- "What the roles wrote · 2 posts" 656 311 185 20 bg=#e0e0e0 ink=#202020
-- "Reply" 667 356 29 12 bg=#e0e0e0 ink=#202020
-- "Surveyor" 682 345 56 20 bg=#e0e0e0 ink=#202020
-- "00:00" 744 349 31 12 bg=#e0e0e0 ink=#808080
-- "The disk is full." 682 367 394 22 bg=#e0e0e0 ink=#202020
-- "Reply" 667 412 29 12 bg=#e0e0e0 ink=#202020
-mark-owner "" 644 401 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 654 409 8 12 bg=#e0e0e0 ink=#202020
-- "You" 682 401 24 20 bg=#e0e0e0 ink=#202020
-- "00:00" 712 405 31 12 bg=#e0e0e0 ink=#808080
-- "Which disk?\u{a0}\u{e000}" 682 423 394 22 bg=#e0e0e0 ink=#202020
-- "Reply" 667 469 29 12 bg=#e0e0e0 ink=#202020
-- "Surveyor" 682 458 56 20 bg=#e0e0e0 ink=#202020
-- "00:00" 744 462 31 12 bg=#e0e0e0 ink=#808080
-- "The box's." 682 480 394 22 bg=#e0e0e0 ink=#202020
-- "Flywheel resolved this" 644 508 432 12 bg=#e0e0e0 ink=#808080
+thread-top "" 644 183 432 16 bg=#e0e0e0 ink=#e0e0e0
+- "Fri 2 Jan 1970" 824 214 73 12 bg=#e0e0e0 ink=#606060
+- "Reply" 667 254 29 12 bg=#e0e0e0 ink=#202020
+- "Flywheel" 682 242 56 20 bg=#e0e0e0 ink=#202020
+- "00:00" 744 246 31 12 bg=#e0e0e0 ink=#808080
+- "All is well." 682 264 394 22 bg=#e0e0e0 ink=#202020
+- "What the roles wrote · 2 posts" 656 299 185 20 bg=#e0e0e0 ink=#202020
+- "Reply" 667 344 29 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 682 333 56 20 bg=#e0e0e0 ink=#202020
+- "00:00" 744 337 31 12 bg=#e0e0e0 ink=#808080
+- "The disk is full." 682 355 394 22 bg=#e0e0e0 ink=#202020
+- "Reply" 667 400 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 644 389 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 654 397 8 12 bg=#e0e0e0 ink=#202020
+- "You" 682 389 24 20 bg=#e0e0e0 ink=#202020
+- "00:00" 712 393 31 12 bg=#e0e0e0 ink=#808080
+- "Which disk?\u{a0}\u{e000}" 682 411 394 22 bg=#e0e0e0 ink=#202020
+- "Reply" 667 457 29 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 682 446 56 20 bg=#e0e0e0 ink=#202020
+- "00:00" 744 450 31 12 bg=#e0e0e0 ink=#808080
+- "The box's." 682 468 394 22 bg=#e0e0e0 ink=#202020
+- "Flywheel resolved this" 644 496 432 12 bg=#e0e0e0 ink=#808080
+thread-working "Flywheel is working, 29935439 min" 644 512 432 12 bg=#e0e0e0 ink=#606060
 reply "" 646 595 428 51 bg=#e0e0e0 ink=#808080
 send "" 1018 646 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
