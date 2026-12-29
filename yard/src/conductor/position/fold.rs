@@ -859,6 +859,9 @@ impl Facts {
                 Event::PrReadyRetry { .. } => facts.ready_retried = true,
                 Event::CiPassed { commit } => {
                     facts.ci_passed = Some(commit.clone());
+                    if facts.flake_no_runs.as_ref() == Some(commit) {
+                        facts.flake_no_runs = None;
+                    }
                     facts.ci_merged_failure = None;
                     facts.ci_failure = None;
                     facts.ci_fix_sent = false;
@@ -1132,6 +1135,9 @@ impl Facts {
                 } => {
                     facts.flake_owed = None;
                     facts.flake_asked = None;
+                    if facts.flake_no_runs.as_ref() == Some(commit) {
+                        facts.flake_no_runs = None;
+                    }
                     // A failure at the merge step undoes the green, as a
                     // rerun there does: the walk leaves `wait_ci` by `fail`.
                     if facts.ci_passed.as_ref() == Some(commit) {
@@ -1154,6 +1160,15 @@ impl Facts {
                         facts.fix_owed = None;
                     }
                     facts.flake_owed = Some(commit.clone());
+                }
+                Event::FlakeRerunUnavailable { commit } => {
+                    if facts.ci_failure.as_ref().map(|failure| &failure.commit) == Some(commit) {
+                        facts.ci_failure = None;
+                    }
+                    if facts.flake_owed.as_ref() == Some(commit) {
+                        facts.flake_owed = None;
+                    }
+                    facts.flake_no_runs = Some(commit.clone());
                 }
                 Event::FlakeRerunAsked {
                     commit,

@@ -308,6 +308,9 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         Event::CiFailed { checks, .. } => format!("CI failed: fix_ci on {}", checks.join(", ")),
         Event::FixCiBlocked { kind, .. } => format!("fix_ci job blocked: {kind}"),
         Event::FlakeRerunAsked { .. } => "fix_ci asks CI for a flake rerun".to_string(),
+        Event::FlakeRerunUnavailable { .. } => {
+            "No failed Actions run to rerun: CI will be read again".to_string()
+        }
         Event::FlakeSuspected { .. } => "fix_ci suspects a flake: CI rerun".to_string(),
         Event::CiFixSent { tests, .. } if tests.is_empty() => {
             "CI failed again: fix round sent".to_string()

@@ -580,6 +580,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         requested: Vec<RunAttempt>,
     },
+    /// No Actions run failed when an owed flake rerun was due on `commit`.
+    /// The earlier failure and obligation are cleared, but CI must be read
+    /// again; a still-failing check parks rather than starting another fix.
+    #[serde(rename = "fix_ci.rerun_unavailable")]
+    FlakeRerunUnavailable { commit: CommitSha },
     /// The `fix_ci` job `job` ended `blocked` with `kind` (any but
     /// `flake`): the ticket parks for its taker, and the round counts.
     #[serde(rename = "fix_ci.blocked")]
