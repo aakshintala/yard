@@ -44,6 +44,8 @@ pub use decision_life::{
     Withheld, recorder_only_note,
 };
 mod decisions;
+mod host_label;
+pub(crate) use host_label::HostAsk;
 mod deploys;
 pub use deploys::{Deploy, DeployStep, Ending as DeployEnding, HostCaps, Stop as DeployStop};
 mod descriptions;
@@ -100,6 +102,8 @@ use migrate::{back_up_before_migrating, copy_name};
 mod model_pins;
 pub(crate) mod pace;
 pub(crate) use merge_holds::{MergeHold, MergeStop, TICKET_MERGE_HOLD};
+// Compatibility path; production runner records now use values directly.
+#[allow(unused_imports)]
 pub(crate) use model_pins::ModelPin;
 mod fuel;
 #[cfg(test)]
@@ -192,8 +196,12 @@ pub(crate) use standup::{
     FigureOf, LedgerEntry, Outcome, ProposedLesson, StandupState, number, standup_name,
 };
 mod hand_verdicts;
+mod thread_costs;
 mod thread_moves;
 mod thread_picks;
+#[cfg(test)]
+pub(crate) use thread_costs::ThreadRow;
+pub(crate) use thread_costs::{MOVE_REASONS, ThreadCosts};
 #[cfg(test)]
 pub(crate) use thread_moves::ThreadMove;
 pub(crate) use thread_picks::RunPicks;

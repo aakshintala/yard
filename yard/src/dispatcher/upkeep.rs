@@ -3,6 +3,7 @@
 //! syncing issues.
 
 use super::*;
+use crate::types::CommitSha;
 
 /// How long past the job timeout an edit job's finish may hold its claim
 /// before another takes it up: the gate has the job timeout, the push and
@@ -28,7 +29,16 @@ impl Dispatcher {
             let window = i64::try_from(repo.failure_group_hours)
                 .unwrap_or(i64::MAX / 3_600_000)
                 .saturating_mul(3_600_000);
-            if let Err(error) = self.store.group_failures(name, window) {
+            // An answer git cannot give leaves the older failure uncounted.
+            let holds = |fix: &CommitSha, head: &CommitSha| {
+                self.lanes
+                    .head_holds(name, fix, head)
+                    .unwrap_or_else(|error| {
+                        eprintln!("yardd: asking whether {head} of {name} holds {fix}: {error}");
+                        false
+                    })
+            };
+            if let Err(error) = self.store.group_failures_with(name, window, &holds) {
                 eprintln!("yardd: grouping {name}'s CI failures: {error}");
             }
         }

@@ -4,7 +4,9 @@
 //! role, once per test per window. Tests reaching the threshold on the same
 //! tickets in one pass share a post and retain one grouping event apiece. A
 //! failure known only by its job's name is
-//! in no group: the name shows no shared cause (t-1720).
+//! in no group: the name shows no shared cause (t-1720). A failure older than
+//! the merge of the test's closed flake ticket is not counted, unless its
+//! head holds that fix.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,7 +15,15 @@ use serde_json::json;
 
 use super::posts::{NewPost, Post, PostKind};
 use super::{Store, StoreError, TicketState};
-use crate::types::{TicketId, Timestamp};
+use crate::types::{CommitSha, TicketId, Timestamp};
+
+/// One failure of a test: its ticket, when it was recorded and the head it
+/// failed on, when the event names one.
+struct Sighting {
+    ticket: TicketId,
+    at: Timestamp,
+    head: Option<CommitSha>,
+}
 
 /// `{test, tickets, post, covered}`: on the newest ticket of a group, the
 /// alert `post` that told the repo's role `test` failed on each of
@@ -72,16 +82,44 @@ impl Store {
     /// name [`crate::conductor::names_no_test`] tells, or an entry its event
     /// lists in `jobs`) and a stale quarantine entry are none. A repo's `failed_test_pattern` can name the cause a job with no
     /// tests prints, which then groups as a test does.
-    /// Returns the posts written.
+    /// Returns the posts written. No head is known to hold a flake fix:
+    /// [`Store::group_failures_with`] asks git.
     pub fn group_failures(&self, repo: &str, window_ms: i64) -> Result<Vec<Post>, StoreError> {
+        self.group_failures_with(repo, window_ms, &|_, _| false)
+    }
+
+    /// Alerts as described above. `holds(fix, head)` says whether
+    /// `head` holds the commit `fix`; it is asked only of a
+    /// failure older than the merge of the test's closed flake ticket.
+    pub fn group_failures_with(
+        &self,
+        repo: &str,
+        window_ms: i64,
+        holds: &dyn Fn(&CommitSha, &CommitSha) -> bool,
+    ) -> Result<Vec<Post>, StoreError> {
         let since = Timestamp(self.now().0 - window_ms);
         let mut posts = Vec::new();
         // Read once, so a test already told of costs neither a read nor the
         // write lock on each tick.
         let told = self.grouped_tests(repo, since)?;
         let mut groups: BTreeMap<BTreeSet<TicketId>, Vec<String>> = BTreeMap::new();
-        for (test, tickets) in self.failed_tests(repo, since)? {
-            if tickets.len() >= GROUP_TICKETS && !told.contains(&test) {
+        for (test, sightings) in self.failed_tests(repo, since)? {
+            let mut tickets: BTreeSet<_> = sightings.iter().map(|seen| seen.ticket).collect();
+            if tickets.len() < GROUP_TICKETS || told.contains(&test) {
+                continue;
+            }
+            // Read the flake ticket only for a test that would group.
+            if let Some((fix, merged)) = self.closed_flake_fix(repo, &test)? {
+                tickets = sightings
+                    .iter()
+                    .filter(|seen| {
+                        seen.at >= merged
+                            || seen.head.as_ref().is_some_and(|head| holds(&fix, head))
+                    })
+                    .map(|seen| seen.ticket)
+                    .collect();
+            }
+            if tickets.len() >= GROUP_TICKETS {
                 groups.entry(tickets).or_default().push(test);
             }
         }
@@ -121,29 +159,52 @@ impl Store {
         Ok(tests)
     }
 
-    /// Each test that failed on a ticket of `repo` since `since`, with the
-    /// tickets it failed on, by [`crate::conductor::test_identity`].
+    /// The fix commit of a closed flake ticket of `test` and when its merge
+    /// was recorded, the latest merge of them. An open ticket beside it does
+    /// not hide it.
+    fn closed_flake_fix(
+        &self,
+        repo: &str,
+        test: &str,
+    ) -> Result<Option<(CommitSha, Timestamp)>, StoreError> {
+        let mut latest: Option<(CommitSha, Timestamp)> = None;
+        for ticket in self.flake_tickets_in(repo, test)? {
+            if self.ticket(ticket)?.state != TicketState::Closed {
+                continue;
+            }
+            if let Some((fix, merged)) = self.merged_fix_of(ticket, test)?
+                && latest.as_ref().is_none_or(|(_, at)| merged > *at)
+            {
+                latest = Some((fix, merged));
+            }
+        }
+        Ok(latest)
+    }
+
+    /// Each test that failed on a ticket of `repo` since `since`, with its
+    /// failures, by [`crate::conductor::test_identity`].
     fn failed_tests(
         &self,
         repo: &str,
         since: Timestamp,
-    ) -> Result<BTreeMap<String, BTreeSet<TicketId>>, StoreError> {
+    ) -> Result<BTreeMap<String, Vec<Sighting>>, StoreError> {
         let from = "FROM events e INDEXED BY events_failures
                     CROSS JOIN tickets t ON t.id = e.ticket_id";
         let mut statement = self.conn.prepare(&format!(
-            "SELECT json_extract(e.payload, '$.test'), e.ticket_id
+            "SELECT json_extract(e.payload, '$.test'), e.ticket_id, e.at,
+                    json_extract(e.payload, '$.commit')
              {from}
              WHERE {FAILURE_EVENTS} AND e.name = 'flake.seen'
                AND e.at >= ?1 AND t.repo = ?2
              UNION ALL
-             SELECT n.value, e.ticket_id
+             SELECT n.value, e.ticket_id, e.at, json_extract(e.payload, '$.commit')
              {from} CROSS JOIN json_each(e.payload, '$.new') n
              WHERE {FAILURE_EVENTS} AND e.name = 'wait_ci.failed'
                AND e.at >= ?1 AND t.repo = ?2
                AND n.value NOT IN (SELECT value FROM json_each(e.payload, '$.jobs'))
                AND n.value NOT IN (SELECT value FROM json_each(e.payload, '$.build_failed'))
              UNION ALL
-             SELECT n.value, e.ticket_id
+             SELECT n.value, e.ticket_id, e.at, json_extract(e.payload, '$.commit')
              {from} CROSS JOIN json_each(e.payload, '$.tests') n
              WHERE {FAILURE_EVENTS} AND e.name IN ('wait_ci.failed', 'ci.tests_failed')
                AND e.at >= ?1 AND t.repo = ?2
@@ -152,11 +213,16 @@ impl Store {
         ))?;
         let rows = statement
             .query_map(params![since.0, repo], |row| {
-                Ok((row.get::<_, Option<String>>(0)?, TicketId(row.get(1)?)))
+                let sighting = Sighting {
+                    ticket: TicketId(row.get(1)?),
+                    at: Timestamp(row.get(2)?),
+                    head: row.get::<_, Option<String>>(3)?.map(CommitSha),
+                };
+                Ok((row.get::<_, Option<String>>(0)?, sighting))
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        let mut tests: BTreeMap<String, BTreeSet<TicketId>> = BTreeMap::new();
-        for (test, ticket) in rows {
+        let mut tests: BTreeMap<String, Vec<Sighting>> = BTreeMap::new();
+        for (test, sighting) in rows {
             // A job's name alone shows no shared cause: a job that checks each
             // branch's own diff fails for each branch's own reason (t-1720).
             let test = test.filter(|test| !crate::conductor::names_no_test(test));
@@ -167,7 +233,7 @@ impl Store {
             let test = test.as_deref().map(crate::conductor::test_identity);
             let test = test.filter(|test| !crate::conductor::is_stale_quarantine(test));
             if let Some(test) = test.filter(|test| !test.is_empty()) {
-                tests.entry(test.to_string()).or_default().insert(ticket);
+                tests.entry(test.to_string()).or_default().push(sighting);
             }
         }
         Ok(tests)
@@ -379,6 +445,63 @@ mod tests {
             .filter(|event| event.name == FAILURE_GROUPED)
             .map(|event| event.payload)
             .collect()
+    }
+
+    #[test]
+    fn sightings_before_flake_fix_merge_do_not_alert() {
+        let (store, clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        let flake = ticket(&store, "Flaky test: t::flaky", &[]).id;
+        seen(&store, a, "t::flaky");
+        seen(&store, b, "t::flaky");
+        clock.advance(Duration::from_secs(60));
+        store
+            .append_event(flake, "merge.done", &json!({"pr": 1, "commit": "fix"}))
+            .unwrap();
+        store.close(flake).unwrap();
+        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+        assert!(posts.is_empty(), "{posts:?}");
+    }
+
+    #[test]
+    fn sightings_on_heads_holding_the_fix_alert() {
+        let (store, clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        let flake = ticket(&store, "Flaky test: t::flaky", &[]).id;
+        for (ticket, head) in [(a, "with-a"), (b, "with-b")] {
+            let payload = json!({ "test": "t::flaky", "commit": head });
+            store.append_event(ticket, "flake.seen", &payload).unwrap();
+        }
+        clock.advance(Duration::from_secs(60));
+        store
+            .append_event(flake, "merge.done", &json!({"pr": 1, "commit": "fix"}))
+            .unwrap();
+        store.close(flake).unwrap();
+        let holds =
+            |fix: &CommitSha, head: &CommitSha| fix.0 == "fix" && head.0.starts_with("with-");
+        let posts = store
+            .group_failures_with(REPO, 24 * HOUR_MS, &holds)
+            .unwrap();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+    }
+
+    #[test]
+    fn an_open_flake_ticket_does_not_hide_the_closed_fix() {
+        let (store, clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        let fixed = ticket(&store, "Flaky test: t::flaky", &[]).id;
+        seen(&store, a, "t::flaky");
+        seen(&store, b, "t::flaky");
+        clock.advance(Duration::from_secs(60));
+        let merged = json!({"pr": 1, "commit": "fix"});
+        store.append_event(fixed, "merge.done", &merged).unwrap();
+        store.close(fixed).unwrap();
+        ticket(&store, "Flaky test: t::flaky", &[]);
+        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+        assert!(posts.is_empty(), "{posts:?}");
     }
 
     #[test]

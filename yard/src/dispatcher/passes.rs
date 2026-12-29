@@ -85,10 +85,12 @@ pub fn pass(
         &result,
         Ok(Report {
             outcome: Outcome::Wait {
-                on: Wait::Held(
-                    _,
-                    crate::ports::HeldBy::JobCap { .. } | crate::ports::HeldBy::BuildSlot { .. }
-                ),
+                on: Wait::BuildSlot(_)
+                    | Wait::Held(
+                        _,
+                        crate::ports::HeldBy::JobCap { .. }
+                            | crate::ports::HeldBy::BuildSlot { .. }
+                    ),
                 ..
             },
             ..

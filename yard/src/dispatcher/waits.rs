@@ -4,6 +4,7 @@
 //! added later gets its reason before it builds.
 
 use std::fmt;
+use std::time::Duration;
 
 use crate::conductor::Wait;
 use crate::gauges::Limit;
@@ -470,6 +471,8 @@ pub(crate) struct LaneKey {
     /// directly ahead of it ([`LaneKey::promote_marked`], DECISION-1102-1).
     pub(crate) marked: bool,
     pub(crate) id: TicketId,
+    /// An active build-slot wait of at least two hours, if any.
+    pub(crate) slot_wait_age: Option<Duration>,
 }
 
 type LaneOrder = (
