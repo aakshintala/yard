@@ -1,13 +1,8 @@
-experimental = ["setup-scripts"]
-
-# Build before the live tests contend for the shared target. Each test still
-# asks Cargo to check freshness under the same lock before taking its own copy.
-[scripts.setup.live-build]
-command = 'python3 .config/live-build.py'
-
-[[profile.ci.scripts]]
-filter = 'test(/^live_tests::/)'
-setup = 'live-build'
+# Limit tests using the live server to one process while the first Cargo build
+# runs under the existing lock. Other tests can run at the same time instead of
+# waiting for suite-wide setup; each live server still checks freshness.
+[test-groups]
+live-build = { max-threads = 1 }
 
 # cargo-nextest's settings for this workspace. CI runs the suite with
 # `--profile ci`: every test runs whatever fails, and the results, with each
@@ -26,5 +21,6 @@ filter = "test(/^ui::system_tests::each_read_is_drawn_on_the_(phone|mac)_/)"
 priority = 100
 
 [[profile.ci.overrides]]
-filter = "test(/^live_tests::/)"
-priority = 90
+filter = "test(/^live_tests::/) | test(/^qa::tests::/)"
+priority = 100
+test-group = "live-build"
