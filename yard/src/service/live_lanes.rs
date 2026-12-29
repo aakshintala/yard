@@ -212,9 +212,9 @@ impl Lanes for LiveLanes {
         Ok(live.code_host.releases(repo)?)
     }
 
-    fn tag_contains(&self, repo: &str, tag: &str, commit: &str) -> Result<bool, ConductorError> {
+    fn commit_contains(&self, repo: &str, tag: &str, commit: &str) -> Result<bool, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
-        Ok(live.code_host.tag_contains(repo, tag, commit)?)
+        Ok(live.code_host.commit_contains(repo, tag, commit)?)
     }
 
     fn main_reading(&self, repo: &str) -> crate::ports::github::MainReading {

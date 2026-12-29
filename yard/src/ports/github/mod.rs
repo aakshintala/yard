@@ -524,11 +524,12 @@ pub trait GitHub {
         })
     }
 
-    /// Whether `commit` is an ancestor of, or is, the commit `tag` names.
-    fn tag_contains(&self, _repo: &str, _tag: &str, _commit: &str) -> Result<bool, PortError> {
+    /// Whether `commit` is an ancestor of, or is, the commit `head`. A SHA,
+    /// not a tag, keeps the answer true of it when a tag moves.
+    fn commit_contains(&self, _repo: &str, _head: &str, _commit: &str) -> Result<bool, PortError> {
         Err(PortError::NotImplemented {
             port: "github",
-            operation: "tag_contains",
+            operation: "commit_contains",
         })
     }
 

@@ -15,7 +15,7 @@ use crate::store::{Counts, Store, StoreError, Trigger};
 pub trait Releases {
     type Error;
     fn releases(&self, repo: &str) -> Result<Vec<Release>, Self::Error>;
-    fn tag_contains(&self, repo: &str, tag: &str, commit: &str) -> Result<bool, Self::Error>;
+    fn commit_contains(&self, repo: &str, head: &str, commit: &str) -> Result<bool, Self::Error>;
 }
 
 /// Read through a GitHub port.
@@ -28,8 +28,8 @@ impl<G: GitHub + ?Sized> Releases for PortReleases<'_, G> {
         self.0.releases(repo)
     }
 
-    fn tag_contains(&self, repo: &str, tag: &str, commit: &str) -> Result<bool, Self::Error> {
-        self.0.tag_contains(repo, tag, commit)
+    fn commit_contains(&self, repo: &str, head: &str, commit: &str) -> Result<bool, Self::Error> {
+        self.0.commit_contains(repo, head, commit)
     }
 }
 
@@ -62,7 +62,7 @@ pub fn first_containing<R: Releases>(
         if !counted(&release, counts) || compared.get(&release.tag) == Some(&release.sha) {
             continue;
         }
-        if reads.tag_contains(repo, &release.tag, commit)? {
+        if reads.commit_contains(repo, &release.sha, commit)? {
             return Ok(Some(release.tag));
         }
         compared.insert(release.tag, release.sha);
@@ -100,4 +100,44 @@ where
         return Err(refused(format!("{ticket} is already in the release {tag}")));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The tag `v1` was listed at `holds`, which has the merge, and has moved
+    /// to a commit without it by the time of the comparison.
+    struct Moved;
+
+    impl Releases for Moved {
+        type Error = ();
+
+        fn releases(&self, _: &str) -> Result<Vec<Release>, ()> {
+            unreachable!("the listing is passed in")
+        }
+
+        fn commit_contains(&self, _: &str, head: &str, _: &str) -> Result<bool, ()> {
+            Ok(head == "holds")
+        }
+    }
+
+    #[test]
+    fn a_tag_that_moves_during_a_comparison_does_not_change_what_was_listed() {
+        let listed = vec![Release {
+            tag: "v1".to_string(),
+            sha: "holds".to_string(),
+            prerelease: false,
+            published_at: None,
+        }];
+        let found = first_containing(
+            &Moved,
+            "example/widgets",
+            listed,
+            Counts::Stable,
+            "m1",
+            &mut HashMap::new(),
+        );
+        assert_eq!(found, Ok(Some("v1".to_string())));
+    }
 }

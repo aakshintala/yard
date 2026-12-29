@@ -346,8 +346,8 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.releases(repo))
     }
 
-    fn tag_contains(&self, repo: &str, tag: &str, commit: &str) -> Result<bool, PortError> {
-        self.scoped(|github| github.tag_contains(repo, tag, commit))
+    fn commit_contains(&self, repo: &str, tag: &str, commit: &str) -> Result<bool, PortError> {
+        self.scoped(|github| github.commit_contains(repo, tag, commit))
     }
 
     fn workflow_run(&self, repo: &str, run: i64) -> Result<Option<WorkflowRun>, PortError> {

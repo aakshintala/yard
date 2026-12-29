@@ -1787,14 +1787,14 @@ impl GitHub for FakeCodeHost {
             .collect())
     }
 
-    fn tag_contains(&self, _repo: &str, tag: &str, commit: &str) -> Result<bool, PortError> {
+    fn commit_contains(&self, _repo: &str, head: &str, commit: &str) -> Result<bool, PortError> {
         if self.fail_workflow_reads.get() {
             return Err(failed("GitHub did not answer".to_string()));
         }
         let releases = self.releases.borrow();
         Ok(releases
             .iter()
-            .any(|(release, commits)| release.tag == tag && commits.iter().any(|c| c == commit)))
+            .any(|(release, commits)| release.sha == head && commits.iter().any(|c| c == commit)))
     }
 
     fn workflow_run(&self, _repo: &str, id: i64) -> Result<Option<WorkflowRun>, PortError> {

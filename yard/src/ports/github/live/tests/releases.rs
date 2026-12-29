@@ -33,3 +33,20 @@ fn releases_past_the_first_ten_pages_are_listed_with_their_tags_commits() {
     assert_eq!(releases[1000].tag, "v1000");
     assert_eq!(releases[1000].sha, "c1000");
 }
+
+#[test]
+fn a_commit_contains_the_merge_only_when_ahead_of_it_or_identical() {
+    let compare = "GET /repos/example/widgets/compare/m1...a1?per_page=1";
+    let mut script = vec![installation(), token(1)];
+    for status in ["ahead", "identical", "behind", "diverged"] {
+        script.push(reply(compare, 200, &format!(r#"{{"status": "{status}"}}"#)));
+    }
+    script.push(reply(compare, 404, r#"{"message": "Not Found"}"#));
+    let stub = Stub::start(script);
+    let harness = harness(&stub, "releases-compare");
+    let contains = || harness.code_host.commit_contains(REPO, "a1", "m1");
+    for expected in [true, true, false, false] {
+        assert_eq!(contains().unwrap(), expected);
+    }
+    assert!(contains().is_err());
+}

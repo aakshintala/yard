@@ -898,8 +898,8 @@ impl GitHub for Redacting<'_> {
         self.code_host.releases(repo)
     }
 
-    fn tag_contains(&self, repo: &str, tag: &str, commit: &str) -> Result<bool, PortError> {
-        self.code_host.tag_contains(repo, tag, commit)
+    fn commit_contains(&self, repo: &str, tag: &str, commit: &str) -> Result<bool, PortError> {
+        self.code_host.commit_contains(repo, tag, commit)
     }
 
     fn workflow_run(

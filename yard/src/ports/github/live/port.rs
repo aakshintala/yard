@@ -1405,12 +1405,12 @@ impl GitHub for LiveGitHub {
             .collect())
     }
 
-    fn tag_contains(&self, repo: &str, tag: &str, commit: &str) -> Result<bool, PortError> {
+    fn commit_contains(&self, repo: &str, head: &str, commit: &str) -> Result<bool, PortError> {
         #[derive(Deserialize)]
         struct Compared {
             status: String,
         }
-        let what = format!("compare {commit} with the tag {tag}");
+        let what = format!("compare {commit} with {head}");
         let compared: Compared = self
             .call(
                 App::Agents,
@@ -1420,7 +1420,7 @@ impl GitHub for LiveGitHub {
                 &format!(
                     "/repos/{repo}/compare/{}...{}?per_page=1",
                     path_part(commit),
-                    path_part(tag)
+                    path_part(head)
                 ),
                 None,
             )?

@@ -32,8 +32,8 @@ impl Lanes for Releases {
         Ok(self.0.lock().unwrap().releases(repo)?)
     }
 
-    fn tag_contains(&self, repo: &str, tag: &str, commit: &str) -> Result<bool, ConductorError> {
-        Ok(self.0.lock().unwrap().tag_contains(repo, tag, commit)?)
+    fn commit_contains(&self, repo: &str, tag: &str, commit: &str) -> Result<bool, ConductorError> {
+        Ok(self.0.lock().unwrap().commit_contains(repo, tag, commit)?)
     }
 
     fn adopt(

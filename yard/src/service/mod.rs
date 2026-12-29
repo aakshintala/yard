@@ -719,8 +719,8 @@ impl crate::conductor::Releases for LaneReleases<'_> {
         self.0.releases(repo)
     }
 
-    fn tag_contains(&self, repo: &str, tag: &str, commit: &str) -> Result<bool, ConductorError> {
-        self.0.tag_contains(repo, tag, commit)
+    fn commit_contains(&self, repo: &str, tag: &str, commit: &str) -> Result<bool, ConductorError> {
+        self.0.commit_contains(repo, tag, commit)
     }
 }
 
@@ -796,10 +796,15 @@ pub trait Lanes: Send + Sync {
     }
 
     /// Whether the tag's history holds the commit, for a `release:` wait.
-    fn tag_contains(&self, _repo: &str, _tag: &str, _commit: &str) -> Result<bool, ConductorError> {
+    fn commit_contains(
+        &self,
+        _repo: &str,
+        _tag: &str,
+        _commit: &str,
+    ) -> Result<bool, ConductorError> {
         Err(ConductorError::Port(PortError::NotImplemented {
             port: "github",
-            operation: "tag_contains",
+            operation: "commit_contains",
         }))
     }
 
