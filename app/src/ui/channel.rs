@@ -512,6 +512,14 @@ fn open_as(st: &mut State, place: Place, bare: bool) {
     load(st, None);
 }
 
+/// Opens a Direct conversation over Recent on a narrow window, at its message if given.
+pub(super) fn open_over_at(st: &mut State, place: Place, post: Option<u64>) {
+    open_over(st, place);
+    if let Some(c) = find(st) {
+        c.goto = post;
+    }
+}
+
 /// Opens `place` over the screens there, on a narrow window: Back returns to the one on top.
 pub(super) fn open_over(st: &mut State, place: Place) {
     let mut c = build(st, place, false);

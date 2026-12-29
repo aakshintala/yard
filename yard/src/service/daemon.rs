@@ -365,6 +365,13 @@ impl gate::HoldLedger for StoreHolds {
             .ok()
     }
 
+    fn left_merge(&self, ticket: crate::types::TicketId) -> Option<i64> {
+        Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| store.last_merge_leave(ticket))
+            .map_err(|error| eprintln!("yardd: reading whether {ticket} left merge: {error}"))
+            .ok()
+    }
+
     fn passed(&self, hold: &crate::store::SlotHold, now_ms: i64) -> bool {
         super::slot::deadline_passed(&self.config, hold, now_ms, now_ms)
     }
