@@ -1,5 +1,7 @@
-//! Shared conversation controls: the post row's author layout and the message box's
-//! platform-specific shell. Screens supply their own text, actions and send state.
+//! Shared conversations: complete message lists and composers mounted below a screen's header.
+//! Channel/Direct and thread adapters retain their state, actions and platform keyboard hooks;
+//! callers mount the whole conversation rather than rebuilding its rows or send controls.
+//! The author layout and field/box primitives also serve the existing ticket comments.
 
 use super::model_pick;
 use rune::{Align, El, TextEdit, col, el, row, text};
@@ -8,6 +10,47 @@ use rune_kit::{Kit, TextArea};
 use super::{Device, home, image, mac_box, mark, phone_box};
 use crate::client::nav::Nav;
 use crate::client::thread::Post;
+
+/// A complete message list and composer, including controls between them (such as find).
+/// Keeping these together lets another screen host a conversation without drawing its own
+/// messages or send controls. The screen owns only the header and outer navigation hooks.
+pub(crate) struct Conversation {
+    messages: El,
+    controls: Option<El>,
+    composer: El,
+}
+
+impl Conversation {
+    pub(crate) fn new(messages: El, composer: El) -> Self {
+        Self {
+            messages,
+            controls: None,
+            composer,
+        }
+    }
+
+    pub(crate) fn controls(mut self, controls: Option<El>) -> Self {
+        self.controls = controls;
+        self
+    }
+
+    pub(crate) fn channel(c: &super::channel::Channel, k: &Kit, device: &Device) -> Self {
+        super::channel::conversation::conversation(c, k, device)
+    }
+
+    pub(crate) fn thread(t: &super::thread::Thread, k: &Kit, device: &Device) -> Self {
+        super::thread::conversation(t, k, device)
+    }
+
+    /// Mount without an extra layout node: scroll identity, focus and keyboard avoidance
+    /// remain those of the original list and platform composer.
+    pub(crate) fn mount(self, shell: El) -> El {
+        shell
+            .child(self.messages)
+            .children(self.controls)
+            .child(self.composer)
+    }
+}
 
 /// The time displayed alongside a post's author.
 pub(crate) fn hm(at: i64) -> String {

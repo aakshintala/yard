@@ -38,6 +38,7 @@ mod view;
 #[cfg(test)]
 use view::cut;
 use view::posts;
+pub(in crate::ui) use view::conversation;
 pub(crate) use view::view;
 pub(super) use view::{at, tick_mark};
 
