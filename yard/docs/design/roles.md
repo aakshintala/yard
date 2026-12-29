@@ -226,9 +226,9 @@ Admin only.
 | The check | The config is loaded without the role's files. A failure (a stand-up chair, an alert or a report owner that names the role) changes nothing and prints the load error |
 | The files | Both move to `roles.d/removed/`, named `<name>-<ms>.toml` and `<name>-<ms>.md`. Nothing is deleted |
 | Tokens | Every live token of the role is revoked |
-| Its threads | Each alert thread whose root is addressed to the role is resolved by `yardd`, with an `event` saying the role was removed; every other thread, its Direct threads included, stays open |
+| Its threads | Each open alert thread whose root is addressed to the role is resolved by `yardd`, with an `event` saying the role was removed; every other thread, its Direct threads included, stays open |
 | The reload | As `yard config reload` |
-| The record | `role.removed` {`name`, `by`, `tokens_revoked`, `topics_closed`} |
+| The record | `role.removed` {`name`, `by`, `tokens_revoked`, `topics_closed`}; `topics_closed` lists only the alerts resolved by this removal |
 | One transaction | After the reload, the last check of the role's work, the revoking, the resolving and the record are one write transaction: a failure in any takes the role back |
 | After it | A park or commitment written for the role is refused, naming it: the write reads the latest `config.reloaded` (its `roles`) or `role.removed` inside its own transaction, so a request that checked the config from before the removal cannot leave work nobody takes (t-731) |
 
