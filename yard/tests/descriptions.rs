@@ -225,6 +225,93 @@ fn a_ticket_with_neither_heading_shows_its_text_before_done_when() {
 }
 
 #[test]
+fn headless_ticket_heading_does_not_replace_handoff_on_merge() {
+    let world = World::new("headless-handoff-heading");
+    let ticket = world.ticket(
+        "A widget fails.\n\n## What changed\n\nTicket prose.\n",
+        None,
+    );
+    world.build_says(ticket, CHANGED, CHECK);
+    world.code_host.open_with(CheckState::Pending);
+    world.run(ticket);
+    assert!(world.body().contains(CHANGED), "{}", world.body());
+
+    let passed = FakeCodeHost::snapshot(&CommitSha("c1".to_string()), CheckState::Passed);
+    world.code_host.set_pr(PR, passed).unwrap();
+    world.run(ticket);
+
+    let squashed = world.code_host.squashes()[0].1.message.clone();
+    assert!(squashed.contains(CHANGED), "{squashed}");
+}
+
+#[test]
+fn headless_handoff_survives_redaction_line_endings_and_ticket_edits() {
+    for case in ["redacted", "crlf", "edited", "headed"] {
+        let world = World::new(&format!("headless-{case}"));
+        let prefix = if case == "redacted" {
+            "Read /home/sample/out."
+        } else {
+            "A widget fails."
+        };
+        let ticket = world.ticket(
+            &format!("{prefix}\n\n## What changed\n\nTicket prose.\n\n## How to check\n\nTicket instructions.\n"),
+            None,
+        );
+        let redactor = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
+        let github = Redacting {
+            code_host: &world.code_host,
+            redactor: &redactor,
+        };
+        world.build_says(ticket, CHANGED, CHECK);
+        world.code_host.open_with(CheckState::Pending);
+        world.run_with(&github, ticket);
+        if case == "redacted" {
+            assert!(world.body().contains("~/out"), "{}", world.body());
+        }
+        let mut edited = world.body().replace(CHANGED, "- A hand-edited change.");
+        if case == "crlf" {
+            edited = edited.replace('\n', "\r\n");
+        }
+        world.code_host.set_pr_body(REPO, PR, &edited).unwrap();
+        if case == "edited" || case == "headed" {
+            let at = world.store.ticket(ticket).unwrap().revision;
+            let body = if case == "headed" {
+                "## Problem\n\nA new problem.\n"
+            } else {
+                "New ticket text.\n"
+            };
+            world
+                .store
+                .edit_ticket(
+                    ticket,
+                    &yard::store::TicketEdit {
+                        at: Some(at),
+                        title: None,
+                        body: Some(body),
+                        by: "owner",
+                        running: false,
+                    },
+                )
+                .unwrap();
+        }
+        let passed = FakeCodeHost::snapshot(&CommitSha("c1".to_string()), CheckState::Passed);
+        world.code_host.set_pr(PR, passed).unwrap();
+        world.run_with(&github, ticket);
+        let squashed = world.code_host.squashes()[0].1.message.clone();
+        assert!(
+            squashed.contains("- A hand-edited change."),
+            "{case}: {squashed}"
+        );
+        assert!(squashed.contains(CHECK), "{case}: {squashed}");
+        assert!(!squashed.contains("Ticket prose."), "{case}: {squashed}");
+        assert!(
+            !squashed.contains("Ticket instructions."),
+            "{case}: {squashed}"
+        );
+    }
+}
+
+#[test]
 fn a_fix_with_blocks_replaces_the_builds_at_its_push_with_no_decision() {
     let world = World::new("fixblocks");
     let ticket = world.ticket(TICKET, None);
