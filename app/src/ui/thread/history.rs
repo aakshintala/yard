@@ -118,31 +118,30 @@ pub(in crate::ui) fn layer(st: &State, k: &Kit, height: f32, layer: &mut Vec<El>
             col()
                 .gap(8.0)
                 .child(said("Couldn't load the history"))
-                .child(row().child(
-                    Button::new("Retry")
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(move |st: &mut State| open(st, thread, post))
-                        .build(k)
-                        .key("history-retry"),
-                ))
-        }
-        Read::Ready(list) => col().gap(12.0).children(list.iter().enumerate().map(|(i, v)| {
-            let time = match i {
-                0 => format!("Current · {}", when(v.at)),
-                _ => when(v.at),
-            };
-            col()
-                .key(format!("version-{i}"))
-                .w_full()
-                .gap(2.0)
                 .child(
-                    text(time)
-                        .font(k.ty.small)
-                        .color(k.c.text_muted)
-                        .wrap(),
+                    row().child(
+                        Button::new("Retry")
+                            .variant(ButtonVariant::Ghost)
+                            .on_press(move |st: &mut State| open(st, thread, post))
+                            .build(k)
+                            .key("history-retry"),
+                    ),
                 )
-                .child(text(v.text.clone()).w_full().color(k.c.text_base).wrap())
-        })),
+        }
+        Read::Ready(list) => col()
+            .gap(12.0)
+            .children(list.iter().enumerate().map(|(i, v)| {
+                let time = match i {
+                    0 => format!("Current · {}", when(v.at)),
+                    _ => when(v.at),
+                };
+                col()
+                    .key(format!("version-{i}"))
+                    .w_full()
+                    .gap(2.0)
+                    .child(text(time).font(k.ty.small).color(k.c.text_muted).wrap())
+                    .child(text(v.text.clone()).w_full().color(k.c.text_base).wrap())
+            })),
     };
     Dialog::new("post-history", "History")
         .open(true)

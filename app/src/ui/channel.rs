@@ -666,9 +666,16 @@ fn load(st: &mut State, before: Option<i64>) {
             && let Some(slug) = &u.destination
             && !matches!(&asked, Place::Channel(channel, _) if *channel == if slug.is_empty() { topics::Channel::General } else { topics::Channel::Work(slug.clone()) })
         {
-            let target = if slug.is_empty() { topics::Channel::General } else { topics::Channel::Work(slug.clone()) };
+            let target = if slug.is_empty() {
+                topics::Channel::General
+            } else {
+                topics::Channel::Work(slug.clone())
+            };
             let result = topics::get(&*fetch, &origin, &target, None);
-            let destination_proof = result.as_ref().map(|page| prove(&*fetch, &origin, page, u)).unwrap_or_default();
+            let destination_proof = result
+                .as_ref()
+                .map(|page| prove(&*fetch, &origin, page, u))
+                .unwrap_or_default();
             proof.destination = Some((result, destination_proof.full, destination_proof.failed));
         }
         if let (Ok(page), None) = (&answer, before) {
@@ -676,7 +683,9 @@ fn load(st: &mut State, before: Option<i64>) {
         }
         proof.session = since;
         if let (Ok(page), Some(kept)) = (&answer, kept) {
-            proof.caught = Some(visit::catch_up(&*fetch, &origin, &asked, page, kept, &shown));
+            proof.caught = Some(visit::catch_up(
+                &*fetch, &origin, &asked, page, kept, &shown,
+            ));
         }
         handle.update(move |st, _| landed(st, &asked, before, round, answer, proof));
     });
@@ -756,7 +765,11 @@ fn landed(
         let current = c.draft.sending(&c.names);
         if current.text == u.text
             && u.destination.as_ref().is_none_or(|dest| {
-                if dest.is_empty() { c.draft.named().contains(&Named::Channel(None)) } else { current.work.as_ref() == Some(dest) }
+                if dest.is_empty() {
+                    c.draft.named().contains(&Named::Channel(None))
+                } else {
+                    current.work.as_ref() == Some(dest)
+                }
             })
         {
             c.draft = c.blank();
@@ -1017,38 +1030,33 @@ fn pick(st: &mut State, named: Named) {
 
 fn list(c: &Channel, k: &Kit, device: &Device) -> El {
     // Chat is at most 860 points wide, centred in the column (console-api.md, "The Mac's shell, from 900px").
-    let mut rows = col()
-        .w_full()
-        .max_w(CHAT)
-        .grow(1.0)
-        .pb(8.0)
-        .child(
-            // The top of the list: once it is on screen, the page of older threads is read.
-            el().key("channel-top").w_full().h(1.0).on_layout(
-                |st: &mut State, [_, y, _, _]: [f32; 4]| {
-                    if let Some(c) = find(st) {
-                        c.start = y;
-                    }
-                    let shown = find(st)
-                        .filter(|c| c.laid >= 2)
-                        .and_then(|c| c.view)
-                        .is_some_and(|[_, top, _, h]| y >= top - 1.0 && y <= top + h);
-                    // Its own move counts as a layout: the list's rect may not change again once it
-                    // has stuck to the bottom, and the top is reached by scrolling.
-                    if let Some(c) = find(st) {
-                        c.laid = c.laid.saturating_add(1);
-                    }
-                    if shown
-                        && find(st).is_some_and(|c| {
-                            c.seek_scrolled();
-                            c.seek_due.is_none()
-                        })
-                    {
-                        top_shown(st);
-                    }
-                },
-            ),
-        );
+    let mut rows = col().w_full().max_w(CHAT).grow(1.0).pb(8.0).child(
+        // The top of the list: once it is on screen, the page of older threads is read.
+        el().key("channel-top").w_full().h(1.0).on_layout(
+            |st: &mut State, [_, y, _, _]: [f32; 4]| {
+                if let Some(c) = find(st) {
+                    c.start = y;
+                }
+                let shown = find(st)
+                    .filter(|c| c.laid >= 2)
+                    .and_then(|c| c.view)
+                    .is_some_and(|[_, top, _, h]| y >= top - 1.0 && y <= top + h);
+                // Its own move counts as a layout: the list's rect may not change again once it
+                // has stuck to the bottom, and the top is reached by scrolling.
+                if let Some(c) = find(st) {
+                    c.laid = c.laid.saturating_add(1);
+                }
+                if shown
+                    && find(st).is_some_and(|c| {
+                        c.seek_scrolled();
+                        c.seek_due.is_none()
+                    })
+                {
+                    top_shown(st);
+                }
+            },
+        ),
+    );
     rows = match c.blank {
         Some(blank) => rows.pt(blank),
         None => rows.justify_end(),

@@ -19,15 +19,13 @@ const MINUTE: i64 = 60_000;
 /// phase's steps are oldest first. A read with no phases shows its steps as one list, a failed step
 /// standing out. Every time stands on the right, on one edge.
 pub(super) fn activity(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
-    let mut s = col()
-        .key("ticket-activity")
-        .w_full()
-        .gap(8.0)
-        .on_layout(move |st: &mut State, [_, _, width, _]: [f32; 4]| {
+    let mut s = col().key("ticket-activity").w_full().gap(8.0).on_layout(
+        move |st: &mut State, [_, _, width, _]: [f32; 4]| {
             if let Some(t) = find(st, at) {
                 t.activity_width = width;
             }
-        });
+        },
+    );
     let font = time_font(t.activity_width, k);
     if d.phases.is_empty() {
         if d.steps.is_empty() {
@@ -314,7 +312,10 @@ fn step(
                 }
                 body = body.child(head);
             }
-            let resolved = card.resolution.as_deref().filter(|r| !r.is_empty() && *r != "Open");
+            let resolved = card
+                .resolution
+                .as_deref()
+                .filter(|r| !r.is_empty() && *r != "Open");
             body.child(text(card.text).font(k.ty.ui).color(k.c.text_base).wrap())
                 .child(
                     text(resolved.map_or("Open".to_owned(), |r| format!("Resolved: {r}")))

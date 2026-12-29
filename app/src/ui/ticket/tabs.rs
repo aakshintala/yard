@@ -62,7 +62,9 @@ impl Tab {
 /// Keeps a new measure of the page at `at`. The page is built again only when the window becomes
 /// short or stops being so: the handler runs on every frame of a scroll.
 fn measured(st: &mut State, at: u64, m: Measure, tx: &mut Tx) {
-    let Some(t) = find(st, at) else { return tx.live_only() };
+    let Some(t) = find(st, at) else {
+        return tx.live_only();
+    };
     if !t.room.take(m) {
         return tx.live_only();
     }
@@ -108,7 +110,11 @@ fn select_at(st: &mut State, at: u64, index: usize, tx: &mut Tx) {
 
 /// The page under its header: `head`, the tabs, and the open tab's `body`, in one centred column.
 pub(super) fn page(t: &Ticket, d: &Detail, head: El, body: El, device: &Device, k: &Kit) -> El {
-    let side = if device.pane[0] >= crate::ui::WIDE { 24.0 } else { 16.0 };
+    let side = if device.pane[0] >= crate::ui::WIDE {
+        24.0
+    } else {
+        16.0
+    };
     let spec = Page {
         at: t.at,
         area: "ticket-area",

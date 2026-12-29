@@ -101,8 +101,14 @@ fn a_reader_scrolled_up_returns_to_the_same_thread_with_the_older_pages() {
         assert_eq!(back_to_eval(&mut rt), (true, 35), "{size:?}");
         fresh(&mut rt);
         assert_eq!(asked(&fake, EVAL), reads + 1, "{size:?}: read at once");
-        assert_eq!(channel(&mut rt, |c| (c.rows.len(), c.next_before)), (35, None));
-        assert!((rect(&rt, &key)[1] - y).abs() < 1.0, "{size:?}: {key} moved");
+        assert_eq!(
+            channel(&mut rt, |c| (c.rows.len(), c.next_before)),
+            (35, None)
+        );
+        assert!(
+            (rect(&rt, &key)[1] - y).abs() < 1.0,
+            "{size:?}: {key} moved"
+        );
     }
 }
 
@@ -177,7 +183,10 @@ fn a_return_reads_which_older_threads_were_read_elsewhere() {
     // Only the oldest and the fourth stay unread.
     let now = threads(35, |id, t| t["unread"] = (id == 1 || id == 4).into());
     fake.serve(EVAL, crate::fixtures::topics::page(&now, "work=eval"));
-    fake.serve(OLDER, crate::fixtures::topics::page(&now, "work=eval&before=6"));
+    fake.serve(
+        OLDER,
+        crate::fixtures::topics::page(&now, "work=eval&before=6"),
+    );
     back_to_eval(&mut rt);
     fresh(&mut rt);
     assert_eq!(channel(&mut rt, |c| c.unseen()), vec![1, 4]);
@@ -195,7 +204,10 @@ fn a_page_trimmed_to_fit_pages_back_with_no_gap() {
         }
     });
     fake.serve(EVAL, crate::fixtures::topics::page(&big, "work=eval"));
-    fake.serve(OLDER, crate::fixtures::topics::page(&big, "work=eval&before=6"));
+    fake.serve(
+        OLDER,
+        crate::fixtures::topics::page(&big, "work=eval&before=6"),
+    );
     let mut rt = opened(&fake, PHONE, "channel-eval");
     rt.update(|st, _| top_shown(st));
     until(&mut rt, |st| {
@@ -336,11 +348,17 @@ fn a_direct_page_returns_as_left_and_a_link_to_a_post_still_goes_to_it() {
         tap(&mut rt, "role-coordinator");
         rt.frame(1.0 / 60.0);
         assert_eq!(
-            channel(&mut rt, |c| (matches!(c.read, Read::Ready), c.messages.len())),
+            channel(&mut rt, |c| (
+                matches!(c.read, Read::Ready),
+                c.messages.len()
+            )),
             (true, 50)
         );
         fresh(&mut rt);
-        assert!((rect(&rt, &key)[1] - y).abs() < 1.0, "{size:?}: {key} moved");
+        assert!(
+            (rect(&rt, &key)[1] - y).abs() < 1.0,
+            "{size:?}: {key} moved"
+        );
         leave(&mut rt);
         tap(&mut rt, "role-coordinator");
         rt.update(|st, _| super::super::find(st).unwrap().goto = Some(140));
@@ -358,7 +376,10 @@ fn a_trimmed_direct_conversation_is_whole_again_on_return() {
     let mut topic: serde_json::Value =
         serde_json::from_str(&direct::standing(&direct::fifty())).unwrap();
     for post in topic["posts"].as_array_mut().unwrap() {
-        if post["id"].as_u64().is_some_and(|id| (91..=95).contains(&id)) {
+        if post["id"]
+            .as_u64()
+            .is_some_and(|id| (91..=95).contains(&id))
+        {
             post["repo"] = "x".repeat(4 << 20).into();
         }
     }

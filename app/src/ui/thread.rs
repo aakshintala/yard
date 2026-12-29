@@ -40,17 +40,18 @@ mod unsure;
 
 pub(super) use post_link::fade;
 pub(crate) use post_link::open_at;
-pub(crate) use send::{send, send_answer, send_close};
 pub(super) use send::{busy, files, taken};
+pub(crate) use send::{send, send_answer, send_close};
 
 pub(crate) use finder::Find;
 pub(super) use finder::open as find_in;
 use unsure::{Check, Unsure, draft_key, notes_key, unsure_key};
 
-use super::conversation::hm;
 use super::attach::{self, Attached, Target};
+use super::conversation::hm;
 use super::{
-    Device, Screen, State, about, cards, conversation, home, image, links, mac_box, post_actions, rich,
+    Device, Screen, State, about, cards, conversation, home, image, links, mac_box, post_actions,
+    rich,
 };
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
@@ -290,10 +291,13 @@ pub(super) fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
 /// [`find`] for the screen `uid` only.
 pub(super) fn find_uid(st: &mut State, id: u64, uid: u64) -> Option<&mut Thread> {
     let open = st.nav.entries().to_vec();
-    st.screens.iter_mut().filter(|(i, _)| open.contains(i)).find_map(|(_, s)| match s {
-        Screen::Thread(t) if t.id == id && t.uid == uid => Some(t),
-        _ => None,
-    })
+    st.screens
+        .iter_mut()
+        .filter(|(i, _)| open.contains(i))
+        .find_map(|(_, s)| match s {
+            Screen::Thread(t) if t.id == id && t.uid == uid => Some(t),
+            _ => None,
+        })
 }
 
 /// Reconciles a kept screen with a reply that completed while it was off the stack.
@@ -978,7 +982,11 @@ fn mark_seen(st: &mut State, id: u64) {
             super::recent::written(st, &origin, id, Some((post, mark != 0)));
         }
         let open = find_uid(st, id, uid).is_some();
-        let t = if open { find_uid(st, id, uid) } else { super::places::kept_thread(st, id, uid) };
+        let t = if open {
+            find_uid(st, id, uid)
+        } else {
+            super::places::kept_thread(st, id, uid)
+        };
         let Some(t) = t else { return };
         t.marking = None;
         if answer.is_ok() {
@@ -1224,10 +1232,14 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
         _ => doc,
     };
     let tick = tick::Tick::of(tick::On::Thread(t.id), p);
-    let (markdown, ticked) =
-        tick::drawn(shown, tick.as_ref(), image::has_tile(&p.files), doc, k, |shown| {
-            links::drawn(shown).highlights(marks(t, p, shown))
-        });
+    let (markdown, ticked) = tick::drawn(
+        shown,
+        tick.as_ref(),
+        image::has_tile(&p.files),
+        doc,
+        k,
+        |shown| links::drawn(shown).highlights(marks(t, p, shown)),
+    );
     let mut out = col().w_full().min_w(0.0).gap(4.0).child(
         el().key(format!("body-{}", p.id))
             .w_full()
@@ -1291,7 +1303,13 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
 /// The tick on a folded question card, in place of the plain check: the owner's answer's tick,
 /// the same bare check as under a post (`tick.rs`).
 pub(super) fn tick_mark(t: &Thread, p: &Post, k: &Kit) -> El {
-    tick::Tick::new(tick::On::Thread(t.id), p.id, &p.picked_up, p.picked_up_by_all).glyph(k)
+    tick::Tick::new(
+        tick::On::Thread(t.id),
+        p.id,
+        &p.picked_up,
+        p.picked_up_by_all,
+    )
+    .glyph(k)
 }
 
 /// One post: the writer's mark, name and time over the text, or the text alone when it follows
@@ -1550,7 +1568,11 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
     };
     if device.phone {
         let parts = super::phone_box::reply(t, field, chips, ready);
-        return out.child(conversation::box_view(conversation::BoxParts::Phone(parts), device, k));
+        return out.child(conversation::box_view(
+            conversation::BoxParts::Phone(parts),
+            device,
+            k,
+        ));
     }
     out = out.children(chips);
     let press = move |st: &mut State| send(st, id);
@@ -1574,7 +1596,11 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         sending: t.sending,
         attach: !editing,
     };
-    out.child(conversation::box_view(conversation::BoxParts::Mac(parts), device, k))
+    out.child(conversation::box_view(
+        conversation::BoxParts::Mac(parts),
+        device,
+        k,
+    ))
 }
 
 pub(crate) fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {

@@ -126,7 +126,10 @@ fn a_menu_opens_with_a_ticket_beside_the_list() {
             if !matches!(t.read, crate::ui::ticket::Read::Loading))
     });
     click(&mut rt, "tickets-state");
-    assert!(has(&rt, "pick-state-0"), "the State menu's choices are not drawn");
+    assert!(
+        has(&rt, "pick-state-0"),
+        "the State menu's choices are not drawn"
+    );
 }
 
 #[test]
@@ -277,7 +280,13 @@ fn a_long_sheet_on_the_phone_scrolls_to_its_last_row() {
     for _ in 0..8 {
         rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
         for n in 1..=8 {
-            rt.touch(1, rune::TouchPhase::Moved, x, y - 60.0 * n as f32, 0.05 * f64::from(n));
+            rt.touch(
+                1,
+                rune::TouchPhase::Moved,
+                x,
+                y - 60.0 * n as f32,
+                0.05 * f64::from(n),
+            );
         }
         rt.touch(1, rune::TouchPhase::Ended, x, y - 480.0, 0.5);
         rt.settle_all();
@@ -795,12 +804,30 @@ fn refreshed_first_page_keeps_exhausted_cursor_after_all_old_pages_were_read() {
             Some(((62..=111).rev().map(ticket).collect(), Some("t-62".into()))),
         );
         assert_eq!(find(st, uid).unwrap().next_before.as_deref(), Some("t-62"));
-        paged(st, uid, 0, Some(((12..=61).rev().map(ticket).collect(), Some("t-12".into()))));
-        assert_eq!(find(st, uid).unwrap().closed.iter().filter(|t| t.id == "t-61").count(), 1);
+        paged(
+            st,
+            uid,
+            0,
+            Some(((12..=61).rev().map(ticket).collect(), Some("t-12".into()))),
+        );
+        assert_eq!(
+            find(st, uid)
+                .unwrap()
+                .closed
+                .iter()
+                .filter(|t| t.id == "t-61")
+                .count(),
+            1
+        );
         let t = find(st, uid).unwrap();
         t.closed = (1..=50).rev().map(ticket).collect();
         t.next_before = None;
-        refreshed(st, uid, 0, Some(((1..=50).rev().map(ticket).collect(), Some("t-1".into()))));
+        refreshed(
+            st,
+            uid,
+            0,
+            Some(((1..=50).rev().map(ticket).collect(), Some("t-1".into()))),
+        );
         assert_eq!(find(st, uid).unwrap().next_before, None);
     });
 }
@@ -884,10 +911,28 @@ fn refreshed_page_replaces_cursor_when_its_old_cursor_was_reopened() {
         let t = find(st, uid).unwrap();
         t.closed = vec![ticket(52, "done"), ticket(51, "done")];
         t.next_before = Some("t-51".into());
-        refreshed(st, uid, 0, Some((vec![ticket(52, "done"), ticket(50, "done")], Some("t-50".into()))));
+        refreshed(
+            st,
+            uid,
+            0,
+            Some((
+                vec![ticket(52, "done"), ticket(50, "done")],
+                Some("t-50".into()),
+            )),
+        );
         assert_eq!(find(st, uid).unwrap().next_before.as_deref(), Some("t-50"));
-        paged(st, uid, 0, Some((vec![ticket(50, "done"), ticket(49, "done")], None)));
-        let ids: Vec<_> = find(st, uid).unwrap().closed.iter().map(|t| t.id.as_str()).collect();
+        paged(
+            st,
+            uid,
+            0,
+            Some((vec![ticket(50, "done"), ticket(49, "done")], None)),
+        );
+        let ids: Vec<_> = find(st, uid)
+            .unwrap()
+            .closed
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect();
         assert_eq!(ids, ["t-52", "t-50", "t-49"]);
     });
 }
@@ -914,7 +959,9 @@ fn done_waits_for_the_new_footer_to_be_visible_before_reading_another_page() {
     }
     assert!(has(&rt, "tickets-more"));
     fake.release_reads();
-    until(&mut rt, |st| drawn(st).is_some_and(|t| t.closed_read && !t.paging));
+    until(&mut rt, |st| {
+        drawn(st).is_some_and(|t| t.closed_read && !t.paging)
+    });
     for _ in 0..10 {
         rt.frame(1.0 / 60.0);
     }

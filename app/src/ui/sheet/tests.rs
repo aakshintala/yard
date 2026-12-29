@@ -6,8 +6,8 @@ use super::*;
 use crate::fixtures::Fake;
 use crate::ui::{channel, thread, when};
 use crate::ui_tests::{
-    KEPT, MAC, PHONE, compare, element, has, home_settled, kept, on_screen, press as send_key, read,
-    rect, runtime, tap, texts, until,
+    KEPT, MAC, PHONE, compare, element, has, home_settled, kept, on_screen, press as send_key,
+    read, rect, runtime, tap, texts, until,
 };
 
 /// The narrowest window with the sheet beside the page.
@@ -36,7 +36,11 @@ fn a_visible_sheet_refreshes_role_changes() {
         let fake = Arc::new(Fake::console());
         let mut rt = direct_page(&fake, size);
         open_from_name(&mut rt);
-        let source = crate::fixtures::roles::ROLES.iter().find(|(name, _)| *name == "flywheel").unwrap().1;
+        let source = crate::fixtures::roles::ROLES
+            .iter()
+            .find(|(name, _)| *name == "flywheel")
+            .unwrap()
+            .1;
         let mut role: serde_json::Value = serde_json::from_str(source).unwrap();
         role["state"] = serde_json::json!("idle");
         role["running"] = serde_json::json!([]);
@@ -44,16 +48,39 @@ fn a_visible_sheet_refreshes_role_changes() {
         role["posts"][0] = serde_json::json!({"id": 999, "at": 1796219880000_i64, "kind": "alert", "lines": ["A new alert arrived"], "decision": null});
         fake.serve("/api/roles/flywheel", role.to_string());
         rt.frame(11.0);
-        until(&mut rt, |st| matches!(st.top(), Screen::Sheet(s) if matches!(&s.read, Read::Ready(role, _) if role.doing.as_deref() == Some("A newly changed role"))));
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Sheet(s) if matches!(&s.read, Read::Ready(role, _) if role.doing.as_deref() == Some("A newly changed role"))),
+        );
         rt.frame(1.0 / 60.0);
-        assert!(texts(&rt).iter().any(|t| t.contains("Idle")), "{:?}", texts(&rt));
-        assert!(!texts(&rt).iter().any(|t| t.contains("t-38 Split the panes")));
-        assert!(texts(&rt).iter().any(|t| t.contains("A new alert arrived")), "{:?}", texts(&rt));
+        assert!(
+            texts(&rt).iter().any(|t| t.contains("Idle")),
+            "{:?}",
+            texts(&rt)
+        );
+        assert!(
+            !texts(&rt)
+                .iter()
+                .any(|t| t.contains("t-38 Split the panes"))
+        );
+        assert!(
+            texts(&rt).iter().any(|t| t.contains("A new alert arrived")),
+            "{:?}",
+            texts(&rt)
+        );
         rt.update(|st, _| thread::open(st, KEPT.into(), 10, "Opened".into()));
         until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
-        let before = fake.asked().iter().filter(|url| url.ends_with("/api/roles/flywheel")).count();
+        let before = fake
+            .asked()
+            .iter()
+            .filter(|url| url.ends_with("/api/roles/flywheel"))
+            .count();
         rt.frame(11.0);
-        let after = fake.asked().iter().filter(|url| url.ends_with("/api/roles/flywheel")).count();
+        let after = fake
+            .asked()
+            .iter()
+            .filter(|url| url.ends_with("/api/roles/flywheel"))
+            .count();
         assert_eq!(after, before, "a covered sheet must not refresh");
     }
 }
@@ -99,7 +126,10 @@ fn shown_and_pressed(rt: &mut Runtime<State>) -> (bool, bool) {
 pub(super) fn talked() -> Arc<Fake> {
     let fake = Arc::new(Fake::console());
     let page = include_str!("../../../../yard/console/fixtures/direct/coordinator.json");
-    fake.serve("/api/direct/flywheel", page.replace("coordinator", "flywheel"));
+    fake.serve(
+        "/api/direct/flywheel",
+        page.replace("coordinator", "flywheel"),
+    );
     fake
 }
 
@@ -211,10 +241,11 @@ fn a_working_roles_sheet_has_a_head_now_waiting_on_and_four_tabs_opening_on_toda
             "D-56-1: hold t-56 until t-38 lands: both touch the dispatcher.",
         ],
     );
-    assert!(rt
-        .accessibility_json()
-        .to_string()
-        .contains("Working for 1 hour"));
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("Working for 1 hour")
+    );
     let shown = texts(&rt);
     assert!(
         !shown.contains(&"holding t-56 until t-38 lands".to_owned()),
@@ -236,9 +267,24 @@ fn the_head_says_each_state_and_nothing_for_none() {
     for (state, cause, idle_since, words) in [
         (Some("idle"), None, Some(at), "Idle since 13:56"),
         (Some("idle"), None, None, "Idle"),
-        (Some("stuck"), Some("failed"), None, "Stuck: its last job failed"),
-        (Some("stuck"), Some("timeout"), None, "Stuck: its last job ran out of time"),
-        (Some("stuck"), Some("waited"), None, "Stuck: a job has waited over 10 minutes"),
+        (
+            Some("stuck"),
+            Some("failed"),
+            None,
+            "Stuck: its last job failed",
+        ),
+        (
+            Some("stuck"),
+            Some("timeout"),
+            None,
+            "Stuck: its last job ran out of time",
+        ),
+        (
+            Some("stuck"),
+            Some("waited"),
+            None,
+            "Stuck: a job has waited over 10 minutes",
+        ),
         (Some("stuck"), Some("later"), None, "Stuck"),
     ] {
         let fake = Arc::new(Fake::console());
@@ -251,7 +297,9 @@ fn the_head_says_each_state_and_nothing_for_none() {
         in_order(&rt, &["Switchyard", words, "Now"]);
     }
     let fake = Arc::new(Fake::console());
-    serve(&fake, "switchyard", |r| r["state"] = serde_json::Value::Null);
+    serve(&fake, "switchyard", |r| {
+        r["state"] = serde_json::Value::Null
+    });
     let rt = sheet(&fake, "switchyard");
     assert!(!has(&rt, "sheet-state"));
 }
@@ -307,9 +355,20 @@ fn a_closed_row_is_a_first_line_and_a_mark_and_a_press_opens_the_rest() {
     let shown = texts(&rt);
     assert!(shown.contains(&"first".to_owned()));
     assert!(shown.contains(&"13:58 · Decision".to_owned()), "{shown:?}");
-    assert!(!shown.iter().any(|t| t.contains("second") || t.contains("ratified")));
+    assert!(
+        !shown
+            .iter()
+            .any(|t| t.contains("second") || t.contains("ratified"))
+    );
     press(&mut rt, "sheet-post-20");
-    in_order(&rt, &["first\nsecond", "13:58 · Decision", "D-56-1 · ratified by Surveyor"]);
+    in_order(
+        &rt,
+        &[
+            "first\nsecond",
+            "13:58 · Decision",
+            "D-56-1 · ratified by Surveyor",
+        ],
+    );
     press(&mut rt, "sheet-post-20");
     assert!(texts(&rt).contains(&"first".to_owned()));
 }
@@ -405,16 +464,30 @@ fn threads_count_the_total_and_show_older_adds_the_next_page() {
         _ => 0,
     };
     assert_eq!(read(&mut rt, read_rows), 20);
-    let role = crate::fixtures::roles::ROLES.iter().find(|(name, _)| *name == "flywheel").unwrap().1;
+    let role = crate::fixtures::roles::ROLES
+        .iter()
+        .find(|(name, _)| *name == "flywheel")
+        .unwrap()
+        .1;
     fake.hold_next_read("/api/roles/flywheel", role);
     rt.frame(11.0);
-    until(&mut rt, |st| matches!(st.top(), Screen::Sheet(s) if s.reading.is_some()));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Sheet(s) if s.reading.is_some()),
+    );
     scroll_to(&mut rt, "sheet-older");
     press(&mut rt, "sheet-older");
     until(&mut rt, move |st| read_rows(st) == 25);
     fake.release_next_read();
-    until(&mut rt, |st| matches!(st.top(), Screen::Sheet(s) if s.reading.is_none()));
-    assert_eq!(read(&mut rt, read_rows), 25, "refresh keeps loaded older threads");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Sheet(s) if s.reading.is_none()),
+    );
+    assert_eq!(
+        read(&mut rt, read_rows),
+        25,
+        "refresh keeps loaded older threads"
+    );
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "sheet-older"), "no more to show");
     in_order(&rt, &["thread 25", "thread 6", "thread 5", "thread 1"]);
@@ -429,9 +502,10 @@ fn older_threads_that_could_not_be_read_say_so_and_can_be_asked_again() {
     let mut rt = sheet(&fake, "flywheel");
     press(&mut rt, "sheet-tab-threads");
     rt.update(|st, _| older(st, "flywheel"));
-    until(&mut rt, |st| {
-        matches!(st.top(), Screen::Sheet(s) if s.older == Older::Failed)
-    });
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Sheet(s) if s.older == Older::Failed),
+    );
     rt.frame(1.0 / 60.0);
     assert!(texts(&rt).contains(&"Could not read older threads".to_owned()));
     assert!(has(&rt, "sheet-older"));
@@ -504,7 +578,10 @@ fn a_long_press_on_a_thread_row_opens_its_menu_as_an_inbox_row_does() {
     let mut rt = sheet(&fake, "flywheel");
     press(&mut rt, "sheet-tab-threads");
     long_press_row(&mut rt, "sheet-thread-300");
-    assert!(!has(&rt, "thread-actions-sheet"), "a conversation has no menu");
+    assert!(
+        !has(&rt, "thread-actions-sheet"),
+        "a conversation has no menu"
+    );
     // A thread inside the conversation offers Move alone.
     let mut rt = sheet(&fake, "flywheel");
     press(&mut rt, "sheet-tab-threads");
@@ -732,7 +809,12 @@ fn another_roles_direct_thread_opens_as_an_ordinary_thread() {
         open_from_name(&mut rt);
         press(&mut rt, "sheet-tab-threads");
         press(&mut rt, "sheet-thread-90");
-        assert!(read(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Thread(t) if t.id == 90))), "{size:?}");
+        assert!(
+            read(&mut rt, |st| st
+                .open()
+                .any(|s| matches!(s, Screen::Thread(t) if t.id == 90))),
+            "{size:?}"
+        );
     }
 }
 
@@ -801,14 +883,16 @@ fn the_standing_topics_row_opens_the_direct_page_before_its_read_and_after_it_fa
         }
         if failed {
             until(&mut rt, |st| {
-                st.open()
-                    .any(|s| matches!(s, Screen::Channel(c) if matches!(c.read, channel::Read::Failed)))
+                st.open().any(
+                    |s| matches!(s, Screen::Channel(c) if matches!(c.read, channel::Read::Failed)),
+                )
             });
         }
         press(&mut rt, "channel-about");
-        until(&mut rt, |st| {
-            matches!(st.top(), Screen::Sheet(s) if !matches!(s.read, Read::Loading))
-        });
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Sheet(s) if !matches!(s.read, Read::Loading)),
+        );
         rt.frame(1.0 / 60.0);
         press(&mut rt, "sheet-tab-threads");
         press(&mut rt, "sheet-thread-90");
@@ -835,19 +919,15 @@ fn the_standing_topics_row_opens_the_direct_page_before_its_read_and_after_it_fa
 #[test]
 fn back_from_a_channels_thread_returns_to_the_direct_page_with_the_sheet_on_its_tab() {
     let fake = Arc::new(Fake::console());
-    fake.serve(
-        "/api/topics?state=any&role=flywheel",
-        page(50..51, None),
-    );
+    fake.serve("/api/topics?state=any&role=flywheel", page(50..51, None));
     let mut rt = direct_page(&fake, MAC);
     open_from_name(&mut rt);
     press(&mut rt, "sheet-tab-threads");
     press(&mut rt, "sheet-thread-50");
     until(&mut rt, thread_read(50));
     until(&mut rt, |st| {
-        st.open().any(|s| {
-            matches!(s, Screen::Channel(c) if matches!(c.place, Place::Channel(..)))
-        })
+        st.open()
+            .any(|s| matches!(s, Screen::Channel(c) if matches!(c.place, Place::Channel(..))))
     });
     for _ in 0..40 {
         rt.frame(1.0 / 60.0);
