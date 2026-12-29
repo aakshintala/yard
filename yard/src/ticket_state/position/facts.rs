@@ -68,6 +68,8 @@ pub struct Facts {
     /// The last diagnosis's verdict; `None` for a record from before
     /// verdicts, which reads as a confirmed cause.
     pub(crate) verdict: Option<Diagnosis>,
+    /// A build has completed since the most recent diagnosis.
+    pub(crate) diagnosis_built: bool,
     /// An `unparked` with a ruling came after the last diagnosis: a role
     /// gave the cause, and the build goes on with it.
     pub(crate) cause_ruled: bool,
@@ -325,6 +327,11 @@ pub struct Facts {
     /// repair of a failed check (D-241-1): the lane's last build or fix goes
     /// back once, with the failed log, whatever the base shows.
     pub(crate) merge_grant: bool,
+    /// The newest check job marked `check.direct`.
+    pub(crate) check_direct: Option<JobId>,
+    /// The newest check job whose failure goes straight to the fix
+    /// (`check.to_fix`).
+    pub(crate) check_to_fix: Option<JobId>,
     /// The merges of main git does not reproduce whose resolution no review
     /// has read yet, oldest first: the merge step waits on one review of them
     /// all. A later merge adds to the list; it never replaces an earlier one.
@@ -509,6 +516,9 @@ pub struct Facts {
     /// The commit a `fix_ci` job's suspected flake had its failed jobs
     /// rerun on: a failure that stands there again is the rerun's.
     pub(crate) flake_rerun: Option<CommitSha>,
+    /// A flake rerun found no failed Actions runs; a live failure on this
+    /// commit must park rather than return to another flake round.
+    pub(crate) flake_no_runs: Option<CommitSha>,
     /// The commit a `fix_ci` job suspected a flake on whose rerun GitHub
     /// has not yet taken: the next pass asks again, with no new fix job.
     pub(crate) flake_owed: Option<CommitSha>,
