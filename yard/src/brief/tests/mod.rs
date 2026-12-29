@@ -486,9 +486,74 @@ fn triage_brief_fits_many_open_owner_threads() {
     .expect("a brief should fit by omitting quiet threads");
     let text = part(&built, "Subject");
     assert!(text.len() <= role.subject_max_bytes);
-    assert!(text.contains("left out"));
-    assert!(!text.contains("Thread 0 "));
-    assert!(text.contains("Thread 369 "));
+    let shown = (0..370)
+        .filter(|n| text.contains(&format!("Thread {n} ")))
+        .count();
+    assert!(shown > 0 && shown < 370, "{shown}");
+    assert!(
+        text.contains(&format!("{} open threads left out;", 370 - shown)),
+        "{text}"
+    );
+    for n in 0..370 {
+        assert_eq!(text.contains(&format!("Thread {n} ")), n >= 370 - shown);
+    }
+}
+
+#[test]
+fn triage_brief_omits_oldest_finished_channels_after_threads() {
+    let (store, clock) = store();
+    for n in 0..100 {
+        store
+            .open_work(&crate::store::NewWork {
+                slug: format!("finished-{n}"),
+                name: format!("Finished {n} {}", "n".repeat(100)),
+                scope: "s".repeat(130),
+                keeper: None,
+                by: "owner".into(),
+            })
+            .unwrap();
+        clock.advance(Duration::from_secs(1));
+    }
+    clock.advance(Duration::from_secs(8 * 24 * 60 * 60));
+    let owner_note = |body: &str| NewPost {
+        sender: "owner".into(),
+        addressee: Some(ROLE.into()),
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: None,
+        body: body.into(),
+    };
+    store.new_post(&owner_note("A recent thread")).unwrap();
+    let note = store.new_post(&owner_note("New thread")).unwrap();
+    store.mark_triage(note.id).unwrap();
+    let triage = Triage {
+        text: include_str!("../../../briefs/triage.md").into(),
+        roles: vec![],
+    };
+    let role = Role {
+        subject_max_bytes: crate::config::MIN_TRIAGE_SUBJECT_BYTES,
+        ..Role::default()
+    };
+    let subject = Subject::parse(&format!("post:{}", note.id)).unwrap();
+    let built = build(
+        &store, ROLE, &role, subject, PREAMBLE, AUTHORITY, CHARTER, &triage,
+    )
+    .unwrap();
+    let text = part(&built, "Subject");
+    assert!(text.len() <= role.subject_max_bytes);
+    assert!(!text.contains("A recent thread"), "{text}");
+    assert!(text.contains("1 open threads left out"), "{text}");
+    let shown = (0..100)
+        .filter(|n| text.contains(&format!("`finished-{n}`:")))
+        .count();
+    assert!(shown > 0 && shown < 100, "{shown}");
+    assert!(
+        text.contains(&format!("{} finished channels left out", 100 - shown)),
+        "{text}"
+    );
+    for n in 0..100 {
+        assert_eq!(text.contains(&format!("`finished-{n}`:")), n >= 100 - shown);
+    }
 }
 
 #[test]
