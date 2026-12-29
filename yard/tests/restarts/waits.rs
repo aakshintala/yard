@@ -3,13 +3,11 @@
 use std::process::Stdio;
 use std::time::Duration;
 
-#[path = "../support/test_clock.rs"]
-mod test_clock;
+use crate::test_clock::TestClock;
 
 use super::deploy::{with_role, yard};
 use super::hermetic;
 use super::pass::{Held, Model, Pass};
-use test_clock::TestClock;
 
 #[test]
 fn a_reminder_fires_once_and_wait_returns_on_a_new_post() {
@@ -48,9 +46,14 @@ fn a_reminder_fires_once_and_wait_returns_on_a_new_post() {
     assert_eq!(counts(), 0);
     clock.skip(Duration::from_secs(61));
     assert!(
-        pass.rig
-            .yard
-            .wait_for(Duration::from_secs(10), || counts() == 1, || {}),
+        pass.rig.yard.wait_for(
+            Duration::from_secs(10),
+            || {
+                clock.skip(Duration::from_secs(1));
+                counts() == 1
+            },
+            || {}
+        ),
         "reminder did not fire\n{}",
         pass.logs()
     );

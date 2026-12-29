@@ -705,14 +705,14 @@ pub(super) const POLL: Duration = Duration::from_millis(500);
 
 /// Where a wait takes its time from: the clock that sets its deadline, and
 /// the sleep between reads. A test passes its own, so it moves both.
-pub struct Pace<'a> {
-    pub clock: &'a dyn Clock,
-    pub sleep: &'a dyn Fn(Duration),
+pub(crate) struct Pace<'a> {
+    pub(crate) clock: &'a dyn Clock,
+    pub(crate) sleep: &'a dyn Fn(Duration),
 }
 
 impl Pace<'static> {
     /// The host's clock and real sleeps.
-    pub fn real() -> Pace<'static> {
+    pub(crate) fn real() -> Pace<'static> {
         Pace {
             clock: &SystemClock,
             sleep: &std::thread::sleep,
@@ -811,7 +811,7 @@ pub(super) fn wait_retrying(
 
 /// `yard wait`: the posts for `for_name` once there are any, or nothing at
 /// the timeout. `gone` reports that the waiter has left, so it stops.
-pub fn wait_output(
+pub(crate) fn wait_output(
     store: &Store,
     pace: &Pace<'_>,
     for_name: &str,

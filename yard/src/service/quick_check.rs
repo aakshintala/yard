@@ -36,7 +36,7 @@ pub fn marker(database: &Path) -> PathBuf {
 /// Passes when there is no store yet. On a failure it writes the marker,
 /// holding `now` and the first rows, and returns one line naming the store
 /// and the first row.
-pub fn at_start(database: &Path, now: Timestamp) -> Result<(), String> {
+pub(crate) fn at_start(database: &Path, now: Timestamp) -> Result<(), String> {
     if !database.exists() {
         return Ok(());
     }
@@ -93,7 +93,11 @@ fn failed(database: &Path, now: Timestamp, rows: &[String]) -> String {
 /// the next start finishes the rename. A marker that cannot be read is
 /// said in an alert of its own and left in place; one that is not UTF-8 is
 /// read with its bad bytes replaced.
-pub fn alert_earlier(store: &Store, database: &Path, now: Timestamp) -> Result<(), StoreError> {
+pub(crate) fn alert_earlier(
+    store: &Store,
+    database: &Path,
+    now: Timestamp,
+) -> Result<(), StoreError> {
     let marker = marker(database);
     let (body, readable) = match std::fs::read(&marker) {
         Ok(bytes) => (earlier_body(&String::from_utf8_lossy(&bytes)), true),

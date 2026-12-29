@@ -19,15 +19,15 @@ use super::{OWNER, Store, StoreError};
 use crate::types::Timestamp;
 
 /// The most bytes one version's text may hold.
-pub const ENTRY_TEXT_MAX: usize = 16 * 1024;
+pub(crate) const ENTRY_TEXT_MAX: usize = 16 * 1024;
 
 /// The most bytes an entry's name may hold.
-pub const ENTRY_NAME_MAX: usize = 64;
+pub(crate) const ENTRY_NAME_MAX: usize = 64;
 
 /// Where an entry lives: shared by every role, one repo's, or one role's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "name")]
-pub enum EntryScope {
+pub(crate) enum EntryScope {
     All,
     /// `owner/name`.
     Repo(String),
@@ -37,7 +37,7 @@ pub enum EntryScope {
 
 impl EntryScope {
     /// `all`, a repo (`owner/name`, with one `/`) or a role's name.
-    pub fn parse(text: &str) -> Result<EntryScope, String> {
+    pub(crate) fn parse(text: &str) -> Result<EntryScope, String> {
         let bad = |why: &str| {
             Err(format!(
                 "`{text}` is not a scope: {why}; write all, a repo as owner/name, or a role"
@@ -59,7 +59,7 @@ impl EntryScope {
     }
 
     /// The scope as it is written and stored.
-    pub fn word(&self) -> &str {
+    pub(crate) fn word(&self) -> &str {
         match self {
             EntryScope::All => "all",
             EntryScope::Repo(name) | EntryScope::Role(name) => name,
@@ -69,7 +69,7 @@ impl EntryScope {
 
 /// An entry's name: 1 to [`ENTRY_NAME_MAX`] bytes of lowercase letters,
 /// digits and `-`.
-pub fn check_entry_name(name: &str) -> Result<(), StoreError> {
+pub(crate) fn check_entry_name(name: &str) -> Result<(), StoreError> {
     let fits = !name.is_empty()
         && name.len() <= ENTRY_NAME_MAX
         && name
@@ -87,7 +87,7 @@ pub fn check_entry_name(name: &str) -> Result<(), StoreError> {
 /// a role in its own scope, any role in `all`; the owner and admin, and the
 /// `--direct` caller that runs as yardd's uid, anywhere. `repo_role` is the
 /// role the config names for the scope's repo, when it is a repo.
-pub fn may_write_entry(scope: &EntryScope, by: &str, repo_role: Option<&str>) -> bool {
+pub(crate) fn may_write_entry(scope: &EntryScope, by: &str, repo_role: Option<&str>) -> bool {
     if by == OWNER || by == "admin" || by.starts_with("direct:") {
         return true;
     }
@@ -101,7 +101,7 @@ pub fn may_write_entry(scope: &EntryScope, by: &str, repo_role: Option<&str>) ->
 /// What a row of an entry's history is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum EntryRowKind {
+pub(crate) enum EntryRowKind {
     /// A version: its number and text.
     Set,
     /// The entry retired, with its why.
@@ -110,33 +110,33 @@ pub enum EntryRowKind {
 
 /// One row of `entry_rows`: a version, or an end.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct EntryRow {
-    pub id: i64,
-    pub scope: String,
-    pub name: String,
-    pub kind: EntryRowKind,
+pub(crate) struct EntryRow {
+    pub(crate) id: i64,
+    pub(crate) scope: String,
+    pub(crate) name: String,
+    pub(crate) kind: EntryRowKind,
     /// The version number, on a `set` row.
-    pub version: Option<i64>,
+    pub(crate) version: Option<i64>,
     /// The version's text, on a `set` row.
-    pub text: Option<String>,
-    pub by: String,
-    pub why: Option<String>,
-    pub at: Timestamp,
+    pub(crate) text: Option<String>,
+    pub(crate) by: String,
+    pub(crate) why: Option<String>,
+    pub(crate) at: Timestamp,
 }
 
 /// An entry as `show` and `list` read it: its newest version, and the end
 /// that retired it when it is ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Entry {
-    pub scope: String,
-    pub name: String,
-    pub version: i64,
-    pub text: String,
-    pub by: String,
-    pub why: Option<String>,
-    pub at: Timestamp,
+pub(crate) struct Entry {
+    pub(crate) scope: String,
+    pub(crate) name: String,
+    pub(crate) version: i64,
+    pub(crate) text: String,
+    pub(crate) by: String,
+    pub(crate) why: Option<String>,
+    pub(crate) at: Timestamp,
     /// The end row, when the entry's newest row is an end.
-    pub ended: Option<EntryRow>,
+    pub(crate) ended: Option<EntryRow>,
 }
 
 const COLUMNS: &str = "id, scope, name, kind, version, text, by, why, at";
@@ -165,7 +165,7 @@ impl Store {
     /// scope's repo. Refused, writing nothing, when `by` may not write the
     /// scope ([`may_write_entry`]), on a bad name, a blank text or one over
     /// [`ENTRY_TEXT_MAX`] bytes, or a blank `why`.
-    pub fn set_entry(
+    pub(crate) fn set_entry(
         &self,
         scope: &EntryScope,
         name: &str,
@@ -210,7 +210,7 @@ impl Store {
     /// history stays. Refused, writing nothing, as [`Store::set_entry`] is
     /// for the writer, on a blank `why`, for an entry that never was set,
     /// and for one already ended.
-    pub fn end_entry(
+    pub(crate) fn end_entry(
         &self,
         scope: &EntryScope,
         name: &str,
@@ -295,7 +295,7 @@ impl Store {
 
     /// The entry `scope`/`name` at `version`, or at its newest version,
     /// with the end that retired it when it is ended now.
-    pub fn entry(
+    pub(crate) fn entry(
         &self,
         scope: &EntryScope,
         name: &str,
@@ -340,7 +340,11 @@ impl Store {
 
     /// Every entry at its newest version, by scope then name: live ones
     /// only unless `all`, which adds ended ones. `scope` keeps one scope's.
-    pub fn entries(&self, scope: Option<&EntryScope>, all: bool) -> Result<Vec<Entry>, StoreError> {
+    pub(crate) fn entries(
+        &self,
+        scope: Option<&EntryScope>,
+        all: bool,
+    ) -> Result<Vec<Entry>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT DISTINCT scope, name FROM entry_rows
              WHERE ?1 IS NULL OR scope = ?1 ORDER BY scope, name",
@@ -366,7 +370,7 @@ impl Store {
 
     /// Every row of the entry `scope`/`name`, oldest first: each version
     /// and each end between them.
-    pub fn entry_history(
+    pub(crate) fn entry_history(
         &self,
         scope: &EntryScope,
         name: &str,

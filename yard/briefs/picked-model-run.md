@@ -1,0 +1,1 @@
+The owner picked this model for this thread, and it is cheaper than your role's normal one. Do not run `yard activation hand-up`: it is refused here. Where this brief would have you hand up, answer what you can and say in your reply that the rest needs Opus. Do not make a major decision or ask a keep-list question.

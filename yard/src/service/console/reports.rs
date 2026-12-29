@@ -13,7 +13,7 @@ use super::files::percent_decode;
 use crate::config::Config;
 use crate::store::{Store, StoreError};
 
-pub mod standing;
+pub(crate) mod standing;
 
 /// The days of `range=week|30d|90d` in `query`; `None` for another range or
 /// none.

@@ -16,7 +16,7 @@ use super::{Activation, ActivationState, Post, PostKind, Store, StoreError};
 
 impl Store {
     /// The wake key session `id` holds: `None` before its first run.
-    pub fn session_wake_key(&self, id: i64) -> Result<Option<String>, StoreError> {
+    pub(crate) fn session_wake_key(&self, id: i64) -> Result<Option<String>, StoreError> {
         Ok(self
             .conn
             .query_row("SELECT wake_key FROM sessions WHERE id = ?1", [id], |row| {
@@ -26,7 +26,7 @@ impl Store {
             .flatten())
     }
 
-    pub fn set_session_wake_key(&self, id: i64, key: &str) -> Result<(), StoreError> {
+    pub(crate) fn set_session_wake_key(&self, id: i64, key: &str) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE sessions SET wake_key = ?2 WHERE id = ?1",
             params![id, key],
@@ -88,7 +88,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn activation_owner_caused(&self, id: i64) -> Result<bool, StoreError> {
+    pub(crate) fn activation_owner_caused(&self, id: i64) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT owner_caused FROM activations WHERE id = ?1",
             [id],
@@ -97,14 +97,14 @@ impl Store {
     }
 
     /// Whether post `id` is itself a second-review alert or reminder.
-    pub fn post_is_second_review(&self, id: i64) -> Result<bool, StoreError> {
+    pub(crate) fn post_is_second_review(&self, id: i64) -> Result<bool, StoreError> {
         Ok(is_second_review_card(&self.post(id)?))
     }
 
     /// Whether the post with `id` asks more of `role` than a cheap model is
     /// for: its thread holds a major decision `role` has yet to ratify, or
     /// is a second-review alert or its reminder.
-    pub fn post_needs_normal_model(&self, id: i64, role: &str) -> Result<bool, StoreError> {
+    pub(crate) fn post_needs_normal_model(&self, id: i64, role: &str) -> Result<bool, StoreError> {
         let post = self.post(id)?;
         let root = match post.topic {
             Some(root) => self.post(root)?,
@@ -129,7 +129,7 @@ impl Store {
 
     /// Whether no session of `role` was given post `id`, or the run that
     /// had it did not take it.
-    pub fn post_new_to_role(&self, role: &str, id: i64) -> Result<bool, StoreError> {
+    pub(crate) fn post_new_to_role(&self, role: &str, id: i64) -> Result<bool, StoreError> {
         Ok(!self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM session_posts p JOIN sessions s ON s.id = p.session
                            WHERE p.post = ?2 AND s.role = ?1 AND p.unread = 0)
@@ -148,7 +148,7 @@ impl Store {
 
     /// Record that activation `id` starts on `model` after all, before its
     /// job is launched.
-    pub fn set_activation_model(
+    pub(crate) fn set_activation_model(
         &self,
         id: i64,
         model: &str,
@@ -177,28 +177,36 @@ fn is_second_review_card(post: &Post) -> bool {
 
 /// What a run leaves to the normal model (D-1777-1 point 3, D-1777-2).
 #[derive(Debug, Default)]
-pub struct HandOver {
+pub(crate) struct HandOver {
     /// The run is on a model its wake picked.
-    pub wake_model: bool,
+    pub(crate) wake_model: bool,
     /// Why it handed up, when it did.
-    pub hand_up: Option<String>,
+    pub(crate) hand_up: Option<String>,
     /// A message that needs the normal model arrived while it ran.
-    pub to_normal: bool,
+    pub(crate) to_normal: bool,
     /// The run whose subject this one takes over.
-    pub handed_from: Option<i64>,
+    pub(crate) handed_from: Option<i64>,
+    /// A message changed its owner thread's pick while it ran.
+    pub(crate) repick: bool,
 }
 
 impl HandOver {
-    /// Whether a normal-model run follows this one.
-    pub fn moves(&self) -> bool {
+    /// Whether a run follows this one to take its subject over.
+    pub(crate) fn moves(&self) -> bool {
+        self.forces_normal() || self.repick
+    }
+
+    /// Whether that run is the normal model's.
+    pub(crate) fn forces_normal(&self) -> bool {
         self.hand_up.is_some() || self.to_normal
     }
 }
 
 impl Store {
-    pub fn hand_over(&self, id: i64) -> Result<HandOver, StoreError> {
+    pub(crate) fn hand_over(&self, id: i64) -> Result<HandOver, StoreError> {
         Ok(self.conn.query_row(
-            "SELECT wake_model, hand_up, to_normal, handed_from FROM activations WHERE id = ?1",
+            "SELECT wake_model, hand_up, to_normal, handed_from, repick
+             FROM activations WHERE id = ?1",
             [id],
             |row| {
                 Ok(HandOver {
@@ -206,6 +214,7 @@ impl Store {
                     hand_up: row.get(1)?,
                     to_normal: row.get(2)?,
                     handed_from: row.get(3)?,
+                    repick: row.get(4)?,
                 })
             },
         )?)
@@ -224,7 +233,7 @@ impl Store {
 
     /// Record the model a starting run is on. One on the normal model is
     /// sent its messages as they are.
-    pub fn set_on_wake_model(&self, id: i64, wake_model: bool) -> Result<(), StoreError> {
+    pub(crate) fn set_on_wake_model(&self, id: i64, wake_model: bool) -> Result<(), StoreError> {
         self.joined(|| {
             self.conn.execute(
                 "UPDATE activations SET wake_model = ?2, to_normal = to_normal AND ?2
@@ -232,8 +241,10 @@ impl Store {
                 params![id, wake_model],
             )?;
             if !wake_model {
-                self.conn
-                    .execute("UPDATE sends SET hand_over = 0 WHERE activation = ?1", [id])?;
+                self.conn.execute(
+                    "UPDATE sends SET hand_over = 0 WHERE activation = ?1 AND repick = 0",
+                    [id],
+                )?;
             }
             Ok(())
         })
@@ -316,7 +327,7 @@ impl Store {
 
     /// The messages that arrived during run `id` and are the normal model's,
     /// each the post it gives and its text as it was framed, oldest first.
-    pub fn handed_messages(&self, id: i64) -> Result<Vec<(i64, String)>, StoreError> {
+    pub(crate) fn handed_messages(&self, id: i64) -> Result<Vec<(i64, String)>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT CAST(substr(item, 3) AS INTEGER), text FROM sends
              WHERE activation = ?1 AND hand_over = 1 ORDER BY id",

@@ -341,6 +341,20 @@ pub(in crate::service::console) fn operations() -> Vec<&'static str> {
 }
 
 #[test]
+fn activity_cost_ignores_unshown_ticket_events() {
+    let mut small = Fixture::new("activity-cost-small", SMALL);
+    let mut history = SMALL;
+    history.events *= 10;
+    let mut large = Fixture::new("activity-cost-large", history);
+    let baseline = small.measure(Route::Activity, None);
+    let grown = large.measure(Route::Activity, None);
+    assert!(
+        compare(&[], "/api/activity", Axis::TicketEvents, &baseline, &grown).is_ok(),
+        "activity cost grows with unshown events: 1x {baseline:?}; 10x {grown:?}"
+    );
+}
+
+#[test]
 fn every_get_is_bounded_on_every_history_axis() {
     let started = Instant::now();
     let mut small = Fixture::new("get-cost-small", SMALL);

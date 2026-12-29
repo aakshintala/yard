@@ -9,6 +9,7 @@
 //! once, a `wait` or `run` in progress among them; one over the cap gets an
 //! error answer and is closed.
 
+use crate::ports::github::reader::reading;
 use std::io::{BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
@@ -46,7 +47,7 @@ mod status_history;
 
 pub use client::{ask, ask_url, ask_url_within, ask_within, park_bundle};
 pub use failure::{Failure, FailureCode};
-pub use status::{gh_token, settings, status};
+pub(crate) use status::{gh_token, settings, status};
 
 pub(super) use checks::deploying_text;
 use checks::{
@@ -58,7 +59,7 @@ use status::record_gh_token;
 
 /// How a Unix-socket peer is named in the drop log before its token is read
 /// (`docs/contracts.md`, "Dropped connections").
-pub const UNIX: &str = "unix";
+pub(crate) const UNIX: &str = "unix";
 
 /// The address part of a network peer's `ip:port`.
 pub(super) fn from_ip(from: &str) -> &str {
@@ -111,6 +112,10 @@ pub enum Response {
 /// (`docs/design/worker.md`, section 9a). A helper is never updated with
 /// `yardd`, so neither line may change.
 const BUILD_QUERY: &str = r#"{"build":true}"#;
+
+pub(super) fn command_words_for_metrics(command: &crate::cli::Command) -> String {
+    checks::command_words(command)
+}
 
 pub struct Server {
     pub config: crate::config::Live,
@@ -291,7 +296,19 @@ impl Server {
         from: &str,
         gone: &mut dyn FnMut() -> bool,
     ) -> (bool, Response, Option<JobId>) {
+        self.answer_bearer_measured(request, bearer, from, gone, &mut || {})
+    }
+
+    pub(super) fn answer_bearer_measured(
+        &self,
+        request: &Request,
+        bearer: &str,
+        from: &str,
+        gone: &mut dyn FnMut() -> bool,
+        accepted: &mut dyn FnMut(),
+    ) -> (bool, Response, Option<JobId>) {
         if let Some(released) = self.release(request, Some(bearer)) {
+            accepted();
             return (true, released, None);
         }
         let caller = self.authenticating(bearer, || {
@@ -307,6 +324,7 @@ impl Server {
             }
             Err(error) => return (true, Response::Error(error.to_string().into()), None),
         };
+        accepted();
         let word = command_word(&request.command);
         eprintln!(
             "yardd: {word} from {} over the network",
@@ -703,11 +721,18 @@ impl Server {
             let config = self.config.get();
             let store = Store::open_configured(&config, self.clock.clone())?;
             crate::conductor::check_ci_ended_add(&store, &config, when, |repo, pr| {
+                let _reading = reading("service::check_ci_ended");
                 Ok::<_, CliError>(self.lanes.ticket_pr_snapshot(repo, pr)?)
             })?;
             crate::conductor::check_main_green_add(&config, when, |repo, shas, counted| {
                 Ok::<_, CliError>(self.lanes.main_since(repo, shas, counted)?)
             })?;
+            // A hold refuses a run wait itself, without reading GitHub.
+            if matches!(request.command, Command::Commitment { .. }) {
+                crate::conductor::check_run_ended_add(&config, when, |repo, run| {
+                    Ok::<_, CliError>(self.lanes.workflow_run(repo, run)?)
+                })?;
+            }
         }
         match &request.command {
             Command::Token { command } => {
@@ -958,6 +983,20 @@ impl Server {
                 )
             }
             Command::Job {
+                command: JobCommand::Log { job, offset, .. },
+            } => {
+                let config = self.config.get();
+                let store = Store::open_configured(&config, self.clock.clone())?;
+                super::job_log::log(
+                    &config,
+                    &store,
+                    &self.shared.workers,
+                    &caller.actor,
+                    *job,
+                    *offset,
+                )
+            }
+            Command::Job {
                 command: JobCommand::Show { job },
             } => {
                 let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
@@ -1087,10 +1126,25 @@ impl Server {
                 if !self.config.get().role_names().contains(&role.as_str()) {
                     return Err(CliError::Service(format!("no role is named {role}")));
                 }
-                // debt: no role activation runs through yardd's job runner
-                // until roles.md R5's runner; then this cancels the role's
-                // running one. Upgrade with R5, as the console's button.
-                Err(CliError::Service(format!("{role} has nothing running")))
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                let text = format!("Restarting {role}");
+                let count = store.joined(|| {
+                    let count = store.restart_role_activations(role)?;
+                    if count != 0 {
+                        store.action_post(&caller.actor.name(), None, &text)?;
+                    }
+                    Ok::<_, StoreError>(count)
+                })?;
+                if count == 0 {
+                    return Err(CliError::Service(format!("{role} has nothing running")));
+                }
+                Ok(Output {
+                    value: json!({"ok": true, "text": text}),
+                    text,
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                })
             }
             Command::Restart {
                 command: RestartCommand::Workers,
@@ -1244,6 +1298,8 @@ mod deploy_start_tests;
 #[cfg(test)]
 mod deploy_tests;
 #[cfg(test)]
+mod job_log_tests;
+#[cfg(test)]
 mod kept_tests;
 #[cfg(test)]
 mod merge_hold_until_tests;
@@ -1265,3 +1321,5 @@ mod slot_host_tests;
 mod stop_slot_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod wip_tests;

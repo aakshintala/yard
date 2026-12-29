@@ -10,6 +10,7 @@ pub mod clock;
 pub mod git;
 pub mod github;
 pub mod job_runner;
+pub mod rental;
 
 /// The limit a hold of `yardd`'s names, so the wait it ends in is recorded
 /// with its reason (`docs/design/worker.md`, section 6b).
@@ -43,6 +44,8 @@ pub enum HeldBy {
     /// A merge held while the repo's newest counting release run is red, or
     /// not read yet since `yardd` started (order.md, Amendment 2026-12-09).
     ReleaseRed,
+    /// A job's launch held while launching is paused globally.
+    Paused,
     /// A job's launch held while launching is paused for its repo alone;
     /// the repo's name.
     RepoPaused(String),

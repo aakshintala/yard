@@ -28,14 +28,14 @@ use crate::types::TicketId;
 
 /// A session log route, by its path.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Route {
+pub(crate) enum Route {
     Ticket(TicketId),
     Events(i64),
     Search,
 }
 
 impl Route {
-    pub fn of(path: &str) -> Option<Route> {
+    pub(crate) fn of(path: &str) -> Option<Route> {
         if path == "/api/sessions/search" {
             return Some(Route::Search);
         }

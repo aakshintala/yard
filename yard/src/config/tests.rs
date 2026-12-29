@@ -7,6 +7,7 @@ mod generated;
 mod models_and_roles;
 mod owner_threads;
 mod sections;
+mod shared_charter;
 mod split_check;
 mod subjects;
 mod unnamed;
@@ -453,7 +454,7 @@ fn a_full_config_parses_and_relative_paths_follow_the_file() {
             max_mem_pressure: None,
             max_cpu_pressure: None,
             build_threads: None,
-            clear_below_gb: 30,
+            clear_below_gb: None,
             send_mid_run: true,
             test_threads: 4,
             test_slots: 0,
@@ -506,7 +507,6 @@ fn a_full_config_parses_and_relative_paths_follow_the_file() {
     assert_eq!(service.socket, PathBuf::from("etc/yardd.sock"));
     assert_eq!(service.host, "lane-host");
     assert_eq!((service.tick_secs, service.wait_secs), (30, 60));
-    assert_eq!(service.wake_floor_secs, 2);
     assert_eq!(service.deploy_drain_minutes, 45);
     assert_eq!(service.backup_dir, PathBuf::from("etc/backups"));
     assert_eq!((service.backup_secs, service.backup_keep), (3_600, 6));
@@ -1085,6 +1085,28 @@ fn a_docs_path_key_is_a_prefix_in_which_a_star_is_one_directory() {
     assert!(!under("crates/*", "crates/README.md"));
 }
 
+/// An unset cap keeps the lane limit; zero cannot be loaded.
+#[test]
+fn open_pr_limit_is_optional_and_positive() {
+    let text = testing::full("yard.db");
+    let path = std::path::Path::new("/srv/yard");
+    assert_eq!(
+        Config::parse(&text, path).unwrap().repos["example/widgets"].open_pr_limit,
+        None
+    );
+    let zero = text.replacen(
+        "[repos.\"example/widgets\"]",
+        "[repos.\"example/widgets\"]\nopen_pr_limit = 0",
+        1,
+    );
+    assert!(
+        Config::parse(&zero, path)
+            .unwrap_err()
+            .to_string()
+            .contains("open_pr_limit")
+    );
+}
+
 #[test]
 fn split_lines_defaults_to_800_and_is_at_least_1() {
     let text = testing::full("yard.db");
@@ -1325,6 +1347,8 @@ fn a_repos_check_settings_fall_back_to_the_global_ones() {
 fn a_deep_path_prefix_matches_whole_components_only() {
     let repo = Repo {
         merge_check: None,
+        ci_covers_check_on: Vec::new(),
+        skip_check_after_ci_failed: false,
         host_checks: Vec::new(),
         merge_method: Default::default(),
         migrations: None,
@@ -1352,6 +1376,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         environment_hints: Vec::new(),
         docs: Default::default(),
         merge_full_review_lines: DEFAULT_MERGE_FULL_REVIEW_LINES,
+        open_pr_limit: None,
         split_lines: DEFAULT_SPLIT_LINES,
         merge_uncounted: Vec::new(),
         merge_always_full: Vec::new(),
@@ -1370,6 +1395,8 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         red_main_holds_merges: true,
         flake: FlakePolicy::PassOnRerun,
         file_flake_tickets: true,
+        merge_skip_repeat: false,
+        gate_jobs: Vec::new(),
         failure_group_hours: 24,
         ci_verdict: None,
         ci_test_jobs: Vec::new(),
@@ -1513,6 +1540,23 @@ fn standup_chair_unset_or_naming_no_role_follows_one_rule() {
     );
 }
 
+/// t-2762: the switch for a failed CI does nothing without a host list.
+#[test]
+fn skipping_the_check_after_a_ci_failure_needs_the_hosts_ci_covers() {
+    let text = testing::full("yard.db");
+    let header = "[repos.\"example/widgets\"]\n";
+    assert!(text.contains(header));
+    let with = |keys: &str| text.replace(header, &format!("{header}{keys}"));
+    let switch = "skip_check_after_ci_failed = true\n";
+    let both = with(&format!("{switch}ci_covers_check_on = [\"box\"]\n"));
+    let config = Config::parse(&both, Path::new("")).unwrap();
+    assert!(config.repos["example/widgets"].skip_check_after_ci_failed);
+    let error = Config::parse(&with(switch), Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("needs ci_covers_check_on"), "{error}");
+}
+
 /// t-1211: `chief = true` names the one role that runs jobs outside an
 /// activation, and it is a role that never activates.
 #[test]
@@ -1617,4 +1661,32 @@ fn a_report_owner_that_is_no_configured_role_fails_the_load() {
             .contains("owner = \"nobody\" names no configured role"),
         "{error}"
     );
+}
+
+/// A worker's host reads 30 GB as its `clear_below_gb`. yard.toml's
+/// `[hosts.<name>] clear_below_gb` wins over it when set, so 50 GB free is
+/// below 65 and the host clears; unset, the worker's 30 applies and 50 GB
+/// free clears nothing (repos.md section 5).
+#[test]
+fn a_host_s_clear_below_gb_in_yard_toml_wins_over_a_worker_s_reading() {
+    let scratch = crate::testing::TempDir::new("config", "clear-below");
+    let mut config = Config::parse(&testing::full("yard.db"), scratch.path()).unwrap();
+    let reading = crate::gauges::Gauges {
+        disks: vec![crate::gauges::DiskGauge {
+            path: "/worktrees".to_string(),
+            free_gb: 50,
+            min_free_gb: 20,
+            lanes: true,
+            unreadable: false,
+        }],
+        clear_below_gb: 30,
+        ..Default::default()
+    };
+    let unset = clear_below_applied(&config, "lane-host", reading.clone());
+    assert_eq!(unset.clear_below_gb, 30);
+    assert!(!unset.below_clear());
+    config.hosts.get_mut("lane-host").unwrap().clear_below_gb = Some(65);
+    let set = clear_below_applied(&config, "lane-host", reading);
+    assert_eq!(set.clear_below_gb, 65);
+    assert!(set.below_clear());
 }

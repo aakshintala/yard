@@ -19,6 +19,7 @@
 
 use super::*;
 use crate::ports::git::EmptyPush;
+use crate::ports::github::reader::reading;
 
 /// Whether `step` waits for the head to move: a move is begun and not
 /// finished, or a merge sent at the head is unresolved and `step` can add
@@ -54,7 +55,10 @@ impl Conductor<'_> {
             self.append(ticket.id, &moving(pr, from))?;
         }
         let github = self.code_host.for_ticket(ticket.id);
-        let read = |head: &CommitSha| github.read_pr(&ticket.repo, pr, head);
+        let read = |head: &CommitSha| {
+            let _reading = reading("conductor::move_head");
+            github.read_pr(&ticket.repo, pr, head)
+        };
         let commit = match self.git.push_empty(worktree, from) {
             Ok(EmptyPush::Pushed(commit)) => commit,
             // The branch is not this ticket's to move any more. A merge that

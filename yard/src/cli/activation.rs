@@ -27,7 +27,7 @@ pub fn warmup_line(day: &crate::store::WarmupDay) -> String {
 
 /// One line of `yard activation cost`: the activations' figures, then the
 /// long session's recorded day. An unknown figure prints as `-`.
-pub fn cost_line(day: &crate::store::CostDay) -> String {
+pub(crate) fn cost_line(day: &crate::store::CostDay) -> String {
     let n = |figure: Option<i64>| figure.map_or("-".to_string(), |figure| figure.to_string());
     let usd = |cost: Option<f64>| cost.map_or("-".to_string(), |cost| format!("${cost:.2}"));
     let session = match &day.session {
@@ -509,6 +509,9 @@ pub(super) fn activation_command(
     let authority = config.authority.read().map_err(CliError::Usage)?;
     let subject = crate::store::Subject::parse(subject)?;
     if subject.kind.own_brief() {
+        let charter = config
+            .single_frame_charter(role, &charter)
+            .map_err(CliError::Usage)?;
         let owned = crate::brief::role_names(store, config)?;
         let names: Vec<(&str, &str)> = owned
             .iter()
@@ -552,24 +555,51 @@ pub(super) fn activation_command(
     let preamble =
         crate::briefs::activation_preamble(&config.jobs.briefs, &names).map_err(CliError::Usage)?;
     let triage = crate::brief::triage_for(store, config, role, subject).map_err(CliError::Usage)?;
+    let is_standup = subject.kind == crate::store::SubjectKind::Topic
+        && subject
+            .id
+            .map(|id| store.standup_of_topic(id))
+            .transpose()?
+            .flatten()
+            .is_some();
+    let single_charter = if is_standup {
+        config
+            .single_frame_charter(role, &charter)
+            .map_err(CliError::Usage)?
+    } else {
+        charter.clone()
+    };
     let mut brief = crate::brief::build(
-        store, role, &settings, subject, &preamble, &authority, &charter, &triage,
+        store,
+        role,
+        &settings,
+        subject,
+        &preamble,
+        &authority,
+        &single_charter,
+        &triage,
     )
     .map_err(|error| match error {
         crate::brief::BriefError::Store(error) => CliError::from(error),
         other => CliError::Usage(other.to_string()),
     })?;
+    let mut standup_brief = false;
     // A stand-up's topic ends on the stand-up's text and ask (roles.md
     // section 4), as its activation's brief does.
     if subject.kind == crate::store::SubjectKind::Topic
         && let Some(id) = subject.id
         && let Some(standup) = store.standup_of_topic(id)?
     {
+        standup_brief = true;
         let text = read(&config.jobs.briefs.join(crate::standup::BRIEF_FILE))?;
         let chair = role == store.standup_chair();
         let ask = read(&config.jobs.briefs.join(crate::standup::ask_file(chair)))?;
         let part = crate::standup::part(&text, &ask, standup, id).map_err(CliError::Usage)?;
         crate::standup::into_brief(&mut brief, part);
+    }
+    if !standup_brief {
+        crate::activations::shared_layout(config, role, &charter, &mut brief)
+            .map_err(CliError::Usage)?;
     }
     // The owner's posts as a session is given them, after yard's text.
     let mut text = brief.owners.close(brief.text());
