@@ -89,6 +89,42 @@ fn the_chief_and_the_owner_run_an_edit_job_in_a_fresh_worktree_and_no_one_else_d
 }
 
 #[test]
+fn interrupted_edit_start_names_the_left_worktree() {
+    let (h, git) = with_git();
+    // Stop once the folder is made, before the job starts.
+    git.stop_after_job_worktree();
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run(&h, &git, CHIEF, &ask(Some("true")))
+    }));
+    assert!(stopped.is_err());
+    let helper = h.store.running_caller_helpers().unwrap().pop().unwrap();
+    let worktree = h._dir.join("jobs").join(format!("job-{}", helper.id.0));
+    // A folder that is not clean is kept with what is in it.
+    std::fs::write(worktree.join("stray"), "kept\n").unwrap();
+    restart_yardd(&h);
+    h.clock.advance(Duration::from_secs(120));
+    poll_caller_helpers(&h.store, &h.jobs).unwrap();
+    let recovered = h.store.helper(helper.id).unwrap();
+    let reason = recovered.reason.unwrap_or_default();
+    assert!(
+        reason.contains(&worktree.display().to_string()),
+        "left worktree {} is not named in failure: {reason}",
+        worktree.display()
+    );
+    // What yardd then does with the ended edit leaves the folder alone.
+    let claimed = h.store.claim_ended_edits(h.store.now().0).unwrap();
+    let [(id, edit)] = claimed.as_slice() else {
+        panic!("{claimed:?}");
+    };
+    let result = finish_edit(&h.store, &h.config, &git, *id, edit).unwrap();
+    assert_eq!((result.gate, result.branch), (None, None));
+    let error = result.error.unwrap();
+    assert!(error.contains(&edit.worktree), "{error}");
+    assert!(worktree.join("stray").is_file());
+    assert!(git.job_worktrees_removed().is_empty());
+}
+
+#[test]
 fn a_worktree_that_cannot_be_made_fails_the_job() {
     let (h, _) = with_git();
     // A git with no root makes no worktree.
@@ -98,6 +134,21 @@ fn a_worktree_that_cannot_be_made_fails_the_job() {
     assert!(h.jobs.started().is_empty());
     let jobs = h.store.running_caller_helpers().unwrap();
     assert!(jobs.is_empty(), "{jobs:?}");
+
+    // Making the folder fails after its path was recorded: `yard job wait`
+    // has its answer at once.
+    let (h, git) = with_git();
+    std::fs::write(h._dir.join("jobs"), "in the way").unwrap();
+    let error = run(&h, &git, CHIEF, &ask(None)).unwrap_err();
+    let id = error
+        .strip_prefix("helper job ")
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|id| id.parse().ok())
+        .map(crate::types::JobId)
+        .unwrap();
+    let result = wait_edit(&h.store, id, &mut || true).unwrap();
+    let error = result.error.unwrap();
+    assert!(error.contains(&format!("job-{}", id.0)), "{error}");
 }
 
 #[test]

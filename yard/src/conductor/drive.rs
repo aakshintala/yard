@@ -97,6 +97,7 @@ pub(crate) use overlap::overlap_open;
 mod amend;
 mod check_repeat;
 pub use check_repeat::log_failures;
+mod cancelled_run;
 mod checks;
 mod ci_ended;
 mod ci_excepted;
@@ -843,14 +844,65 @@ impl Conductor<'_> {
                 } => match self.overlap_holds(ticket.id, step)? {
                     Some(position) => position,
                     None if step == Step::WaitCi => {
-                        match self.park_ci_missing(ticket.id, &facts, mergeable)? {
-                            Some(report) => {
+                        match self.park_ci_missing(ticket, &facts, mergeable, &mut located) {
+                            Ok((Some(report), _)) => {
                                 return Ok(Report {
                                     outcome: Outcome::Park(report),
                                     alerts,
                                 });
                             }
-                            None => derived.position,
+                            Ok((None, true)) => Position::Run(Step::MergeMain),
+                            Ok((None, false)) => derived.position,
+                            Err(Halt::Superseded) => continue,
+                            Err(Halt::Park(report)) => Position::Park(report),
+                            Err(Halt::Parked(report)) => {
+                                return Ok(Report {
+                                    outcome: Outcome::Park(report),
+                                    alerts,
+                                });
+                            }
+                            Err(Halt::Wait(step, on)) => {
+                                return Ok(Report {
+                                    outcome: Outcome::Wait { step, on },
+                                    alerts,
+                                });
+                            }
+                            Err(Halt::Error(ConductorError::Port(PortError::HostDown {
+                                host,
+                            }))) => {
+                                return Ok(Report {
+                                    outcome: Outcome::Wait {
+                                        step,
+                                        on: Wait::HostDown(host),
+                                    },
+                                    alerts,
+                                });
+                            }
+                            Err(Halt::Error(ConductorError::Port(PortError::NoTools { host }))) => {
+                                return Ok(Report {
+                                    outcome: Outcome::Wait {
+                                        step,
+                                        on: Wait::NoTools(host),
+                                    },
+                                    alerts,
+                                });
+                            }
+                            Err(Halt::Error(ConductorError::Port(PortError::RateLimited {
+                                port,
+                                wait,
+                                held_by,
+                                ..
+                            }))) => {
+                                return Ok(Report {
+                                    outcome: Outcome::Wait {
+                                        step,
+                                        on: limited(port, wait, held_by),
+                                    },
+                                    alerts,
+                                });
+                            }
+                            Err(Halt::Error(error)) => return Err(error),
+                            Err(Halt::Running) => return Err(NO_MEMBER),
                         }
                     }
                     None => derived.position,
@@ -861,6 +913,15 @@ impl Conductor<'_> {
             if position == Position::Run(Step::Merge) {
                 self.ci_end(ticket, &facts, pr.as_ref(), Vec::new(), Vec::new())?;
             }
+            // Read before the merge hold covers it: a rerun is not the merge,
+            // so it goes on while the ticket is held.
+            let checks_pending = match &position {
+                Position::Wait {
+                    step: step @ (Step::WaitCi | Step::Merge),
+                    on: Wait::ChecksPending,
+                } => Some(*step),
+                _ => None,
+            };
             // The merge hold wins over every other wait at merge (D-252-1):
             // a pending check, a PR read that is stale or has no checks, or
             // an exhausted run of refusals shows the hold, not itself. Work that is not the merge (a rerun, a merge of
@@ -899,6 +960,14 @@ impl Conductor<'_> {
             if self.closed_on_main_while_waiting(ticket.id, &position, &facts)? {
                 continue;
             }
+            // A cancelled run nothing will replace is rerun, once.
+            let position = match checks_pending {
+                Some(step) => match self.rerun_cancelled(ticket, &facts, pr.as_ref(), step)? {
+                    Some(report) => Position::Park(report),
+                    None => position,
+                },
+                None => position,
+            };
             let outcome = match position {
                 Position::Finished => Outcome::Done,
                 // A host check runs while CI does, so the merge waits for the
@@ -914,7 +983,7 @@ impl Conductor<'_> {
                         .and_then(|moved| match moved {
                             true => Ok(true),
                             false => self
-                                .host_checks(ticket, run, &facts, Step::WaitCi)
+                                .host_checks(ticket, run, &facts, Step::WaitCi, pr.as_ref())
                                 .map(|()| false),
                         }) {
                         Ok(true) => continue,

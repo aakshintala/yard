@@ -20,7 +20,7 @@ The repo yard is built to run orders its work by release: the tickets of the cur
 |---|---|
 | `urgent` | It starts before any ticket that is not urgent. For work other tickets are failing on now: a check that fails for a cause outside the diff, a broken reviewer or gate |
 | `normal` | The default |
-| `low` | It starts only when no `urgent` or `normal` ticket of its repo is ready. For work agreed to be later |
+| `low` | For work agreed to be later; within a milestone it follows `normal`, but it can precede `normal` work in a later milestone (section 3) |
 
 Setting it:
 
@@ -68,11 +68,17 @@ What the order does not touch:
 - A ticket waiting on GitHub's checks with no job running gives up its lane, up to the host's `ci_released` (worker.md section 6a), so new work can start meanwhile. When its checks end it goes on at once, over the cap if need be, and no new work starts on the host until the lanes in use are back under the cap: it is ahead of every ready ticket.
 - One exception, for a ticket that is not running (ci-throughput.md section 6). When a red main's fix cannot start because no host that can run it has a free lane, yardd parks one ticket on such a host with reason `evicted` to free a lane: a ticket in `wait_ci` with no job running that holds a lane, the last of them in this order, never another `fixes_main` ticket. It keeps its claim, takes no lane while parked, and is unparked when a lane frees on that host or when the fix merges or closes. The park records `ticket.evicted` {`by`, `for`}. A running ticket is never evicted.
 - Pause holds every ticket. A red main holds the merges of its repo, but the one of section 4, unless the repo sets `red_main_holds_merges = false`; it holds no start.
-- A hold (move.md section 3) keeps a ticket off the ready list. A blocker keeps a ticket without a pushed head off it, but a ticket with a pushed head continues its passes; its merge waits until every blocker closes (DECISION-t-1318-1). After a ticket reopens, only a head pushed or adopted in the current run counts. Priority orders the list; it puts nothing on it.
+- A hold (move.md section 3) keeps a ticket off the ready list. A blocker keeps a ticket without a pushed head off it, unless it has an unread non-helper job: that ticket is admitted to collect the job, not to start another. A ticket with a pushed head continues its passes; its merge waits until every blocker closes (DECISION-t-1318-1). After a ticket reopens, only a head pushed or adopted in the current run counts. Priority orders the list; it puts nothing on it.
 - Placement. A ticket still starts only on a connected host that serves its repo and has a free lane (worker.md section 6). The first ticket in order that can be placed on a host with a free lane takes it; a ticket that cannot be placed does not keep those behind it from starting.
 - Model quota, CI runners and merges are not ordered by priority. Build slots go first to a red main's fix, then effective-urgent tickets, then merge checks and then other builds (worker.md section 6, Slot order). Among equals they go by first wait; a started ticket's build has no rank there, so the started rule is for job slots only.
 
 There is no ageing: a `low` ticket, or a `normal` one with no milestone, can wait as long as work ahead of it keeps arriving.
+
+### Sharing free lanes between repos
+
+Milestone ranks compare tickets only within their own repo. For tickets that are not a red main's fix, urgent, leading as started or placed, or marked for a host, the dispatcher takes the next ticket from the repo using the fewest lanes across all hosts. The count uses the lane cap's definition, including lanes admitted earlier in this tick; a ticket refused a lane is passed over without adding to the count. On a tie the repo whose next ticket has the lowest id goes first. The repo's own milestone and priority order, including its milestone share, chooses its ticket. Protected tickets keep their existing places, and reserved lanes still apply at admission. A running ticket is never displaced. With only one repo, its order is unchanged.
+
+The count is across hosts rather than per host because an unplaced ticket has no host until admission. It balances overall lane use without predicting a placement; a ticket that cannot run on a host does not hold its lane empty. `yard ticket ready` remains a host-independent per-repo ordering, not a promise of cross-repo admission order.
 
 ### A ticket marked for a host goes first there
 
@@ -92,16 +98,16 @@ Milestone rank alone would leave every other milestone waiting while the top one
 - The share orders only tickets that are no red main's fix, not `urgent`, and not leading as started. A ticket marked for a host keeps its place too.
 - On the set's turn its tickets go first, then the others; else the others first, then the set. Inside the set, bugs go before other tickets, then the order above. A ticket's milestone is its effective one; a ticket with none is one of the others.
 - The turn is worked out again after each ticket let in. A ticket refused a lane is passed over as ever, so no lane stands empty for the share, and no running ticket is stopped.
-- Between repos nothing changes: a repo's tickets only swap among the places they already hold in the order.
+- The share swaps tickets only within their own repo; the cross-repo lane rule chooses the repo.
 - A ticket passed over for one the share put ahead of it waits as `outranked` by `share` (worker.md section 6b).
 
 `yard ticket ready` lists this order by the same function the dispatcher uses: from the lanes held now, each ticket listed takes a lane and none ends, and the turn is worked out each time, so at 25% about one set ticket in four is near the top. It reads no hosts: a ticket no free host can take is passed over when the time comes. With `yardd` down, `yard --direct ticket ready` counts lanes from the claims in the store, as `yardd` does when it starts. `yard milestone list` shows, for each repo with a share, the names, the percentage, the lanes the set and the repo hold, and any name that is no milestone of the repo.
 
 ### Open pull requests limit new starts
 
-No unstarted ticket of a repo starts while the repo's open ticket pull requests number at least its lane count. The lane count is the sum of the lane caps of the connected hosts that serve the repo, read at each tick, so a drained, disconnected or cut host lowers it at once. An open ticket pull request is an open pull request of an open ticket of the repo, from yard's own record of the ticket's PR; a pull request no ticket owns (a docs PR, one opened by hand) does not count. A pull request yard has seen closed without merging (the ticket's latest park or unpark is a `pr_closed` park) does not count until an unpark says it was reopened. Yardd also refreshes the GitHub state at startup and once a minute; a PR reported closed does not count, and a reopened one counts again (pipeline.md, "The watch").
+No unstarted ticket of a repo starts while the repo's open ticket pull requests number at least its effective limit. The limit is the lower of its optional `open_pr_limit` and its lane count; unset, it is the lane count. The setting must be at least 1 and a live change takes effect at the next tick. Lowering it below the current count stops nothing running; new starts wait until the count falls below the limit. The lane count is the sum of the lane caps of the connected hosts that serve the repo, read at each tick, so a drained, disconnected or cut host lowers it at once. An open ticket pull request is an open pull request of an open ticket of the repo, from yard's own record of the ticket's PR; a pull request no ticket owns (a docs PR, one opened by hand) does not count. A pull request yard has seen closed without merging (the ticket's latest park or unpark is a `pr_closed` park) does not count until an unpark says it was reopened. Yardd also refreshes the GitHub state at startup and once a minute; a PR reported closed does not count, and a reopened one counts again (pipeline.md, "The watch").
 
-A parked ticket gives up its lane and keeps its pull request open, so the lane caps alone do not bound open pull requests. This limit does. It counts the pull request of a ticket on GitHub's checks without a lane too, and it stays computed from lane caps: `ci_released` does not raise it. So a lane given up on GitHub's checks goes to an unstarted ticket only while the repo's open pull requests number fewer than its lanes; at that number it goes to a started ticket or another repo's.
+A parked ticket gives up its lane and keeps its pull request open, so the lane caps alone do not bound open pull requests. This limit does. It counts the pull request of a ticket on GitHub's checks without a lane too, and it is capped by the lane count: `ci_released` does not raise it. So a lane given up on GitHub's checks goes to an unstarted ticket only while the repo's open pull requests number fewer than its effective limit; at that number it goes to a started ticket or another repo's.
 
 - Started tickets are not held: they already have their pull request, and finishing them is what lowers the count.
 - While its repo's main is red, a ticket marked `fixes_main` (section 4) is not held. A red release run does not make main red: it lifts no limit (section 4 lets it past a lane cap only).
@@ -236,7 +242,7 @@ yard's own repo sets `ci_verdict` and `red_main_holds_merges = false` (ci-throug
 
 A red main holds merges and nothing else. Tickets start, build, are reviewed and run their checks as on any day; a ticket that reaches its merge waits there, and merges when main is green again. With `red_main_holds_merges = false` it merges when its own head is green.
 
-`yard status` and the console say that main is red and merges are held, not that work is held. `yardd`'s headline for a main turning red reads "Main is red, so merges are held". With `red_main_holds_merges = false` both say only that main is red, and the headline reads "Main is red".
+`yard status` and the console say that main is red and merges are held, not that work is held. With `red_main_holds_merges = false` both say only that main is red. The `yardd` alert headline is `Wait main:<repo>: main is red` in either case.
 
 Two things keep a broken main from costing those tickets fix rounds that are not theirs:
 
@@ -410,7 +416,7 @@ A later milestone's tickets are not imported as `low`: the milestone key of sect
 
 A ticket with no milestone sorts after every ranked milestone (section 3), so a confirmed bug in shared code with none would wait behind every feature ticket built on the code it names.
 
-Every bug in a repo with a `milestones` list is triaged when it is filed, by the repo's role (`[repos.<name>] role`). It leaves triage in one of these ways:
+Every bug in a repo with a `milestones` list is triaged when it is filed, by the repo's triage role: `[repos.<name>.import] triage` when set, otherwise `[repos.<name>] role`. It leaves triage in one of these ways:
 
 | Finding | Outcome |
 |---|---|
@@ -431,7 +437,7 @@ Bugs are still filed every time: a sighting not filed is lost, and the second si
 
 A ticket with no milestone is therefore a ticket nobody has triaged yet, not a decision to leave it for last:
 
-- A bug filed by the conductor, from a review finding or a flake, in a repo with a `milestones` list and with no milestone after 24 hours, gets one post to the repo's role, naming the ticket and this section. Setting a milestone or closing the ticket ends it; the post is not repeated for the same ticket.
+- A bug filed by the conductor, from a review finding or a flake, in a repo with a `milestones` list and with no milestone after 24 hours, gets one post to the repo's triage role, naming the ticket and this section. Setting a milestone or closing the ticket ends it; the post is not repeated for the same ticket.
 - `yard ticket ready` marks a bug with no milestone as "untriaged".
 
 ### Not built: goals and streams

@@ -180,6 +180,9 @@ pub struct Facts {
     /// later, is no verdict, and the requeue makes the next
     /// (ci-throughput.md, section 6).
     pub(crate) cancelled_runs: Vec<CancelledRun>,
+    /// The PR runs found `cancelled` whose one rerun was asked for since the
+    /// last unpark, each at the attempt that was cancelled.
+    pub(crate) cancelled_reruns: Vec<RunAttempt>,
     /// The commit CI was last seen green on.
     pub ci_passed: Option<CommitSha>,
     /// The kinds of review recorded: the first review is done once both the
@@ -736,6 +739,8 @@ pub struct MergeRepair {
     /// What failed in CI when this merge began; see
     /// [`Event::MergeRepairStarted`].
     pub(crate) failed: Vec<String>,
+    /// Local check failures for which this merge was attempted.
+    pub(crate) check_failed: Vec<String>,
     /// The worktree was made again after the repair started. The new one is
     /// clean on the last real commit, with no merge in progress, so main is
     /// merged again before a new job starts.

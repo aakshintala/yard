@@ -39,8 +39,8 @@ pub use drive::{
 };
 pub(crate) use drive::{ParkedJob, amendment_items, decision_amendment, overlap_open, parked_job};
 pub use event::{
-    CI_CANCELLED_FOR_FIX, CI_REQUEUED, Event, OverlapDone, TICKET_EVICTED, default_review_node,
-    is_fix_first_note, names_decision,
+    CI_CANCELLED_FOR_FIX, CI_CANCELLED_RERUN, CI_REQUEUED, Event, OverlapDone, TICKET_EVICTED,
+    default_review_node, is_fix_first_note, names_decision,
 };
 pub use hand_verdict::{HandVerdict, hand_verdicts};
 pub use measure::{Full, Measured, measure};
@@ -52,5 +52,5 @@ pub(crate) use verdict::{
     identity as test_identity, is_stale_quarantine, is_target as is_main_fix_target, names_no_test,
 };
 pub(crate) use workflow_edit::{
-    WorkflowChange, WorkflowEdits, refused_for_workflows, workflow_edits,
+    WorkflowChange, WorkflowEdits, WorkflowRisk, refused_for_workflows, workflow_edits,
 };
