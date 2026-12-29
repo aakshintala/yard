@@ -4,6 +4,6 @@ Run every command in the foreground, in one call with a timeout long enough for 
 
 A job working on a ticket has no GitHub sign-in: `gh` cannot fetch a run's log. Don't try `gh` or artifact downloads. A role session has its own sign-in: use `gh` as its own brief says. Don't stop for a missing GitHub run figure or log; do the rest, measure locally before and after, and report what's missing. Stop only if no useful work is possible without it; name the run and file needed.
 
-If an optional clean-up is refused, leave it undone and continue. A refused command required by the ticket or needed to make or prove the change is a denied stop; do not retry the refused operation another way.
+If an optional clean-up is refused, leave it undone and continue. A refused command required by the ticket or needed to make or prove the change is a denied stop; do not retry the refused operation another way. Build and fix jobs have an exception for final format, lint and scan commands, as their `denied` rule says.
 
 A ticket job's token cannot run `yard query` or `yard ticket new`, or list or show another ticket's sessions. Do not try those commands. Use the ticket and its supplied evidence; name what you could not check. If a command was refused, follow the job's denied-command rule; never try to reach the same effect another way.

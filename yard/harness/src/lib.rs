@@ -317,6 +317,16 @@ impl Driver {
         }
     }
 
+    /// The arguments that make this tool's program exit 0 when it is signed
+    /// in, without starting a model. `None` when it has no way to ask.
+    pub fn login_status_args(self) -> Option<&'static [&'static str]> {
+        match self {
+            Driver::Claude => Some(&["auth", "status"]),
+            Driver::Antigravity => Some(&["login", "--status"]),
+            Driver::Fiber | Driver::Grok => None,
+        }
+    }
+
     /// The driver for a configured harness name; None when there is none.
     pub fn named(name: &str) -> Option<Driver> {
         match name {

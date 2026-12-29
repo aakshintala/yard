@@ -1161,6 +1161,11 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if let Some(host) = &ticket.host_mark {
         text += &format!("\nmarked: host:{host}");
     }
+    if ticket.host_mark.is_none()
+        && let Some(why) = store.host_labels(id)?.why
+    {
+        text += &format!("\nhost label: not marked: {why}");
+    }
     if ticket.run_mark {
         text += "\nrun: closed by hand, no lane";
     }
@@ -1470,7 +1475,7 @@ fn ready_direct(store: &Store, config: &Config) -> Result<Output, CliError> {
     let none = BTreeSet::new();
     let config = crate::settings::in_force(config, store)?;
     let shares = Shares::count(store, &config, &none, &none)?;
-    ready_shared(store, &config, shares)
+    ready_shared(store, &config, shares, None)
 }
 
 /// `yard ticket ready` with a repo's lanes counted in `shares`: the order
@@ -1479,9 +1484,10 @@ pub(super) fn ready_shared(
     store: &Store,
     config: &Config,
     shares: Shares,
+    shared: Option<&crate::service::Shared>,
 ) -> Result<Output, CliError> {
     ready(
-        shares.ready_list(store, config, store.ready_ordered()?)?,
+        shares.ready_list(store, config, store.ready_ordered()?, shared)?,
         &store.started()?,
         &store.milestone_order()?,
     )
