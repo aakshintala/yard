@@ -15,6 +15,7 @@ impl Dispatcher {
         end_merge_waits(&self.store, &self.config, &self.shared)?;
         // Before placement: a moved ticket is placed on its new host and
         // starts there this tick.
+        hosts::restore_slot_places(&self.store, &self.shared)?;
         self.move_slot_waited()?;
         self.move_waited()?;
         let state = self.shared.lock().clone();

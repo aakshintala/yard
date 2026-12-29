@@ -1359,6 +1359,23 @@ fn a_two_hour_slot_wait_moves_once_in_two_hours() {
     assert_eq!(rig.moves(id).len(), 2);
 }
 
+/// A restart forgets the places; the next tick gives a moved ticket's back
+/// with the age it carried, before it asks again.
+#[test]
+fn a_moved_slot_wait_keeps_its_place_across_a_restart() {
+    let mut rig = slot_wait_rig("slot-move-restart", 1);
+    let id = start_slot_wait(&rig);
+    rig.advance(7200);
+    rig.tick();
+    assert_eq!(rig.moves(id).len(), 1);
+    rig.restart();
+    rig.shared.slots(&rig.to).set_clock(rig.clock.clone());
+    rig.advance(60);
+    rig.tick();
+    let age = rig.shared.slots(&rig.to).ticket_wait_age(id);
+    assert_eq!(age, Some(Duration::from_secs(7260)));
+}
+
 #[test]
 fn a_slot_wait_stays_when_marked_or_with_no_shorter_queue() {
     let mut marked = slot_wait_rig("slot-marked", 1);

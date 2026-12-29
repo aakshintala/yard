@@ -528,6 +528,24 @@ pub(super) fn slot_queue(
     })
 }
 
+/// Give each active build-slot wait that has no place in its host's slot
+/// order one of its stored age: a restart of yardd forgets the places.
+pub(super) fn restore_slot_places(store: &Store, shared: &Shared) -> Result<(), StoreError> {
+    for id in store.active_slot_waits()? {
+        let Some(host) = store.placed_on(id)? else {
+            continue;
+        };
+        let slots = shared.slots(&host);
+        if slots.ticket_wait_age(id).is_some() || !waits_on(store, id, &host)? {
+            continue;
+        }
+        if let Some(age) = urgent::wait_age(store, shared, id, &host)? {
+            slots.carry_ticket_place(id, age);
+        }
+    }
+    Ok(())
+}
+
 /// Whether `id`, in an active build-slot wait, waits for `host`'s slots.
 fn waits_on(store: &Store, id: TicketId, host: &str) -> Result<bool, StoreError> {
     if store.ticket(id)?.state != TicketState::Open
