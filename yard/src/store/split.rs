@@ -338,6 +338,7 @@ impl Store {
                 )?;
                 // A slice runs where its parent may (t-1109): the parent's
                 // `host:` and `not-harness:` marks go on it as it is filed.
+                self.copy_host_labels(parent.id, ticket.id)?;
                 if parent.host_mark.is_some() {
                     self.set_host_mark(ticket.id, parent.host_mark.as_deref(), &parent.filed_by)?;
                 }

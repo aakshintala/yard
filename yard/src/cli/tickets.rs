@@ -1117,6 +1117,11 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if let Some(host) = &ticket.host_mark {
         text += &format!("\nmarked: host:{host}");
     }
+    if ticket.host_mark.is_none()
+        && let Some(why) = store.host_labels(id)?.why
+    {
+        text += &format!("\nhost label: not marked: {why}");
+    }
     if ticket.run_mark {
         text += "\nrun: closed by hand, no lane";
     }

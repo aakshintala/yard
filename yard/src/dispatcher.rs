@@ -84,6 +84,7 @@ mod fix_first;
 mod github_usage;
 mod gone_close;
 mod hand_ci;
+mod host_label;
 mod hosts;
 mod kinds;
 mod launch;
@@ -660,6 +661,8 @@ impl Dispatcher {
         self.sweep_check_worktrees();
         progress.step("closing tickets whose repo left the config");
         self.close_without_repos();
+        progress.step("marking tickets for their hosts");
+        self.mark_asked();
         progress.step("reading the wait conditions");
         if let Err(error) = self.release_idle_holders() {
             eprintln!("yardd: releasing idle condition holders: {error}");
