@@ -718,6 +718,10 @@ fn the_briefs_carry_on_past_a_refused_command_the_job_does_not_need() {
             let exception = "Exception: a refused final format, lint or scan goes in `left_out` and the job ends as otherwise; a final lint refused in this job or an earlier one goes in `left_out` and the job ends as `done` even when repairing a lint failure, because the local check runs it on the new head.";
             assert!(brief.contains(exception), "{name}");
         }
+        if name == "merge.md" {
+            assert!(brief.contains("Exception: a refused final format, lint or scan, including one refused in an earlier job of this session, goes in `traps` and the job commits the merge and ends as otherwise; the local check runs lint on the merged code before push. A refused test still ends `denied`."));
+            assert!(brief.contains("A refused final format, lint or scan, including one refused in an earlier job of this session, does not stop the merge: name the refusal in `traps` and finish as otherwise."));
+        }
         if says.is_empty() {
             assert!(
                 !brief.contains("`left_out`") && !brief.contains("name it in `traps`"),
@@ -727,4 +731,6 @@ fn the_briefs_carry_on_past_a_refused_command_the_job_does_not_need() {
             assert!(brief.contains(says), "{name}");
         }
     }
+    let every_job = fs::read_to_string(root.join("briefs/every-job.md")).unwrap();
+    assert!(every_job.contains("Build, fix and merge jobs have an exception for final format, lint and scan commands, as their `denied` rule says."));
 }
