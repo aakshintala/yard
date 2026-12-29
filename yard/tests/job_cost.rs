@@ -96,6 +96,31 @@ fn hub(home: &Path, lines: Vec<String>, hold: Option<&'static str>) {
     let listener = UnixListener::bind(home.join("run/hub")).unwrap();
     std::thread::spawn(move || {
         let (conn, _) = listener.accept().unwrap();
+        if hold.is_some() {
+            // Recovery is a separate connection; it need not wait for the
+            // dead supervisor's original connection to reach EOF.
+            std::thread::spawn(move || {
+                let Ok((conn, _)) = listener.accept() else {
+                    return;
+                };
+                let mut out = conn.try_clone().unwrap();
+                let hello = json!({"kind":"hub_hello","schema_version":1,"payload":{"fiber_version":"0.0.0"}});
+                let _ = writeln!(out, "{hello}");
+                for line in BufReader::new(conn).lines() {
+                    let Ok(line) = line else { return };
+                    let cmd: Value = serde_json::from_str(&line).unwrap();
+                    let id = cmd["id"].as_str().unwrap();
+                    let accepted =
+                        json!({"kind":"command_accepted","payload":{"command_id":id,"result":{}}});
+                    let _ = writeln!(out, "{accepted}");
+                    if cmd["command"] == "close" {
+                        let exited = json!({"kind":"fiber_exited","session_id":SESSION,"payload":{"exit_code":0}});
+                        let _ = writeln!(out, "{exited}");
+                        break;
+                    }
+                }
+            });
+        }
         let mut out = conn.try_clone().unwrap();
         let mut seq = 0u64;
         let mut send = |out: &mut UnixStream, mut line: Value| {
@@ -137,26 +162,6 @@ fn hub(home: &Path, lines: Vec<String>, hold: Option<&'static str>) {
                     }
                 }
                 _ => send(&mut out, accept(json!({}))),
-            }
-        }
-        if hold.is_some() {
-            let Ok((conn, _)) = listener.accept() else {
-                return;
-            };
-            let mut out = conn.try_clone().unwrap();
-            let _ = writeln!(out, "{hello}");
-            for line in BufReader::new(conn).lines() {
-                let Ok(line) = line else { return };
-                let cmd: Value = serde_json::from_str(&line).unwrap();
-                let id = cmd["id"].as_str().unwrap();
-                let accepted =
-                    json!({"kind":"command_accepted","payload":{"command_id":id,"result":{}}});
-                let _ = writeln!(out, "{accepted}");
-                if cmd["command"] == "close" {
-                    let exited = json!({"kind":"fiber_exited","session_id":SESSION,"payload":{"exit_code":0}});
-                    let _ = writeln!(out, "{exited}");
-                    break;
-                }
             }
         }
     });

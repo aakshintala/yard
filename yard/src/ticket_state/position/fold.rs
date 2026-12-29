@@ -8,6 +8,8 @@ use crate::ports::job_runner::{Diagnosis, JobKind};
 use crate::ticket_state::values::{Cause, ReviewKind};
 use crate::types::{CommitSha, FindingId, Tier};
 
+mod collections;
+
 #[cfg(test)]
 mod reference;
 #[cfg(test)]
@@ -252,24 +254,6 @@ impl Facts {
         self.clean_repeats.clear();
     }
 
-    /// Record `node` as the one that raised each of `findings` it has not
-    /// already raised under another.
-    fn raise(&mut self, node: &str, findings: &[FindingId]) {
-        for id in findings {
-            if !self.raised_under.iter().any(|(_, known)| known == id) {
-                self.raised_under.push((node.to_string(), *id));
-            }
-        }
-    }
-
-    /// Record `cause` as `finding`'s current cause.
-    fn set_cause(&mut self, finding: FindingId, cause: Cause) {
-        match self.causes.iter_mut().find(|(known, _)| *known == finding) {
-            Some(entry) => entry.1 = cause,
-            None => self.causes.push((finding, cause)),
-        }
-    }
-
     /// The park member `node` of a group recorded on the head.
     pub fn member_park(&self, node: &str) -> Option<&super::super::step::ParkReport> {
         self.member_parks
@@ -369,6 +353,10 @@ impl EventState {
             // yardd's too. A lane capacity record is dispatch bookkeeping.
             Event::Other { name, .. }
                 if crate::ticket_state::values::is_wip(name)
+                    || matches!(
+                        name.as_str(),
+                        "check_machine.reserved" | "check_machine.usage"
+                    )
                     || name == crate::ticket_state::values::BUILD_CLEARED
                     || name == crate::ticket_state::values::LANE_OVER_CAP
                     || crate::ticket_state::values::is_review_note(name)
@@ -422,6 +410,10 @@ impl EventState {
             }
             Event::Other { name, .. }
                 if crate::ticket_state::values::is_wip(name)
+                    || matches!(
+                        name.as_str(),
+                        "check_machine.reserved" | "check_machine.usage"
+                    )
                     || name == crate::ticket_state::values::BUILD_CLEARED
                     || name == crate::ticket_state::values::LANE_OVER_CAP
                     || crate::ticket_state::values::is_review_note(name)
@@ -882,6 +874,7 @@ impl EventState {
                         facts.ci_fix_verify.get_or_insert_with(|| CiFixVerify {
                             from: before,
                             alone: !waiting,
+                            has_ci_fix: false,
                             fixes: Vec::new(),
                         }).fixes.push((*job, checks));
                         facts.fix_unverified = true;
@@ -1367,15 +1360,16 @@ impl EventState {
                         let checks = failure
                             .map(|failure| [failure.checks, failure.new].concat())
                             .unwrap_or_default();
-                        facts
+                        let verify = facts
                             .ci_fix_verify
                             .get_or_insert_with(|| CiFixVerify {
                                 from: before,
                                 alone: !waiting,
+                                has_ci_fix: false,
                                 fixes: Vec::new(),
-                            })
-                            .fixes
-                            .push((*job, checks));
+                            });
+                        verify.has_ci_fix = true;
+                        verify.fixes.push((*job, checks));
                         facts.fix_unverified = true;
                     }
                     if facts.fix_owed == Some(ParkReason::CiFailed) {
@@ -1476,10 +1470,7 @@ impl EventState {
                     facts.fix_ended(node.as_deref());
                 }
                 Event::FindingEvidence { job, finding, text } => {
-                    match facts.evidence.iter_mut().find(|(of, ..)| of == finding) {
-                        Some(entry) => *entry = (*finding, *job, text.clone()),
-                        None => facts.evidence.push((*finding, *job, text.clone())),
-                    }
+                    facts.set_evidence(*finding, *job, text);
                 }
                 Event::FixEvidence { job, text } => {
                     facts.free_evidence = Some((*job, text.clone()));

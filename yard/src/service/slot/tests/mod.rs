@@ -863,6 +863,81 @@ fn a_take_whose_hold_cannot_be_kept_gives_no_slot_until_it_can() {
     assert_eq!(taken.value["slot"], 1);
 }
 
+/// A held build ask must not slow down as unrelated open work accumulates.
+#[test]
+fn a_held_build_ask_ignores_unrelated_open_tickets() {
+    fn measure(unrelated: usize) -> crate::store::testing::Taken {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (mut store, _) = store();
+        let shared = Shared::new(1);
+        let (id, job) = lane(&store, &config.service.host);
+        for n in 0..unrelated {
+            ticket(&store, &format!("unrelated {n}"), &[]);
+        }
+        shared.slots(&config.service.host).reserve("occupied", None);
+        let counted = crate::store::testing::count_operation(&mut store);
+        let answer = take_run(
+            &config,
+            &store,
+            &shared,
+            id,
+            &job,
+            Some("1-1"),
+            Duration::ZERO,
+            &mut never(),
+        )
+        .unwrap();
+        assert_eq!(answer.value["held"], "full");
+        counted.taken()
+    }
+    let small = measure(20);
+    let large = measure(200);
+    assert_eq!(small.selects, large.selects, "{small:?} vs {large:?}");
+    assert!(large.steps * 5 <= small.steps * 6, "{small:?} vs {large:?}");
+}
+
+/// Ended jobs of the same ticket must not slow a held build ask either.
+#[test]
+fn a_held_build_ask_ignores_ended_jobs() {
+    fn measure(ended: usize) -> crate::store::testing::Taken {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (mut store, _) = store();
+        let shared = Shared::new(1);
+        let (id, job) = lane(&store, &config.service.host);
+        let run = store.start_run(id, &config.service.host).unwrap();
+        for _ in 0..ended {
+            let old = store.new_job(run, id, JobKind::Check).unwrap();
+            store
+                .finish_job(
+                    old.id,
+                    crate::ports::job_runner::JobState::Succeeded,
+                    "",
+                    None,
+                )
+                .unwrap();
+        }
+        shared.slots(&config.service.host).reserve("occupied", None);
+        let counted = crate::store::testing::count_operation(&mut store);
+        let answer = take_run(
+            &config,
+            &store,
+            &shared,
+            id,
+            &job,
+            Some("1-1"),
+            Duration::ZERO,
+            &mut never(),
+        )
+        .unwrap();
+        assert_eq!(answer.value["held"], "full");
+        counted.taken()
+    }
+    let small = measure(20);
+    let large = measure(200);
+    assert_eq!(small.selects, large.selects, "{small:?} vs {large:?}");
+    assert!(large.steps * 5 <= small.steps * 6, "{small:?} vs {large:?}");
+}
+
 #[test]
 fn cache_clear_is_refused_while_a_build_of_the_repo_runs_and_removes_the_cache_after() {
     let root = crate::testing::TempDir::new("slot", "cache-clear");

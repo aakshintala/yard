@@ -68,7 +68,11 @@ fn serve_thread(fake: &Fake, files: &[Value]) {
 
 /// The channel `identities`' shelf, holding `files`.
 fn channel_shelf(fake: &Arc<Fake>, size: (f32, f32), files: &[Value]) -> Runtime<State> {
-    let items: Vec<Value> = files.iter().enumerate().map(|(at, f)| item(at, f)).collect();
+    let items: Vec<Value> = files
+        .iter()
+        .enumerate()
+        .map(|(at, f)| item(at, f))
+        .collect();
     let body = json!({"pinned": [], "tickets": [], "items": items});
     fake.serve("/api/works/identities/shelf", body.to_string());
     let mut rt = runtime(fake, kept(KEPT), size);
@@ -266,17 +270,29 @@ fn it_says_loading_then_that_a_read_failed_and_retry_reads_again() {
         // Nothing serves the text yet, so the read is refused.
         fake.hold_reads("/api/files/70/text");
         press_file(&mut rt, from, &notes);
-        assert!(texts(&rt).contains(&"Loading".to_owned()), "{:?}", texts(&rt));
+        assert!(
+            texts(&rt).contains(&"Loading".to_owned()),
+            "{:?}",
+            texts(&rt)
+        );
         fake.release_reads();
         until(&mut rt, landed);
         frames(&mut rt, 1);
-        assert!(texts(&rt).contains(&"Could not read it".to_owned()), "{:?}", texts(&rt));
+        assert!(
+            texts(&rt).contains(&"Could not read it".to_owned()),
+            "{:?}",
+            texts(&rt)
+        );
         assert!(has(&rt, "file-browser"), "the browser is still offered");
         serve_text(&fake, 70, "read at last");
         rt.click("file-retry");
         until(&mut rt, landed);
         frames(&mut rt, 1);
-        assert!(texts(&rt).contains(&"read at last".to_owned()), "{:?}", texts(&rt));
+        assert!(
+            texts(&rt).contains(&"read at last".to_owned()),
+            "{:?}",
+            texts(&rt)
+        );
         assert!(!has(&rt, "file-retry"));
     }
 }
@@ -288,7 +304,11 @@ fn markdown_holding_raw_html_is_drawn_as_text() {
     serve_text(&fake, 70, said);
     let rt = open_file(&fake, WIDE, From::Post, &file(70, "raw.md", "markdown", 80));
     let all = texts(&rt).join("\n");
-    for tag in ["<b>bold</b>", "<script>alert(1)</script>", "<div>boxed</div>"] {
+    for tag in [
+        "<b>bold</b>",
+        "<script>alert(1)</script>",
+        "<div>boxed</div>",
+    ] {
         assert!(all.contains(tag), "{tag}: {all}");
     }
 }
@@ -296,8 +316,17 @@ fn markdown_holding_raw_html_is_drawn_as_text() {
 #[test]
 fn a_link_in_markdown_opens_and_a_ticket_opens_over_the_file() {
     let fake = Arc::new(Fake::console());
-    serve_text(&fake, 70, "[the notes](https://example.com/notes)\n\nSee t-44.");
-    let mut rt = open_file(&fake, WIDE, From::Post, &file(70, "links.md", "markdown", 80));
+    serve_text(
+        &fake,
+        70,
+        "[the notes](https://example.com/notes)\n\nSee t-44.",
+    );
+    let mut rt = open_file(
+        &fake,
+        WIDE,
+        From::Post,
+        &file(70, "links.md", "markdown", 80),
+    );
     let link = |rt: &Runtime<State>, words: &str| {
         let found = on_screen(rt)
             .into_iter()
@@ -366,7 +395,10 @@ fn the_text_can_be_selected() {
         let mut selected = None;
         rt.update(|_, tx| selected = tx.text_selection().map(|s| s.text.clone()));
         let selected = selected.unwrap_or_else(|| panic!("{kind}: nothing selected"));
-        assert!(!selected.is_empty() && said.starts_with(&selected), "{kind}: {selected:?}");
+        assert!(
+            !selected.is_empty() && said.starts_with(&selected),
+            "{kind}: {selected:?}"
+        );
         // What Copy puts on the clipboard.
         let mut job = rt.begin_selection_copy().expect(kind);
         let SelectionCopyStep::Complete(copied) =

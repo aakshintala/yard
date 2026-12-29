@@ -436,7 +436,7 @@ fn github_tokens_are_removed_by_shape_as_well_as_by_value_from_a_post() {
     let (store, _) = store();
     let store = store
         .with_redactor(Known::new(vec![], None, vec![]))
-        .with_held_tokens(crate::ports::github::live::TokenCache::default());
+        .with_held_tokens(crate::values::tokens::TokenCache::<()>::default());
     let token = format!("ghs_{}", "a1B2".repeat(9));
     let note = store
         .new_post(&post(
@@ -455,12 +455,13 @@ fn github_tokens_are_removed_by_shape_as_well_as_by_value_from_a_post() {
 #[test]
 fn a_github_token_yardd_holds_is_redacted_from_a_post() {
     let (store, _) = store();
-    let tokens = crate::ports::github::live::TokenCache::default();
+    let tokens = crate::values::tokens::TokenCache::<()>::default();
     let held = "ghs_runtimeissued0123456789";
-    tokens.hold(held, Timestamp(i64::MAX / 2));
     let store = store
         .with_redactor(Known::new(vec![], None, vec![]))
-        .with_held_tokens(tokens);
+        .with_held_tokens(tokens.clone());
+    // Mint after storage takes its view: a snapshot would leak this token.
+    tokens.hold(held, Timestamp(i64::MAX / 2));
     let leak = format!("token {held} here");
     let note = store
         .new_post(&post("surveyor", "owner", PostKind::Post, &leak))

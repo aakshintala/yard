@@ -394,6 +394,36 @@ impl Store {
         Ok(Some(serde_json::from_str(&payload)?))
     }
 
+    /// [`crate::dispatcher::placed`] for one ticket, read from the events
+    /// it turns on alone: the dispatcher asks on every tick, so the read may
+    /// not grow with the rest of the ticket's history.
+    pub(crate) fn placed_on(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+        use crate::dispatcher::{HOST_LOST, PLACED, PLACEMENT_MOVED};
+        let mut latest = self.conn.prepare_cached(
+            "SELECT seq, name, payload FROM events INDEXED BY events_ticket_name
+             WHERE ticket_id = ?1 AND name IN (?2, ?3) ORDER BY seq DESC LIMIT 1",
+        )?;
+        let mut rows = latest.query(rusqlite::params![ticket.0, PLACED, PLACEMENT_MOVED])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let seq: i64 = row.get(0)?;
+        let name: String = row.get(1)?;
+        let payload: serde_json::Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
+        let forgotten: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events INDEXED BY events_ticket_name
+             WHERE ticket_id = ?1 AND name = 'parked' AND seq > ?2
+             AND json_extract(payload, '$.reason') = ?3)",
+            rusqlite::params![ticket.0, seq, HOST_LOST],
+            |row| row.get(0),
+        )?;
+        let field = if name == PLACED { "host" } else { "to" };
+        Ok(payload[field]
+            .as_str()
+            .filter(|_| !forgotten)
+            .map(str::to_owned))
+    }
+
     /// The last `most` of a ticket's events, oldest first.
     pub fn last_events(&self, ticket: TicketId, most: usize) -> Result<Vec<EventRow>, StoreError> {
         self.ticket(ticket)?;
@@ -422,13 +452,18 @@ impl Store {
             .collect()
     }
 
-    /// The `seq` of `ticket`'s latest park, unpark, close or reopening, 0
-    /// for none: its place in the build-slot order ends when this changes.
+    /// The `seq` of `ticket`'s latest park, unpark, close, reopening or
+    /// move to another host, 0 for none: its place in the build-slot order
+    /// ends when this changes.
     pub(crate) fn last_stop_change(&self, ticket: TicketId) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
             "SELECT COALESCE(MAX(seq), 0) FROM events WHERE ticket_id = ?1
-             AND name IN ('parked', ?2, 'close.requested', 'ticket.closed', 'ticket.reopened')",
-            rusqlite::params![ticket.0, crate::dispatcher::UNPARKED],
+             AND name IN ('parked', ?2, 'close.requested', 'ticket.closed', 'ticket.reopened', ?3)",
+            rusqlite::params![
+                ticket.0,
+                crate::dispatcher::UNPARKED,
+                crate::dispatcher::PLACEMENT_MOVED
+            ],
             |row| row.get(0),
         )?)
     }
@@ -712,6 +747,7 @@ mod tests {
             "close.requested",
             "ticket.closed",
             "ticket.reopened",
+            "placement.moved",
         ] {
             store.append_event(id, name, &json!({})).unwrap();
             let changed = store.last_stop_change(id).unwrap();

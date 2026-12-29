@@ -258,7 +258,9 @@ pub(in crate::ui) fn dwell(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         return false;
     };
     let placed = c.restore.is_none();
-    let view = c.view.filter(|_| shown && placed && matches!(c.read, Read::Ready));
+    let view = c
+        .view
+        .filter(|_| shown && placed && matches!(c.read, Read::Ready));
     let on_screen: Vec<u64> = c
         .rows
         .iter()

@@ -13,13 +13,17 @@ use crate::ui::State;
 pub(super) fn runs(t: &Ticket, d: &Detail, now: i64, k: &Kit) -> El {
     let quiet = |words: String| text(words).font(k.ty.small).color(k.c.text_muted).wrap();
     let mut out = col().w_full().gap(24.0);
-    let cost = d.spend.as_ref().and_then(|s| Cost::of(s, d.closed_at.is_some()));
+    let cost = d
+        .spend
+        .as_ref()
+        .and_then(|s| Cost::of(s, d.closed_at.is_some()));
     if let Some(c) = &cost {
-        let mut top = col()
-            .key("ticket-cost")
-            .w_full()
-            .gap(2.0)
-            .child(text(c.line.clone()).font(reading(k)).color(k.c.text_base).wrap());
+        let mut top = col().key("ticket-cost").w_full().gap(2.0).child(
+            text(c.line.clone())
+                .font(reading(k))
+                .color(k.c.text_base)
+                .wrap(),
+        );
         if let Some(missing) = &c.missing {
             top = top.child(quiet(missing.clone()));
         }
@@ -32,7 +36,10 @@ pub(super) fn runs(t: &Ticket, d: &Detail, now: i64, k: &Kit) -> El {
     out = out.child(list);
     if let Some(c) = &cost {
         let words = format!("{} ended.", counted(c.ended, "job"));
-        out = out.child(section("ticket-spend", "Spend", None, k).child(text(words).font(k.ty.body).color(k.c.text_base).wrap()));
+        out = out.child(
+            section("ticket-spend", "Spend", None, k)
+                .child(text(words).font(k.ty.body).color(k.c.text_base).wrap()),
+        );
     }
     out
 }
@@ -45,7 +52,11 @@ fn without_session(jobs: u32, checks: Option<u32>) -> Option<String> {
         (0, 0) => return None,
         (_, 0) => counted(checks, "check"),
         (0, _) => counted(jobs, "job"),
-        (_, others) => format!("{} and {}", counted(checks, "check"), counted(others, "other job")),
+        (_, others) => format!(
+            "{} and {}",
+            counted(checks, "check"),
+            counted(others, "other job")
+        ),
     };
     Some(format!("{who} ran without a session"))
 }
@@ -77,8 +88,13 @@ impl Cost {
             (_, _, false) => format!("At least {cost} so far"),
             (_, _, true) => format!("At least {cost}"),
         };
-        let missing = (s.cost_jobs > 0 && none > 0).then(|| format!("{} recorded no cost", counted(none, "job")));
-        Some(Cost { line, missing, ended: s.cost_jobs + none })
+        let missing = (s.cost_jobs > 0 && none > 0)
+            .then(|| format!("{} recorded no cost", counted(none, "job")));
+        Some(Cost {
+            line,
+            missing,
+            ended: s.cost_jobs + none,
+        })
     }
 }
 
@@ -90,7 +106,11 @@ fn sessions(t: &Ticket, now: i64, k: &Kit) -> El {
     if runs.is_empty() {
         return nothing("No sessions yet.", k).key("ticket-sessions");
     }
-    listed("ticket-sessions", runs.iter().map(|r| session(r, now, k)).collect(), k)
+    listed(
+        "ticket-sessions",
+        runs.iter().map(|r| session(r, now, k)).collect(),
+        k,
+    )
 }
 
 /// One run: its kind and how long it took, over a quiet line of where, what and how much. A value
@@ -107,23 +127,38 @@ fn session(r: &Run, now: i64, k: &Kit) -> El {
         _ => None,
     };
     let cost = r.cost_usd.map(|c| format!("${c:.2}"));
-    let detail: Vec<String> = [ended, r.host.clone(), r.model.clone(), cost, r.started_at.map(crate::ui::when)]
+    let detail: Vec<String> = [
+        ended,
+        r.host.clone(),
+        r.model.clone(),
+        cost,
+        r.started_at.map(crate::ui::when),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let said: Vec<String> = [Some(name.clone()), took.clone()]
         .into_iter()
         .flatten()
+        .chain(detail.iter().cloned())
         .collect();
-    let said: Vec<String> = [Some(name.clone()), took.clone()].into_iter().flatten().chain(detail.iter().cloned()).collect();
-    let mut first = row()
-        .w_full()
-        .flex_wrap()
-        .gap(8.0)
-        .center_y()
-        .child(text(name).font(k.ty.ui_medium).color(k.c.text_base).grow(1.0));
+    let mut first = row().w_full().flex_wrap().gap(8.0).center_y().child(
+        text(name)
+            .font(k.ty.ui_medium)
+            .color(k.c.text_base)
+            .grow(1.0),
+    );
     if let Some(took) = took {
         first = first.child(text(took).font(k.ty.ui).color(k.c.text_base));
     }
     let mut lines = col().grow(1.0).min_w(0.0).gap(2.0).child(first);
     if !detail.is_empty() {
-        lines = lines.child(text(detail.join(" · ")).font(k.ty.small).color(k.c.text_muted).wrap());
+        lines = lines.child(
+            text(detail.join(" · "))
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap(),
+        );
     }
     let run = r.id;
     row()
@@ -136,13 +171,20 @@ fn session(r: &Run, now: i64, k: &Kit) -> El {
         .label(said.join(", "))
         .on_press(move |st: &mut State| crate::ui::session::open(st, run, None))
         .child(lines)
-        .child(crate::ui::icons::mark(&crate::ui::icons::OPENS, crate::ui::icons::GLYPH, k.c.text_faint))
+        .child(crate::ui::icons::mark(
+            &crate::ui::icons::OPENS,
+            crate::ui::icons::GLYPH,
+            k.c.text_faint,
+        ))
 }
 
 /// How long a run took: "9 min", or "Running · 9 min" while it goes. None when yard has no end
 /// for a run whose job is over.
 pub(super) fn took(r: &Run, now: i64) -> Option<String> {
-    let since = |end: i64| r.started_at.map(|at| crate::ui::system_page::span(end - at));
+    let since = |end: i64| {
+        r.started_at
+            .map(|at| crate::ui::system_page::span(end - at))
+    };
     match (r.ended_at, &r.outcome) {
         (Some(end), _) => since(end),
         (None, Some(_)) => None,

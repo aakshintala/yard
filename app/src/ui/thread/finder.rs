@@ -3,8 +3,8 @@
 //! (console-api.md, What is searched and how), over the thread's posts and title. A thread
 //! opened from search opens it with the search's words in the field.
 
-use rune::{El, LiveRegion, TextEdit, Tx, col, el, row, text};
 use crate::ui::icons::{CLOSE, DOWN, UP, glyph};
+use rune::{El, LiveRegion, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, Kit, TextInput};
 
 use super::{Thread, find, refresh, show, title_hit};
@@ -167,7 +167,11 @@ pub(super) fn bar(t: &Thread, k: &Kit) -> Option<El> {
         "Couldn't search".to_owned()
     } else if f.matches.is_empty() {
         // A hit on the title alone: no post to step to (D-317-3).
-        if title_hit(t) { "Matched the title".to_owned() } else { "No matches".to_owned() }
+        if title_hit(t) {
+            "Matched the title".to_owned()
+        } else {
+            "No matches".to_owned()
+        }
     } else {
         format!("{} of {}", f.at + 1, f.matches.len())
     };
@@ -181,7 +185,8 @@ pub(super) fn bar(t: &Thread, k: &Kit) -> Option<El> {
             .build(k)
             .key(key.to_owned())
     };
-    let input = TextInput::new(&f.field).selection_color(crate::ui::theme::selection(k))
+    let input = TextInput::new(&f.field)
+        .selection_color(crate::ui::theme::selection(k))
         .label("Find in thread")
         .placeholder("Find in thread")
         .width(None)
@@ -267,7 +272,10 @@ mod tests {
 
     /// Whether the focused element is inside the one keyed `key`.
     fn focused_in(rt: &Runtime<State>, key: &str) -> bool {
-        let path = crate::ui_tests::on_screen(rt).into_iter().find(|e| e.focused).map(|e| e.path);
+        let path = crate::ui_tests::on_screen(rt)
+            .into_iter()
+            .find(|e| e.focused)
+            .map(|e| e.path);
         path.is_some_and(|p| p.contains(key))
     }
 
@@ -303,7 +311,11 @@ mod tests {
             let [x, _, w, _] = rect(&rt, key);
             assert!(w > 40.0 && x + w <= PHONE.0, "{key} is on screen");
         }
-        for (key, name) in [("find-previous", "Previous"), ("find-next", "Next"), ("find-close", "Close")] {
+        for (key, name) in [
+            ("find-previous", "Previous"),
+            ("find-next", "Next"),
+            ("find-close", "Close"),
+        ] {
             crate::ui::icons::assert_glyph(&rt, key, name);
         }
         assert!(focused_in(&rt, "find-field"));
@@ -313,7 +325,8 @@ mod tests {
         }
         press(&mut rt, Key::Enter);
         until(&mut rt, |st| {
-            settled(st) && matches!(st.top(), Screen::Thread(t) if t.find.as_ref().is_some_and(|f| !f.matches.is_empty()))
+            settled(st)
+                && matches!(st.top(), Screen::Thread(t) if t.find.as_ref().is_some_and(|f| !f.matches.is_empty()))
         });
         assert_eq!(count(&rt), "1 of 4");
         press(&mut rt, Key::Enter);
@@ -338,12 +351,16 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(count(&rt), "Find is limited to 200 bytes");
         assert_eq!(read(&mut rt, |st| st.attempt), before);
-        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if !t.reading)));
+        assert!(read(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Thread(t) if !t.reading)
+        ));
     }
 
     #[test]
     fn a_thread_opened_from_search_holds_its_words_in_the_field() {
-        let mut rt = opened(|st| thread::open_found(st, KEPT.into(), 30, "Title".into(), "the box"));
+        let mut rt =
+            opened(|st| thread::open_found(st, KEPT.into(), 30, "Title".into(), "the box"));
         assert_eq!(field_text(&mut rt), "the box");
         assert_eq!(count(&rt), "1 of 4");
     }
@@ -373,7 +390,8 @@ mod tests {
 
     /// The bar's search has answered: its words' posts are found, or it failed.
     fn answered(st: &State) -> bool {
-        settled(st) && matches!(st.top(), Screen::Thread(t) if t.find.as_ref().is_some_and(|f| !f.pending))
+        settled(st)
+            && matches!(st.top(), Screen::Thread(t) if t.find.as_ref().is_some_and(|f| !f.pending))
     }
 
     fn draft_text(rt: &mut Runtime<State>) -> String {
@@ -399,14 +417,21 @@ mod tests {
             press(&mut rt, Key::Text(c.to_string()));
         }
         press(&mut rt, Key::Enter);
-        until(&mut rt, |st| answered(st) && matches!(st.top(), Screen::Thread(t) if t.find.as_ref().is_some_and(|f| !f.matches.is_empty())));
+        until(&mut rt, |st| {
+            answered(st)
+                && matches!(st.top(), Screen::Thread(t) if t.find.as_ref().is_some_and(|f| !f.matches.is_empty()))
+        });
         assert_eq!(count(&rt), "1 of 4");
         press(&mut rt, Key::Enter);
         assert_eq!(count(&rt), "2 of 4");
         crate::ui_tests::tap(&mut rt, "find-close");
         assert!(!has(&rt, "find-bar"));
         assert!(has(&rt, "reply"), "the reply is back after Close");
-        assert_eq!(draft_text(&mut rt), "half a reply", "the unsent reply is kept");
+        assert_eq!(
+            draft_text(&mut rt),
+            "half a reply",
+            "the unsent reply is kept"
+        );
     }
 
     #[test]
@@ -433,10 +458,16 @@ mod tests {
         assert_eq!(count(&rt), "Couldn't search");
         assert!(has(&rt, "find-retry"));
         assert!(has(&rt, "find-previous"), "the bar stays");
-        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, Read::Ready(_)))));
+        assert!(read(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, Read::Ready(_)))
+        ));
         fake.fail_reads("/api/topics/30?q=", None);
         crate::ui_tests::tap(&mut rt, "find-retry");
-        until(&mut rt, |st| answered(st) && matches!(st.top(), Screen::Thread(t) if t.find.as_ref().is_some_and(|f| !f.matches.is_empty())));
+        until(&mut rt, |st| {
+            answered(st)
+                && matches!(st.top(), Screen::Thread(t) if t.find.as_ref().is_some_and(|f| !f.matches.is_empty()))
+        });
         assert_eq!(count(&rt), "1 of 4");
         assert!(!has(&rt, "find-retry"));
     }
@@ -449,17 +480,28 @@ mod tests {
         fake.fail_reads("/api/topics/30?q=the", Some(500));
         search(&mut rt, "the");
         rt.frame(1.0 / 60.0);
-        assert_eq!(count(&rt), "Finding", "neither an error nor No matches while it is on its way");
+        assert_eq!(
+            count(&rt),
+            "Finding",
+            "neither an error nor No matches while it is on its way"
+        );
         search(&mut rt, "box");
         until(&mut rt, answered);
         let before = count(&rt);
-        assert!(!before.is_empty() && before != "Couldn't search", "box finds: {before}");
+        assert!(
+            !before.is_empty() && before != "Couldn't search",
+            "box finds: {before}"
+        );
         let landed_before = read(&mut rt, |st| st.ran);
         fake.release_reads();
         // The held read goes on to fail, and its answer lands: it is dropped by its sequence.
         until(&mut rt, |st| st.ran > landed_before);
         assert_eq!(fake.blocked(), 0);
-        assert_eq!(count(&rt), before, "the late failure for the old words changes nothing");
+        assert_eq!(
+            count(&rt),
+            before,
+            "the late failure for the old words changes nothing"
+        );
         assert!(!has(&rt, "find-retry"));
     }
 
@@ -487,13 +529,23 @@ mod tests {
         edit_while_the_search_is_held(&fake, &mut rt);
         assert_eq!(fake.blocked(), 0);
         assert!(
-            read(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.find.as_ref().is_some_and(|f| f.matches.is_empty()))),
+            read(
+                &mut rt,
+                |st| matches!(st.top(), Screen::Thread(t) if t.find.as_ref().is_some_and(|f| f.matches.is_empty()))
+            ),
             "the answer for the old words must not mark the posts"
         );
         assert!(!has(&rt, "find-retry"));
         press(&mut rt, Key::Enter);
-        until(&mut rt, |st| answered(st) && matches!(st.top(), Screen::Thread(t) if t.find.as_ref().is_some_and(|f| !f.matches.is_empty())));
-        assert!(count(&rt).starts_with("1 of "), "box finds its posts: {}", count(&rt));
+        until(&mut rt, |st| {
+            answered(st)
+                && matches!(st.top(), Screen::Thread(t) if t.find.as_ref().is_some_and(|f| !f.matches.is_empty()))
+        });
+        assert!(
+            count(&rt).starts_with("1 of "),
+            "box finds its posts: {}",
+            count(&rt)
+        );
     }
 
     #[test]
@@ -503,7 +555,11 @@ mod tests {
         fake.fail_reads("/api/topics/30?q=the", Some(500));
         edit_while_the_search_is_held(&fake, &mut rt);
         assert_eq!(fake.blocked(), 0);
-        assert_ne!(count(&rt), "Couldn't search", "the failure for the old words is not the bar's");
+        assert_ne!(
+            count(&rt),
+            "Couldn't search",
+            "the failure for the old words is not the bar's"
+        );
         assert!(!has(&rt, "find-retry"));
     }
 

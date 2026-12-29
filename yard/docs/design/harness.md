@@ -95,6 +95,48 @@ Two guards live in `delegate` or read what it sets. Yard carries both, so a job 
 
 A cost of copying: a fix made in `delegate` after a harness was copied does not reach the copy. Each harness's ticket compares the copy with `delegate`'s source of that day and lists what it took.
 
+### A job's environment
+
+A harness process yard starts, and the model job's supervisor that starts it,
+begins with an empty environment and is given a
+named list (access-audit finding F12). `harness/src/env.rs` holds the lists, one per
+harness, and is the only place that does:
+
+| What | Names |
+| --- | --- |
+| System basics | `PATH`, `HOME`, `USER`, `SHELL`, `LANG`, `LC_*`, `TZ`, `TERM`, `TMPDIR`, `XDG_*` |
+| Set by yard | its `YARD_*` names (each one listed, no prefix), `DELEGATE_JOB_ID`, `DELEGATE_JOB_CHAIN`, `PYTHONDONTWRITEBYTECODE`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`, `GIT_ALLOW_PROTOCOL`, `GIT_TERMINAL_PROMPT`, `GIT_OPTIONAL_LOCKS`, and every name in `YARD_SET_ENV` |
+| Build settings | `RUSTC`, `RUSTFLAGS`, `RUSTDOCFLAGS`, `CC`, `CXX`, `SDKROOT`, `DEVELOPER_DIR`, `MACOSX_DEPLOYMENT_TARGET`; `CARGO_*`, `RUSTUP_*`, `RUSTC_*`, `RUST_*`, `SCCACHE_*`, `NEXTEST_*`, except a name holding `TOKEN`, `SECRET`, `PASSWORD` or `ACCESS_KEY` |
+| Proxy and certificates | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY` (and lower case), `SSL_CERT_FILE`, `SSL_CERT_DIR`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO` |
+| Claude Code sign-in | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR` |
+| Antigravity sign-in | `GEMINI_API_KEY` |
+| Grok Build sign-in | none: a file under `HOME`. `XAI_API_KEY` is never passed |
+
+The supervisor is given its harness's list and `FIBER_HOME`, which it reads to
+find the hub. The runner passes it the names it left out in
+`YARD_DROPPED_ENV`, so the job's log names them too.
+
+`YARD_SET_ENV` is how the runner names what it set on the job's supervisor:
+git settings, the order's own variables, a repo's `check_env` entries and a
+tool's skills. The values a launch sets directly (`Spec::env`) always pass.
+`yard find` uses Claude Code's list, without `YARD_JOB` and
+`YARD_ACTIVATION`.
+
+Fiber is different: yard starts no process for a session, and the hub builds
+the session's environment and signs it in. Yard sends only the short list
+`FIBER_SESSION`, so there is no Fiber sign-in variable. What the hub adds from
+its own environment, yard neither limits nor tests.
+
+The job's `stderr` log names what was left out, never a value. `yard find` and
+the `--version` call start the same way and log nothing. `yard find` is not a
+job's supervisor, so it does not honour `YARD_SET_ENV`. Check jobs have their own rule and use
+none of this.
+
+**To add a name:** add it to the list in `harness/src/env.rs` it belongs to
+(`COMMON` for every process harness, a harness's `*_SIGN_IN` for one,
+`FIBER_SESSION` for Fiber) and to the table above. A name one repo's jobs need
+goes in that repo's `check_env` instead.
+
 ### What the layer gives the runner
 
 One interface for every harness. A harness is named in config and chosen by the model's entry.
@@ -320,7 +362,7 @@ Store: `session_runs` (`id`, `session_id`, `job`, `ticket`, `role`, `kind`, `sid
 Commands, for a role or the owner, and for a job within the rule above:
 
 - `yard session list [--ticket <id>] [--role <r>] [--since <n>h|d]`: one line per run.
-- `yard session show <run> [--from <n>] [--kind told|said|tool|permission|reviewer_usage]`: its events. `<run>` is a run's id as `session list` prints it, or a job's key (`t-<n>-...`), which shows that job's run (a job has one: `session_runs.job` is unique).
+- `yard session show <run> [--from <n>] [--kind told|said|tool|permission|reviewer_usage]`: its events. `<run>` is a run's id as `session list` prints it, or a job's key (`t-<n>-...`), which shows that job's run (a job has one: `session_runs.job` is unique). A number no session run has but a job does shows that job's run (a pipeline run's id does not count); a job with no session log is refused, and a check or build job's refusal names `yard job log <number>`.
 - `yard session search <words> [--ticket <id>] [--role <r>] [--since <n>h|d]`: full-text search, newest first, 50 rows unless `--limit`, each with the run, the event's number and a snippet.
 
 `yard query` gives the two tables for a role's or the owner's token, through a view that applies the exception above.
@@ -562,7 +604,7 @@ Config load checks every role that can activate, against **every** model its `mo
 - The setting that names a role's account is t-1729's. The message uses its name once it exists.
 - An install with no `[harness.claude]` loads. Nothing else may ask for a Claude login.
 
-**Built (t-1818):** Config load checks every model in an activating role's model steps (`model`, `wake_models` and `owner_threads`), and `yard doctor` prints the same refusal. `auto_mode_rules` is required only when such a role can reach Claude Code. For each tool a role reaches, the doctor asks the role's own runner, else this host's runner, else looks itself, whether the program is there and signed in, with `claude auth status` or `agy login --status`; Fiber and Grok have no way to ask, so their login is reported as unknown. Today only Claude Code can start clean and take the job's environment, so config refuses a role that reaches any other tool. No role runs on a tool without a reviewer until those role launches are built (t-1731).
+**Built (t-1818):** Config load checks every model in an activating role's model steps (`model`, `wake_models` and `owner_threads`), and `yard doctor` prints the same refusal. `auto_mode_rules` is required only when such a role can reach Claude Code. For each tool a role reaches, the doctor asks the role's own runner, else this host's runner. With neither, it identifies the running `yardd`'s user from its socket's peer credentials: if that is the doctor's user, it looks locally and fails for a missing program or login; if the user differs or cannot be determined, the tool is unknown and the line says why without failing. It checks login with `claude auth status` or `agy login --status`; Fiber and Grok have no way to ask, so their login is reported as unknown. Today only Claude Code can start clean and take the job's environment, so config refuses a role that reaches any other tool. No role runs on a tool without a reviewer until those role launches are built (t-1731).
 
 ### When a tool updates
 

@@ -242,7 +242,7 @@ fn section<'a>(body: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// Whether the body has a `## <name>` heading, with text under it or not.
-fn has_heading(body: &str, name: &str) -> bool {
+pub(super) fn has_heading(body: &str, name: &str) -> bool {
     body.lines().any(|line| {
         (line.trim_end().strip_prefix("## "))
             .is_some_and(|heading| heading.trim().eq_ignore_ascii_case(name))
@@ -254,7 +254,7 @@ fn nonempty(text: &str) -> Option<&str> {
 }
 
 /// The body before its `## Done when` heading; all of it when it has none.
-fn before_done_when(body: &str) -> &str {
+pub(super) fn before_done_when(body: &str) -> &str {
     let mut offset = 0;
     for line in body.split_inclusive('\n') {
         let heading = line.trim_end().strip_prefix("## ").map(str::trim);

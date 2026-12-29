@@ -23,17 +23,19 @@ mod count;
 mod main_green;
 mod reminders;
 mod run_ended;
+mod shipped;
 mod time;
 mod trigger;
 
 pub use ci_ended::CiEnd;
+pub use shipped::{ReleaseTarget, ReleaseWait};
 pub use time::{
     age_words, days_from_civil, format_at, format_stamp, parse_at, parse_day, parse_stamp,
     stamp_before,
 };
 pub(super) use time::{civil_from_days, file_stamp, parse_file_stamp};
 use trigger::Repeating;
-pub use trigger::{CommitmentState, Trigger};
+pub use trigger::{CommitmentState, Counts, Trigger};
 
 use super::posts::check_sender;
 use super::{
@@ -57,6 +59,7 @@ pub const TRIGGER_FORMS: &str = "ticket:<id>:closed, ticket:<id>:merged, \
      post:<kind>:<ticket>, topic:<id>:closed, live:<ticket>, job:<id>:ended, \
      ticket:<id>:job_ended, ticket:<id>:ci_ended, main:<owner>/<name>:green:<sha>, \
      run:<owner>/<name>:<run id>:ended, \
+     release:<ticket>, release:<ticket>:prerelease, release:<ticket>:nightly, \
      host:<name>:free, deploy:done, at:<YYYY-MM-DDTHH:MM>[Z], \
      in:<n>m, in:<n>h, in:<n>d";
 
@@ -316,9 +319,10 @@ impl Store {
         if let Some(why) = self.removed_role(role)? {
             return Err(StoreError::Board(why));
         }
-        // A ticket is live after it closes: `live:` checks its own.
+        // A ticket is live and released after it closes: `live:` and
+        // `release:` check their own.
         if let Some(id) = trigger.ticket()
-            && !matches!(trigger, Trigger::Live(_))
+            && !matches!(trigger, Trigger::Live(_) | Trigger::Released { .. })
         {
             let ticket = self.ticket(id)?;
             if ticket.state == TicketState::Closed {
@@ -857,6 +861,11 @@ impl Store {
             if matches!(trigger, Ok(Trigger::Live(_))) && self.merged(ticket)? {
                 continue;
             }
+            // A release comes after the close; one closed unmerged is told
+            // by the dispatcher's next read (`shipped.rs`).
+            if matches!(trigger, Ok(Trigger::Released { .. })) {
+                continue;
+            }
             let closed = matches!(trigger, Ok(Trigger::Closed(_)));
             if keep_closed && closed {
                 continue;
@@ -970,7 +979,59 @@ impl Store {
             return Ok(None);
         }
         let at = self.now();
-        let post = self.insert_post(Post {
+        let post = self.post_due(commitment, matched, about, at)?;
+        let state = match commitment.repeat {
+            true => CommitmentState::Open,
+            false => CommitmentState::Fired,
+        };
+        let next = match (commitment.repeat, Repeating::parse(&commitment.trigger)) {
+            (true, Ok(Repeating::Every(every))) => commitment.fire_at.map(|due| {
+                // The next time on the add time's grid after now: a tick
+                // that comes late, after a restart, fires once.
+                due.0 + every * ((at.0 - due.0).max(0) / every + 1)
+            }),
+            _ => commitment.fire_at.map(|due| due.0),
+        };
+        self.conn.execute(
+            "UPDATE commitments SET state = ?2, fired_at = ?3, fired_post = ?4,
+                 fires = fires + 1, fire_at = ?5
+             WHERE id = ?1",
+            params![commitment.id, text_of(state)?, at.0, post.id, next],
+        )?;
+        // A match of a repeating trigger is its own subject: the activation
+        // keeps that match and its ticket, and a second match does not fold
+        // into the first. An `every:` fire has no match, so its fires fold.
+        // A repeating `count:` fire is a match too: each keeps its number.
+        let matches = matches!(
+            Repeating::parse(&commitment.trigger),
+            Ok(Repeating::Wake(_))
+        ) || commitment.query.is_some();
+        let subject = match commitment.repeat && matches {
+            true => Subject {
+                kind: SubjectKind::Due,
+                id: Some(post.id),
+                wake: Some(Wake::Fire),
+            },
+            false => Subject::of(SubjectKind::Due, Some(commitment.id)),
+        };
+        // A reminder waits for the role's next sweep, unless it is urgent.
+        let match_post = (subject.wake == Some(Wake::Fire)).then_some(post.id);
+        if wake && !self.wait_for_sweep(commitment.id, match_post, at)? {
+            self.activate_on_fire(&commitment.role, subject, post.ticket)?;
+        }
+        Ok(Some(post))
+    }
+
+    /// Write the `due` post of `commitment` at `at`, changing nothing of the
+    /// commitment itself.
+    fn post_due(
+        &self,
+        commitment: &Commitment,
+        matched: &str,
+        about: Option<TicketId>,
+        at: Timestamp,
+    ) -> Result<Post, StoreError> {
+        self.insert_post(Post {
             id: 0,
             at,
             sender: YARDD.to_string(),
@@ -1004,42 +1065,7 @@ impl Store {
             turn: true,
             revision: 1,
             edited: false,
-        })?;
-        let state = match commitment.repeat {
-            true => CommitmentState::Open,
-            false => CommitmentState::Fired,
-        };
-        let next = match (commitment.repeat, Repeating::parse(&commitment.trigger)) {
-            (true, Ok(Repeating::Every(every))) => commitment.fire_at.map(|due| {
-                // The next time on the add time's grid after now: a tick
-                // that comes late, after a restart, fires once.
-                due.0 + every * ((at.0 - due.0).max(0) / every + 1)
-            }),
-            _ => commitment.fire_at.map(|due| due.0),
-        };
-        self.conn.execute(
-            "UPDATE commitments SET state = ?2, fired_at = ?3, fired_post = ?4,
-                 fires = fires + 1, fire_at = ?5
-             WHERE id = ?1",
-            params![commitment.id, text_of(state)?, at.0, post.id, next],
-        )?;
-        // A match of a repeating trigger is its own subject: the activation
-        // keeps that match and its ticket, and a second match does not fold
-        // into the first. An `every:` fire has no match, so its fires fold.
-        let subject = match (commitment.repeat, Repeating::parse(&commitment.trigger)) {
-            (true, Ok(Repeating::Wake(_))) => Subject {
-                kind: SubjectKind::Due,
-                id: Some(post.id),
-                wake: Some(Wake::Fire),
-            },
-            _ => Subject::of(SubjectKind::Due, Some(commitment.id)),
-        };
-        // A reminder waits for the role's next sweep, unless it is urgent.
-        let match_post = (subject.wake == Some(Wake::Fire)).then_some(post.id);
-        if wake && !self.wait_for_sweep(commitment.id, match_post, at)? {
-            self.activate_on_fire(&commitment.role, subject, post.ticket)?;
-        }
-        Ok(Some(post))
+        })
     }
 }
 

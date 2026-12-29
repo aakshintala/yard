@@ -1,5 +1,6 @@
 //! [`Git`] for [`LiveGit`].
 
+use super::renumber::{RenumberFile, RenumberJournal};
 use super::*;
 
 /// Publish only a complete, synced guard, without replacing another caller's.
@@ -214,6 +215,9 @@ impl Git for LiveGit {
         let relative = repo_path(repo)?;
         let clone = self.clones.join(&relative);
         let located = self.located(&relative, ticket);
+        if located.path.exists() {
+            self.repair_index(&located.path)?;
+        }
         let local = format!("refs/heads/{}", located.branch);
         {
             let _clone = self.lock_clone(&relative)?;
@@ -317,10 +321,12 @@ impl Git for LiveGit {
                 && self.registered(&clone, path)?)
         };
         if usable(&recorded.path)? {
+            self.repair_index(&recorded.path)?;
             return Ok(Located::Here);
         }
         let located = self.located(&relative, ticket);
         if usable(&located.path)? {
+            self.repair_index(&located.path)?;
             // An earlier call made it, and its pass ended before recording it.
             self.set_credentials(&relative, &clone, &located.path)?;
             let commit = self.head(&located.path)?;
@@ -721,6 +727,30 @@ impl Git for LiveGit {
     ) -> Result<Option<Renumbered>, PortError> {
         let path = &worktree.path;
         let head = self.head(path)?;
+        let journal = self.renumber_record(path)?;
+        if journal.exists() {
+            let record: RenumberJournal =
+                serde_json::from_slice(&fs::read(&journal).map_err(|e| failed(e.to_string()))?)
+                    .map_err(|e| failed(format!("read renumber record: {e}")))?;
+            if head == record.head {
+                self.restore_renumber(path, &record)?;
+                return self.apply_renumber(path, merge, record);
+            }
+            let mut landed = true;
+            for file in &record.files {
+                if self.renumber_blob(path, &format!("{}:{}", head.0, file.path))? != file.planned {
+                    landed = false;
+                    break;
+                }
+            }
+            fs::remove_file(&journal).map_err(|e| failed(e.to_string()))?;
+            if landed {
+                return Ok(Some(Renumbered {
+                    commit: head,
+                    renumbers: record.renumbers,
+                }));
+            }
+        }
         let parents = self.parents(worktree, merge)?;
         let [_, first_main] = &parents[..] else {
             return Ok(None);
@@ -843,33 +873,86 @@ impl Git for LiveGit {
                 renumbers[*index].files.push(moved(file));
             }
         }
-        let apply = || -> Result<(), PortError> {
-            for (file, text, _) in &rewrites {
-                fs::write(path.join(file), text)
-                    .map_err(|error| failed(format!("write {file}: {error}")))?;
-                self.git(path, &["add", "--", file])?;
-            }
-            for (from, to) in &renames {
-                let (from, to) = (format!("{dir}/{from}"), format!("{dir}/{to}"));
-                self.git(path, &["mv", "--", &from, &to])?;
-            }
-            match &head == merge {
-                true => self.git(path, &["commit", "--quiet", "--amend", "--no-edit"])?,
-                false => self.git(path, &["commit", "--quiet", "-m", RENUMBER_MESSAGE])?,
-            };
-            Ok(())
-        };
-        if let Err(error) = apply() {
-            // The worktree was clean: put the merge back as git made it, so
-            // the clash takes today's path and a retry sees no half-made
-            // renumber.
-            let _ = self.run(path, &["reset", "--quiet", "--hard", head.0.as_str()]);
-            return Err(error);
+        let moves: Vec<_> = renames
+            .iter()
+            .map(|(from, to)| (format!("{dir}/{from}"), format!("{dir}/{to}")))
+            .collect();
+        let mut files = std::collections::BTreeMap::new();
+        for (file, text, _) in &rewrites {
+            files.insert(
+                file.clone(),
+                RenumberFile {
+                    path: file.clone(),
+                    original: self.renumber_blob(path, &format!("{}:{file}", head.0))?,
+                    planned: Some(self.renumber_hash(path, text.as_bytes())?),
+                },
+            );
         }
-        Ok(Some(Renumbered {
-            commit: self.head(path)?,
+        let mut leaf_moves = Vec::new();
+        for (from, to) in &moves {
+            // Expand migration directories to leaf paths; recovery never
+            // removes a directory which could contain unrelated work.
+            let listed = self.git(
+                path,
+                &["ls-tree", "-r", "-z", "--name-only", &head.0, "--", from],
+            )?;
+            for old in listed.split('\0').filter(|p| !p.is_empty()) {
+                let new = format!("{to}{}", &old[from.len()..]);
+                let original = self.renumber_blob(path, &format!("{}:{old}", head.0))?;
+                let planned = files
+                    .get(old)
+                    .map(|f| f.planned.clone())
+                    .unwrap_or_else(|| original.clone());
+                files.insert(
+                    old.to_string(),
+                    RenumberFile {
+                        path: old.to_string(),
+                        original,
+                        planned: None,
+                    },
+                );
+                if path.join(&new).exists() {
+                    return Err(failed(format!(
+                        "renumber destination already exists: {new}"
+                    )));
+                }
+                leaf_moves.push((old.to_string(), new.clone()));
+                files.insert(
+                    new.clone(),
+                    RenumberFile {
+                        path: new,
+                        original: None,
+                        planned,
+                    },
+                );
+            }
+        }
+        for file in files.values().filter(|f| f.original.is_some()) {
+            if !fs::symlink_metadata(path.join(&file.path)).is_ok_and(|m| m.is_file()) {
+                return Ok(None);
+            }
+        }
+        let record = RenumberJournal {
+            head,
+            rewrites: rewrites
+                .into_iter()
+                .map(|(file, text, _)| (file, text))
+                .collect(),
+            moves: leaf_moves,
             renumbers,
-        }))
+            files: files.into_values().collect(),
+        };
+        let bytes = serde_json::to_vec(&record).map_err(|e| failed(e.to_string()))?;
+        let temp = journal.with_extension("tmp");
+        {
+            use std::io::Write;
+            let mut file = File::create(&temp).map_err(|e| failed(e.to_string()))?;
+            file.write_all(&bytes)
+                .and_then(|()| file.sync_all())
+                .map_err(|e| failed(e.to_string()))?;
+        }
+        fs::rename(&temp, &journal).map_err(|e| failed(e.to_string()))?;
+        self.apply_renumber(path, merge, record)
     }
 
     fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError> {
@@ -2005,6 +2088,36 @@ impl Git for LiveGit {
         self.delete_remote_ref(&clone, &relative, ticket, "closed", &closed_ref(ticket))
     }
 
+    fn check_saved(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        saved: &CommitSha,
+        branch: &str,
+    ) -> Result<(), PortError> {
+        let relative = repo_path(repo)?;
+        let own = self.located(&relative, ticket).branch;
+        if !self.keeps(repo, &own, saved)? {
+            return Ok(());
+        }
+        let reference = format!("refs/heads/{branch}");
+        let remote = self.git(
+            &self.clones.join(&relative),
+            &["ls-remote", "--heads", REMOTE, &reference],
+        )?;
+        if remote.split_whitespace().next() == Some(saved.0.as_str()) {
+            return Ok(());
+        }
+        // Read the clone, not a lane worktree (which may have been removed).
+        let worktree = Worktree {
+            path: self.clones.join(&relative),
+            branch: own,
+        };
+        let files =
+            self.workflow_files_at(&worktree, saved, Some(&format!("refs/heads/{branch}")))?;
+        super::super::saved_workflow_refusal(ticket, saved, branch, &files.files)
+    }
+
     fn push_saved(
         &self,
         repo: &str,
@@ -2012,15 +2125,13 @@ impl Git for LiveGit {
         saved: &CommitSha,
         branch: &str,
     ) -> Result<bool, PortError> {
+        self.check_saved(repo, ticket, saved, branch)?;
         let relative = repo_path(repo)?;
         let clone = self.clones.join(&relative);
         let _clone = self.lock_clone(&relative)?;
-        let wip = wip_ref(&self.located(&relative, ticket).branch);
-        // A clone does not bring the wip ref: fetch it by name.
-        self.git(
-            &clone,
-            &["fetch", "--quiet", REMOTE, &format!("+{wip}:{wip}")],
-        )?;
+        let own = self.located(&relative, ticket).branch;
+        let kept = self.keeps(repo, &own, saved)?;
+        let wip = wip_ref(&own);
         let reference = format!("refs/heads/{branch}");
         if !self
             .git(&clone, &["ls-remote", "--heads", REMOTE, &reference])?
@@ -2037,6 +2148,17 @@ impl Git for LiveGit {
                 ],
             )?;
             let tip = self.git(&clone, &["rev-parse", &format!("{tracking}^{{commit}}")])?;
+            // Only a remotely saved wip needs fetching. A kept save is
+            // already in this clone and its wip ref may be absent or stale.
+            if tip == saved.0 {
+                return Ok(false);
+            }
+            if !kept {
+                self.git(
+                    &clone,
+                    &["fetch", "--quiet", REMOTE, &format!("+{wip}:{wip}")],
+                )?;
+            }
             let saved_commit =
                 self.git(&clone, &["rev-parse", &format!("{}^{{commit}}", saved.0)])?;
             if tip == saved_commit {
@@ -2078,9 +2200,19 @@ impl Git for LiveGit {
                 self.git(&clone, &["push", "--quiet", &lease, REMOTE, &refspec])?;
                 return Ok(true);
             }
+        } else if !kept {
+            self.git(
+                &clone,
+                &["fetch", "--quiet", REMOTE, &format!("+{wip}:{wip}")],
+            )?;
         }
         // No `+`: a branch that moved on another path refuses the push.
-        let refspec = format!("{}:{reference}", saved.0);
+        let source = if kept {
+            kept_ref(&own)
+        } else {
+            saved.0.clone()
+        };
+        let refspec = format!("{source}:{reference}");
         self.git(&clone, &["push", "--quiet", REMOTE, &refspec])?;
         Ok(true)
     }

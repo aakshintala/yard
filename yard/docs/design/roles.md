@@ -129,7 +129,7 @@ One table per moved role, in `roles.d` (below, "Where a role's table lives"). A 
 | `wake_models` | none | A table, `[roles.<name>.wake_models]`, naming a model by what woke the role: `reminder`, `alert`, `status`, `status_prep`, `post`, `topic`, `wake_on` and `park.<reason>` for any park reason. Each value has the form of `model`, and the first entry it gives at the normal tier is used. Config load refuses an unknown key or park reason, and an entry `model` itself would be refused for. A wake with no entry runs on `model` (section 10, "The model of a session") |
 | `lessons_always_max_bytes` | `8000` | Budget for the rendered `always` lessons, the brief's part 3. Adding an `always` lesson past it is refused |
 | `lessons_matched_max_bytes` | `8000` | Budget for the rendered matched lessons, part 5 |
-| `commitments_cap` | `30` | Open commitments at most |
+| `commitments_cap` | `45` | Open commitments at most |
 | `commitments_max_bytes` | `8000` | Budget for the rendered commitments, part 4 |
 | `subject_max_bytes` | `26000` | Budget for the subject, part 6; at least 8192 for the triage role, whose triage brief keeps `briefs/triage.md` whole and a line for every role, each charter cut to fit (console-api.md (Where a new thread goes)) |
 | `decisions_max_bytes` | `6000` | Budget for decisions, part 7: same-ticket decisions, those on joined tickets, then live `repo` decisions (section 2b) |
@@ -269,11 +269,12 @@ Trigger forms. Each names something `yardd` already records.
 | `main:<owner>/<name>:green:<sha>` | main passing at that commit or a later one on that repo (main passing at a commit, below) |
 | `run:<owner>/<name>:<run id>:ended` | The end of that workflow run (a workflow run ending, below) |
 | `host:<name>:free` | The dispatcher's first tick that finds a lane or build slot free on that host, connected |
+| `release:<ticket>`, `release:<ticket>:prerelease`, `release:<ticket>:nightly` | The first published release of the ticket's repo that contains its merge (below) |
 | `deploy:done` | The start of a `yardd` run on another version than the last run's: a restart onto a new build |
 | `at:<YYYY-MM-DDTHH:MM>`, `at:<YYYY-MM-DDTHH:MMZ>` | That time, on the dispatcher's tick. Without `Z` it is read in the owner's time zone (`[console] time_zone`), with `Z` in UTC; either way it is stored as `at:…Z` and printed in the zone (contracts.md, Printed times). A time skipped when the clocks go forward is refused; one that occurs twice means the first. For a real deadline only, with `--no-event` (below) |
 | `in:<n>m`, `in:<n>h`, `in:<n>d` | Stored as `at:` at add time |
 | `every:<n>h`, `every:<n>d` | Each `n` hours or days from add time (repeating commitments only); at least 1 hour |
-| `count:<n>`, with `--query "<SELECT>"` | The query's number reaching `n` (count commitments, below). Registered and listed; not checked yet |
+| `count:<n>`, with `--query "<SELECT>"` | The query's number reaching `n` (count commitments, below) |
 
 A stop's `--until` (parks.md section 2) and a hold's (move.md) also take three forms that `yard commitment add` refuses: `question:<id>:answered` (the `answer` to that question), `ticket:<id>:unparked` (the next `unparked` on the ticket) and `alert:<id>:resolved` (that alert resolved, by the line that clears it; console-api.md, Alerts a role acts on).
 
@@ -300,14 +301,19 @@ Rules:
 
 #### Count commitments
 
-`yard commitment add --role <r> --when count:<n> --query "<SELECT>" --then <text>` registers a wait for a number to reach `n`, so a role does not start a session to count. This stage stores and lists it (t-2904): no sweep reads it again, so it does not fire or wake anyone yet. Existing triggers are unchanged.
+`yard commitment add --role <r> --when count:<n> --query "<SELECT>" --then <text>` registers a wait for a number to reach `n`, so a role does not start a session to count. `yardd` reads the number itself, with no model (t-2905).
 
 - The SELECT returns one row with one whole number; NULL counts as 0. It reads what `yard query` lets that role read, by the same guard, whoever adds it, on a read-only connection stopped after 1 second.
 - `add` runs it once and prints the number. It refuses: a SELECT that fails, runs past 1 second or does not return one whole number; `n` below 1; `count:` without `--query`, or `--query` with another trigger; `--no-event`, `--on-time`, `--even-if-closed` or `--ticket` with it; a one-time one whose number is already `n` or more, since the role can act now.
-- With `--repeat` it is to fire when the number goes from below `n` to `n` or more, and again only after a check found it below. One added already at `n` is accepted and says it waits for the number to fall first.
+- With `--repeat` it fires when the number goes from below `n` to `n` or more, and again only after a check found it below. One added already at `n` is accepted and says it waits for the number to fall first.
 - A role holds at most 10 open `count:` commitments; the eleventh is refused, naming them. `commitments_cap`, the limit of 10 repeating ones and the daily budget a repeating one needs hold as for others.
 - `yard commitment list` shows the SELECT, the last number and when it was read.
 - `yard park --until`, a hold's `--until` and `wake_on` refuse `count:`.
+- `yardd` checks every open one at each shared-sweep boundary (`sweep_minutes`), or each ten-minute boundary with the shared sweep off. Boundaries missed while it was down are not made up, nor is the one it started in: the next one checks. Checks run one at a time on a thread beside the dispatcher's tick, which stores each result when it next runs. A boundary reached while checks still run is checked once they end.
+- Each check is a `yard count-check` process of its own, so that its end stops a query past its second, one inside a built-in function too. A process that lives 10 seconds is killed, and that is a failed check.
+- A one-time one fires once. A repeating one fires again only after a check found the number below `n`. Both facts are stored, so a restart fires nothing twice. A check below `n` writes no post, job or activation.
+- A check that fails 3 times in a row fires with "count check failed 3 times in a row: <error>" (the error cut at 400 bytes). A one-time one is then `fired`. A repeating one stays open and reports again only after a check has worked and 3 more have failed.
+- A fire is delivered as any other event reminder's: with the shared sweep on it waits for the next boundary, so it is read at one and delivered at the next; with it off it starts the role at once. Each fire of a repeating one is a member of its own. The `due` post's event line is "count is <number>, n is <n>".
 
 #### CI ending on a head
 
@@ -331,6 +337,22 @@ With no head pushed yet the add is accepted, and waits for the first one; it is 
 #### Main passing at a commit
 
 `main:<owner>/<name>:green:<sha>` wakes a role once main has passed at `<sha>` or a later commit of main (t-1581). `<sha>` is 7 to 40 lowercase hex digits. A commit passes when every push run listed on it has finished and each of the repo's `main_checks` (its `required_checks` when that is empty; repos.md section 4) is there and passed. A check that is missing leaves the commit not passed, since its workflow may not have started, so a repo that names a check which never runs on main never passes for this trigger. With both lists empty there is no name to look for, and the checks listed decide. A failed run does not count, so a wait stays open through it and fires on the next pass. On its PR refresh the dispatcher reads main back to `<sha>`, however far main has moved, so a pass while `yardd` was down is still found, and the `due` post's event line says "main passed at <sha>". `yard park --until` and `wake_on` do not take this trigger; a merge hold's `--until` takes it (move.md, Merge holds).
+
+#### A release containing a ticket
+
+`release:<ticket>` wakes a role once, on the first published release of the ticket's repo that contains the ticket's merge (t-2892, P-19977), so a role does not set a timed reminder to look. A release contains a ticket when the release tag's commit has the merge commit as an ancestor, as GitHub's compare of the two says. Which releases count is part of the trigger:
+
+- `release:<ticket>`: full releases only;
+- `release:<ticket>:prerelease`: full releases and pre-releases that are not nightly;
+- `release:<ticket>:nightly`: every published release, nightlies and pre-releases included.
+
+A release is a nightly when its tag contains "nightly", in any case, whether or not GitHub marks it a pre-release. Drafts never count.
+
+A ticket not yet merged is accepted, and nothing is read until it merges. From then on the dispatcher reads the releases on its PR refresh, and no model runs before the fire. Releases are tried in the order they were published, every one of them, however old and however many. `yardd` keeps the commit each tag pointed at when it was found not to contain the merge (table `release_compared`), so a later read compares only new releases and moved tags. The `due` post's event line is "release <tag> of <owner>/<name> contains <ticket>".
+
+A ticket closed without a merge fires the commitment on the next read, saying no release will contain it; this includes one already closed at `add`. A read that fails is tried again on the next refresh, and after 3 failures in a row the role gets one `due` post saying why; the commitment stays open. A rate limit is a failed read like any other.
+
+`add` is refused for an unknown ticket, a repo with no releases, releases that cannot be read, and a ticket already in a release that counts, naming its tag. `yard park --until`, a merge hold's `--until` and `wake_on` do not take this trigger. yardd reads releases with the GitHub access it already has.
 
 #### A workflow run ending
 
@@ -360,7 +382,7 @@ Table `commitments`:
 | `listed_at` | For a `met` one, ms: when an activation whose brief listed it ended cleanly; NULL until then. Table `commitment_listings` (`activation`, `commitment`) holds which activations' briefs listed which |
 | `count_query` | For a `count:` one, its SELECT; NULL on every other, as are the four below |
 | `count_last`, `count_read_at` | The last number read, and when, ms |
-| `count_failures` | Checks failed in a row; 0 while nothing checks |
+| `count_failures` | Checks failed in a row; a check that works sets it to 0 |
 | `count_armed` | 1 when it may fire: the last number was below `n` |
 | `created_at`, `created_by` | Ms; the actor |
 | `activation` | Activation that added it, or NULL |
@@ -758,8 +780,9 @@ be 15 minutes more for each full brief.
 `drop`, an alert or role ask is answered in its own thread with `--reply-to`, a stopped ticket is unparked,
 answered, moved or closed, or left with the reason written on it, and what it decides about a
 ticket is written on that ticket. A stopped ticket is handled for this sweep once its
-current taker writes a `yard note` on it after the current stop began. A note by
-another role or from before that stop does not count; a new stop needs a new note.
+current taker writes a `yard note` on it after the current stop began or, if it
+was moved since, after its latest move. A note by another role or from before
+that stop or move does not count; a new stop needs a new note.
 The ticket stays parked and visible in status and parked lists, and a note is no
 wait for the status note's preparation run (The status note, below). A session is
 never resumed or restarted. After a compaction the part is put back whole.
@@ -1419,7 +1442,7 @@ A session is a role's memory of one subject: one conversation in the harness tha
 
 Table `sessions`: `id`, `role`, `kind` (`ticket`, `topic`, `post`, `dm`, `due`, `improve`, `alerts`; and `lane`, a lane's author session with no role, pipeline.md section 4), `key`, `job` (the harness conversation, or NULL before the first activation), `fixed_hash`, `shown_seq` (the store sequence number the session's last prompt was built at), `shown_event` (the newest ticket event seq the session's last prompt listed, kept as it was by a prompt that lists none; events keep their own sequence, apart from the store's writes), `shown_action` (the newest ticket action seq when the session's last prompt was built; actions too keep their own sequence), `last_ended_at`, `transcript_tokens` and `transcript_estimated` (the session-age rule's size), `compactions`, `reset_at`, `reset_why`. `activations` gains `session_id`. Activations of one session run one at a time (section 5).
 
-- A session's first activation starts a conversation in the harness with the full brief (section 6).
+- A session's first activation starts a conversation in the harness with the full brief (section 6). A fresh brief on a post includes that post and the later posts in its thread, including the owner's words as their own messages, so a restart does not lose a follow-up.
 - Every later activation resumes that conversation when the session-age rule allows it (pipeline.md section 4, "The session-age rule": a different model or harness goes fresh; inside the harness's cache TTL it resumes, whatever its size; past it, only under `[jobs] role_resume_max_tokens` (default 40,000), and over it the activation starts fresh with the earlier activation's final text whole and its ticket's unsettled findings, the brief leaving out the 1,500-byte copy of that text (section 3, "A returning subject")). The limit is a role's own and lower than a lane's `resume_max_tokens`: past the cache's lifetime a resumed session is written again in full, at about twice the input price, and the first paragraph of this section says what that costs. Its prompt is the boundary prompt below.
 - A session starts a new conversation from a full brief only when the harness cannot resume the old one, when its model changed (the role's `model` or a `wake_models` entry was edited, or the session moved up, below), or after `yard session reset <id> --by <role|owner> --why <s>`. Work built in parts, each with its own pull request, is not one session: the ticket is split into one ticket per part, and the original stays open as their tracker, blocked by each of them. Each part then has a session of its own, and the blocker edges put the decisions of the parts that block it first in its headlines. Every slice's first brief also carries every decision recorded on its split parent, marked with the parent's ticket id, just as its own decisions are carried. A decision recorded on the parent after the split reaches every open slice at its next boundary, including a running model job's delivery boundary; the parent need not be a blocker. The full brief carries the returning-subject block (section 3) and, as every brief does, the session's posts in part 6; for a `dm` session part 6 is the newest posts to its budget, since the oldest are the least likely to matter. A failed resume should not show in the reply.
 
@@ -1441,7 +1464,7 @@ The owner's own threads have their own setting ("Owner threads", below). Elsewhe
 
 Always on `model`: a preparation run that includes a refused command, a wake the owner's words bring (below), a decision to ratify, a second-review alert or its late reminder, `improve`, a stand-up, a marked reminder, and a reminder batch (not a part of the shared sweep) holding one.
 
-A part of the shared sweep runs on a `wake_models` entry only when every member's key names the same model, and on `model` otherwise, a missing key included (P-14338). A marked reminder does not count: it leaves a cheaper part for a further one on `model` (section 3, The shared sweep), so one that needs judgement does not raise the cost of the rest.
+A part of the shared sweep runs on a `wake_models` entry only when every member's key names the same model, and on `model` otherwise, a missing key included (P-14338). A role's thread post uses `topic`, or `post` when `topic` is absent, just as it does with the sweep off. A marked reminder does not count: it leaves a cheaper part for a further one on `model` (section 3, The shared sweep), so one that needs judgement does not raise the cost of the rest.
 
 Three rules say when a session moves up and which owner posts count (D-1795-1):
 

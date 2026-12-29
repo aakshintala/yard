@@ -35,6 +35,11 @@ pub(crate) fn execute(
                         .map_err(ConductorError::from)?,
                 )
             })?;
+            conductor::check_release_add::<_, CliError>(
+                env.store,
+                when,
+                &conductor::PortReleases(env.code_host),
+            )?;
         }
     }
     match command {

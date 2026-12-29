@@ -170,6 +170,17 @@ impl PrTemplate {
     /// has no such heading; "" when nothing is under it. A heading inside a
     /// fenced code block is code, not a heading.
     pub fn section_in(&self, body: &str, name: &str) -> Option<String> {
+        self.section_in_order(body, name, false)
+    }
+
+    /// A copied ticket can contain a handoff heading. When its placeholder
+    /// precedes the handoff in the template, the generated section is the
+    /// later matching heading, regardless of edits or redaction of the copy.
+    pub(crate) fn handoff_in(&self, body: &str, name: &str) -> Option<String> {
+        self.section_in_order(body, name, true)
+    }
+
+    fn section_in_order(&self, body: &str, name: &str, handoff: bool) -> Option<String> {
         let blank = |line: &&Vec<Piece>| {
             line.iter()
                 .all(|piece| matches!(piece, Piece::Text(text) if text.trim().is_empty()))
@@ -189,7 +200,16 @@ impl PrTemplate {
         let level = |line: &str| line.len() - line.trim_start_matches('#').len();
         let lines: Vec<&str> = body.lines().map(str::trim_end).collect();
         let code = fenced(&lines);
-        let from = (0..lines.len()).find(|&at| !code[at] && lines[at] == title)? + 1;
+        let matches_title = |&at: &usize| !code[at] && lines[at] == title;
+        let problem_before = handoff
+            && self.lines[..at].iter().flatten().any(
+                |piece| matches!(piece, Piece::Part(index) if PLACEHOLDERS[*index] == "problem"),
+            );
+        let from = if problem_before {
+            (0..lines.len()).rev().find(matches_title)?
+        } else {
+            (0..lines.len()).find(matches_title)?
+        } + 1;
         let to = (from..lines.len())
             .find(|&at| {
                 let found = level(lines[at]);

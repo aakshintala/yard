@@ -1201,6 +1201,132 @@ impl LiveGit {
         }
     }
 
+    /// Check the trailing index checksum, which `ls-files` may not verify.
+    /// Git permits an all-zero checksum when index.skipHash is enabled.
+    fn index_checksum_valid(&self, path: &Path, index: &Path) -> Result<bool, PortError> {
+        let bytes = match fs::read(index) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => {
+                return Err(failed(format!(
+                    "{}: cannot read index: {error}",
+                    path.display()
+                )));
+            }
+        };
+        let format = self.git(path, &["rev-parse", "--show-object-format=storage"])?;
+        let algorithm = match format.as_str() {
+            "sha1" => &ring::digest::SHA1_FOR_LEGACY_USE_ONLY,
+            "sha256" => &ring::digest::SHA256,
+            _ => {
+                return Err(failed(format!(
+                    "{}: unknown Git object format {format}",
+                    path.display()
+                )));
+            }
+        };
+        let Some(split) = bytes.len().checked_sub(algorithm.output_len()) else {
+            return Ok(false);
+        };
+        let (body, checksum) = bytes.split_at(split);
+        // Even when Git omits the checksum, every entry has a fixed stat
+        // block, object id, flags and at least two bytes for its name.
+        // This catches a truncated index whose tail happens to be all zero.
+        let Some(header) = body.get(..12) else {
+            return Ok(false);
+        };
+        let entries = u32::from_be_bytes([header[8], header[9], header[10], header[11]]) as usize;
+        let entry_min = 44 + algorithm.output_len();
+        let Some(minimum) = entries
+            .checked_mul(entry_min)
+            .and_then(|size| size.checked_add(12))
+        else {
+            return Ok(false);
+        };
+        if body.len() < minimum {
+            return Ok(false);
+        }
+        Ok(checksum.iter().all(|byte| *byte == 0)
+            || ring::digest::digest(algorithm, body).as_ref() == checksum)
+    }
+
+    /// Repair a corrupt lane index when Git reports an index format error or
+    /// its checksum does not match. Keep the original under a unique name.
+    pub(super) fn repair_index(&self, path: &Path) -> Result<(), PortError> {
+        let args = ["ls-files", "--stage"];
+        let output = self.run(path, &args)?;
+        let index = self.git(
+            path,
+            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        )?;
+        let index = PathBuf::from(index);
+        if output.success && self.index_checksum_valid(path, &index)? {
+            return Ok(());
+        }
+        let corrupt = [
+            "index file smaller than expected",
+            "index file corrupt",
+            "bad index file",
+            "bad signature",
+            "bad index version",
+            "unknown index entry format",
+        ];
+        if !output.success
+            && !corrupt
+                .iter()
+                .any(|message| output.stderr.contains(message))
+        {
+            return Err(failed(format!(
+                "{}: {}",
+                path.display(),
+                output.failure(&args)
+            )));
+        }
+        let mut n = 0u32;
+        let backup = loop {
+            let backup = index.with_file_name(format!("index.yard-corrupt-{n}"));
+            match fs::hard_link(&index, &backup) {
+                Ok(()) => break backup,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    n = n.checked_add(1).ok_or_else(|| {
+                        failed(format!(
+                            "{}: no index backup name available",
+                            path.display()
+                        ))
+                    })?;
+                }
+                Err(error) => {
+                    return Err(failed(format!(
+                        "{}: cannot preserve index: {error}",
+                        path.display()
+                    )));
+                }
+            }
+        };
+        fs::remove_file(&index).map_err(|error| {
+            failed(format!(
+                "{}: cannot move index aside: {error}",
+                path.display()
+            ))
+        })?;
+        if let Err(error) = self.git(path, &["reset", "--quiet", "HEAD"]) {
+            // Leave the corrupt index in place for the next attempt, too.
+            let _ = fs::remove_file(&index);
+            let _ = fs::hard_link(&backup, &index);
+            return Err(failed(format!(
+                "{}: cannot rebuild index (saved at {}): {error}",
+                path.display(),
+                backup.display()
+            )));
+        }
+        eprintln!(
+            "yard git: rebuilt unreadable index in {}; old index saved at {}",
+            path.display(),
+            backup.display()
+        );
+        Ok(())
+    }
+
     /// [`Git::worktree`], and with `restore` false [`Git::fresh_worktree`]:
     /// the ticket's [`wip_ref`] is then never read, so work a move gave up
     /// does not come back.
@@ -1215,6 +1341,7 @@ impl LiveGit {
         let Worktree { path, branch } = self.located(&relative, ticket);
 
         if path.exists() {
+            self.repair_index(&path)?;
             let current = self.git(&path, &["symbolic-ref", "--short", "HEAD"])?;
             if current != branch {
                 return Err(failed(format!(
@@ -1762,7 +1889,12 @@ impl LiveGit {
         let path = &worktree.path;
         let remote = {
             // The fetch writes the shared `origin/<branch>` ref: queue behind other lanes.
-            let _clone = self.lock_clone_of(worktree)?;
+            // Lane callers use their worktree; handoffs read yardd's clone
+            // directly, even after the lane worktree has gone.
+            let _clone = match path.strip_prefix(&self.clones) {
+                Ok(relative) => self.lock_clone(relative)?,
+                Err(_) => self.lock_clone_of(worktree)?,
+            };
             // Main as it is now: a head that merged a main this clone has not
             // fetched (a lane moved from another host, a merge made by hand)
             // would otherwise be measured against an older base, and the

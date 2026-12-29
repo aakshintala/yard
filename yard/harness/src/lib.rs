@@ -17,6 +17,7 @@
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod env;
 pub mod fiber;
 pub mod grok;
 #[cfg(test)]
@@ -898,7 +899,9 @@ pub fn version(driver: Driver, program: &str) -> Result<String, String> {
         Driver::Grok => &["--no-auto-update"],
         _ => &[],
     };
-    let out = std::process::Command::new(program)
+    let mut command = std::process::Command::new(program);
+    env::clean(driver, &mut command);
+    let out = command
         .args(quiet)
         .arg("--version")
         .stdin(std::process::Stdio::null())

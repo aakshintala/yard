@@ -107,6 +107,7 @@ mod ci_verdict;
 pub use ci_ended::{check_ci_ended_add, end_unwaited_ci};
 pub(crate) use ci_verdict::{Decider, Posted};
 pub use main_green::{MainSince, check_main_green_add, main_since};
+pub use released::{PortReleases, Releases, check_release_add, first_containing};
 pub use run_ended::{check_run_ended_add, run_end_line, run_unreadable_line};
 mod close;
 mod conditions;
@@ -133,6 +134,7 @@ mod pr;
 mod quarantine;
 mod questions;
 mod red_main_brief;
+mod released;
 mod repair;
 mod run_ended;
 mod run_job;
@@ -989,10 +991,16 @@ impl Conductor<'_> {
                                 .map(|()| false),
                         }) {
                         Ok(true) => continue,
-                        Ok(false) => Outcome::Wait {
-                            step: Step::WaitCi,
-                            on: Wait::ChecksPending,
-                        },
+                        Ok(false) => {
+                            // A host check can take minutes. Queue tracking
+                            // must not act on the snapshot from before it.
+                            // A failed refresh says nothing about the checks.
+                            *last_read = self.read_pr(ticket, &facts).ok().flatten();
+                            Outcome::Wait {
+                                step: Step::WaitCi,
+                                on: Wait::ChecksPending,
+                            }
+                        }
                         Err(Halt::Park(report)) => Outcome::Park(report),
                         Err(Halt::Parked(report)) => {
                             return Ok(Report {
