@@ -232,6 +232,101 @@ fn closing_the_app_while_a_reply_or_answer_waits_keeps_its_text_as_a_draft() {
 }
 
 #[test]
+fn reopening_a_waiting_card_cannot_send_it_twice_and_completion_updates_the_new_screen() {
+    for kind in ["form", "answer", "close"] {
+        let fake = Arc::new(Fake::console());
+        if kind == "form" {
+            let mut fixture: serde_json::Value =
+                serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap())
+                    .unwrap();
+            let post = fixture["posts"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|p| p["id"] == 18)
+                .unwrap();
+            post["question"]["options"] = serde_json::json!([]);
+            post["card"] = serde_json::json!({"v":1,"fields":[{"key":"why","type":"text","label":"Note"}],"buttons":[{"id":"go","label":"Send","says":"Send the note","primary":true}],"values":{"why":""}});
+            fake.serve("/api/topics/10", fixture.to_string());
+        }
+        let mut rt = runtime(&fake, kept(KEPT), (390.0, 2400.0));
+        open_thread(&mut rt);
+        let old_uid = read(&mut rt, |st| thread(st).uid());
+        let path = if kind == "close" {
+            "/api/questions/18/close"
+        } else {
+            ANSWER
+        };
+        fake.answer_each(path, &[(409, REFUSED)]);
+        if kind == "form" {
+            type_in(&mut rt, "field-18-why", "Keep this form text");
+            tap(&mut rt, "button-18-go");
+        } else {
+            tap(&mut rt, "add-note-18");
+            type_in(&mut rt, "note-18", "Keep my note");
+            if kind == "answer" {
+                tap(&mut rt, "pick-18-B");
+                tap(&mut rt, "send-answer-18");
+            } else {
+                rt.update(|st, tx| thread::send_close(st, 10, 18, tx));
+            }
+        }
+        pending(&mut rt);
+        rt.update(|st, _| super::back(st));
+        open_thread(&mut rt);
+        assert_ne!(read(&mut rt, |st| thread(st).uid()), old_uid);
+        // Even a second send dispatched directly cannot bypass the pending-write guard.
+        if kind == "form" {
+            tap(&mut rt, "button-18-go");
+        } else {
+            if kind == "answer" {
+                tap(&mut rt, "pick-18-B");
+            }
+            rt.update(|st, tx| {
+                if kind == "answer" {
+                    thread::send_answer(st, 10, tx);
+                } else {
+                    thread::send_close(st, 10, 18, tx);
+                }
+            });
+        }
+        assert!(
+            read(&mut rt, |st| !thread(st).sending
+                && !thread(st).cards.sending),
+            "reopening and pressing again does not start another send"
+        );
+        let reads = read(&mut rt, |st| st.thread_answers);
+        fake.answer_each(path, &[(200, r#"{"ok":true}"#)]);
+        until(&mut rt, |st| {
+            st.updating == 0
+                && !thread(st).sending
+                && !thread(st).cards.sending
+                && thread(st).idle()
+        });
+        assert!(
+            read(&mut rt, |st| st.thread_answers) > reads,
+            "completion refreshes the reopened thread"
+        );
+        if kind == "form" {
+            assert!(read(&mut rt, |st| st
+                .prefs
+                .get::<String>(&cards::forms_key(KEPT, 10))
+                .is_none()));
+            // The fixture still offers the form: its restored field is now blank.
+            tap(&mut rt, "button-18-go");
+            until(&mut rt, |st| !thread(st).cards.sending);
+            assert_eq!(replies(&fake, path).last().unwrap()["values"]["why"], "");
+        } else {
+            assert_eq!(read(&mut rt, |st| thread(st).cards.note(18)), "");
+        }
+        let before = replies(&fake, path).len();
+        rt.frame(60.0);
+        until(&mut rt, |st| thread(st).idle());
+        assert_eq!(replies(&fake, path).len(), before);
+    }
+}
+
+#[test]
 fn a_form_refused_during_an_update_keeps_its_text_after_a_relaunch() {
     let (dir, file, prefs) = draft_file("form");
     let fake = Arc::new(Fake::console());

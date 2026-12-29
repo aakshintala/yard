@@ -321,6 +321,15 @@ fn answer(st: &mut State, id: u64, post: u64, work: Work, done: Done) {
 /// third time.
 fn answer_as(st: &mut State, id: u64, post: u64, work: Work, done: Done, again: bool) {
     let Some(t) = find(st, id) else { return };
+    let origin = t.origin.clone();
+    if st
+        .card_writes
+        .keys()
+        .any(|(o, thread, _)| o == &origin && *thread == id)
+    {
+        return;
+    }
+    let Some(t) = find(st, id) else { return };
     if t.cards.sending {
         return;
     }
@@ -328,11 +337,15 @@ fn answer_as(st: &mut State, id: u64, post: u64, work: Work, done: Done, again: 
     t.cards.begin(post);
     let uid = t.uid();
     let form_key = forms_key(&t.origin, id);
+    let pending = (origin.clone(), id, post);
+    st.card_writes.insert(pending.clone(), String::new());
+    let cleanup = pending.clone();
     let (sent, kept, then) = (Arc::clone(&work), Arc::clone(&work), Arc::clone(&done));
     let started = super::run(
         st,
         move |fetch| sent(fetch),
         move |st, answer, tx| {
+            st.card_writes.remove(&pending);
             if answer.is_ok() {
                 let mut saved = crate::prefs::get::<
                     HashMap<u64, serde_json::Map<String, serde_json::Value>>,
@@ -345,10 +358,11 @@ fn answer_as(st: &mut State, id: u64, post: u64, work: Work, done: Done, again: 
                     st.put(&form_key, &saved);
                 }
             }
-            let Some(t) = find_uid(st, id, uid) else {
+            let Some(t) = find(st, id).filter(|t| t.origin == origin) else {
                 return;
             };
             t.cards.sending = false;
+            t.sending = false;
             match answer {
                 Ok(()) => {
                     t.cards.saved_forms.remove(&post);
@@ -370,9 +384,12 @@ fn answer_as(st: &mut State, id: u64, post: u64, work: Work, done: Done, again: 
             }
         },
     );
-    if !started && let Some(c) = cards(st, id) {
-        c.sending = false;
-        c.errors.insert(post, WriteError::NoAnswer.line());
+    if !started {
+        st.card_writes.remove(&cleanup);
+        if let Some(c) = cards(st, id) {
+            c.sending = false;
+            c.errors.insert(post, WriteError::NoAnswer.line());
+        }
     }
 }
 
@@ -405,6 +422,15 @@ pub(super) fn forms_key(origin: &str, id: u64) -> String {
 }
 
 fn press_button(st: &mut State, id: u64, post: u64, source: String) {
+    let Some(t) = find(st, id) else { return };
+    let origin = t.origin.clone();
+    if st
+        .card_writes
+        .keys()
+        .any(|(o, thread, _)| o == &origin && *thread == id)
+    {
+        return;
+    }
     let Some(t) = find(st, id) else { return };
     let card = match &t.read {
         super::thread::Read::Ready(th) => th
