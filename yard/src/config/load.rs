@@ -143,10 +143,7 @@ fn put(table: &mut toml::Table, path: &[String], value: toml::Value) -> Result<(
     Ok(())
 }
 
-/// The roles whose tokens were once stored under a bare name, with no
-/// `role:` before it: for reading those old rows only. They are not roles
-/// unless `[roles]` names them.
-pub(crate) const BARE_TOKEN_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
+pub(crate) use crate::values::authority::BARE_TOKEN_ROLES;
 
 impl Config {
     /// Render the common and member portions of a shared charter, if configured.

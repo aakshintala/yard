@@ -2,6 +2,22 @@
 
 What the stage 1 modules promise each other. `spec.md` says why; this page says what must not break, and each module's `//!` header says what it holds and what it may be edited for. Change a contract in its own PR, not inside a feature.
 
+## Shared values below storage
+
+`src/values/` owns shared identities, clocks (including the fake), passive
+runner/git/GitHub records, port errors, reference names, role and permission
+vocabulary, job-key parsing, limits and shared protocol constants. These
+modules depend only on each other and external libraries, including in tests;
+they do not import storage, config, adapters or orchestration. Existing paths
+under `types`, `ports`, `config`, `worker`, `dispatcher` and the other former
+owners re-export the same definitions, not copies. Stored and wire shapes,
+error text, reference names and clock behaviour do not change.
+
+Runner request assembly and port traits remain upstairs. Event payloads and
+their remaining closure, redaction and the live token cache are separate slices
+of the store split; this move does not change token handling or enforcement.
+See [store-crate.md](design/store-crate.md).
+
 ## Rental port
 
 The check-machine `Rental` port, its fake and boat.dev adapter live in `src/ports/rental/` (machines.md, Check machines). It exposes service facts and bounded operations without dispatching a check. A label lookup precedes each create; callers serialize creates for a label and must resolve multiple matches. `NoAnswer` on a changing call does not imply failure. Unknown machine and command states are never guessed. Deadlines passed to the port are absolute Unix seconds. Rental keys are read for each request and must not appear in logs or errors.
