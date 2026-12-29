@@ -207,6 +207,7 @@ fn session_env(spec: &Spec) -> Vec<String> {
         "YARD_TOKEN",
         "YARD_WORKTREE",
         "YARD_SLOT_WAITS",
+        "YARD_SLOT_JOB_FILE",
     ]
     .iter()
     .filter_map(|name| spec.env.iter().rev().find(|(k, _)| k == name))

@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::commitments::YARDD;
 use super::posts::{CLOSES, COLUMNS, row_post};
-use super::{EventRow, Post, PostKind, Store, StoreError};
+use super::{EventRow, Job, Post, PostKind, Store, StoreError};
 use crate::ports::job_runner::JobKind;
 use crate::types::{TicketId, Timestamp};
 
@@ -35,23 +35,7 @@ use crate::types::{TicketId, Timestamp};
 /// `park.moved`, an annotation.
 pub const PARK_BUNDLED: &str = "park.bundled";
 
-/// The events the conductor appends after each job's wip save (parks.md
-/// section 3): `{commit, after_job}` or, for [`WIP_FAILED`], `{error,
-/// after_job}`. After every job but a review, behaviour review or verify (whose
-/// strays `worktree.reset` names instead; the stop and `blocked` parks
-/// included) the conductor pushes the worktree to `refs/yard/wip/<branch>`: the
-/// head when the worktree is clean, else one commit on the head holding its
-/// tracked and untracked files (ignored ones left out), made through a temp
-/// index so the worktree, its index and the branch do not move. Not `job`, so
-/// no step takes it for a job's done record. Like `park.moved`, an annotation:
-/// it neither breaks nor joins a no-progress run. With `kept` true, the
-/// remote refused the push for a workflow edit and the commit is on yardd's
-/// host only, under [`crate::ports::git::kept_ref`].
-pub const WIP_SAVED: &str = "wip.saved";
-/// The save after `after_job` failed with `error`: the job's result stands and
-/// the ticket goes on. Only a lost claim on the append ends the pass.
-/// `kept_error` says why yardd could not keep a refused save either.
-pub const WIP_FAILED: &str = "wip.failed";
+pub use crate::ticket_state::values::{WIP_FAILED, WIP_SAVED};
 
 /// Appended by the conductor when a `workflow_edit` park's head did not reach
 /// yardd's clone (parks.md section 3b, D-816-1): `{commit, branch, error}`. At
@@ -62,23 +46,81 @@ pub const WIP_FAILED: &str = "wip.failed";
 /// an annotation.
 pub const PARKED_SAVE_FAILED: &str = "parked_save.failed";
 
-/// Appended by `yardd` when it deleted a build directory of an idle worktree,
-/// keeping the worktree and branch, one record per directory (repos.md sections
-/// 3 and 5): `bytes`; `why` (`closed`, `park` or `low disk`; a record from
-/// before t-659 may say `parked a day`); `path` (the `park_clean` directory
-/// deleted, relative to the worktree; null when the clear deleted none; absent
-/// before t-659); `left` (how many listed paths the clear left whole; absent
-/// when none). Like `park.moved`, an annotation: it neither breaks nor joins a
-/// no-progress run.
-pub const BUILD_CLEARED: &str = "build.cleared";
+pub use crate::ticket_state::values::BUILD_CLEARED;
 
 /// A role's approval of a head for merge (`yard approve`): it is no act of
 /// the ticket, so it leaves a park the last record.
 pub(crate) const SECOND_REVIEW_APPROVED: &str = "second_review.approved";
 
-/// Whether `name` is a wip save's event.
-pub fn is_wip(name: &str) -> bool {
-    name == WIP_SAVED || name == WIP_FAILED
+pub use crate::ticket_state::values::is_wip;
+
+/// What a record says of where a ticket's work was last saved.
+struct SaveRecord<'a> {
+    /// A review or verify saves nothing: what it left is discarded, not
+    /// work (pipeline.md, D-640-1).
+    reviewers: Vec<i64>,
+    /// The last other job that ran.
+    last_job: Option<i64>,
+    /// An earlier move gave the saved work up and no job has ended since.
+    given_up: bool,
+    /// The newest record of where the work stands: a wip save's event, or a
+    /// move that gave the unsaved work up and named its own start point (a
+    /// stale save, or `none`). A save after a reviewer, in a record from
+    /// before, is passed over.
+    last_wip: Option<&'a EventRow>,
+}
+
+fn after_one_of(event: &EventRow, reviewers: &[i64]) -> bool {
+    event.payload["after_job"]
+        .as_i64()
+        .is_some_and(|after| reviewers.contains(&after))
+}
+
+fn save_record<'a>(jobs: &[Job], events: &'a [EventRow]) -> SaveRecord<'a> {
+    let reviewers: Vec<i64> = jobs
+        .iter()
+        .filter(|job| crate::conductor::is_reviewer(job.kind))
+        .map(|job| job.id.0)
+        .collect();
+    let last_job = jobs
+        .iter()
+        .filter(|job| job.state.is_some() && !job.never_started())
+        .filter(|job| !reviewers.contains(&job.id.0))
+        .map(|job| job.id.0)
+        .max();
+    // The old `wip.saved` stays void only for the jobs that had ended by the
+    // move: a job that ended since was never given up, so it needs its own
+    // save.
+    let given_up = crate::dispatcher::saved_given_up(events)
+        && events
+            .iter()
+            .rev()
+            .find(|event| event.name == crate::dispatcher::PLACEMENT_MOVED)
+            .and_then(|event| event.payload["after_job"].as_i64())
+            .is_none_or(|after| last_job.is_some_and(|job| job <= after));
+    let last_wip = events.iter().rev().find(|event| {
+        (is_wip(&event.name) && !after_one_of(event, &reviewers))
+            || (event.name == crate::dispatcher::PLACEMENT_MOVED
+                && event.payload["after_job"].is_i64()
+                && event.payload["saved"] != "branch")
+    });
+    SaveRecord {
+        reviewers,
+        last_job,
+        given_up,
+        last_wip,
+    }
+}
+
+/// The save `last_wip` records of the work `job` left, when it has one.
+fn saved_after(last_wip: Option<&EventRow>, job: i64) -> Option<&str> {
+    last_wip
+        .filter(|event| event.payload["after_job"].as_i64() == Some(job))
+        .and_then(|event| match event.name.as_str() {
+            WIP_SAVED => event.payload["commit"].as_str(),
+            WIP_FAILED => None,
+            _ => event.payload["saved"].as_str(),
+        })
 }
 
 /// The last line of a topic the migration opened for a park that was there
@@ -1003,6 +1045,18 @@ impl Store {
             "\nends with: yard unpark {id}, yard answer {id}, yard settle {id}, yard ticket close {id}"
         );
         Ok(body)
+    }
+
+    /// Whether the last job that left work in `ticket`'s worktree has no
+    /// save of it on record: its save failed or never ran. A ticket with no
+    /// such job, or whose move gave the work up, has none unsaved.
+    pub(crate) fn unsaved_work(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        let events = self.events(ticket)?;
+        let record = save_record(&self.jobs(ticket)?, &events);
+        Ok(match record.last_job {
+            Some(job) if !record.given_up => saved_after(record.last_wip, job).is_none(),
+            _ => false,
+        })
     }
 
     /// Whether `ticket` is parked: its last stop has no release after it, and

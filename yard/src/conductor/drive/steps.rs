@@ -119,6 +119,7 @@ impl Conductor<'_> {
             .flatten()
             .filter_map(|file| file.as_str().map(str::to_owned))
             .collect();
+        let files = self.repair_marker_paths(worktree, &merge, &files)?;
         self.git.reset_keep(worktree, &saved)?;
         if !self.git.conflict_markers(worktree, &files)?.is_empty() {
             self.git.reset_keep(worktree, head)?;
@@ -1356,8 +1357,8 @@ impl Conductor<'_> {
             _ => shape.pipeline.group_failure(facts),
         };
         let check_only = failed_check.filter(|_| findings.is_empty());
-        if let Some(failure) = check_only
-            && self.judged_without_fix(ticket, facts, worktree, failure)?
+        if let Some(failure) = failed_check
+            && self.judged_without_fix(ticket, facts, worktree, failure, check_only.is_some())?
         {
             return Ok(());
         }
@@ -1417,10 +1418,13 @@ impl Conductor<'_> {
             None => brief,
         };
         let brief = match failed_check {
-            Some(failure) => match self.host_failure_note(ticket.id, failure)? {
-                Some(note) => format!("{brief}\n\n{note}"),
-                None => brief,
-            },
+            Some(failure) => {
+                let brief = self.with_rerun_first(facts, failure, brief)?;
+                match self.host_failure_note(ticket.id, failure)? {
+                    Some(note) => format!("{brief}\n\n{note}"),
+                    None => brief,
+                }
+            }
             None => brief,
         };
         let round = facts.fixes + 1;
@@ -1526,6 +1530,14 @@ impl Conductor<'_> {
                 node,
             },
         });
+        if let Some(failure) = check_only
+            && let Some(Event::CheckFixed { commit, .. }) = events.last()
+            && *commit == failure.commit
+            && self.passes_unchanged(facts, failure)
+        {
+            let commit = commit.clone();
+            events.push(Event::CheckRerunPassed { job, commit });
+        }
         // Yardd's own CI fix round whose job says the failure is not the
         // change's parks as a fix that failed CI does (D-847-1). The park is
         // written with `fix.done`, so a pass that dies between them cannot
@@ -1605,7 +1617,7 @@ impl Conductor<'_> {
         }
         let diff = match base == &commit {
             _ if ci_alone && findings.is_empty() => format!(
-                "`git diff {base}..{commit}`: the CI fix and any repair of it. The section \
+                "`git diff {base}..{commit}`: the check repair or CI fix and any repair of it. The section \
                  about it below says what `new` takes."
             ),
             true => format!(
@@ -1617,7 +1629,7 @@ impl Conductor<'_> {
                  only a new P1 on a line this diff added or changed. When no finding \
                  was sent, the section \"No finding was sent\" below says what else \
                  `new` takes. Where a section about a CI fix is below, it says what \
-                 else `new` takes on that fix's lines, deleted ones included."
+                 else `new` takes on a check repair or CI fix's lines, deleted ones included."
             ),
         };
         // The fix's claims, from its form.

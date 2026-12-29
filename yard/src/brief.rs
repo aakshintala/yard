@@ -267,6 +267,23 @@ pub(crate) fn framed_fixed(
     Ok(format!("{FIXED_OPEN}{text}{FIXED_CLOSE}"))
 }
 
+/// The shared system frame, with no member-specific charter or lessons.
+pub(crate) fn framed_shared_fixed(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    preamble: &str,
+    authority: &str,
+    charter: &str,
+    shared: &str,
+) -> Result<String, BriefError> {
+    let fixed = fixed(store, name, role, preamble, authority, charter)?;
+    Ok(format!(
+        "{FIXED_OPEN}{}{}{shared}{FIXED_CLOSE}",
+        fixed.parts[0].text, fixed.parts[1].text
+    ))
+}
+
 /// The display names of the configured roles, each as its id and its name,
 /// in config order. A role with no name, or no longer configured, is not
 /// listed (console-api.md, Display names).
