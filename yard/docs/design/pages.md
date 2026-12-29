@@ -1,6 +1,6 @@
 # Pages: charts, tables and screens a role describes
 
-Status: approved 2026-12-26; step 1 in build. Nothing here is in the app. It replaces the version of 25 December, in which pages were scripts.
+Status: approved 2026-12-26; step 1 in build. Nothing here can be reached in the app. It replaces the version of 25 December, in which pages were scripts.
 
 A **page** is one JSON file of parts and figures. It holds no code and no formulas. The app draws it with Rune's own parts, and the app does the searching, sorting, filtering, folding and layout. A page can sit in a message, or have its own place in the app and show live figures. The first live page is the spend dashboard.
 
@@ -97,6 +97,12 @@ A configured role. A lane may not: it reads text from repositories, and what it 
 
 A role gets a short guide, `briefs/pages.md`, with worked examples.
 
+## What the app checks and draws so far
+
+The app checks a filled page by the rules under "Version 1 format and validation", repeated in `app/src/client/page.rs` because the app shares no crate with `yardd`. Unlike `yard page check`, it takes what filling adds: `filled_at`, `errors`, a part's `error` in place of its figures, and empty charts and timelines. A page that was never filled is taken too, and each part that waits for a query says so. A filled page that still holds a query or `from` where a figure belongs is refused.
+
+Heading, text, note, Markdown, code, fold, diff, big numbers, timeline and both charts draw in the app's theme. Rune's charts hold figures as 32-bit numbers, too coarse for a time, so a chart writes each figure from the page's own number; one whose figures read differently but are the same in 32 bits shows an error instead. Bars lie flat under 500 points wide, numbers wrap onto more rows and a diff wraps its lines. A table or diagram shows that it is not drawn yet, and a link opens nothing until the app can show its address and ask. No screen shows a page yet.
+
 ## What the tests showed
 
 On a Linux server with no graphics chip, with other builds running, so these are not frame rates. Nothing has run on a Mac or an iPhone.
@@ -136,6 +142,6 @@ Storing pages changes the store, so a second role agrees to that step before it 
 
 ## Version 1 format and validation
 
-The format uses the part properties in the tested page guide, except that cards are not page parts. A page has version `v: 1`, a title, an optional note, optional named queries, and parts. Each query is one SELECT. Stats values may be strings, numbers or query-and-column references. Bar charts, line charts, tables and timelines may instead name a query and its result columns in `from`; figures and `from` cannot appear together. Formats are money (US dollars), number, percent (0–100), duration (milliseconds), and time (epoch milliseconds). No formulas are supported. Unknown keys are refused.
+The format uses the part properties in the tested page guide, except that cards are not page parts. A page has version `v: 1`, a title, an optional note, optional named queries, and parts. Each query is one SELECT. SQL line and block comments do not introduce quotes or statement separators; a trailing comment after the SELECT's semicolon is allowed. Stats values may be strings, numbers or query-and-column references. Bar charts, line charts, tables and timelines may instead name a query and its result columns in `from`; figures and `from` cannot appear together. Formats are money (US dollars), number, percent (0–100), duration (milliseconds), and time (epoch milliseconds). No formulas are supported. Unknown keys are refused.
 
 Limits: 512 KiB per file, 256 parts, eight levels of parts, ten queries, 2,000 table rows, 16 table columns, 64 chart points, eight chart series, eight stats, 40 timeline items, 12 graph nodes, 18 graph edges, and 16 KiB per string. Numbers must be finite; graph edge endpoints must name nodes, and positions are forbidden. A query reference must name a declared query. Validation does not run queries. `yard page check <file>` sends the file to yardd for this validation and returns its plain-text form, naming each query that feeds a part rather than evaluating it. Invalid input is refused with locations and reasons. Configured roles, the owner and admin may check; a lane may not. These limits supersede the earlier prototype guide's limits.

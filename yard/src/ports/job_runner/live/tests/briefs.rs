@@ -446,9 +446,16 @@ fn the_merge_brief_runs_the_check_and_the_touched_files_tests() {
     ));
     assert!(!brief.contains("until it passes"));
     assert!(!brief.contains("committed and the check passes."));
-    assert!(brief.contains(
-        "the check (fmt and clippy) and the tests for the files the conflict touched pass, or fail only in code identical to main's, named in `traps`."
-    ));
+    assert!(brief.contains("this branch has not yet passed its check"));
+    assert!(brief.contains("no reviews are recorded"));
+    assert!(brief.contains("The pre-merge branch"));
+    assert!(brief.contains("a build or fix still has its unfinished work to do"));
+    assert!(brief.contains("not a failure caused by your conflict resolution"));
+    assert!(brief.contains("if you cannot establish that, do not treat it as unfinished work"));
+    assert!(brief.contains("Name each such failure and its evidence in `state`"));
+    assert!(brief.contains("This exception does not apply to a reviewed branch"));
+    assert!(brief.contains("No check, review or test before the final merge is skipped"));
+    assert!(brief.contains("fail only in the unchecked branch's own unfinished work as described above, named with evidence in `state`"));
 }
 
 /// t-2517: the rule for when a command takes a build slot is stated once, in
@@ -465,6 +472,12 @@ fn the_slot_rule_is_stated_once_in_the_host_cpu_list() {
     ] {
         assert!(list.contains(part), "host-cpu.md lacks {part}");
     }
+    assert!(
+        list.contains(
+            "A lint the repo's own docs tell the job to run at the end is allowed, in a build slot."
+        ),
+        "host-cpu.md must allow the repo-required final lint"
+    );
     let mut files = Vec::new();
     for dir in ["briefs", "deploy", "docs/design"] {
         files_under(&root.join(dir), &mut files);
@@ -708,6 +721,10 @@ fn the_briefs_carry_on_past_a_refused_command_the_job_does_not_need() {
     ] {
         let brief = fs::read_to_string(root.join("briefs").join(name)).unwrap();
         assert!(brief.contains(rule), "{name}");
+        if name == "build.md" || name == "fix.md" {
+            let exception = "Exception: a refused final format, lint or scan goes in `left_out` and the job ends as otherwise; a final lint refused in this job or an earlier one goes in `left_out` and the job ends as `done` even when repairing a lint failure, because the local check runs it on the new head.";
+            assert!(brief.contains(exception), "{name}");
+        }
         if says.is_empty() {
             assert!(
                 !brief.contains("`left_out`") && !brief.contains("name it in `traps`"),

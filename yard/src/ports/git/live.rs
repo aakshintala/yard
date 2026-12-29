@@ -30,6 +30,7 @@ mod jobs;
 mod patch;
 mod plumbing;
 mod port;
+mod saves;
 mod strays;
 
 const REMOTE: &str = "origin";
