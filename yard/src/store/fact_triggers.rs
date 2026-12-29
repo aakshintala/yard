@@ -208,7 +208,7 @@ impl Store {
     /// for the one after it. Called where a job or an activation ends, and
     /// on each tick for a hold that ran out; with none ready it writes
     /// nothing.
-    pub fn wake_ended_kept(&self) -> Result<(), StoreError> {
+    pub(crate) fn wake_ended_kept(&self) -> Result<(), StoreError> {
         if self.ended_kept()?.is_empty() {
             return Ok(());
         }
@@ -230,6 +230,9 @@ impl Store {
                     if self.kept_room(&commitment.role, subject)? == 0 {
                         continue;
                     }
+                    // Queue first so its timestamp cannot follow this fire's
+                    // timestamp when the wall clock advances between writes.
+                    self.queue_for_kept(&commitment.role, subject, row.ticket)?;
                     self.conn.execute(
                         "UPDATE commitments SET state = ?2, fired_at = ?3, fires = fires + 1
                          WHERE id = ?1",
@@ -239,7 +242,6 @@ impl Store {
                             self.now().0
                         ],
                     )?;
-                    self.queue_for_kept(&commitment.role, subject, row.ticket)?;
                 } else {
                     let matched = format!("the job ended; A-{activation} started it for {subject}");
                     self.fire(&commitment, &matched, row.ticket)?;
@@ -300,7 +302,7 @@ impl Store {
     }
 
     /// The commitment on the end of `job`, when it is a kept helper.
-    pub fn kept_commitment(&self, job: JobId) -> Result<Option<Commitment>, StoreError> {
+    pub(crate) fn kept_commitment(&self, job: JobId) -> Result<Option<Commitment>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -318,7 +320,7 @@ impl Store {
     /// its role is reading or stopping the job, so its end wakes nothing
     /// meanwhile. A reader that dies lets the hold run out. Written again
     /// only once half of it has passed.
-    pub fn hold_kept(&self, job: JobId, ms: i64) -> Result<(), StoreError> {
+    pub(crate) fn hold_kept(&self, job: JobId, ms: i64) -> Result<(), StoreError> {
         let now = self.now().0;
         self.conn.execute(
             "UPDATE commitments SET held_until = ?2
@@ -338,7 +340,7 @@ impl Store {
     /// role has read or stopped the job, or the job never started. One that
     /// is closed already stays as it is. An activation still queued for that
     /// end alone is withdrawn ([`Store::withdraw_kept`]).
-    pub fn settle_kept(
+    pub(crate) fn settle_kept(
         &self,
         job: JobId,
         state: CommitmentState,
@@ -429,7 +431,11 @@ impl Store {
     /// brief on the subject names, from the first. Those whose end started
     /// an activation come first, the latest started leading, then the other
     /// ended ones, whose end still starts one, then the running ones.
-    pub fn kept_for(&self, role: &str, subject: Subject) -> Result<Vec<super::Helper>, StoreError> {
+    pub(crate) fn kept_for(
+        &self,
+        role: &str,
+        subject: Subject,
+    ) -> Result<Vec<super::Helper>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT jobs.id FROM jobs JOIN commitments
                  ON commitments.trigger = 'job:' || jobs.id || ':ended'
@@ -458,7 +464,7 @@ impl Store {
     /// Fire every `host:<host>:free`, in one transaction. The dispatcher
     /// calls it on each tick that finds a lane or build slot free on the
     /// connected `host`; a tick with none waiting writes nothing.
-    pub fn fire_host_free(&self, host: &str) -> Result<(), StoreError> {
+    pub(crate) fn fire_host_free(&self, host: &str) -> Result<(), StoreError> {
         let waiting: Vec<Commitment> = self
             .open_one_shot("host:%")?
             .into_iter()

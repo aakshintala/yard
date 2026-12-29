@@ -19,19 +19,19 @@ use crate::ports::github::RunJob;
 use crate::ports::job_runner::test_report::build_failed_output;
 
 /// The commit status context the verdict is posted under.
-pub const CI_CONTEXT: &str = "yard/ci";
+pub(crate) const CI_CONTEXT: &str = "yard/ci";
 
 /// The two files in a test job's artifact (D-858-1).
-pub const JUNIT_FILE: &str = "junit.xml";
-pub const BINARIES_FILE: &str = "binaries.json";
+pub(crate) const JUNIT_FILE: &str = "junit.xml";
+pub(crate) const BINARIES_FILE: &str = "binaries.json";
 
 /// A test's full identity: workflow, job, nextest binary-id and test name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct TestId {
-    pub workflow: String,
-    pub job: String,
-    pub binary: String,
-    pub test: String,
+pub(crate) struct TestId {
+    pub(crate) workflow: String,
+    pub(crate) job: String,
+    pub(crate) binary: String,
+    pub(crate) test: String,
 }
 
 impl std::fmt::Display for TestId {
@@ -46,7 +46,7 @@ impl std::fmt::Display for TestId {
 
 /// How one test case ended in a JUnit report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
+pub(crate) enum Outcome {
     Passed,
     /// Failed, then passed on a nextest retry.
     Flaky,
@@ -57,57 +57,57 @@ pub enum Outcome {
 /// One test job's artifact, read: the binaries it built and each case's
 /// outcome, by binary.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Report {
-    pub binaries: Vec<String>,
+pub(crate) struct Report {
+    pub(crate) binaries: Vec<String>,
     /// Each case as (binary, test, outcome).
-    pub cases: Vec<(String, String, Outcome)>,
+    pub(crate) cases: Vec<(String, String, Outcome)>,
     /// The testsuites the JUnit has, by binary-id, a suite with no case
     /// included.
-    pub suites: BTreeSet<String>,
+    pub(crate) suites: BTreeSet<String>,
     /// Failed cases whose captured output reports a failed build.
-    pub build_failed: BTreeSet<(String, String)>,
+    pub(crate) build_failed: BTreeSet<(String, String)>,
 }
 
 /// One Actions run on a head, with its jobs and what each test job's
 /// artifact held: `None` when the run has no artifact of the job's name.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunRead {
-    pub workflow: String,
-    pub status: String,
-    pub conclusion: Option<String>,
-    pub jobs: Vec<RunJob>,
+pub(crate) struct RunRead {
+    pub(crate) workflow: String,
+    pub(crate) status: String,
+    pub(crate) conclusion: Option<String>,
+    pub(crate) jobs: Vec<RunJob>,
     /// By artifact name: its files, by file name. An artifact the run did
     /// not upload is absent.
-    pub artifacts: BTreeMap<String, BTreeMap<String, String>>,
+    pub(crate) artifacts: BTreeMap<String, BTreeMap<String, String>>,
     /// By job name: the log of each failed test job, where it was read. A
     /// failed job with no failed test is read in it for a stale quarantine
     /// entry ([`stale_quarantine_entries`]).
-    pub logs: BTreeMap<String, String>,
+    pub(crate) logs: BTreeMap<String, String>,
 }
 
 /// What a head's runs failed, before main's list is laid over it. Stored in
 /// `verdict.posted` so the merge's recompute reads no report again.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Failures {
+pub(crate) struct Failures {
     /// Failed tests, by full identity.
     #[serde(default)]
-    pub tests: Vec<TestId>,
+    pub(crate) tests: Vec<TestId>,
     /// Tests that failed and passed a nextest retry.
     #[serde(default)]
-    pub flaky: Vec<TestId>,
+    pub(crate) flaky: Vec<TestId>,
     /// Tests whose captured failure output identifies a failed build.
     #[serde(default)]
-    pub build_failed: Vec<TestId>,
+    pub(crate) build_failed: Vec<TestId>,
     /// Failures no main list forgives: a non-test job that failed, a test
     /// job with no report, an unrun binary, a failed job whose report names
     /// no failed test, a stale quarantine entry its log names.
     #[serde(default)]
-    pub other: Vec<String>,
+    pub(crate) other: Vec<String>,
 }
 
 /// The verdict on a head.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Verdict {
+pub(crate) enum Verdict {
     /// No verdict yet: a run is not finished, or was cancelled.
     Pending(String),
     /// Every condition holds; `forgiven` are the failures main has now.
@@ -122,7 +122,7 @@ pub enum Verdict {
 
 impl Verdict {
     /// The commit status state: `pending`, `success` or `failure`.
-    pub fn state(&self) -> &'static str {
+    pub(crate) fn state(&self) -> &'static str {
         match self {
             Verdict::Pending(_) => "pending",
             Verdict::Success { .. } => "success",
@@ -131,7 +131,7 @@ impl Verdict {
     }
 
     /// The status's description, at most 140 characters as GitHub allows.
-    pub fn description(&self, main_commit: Option<&str>) -> String {
+    pub(crate) fn description(&self, main_commit: Option<&str>) -> String {
         let text = match self {
             Verdict::Pending(why) => format!("no verdict: {why}"),
             Verdict::Success { forgiven } if forgiven.is_empty() => "passed".to_string(),
@@ -163,7 +163,7 @@ impl Verdict {
 
 /// Condition 1 to 3: read every run on a head. `Err` is the pending
 /// reason: no runs, or one not finished or cancelled.
-pub fn read_failures(runs: &[RunRead], test_jobs: &[TestJob]) -> Result<Failures, String> {
+pub(crate) fn read_failures(runs: &[RunRead], test_jobs: &[TestJob]) -> Result<Failures, String> {
     if runs.is_empty() {
         return Err("no Actions run on the head".to_string());
     }
@@ -295,7 +295,7 @@ pub fn read_failures(runs: &[RunRead], test_jobs: &[TestJob]) -> Result<Failures
 
 /// How a failure that is a stale quarantine entry starts: the entry follows,
 /// as `quarantine-skips.sh` names it (`scripts/quarantine/<ws>/<test>`).
-pub const STALE_QUARANTINE: &str = "stale quarantine entry ";
+pub(crate) const STALE_QUARANTINE: &str = "stale quarantine entry ";
 
 /// The line `quarantine-skips.sh --check-listed` prints for an entry that
 /// names no compiled test, up to the entry.
@@ -307,7 +307,7 @@ const STALE_LINE: &str = "quarantine-skips: error: scripts/quarantine/";
 /// scripts/quarantine/<ws>/<test> names no test ...` (t-983). No merge of
 /// main or rerun fixes one: the branch renames or deletes the file. Each
 /// once, in the log's order.
-pub fn stale_quarantine_entries(log: &str) -> Vec<String> {
+pub(crate) fn stale_quarantine_entries(log: &str) -> Vec<String> {
     let mut entries: Vec<String> = Vec::new();
     for line in log.lines() {
         let Some(at) = line.find(STALE_LINE) else {
@@ -331,7 +331,7 @@ pub fn stale_quarantine_entries(log: &str) -> Vec<String> {
 /// Whether a failure, as a verdict's `new` or wait_ci's failures name it, is
 /// a stale quarantine entry: the branch's own to rename or delete, never a
 /// test failing, so it groups with no other ticket's failure.
-pub fn is_stale_quarantine(failure: &str) -> bool {
+pub(crate) fn is_stale_quarantine(failure: &str) -> bool {
     failure.starts_with(STALE_QUARANTINE)
 }
 
@@ -341,7 +341,7 @@ pub fn is_stale_quarantine(failure: &str) -> bool {
 /// it share no known cause (t-1720). A test in a module `job` or `check`
 /// (`job::t`) is a test. A verdict's own entries for a job are not told by
 /// their text, which a test's name can match: they are [`Failures::other`].
-pub fn names_no_test(failure: &str) -> bool {
+pub(crate) fn names_no_test(failure: &str) -> bool {
     ["job:", "check:"].iter().any(|prefix| {
         failure
             .strip_prefix(prefix)
@@ -351,7 +351,7 @@ pub fn names_no_test(failure: &str) -> bool {
 
 /// Conditions 4 and 5: lay main's failing tests over a head's failures.
 /// `targets` are the test names a `fixes_main` ticket was filed for.
-pub fn judge(
+pub(crate) fn judge(
     failures: &Failures,
     main: &BTreeSet<TestId>,
     targets: &[String],
@@ -382,14 +382,14 @@ pub fn judge(
 
 /// What [`judge`] adds after a test that is one of a `fixes_main` ticket's
 /// targets.
-pub const FIXES_MAIN_TARGET: &str = " (fixes_main target)";
+pub(crate) const FIXES_MAIN_TARGET: &str = " (fixes_main target)";
 
 /// The test a `new` entry of a verdict names, as `flake.seen` and a flake
 /// ticket name it: the entry without [`FIXES_MAIN_TARGET`], and of a full
 /// identity (`<workflow>/<job>: <binary> <test>`, [`TestId`]'s display) its
 /// test. Any other entry (a `job:` name, a failed check with no test) is its
 /// own identity.
-pub fn identity(entry: &str) -> &str {
+pub(crate) fn identity(entry: &str) -> &str {
     let entry = entry.strip_suffix(FIXES_MAIN_TARGET).unwrap_or(entry);
     match entry.split_once(": ") {
         Some((head, rest)) if head.contains('/') => {
@@ -401,7 +401,7 @@ pub fn identity(entry: &str) -> &str {
 
 /// Whether `test` is one of a `fixes_main` ticket's `targets`: the name
 /// itself, or its last path parts after `::`.
-pub fn is_target(targets: &[String], test: &str) -> bool {
+pub(crate) fn is_target(targets: &[String], test: &str) -> bool {
     targets
         .iter()
         .any(|t| t == test || test.ends_with(&format!("::{t}")))
@@ -410,14 +410,17 @@ pub fn is_target(targets: &[String], test: &str) -> bool {
 /// Main's failing tests from its decided head's runs: every failed test of
 /// every test job. `Err` when a run cannot be read, so main's list is
 /// unknown and nothing is forgiven.
-pub fn main_failing(runs: &[RunRead], test_jobs: &[TestJob]) -> Result<BTreeSet<TestId>, String> {
+pub(crate) fn main_failing(
+    runs: &[RunRead],
+    test_jobs: &[TestJob],
+) -> Result<BTreeSet<TestId>, String> {
     let failures = read_failures(runs, test_jobs)?;
     Ok(failures.tests.into_iter().collect())
 }
 
 /// Read a test job's artifact: `junit.xml` and `binaries.json`. Either
 /// missing or unreadable is an error naming it.
-pub fn read_report(files: &BTreeMap<String, String>) -> Result<Report, String> {
+pub(crate) fn read_report(files: &BTreeMap<String, String>) -> Result<Report, String> {
     let junit = files
         .get(JUNIT_FILE)
         .ok_or_else(|| format!("no {JUNIT_FILE} in the artifact"))?;
@@ -434,7 +437,7 @@ pub fn read_report(files: &BTreeMap<String, String>) -> Result<Report, String> {
 /// gives each binary with at least one test the run's filter matches, so a
 /// binary with no tests, or none left by the filter, is not on it. The
 /// older binaries-only listing (`rust-binaries`) gives every binary built.
-pub fn parse_binaries(text: &str) -> Result<Vec<String>, String> {
+pub(crate) fn parse_binaries(text: &str) -> Result<Vec<String>, String> {
     let value: serde_json::Value =
         serde_json::from_str(text).map_err(|e| format!("{BINARIES_FILE} is not JSON: {e}"))?;
     let mut ids = Vec::new();
@@ -487,7 +490,7 @@ fn binary_id(key: &str, entry: &serde_json::Value) -> String {
 /// `<testcase name="<test>">` per test. A case with `<failure>` or
 /// `<error>` failed; one with only `<flakyFailure>` passed on retry; one
 /// with `<skipped>` did not run by choice.
-pub fn parse_junit(text: &str) -> Result<Report, String> {
+pub(crate) fn parse_junit(text: &str) -> Result<Report, String> {
     let mut report = Report::default();
     let mut suite: Option<String> = None;
     let mut case: Option<(String, Outcome)> = None;

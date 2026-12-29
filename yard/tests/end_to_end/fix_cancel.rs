@@ -104,7 +104,17 @@ fn a_fix_waiting_on_a_runner_cancels_a_run_and_it_is_requeued_once_the_fix_runs(
     running.checks[0].queued = false;
     world.code_host.set_pr(PrNumber(3), running).unwrap();
     world.run(fix);
+    yard::ports::github::main_run_cache::read(&world.code_host, REPO, "c1", false, &|| {
+        world.clock.monotonic()
+    })
+    .unwrap();
     world.run(victim);
+    let reads = world.code_host.commit_run_reads("c1");
+    yard::ports::github::main_run_cache::read(&world.code_host, REPO, "c1", false, &|| {
+        world.clock.monotonic()
+    })
+    .unwrap();
+    assert_eq!(world.code_host.commit_run_reads("c1"), reads + 1);
     let rerun = ("rerun", RunAttempt { run: 7, attempt: 1 });
     assert_eq!(world.code_host.run_acts(), vec![cancel, rerun]);
     assert!(world.record(victim).contains(&"ci.requeued".to_string()));
@@ -334,6 +344,105 @@ fn the_cancel_is_recorded_before_github_is_asked() {
     let events = world.store.events(victim).unwrap();
     let at = |name: &str| events.iter().find(|event| event.name == name).unwrap().at;
     assert!(at("ci.cancelled_for_fix").0 < at("ci.requeued").0);
+}
+
+#[test]
+fn a_lost_cancel_answer_keeps_the_debt_until_the_run_is_requeued() {
+    let (world, victim, fix) = waiting_fix();
+    world.code_host.lose_cancel_answer();
+    world.run(fix);
+    assert!(
+        world
+            .record(victim)
+            .contains(&"ci.cancelled_for_fix".to_string())
+    );
+    assert!(!world.record(victim).contains(&"ci.requeued".to_string()));
+    world
+        .store
+        .set_fixes_main(fix, false, "surveyor", None)
+        .unwrap();
+    // A fresh conductor represents a restarted pass.
+    world.run(victim);
+    assert_eq!(
+        world.code_host.run_acts(),
+        vec![
+            ("cancel", RunAttempt { run: 7, attempt: 1 }),
+            ("rerun", RunAttempt { run: 7, attempt: 1 })
+        ]
+    );
+    assert!(world.record(victim).contains(&"ci.requeued".to_string()));
+}
+
+#[test]
+fn a_lost_rerun_answer_is_reconciled_on_the_next_pass() {
+    let (world, victim, fix) = waiting_fix();
+    world.run(fix);
+    world
+        .store
+        .set_fixes_main(fix, false, "surveyor", None)
+        .unwrap();
+    world.code_host.lose_rerun_answer();
+    world.run(victim);
+    assert!(!world.record(victim).contains(&"ci.requeued".to_string()));
+    world.run(victim);
+    assert!(world.record(victim).contains(&"ci.requeued".to_string()));
+    assert_eq!(
+        world.code_host.run_acts(),
+        vec![
+            ("cancel", RunAttempt { run: 7, attempt: 1 }),
+            ("rerun", RunAttempt { run: 7, attempt: 1 })
+        ]
+    );
+}
+
+#[test]
+fn an_uncancelled_run_that_passed_needs_no_rerun() {
+    let (world, victim, fix) = waiting_fix();
+    world
+        .store
+        .append_event(
+            victim,
+            "ci.cancelled_for_fix",
+            &serde_json::json!({"run": 7, "attempt": 1, "for": fix.to_string()}),
+        )
+        .unwrap();
+    world
+        .store
+        .set_fixes_main(fix, false, "surveyor", None)
+        .unwrap();
+    world
+        .code_host
+        .put_commit_run("c1", commit_run(7, "completed", Some("success")));
+    world.run(victim);
+    assert!(world.record(victim).contains(&"ci.requeued".to_string()));
+    assert!(world.code_host.run_acts().is_empty());
+}
+
+#[test]
+fn a_rerun_already_accepted_before_restart_is_not_requested_again() {
+    let (world, victim, fix) = waiting_fix();
+    world
+        .store
+        .append_event(
+            victim,
+            "ci.cancelled_for_fix",
+            &serde_json::json!({"run": 7, "attempt": 1, "for": fix.to_string()}),
+        )
+        .unwrap();
+    world
+        .store
+        .set_fixes_main(fix, false, "surveyor", None)
+        .unwrap();
+    let mut advanced = commit_run(7, "completed", Some("success"));
+    advanced.run.attempt = 2;
+    world.code_host.put_commit_run("c1", advanced);
+    world.run(victim);
+    assert!(world.record(victim).contains(&"ci.requeued".to_string()));
+    assert!(
+        world.code_host.run_acts().is_empty(),
+        "an already accepted rerun must not be requested again: {:?}",
+        world.code_host.run_acts()
+    );
 }
 
 #[test]

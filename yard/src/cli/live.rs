@@ -8,14 +8,14 @@
 use super::*;
 
 /// The name records written with `--direct` carry: `direct:<uid>`.
-pub fn direct_name() -> String {
+pub(crate) fn direct_name() -> String {
     format!("direct:{}", crate::service::actor::own_uid())
 }
 
 /// The live adapters for a ticket in `repo`.
 pub struct LivePorts {
-    pub git: LiveGit,
-    pub code_host: LiveGitHub,
+    pub(crate) git: LiveGit,
+    pub(crate) code_host: LiveGitHub,
     pub jobs: LiveJobRunner,
 }
 
@@ -40,13 +40,38 @@ pub fn live_ports(
     repo: Option<&str>,
     tokens: &TokenCache,
 ) -> Result<LivePorts, StoreError> {
-    // The base branch and check are the ticket's repo's; with no ticket, or
-    // one in a repo the config does not name, nothing runs that reads them.
+    let jobs = live_job_runner(config, yard, repo);
     let repo = repo.and_then(|repo| config.repos.get(repo).cloned());
     let repo = repo.unwrap_or_else(crate::config::Repo::unnamed);
     let git = live_git(config, yard, &repo.base_branch);
     let github = live_github(config, &repo.base_branch, tokens)?;
-    let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
+    Ok(LivePorts {
+        git,
+        code_host: github,
+        jobs,
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    static RUNNER_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn runner_builds() -> u64 {
+    RUNNER_BUILDS.with(std::cell::Cell::get)
+}
+
+/// The job runner of [`live_ports`] alone, which opens no store: what a pick
+/// needs.
+pub fn live_job_runner(config: &Config, yard: &Path, repo: Option<&str>) -> LiveJobRunner {
+    #[cfg(test)]
+    RUNNER_BUILDS.with(|n| n.set(n.get() + 1));
+    // The base branch and check are the ticket's repo's; with no ticket, or
+    // one in a repo the config does not name, nothing runs that reads them.
+    let repo = repo.and_then(|repo| config.repos.get(repo).cloned());
+    let repo = repo.unwrap_or_else(crate::config::Repo::unnamed);
+    LiveJobRunner::new(live_jobs::LiveConfig {
         builds: None,
         yard: yard.to_path_buf(),
         path: config.jobs.path.clone().into(),
@@ -91,11 +116,6 @@ pub fn live_ports(
         // The service host's; a pass on another host in this process sets
         // that host's (`LiveJobRunner::with_test_threads`).
         test_threads: crate::config::Host::test_threads_of(config, &config.service.host),
-    });
-    Ok(LivePorts {
-        git,
-        code_host: github,
-        jobs,
     })
 }
 
@@ -132,7 +152,7 @@ pub(crate) fn github_config(config: &Config, base_branch: &str) -> live_github::
 /// The GitHub adapter with both App keys, opening PRs against
 /// `base_branch`. Calls are logged through a connection of their own to the
 /// same database. Its tokens are kept in `tokens`.
-pub fn live_github(
+pub(crate) fn live_github(
     config: &Config,
     base_branch: &str,
     tokens: &TokenCache,
@@ -181,7 +201,6 @@ pub(crate) fn models(
         // verify list, unless its node names another (models.md, section 1).
         (JobKind::Plan, &models.build),
         (JobKind::PlanVerify, &models.verify),
-        (JobKind::Summarise, models.summarise()),
     ];
     let mut map = HashMap::new();
     for tier in Tier::ALL {

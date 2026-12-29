@@ -19,7 +19,7 @@ pub const SOURCE: &str = "{source}";
 
 /// The archive's file name in the check's temp dir: nextest reads an archive
 /// by its `.tar.zst` name.
-pub const ARCHIVE_FILE: &str = "archive.tar.zst";
+pub(crate) const ARCHIVE_FILE: &str = "archive.tar.zst";
 
 /// Which half of a split check a job runs, when the gate splits it across a
 /// build slot and a test slot (ci-throughput.md section 5). Absent from an
@@ -40,18 +40,26 @@ pub enum CheckPhase {
 }
 
 /// What a check's test job's key adds to its build's: `<check key>-test`.
-pub const TEST_SUFFIX: &str = "-test";
+pub(crate) const TEST_SUFFIX: &str = "-test";
 
 /// The key of the test job of the check `key`.
-pub fn test_key(key: &str) -> String {
+pub(crate) fn test_key(key: &str) -> String {
     format!("{key}{TEST_SUFFIX}")
+}
+
+/// The check a run's key belongs to: `key` without a rerun's, a base run's
+/// or a test job's suffix.
+pub fn check_of(key: &str) -> &str {
+    let key = key.strip_suffix(super::live::RERUN_SUFFIX).unwrap_or(key);
+    let key = key.strip_suffix(super::live::BASE_SUFFIX).unwrap_or(key);
+    key.strip_suffix(TEST_SUFFIX).unwrap_or(key)
 }
 
 /// Where a split check's archive lives between its build and its test, under
 /// the host's `check_tmp`: beside the build job's own temp dir, which is
 /// removed when the build ends, and outside any slot's directory, so the
 /// next build in the slot cannot rewrite it. Removed when the check ends.
-pub fn archive_dir(check_tmp: &Path, key: &str) -> std::path::PathBuf {
+pub(crate) fn archive_dir(check_tmp: &Path, key: &str) -> std::path::PathBuf {
     check_tmp.join(format!("{key}-archive"))
 }
 
@@ -75,14 +83,14 @@ impl CheckSplit {
     /// Both commands with `{archive}` and `{source}` filled: the archive in
     /// `tmp`, the check's temp dir, and the source the checkout `cwd`. Each
     /// path is shell-quoted, so a command names it bare.
-    pub fn filled(&self, tmp: &Path, cwd: &Path) -> CheckSplit {
+    pub(crate) fn filled(&self, tmp: &Path, cwd: &Path) -> CheckSplit {
         self.filled_at(&tmp.join(ARCHIVE_FILE), cwd)
     }
 
     /// Both commands with `{archive}` the file `archive` and `{source}` the
     /// checkout `cwd`: a check split into two jobs keeps its archive where
     /// both of them reach it (`live/test_phase.rs`).
-    pub fn filled_at(&self, archive: &Path, cwd: &Path) -> CheckSplit {
+    pub(crate) fn filled_at(&self, archive: &Path, cwd: &Path) -> CheckSplit {
         let archive = quote(&archive.to_string_lossy());
         let source = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
         let source = quote(&source.to_string_lossy());

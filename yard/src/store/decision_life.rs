@@ -62,7 +62,7 @@ pub enum Life {
 }
 
 impl Life {
-    pub fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Life::Once => "once",
             Life::Until => "until",
@@ -95,7 +95,7 @@ pub enum KeepItem {
 }
 
 impl KeepItem {
-    pub const ALL: [KeepItem; 8] = [
+    pub(crate) const ALL: [KeepItem; 8] = [
         KeepItem::Credentials,
         KeepItem::Spend,
         KeepItem::Deletion,
@@ -106,7 +106,7 @@ impl KeepItem {
         KeepItem::OwnerRules,
     ];
 
-    pub fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             KeepItem::Credentials => "credentials",
             KeepItem::Spend => "spend",
@@ -120,7 +120,7 @@ impl KeepItem {
     }
 
     /// One of the eight names; any other is refused.
-    pub fn parse(word: &str) -> Result<KeepItem, String> {
+    pub(crate) fn parse(word: &str) -> Result<KeepItem, String> {
         KeepItem::ALL
             .into_iter()
             .find(|item| item.word() == word)
@@ -154,7 +154,7 @@ pub enum LifeState {
 }
 
 impl LifeState {
-    pub fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             LifeState::Pending => "pending",
             LifeState::Holds => "holds",
@@ -212,42 +212,42 @@ impl Default for Terms<'_> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SessionRecord {
     #[serde(skip)]
-    pub row: i64,
+    pub(crate) row: i64,
     /// What the owner was asked; `None` on a record written before lives.
-    pub asked: Option<String>,
+    pub(crate) asked: Option<String>,
     /// What the answer covers; `None` on a record written before lives.
-    pub covers: Option<String>,
-    pub life: Life,
+    pub(crate) covers: Option<String>,
+    pub(crate) life: Life,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub until: Option<Timestamp>,
+    pub(crate) until: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub ends_when: Option<String>,
+    pub(crate) ends_when: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub keep_list: Option<KeepItem>,
-    pub for_roles: Vec<String>,
-    pub needs_confirm: bool,
+    pub(crate) keep_list: Option<KeepItem>,
+    pub(crate) for_roles: Vec<String>,
+    pub(crate) needs_confirm: bool,
     /// A keep-list record that only the role that recorded it acts on: it
     /// gives nothing to another role, a job or yardd (D-1452-1).
-    pub recorder_only: bool,
-    pub confirmed: bool,
+    pub(crate) recorder_only: bool,
+    pub(crate) confirmed: bool,
     /// The roles that used it, in order.
-    pub used_by: Vec<String>,
-    pub ended: bool,
+    pub(crate) used_by: Vec<String>,
+    pub(crate) ended: bool,
 }
 
 impl SessionRecord {
     /// `asked` as a reader sees it.
-    pub fn asked_line(&self) -> &str {
+    pub(crate) fn asked_line(&self) -> &str {
         self.asked.as_deref().unwrap_or(BEFORE_LIVES)
     }
 
     /// `covers` as a reader sees it.
-    pub fn covers_line(&self) -> &str {
+    pub(crate) fn covers_line(&self) -> &str {
         self.covers.as_deref().unwrap_or(BEFORE_LIVES)
     }
 
     /// The life as a reader sees it: `once`, `until <time>`, `standing`.
-    pub fn life_line(&self) -> String {
+    pub(crate) fn life_line(&self) -> String {
         let mut line = match (self.life, self.until) {
             (Life::Until, Some(at)) => format!("until {}", super::shown_at(at)),
             (life, _) => life.word().to_string(),
@@ -285,19 +285,19 @@ pub fn recorder_only_note(recorder: &str) -> String {
 /// every form of a read: no words (D-1452-1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Withheld {
-    pub id: String,
-    pub recorded_by: String,
+    pub(crate) id: String,
+    pub(crate) recorded_by: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub ticket: Option<TicketId>,
+    pub(crate) ticket: Option<TicketId>,
     /// The root of the topic it answers.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub topic: Option<i64>,
+    pub(crate) topic: Option<i64>,
     /// [`recorder_only_note`].
-    pub note: String,
+    pub(crate) note: String,
 }
 
 impl Withheld {
-    pub fn of(decision: &Decision) -> Withheld {
+    pub(crate) fn of(decision: &Decision) -> Withheld {
         let recorded_by = decision.recorded_by.clone().unwrap_or_default();
         Withheld {
             id: decision.name(),
@@ -309,7 +309,7 @@ impl Withheld {
     }
 
     /// `- <id> recorded by <role>, on <ticket or topic>: <note>`.
-    pub fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         let subject = match (self.ticket, self.topic) {
             (Some(ticket), _) => ticket.to_string(),
             (None, topic) => format!("topic {}", topic.unwrap_or_default()),
@@ -324,19 +324,19 @@ impl Withheld {
 /// What `use`, `end` or `confirm` did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LifeEvent {
-    pub decision: String,
-    pub state: LifeState,
+    pub(crate) decision: String,
+    pub(crate) state: LifeState,
 }
 
 impl Store {
     /// `[owner] once_days` from the config.
-    pub fn with_once_days(mut self, days: u32) -> Self {
+    pub(crate) fn with_once_days(mut self, days: u32) -> Self {
         self.once_days = i64::from(days);
         self
     }
 
     /// The life and events of the `owner_session` record `decision`.
-    pub fn session_record(&self, decision: &Decision) -> Result<SessionRecord, StoreError> {
+    pub(crate) fn session_record(&self, decision: &Decision) -> Result<SessionRecord, StoreError> {
         let row = self.conn.query_row(
             "SELECT id, asked, covers, life, until_at, ends_when, keep_list, for_roles,
                     needs_confirm, recorder_only
@@ -447,7 +447,7 @@ impl Store {
 
     /// Whether `decision` is an owner answer that can hold: recorded in
     /// session, and not retracted, ended, pending, used or expired.
-    pub fn answer_live(&self, decision: &Decision) -> Result<bool, StoreError> {
+    pub(crate) fn answer_live(&self, decision: &Decision) -> Result<bool, StoreError> {
         if decision.kind != DecisionKind::OwnerSession {
             return Ok(true);
         }
@@ -465,14 +465,17 @@ impl Store {
     }
 
     /// Whether `decision` is a keep-list record for its recorder alone.
-    pub fn recorder_only(&self, decision: &Decision) -> Result<bool, StoreError> {
+    pub(crate) fn recorder_only(&self, decision: &Decision) -> Result<bool, StoreError> {
         Ok(decision.kind == DecisionKind::OwnerSession
             && self.session_record(decision)?.recorder_only)
     }
 
     /// Why no ticket moves on `decision`, when it is a recorder-only record:
     /// jobs and yardd are not its recorder (D-1452-1).
-    pub fn not_for_a_ticket(&self, decision: &Decision) -> Result<Option<String>, StoreError> {
+    pub(crate) fn not_for_a_ticket(
+        &self,
+        decision: &Decision,
+    ) -> Result<Option<String>, StoreError> {
         if !self.recorder_only(decision)? {
             return Ok(None);
         }
@@ -495,14 +498,14 @@ impl Store {
 
     /// What the caller reads of `answer` in place of it, when it is a
     /// recorder-only record another role wrote.
-    pub fn withheld(&self, answer: &super::SessionAnswer) -> Option<Withheld> {
+    pub(crate) fn withheld(&self, answer: &super::SessionAnswer) -> Option<Withheld> {
         let hidden = answer.record.recorder_only
             && !self.reads_whole(answer.decision.recorded_by.as_deref());
         hidden.then(|| Withheld::of(&answer.decision))
     }
 
     /// The state of the `owner_session` record `decision` now.
-    pub fn answer_state(&self, decision: &Decision) -> Result<LifeState, StoreError> {
+    pub(crate) fn answer_state(&self, decision: &Decision) -> Result<LifeState, StoreError> {
         let record = self.session_record(decision)?;
         self.state_of(decision, &record)
     }
@@ -550,7 +553,11 @@ impl Store {
     /// `subject`. A recorder-only record approves nothing: a consumer is
     /// not its recorder. Every consumer asks here; none reads a record's
     /// words.
-    pub fn approves(&self, subject: AnswerSubject, item: KeepItem) -> Result<bool, StoreError> {
+    pub(crate) fn approves(
+        &self,
+        subject: AnswerSubject,
+        item: KeepItem,
+    ) -> Result<bool, StoreError> {
         let (clause, value) = match subject {
             AnswerSubject::Ticket(ticket) => ("ticket_id = ?1", ticket.0),
             AnswerSubject::Topic(root) => ("topic = ?1", root),
@@ -621,7 +628,12 @@ impl Store {
     /// `name`. Refused for another life, for a role it is not for when it
     /// names roles, for any role but the recorder of a recorder-only record,
     /// for a second use by one role, and for a record that does not hold.
-    pub fn use_decision(&self, name: &str, role: &str, did: &str) -> Result<LifeEvent, StoreError> {
+    pub(crate) fn use_decision(
+        &self,
+        name: &str,
+        role: &str,
+        did: &str,
+    ) -> Result<LifeEvent, StoreError> {
         if did.trim().is_empty() {
             return Err(StoreError::OwnerSaid("say what you did, with --did".into()));
         }
@@ -677,7 +689,12 @@ impl Store {
 
     /// `yard decision end <id> --why <text>`: any role ends a record that
     /// holds or is replaced.
-    pub fn end_decision(&self, name: &str, by: &str, why: &str) -> Result<LifeEvent, StoreError> {
+    pub(crate) fn end_decision(
+        &self,
+        name: &str,
+        by: &str,
+        why: &str,
+    ) -> Result<LifeEvent, StoreError> {
         if why.trim().is_empty() {
             return Err(StoreError::BlankWhy);
         }
@@ -1320,24 +1337,6 @@ mod tests {
         assert!(sent[0].1.contains(&holds.name()), "{}", sent[0].1);
         assert!(!sent[0].1.contains(&gone.name()), "{}", sent[0].1);
         assert!(sent[0].1.contains("--life standing"), "{}", sent[0].1);
-    }
-
-    /// Every open of the store asks whether an old record is left: the
-    /// records that have a life cost it nothing (t-1989).
-    #[test]
-    fn asking_for_old_records_reads_no_record_that_has_a_life() {
-        let (mut store, _clock) = store();
-        crate::store::testing::seed_settled_rows(&store, 2_000);
-        let work = crate::store::testing::count_work(&mut store);
-        store.alert_old_records().unwrap();
-        let steps = work.taken().1;
-        assert!(steps < 2, "{steps}k steps with no old record");
-        let plan = crate::store::testing::query_plan(&store, OLD_RECORDS_PENDING);
-        assert!(
-            plan.iter()
-                .any(|line| line.contains("decisions_old_records")),
-            "{plan:?}"
-        );
     }
 
     /// A record whose life runs out before it is confirmed is `expired`, not

@@ -9,6 +9,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::workflow_edits::WorkflowSnapshot;
 use super::{EventRow, Store, StoreError, text};
 use crate::conductor::{Event, ParkReason};
 use crate::ports::job_runner::JobKind;
@@ -236,41 +237,41 @@ pub struct Ruled<'a> {
 pub struct Decision {
     /// The ticket it is on; none for a decision whose subject is a topic
     /// that names no ticket.
-    pub ticket: Option<TicketId>,
+    pub(crate) ticket: Option<TicketId>,
     /// The board topic it is on, for an owner answer recorded in session.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub topic: Option<i64>,
+    pub(crate) topic: Option<i64>,
     /// Counts from 1 per ticket, or per topic when there is no ticket.
-    pub n: i64,
-    pub kind: DecisionKind,
+    pub(crate) n: i64,
+    pub(crate) kind: DecisionKind,
     /// The decision in one sentence.
-    pub text: String,
+    pub(crate) text: String,
     /// The doc or ADR that holds the reason.
-    pub doc: Option<String>,
+    pub(crate) doc: Option<String>,
     /// The role that decided, when recorded.
-    pub decided_by: Option<String>,
+    pub(crate) decided_by: Option<String>,
     /// The role that ratified a team decision.
-    pub ratified_by: Option<String>,
+    pub(crate) ratified_by: Option<String>,
     /// When it was ratified.
-    pub ratified_at: Option<Timestamp>,
+    pub(crate) ratified_at: Option<Timestamp>,
     /// When it was recorded.
-    pub at: Timestamp,
+    pub(crate) at: Timestamp,
     /// The role that recorded an owner answer given in its session.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub recorded_by: Option<String>,
+    pub(crate) recorded_by: Option<String>,
     /// When the owner said an answer recorded in session.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub said_at: Option<Timestamp>,
+    pub(crate) said_at: Option<Timestamp>,
     /// When the owner retracted it; it no longer counts from then.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub retracted_at: Option<Timestamp>,
+    pub(crate) retracted_at: Option<Timestamp>,
     /// The id an imported ruling had before yard (move.md section 3). A
     /// command that takes a decision's name takes this too.
     #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
-    pub reference: Option<String>,
+    pub(crate) reference: Option<String>,
     /// The comment an imported ruling or plan came from.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
+    pub(crate) url: Option<String>,
 }
 
 impl Decision {
@@ -295,7 +296,7 @@ impl Store {
     /// Whether the ticket's open park is `plan_review`: a role's plain
     /// unpark of it accepts the plan, and needs no reason (pipeline.md,
     /// the plan step; t-1260).
-    pub fn parked_plan_review(&self, ticket: TicketId) -> Result<bool, StoreError> {
+    pub(crate) fn parked_plan_review(&self, ticket: TicketId) -> Result<bool, StoreError> {
         Ok(open_park(&self.events(ticket)?) == Some(ParkReason::PlanReview))
     }
 
@@ -368,7 +369,7 @@ impl Store {
 
     /// The numbers of `ticket`'s decisions minted for a decision post,
     /// which the post itself carries.
-    pub fn posted_decisions(
+    pub(crate) fn posted_decisions(
         &self,
         ticket: TicketId,
     ) -> Result<std::collections::BTreeSet<i64>, StoreError> {
@@ -395,15 +396,17 @@ impl Store {
         before: impl FnOnce(&[EventRow]) -> Result<Vec<(String, Value)>, String>,
         events: impl FnOnce(&Decision) -> Vec<(String, Value)>,
     ) -> Result<Decision, StoreError> {
+        let (snapshot, head) = self.workflow_snapshot(ticket)?;
         let tx = self.join()?;
         let rows = self.events(ticket)?;
+        self.check_workflow_snapshot(ticket, &snapshot, &rows)?;
         self.refuse_recorder_only(ticket, sentence)?;
         let refused = |reason| StoreError::Refused { ticket, reason };
         let mut before = before(&rows).map_err(refused)?;
         // A release of a `workflow_edit` park records the role's push
         // first, or refuses.
         let pushed = self
-            .release_workflow_edit(ticket, &rows, false)
+            .release_workflow_edit(ticket, &rows, false, &head)
             .map_err(refused)?;
         before.splice(0..0, pushed);
         let decision = self.insert_decision(ticket, kind, sentence, None, Some(by), None)?;
@@ -452,6 +455,21 @@ impl Store {
         decision: &str,
         check: impl FnOnce(&[EventRow]) -> Result<(), String>,
     ) -> Result<Vec<EventRow>, StoreError> {
+        self.place_ticket_ending_checks(ticket, node, by, decision, false, check)
+    }
+
+    /// [`Store::place_ticket`], also appending `check.superseded` in the same
+    /// transaction for each unfinished check when `ends_checks` (t-1964): a
+    /// reservation made later is never taken for one of them.
+    pub fn place_ticket_ending_checks(
+        &self,
+        ticket: TicketId,
+        node: &str,
+        by: &str,
+        decision: &str,
+        ends_checks: bool,
+        check: impl FnOnce(&[EventRow]) -> Result<(), String>,
+    ) -> Result<Vec<EventRow>, StoreError> {
         let tx = self.join()?;
         let refused = |reason: &str| StoreError::Refused {
             ticket,
@@ -482,6 +500,14 @@ impl Store {
         };
         let (name, payload) = placed.to_record()?;
         let mut written = vec![self.append_event(ticket, &name, &payload)?];
+        if ends_checks {
+            for job in self.unfinished_jobs(ticket)? {
+                if job.kind == JobKind::Check {
+                    let (name, payload) = Event::CheckSuperseded { job: job.id }.to_record()?;
+                    written.push(self.append_event(ticket, &name, &payload)?);
+                }
+            }
+        }
         if matches!(
             open_park(&rows),
             Some(ParkReason::PipelineChanged | ParkReason::PlanReview)
@@ -529,7 +555,7 @@ impl Store {
     /// [`Store::unpark_rechecking`], with `why` for `yard unpark --why`:
     /// the `unparked` carries it, so the ticket's Activity entry says why
     /// (console-api.md, "A stop's notice"). A blank `why` is refused.
-    pub fn unpark_why(
+    pub(crate) fn unpark_why(
         &self,
         ticket: TicketId,
         by: &str,
@@ -540,7 +566,7 @@ impl Store {
         if why.is_some_and(|why| why.trim().is_empty()) {
             return Err(StoreError::BlankWhy);
         }
-        self.unpark_moving(ticket, by, (recheck, why.map(str::trim)), None, check)
+        self.unpark_moving(ticket, by, (recheck, why.map(str::trim)), None, None, check)
     }
 
     /// [`Store::unpark_rechecking`], with `moved` for `yard unpark
@@ -554,12 +580,18 @@ impl Store {
         by: &str,
         (recheck, why): (bool, Option<&str>),
         moved: Option<(JobKind, &str)>,
+        snapshot: Option<WorkflowSnapshot>,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<EventRow, StoreError> {
+        let (snapshot, head) = match snapshot {
+            Some(snapshot) => snapshot,
+            None => self.workflow_snapshot(ticket)?,
+        };
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         self.refuse_recorder_only(ticket, why.unwrap_or_default())?;
         let rows = self.events(ticket)?;
+        self.check_workflow_snapshot(ticket, &snapshot, &rows)?;
         refuse_spent_retry(ticket, by, &rows)?;
         refuse_questions_park(ticket, &rows)?;
         refuse_past_max_round(self, ticket, &rows)?;
@@ -568,9 +600,9 @@ impl Store {
         }
         ruling_needed(ticket, &rows)?;
         let pushed = self
-            .release_workflow_edit(ticket, &rows, false)
+            .release_workflow_edit(ticket, &rows, false, &head)
             .map_err(|reason| StoreError::Refused { ticket, reason })?;
-        let closed = self.closed_push(ticket, &rows);
+        let closed = self.closed_push_at(&rows, &head);
         let acknowledged = round_limit_acknowledgement(&rows, by)?;
         let parked = rows.into_iter().rev().find(|row| row.name == "parked");
         let ruling = match parked {
@@ -722,18 +754,20 @@ impl Store {
             not_a_gap,
             proof,
         } = ruled;
+        let (snapshot, head) = self.workflow_snapshot(ticket)?;
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         self.refuse_recorder_only(ticket, ruling)?;
         self.refuse_recorder_only(ticket, body.unwrap_or_default())?;
         let rows = self.events(ticket)?;
+        self.check_workflow_snapshot(ticket, &snapshot, &rows)?;
         refuse_questions_park(ticket, &rows)?;
         refuse_past_max_round(self, ticket, &rows)?;
         if recheck {
             recheck_refusal(ticket, &rows)?;
         }
         let pushed = self
-            .release_workflow_edit(ticket, &rows, true)
+            .release_workflow_edit(ticket, &rows, true, &head)
             .map_err(|reason| StoreError::Refused { ticket, reason })?;
         refuse_spent_retry(ticket, by, &rows)?;
         let spec_gap = open_park(&rows) == Some(ParkReason::SpecGap);
@@ -1055,7 +1089,7 @@ impl Store {
     /// (`yard read --decisions --by`): its decision posts, and the rulings
     /// and team decisions it made on tickets. An owner answer it recorded
     /// in session is the owner's, not listed (that is `--for`).
-    pub fn decisions_by(
+    pub(crate) fn decisions_by(
         &self,
         role: &str,
         since: Timestamp,
@@ -1135,7 +1169,7 @@ pub enum Standing {
 }
 
 impl Standing {
-    pub fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Standing::Holds => "holds",
             Standing::Replaced => "replaced",
@@ -1148,11 +1182,11 @@ impl Standing {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RoleDecision {
     /// `P-<id>` for a decision post, `D-<ticket>-<n>` for a ruling.
-    pub name: String,
-    pub ticket: Option<TicketId>,
-    pub at: Timestamp,
-    pub standing: Standing,
-    pub text: String,
+    pub(crate) name: String,
+    pub(crate) ticket: Option<TicketId>,
+    pub(crate) at: Timestamp,
+    pub(crate) standing: Standing,
+    pub(crate) text: String,
     /// Orders decisions recorded in one millisecond.
     #[serde(skip)]
     rank: (u8, i64),

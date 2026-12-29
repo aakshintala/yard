@@ -15,6 +15,7 @@
   "filed_by": "flywheel",
   "issue": null,
   "issue_url": null,
+  "external": [],
   "merge_hold": null,
   "note": null,
   "park": null,
@@ -154,5 +155,10 @@
       ]
     }
   ],
-  "closed_at": 1796219280000
+  "closed_at": 1796219280000,
+  "comments": {
+    "count": 0,
+    "to": null,
+    "topic": null
+  }
 }

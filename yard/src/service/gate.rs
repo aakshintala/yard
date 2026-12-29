@@ -26,7 +26,7 @@ use crate::types::TicketId;
 /// section 3). A slot is a build, not a session: a build or fix job takes
 /// one for each build it runs through `yard slot run`, not for its session,
 /// and a diagnose, review or verify job takes none.
-pub fn takes_a_slot(kind: JobKind) -> bool {
+pub(crate) fn takes_a_slot(kind: JobKind) -> bool {
     matches!(kind, JobKind::Check)
 }
 
@@ -36,11 +36,8 @@ pub fn takes_a_slot(kind: JobKind) -> bool {
 /// it starts, which count against its role's day; the console's summary
 /// is outside the cap too (D-340-1): the owner waits for it, it is short,
 /// and its own daily cap bounds what it spends.
-pub fn takes_a_job(kind: JobKind) -> bool {
-    !matches!(
-        kind,
-        JobKind::Check | JobKind::Activation | JobKind::Helper | JobKind::Summarise
-    )
+pub(crate) fn takes_a_job(kind: JobKind) -> bool {
+    !matches!(kind, JobKind::Check | JobKind::Activation | JobKind::Helper)
 }
 
 /// Where `ticket` stands for a job slot of `host` and what it asks, given
@@ -80,7 +77,7 @@ pub fn job_ask_in(
 /// start: whether it is a red main's fix included. Recovery reserves with
 /// this, so a fix that ran over a role's cap before a restart still holds
 /// its repo's exemption after it.
-pub fn job_ask_of(store: &Store, ticket: TicketId) -> Result<JobAsk, StoreError> {
+pub(crate) fn job_ask_of(store: &Store, ticket: TicketId) -> Result<JobAsk, StoreError> {
     let effective = store.effective_priorities()?;
     // What it asks does not depend on the host; only its rank does.
     Ok(match job_ask_in(store, ticket, &effective, "")? {
@@ -131,7 +128,7 @@ pub struct JobAsk {
 impl Rank {
     /// The first key on which `self`, ranked ahead, goes before `behind`
     /// (`docs/design/worker.md`, section 6b).
-    pub fn ahead_on(&self, behind: &Rank) -> &'static str {
+    pub(crate) fn ahead_on(&self, behind: &Rank) -> &'static str {
         if self.level != behind.level {
             "priority"
         } else if (self.not_fix, self.fixes_main_at) != (behind.not_fix, behind.fixes_main_at) {
@@ -152,9 +149,9 @@ impl Rank {
 /// free slot is kept for, with the key it is ahead on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JobsFull {
-    pub in_use: usize,
-    pub cap: Option<u32>,
-    pub ahead: Option<(TicketId, &'static str)>,
+    pub(crate) in_use: usize,
+    pub(crate) cap: Option<u32>,
+    pub(crate) ahead: Option<(TicketId, &'static str)>,
 }
 
 /// What one build needs of its host before it starts.
@@ -201,6 +198,9 @@ pub struct Need {
     /// How long after a check's wait ran out its pass asks again, in
     /// seconds: `[service] wait_secs`.
     pub retry_secs: u64,
+    /// The waiting job takes a job slot of the pool these build slots count:
+    /// while that has no room, no freed slot is held for it.
+    pub takes_job: bool,
 }
 
 impl Need {
@@ -222,13 +222,14 @@ impl Need {
             marked: false,
             level: crate::types::Priority::Normal,
             retry_secs: config.service.wait_secs,
+            takes_job: false,
         }
     }
 
     /// This need as it asks `host`'s slots: whether its ticket is marked for
     /// `host`, and its effective level. A failed read leaves it unmarked and
     /// `normal`, so the build waits in the plain order.
-    pub fn on_host(mut self, store: &Store, host: &str) -> Need {
+    pub(crate) fn on_host(mut self, store: &Store, host: &str) -> Need {
         if let Some(ticket) = self.ticket {
             self.marked = store
                 .ticket(ticket)
@@ -241,7 +242,7 @@ impl Need {
     }
 
     /// [`Need::of`], marked as a red main's fix when `ticket` is one now.
-    pub fn of_ticket(
+    pub(crate) fn of_ticket(
         config: &crate::config::Config,
         store: &Store,
         repo: &str,
@@ -257,7 +258,7 @@ impl Need {
 /// Whether `ticket` carries the `fixes_main` mark while its repo's main is
 /// red, as the job slots read it ([`job_ask_in`]). A failed read is no fix:
 /// the build then waits in the plain order.
-pub fn fixes_red_main(store: &Store, ticket: TicketId) -> bool {
+pub(crate) fn fixes_red_main(store: &Store, ticket: TicketId) -> bool {
     // The repo's own main must be red: the release-aware priority flag of
     // `effective_priorities` also holds on a green main with a held release.
     let Ok(ticket) = store.ticket(ticket) else {
@@ -272,16 +273,16 @@ pub fn fixes_red_main(store: &Store, ticket: TicketId) -> bool {
 
 /// How long a `yard slot run`'s hold may go on after its command's timeout:
 /// its deadline, past which it is freed whatever still runs (D-848-1).
-pub const HOLD_GRACE: Duration = Duration::from_secs(600);
+pub(crate) const HOLD_GRACE: Duration = Duration::from_secs(600);
 
 /// How long a slot taken for `yard slot run` waits for its guard to claim
 /// it, before it is given back: the caller died between the answer and the
 /// guard's start.
-pub const CLAIM_WITHIN: Duration = Duration::from_secs(60);
+pub(crate) const CLAIM_WITHIN: Duration = Duration::from_secs(60);
 
 /// What a refused first claim says when the host is past its CPU ceiling:
 /// the slot stays held, and the guard asks again.
-pub const CPU_HELD: &str = "the host is past its CPU ceiling";
+pub(crate) const CPU_HELD: &str = "the host is past its CPU ceiling";
 
 /// Where a host's slot holds are kept for a restart (repos.md section 3).
 pub trait HoldLedger: Send + Sync {
@@ -375,6 +376,8 @@ pub enum HeldBack {
     /// A red main's fix that fits the host waits for a slot, and takes it
     /// first (order.md, Amendment 2026-12-12).
     MainFix { ticket: Option<TicketId> },
+    /// An urgent ticket's fitting build takes the next slot first.
+    Urgent { ticket: Option<TicketId> },
     /// The free slot is kept for a build ahead of this one that the host
     /// fits: an equal one that has waited longer, or a check of a higher
     /// rank between two of its asks (worker.md section 6, Slot order).
@@ -404,7 +407,7 @@ pub enum HeldBack {
 impl HeldBack {
     /// The fixed word for what held the build, stored as a wait's cause:
     /// a change of figures alone keeps the word.
-    pub fn cause(&self) -> &'static str {
+    pub(crate) fn cause(&self) -> &'static str {
         match self {
             HeldBack::Full => "full",
             HeldBack::RepoFull { .. } => "repo_full",
@@ -424,6 +427,7 @@ impl HeldBack {
             HeldBack::Memory { .. } => "memory",
             HeldBack::Disk { .. } => "disk",
             HeldBack::MainFix { .. } => "main_fix",
+            HeldBack::Urgent { .. } => "urgent",
             HeldBack::Marked { .. } => "marked",
             HeldBack::Queued { .. } => "queued",
             HeldBack::Spacing { .. } => "spacing",
@@ -466,6 +470,12 @@ impl std::fmt::Display for HeldBack {
             }
             HeldBack::MainFix { ticket: None } => {
                 write!(f, "a free slot goes first to the fix for red main")
+            }
+            HeldBack::Urgent {
+                ticket: Some(ticket),
+            } => write!(f, "a free slot goes first to {ticket}, an urgent ticket"),
+            HeldBack::Urgent { ticket: None } => {
+                write!(f, "a free slot goes first to an urgent ticket")
             }
             HeldBack::Queued {
                 ticket: Some(ticket),

@@ -811,6 +811,47 @@ fn a_repair_brief_leaves_out_a_ruling_that_stopped_holding() {
     );
     assert!(!brief.contains("act on the ruling"), "{brief}");
     assert!(brief.contains("no longer holds"), "{brief}");
+
+    let (store, clock) = crate::store::testing::store();
+    let id = ticket(&store, "two", &[]).id;
+    store.append_event(id, "parked", &park).unwrap();
+    let note = store
+        .record_decision(
+            id,
+            crate::store::DecisionKind::Owner,
+            "Approve the action.",
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let ruling = note.name();
+    store
+        .append_event(id, "unparked", &serde_json::json!({"ruling": ruling}))
+        .unwrap();
+    let brief = answered_park(&store, id, &ruling, "BRIEF".to_string()).unwrap();
+    assert!(brief.contains("Approve the action."), "{brief}");
+    clock.advance(std::time::Duration::from_secs(1));
+    store
+        .record_owner_said_with(
+            &OwnerSaid {
+                ticket: Some(id),
+                topic: None,
+                text: "Do not approve.",
+                recorded_by: "surveyor",
+                said_at: store.now(),
+            },
+            &Terms {
+                keep_list: Some(crate::store::KeepItem::Credentials),
+                ..Terms::default()
+            },
+        )
+        .unwrap();
+    let brief = answered_park(&store, id, &ruling, "BRIEF".to_string()).unwrap();
+    assert!(!brief.contains("Approve the action."), "{brief}");
+    assert!(!brief.contains("Do not approve."), "{brief}");
+    assert!(!brief.contains("act on the ruling"), "{brief}");
+    assert!(brief.contains("no longer holds"), "{brief}");
 }
 
 /// A runner for a fake remote host "lane-host" whose worker answers `result`
@@ -1071,7 +1112,7 @@ fn restart_ends_a_job_whose_stored_handle_is_missing_from_the_runner() {
         holder: "lane-host",
         lease,
     };
-    let (next, left_behind) = store.reserve_job(held, run, JobKind::Check).unwrap();
+    let (next, left_behind) = store.reserve_job(held, run, JobKind::Check, true).unwrap();
     assert!(!left_behind);
     assert_ne!(next.key, job.key);
 }

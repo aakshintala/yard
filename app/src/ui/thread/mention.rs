@@ -14,7 +14,7 @@ use crate::ui::{State, home, links, rich};
 
 /// An open list: where the `@` that opened it stands, and the row marked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Mention {
+pub(crate) struct Mention {
     at: usize,
     marked: Mark,
 }
@@ -84,6 +84,20 @@ impl Picks {
     }
 }
 
+/// Once a read identifies Direct, turn earlier picks of other roles back into text.
+pub(super) fn direct_read(t: &mut Thread, role: &str) {
+    let marks: Vec<_> = t.draft.pills()
+        .filter(|(_, id)| *id != role)
+        .map(|(range, id)| (range, id.to_owned()))
+        .collect();
+    let (anchor, focus) = (t.draft.anchor, t.draft.focus);
+    for (range, id) in marks {
+        t.draft.set_selection(range.start, range.end);
+        t.draft.remove_mark(&rune::Mark::Pill(id));
+    }
+    t.draft.set_selection(anchor, focus);
+}
+
 /// The roles a reply can name: the nav's, else, with no nav read yet, the console's own list
 /// (t-1155).
 fn roles(t: &Thread) -> Vec<String> {
@@ -95,11 +109,13 @@ fn roles(t: &Thread) -> Vec<String> {
     offered(t, roles)
 }
 
-/// `roles` with "all" after them, unless this is a Direct thread: more than one role there means
-/// a new thread in a channel.
+/// Direct replies offer only their own role; other threads also offer "all".
 pub(super) fn offered(t: &Thread, roles: Vec<String>) -> Vec<String> {
     match &t.read {
-        Read::Ready(thread) if thread.direct_role().is_some() => roles,
+        Read::Ready(thread) if thread.direct_role().is_some() => roles
+            .into_iter()
+            .filter(|role| Some(role.as_str()) == thread.direct_role())
+            .collect(),
         _ => compose::with_all(roles),
     }
 }
@@ -201,9 +217,16 @@ pub(super) fn keep_picked(t: &mut Thread) -> Vec<(usize, String)> {
 pub(super) fn tags(t: &mut Thread) -> Vec<String> {
     let (roles, names) = (roles(t), names(t));
     let picked = t.picked.held.clone();
+    let allowed = match &t.read {
+        Read::Ready(thread) => thread.direct_role().map(str::to_owned),
+        _ => None,
+    };
     let draft = edit::reply_draft(t);
     if draft.is_rich() {
-        return rich::tags(draft);
+        return rich::tags(draft)
+            .into_iter()
+            .filter(|role| allowed.as_ref().is_none_or(|own| role == own))
+            .collect();
     }
     let text = &draft.text;
     let mut tags: Vec<String> = Vec::new();

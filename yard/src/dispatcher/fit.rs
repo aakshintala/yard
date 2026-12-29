@@ -28,7 +28,7 @@ impl Dispatcher {
                 continue;
             }
             for (id, kind, tier) in self.store.harness_holders(&open.name)? {
-                if self.lanes.harness_gap(id, host, kind, tier) == Some(false) {
+                if self.lanes.harness_gap(&self.store, id, host, kind, tier) == Some(false) {
                     resume_harness_wait(&self.store, &self.shared, &open.name, id)?;
                 }
             }
@@ -42,10 +42,7 @@ impl Dispatcher {
     /// fit.
     pub(super) fn end_fit_parks(&self) -> Result<(), StoreError> {
         let mut fits = HashMap::new();
-        for ticket in self.store.list_tickets()? {
-            if ticket.state != TicketState::Open {
-                continue;
-            }
+        for ticket in self.store.open_tickets()? {
             let events = self.store.history(ticket.id)?;
             let park = events.iter().rev().find(|event| event.name == "parked");
             let host_fit = park.is_some_and(|park| park.payload["reason"] == "host_fit");
@@ -91,12 +88,9 @@ impl Dispatcher {
     /// connected.
     pub(super) fn read_hosts(&self) {
         let mut pinned_to: BTreeMap<String, Vec<TicketId>> = BTreeMap::new();
-        match self.store.list_tickets() {
+        match self.store.open_tickets() {
             Ok(tickets) => {
                 for ticket in tickets {
-                    if ticket.state != TicketState::Open {
-                        continue;
-                    }
                     let Ok(events) = self.store.history(ticket.id) else {
                         continue;
                     };
@@ -223,10 +217,8 @@ impl Dispatcher {
         host: &str,
     ) -> Fit {
         let diagnoses = Shape::from(ticket).diagnoses();
-        // Dispatch stops are read for the step the ticket is at, under the
-        // node its pipeline runs it as; the others do not hold it.
-        // A row that does not parse is the ticket's own error: it is
-        // returned before the shared cache is read or written (t-1090).
+        // A malformed row is the ticket's own error, returned before the
+        // shared fit cache is read or written (t-1090).
         let target = match self.stop_target(ticket) {
             Ok(target) => target,
             Err(error) => {
@@ -248,7 +240,10 @@ impl Dispatcher {
                 ticket.repo, ticket.not_harness
             );
             let fit = *fits.entry(key).or_insert_with(|| {
-                match self.lanes.harness_gap(ticket.id, host, kind, tier) {
+                match self
+                    .lanes
+                    .harness_gap(&self.store, ticket.id, host, kind, tier)
+                {
                     Some(true) => Fit::Gap(kind),
                     Some(false) => match node {
                         Some(node) => self.stop_fit(ticket, host, kind, tier, node),
@@ -273,6 +268,24 @@ impl Dispatcher {
         &self,
         ticket: &Ticket,
     ) -> Result<Option<(JobKind, String)>, StoreError> {
+        if let Some(target) = self
+            .stop_targets
+            .borrow()
+            .as_ref()
+            .and_then(|targets| targets.get(&ticket.id))
+        {
+            return Ok(target.clone());
+        }
+        #[cfg(test)]
+        self.stop_target_reads.set(self.stop_target_reads.get() + 1);
+        let target = self.read_stop_target(ticket)?;
+        if let Some(targets) = self.stop_targets.borrow_mut().as_mut() {
+            targets.insert(ticket.id, target.clone());
+        }
+        Ok(target)
+    }
+
+    fn read_stop_target(&self, ticket: &Ticket) -> Result<Option<(JobKind, String)>, StoreError> {
         let events = crate::conductor::event_read::strict(&self.store.history(ticket.id)?)?;
         let facts = Facts::fold(&events);
         let shape = self.config.shape(ticket);
@@ -334,7 +347,10 @@ impl Dispatcher {
             stopped,
             ..Default::default()
         };
-        match self.lanes.fit_pick(ticket.id, host, kind, tier, &quota) {
+        match self
+            .lanes
+            .fit_pick(&self.store, ticket.id, host, kind, tier, &quota)
+        {
             Some(pick) if pick.chosen.is_none() => Fit::Stopped(kind),
             Some(_) => Fit::Fits,
             None => Fit::Unread,
@@ -355,7 +371,7 @@ impl Dispatcher {
             .map(|(host, step)| {
                 let skipped = self
                     .lanes
-                    .fit_pick(ticket.id, host, *step, tiers.of(*step), quota)
+                    .fit_pick(&self.store, ticket.id, host, *step, tiers.of(*step), quota)
                     .map(|pick| pick.skipped)
                     .unwrap_or_default();
                 let entries: Vec<String> = skipped
@@ -411,17 +427,40 @@ impl Dispatcher {
             self.sample_cpu_pressure(name);
             for limit in Limit::ALL {
                 let condition = limit.condition(name);
-                let kept = match slots.passed(limit) {
-                    None => {
-                        slots.clear_guarded(limit);
-                        self.store.condition_close(&condition).map(drop)
+                let shortages = if limit == Limit::Disk {
+                    slots.disk_shortages()
+                } else {
+                    Vec::new()
+                };
+                let passed = slots.passed(limit);
+                if passed.is_none() {
+                    slots.clear_guarded(limit);
+                }
+                let kept = if !shortages.is_empty() {
+                    let mut held = slots.guarded(limit).unwrap_or_default();
+                    held.extend(shortages.iter().filter_map(|(ticket, _, _, _)| *ticket));
+                    let why = passed.unwrap_or_else(|| {
+                        shortages
+                            .iter()
+                            .map(|(_, repo, free, required)| {
+                                format!("{repo} needs {required} GB free, {free} GB free")
+                            })
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    });
+                    self.waiting_on(name, &held).and_then(|tickets| {
+                        self.store.condition_set(&condition, &tickets, Some(&why))
+                    })
+                } else {
+                    match passed {
+                        None => self.store.condition_close(&condition).map(drop),
+                        Some(why) => match slots.guarded(limit) {
+                            None => Ok(()),
+                            Some(held) => self.waiting_on(name, &held).and_then(|tickets| {
+                                self.store.condition_set(&condition, &tickets, Some(&why))
+                            }),
+                        },
                     }
-                    Some(why) => match slots.guarded(limit) {
-                        None => Ok(()),
-                        Some(held) => self.waiting_on(name, &held).and_then(|tickets| {
-                            self.store.condition_set(&condition, &tickets, Some(&why))
-                        }),
-                    },
                 };
                 if let Err(error) = kept {
                     eprintln!("yardd: the {condition} condition: {error}");

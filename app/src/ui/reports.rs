@@ -33,7 +33,7 @@ pub(super) enum List {
 }
 
 /// Opens System on its Reports tab: what anything that opened the Reports page opens now.
-pub fn open(st: &mut State) {
+pub(crate) fn open(st: &mut State) {
     st.system_kept.tab = Tab::Reports;
     system::open(st);
 }
@@ -102,7 +102,8 @@ pub(crate) fn settled(st: &State) -> bool {
 /// Reads again on Home's schedule what the open tab shows, and the standing report open
 /// with it.
 pub(super) fn tick(st: &mut State) -> bool {
-    let open = open_tabs(st).any(|r| !matches!(r.list, List::Loading));
+    let open = matches!(super::layout::main_screen(st), Screen::System(_))
+        && open_tabs(st).any(|r| !matches!(r.list, List::Loading));
     let mut started = report::tick(st);
     if open && let Some(origin) = st.kept() {
         read(st, origin);

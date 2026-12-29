@@ -16,9 +16,9 @@ use crate::store::{Post, PostActivation, PostKind, Store, StoreError};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PostReach {
     /// The roles it starts, whatever they are doing now.
-    pub starts: Vec<String>,
+    pub(crate) starts: Vec<String>,
     /// The thread's other subscribed roles, which read it on a later run.
-    pub reads_later: Vec<String>,
+    pub(crate) reads_later: Vec<String>,
 }
 
 impl Store {
@@ -90,7 +90,9 @@ impl Store {
             .query_row(
                 "SELECT a.end_reason = 'waiting' AND a.declared_on IS ?3 FROM activations a
                  WHERE a.role = ?1 AND a.ended_at IS NOT NULL
-                   AND (a.subject_kind IN ('topic', 'post') AND a.subject_id = ?4
+                   AND (a.subject_kind IN ('topic', 'post') AND (a.subject_id = ?4
+                        OR EXISTS (SELECT 1 FROM posts s WHERE CAST(s.id AS TEXT) = a.subject_id
+                                   AND coalesce(s.topic, s.id) = ?2))
                         OR EXISTS (SELECT 1 FROM posts p WHERE p.activation = a.id
                                    AND coalesce(p.topic, p.id) = ?2))
                  ORDER BY a.ended_at DESC, a.id DESC LIMIT 1",
@@ -106,7 +108,7 @@ impl Store {
     /// queued, at its limit or attached to the thread is still one the post
     /// starts; a role with no daily budget is not. A stand-up's thread and
     /// a settled park's start nothing from a role's post.
-    pub fn post_reach(&self, post: &Post) -> Result<Option<PostReach>, StoreError> {
+    pub(crate) fn post_reach(&self, post: &Post) -> Result<Option<PostReach>, StoreError> {
         if !self.is_role(&post.sender) {
             return Ok(None);
         }

@@ -1,568 +1,26 @@
-//! GitHub: the PR, its checks, the review status, the merge, and the issue's
-//! resolution note and close.
+//! GitHub port and failed-test log parsing.
+//! Edit this module when the port calls or log parsing change.
 
+mod aggregate;
 pub mod fake;
+mod for_ticket;
 pub mod live;
+pub mod main_run_cache;
+pub mod main_state_cache;
+pub mod reader;
 pub mod redact;
+mod types;
 
+pub(crate) use for_ticket::ForTicket;
+pub use types::*;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use super::PortError;
 use crate::types::{CommitSha, IssueNumber, LockWatch, PrNumber, TicketId, Timestamp};
-
-/// What every GitHub call of a `yardd` with no `[github]` answers, and what
-/// a command that needs GitHub says (`docs/design/setup.md`, section 8).
-pub const NOT_CONNECTED: &str = "GitHub is not connected";
-
-/// A request to open a PR for a pushed branch.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OpenPr {
-    pub repo: String,
-    pub branch: String,
-    /// The commit the conductor pushed.
-    pub head: CommitSha,
-    pub title: String,
-    pub body: String,
-    /// Open it as a draft. A PR already open for the branch is left as it
-    /// is: yard never turns a ready PR back into a draft.
-    pub draft: bool,
-    /// Labels the PR carries once opened, put on a PR already open too. One
-    /// it carries already stays.
-    pub labels: Vec<String>,
-}
-
-/// The merge commit's title and message (descriptions.md, section 4a):
-/// `<PR title> (#N)`, and the link line with what changed and how to check
-/// it, and how GitHub merges the PR. Under `squash` a branch commit's
-/// "fixes #N" never reaches main's log.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Squash {
-    pub title: String,
-    pub message: String,
-    pub method: MergeMethod,
-}
-
-/// A repo's `merge_method` (repos.md section 2): how GitHub merges its PRs.
-/// `rebase` and `queue` are refused at config load (t-653, D-653-1).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum MergeMethod {
-    /// One squash commit on main: the default.
-    #[default]
-    Squash,
-    /// A merge commit; the branch's own commits reach main too.
-    Merge,
-}
-
-impl MergeMethod {
-    /// The name GitHub's merge call and the config use.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Squash => "squash",
-            Self::Merge => "merge",
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for MergeMethod {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de::Error;
-        match String::deserialize(deserializer)?.as_str() {
-            "squash" => Ok(Self::Squash),
-            "merge" => Ok(Self::Merge),
-            other @ ("rebase" | "queue") => Err(D::Error::custom(format!(
-                "merge_method \"{other}\" is not supported; see t-653"
-            ))),
-            other => Err(D::Error::custom(format!(
-                "merge_method \"{other}\" is not one of \"squash\" or \"merge\""
-            ))),
-        }
-    }
-}
-
-/// CI on the head of a repo's base branch. `Pending` while a check is
-/// queued or running, or none has been reported: the commit has no verdict
-/// yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BaseCi {
-    Green,
-    Red,
-    Pending,
-}
-
-/// CI on one commit of the base branch, as `yard deploy pick` reads it
-/// (worker.md, section 9a): from the same push runs and checks the read of
-/// main's head uses.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CommitCi {
-    /// Every push run on it completed `success` and its checks passed.
-    Green,
-    /// No push run on the base branch is listed at it.
-    Missing,
-    /// A run, or a check, has not finished: GitHub's status word.
-    Running(String),
-    /// A run, or a check, ended other than `success`: how it ended.
-    Ended(String),
-}
-
-/// The most runs of a release workflow [`GitHub::workflow_runs`] lists, and
-/// so the most the release hold goes back through.
-pub const WORKFLOW_RUNS: usize = 20;
-
-/// The checks that decide whether main is red (`docs/design/repos.md`,
-/// section 4): the repo's `main_checks`, or its `required_checks` when that
-/// is empty. Empty: every check counts.
-pub fn main_counted<'a>(main_checks: &'a [String], required_checks: &'a [String]) -> &'a [String] {
-    match main_checks.is_empty() {
-        true => required_checks,
-        false => main_checks,
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CheckState {
-    Pending,
-    Passed,
-    Failed,
-}
-
-impl CheckState {
-    /// The conclusion a check in this state ends with when nothing more is
-    /// known: `success` for a pass, `failure` for a failure, none while
-    /// pending. For fakes and statuses built from a state alone.
-    pub fn conclusion(self) -> Option<String> {
-        match self {
-            CheckState::Pending => None,
-            CheckState::Passed => Some("success".to_string()),
-            CheckState::Failed => Some("failure".to_string()),
-        }
-    }
-}
-
-/// A GitHub Actions workflow run and one attempt of it. A rerun of a run's
-/// failed jobs makes its next attempt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunAttempt {
-    pub run: i64,
-    pub attempt: u32,
-}
-
-/// One run of a named workflow, at its newest attempt, as
-/// [`GitHub::workflow_runs`] lists it (order.md, Amendment 2026-12-09).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkflowRun {
-    pub id: i64,
-    /// Its newest attempt: a rerun makes the next one.
-    pub attempt: u32,
-    /// What started it: `schedule`, `workflow_dispatch`, `push`...
-    pub event: String,
-    /// The branch it ran on.
-    pub branch: String,
-    /// `completed` once it has ended; `queued`, `in_progress`... before.
-    pub status: String,
-    /// How its newest attempt ended: `success`, `failure`, `cancelled`...
-    /// `None` while it runs.
-    pub conclusion: Option<String>,
-    /// When it was created: runs are ordered by this, never by when they
-    /// completed.
-    pub created_at: Timestamp,
-    /// Its page on GitHub, which an alert links.
-    pub url: String,
-}
-
-/// A run of the repo's PRs in progress, as [`GitHub::active_runs`] lists it:
-/// what a red main's fix may cancel (ci-throughput.md, section 6).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ActiveRun {
-    pub run: RunAttempt,
-    /// The branch it runs on: a ticket's, `yard/t-<n>`, for a lane's PR.
-    pub branch: String,
-    pub started_at: Timestamp,
-    /// The median time its workflow's last completed runs took; `None` when
-    /// none is known, and a run with none is never cancelled.
-    pub median_secs: Option<u64>,
-}
-
-/// One Actions run a commit started, as [`GitHub::commit_runs`] lists it:
-/// its newest attempt.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommitRun {
-    /// The workflow's name, as a test's identity names it.
-    pub workflow: String,
-    pub run: RunAttempt,
-    /// What started it: `push`, `pull_request`...
-    pub event: String,
-    /// `completed` once it has ended; `queued`, `in_progress`... before.
-    pub status: String,
-    /// `success`, `failure`, `cancelled`... `None` while it runs.
-    pub conclusion: Option<String>,
-}
-
-/// One open PR against a base branch, as [`GitHub::open_prs`] lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OpenPull {
-    pub number: PrNumber,
-    /// The PR's head commit.
-    pub head: CommitSha,
-    /// The head branch's name, in the repo it lives in.
-    pub branch: String,
-    /// The head branch lives in another repo (a fork), or in one GitHub no
-    /// longer shows.
-    pub fork: bool,
-}
-
-/// The files of one artifact, by name, as [`GitHub::run_artifact`] reads
-/// them: only the text files a verdict reads.
-pub type ArtifactFiles = std::collections::BTreeMap<String, String>;
-
-/// One job of one attempt of a run, as [`GitHub::run_jobs`] lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunJob {
-    pub name: String,
-    /// How it ended: `success`, `failure`, `skipped`... `None` while it runs.
-    pub conclusion: Option<String>,
-    /// How long it ran, in seconds: `0` when GitHub gave no start or end.
-    pub seconds: u64,
-}
-
-/// One reading of main for colour, failure details and outside-main alerts.
-/// Independent errors keep an unavailable alert read from hiding main's colour.
-#[derive(Debug, Clone)]
-pub struct MainReading {
-    /// The pinned head, when the adapter provides a shared snapshot.
-    pub head: Result<Option<CommitSha>, PortError>,
-    pub ci: Result<BaseCi, PortError>,
-    pub failed: Result<Vec<Check>, PortError>,
-    pub finished: Result<Vec<FinishedMainRun>, PortError>,
-}
-
-/// A finished push run and its failed checks, or unassociated failures on
-/// the finished head, for outside-main alerts.
-#[derive(Debug, Clone)]
-pub struct FinishedMainRun {
-    pub commit: CommitSha,
-    /// None for head checks without a known Actions run.
-    pub run: Option<i64>,
-    pub failed: Vec<Check>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Check {
-    pub name: String,
-    pub state: CheckState,
-    /// The Actions run and attempt a failed check belongs to. `None` for a
-    /// check that is not an Actions job, such as a status or another App's
-    /// check run: it counts as attempt 1 and cannot be rerun. Adapters need
-    /// only fill it in for a failed check; `GitHub::pending_runs` gives it for a pending one.
-    pub run: Option<RunAttempt>,
-    /// A pending check that has not started: queued, or not yet created.
-    /// A check that is running or finished is not queued.
-    pub queued: bool,
-    /// The runner labels of the Actions job behind a check whose run is
-    /// known (`ubuntu-latest`, `self-hosted/macOS`), joined by `/`: the
-    /// platform an alert names beside the run. Filled with `run`.
-    pub platform: Option<String>,
-    /// How a completed check ended, as GitHub gives it: a check run's
-    /// `conclusion` (`success`, `neutral`, `skipped`, `failure`...). `None`
-    /// while it is pending, and for a commit status, which never proves a
-    /// fix. Only a check run's `success` proves a fix (`docs/design/review-rounds.md`, section 2c).
-    pub conclusion: Option<String>,
-}
-
-impl Check {
-    /// The check as an alert names it: its name, and its Actions run and
-    /// the platform it runs on when they are known.
-    pub fn named(&self) -> String {
-        match (self.run, &self.platform) {
-            (Some(run), Some(platform)) => {
-                format!("{} (run {} on {platform})", self.name, run.run)
-            }
-            (Some(run), None) => format!("{} (run {})", self.name, run.run),
-            _ => self.name.clone(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PrState {
-    Open,
-    Merged,
-    Closed,
-}
-
-/// What GitHub says about a PR at one moment. Never stored.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PrSnapshot {
-    pub head: CommitSha,
-    pub state: PrState,
-    pub checks: Vec<Check>,
-    /// Whether GitHub reports the PR as mergeable with its base, conflicting
-    /// with it, or has not worked that out yet.
-    pub mergeable: Mergeable,
-    /// The commit the merge made on the base, once the PR is merged.
-    pub merge_commit: Option<CommitSha>,
-    /// GitHub reports the PR's branch as behind its base (`mergeable_state`
-    /// `behind`). Under a ruleset that wants branches up to date, such a PR
-    /// cannot merge until main is merged into it.
-    pub behind: bool,
-    /// GitHub shows the PR as a draft. A draft repo's checks are chosen by
-    /// this, not by what yard's record says it did: a PR marked ready by
-    /// hand, or just before a crash, is judged against `required_checks`.
-    pub draft: bool,
-}
-
-/// GitHub's answer to whether a PR merges cleanly into its base (GraphQL's
-/// `mergeable`; REST gives `true`, `false` or `null`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mergeable {
-    Mergeable,
-    /// GitHub creates no `pull_request` run for such a PR.
-    Conflicting,
-    /// GitHub computes it lazily, after a push: read it again later.
-    Unknown,
-}
-
-impl Mergeable {
-    /// The word GitHub's GraphQL API uses for it.
-    pub fn word(self) -> &'static str {
-        match self {
-            Mergeable::Mergeable => "MERGEABLE",
-            Mergeable::Conflicting => "CONFLICTING",
-            Mergeable::Unknown => "UNKNOWN",
-        }
-    }
-}
-
-impl PrSnapshot {
-    /// GitHub reports the PR as conflicting with its base. False while
-    /// GitHub is still working that out.
-    pub fn conflicting(&self) -> bool {
-        self.mergeable == Mergeable::Conflicting
-    }
-
-    /// Count each of `required` that GitHub lists no check for as pending.
-    /// GitHub creates a check only when its job is queued, so a read can show
-    /// some of a head's checks all green before a later one exists.
-    pub fn expect(&mut self, required: &[String]) {
-        for name in required {
-            if !self.checks.iter().any(|check| &check.name == name) {
-                self.checks.push(Check {
-                    name: name.clone(),
-                    state: CheckState::Pending,
-                    run: None,
-                    queued: true,
-                    platform: None,
-                    conclusion: CheckState::Pending.conclusion(),
-                });
-            }
-        }
-    }
-}
-
-/// Why a PR read cannot be trusted yet.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PrWait {
-    /// GitHub still shows a head other than the commit that was pushed.
-    StaleHead { seen: CommitSha, pushed: CommitSha },
-    /// GitHub lists no checks for the head yet. `mergeable` is never
-    /// `Conflicting`: such a PR is ready, as it gets no checks.
-    NoChecks { mergeable: Mergeable },
-}
-
-/// A PR read, judged against the commit the conductor pushed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PrRead {
-    /// Not a state: read again later.
-    Wait(PrWait),
-    Ready(PrSnapshot),
-    /// The PR is open at `seen`, a commit the record never pushed, and that
-    /// commit is not an ancestor of `pushed`: someone else pushed to the
-    /// branch. Only the conductor makes this read, once it has asked git;
-    /// [`PrRead::judge`] never does. The ticket parks.
-    Moved {
-        seen: CommitSha,
-        pushed: CommitSha,
-    },
-}
-
-impl PrRead {
-    /// The rule every PR read obeys: while the PR is open, a head that differs
-    /// from the pushed commit, or an empty check list, means "wait". GitHub
-    /// can return the old head just after a push. A PR that is merged or
-    /// closed is `Ready` whatever its head and checks: that state is final,
-    /// and a wait would hide it for good. So is a PR at the pushed head that
-    /// conflicts with its base: GitHub runs no checks on it, so a wait for
-    /// them would never end.
-    pub fn judge(snapshot: PrSnapshot, pushed: &CommitSha) -> PrRead {
-        if snapshot.state != PrState::Open {
-            PrRead::Ready(snapshot)
-        } else if snapshot.head != *pushed {
-            PrRead::Wait(PrWait::StaleHead {
-                seen: snapshot.head,
-                pushed: pushed.clone(),
-            })
-        } else if snapshot.checks.is_empty() && !snapshot.conflicting() {
-            PrRead::Wait(PrWait::NoChecks {
-                mergeable: snapshot.mergeable,
-            })
-        } else {
-            PrRead::Ready(snapshot)
-        }
-    }
-}
-
-/// What asking for a rerun came to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Rerun {
-    /// GitHub accepted a rerun of these runs, each to show `attempt`, now or
-    /// on an earlier call. `tests` are the failed tests the logs of their
-    /// first attempts' failed jobs name.
-    Requested {
-        runs: Vec<RunAttempt>,
-        tests: Vec<String>,
-    },
-    /// A failed run has not completed, so its failed jobs cannot be rerun
-    /// yet. Nothing was asked; ask again later.
-    NotYet,
-    /// The failed checks cannot be rerun, and why.
-    Refused(String),
-}
-
-/// The failed Actions runs on a commit, read without asking for a rerun.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FailedRuns {
-    /// A run with a failed job has not completed: its failed jobs cannot
-    /// be rerun yet.
-    NotDone,
-    /// Each failed run, at the attempt it is on. Empty when none failed.
-    Done(Vec<RunAttempt>),
-}
-
-/// The reruns already made on a commit, read without asking for any.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Reruns {
-    /// The Actions runs on a later attempt than the first, each at its
-    /// latest attempt. Empty when nothing was rerun.
-    pub runs: Vec<RunAttempt>,
-    /// The failed tests the logs of those runs' first attempts name.
-    pub tests: Vec<String>,
-}
-
-/// A failed CI job and its log.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FailedLog {
-    /// The Actions run the job belongs to; `0` when the adapter has none.
-    pub run: i64,
-    /// The workflow the job is in; empty when the adapter has none.
-    pub workflow: String,
-    pub job: String,
-    /// Empty when GitHub no longer has it, or does not give it yet.
-    pub log: String,
-    /// The job has finished and its run has not.
-    pub run_unfinished: bool,
-}
-
-/// The review status yard posts on a commit. The ruleset on `main` requires it
-/// on the exact commit being merged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReviewStatus {
-    Approved,
-}
-
-/// Why an issue is closed, as GitHub records it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IssueClose {
-    /// The work was done.
-    Completed,
-    /// Closed with no PR: won't-do, duplicate, split.
-    NotPlanned,
-}
-
-/// An issue as the import reads it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Issue {
-    pub number: IssueNumber,
-    pub title: String,
-    pub body: String,
-    pub labels: Vec<String>,
-    pub milestone: Option<String>,
-    /// The author's login.
-    pub author: String,
-}
-
-/// A comment on an issue.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IssueComment {
-    /// The author's login.
-    pub author: String,
-    pub body: String,
-    pub url: String,
-    /// When it was posted.
-    pub created_at: Timestamp,
-}
-
-/// Whether an issue is open. A deleted issue (410) reads as closed: there is
-/// nothing to wait on. A number GitHub answers 404 for is an error, since the
-/// App may only be unable to read it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum IssueState {
-    Open,
-    Closed,
-}
-
-/// An issue as the poll reads it (move.md section 5): what the import
-/// reads, whether it is open, and when it last changed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PolledIssue {
-    pub issue: Issue,
-    pub state: IssueState,
-    /// The login that closed it, when GitHub names one.
-    pub closed_by: Option<String>,
-    /// GitHub's `updated_at`. Yard keeps the newest one read as the repo's
-    /// cursor and compares it with nothing else.
-    pub updated_at: String,
-}
-
-/// An issue yard files for a ticket made in yard.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NewIssue {
-    pub repo: String,
-    pub title: String,
-    pub body: String,
-    pub labels: Vec<String>,
-    pub milestone: Option<String>,
-}
-
-/// What yard changes on an issue. A field left `None` and an empty label
-/// list change nothing: a label yard does not name is left as it is.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct IssueWrite {
-    pub title: Option<String>,
-    pub body: Option<String>,
-    pub add_labels: Vec<String>,
-    pub remove_labels: Vec<String>,
-    /// `Some(None)` takes the milestone off.
-    pub milestone: Option<Option<String>>,
-}
-
-impl IssueWrite {
-    /// Whether the write changes nothing.
-    pub fn is_empty(&self) -> bool {
-        *self == IssueWrite::default()
-    }
-}
-
-/// What [`GitHub::upsert_comment`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CommentWrite {
-    Posted,
-    Edited,
-    /// The comment was there with the same text.
-    Unchanged,
-}
 
 fn writes_no_issues() -> PortError {
     PortError::Failed {
@@ -576,13 +34,6 @@ fn reads_no_issues() -> PortError {
         port: "github",
         message: "this GitHub adapter reads no issues".to_string(),
     }
-}
-
-/// A pull request's title and body.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PrText {
-    pub title: String,
-    pub body: String,
 }
 
 pub trait GitHub {
@@ -636,6 +87,12 @@ pub trait GitHub {
         status: ReviewStatus,
     ) -> Result<(), PortError>;
 
+    /// The PR's body as GitHub shows it now. `None` when the adapter cannot
+    /// read one.
+    fn pr_body(&self, _repo: &str, _pr: PrNumber) -> Result<Option<String>, PortError> {
+        Ok(None)
+    }
+
     /// Set the PR's body to `body`. Idempotent: the same body twice leaves the
     /// PR as once.
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError>;
@@ -652,7 +109,10 @@ pub trait GitHub {
 
     /// Merge the PR with the method, title and message `squash` names, if its
     /// head is still `head`.
-    /// Returns the merge commit.
+    /// Returns the merge commit. [`PortError::Unknown`] when the request was
+    /// sent and no clear answer came: it is never sent again by the adapter,
+    /// and may still merge. Every other error is a clear answer, or means
+    /// that nothing was sent.
     fn merge(
         &self,
         repo: &str,
@@ -660,6 +120,13 @@ pub trait GitHub {
         head: &CommitSha,
         squash: &Squash,
     ) -> Result<CommitSha, PortError>;
+
+    /// The refusal [`GitHub::merge`] would give because yard itself holds
+    /// merges into `repo`, asked before a merge is recorded as sent. The
+    /// default holds none. A merge may still be refused after an `Ok`.
+    fn merge_held(&self, _repo: &str, _pr: PrNumber) -> Result<(), PortError> {
+        Ok(())
+    }
 
     /// [`GitHub::merge`] for a caller that holds a lock a keeper renews:
     /// `watch` is that keeper's. A request is not sent, nor is a retry after
@@ -730,6 +197,13 @@ pub trait GitHub {
             port: "github",
             operation: "failed_runs",
         })
+    }
+
+    /// Every failed job of every attempt of each Actions run on `commit`,
+    /// with what it names and whether that attempt was cancelled. Only a
+    /// read. A host that cannot say answers none.
+    fn job_failures(&self, _repo: &str, _commit: &CommitSha) -> Result<Vec<JobFailure>, PortError> {
+        Ok(Vec::new())
     }
 
     /// Rerun the failed jobs of each of `runs` on `commit` at whatever
@@ -814,6 +288,17 @@ pub trait GitHub {
         Err(reads_no_issues())
     }
 
+    /// `repo`'s issue or pull request `number`, for a hold by a ticket of
+    /// `as_repo`, whose token reads it: its state and newest comment.
+    fn external_issue(
+        &self,
+        _as_repo: &str,
+        _repo: &str,
+        _number: IssueNumber,
+    ) -> Result<ExternalIssue, PortError> {
+        Err(reads_no_issues())
+    }
+
     /// Every comment on the repo's issues and pull requests, each once with
     /// the number it is on, one issue's oldest first. `None` when GitHub says
     /// the list is more than `instead_of` pages, so that asking for that many
@@ -890,6 +375,18 @@ pub trait GitHub {
         Err(reads_no_issues())
     }
 
+    /// Close or open each of the repo's milestones named in `closed` (title
+    /// to whether it is to be closed) that is not so already. A title the
+    /// repo has no milestone of is passed over: none is made. Answers the
+    /// titles the repo does have, each now as `closed` says.
+    fn set_milestones_closed(
+        &self,
+        _repo: &str,
+        _closed: &BTreeMap<String, bool>,
+    ) -> Result<BTreeSet<String>, PortError> {
+        Err(reads_no_issues())
+    }
+
     /// Make the agents App's comment on the issue whose first line is
     /// `marker` read `marker`, a blank line, then `body`: posted when there
     /// is none, edited in place when its text differs, left alone when it
@@ -926,6 +423,24 @@ pub trait GitHub {
     /// branch and its failed checks, plus head failures without a known run
     /// once no head push run is unfinished. This does not decide main's colour.
     fn base_finished_run(&self, _repo: &str) -> Result<Vec<FinishedMainRun>, PortError> {
+        Ok(Vec::new())
+    }
+
+    /// What [`Self::main_reading`] last read as `finished`, with no request
+    /// made: `None` when none has been read, or the adapter keeps none.
+    fn last_finished_run(&self, _repo: &str) -> Result<Option<Vec<FinishedMainRun>>, PortError> {
+        Ok(None)
+    }
+
+    /// The failed jobs' logs of one finished attempt of `run`, on `commit`.
+    /// They do not change, so an adapter reads them once and keeps them.
+    fn finished_run_logs(
+        &self,
+        _repo: &str,
+        _commit: &CommitSha,
+        _run: i64,
+        _attempt: u32,
+    ) -> Result<Vec<FailedLog>, PortError> {
         Ok(Vec::new())
     }
 
@@ -990,6 +505,16 @@ pub trait GitHub {
         })
     }
 
+    /// The run with id `run`, of any workflow and branch, at its newest
+    /// attempt; `None` when GitHub has no such run, as after it was deleted.
+    /// An adapter that cannot read it fails.
+    fn workflow_run(&self, _repo: &str, _run: i64) -> Result<Option<WorkflowRun>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "workflow_run",
+        })
+    }
+
     /// The runs of pull requests in progress on runners, with their
     /// workflows' median times. An adapter that cannot say lists none.
     fn active_runs(&self, _repo: &str) -> Result<Vec<ActiveRun>, PortError> {
@@ -998,7 +523,8 @@ pub trait GitHub {
 
     /// Cancel `run`, to free its runners for a red main's fix. Answers the
     /// attempt it cancelled: the run's current one, which is not `run`'s when
-    /// the run was rerun after it was listed.
+    /// the run was rerun after it was listed. A definite 4xx refusal is
+    /// returned by [`cancel_refused`]; any other error leaves its result uncertain.
     fn cancel_run(&self, _repo: &str, _run: RunAttempt) -> Result<RunAttempt, PortError> {
         Err(PortError::NotImplemented {
             port: "github",
@@ -1063,6 +589,21 @@ pub trait GitHub {
         })
     }
 
+    /// Whether a check run named `name` on `commit` ended `success`;
+    /// `skipped`, `neutral` and a commit status do not count. An adapter
+    /// that cannot read it fails.
+    fn commit_check_passed(
+        &self,
+        _repo: &str,
+        _commit: &str,
+        _name: &str,
+    ) -> Result<bool, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "commit_check_passed",
+        })
+    }
+
     /// Whether main passed at `commit`: [`GitHub::commit_main_state`] is
     /// green and every check of `counted` is there. A missing one may belong
     /// to a push run not created yet. An adapter that cannot read it fails.
@@ -1087,6 +628,29 @@ pub trait GitHub {
             port: "github",
             operation: "commit_failed",
         })
+    }
+
+    /// The shared readings of main ([`main_state_cache`]) and the base
+    /// branch they are of, when this adapter supplies them. The adapter
+    /// drops a repo's on its own merge and rerun.
+    fn main_state_cache(&self) -> Option<(&main_state_cache::MainStateCache, &str)> {
+        None
+    }
+
+    /// Main of `repo` for [`main_state_cache`]: its CI, and unless that is
+    /// green its failed checks and head.
+    fn base_reading(&self, repo: &str) -> Result<main_state_cache::BaseReading, PortError> {
+        let ci = self.base_ci(repo)?;
+        let (failed, head) = match ci {
+            BaseCi::Green => (Vec::new(), None),
+            _ => (self.base_failed(repo)?, self.base_head(repo)?),
+        };
+        Ok(main_state_cache::BaseReading { ci, failed, head })
+    }
+
+    /// Shared cache for main's run lists, when this adapter supplies one.
+    fn main_run_cache(&self) -> Option<&main_run_cache::MainRunCache> {
+        None
     }
 
     /// Every Actions run `commit` started, by any event, each at its newest
@@ -1163,377 +727,11 @@ pub trait GitHub {
 
 impl dyn GitHub + '_ {
     /// This port with every call tagged with `ticket` in the call log.
-    pub fn for_ticket(&self, ticket: TicketId) -> ForTicket<'_> {
+    pub(crate) fn for_ticket(&self, ticket: TicketId) -> ForTicket<'_> {
         ForTicket {
             code_host: self,
             ticket,
         }
-    }
-}
-
-/// A [`GitHub`] whose calls are made for one ticket.
-pub struct ForTicket<'a> {
-    code_host: &'a dyn GitHub,
-    ticket: TicketId,
-}
-
-impl ForTicket<'_> {
-    fn scoped<T>(&self, call: impl FnOnce(&dyn GitHub) -> T) -> T {
-        self.code_host.set_ticket(Some(self.ticket));
-        let result = call(self.code_host);
-        self.code_host.set_ticket(None);
-        result
-    }
-}
-
-impl GitHub for ForTicket<'_> {
-    fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
-        self.scoped(|github| github.open_pr(request))
-    }
-
-    fn find_pr(
-        &self,
-        repo: &str,
-        branch: &str,
-        created_since: Option<Timestamp>,
-    ) -> Result<Option<PrNumber>, PortError> {
-        self.scoped(|github| github.find_pr(repo, branch, created_since))
-    }
-
-    fn pr_state(&self, repo: &str, pr: PrNumber) -> Result<PrState, PortError> {
-        self.scoped(|github| github.pr_state(repo, pr))
-    }
-
-    fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
-        self.scoped(|github| github.fetch_pr(repo, pr))
-    }
-
-    fn fetch_pr_within(
-        &self,
-        repo: &str,
-        pr: PrNumber,
-        within: std::time::Duration,
-    ) -> Result<PrSnapshot, PortError> {
-        self.scoped(|github| github.fetch_pr_within(repo, pr, within))
-    }
-
-    fn post_status(
-        &self,
-        repo: &str,
-        commit: &CommitSha,
-        status: ReviewStatus,
-    ) -> Result<(), PortError> {
-        self.scoped(|github| github.post_status(repo, commit, status))
-    }
-
-    fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
-        self.scoped(|github| github.set_pr_body(repo, pr, body))
-    }
-
-    fn set_pr_title(&self, repo: &str, pr: PrNumber, title: &str) -> Result<(), PortError> {
-        self.scoped(|github| github.set_pr_title(repo, pr, title))
-    }
-
-    fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
-        self.scoped(|github| github.mark_ready(repo, pr))
-    }
-
-    fn merge(
-        &self,
-        repo: &str,
-        pr: PrNumber,
-        head: &CommitSha,
-        squash: &Squash,
-    ) -> Result<CommitSha, PortError> {
-        self.scoped(|github| github.merge(repo, pr, head, squash))
-    }
-
-    fn merge_unless_lost(
-        &self,
-        repo: &str,
-        pr: PrNumber,
-        head: &CommitSha,
-        squash: &Squash,
-        watch: &Arc<LockWatch>,
-    ) -> Result<CommitSha, PortError> {
-        self.scoped(|github| github.merge_unless_lost(repo, pr, head, squash, watch))
-    }
-
-    fn post_resolution(
-        &self,
-        repo: &str,
-        issue: IssueNumber,
-        marker: &str,
-        body: &str,
-    ) -> Result<(), PortError> {
-        self.scoped(|github| github.post_resolution(repo, issue, marker, body))
-    }
-
-    fn close_issue(
-        &self,
-        repo: &str,
-        issue: IssueNumber,
-        how: IssueClose,
-    ) -> Result<(), PortError> {
-        self.scoped(|github| github.close_issue(repo, issue, how))
-    }
-
-    fn close_pr(
-        &self,
-        repo: &str,
-        pr: PrNumber,
-        marker: &str,
-        body: &str,
-    ) -> Result<(), PortError> {
-        self.scoped(|github| github.close_pr(repo, pr, marker, body))
-    }
-
-    fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
-        self.scoped(|github| github.rerun_failed(repo, commit))
-    }
-
-    fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
-        self.scoped(|github| github.past_reruns(repo, commit))
-    }
-
-    fn failed_runs(&self, repo: &str, commit: &CommitSha) -> Result<FailedRuns, PortError> {
-        self.scoped(|github| github.failed_runs(repo, commit))
-    }
-
-    fn rerun_failed_jobs(
-        &self,
-        repo: &str,
-        commit: &CommitSha,
-        runs: &[RunAttempt],
-    ) -> Result<Rerun, PortError> {
-        self.scoped(|github| github.rerun_failed_jobs(repo, commit, runs))
-    }
-
-    fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
-        self.scoped(|github| github.failed_logs(repo, commit))
-    }
-
-    fn main_reading(&self, repo: &str) -> MainReading {
-        self.scoped(|github| github.main_reading(repo))
-    }
-
-    fn ended_runs(
-        &self,
-        repo: &str,
-        commit: &CommitSha,
-        runs: &[RunAttempt],
-    ) -> Result<Vec<RunAttempt>, PortError> {
-        self.scoped(|github| github.ended_runs(repo, commit, runs))
-    }
-
-    fn ended_failed_logs(
-        &self,
-        repo: &str,
-        commit: &CommitSha,
-    ) -> Result<Vec<FailedLog>, PortError> {
-        self.scoped(|github| github.ended_failed_logs(repo, commit))
-    }
-
-    fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
-        self.scoped(|github| github.base_ci(repo))
-    }
-
-    fn open_issues(&self, repo: &str) -> Result<Vec<Issue>, PortError> {
-        self.scoped(|github| github.open_issues(repo))
-    }
-
-    fn closed_issues(&self, repo: &str) -> Result<Vec<Issue>, PortError> {
-        self.scoped(|github| github.closed_issues(repo))
-    }
-
-    fn issue_comments(
-        &self,
-        repo: &str,
-        issue: IssueNumber,
-    ) -> Result<Vec<IssueComment>, PortError> {
-        self.scoped(|github| github.issue_comments(repo, issue))
-    }
-
-    fn repo_comments(
-        &self,
-        repo: &str,
-        instead_of: usize,
-    ) -> Result<Option<Vec<(IssueNumber, IssueComment)>>, PortError> {
-        self.scoped(|github| github.repo_comments(repo, instead_of))
-    }
-
-    fn issue_state(&self, repo: &str, issue: IssueNumber) -> Result<IssueState, PortError> {
-        self.scoped(|github| github.issue_state(repo, issue))
-    }
-
-    fn issue_labels(&self, repo: &str, issue: IssueNumber) -> Result<Vec<String>, PortError> {
-        self.scoped(|github| github.issue_labels(repo, issue))
-    }
-
-    fn reopen_issue(&self, repo: &str, issue: IssueNumber) -> Result<(), PortError> {
-        self.scoped(|github| github.reopen_issue(repo, issue))
-    }
-
-    fn base_runs_since(&self, repo: &str, since: Timestamp) -> Result<u32, PortError> {
-        self.scoped(|github| github.base_runs_since(repo, since))
-    }
-
-    fn issues_since(&self, repo: &str, since: Option<&str>) -> Result<Vec<PolledIssue>, PortError> {
-        self.scoped(|github| github.issues_since(repo, since))
-    }
-
-    fn polled_issue(&self, repo: &str, issue: IssueNumber) -> Result<PolledIssue, PortError> {
-        self.scoped(|github| github.polled_issue(repo, issue))
-    }
-
-    fn create_issue(&self, issue: &NewIssue) -> Result<IssueNumber, PortError> {
-        self.scoped(|github| github.create_issue(issue))
-    }
-
-    fn write_issue(
-        &self,
-        repo: &str,
-        issue: IssueNumber,
-        write: &IssueWrite,
-    ) -> Result<(), PortError> {
-        self.scoped(|github| github.write_issue(repo, issue, write))
-    }
-
-    fn upsert_comment(
-        &self,
-        repo: &str,
-        issue: IssueNumber,
-        marker: &str,
-        body: &str,
-    ) -> Result<CommentWrite, PortError> {
-        self.scoped(|github| github.upsert_comment(repo, issue, marker, body))
-    }
-
-    fn add_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
-        self.scoped(|github| github.add_label(repo, issue, label))
-    }
-
-    fn remove_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
-        self.scoped(|github| github.remove_label(repo, issue, label))
-    }
-
-    fn base_finished_run(&self, repo: &str) -> Result<Vec<FinishedMainRun>, PortError> {
-        self.scoped(|github| github.base_finished_run(repo))
-    }
-
-    fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
-        self.scoped(|github| github.base_failed(repo))
-    }
-
-    fn base_head(&self, repo: &str) -> Result<Option<CommitSha>, PortError> {
-        self.scoped(|github| github.base_head(repo))
-    }
-
-    fn allows_auto_merge(&self, repo: &str) -> Result<bool, PortError> {
-        self.scoped(|github| github.allows_auto_merge(repo))
-    }
-
-    fn merged_pr(
-        &self,
-        repo: &str,
-        commit: &CommitSha,
-        pr: Option<PrNumber>,
-    ) -> Result<Option<PrText>, PortError> {
-        self.scoped(|github| github.merged_pr(repo, commit, pr))
-    }
-
-    fn active_runs(&self, repo: &str) -> Result<Vec<ActiveRun>, PortError> {
-        self.scoped(|github| github.active_runs(repo))
-    }
-
-    fn cancel_run(&self, repo: &str, run: RunAttempt) -> Result<RunAttempt, PortError> {
-        self.scoped(|github| github.cancel_run(repo, run))
-    }
-
-    fn rerun_run(&self, repo: &str, run: RunAttempt) -> Result<(), PortError> {
-        self.scoped(|github| github.rerun_run(repo, run))
-    }
-
-    fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
-        self.scoped(|github| github.pending_runs(repo, reference))
-    }
-
-    fn workflow_runs(
-        &self,
-        repo: &str,
-        workflow: &str,
-        branch: &str,
-    ) -> Result<Vec<WorkflowRun>, PortError> {
-        self.scoped(|github| github.workflow_runs(repo, workflow, branch))
-    }
-
-    fn run_jobs(&self, repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
-        self.scoped(|github| github.run_jobs(repo, run))
-    }
-
-    fn commit_runs(&self, repo: &str, commit: &str) -> Result<Vec<CommitRun>, PortError> {
-        self.scoped(|github| github.commit_runs(repo, commit))
-    }
-
-    fn open_prs(&self, repo: &str, base: &str) -> Result<Vec<OpenPull>, PortError> {
-        self.scoped(|github| github.open_prs(repo, base))
-    }
-
-    fn run_artifact(
-        &self,
-        repo: &str,
-        run: crate::ports::github::RunAttempt,
-        name: &str,
-    ) -> Result<Option<ArtifactFiles>, PortError> {
-        self.scoped(|github| github.run_artifact(repo, run, name))
-    }
-
-    fn post_ci_status(
-        &self,
-        repo: &str,
-        commit: &CommitSha,
-        state: &str,
-        description: &str,
-    ) -> Result<(), PortError> {
-        self.scoped(|github| github.post_ci_status(repo, commit, state, description))
-    }
-
-    fn base_commits(&self, repo: &str, n: usize) -> Result<Vec<CommitSha>, PortError> {
-        self.scoped(|github| github.base_commits(repo, n))
-    }
-
-    fn base_commits_from(
-        &self,
-        repo: &str,
-        commit: &str,
-    ) -> Result<Option<Vec<CommitSha>>, PortError> {
-        self.scoped(|github| github.base_commits_from(repo, commit))
-    }
-
-    fn commit_ci(&self, repo: &str, commit: &str) -> Result<CommitCi, PortError> {
-        self.scoped(|github| github.commit_ci(repo, commit))
-    }
-
-    fn commit_main_state(
-        &self,
-        repo: &str,
-        commit: &str,
-        counted: &[String],
-    ) -> Result<BaseCi, PortError> {
-        self.scoped(|github| github.commit_main_state(repo, commit, counted))
-    }
-
-    fn commit_passed(
-        &self,
-        repo: &str,
-        commit: &str,
-        counted: &[String],
-    ) -> Result<bool, PortError> {
-        self.scoped(|github| github.commit_passed(repo, commit, counted))
-    }
-
-    fn commit_failed(&self, repo: &str, commit: &str) -> Result<Vec<Check>, PortError> {
-        self.scoped(|github| github.commit_failed(repo, commit))
     }
 }
 
@@ -1542,7 +740,7 @@ impl GitHub for ForTicket<'_> {
 /// a timestamp before each line; a pattern is matched against the line
 /// without it. Colour codes (SGR, `ESC [ … m`) are removed from each line
 /// first, as a runner under `CARGO_TERM_COLOR=always` puts them inside names.
-pub fn log_failed_tests(pattern: Option<&FailedTestPattern>, log: &str) -> Vec<String> {
+pub(crate) fn log_failed_tests(pattern: Option<&FailedTestPattern>, log: &str) -> Vec<String> {
     let Some(pattern) = pattern else {
         let plain: Vec<String> = log.lines().map(without_colour).collect();
         return failed_tests(&plain.join("\n"));
@@ -1602,7 +800,7 @@ fn is_log_timestamp(word: &str) -> bool {
 /// The tests a test log says failed, in the order it names them, each once.
 /// Reads the libtest line `test <name> ... FAILED`, with or without the
 /// timestamp prefix GitHub puts on each line of a job log.
-pub fn failed_tests(log: &str) -> Vec<String> {
+pub(crate) fn failed_tests(log: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for line in log.lines() {
         let Some(start) = line.find("test ") else {
@@ -1638,7 +836,7 @@ pub enum TestPatterns {
 
 impl TestPatterns {
     /// The regexes, in the order given.
-    pub fn list(&self) -> &[String] {
+    pub(crate) fn list(&self) -> &[String] {
         match self {
             TestPatterns::One(one) => std::slice::from_ref(one),
             TestPatterns::Many(many) => many,
@@ -1647,12 +845,12 @@ impl TestPatterns {
 
     /// The patterns compiled, refused as [`FailedTestPattern::new`] refuses
     /// one, and refused when the list is empty.
-    pub fn compile(&self) -> Result<FailedTestPattern, String> {
+    pub(crate) fn compile(&self) -> Result<FailedTestPattern, String> {
         FailedTestPattern::all(self.list())
     }
 
     /// As [`TestPatterns::compile`], with config key `key` named in an error.
-    pub fn compile_for(&self, key: &str) -> Result<FailedTestPattern, String> {
+    pub(crate) fn compile_for(&self, key: &str) -> Result<FailedTestPattern, String> {
         FailedTestPattern::keyed(key, self.list())
     }
 }
@@ -1661,27 +859,28 @@ impl TestPatterns {
 /// first group is a test's name, each matched against each line of a check's
 /// log.
 #[derive(Debug, Clone)]
-pub struct FailedTestPattern(Vec<regex::Regex>);
+pub(crate) struct FailedTestPattern(Vec<regex::Regex>);
 
 /// The default `running_test_pattern`: libtest's line for a test still
 /// running after 60 seconds.
-pub const RUNNING_TEST_PATTERN: &str = r"test (\S+) has been running for over 60 seconds";
+pub(crate) const RUNNING_TEST_PATTERN: &str = r"test (\S+) has been running for over 60 seconds";
 
 impl FailedTestPattern {
     /// The pattern, refused when it does not compile or has no group.
-    pub fn new(pattern: &str) -> Result<FailedTestPattern, String> {
+    #[cfg(test)]
+    pub(crate) fn new(pattern: &str) -> Result<FailedTestPattern, String> {
         FailedTestPattern::for_key("failed_test_pattern", pattern)
     }
 
     /// The pattern of config key `key`, refused as [`FailedTestPattern::new`]
     /// refuses one, with `key` named in the error.
-    pub fn for_key(key: &str, pattern: &str) -> Result<FailedTestPattern, String> {
+    pub(crate) fn for_key(key: &str, pattern: &str) -> Result<FailedTestPattern, String> {
         FailedTestPattern::keyed(key, std::slice::from_ref(&pattern.to_string()))
     }
 
     /// Every pattern of `patterns`, each refused as [`FailedTestPattern::new`]
     /// refuses one; an empty list is refused too.
-    pub fn all(patterns: &[String]) -> Result<FailedTestPattern, String> {
+    pub(crate) fn all(patterns: &[String]) -> Result<FailedTestPattern, String> {
         FailedTestPattern::keyed("failed_test_pattern", patterns)
     }
 
@@ -1702,7 +901,7 @@ impl FailedTestPattern {
 
     /// The tests `log` names as failed, in order, each once. A line is read
     /// by the first pattern that matches it.
-    pub fn failed_tests(&self, log: &str) -> Vec<String> {
+    pub(crate) fn failed_tests(&self, log: &str) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
         for line in log.lines() {
             let found = self
@@ -1720,29 +919,6 @@ impl FailedTestPattern {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn snapshot(head: &str, checks: Vec<Check>) -> PrSnapshot {
-        PrSnapshot {
-            head: CommitSha(head.to_string()),
-            state: PrState::Open,
-            checks,
-            mergeable: Mergeable::Mergeable,
-            merge_commit: None,
-            behind: false,
-            draft: false,
-        }
-    }
-
-    fn check(state: CheckState) -> Check {
-        Check {
-            name: "ci".to_string(),
-            state,
-            run: None,
-            queued: false,
-            platform: None,
-            conclusion: state.conclusion(),
-        }
-    }
 
     #[test]
     fn failed_tests_are_read_from_libtest_lines_once_each() {
@@ -1851,69 +1027,5 @@ mod tests {
         assert!(FailedTestPattern::new("(").is_err());
         let error = FailedTestPattern::new("FAIL .*").unwrap_err();
         assert!(error.contains("no group"), "{error}");
-    }
-
-    #[test]
-    fn a_head_other_than_the_pushed_commit_means_wait() {
-        let pushed = CommitSha("c2".to_string());
-        let read = PrRead::judge(snapshot("c1", vec![check(CheckState::Passed)]), &pushed);
-        assert_eq!(
-            read,
-            PrRead::Wait(PrWait::StaleHead {
-                seen: CommitSha("c1".to_string()),
-                pushed,
-            })
-        );
-    }
-
-    #[test]
-    fn an_empty_check_list_means_wait() {
-        let pushed = CommitSha("c1".to_string());
-        let read = PrRead::judge(snapshot("c1", Vec::new()), &pushed);
-        assert_eq!(
-            read,
-            PrRead::Wait(PrWait::NoChecks {
-                mergeable: Mergeable::Mergeable
-            })
-        );
-    }
-
-    #[test]
-    fn a_conflicting_pr_at_the_pushed_head_is_ready_with_no_checks() {
-        let pushed = CommitSha("c1".to_string());
-        let seen = PrSnapshot {
-            mergeable: Mergeable::Conflicting,
-            ..snapshot("c1", Vec::new())
-        };
-        assert_eq!(PrRead::judge(seen.clone(), &pushed), PrRead::Ready(seen));
-        let stale = PrSnapshot {
-            mergeable: Mergeable::Conflicting,
-            ..snapshot("c0", Vec::new())
-        };
-        assert!(matches!(
-            PrRead::judge(stale, &pushed),
-            PrRead::Wait(PrWait::StaleHead { .. })
-        ));
-    }
-
-    #[test]
-    fn a_merged_or_closed_pr_is_ready_whatever_its_head_and_checks() {
-        let pushed = CommitSha("c2".to_string());
-        for state in [PrState::Merged, PrState::Closed] {
-            for checks in [Vec::new(), vec![check(CheckState::Pending)]] {
-                let seen = PrSnapshot {
-                    state,
-                    ..snapshot("c1", checks)
-                };
-                assert_eq!(PrRead::judge(seen.clone(), &pushed), PrRead::Ready(seen));
-            }
-        }
-    }
-
-    #[test]
-    fn the_pushed_head_with_checks_is_ready_whatever_their_state() {
-        let pushed = CommitSha("c1".to_string());
-        let seen = snapshot("c1", vec![check(CheckState::Pending)]);
-        assert_eq!(PrRead::judge(seen.clone(), &pushed), PrRead::Ready(seen));
     }
 }

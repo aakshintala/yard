@@ -17,7 +17,7 @@ use crate::ui::Fit as _;
 /// A report is at most this wide (console-api.md, "Reports").
 pub(super) const MOST: f32 = 760.0;
 
-pub struct Report {
+pub(crate) struct Report {
     pub(super) standing: standing::Standing,
 }
 
@@ -28,7 +28,7 @@ pub(super) enum Read<T> {
 }
 
 /// Opens `repo`'s standing report, named `title` until it is read, and reads it whole.
-pub fn open_standing(st: &mut State, repo: &str, title: &str) {
+pub(crate) fn open_standing(st: &mut State, repo: &str, title: &str) {
     let Some(origin) = st.kept() else { return };
     super::open_thread(
         st,
@@ -41,6 +41,9 @@ pub fn open_standing(st: &mut State, repo: &str, title: &str) {
 
 /// Reads `repo`'s report; a failed read leaves one already drawn.
 fn read_standing(st: &mut State, origin: &str, repo: &str) {
+    for s in standings(st).filter(|s| s.repo == repo) {
+        s.reading = true;
+    }
     let (origin, repo) = (origin.to_owned(), repo.to_owned());
     super::run(
         st,
@@ -48,6 +51,7 @@ fn read_standing(st: &mut State, origin: &str, repo: &str) {
         |st, (repo, answer), _| {
             for s in standings(st) {
                 if s.repo == repo {
+                    s.reading = false;
                     s.read = match (&answer, &s.read) {
                         (Ok(r), _) => Read::Ready(Box::new(r.clone())),
                         (Err(_), Read::Ready(_)) => continue,
@@ -62,16 +66,18 @@ fn read_standing(st: &mut State, origin: &str, repo: &str) {
 /// Reads again what an open report shows, on the lists' schedule: the standing list is read by
 /// [`super::reports::tick`], and here The week and each open standing report.
 pub(super) fn tick(st: &mut State) -> bool {
-    let mut started = week::again(st);
-    let open: Vec<String> = standings(st)
-        .filter(|s| matches!(s.read, Read::Ready(_)))
-        .map(|s| s.repo.clone())
-        .collect();
-    if let Some(origin) = st.kept() {
-        for repo in open {
-            started = true;
-            read_standing(st, &origin, &repo);
-        }
+    let mut started = if matches!(super::layout::main_screen(st), Screen::System(_)) {
+        week::again(st)
+    } else {
+        false
+    };
+    let open = match st.top() {
+        Screen::Report(r) if !r.standing.reading => Some(r.standing.repo.clone()),
+        _ => None,
+    };
+    if let (Some(origin), Some(repo)) = (st.kept(), open) {
+        started = true;
+        read_standing(st, &origin, &repo);
     }
     started
 }
@@ -92,7 +98,7 @@ fn standings(st: &mut State) -> impl Iterator<Item = &mut standing::Standing> {
     })
 }
 
-pub fn view(r: &Report, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(r: &Report, k: &Kit, back: bool, device: &Device) -> El {
     let title = r.standing.title().to_owned();
     let mut bar = super::card::bar(device);
     if back {

@@ -23,6 +23,9 @@ fn bounded_jobs_keeps_unfinished_and_newest_ended() {
 #[test]
 fn edit_job_git_round_trips_without_a_ticket() {
     for call in [
+        JobGitCall::Path {
+            repo: "example/widgets".into(),
+        },
         JobGitCall::Worktree {
             repo: "example/widgets".into(),
             base: "main".into(),
@@ -240,6 +243,7 @@ fn refused_round_trips() {
         action,
         commit: "2".repeat(40),
         token: token.map(|token| LaneToken(token.to_string())),
+        review_left_out: false,
     };
     let update = Some(order(OrderKind::Previous, Some("ghs_x")));
     let refused = Message::Refused {
@@ -267,6 +271,7 @@ fn refused_round_trips() {
 #[test]
 fn launch_round_trips() {
     let order = Order {
+        warm_up: false,
         outputs: None,
         check_log: None,
         edit: false,
@@ -470,6 +475,10 @@ fn test_calls_round_trip() {
             slot: 2,
             threads: Some(4),
         },
+        TestCall::NeedsToken,
+        TestCall::GiveToken {
+            token: LaneToken("a-token".to_string()),
+        },
     ] {
         let key = key.clone();
         round_trip(Message::Test { id: 5, key, call }, "test");
@@ -624,6 +633,7 @@ fn locate_round_trips() {
         id: 5,
         ticket: TicketId(1),
         base_branch: "main".to_string(),
+        reopens: 0,
         call,
         token: None,
     };
@@ -715,6 +725,7 @@ fn git_round_trips_with_op_and_args() {
         id: 8,
         ticket: TicketId(1),
         base_branch: "main".to_string(),
+        reopens: 0,
         call: GitCall::IsAncestor {
             worktree,
             ancestor: CommitSha("a".to_string()),
@@ -734,6 +745,7 @@ fn git_round_trips_with_op_and_args() {
         id: 9,
         ticket: TicketId(1),
         base_branch: "main".to_string(),
+        reopens: 0,
         call,
         token: Some("yard_lane_x".to_string()),
     };
@@ -772,6 +784,10 @@ fn every_port_error_kind_survives_the_trip() {
             message: message.clone(),
         },
         PortError::WorkflowRefused {
+            port,
+            message: message.clone(),
+        },
+        PortError::Unknown {
             port,
             message: message.clone(),
         },

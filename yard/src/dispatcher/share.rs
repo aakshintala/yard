@@ -9,14 +9,14 @@ use crate::store::Effective;
 
 /// What a repo with a share holds now.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Share {
+pub(crate) struct Share {
     /// The milestones the share is for, as the config names them.
-    pub milestones: Vec<String>,
-    pub percent: u32,
+    pub(crate) milestones: Vec<String>,
+    pub(crate) percent: u32,
     /// The lanes the set's tickets hold.
-    pub set: usize,
+    pub(crate) set: usize,
     /// The lanes all of the repo's tickets hold.
-    pub all: usize,
+    pub(crate) all: usize,
 }
 
 impl Share {
@@ -29,17 +29,17 @@ impl Share {
 
 /// One ticket still to be placed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Place {
-    pub id: TicketId,
-    pub repo: String,
+pub(crate) struct Place {
+    pub(crate) id: TicketId,
+    pub(crate) repo: String,
     /// Its effective milestone is one the share is for.
-    pub in_set: bool,
-    pub bug: bool,
+    pub(crate) in_set: bool,
+    pub(crate) bug: bool,
     /// The share may move it: it is no red main's fix, not `urgent`, not
     /// leading as started, and marked for no host.
-    pub movable: bool,
+    pub(crate) movable: bool,
     /// Where it stands in the order with no share.
-    pub at: usize,
+    pub(crate) at: usize,
 }
 
 /// Which of `left` takes its first place. A ticket the share may not move, or
@@ -47,7 +47,7 @@ pub struct Place {
 /// first of that repo's movable tickets: the set's before the others' while the
 /// set holds less than its share, else after them; in the set, bugs first; then
 /// the order with no share.
-pub fn next(left: &[Place], shares: &BTreeMap<String, Share>) -> Option<usize> {
+pub(crate) fn next(left: &[Place], shares: &BTreeMap<String, Share>) -> Option<usize> {
     let first = left.first()?;
     let Some(share) = shares.get(&first.repo).filter(|_| first.movable) else {
         return Some(0);
@@ -64,7 +64,7 @@ pub fn next(left: &[Place], shares: &BTreeMap<String, Share>) -> Option<usize> {
 /// swap among the places its movable tickets hold, so between repos the order
 /// is as with no share.
 #[derive(Debug, Default)]
-pub struct Queue {
+pub(crate) struct Queue {
     left: Vec<Place>,
     /// The ticket [`Queue::pick`] gave last, until it is let in.
     picked: Option<usize>,
@@ -74,7 +74,7 @@ pub struct Queue {
 
 impl Queue {
     /// `left` in the order with no share.
-    pub fn new(left: Vec<Place>) -> Queue {
+    pub(crate) fn new(left: Vec<Place>) -> Queue {
         Queue {
             left,
             picked: None,
@@ -85,7 +85,7 @@ impl Queue {
     /// The next ticket to try. The one given before, unless [`Queue::let_in`]
     /// followed, is passed over: it leaves, and its repo's other tickets may
     /// still take the place it was tried for.
-    pub fn pick(&mut self, shares: &BTreeMap<String, Share>) -> Option<TicketId> {
+    pub(crate) fn pick(&mut self, shares: &BTreeMap<String, Share>) -> Option<TicketId> {
         if let Some(passed) = self.picked.take() {
             self.left.remove(passed);
         }
@@ -95,7 +95,7 @@ impl Queue {
 
     /// Pick a repo with the fewest lanes, without passing a ticket protected
     /// from reordering. Equal counts go to the lowest-id repo head.
-    pub fn pick_fair(
+    pub(crate) fn pick_fair(
         &mut self,
         shares: &BTreeMap<String, Share>,
         lanes: &BTreeMap<String, usize>,
@@ -123,7 +123,7 @@ impl Queue {
 
     /// The ticket last given takes its repo's first place; the one that stood
     /// there moves to where that ticket was.
-    pub fn let_in(&mut self) {
+    pub(crate) fn let_in(&mut self) {
         if let Some(index) = self.picked.take() {
             self.left.swap(self.place, index);
             self.left.remove(self.place);
@@ -135,8 +135,8 @@ impl Queue {
 /// The lanes of each repo with a share, over all hosts, as the lane cap counts
 /// them, and which tickets are in a set.
 #[derive(Debug, Default)]
-pub struct Shares {
-    pub repos: BTreeMap<String, Share>,
+pub(crate) struct Shares {
+    pub(crate) repos: BTreeMap<String, Share>,
     in_set: BTreeSet<TicketId>,
     /// The tickets already counted as holding a lane.
     counted: BTreeSet<TicketId>,
@@ -146,7 +146,7 @@ impl Shares {
     /// Count the claims in `store`, with `running` and `resumed` as yardd
     /// holds them; both empty when no yardd runs. With no share in `config`,
     /// nothing is read.
-    pub fn count(
+    pub(crate) fn count(
         store: &Store,
         config: &Config,
         running: &BTreeSet<TicketId>,
@@ -188,7 +188,7 @@ impl Shares {
     }
 
     /// `id`, of `repo`, holds a lane: it is counted once.
-    pub fn take(&mut self, id: TicketId, repo: &str) {
+    pub(crate) fn take(&mut self, id: TicketId, repo: &str) {
         if let Some(share) = self.repos.get_mut(repo)
             && self.counted.insert(id)
         {
@@ -199,7 +199,7 @@ impl Shares {
 
     /// `ticket` as a place in the order: `movable` as its lane key says,
     /// `at` its place with no share.
-    pub fn place(&self, ticket: &Ticket, movable: bool, at: usize) -> Place {
+    pub(crate) fn place(&self, ticket: &Ticket, movable: bool, at: usize) -> Place {
         Place {
             id: ticket.id,
             repo: ticket.repo.clone(),
@@ -213,7 +213,7 @@ impl Shares {
     /// `ready`, the ready list, in the order lanes would go to it: each ticket
     /// listed takes a lane and none ends. A ticket with a close asked for
     /// keeps its place and takes none. Hosts are not read.
-    pub fn ready_list(
+    pub(crate) fn ready_list(
         mut self,
         store: &Store,
         config: &Config,

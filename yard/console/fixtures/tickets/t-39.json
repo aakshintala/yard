@@ -9,6 +9,11 @@
     }
   ],
   "closed_at": 1796205300000,
+  "comments": {
+    "count": 0,
+    "to": null,
+    "topic": null
+  },
   "decisions": [],
   "done_when": [
     "The notice fades after 10 s",
@@ -29,6 +34,7 @@
   "jobs_without_session": 0,
   "checks_without_session": 0,
   "labels": [],
+  "external": [],
   "merge_hold": null,
   "milestone": null,
   "note": null,

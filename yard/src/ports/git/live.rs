@@ -15,15 +15,15 @@ use std::thread;
 use std::time::Duration;
 
 use super::{
-    DirFile, FileLines, FollowUp, Git, Located, MergeMain, MergeTree, Migrations, MovedLines,
-    OnMain, PatchCommit, RENUMBER_MESSAGE, Remerged, Renumber, Renumbered, Resolution, Start,
-    Undone, WIP_SUBJECT, WIP_TRAILER, WorkflowFile, WorkflowFiles, Worktree, WorktreeState,
-    closed_ref, migrations, wip_ref,
+    DirFile, EmptyPush, FileLines, FollowUp, Git, Located, MergeMain, MergeTree, Migrations,
+    MovedLines, OnMain, PatchCommit, RENUMBER_MESSAGE, Remerged, Renumber, Renumbered, Resolution,
+    Start, Undone, WIP_SUBJECT, WIP_TRAILER, WorkflowFile, WorkflowFiles, Worktree, WorktreeState,
+    closed_ref, kept_ref, migrations, wip_ref,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
 
-pub mod bundle;
+pub(crate) mod bundle;
 mod clear;
 mod diff;
 mod jobs;
@@ -37,18 +37,18 @@ const REMOTE: &str = "origin";
 const UNCOMMITTED_MAX: usize = 60 * 1024;
 
 /// What `commit` says when the job left nothing to commit.
-pub const NOTHING_TO_COMMIT: &str = "nothing to commit";
+pub(crate) const NOTHING_TO_COMMIT: &str = "nothing to commit";
 
 #[derive(Clone)]
 pub struct LiveGit {
     /// Root of the clones: `<clones>/owner/name`.
-    pub clones: PathBuf,
+    pub(crate) clones: PathBuf,
     /// Root of the lane worktrees: `<worktrees>/owner/name/t-<n>`.
-    pub worktrees: PathBuf,
+    pub(crate) worktrees: PathBuf,
     /// The default branch merged into every lane.
-    pub main: String,
+    pub(crate) main: String,
     /// The longest any one git command may run.
-    pub timeout: Duration,
+    pub(crate) timeout: Duration,
     /// The yard config the worktrees' credential helper reads. A check runs
     /// with a clean environment, so the helper is given the path on its
     /// command line. `yardd` sets the config it was started with; `None`
@@ -64,23 +64,23 @@ pub struct LiveGit {
     /// On a host other than `yardd`'s: the network API's address. Every git
     /// process gets it as `YARD_URL`, with no `YARD_CONFIG`, and the helper
     /// is given no config path.
-    pub url: Option<String>,
+    pub(crate) url: Option<String>,
     /// The lane's token, as `YARD_TOKEN` (beside `url` when there is one);
     /// never a worker's own.
-    pub token: Option<String>,
+    pub(crate) token: Option<String>,
     /// A GitHub token for the one fetch of a tools commit, as
     /// `YARD_GIT_TOKEN` in each git process this adapter starts: `yard
     /// credential` answers git with it and asks `yardd` for nothing.
-    pub github_token: Option<String>,
+    pub(crate) github_token: Option<String>,
     /// The `user.name` and `user.email` yard's git config carries, read from
     /// the host's global or system git config when the adapter is made.
-    pub identity: Vec<(&'static str, String)>,
+    pub(crate) identity: Vec<(&'static str, String)>,
 }
 
 /// The `yard` CLI that git's credential helper runs. yardd wires the
 /// adapters with its own path, for `yardd supervise`, but `credential` is a
 /// `yard` command, so the helper runs the `yard` beside it.
-pub fn cli_binary(exe: &Path) -> PathBuf {
+pub(crate) fn cli_binary(exe: &Path) -> PathBuf {
     match exe.file_name().is_some_and(|name| name == "yardd") {
         true => exe.with_file_name("yard"),
         false => exe.to_path_buf(),
@@ -90,7 +90,7 @@ pub fn cli_binary(exe: &Path) -> PathBuf {
 /// yard's own git config, under the clones root. Every git process yard
 /// starts reads it as its global config, and no system config, so git asks
 /// no helper from the host's own config.
-pub const GLOBAL_CONFIG: &str = ".yard-git/config";
+pub(crate) const GLOBAL_CONFIG: &str = ".yard-git/config";
 
 /// The transports a git process of yard's may use: a local path and https.
 /// ssh would sign in with the host's own key or agent, whose permissions are
@@ -226,7 +226,7 @@ impl LiveGit {
     /// clone, as far as reading can tell: no clone, an `origin` that cannot
     /// be listed or has no branch `main` (the repo's base branch), or no
     /// `user.name` or `user.email` to commit as.
-    pub fn check_clone(&self, repo: &str) -> Result<(), PortError> {
+    pub(crate) fn check_clone(&self, repo: &str) -> Result<(), PortError> {
         let clone = self.clones.join(repo_path(repo)?);
         if !clone.is_dir() {
             return Err(failed(format!(
@@ -256,7 +256,7 @@ impl LiveGit {
 
     /// Whether `repo`'s clone tracks a file called `file`, in any directory,
     /// on the base branch as last fetched.
-    pub fn tracks(&self, repo: &str, file: &str) -> Result<bool, PortError> {
+    pub(crate) fn tracks(&self, repo: &str, file: &str) -> Result<bool, PortError> {
         let clone = self.clones.join(repo_path(repo)?);
         let base = format!("refs/remotes/origin/{}", self.main);
         let listed = self.git(&clone, &["ls-tree", "-r", "-z", "--name-only", &base])?;

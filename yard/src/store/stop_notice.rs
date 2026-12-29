@@ -14,7 +14,7 @@ use super::{Labels, Store, StoreError};
 use crate::types::{JobId, TicketId};
 
 /// The most bytes a `blocked` or `question` form's `summary` holds.
-pub const SUMMARY_MAX_BYTES: usize = 80;
+pub(crate) const SUMMARY_MAX_BYTES: usize = 80;
 
 /// The most bytes of the job's `details` or `question` the notice quotes.
 const HAPPENED_MAX_BYTES: usize = 400;
@@ -363,7 +363,7 @@ fn other_cause(
 
 /// The `Next:` line of a stop, by its reason: what ends it, and the
 /// command.
-pub fn next_line(reason: &str, id: TicketId) -> String {
+pub(crate) fn next_line(reason: &str, id: TicketId) -> String {
     match reason {
         "merge_conflict" => {
             format!("Next: repair the conflict, or unpark to let a fix job try (yard unpark {id}).")
@@ -387,7 +387,9 @@ pub fn next_line(reason: &str, id: TicketId) -> String {
             }
         ),
         "spend.stopped" => format!("Next: unpark if the rest is worth it (yard unpark {id})."),
-        "workflow_edit" => "Next: the owner approves the workflow change.".to_string(),
+        "workflow_edit" => format!(
+            "Next: the workflows grant holder follows the park's instructions, then unparks (yard unpark {id})."
+        ),
         "pr_closed" => "Next: reopen it and unpark, or close the ticket.".to_string(),
         "merge_workflow" => format!(
             "Next: merge the PR by hand with --match-head-commit, as the detail says, then \

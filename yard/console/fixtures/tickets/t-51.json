@@ -14,6 +14,11 @@
   ],
   "blocks": [],
   "closed_at": null,
+  "comments": {
+    "count": 0,
+    "to": null,
+    "topic": null
+  },
   "decisions": [],
   "done_when": [],
   "filed_by": null,
@@ -31,6 +36,7 @@
   "jobs_without_session": 0,
   "checks_without_session": 0,
   "labels": [],
+  "external": [],
   "merge_hold": null,
   "milestone": null,
   "note": null,

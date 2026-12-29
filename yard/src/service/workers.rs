@@ -23,6 +23,7 @@ use crate::ports::clock::SystemClock;
 use crate::ports::github::live::TokenCache;
 use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::remote::{Connection, RemoteJobRunner, WorkerSent};
+use crate::ports::job_runner::split::check_of;
 
 use crate::store::{REVIEW_WORKER, ReceiptAnswer, ReviewAnswer, Store, StoreError, TicketState};
 use crate::types::TicketId;
@@ -34,27 +35,31 @@ mod register;
 mod tokens;
 
 #[cfg(test)]
+pub(crate) use register::MAX_REGISTER;
+pub(crate) use register::REGISTER_TIMEOUT;
+#[cfg(test)]
 use register::register_head;
-pub use register::{MAX_REGISTER, REGISTER_TIMEOUT};
 use register::{Unregistered, read_message};
-pub use tokens::{MIN_TOKEN, TokenState, WARN_DAYS, check_tokens, expected_token, token_state};
+#[cfg(test)]
+pub(crate) use tokens::expected_token;
+pub(crate) use tokens::{TokenState, WARN_DAYS, check_tokens, token_state};
 
 /// How long a failed reservation waits before it tries again.
 const RESERVE_RETRY: Duration = Duration::from_secs(2);
 
 /// The longest line from a registered worker. A `fetch` reply carries up to
 /// 4 MiB, which is about 5.6 MiB as base64.
-pub const MAX_LINE: u64 = 16 << 20;
+pub(crate) const MAX_LINE: u64 = 16 << 20;
 
 /// How long a registered worker may stay silent. It sends a heartbeat every
 /// 15 s.
-pub const SILENCE: Duration = Duration::from_secs(45);
+pub(crate) const SILENCE: Duration = Duration::from_secs(45);
 
 /// The most connections open at once that have not registered.
-pub const MAX_UNREGISTERED: usize = 16;
+pub(crate) const MAX_UNREGISTERED: usize = 16;
 
 /// What a peer whose token is not proven is told, whatever the reason.
-pub const REFUSED: &str = "refused";
+pub(crate) const REFUSED: &str = "refused";
 
 /// How a registered worker proved itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,14 +78,14 @@ enum Proof {
 }
 
 /// The listener and what it needs to accept and serve workers.
-pub struct Listener {
-    pub config: crate::config::Live,
-    pub yard: PathBuf,
-    pub shared: Arc<Shared>,
+pub(crate) struct Listener {
+    pub(crate) config: crate::config::Live,
+    pub(crate) yard: PathBuf,
+    pub(crate) shared: Arc<Shared>,
     /// How long a registered worker may send nothing before it is dropped.
-    pub silence: Duration,
+    pub(crate) silence: Duration,
     /// How long a peer has to send its whole `register`: [`REGISTER_TIMEOUT`].
-    pub register_timeout: Duration,
+    pub(crate) register_timeout: Duration,
 }
 
 /// A connection's log store, receipt store and the guards its worker last named.
@@ -89,7 +94,7 @@ type Stores = (Option<Store>, Option<Store>, Option<Heard>);
 impl Listener {
     /// Accept workers until the listener fails, one thread each. A
     /// connection over [`MAX_UNREGISTERED`] is closed unanswered.
-    pub fn serve(self, listener: TcpListener) {
+    pub(crate) fn serve(self, listener: TcpListener) {
         self.serve_counting(listener, Arc::new(AtomicUsize::new(0)));
     }
 
@@ -153,66 +158,83 @@ impl Listener {
         });
         // The place is held until the token is proven or the peer is
         // refused and closed.
-        let (host, proof, jobs, guards, pinned, tools, sent) = match self.read_register(&mut reader)
-        {
-            Ok(Some(message)) => match self.check(&message) {
-                Ok((host, proof)) => match message {
-                    Message::Register {
-                        jobs,
-                        guards,
-                        pinned,
-                        tools,
-                        version,
-                        build,
-                        ..
-                    } => {
-                        let sent = sent_of(version, &build, None);
-                        (host, proof, jobs, guards, pinned, tools, sent)
+        let (host, proof, jobs, guards, pinned, tools, sent, update) =
+            match self.read_register(&mut reader) {
+                Ok(Some(message)) => match self.check(&message) {
+                    Ok((host, proof)) => match message {
+                        Message::Register {
+                            jobs,
+                            guards,
+                            pinned,
+                            tools,
+                            version,
+                            build,
+                            update,
+                            ..
+                        } => {
+                            let sent = sent_of(version, &build, None);
+                            (host, proof, jobs, guards, pinned, tools, sent, update)
+                        }
+                        _ => (
+                            host,
+                            proof,
+                            Vec::new(),
+                            None,
+                            false,
+                            None,
+                            WorkerSent::default(),
+                            None,
+                        ),
+                    },
+                    Err(refusal) => {
+                        let (named, configured) = match &message {
+                            Message::Register { scope, .. } if scope.review => {
+                                (format!("{peer} ({REVIEW_WORKER})"), true)
+                            }
+                            Message::Register { host, .. } => (
+                                format!("{peer} ({host})"),
+                                self.config.get().hosts.contains_key(host),
+                            ),
+                            _ => (peer.clone(), true),
+                        };
+                        if refusal.unknown_host || !configured {
+                            self.shared.drops.note_key(
+                                &named,
+                                &refusal.detail,
+                                &peer,
+                                "unconfigured host",
+                            );
+                        } else {
+                            dropped(&named, &refusal.detail);
+                        }
+                        let reason = match refusal.proven {
+                            true => refusal.detail,
+                            false => REFUSED.to_string(),
+                        };
+                        let update = refusal.update;
+                        let connection = Connection::new("", writer);
+                        let _ = connection.send(&Message::Refused { reason, update });
+                        connection.close();
+                        return;
                     }
-                    _ => (
-                        host,
-                        proof,
-                        Vec::new(),
-                        None,
-                        false,
-                        None,
-                        WorkerSent::default(),
-                    ),
                 },
-                Err(refusal) => {
-                    let named = match &message {
-                        Message::Register { host, .. } => format!("{peer} ({host})"),
-                        _ => peer.clone(),
-                    };
-                    dropped(&named, &refusal.detail);
-                    let reason = match refusal.proven {
-                        true => refusal.detail,
-                        false => REFUSED.to_string(),
-                    };
-                    let update = refusal.update;
+                Ok(None) => return dropped(&peer, "closed before sending a register"),
+                Err(Unread::Quiet(detail)) => return dropped(&peer, &detail),
+                Err(Unread::Refused {
+                    detail,
+                    reason,
+                    update,
+                }) => {
+                    dropped(&peer, &detail);
                     let connection = Connection::new("", writer);
-                    let _ = connection.send(&Message::Refused { reason, update });
+                    let _ = connection.send(&Message::Refused {
+                        reason: reason.unwrap_or_else(|| REFUSED.to_string()),
+                        update: update.map(|order| *order),
+                    });
                     connection.close();
                     return;
                 }
-            },
-            Ok(None) => return dropped(&peer, "closed before sending a register"),
-            Err(Unread::Quiet(detail)) => return dropped(&peer, &detail),
-            Err(Unread::Refused {
-                detail,
-                reason,
-                update,
-            }) => {
-                dropped(&peer, &detail);
-                let connection = Connection::new("", writer);
-                let _ = connection.send(&Message::Refused {
-                    reason: reason.unwrap_or_else(|| REFUSED.to_string()),
-                    update: update.map(|order| *order),
-                });
-                connection.close();
-                return;
-            }
-        };
+            };
         place.registered();
         reader.get_mut().until = None;
         let peer = format!("{peer} ({host})");
@@ -235,13 +257,19 @@ impl Listener {
             connection.close();
         };
         // A revoke reaches the connection from here, not only once it is in
-        // the table.
+        // the table, and closes it by this check.
+        if let Some(check) = self.token_check(&proof) {
+            connection.set_token_check(check);
+        }
         let _pending = self.shared.workers.register_pending(&connection);
         // From the check that no worker is connected to the connection's
         // insertion, `yard host forget` waits: the stop list and the
         // forgotten-worktree scan are read after any forget that ran first,
         // and a forget that comes later sees this worker connected.
-        let registering = self.shared.workers.registering();
+        let registration = self.shared.workers.registering(&host);
+        let registering = registration
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.shared.workers.get(&host).is_some() {
             return refuse(format!("a worker for {host} is already connected"));
         }
@@ -264,10 +292,9 @@ impl Listener {
                 Ok(false) => return refuse("the worker's token is no longer live".to_string()),
                 Err(error) => return refuse(format!("yardd could not read its store: {error}")),
             }
+            #[cfg(test)]
+            self.shared.workers.pause_after_token_use();
             expires_at = *at;
-        }
-        if let Some(check) = self.token_check(&proof) {
-            connection.set_token_check(check);
         }
         // The review worker holds no lane's work: no ticket is placed on
         // it, it has no build slots and no worktrees to forget, and a pass
@@ -354,6 +381,9 @@ impl Listener {
         }
         if !self.shared.workers.insert(connection.clone()) {
             return refuse(format!("a worker for {host} is already connected"));
+        }
+        if !review && let Some(update) = update {
+            self.shared.helpers.registered_install(&host, update);
         }
         let version = sent.version.clone();
         self.shared.workers.note_sent(&host, sent);
@@ -495,7 +525,10 @@ impl Listener {
     /// Drop `connection` from the registry and note when the worker went,
     /// under the registration lock.
     fn lost(&self, host: &str, connection: &Arc<Connection>) {
-        let _registering = self.shared.workers.registering();
+        let registration = self.shared.workers.registering(host);
+        let _registering = registration
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.shared.workers.remove(connection) {
             let at = crate::ports::job_runner::remote::now_ms();
             self.keep_worker(|store| store.worker_gone(host, at));
@@ -527,13 +560,15 @@ impl Listener {
                 if connection.send(&ack).is_ok() {
                     self.shared.workers.ack(host);
                 }
-                // The host's guards and the builds waiting on memory or
-                // disk read this reading until the next.
-                if gauges.is_some() && !review {
-                    self.shared.slots(host).set_gauges(gauges);
-                }
                 if !review {
                     let config = self.config.get();
+                    // The host's guards and the builds waiting on memory or
+                    // disk read this reading until the next. yard.toml's
+                    // `clear_below_gb` for the host wins over the worker's.
+                    if let Some(gauges) = gauges {
+                        let gauges = crate::config::clear_below_applied(&config, host, gauges);
+                        self.shared.slots(host).set_gauges(Some(gauges));
+                    }
                     super::dead_holds::beat(&config, &self.shared, host, guards, log_store, named);
                 }
             }
@@ -770,29 +805,32 @@ impl Listener {
             if !matches!(job.state, JobDirState::Running | JobDirState::Pending) {
                 continue;
             }
-            // An activation or a summary belongs to no ticket: its engine
+            // An activation belongs to no ticket: its engine
             // ends it, at its limit or on a stop, so a register never stops
             // it for ticket 0. Nor a helper job, which the engine stops with
             // its activation.
             if matches!(
                 key_kind(&job.key),
-                Some(JobKind::Activation | JobKind::Summarise | JobKind::Helper)
+                Some(JobKind::Activation | JobKind::Helper)
             ) {
                 continue;
             }
-            let ticket = key_ticket(&job.key).and_then(|ticket| ticket.parse::<TicketId>().ok());
+            // A check's test job, rerun and base run have no row of their own:
+            // the check's says where they belong.
+            let owner = check_of(&job.key);
+            let ticket = key_ticket(owner).and_then(|ticket| ticket.parse::<TicketId>().ok());
             let keep = match ticket {
                 Some(ticket) => match store.ticket(ticket) {
                     Ok(row) => {
                         let events = store.events(ticket)?;
                         let placed = dispatcher::placed(&events);
-                        let cross_host_check = if key_kind(&job.key) == Some(JobKind::Check)
-                            && store.job_host(&job.key)?.as_deref() == Some(host)
+                        let cross_host_check = if key_kind(owner) == Some(JobKind::Check)
+                            && store.job_host(owner)?.as_deref() == Some(host)
                         {
                             let check = store
                                 .jobs(ticket)?
                                 .into_iter()
-                                .find(|row| row.key == job.key && row.state.is_none());
+                                .find(|row| row.key == owner && row.state.is_none());
                             match check {
                                 Some(check) => store.runs(ticket)?.iter().any(|run| {
                                     run.id == check.run && placed == Some(run.host.as_str())
@@ -863,6 +901,7 @@ impl Listener {
                 id,
                 ticket,
                 base_branch: "main".to_string(),
+                reopens: 0,
                 call,
                 token: None,
             };
@@ -894,16 +933,18 @@ impl Listener {
                                     })
                                     .map_err(|e| e.to_string())?;
                                 self.shared.workers.ack(host);
+                                let config = self.config.get();
                                 // As the main loop does: the worker's first
                                 // reading often comes now, and the host takes
                                 // no work until it is read.
-                                if gauges.is_some() {
-                                    self.shared.slots(host).set_gauges(gauges);
+                                if let Some(gauges) = gauges {
+                                    let gauges =
+                                        crate::config::clear_below_applied(&config, host, gauges);
+                                    self.shared.slots(host).set_gauges(Some(gauges));
                                 }
                                 // And its guards, so the hold of one that
                                 // ends meanwhile is freed at this heartbeat or
                                 // the next.
-                                let config = self.config.get();
                                 super::dead_holds::beat(
                                     &config,
                                     &self.shared,

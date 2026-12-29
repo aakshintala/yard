@@ -11,7 +11,7 @@ use crate::client::picture::WriteError;
 use crate::client::rounds::Rounds;
 use crate::client::system as client;
 
-pub struct System {
+pub(crate) struct System {
     pub(super) origin: String,
     pub(super) read: Read,
     /// When the last read that landed was asked for.
@@ -74,7 +74,7 @@ pub struct System {
     reading: bool,
 }
 
-pub enum Read {
+pub(crate) enum Read {
     Loading,
     Ready(Box<client::System>),
     /// No read has landed since System opened.
@@ -135,7 +135,7 @@ pub(super) fn find_with_id(st: &mut State) -> Option<(u64, &mut System)> {
 }
 
 /// Opens System as a place picked on Home, and reads it.
-pub fn open(st: &mut State) {
+pub(crate) fn open(st: &mut State) {
     let Some(origin) = st.kept() else { return };
     // The last page read draws at once, as of its read, while this one is under way.
     let (at, read) = match st.last.system(&origin) {
@@ -196,7 +196,7 @@ pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
     true
 }
 
-pub fn refresh(st: &mut State) {
+pub(crate) fn refresh(st: &mut State) {
     read_system(st, true);
 }
 
@@ -388,7 +388,7 @@ fn head(s: &System, k: &Kit, back: bool, device: &Device) -> El {
 /// The widest the page draws, in points.
 pub(super) const MOST_WIDE: f32 = 860.0;
 
-pub fn view(s: &System, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(s: &System, k: &Kit, back: bool, device: &Device) -> El {
     let root = col()
         .key("system")
         .w_full()
@@ -593,7 +593,7 @@ mod tests {
     #[test]
     fn a_draining_deploy_is_drawn() {
         let mut system: Value = serde_json::from_str(SYSTEM).unwrap();
-        // Two checks beside the 4 jobs in the hosts' job slots.
+        // Two of a review worker's jobs beside the 4 in the hosts' job slots.
         system["draining"] = json!({"jobs": 6});
         for host in system["hosts"].as_array_mut().unwrap() {
             for limit in ["lanes", "builds", "jobs"] {

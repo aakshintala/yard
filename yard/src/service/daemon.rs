@@ -1,5 +1,6 @@
 //! Starting `yardd`: its socket, its checks, and the threads it runs.
 
+use crate::ports::github::reader::reading;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -90,6 +91,8 @@ pub enum ServiceError {
     Exe(std::io::Error),
     #[error("this install cannot run a ticket (see `yard doctor`):\n{0}")]
     Install(String),
+    #[error("{0}")]
+    RoleAccount(String),
     #[error("{0}")]
     QuickCheck(String),
 }
@@ -543,6 +546,10 @@ fn start_reserver(config: &Config, yard: &Path, shared: &Arc<Shared>) {
 pub fn main() -> Result<(), ServiceError> {
     let args = Args::parse();
     let (config, file) = Config::load_with_file(&args.config)?;
+    // SAFETY: geteuid has no preconditions.
+    config
+        .check_daemon_role_uid(unsafe { libc::geteuid() })
+        .map_err(ServiceError::RoleAccount)?;
     // Before any thread starts: it sets the process's time zone.
     crate::store::cards::set_process_zone(
         config
@@ -686,6 +693,7 @@ pub(super) fn start_deployer(current: &crate::config::Live, yard: &Path, shared:
     let deployer = tools::Deployer::new(current, shared.workers.clone()).with_pr_text(Box::new(
         move |repo, pr, sha| {
             let live = live_ports(&read_config.get(), &read_yard, Some(repo), &read_tokens).ok()?;
+            let _reading = reading("service::deploy_pr_text");
             let text = crate::ports::github::GitHub::merged_pr(
                 &live.code_host,
                 repo,

@@ -16,18 +16,12 @@ use std::sync::Arc;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 use super::{
-    MIGRATIONS, Store, StoreError, baseline, blocks, commitments, compress_copy, posts,
+    MIGRATIONS, Store, StoreError, baseline, blocks, commitments, compress_copy,
     pre_migration_copy_time, wal,
 };
 use crate::config::Config;
 use crate::ports::clock::Clock;
 use crate::types::Timestamp;
-
-/// The migration whose data step is [`Store::fill_direct_shelves`].
-pub(super) const DIRECT_SHELF_FILL: &str = "202612232000_shelf_direct_fill";
-
-/// The migration whose data step is [`Store::move_direct_threads`].
-pub(super) const DIRECT_THREADS: &str = "202612251901_direct_threads";
 
 /// The marker's name, beside the store file. The deploy helper looks for this
 /// exact name and is never updated with `yardd`.
@@ -74,7 +68,7 @@ impl Store {
     /// migration, the file `migrating` stands beside the store, so that the
     /// deploy helper waits for the migration and not for a `yardd` that hangs
     /// (`docs/design/worker.md`, section 9a). Called before the socket opens.
-    pub fn open_marking_migration(
+    pub(crate) fn open_marking_migration(
         config: &Config,
         clock: Arc<dyn Clock>,
     ) -> Result<Store, StoreError> {
@@ -110,13 +104,6 @@ impl Store {
             if !applied {
                 tx.execute_batch(sql)?;
                 data_step(&tx, name, self.now())?;
-                if *name == DIRECT_SHELF_FILL {
-                    // Reads and writes through the store, in `tx`.
-                    self.fill_direct_shelves()?;
-                }
-                if *name == DIRECT_THREADS {
-                    self.move_direct_threads()?;
-                }
                 tx.execute(
                     "INSERT INTO migrations (name, applied_at) VALUES (?1, ?2)",
                     rusqlite::params![name, self.now().0],
@@ -267,7 +254,7 @@ pub(super) fn copy_name(
 /// Whether the backup at `path` reads whole: `PRAGMA quick_check` through a
 /// read-only connection, so the check writes nothing to it. The error says
 /// what failed, or the first problem the check reports.
-pub fn check_backup(path: &std::path::Path) -> Result<(), String> {
+pub(crate) fn check_backup(path: &std::path::Path) -> Result<(), String> {
     let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
     let conn = rusqlite::Connection::open_with_flags(path, flags)
         .map_err(|error| format!("the backup does not open: {error}"))?;
@@ -368,7 +355,6 @@ pub(super) fn data_step(
             baseline::set_generation(tx, baseline::squashes().len())?;
             blocks::start_record(tx, now)
         }
-        "202612221404_post_names" => posts::index_stored(tx),
         _ => Ok(()),
     }
 }

@@ -87,6 +87,8 @@ pub(super) struct Rig {
     _dir: TempDir,
 }
 
+mod attribution;
+
 const START: Timestamp = Timestamp(1_000_000);
 
 fn rig(name: &str, lanes: u32) -> Rig {
@@ -1032,6 +1034,56 @@ fn a_paused_repo_holds_its_ticket_while_another_repo_launches() {
     let mut new = crate::store::testing::new_ticket("held", &[]);
     new.repo = "example/other".to_string();
     let held = rig.store.new_ticket(&new).unwrap().id;
+    rig.store
+        .claim(
+            held,
+            &holder(&rig.config.service.host),
+            Duration::from_secs(3600),
+        )
+        .unwrap();
+    let slots = rig.shared.slots(&rig.config.service.host);
+    let review = rig.shared.slots(crate::store::REVIEW_WORKER);
+    let ask = |id, repo: &str| crate::service::gate::JobAsk {
+        ticket: Some(id),
+        repo: repo.to_string(),
+        fix: false,
+    };
+    let rank = |id| crate::service::gate::Rank {
+        level: if id == held {
+            Priority::Urgent
+        } else {
+            Priority::Normal
+        },
+        not_fix: true,
+        fixes_main_at: None,
+        urgent_at: None,
+        unmarked: true,
+        unclaimed: false,
+        claimed_at: None,
+        ticket: id,
+    };
+    for pool in [&slots, &review] {
+        pool.set_job_caps(Some(1), Some(1));
+        pool.reserve_job(
+            "full",
+            None,
+            crate::service::gate::JobAsk {
+                ticket: None,
+                repo: "example/other".to_string(),
+                fix: false,
+            },
+        );
+        assert!(
+            pool.take_job(
+                "held",
+                &ask(held, "example/other"),
+                rank(held),
+                &Default::default()
+            )
+            .is_err()
+        );
+        pool.end_pass(held);
+    }
     rig.shared.lock().paused_repos.insert(
         "example/other".to_string(),
         crate::store::Pause {
@@ -1046,6 +1098,15 @@ fn a_paused_repo_holds_its_ticket_while_another_repo_launches() {
     };
 
     rig.tick();
+    for pool in [&slots, &review] {
+        pool.free_key("full");
+        pool.set_job_caps(Some(1), Some(1));
+        assert!(
+            pool.take_job("own", &ask(own, &own_repo), rank(own), &Default::default())
+                .is_ok(),
+            "paused repo must not keep the free slot"
+        );
+    }
     assert_eq!(
         started(&rig),
         [own],

@@ -34,6 +34,11 @@ fn find(st: &mut State, uid: u64) -> Option<&mut Recent> {
     })
 }
 
+#[cfg(test)]
+pub(crate) fn loaded(st: &State) -> bool {
+    matches!(st.top(), Screen::Recent(r) if r.page.is_some())
+}
+
 pub fn open(st: &mut State) {
     let Some(origin) = st.kept() else { return };
     st.opened += 1;
@@ -225,7 +230,14 @@ pub fn view(r: &Recent, k: &Kit, back: bool, device: &Device) -> El {
         card::title("Recent", device, k).key("recent-title"),
         card::quiet("Latest activity first", device, k),
     ));
-    let mut list = col().w_full().children(r.pulling.then(|| {
+    // At most 1000 points wide and centred in the card, as Inbox's list; the scroll area below
+    // stays the card's full width.
+    let wide = device.pane[0] >= super::WIDE;
+    let mut list = col()
+        .key("recent-rows")
+        .w_full()
+        .max_w(1000.0)
+        .children(r.pulling.then(|| {
         row().w_full().justify_center().py(8.0).child(
             Spinner::new()
                 .size(18.0)
@@ -277,6 +289,7 @@ pub fn view(r: &Recent, k: &Kit, back: bool, device: &Device) -> El {
                         row.unread,
                         row.owes.iter().any(|o| o == "owner"),
                         true,
+                        wide,
                     ));
                     if i + 1 < page.topics.len() {
                         list = list.child(
@@ -308,7 +321,7 @@ pub fn view(r: &Recent, k: &Kit, back: bool, device: &Device) -> El {
         .scroll(ScrollSpec::default())
         .always_bounce_y(true)
         .on_scroll_offset(move |at: ScrollPos| offset.set(at.offset[1]))
-        .child(list);
+        .child(row().w_full().justify_center().child(list));
     col()
         .key("recent-page")
         .w_full()
@@ -323,7 +336,8 @@ mod tests {
     use super::*;
     use crate::fixtures::Fake;
     use crate::ui_tests::{
-        KEPT, MAC, PHONE, click, compare, has, home_settled, kept, rect, runtime, texts, until,
+        KEPT, MAC, PHONE, click, compare, drawing, has, home_settled, kept, rect, runtime, texts,
+        until,
     };
     use std::sync::Arc;
 
@@ -406,6 +420,97 @@ mod tests {
     }
 
     #[test]
+    fn recent_mac_first_row_is_inset_18_points_from_the_list() {
+        let fake = Arc::new(Fake::console());
+        let rt = open_page(&fake, MAC, rune::ColorScheme::Light);
+        let list_top = rect(&rt, "recent-list")[1];
+        let first_picture_top = rect(&rt, "mark-owner")[1];
+        assert!(
+            (first_picture_top - list_top - 18.0).abs() < 0.5,
+            "first picture {} pt below the list, expected 18",
+            first_picture_top - list_top
+        );
+    }
+
+    /// The gap in points between a row's header and its preview, which has no tag between them.
+    fn gap_below_header(rt: &rune::Runtime<State>, id: u64) -> f32 {
+        assert!(
+            !has(rt, &format!("recent-needs-you-{id}")),
+            "the row has a tag between its header and its preview"
+        );
+        let head = rect(rt, &format!("unread-head-{id}"));
+        let latest = rect(rt, &format!("unread-latest-{id}"));
+        latest[1] - (head[1] + head[3])
+    }
+
+    #[test]
+    fn recent_rows_keep_12_and_2_below_900_points() {
+        let fake = Arc::new(Fake::console());
+        let rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+        let list_top = rect(&rt, "recent-list")[1];
+        let first_picture_top = rect(&rt, "mark-owner")[1];
+        assert!(
+            (first_picture_top - list_top - 12.0).abs() < 0.5,
+            "first picture {} pt below the list, expected 12",
+            first_picture_top - list_top
+        );
+        assert!(
+            (gap_below_header(&rt, 14) - 2.0).abs() < 0.5,
+            "gap {} pt, expected 2",
+            gap_below_header(&rt, 14)
+        );
+    }
+
+    #[test]
+    fn recent_rows_have_6_points_between_lines_from_900_points() {
+        let fake = Arc::new(Fake::console());
+        let rt = open_page(&fake, MAC, rune::ColorScheme::Light);
+        assert!(
+            (gap_below_header(&rt, 14) - 6.0).abs() < 0.5,
+            "gap {} pt, expected 6",
+            gap_below_header(&rt, 14)
+        );
+    }
+
+    #[test]
+    fn recent_list_is_at_most_1000_points_wide_and_centred_in_a_wide_card() {
+        let fake = Arc::new(Fake::console());
+        let rt = open_page(&fake, (1600.0, 900.0), rune::ColorScheme::Light);
+        let card = rect(&rt, "recent-list");
+        let rows = rect(&rt, "recent-rows");
+        assert!(
+            (rows[2] - 1000.0).abs() < 0.5,
+            "list {} pt wide, expected 1000",
+            rows[2]
+        );
+        let centre = |r: [f32; 4]| r[0] + r[2] / 2.0;
+        assert!(
+            (centre(rows) - centre(card)).abs() < 0.5,
+            "list centre {} is not the card's {}",
+            centre(rows),
+            centre(card)
+        );
+    }
+
+    /// The ink a keyed element is drawn in, from the drawing.
+    fn ink(rt: &mut rune::Runtime<State>, key: &str) -> String {
+        let d = drawing(rt);
+        let line = d
+            .lines()
+            .find(|l| l.starts_with(&format!("{key} ")))
+            .unwrap_or_else(|| panic!("no {key} in the drawing"));
+        line.rsplit("ink=").next().unwrap_or_default().to_owned()
+    }
+
+    #[test]
+    fn recent_read_preview_is_muted_and_unread_is_not() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+        assert_eq!(ink(&mut rt, "unread-latest-14"), "#606060", "read row");
+        assert_eq!(ink(&mut rt, "unread-latest-13"), "#202020", "unread row");
+    }
+
+    #[test]
     fn a_needs_you_row_has_its_tag_and_a_row_menu() {
         let fake = Arc::new(Fake::console());
         let mut page: serde_json::Value =
@@ -421,7 +526,6 @@ mod tests {
         for key in [
             "thread-rename",
             "thread-move",
-            "thread-summarise",
             "thread-unsubscribe",
         ] {
             assert!(has(&rt, key), "{key}");
@@ -574,7 +678,6 @@ mod tests {
         for key in [
             "thread-rename",
             "thread-move",
-            "thread-summarise",
             "thread-unsubscribe",
         ] {
             assert!(!has(&rt, key), "{key}");
@@ -594,7 +697,6 @@ mod tests {
         for key in [
             "thread-rename",
             "thread-move",
-            "thread-summarise",
             "thread-unsubscribe",
         ] {
             assert!(has(&rt, key), "{key}");
@@ -613,7 +715,6 @@ mod tests {
             for key in [
                 "thread-rename",
                 "thread-move",
-                "thread-summarise",
                 "thread-unsubscribe",
             ] {
                 assert!(has(&rt, key), "{id}: {key}");

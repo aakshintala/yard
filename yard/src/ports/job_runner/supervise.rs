@@ -12,13 +12,13 @@
 //! finds the supervisor dead stops everything it started by that session id
 //! alone, so nothing written after the spawn matters to it.
 //!
-//! A check is held to its runner: with `--runner <pid>` the check ends, `lost`
-//! and so run again, as soon as this supervisor's parent is any other process,
-//! which includes a runner that ended before this one began (t-755).
+//! No job is held to its runner: when the runner restarts, the supervisor
+//! finishes the job and writes `exit`, and the runner that starts next
+//! collects it (t-2330).
 //!
-//! However a check ends (its own exit, its timeout, the lease, or the runner
-//! going away) the supervisor kills the command's group, the rest of its
-//! session, and what the check started that left both:
+//! However a check ends (its own exit, its timeout or the lease) the
+//! supervisor kills the command's group, the rest of its session, and what
+//! the check started that left both:
 //! - Where its unit delegates a cgroup (`Delegate=yes`), the check starts in a
 //!   cgroup of its own and the end kills everything it and the cgroups
 //!   made inside it list, and removes them (D-755-1). It is empty-handed
@@ -86,7 +86,7 @@
 //! job ends, times out or is stopped, what it started is ended by this
 //! supervisor's session, its adopted tree and the [`CHECK_ID`] mark, as a
 //! check's is, but for Fiber's shared hub, so no cgroup and no group kill
-//! (t-1757). A model job is not held to its runner: it outlives it.
+//! (t-1757).
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -107,37 +107,37 @@ use super::live::{
 /// Test builds only: when set, the supervisor kills itself with SIGKILL right
 /// after it spawns the command.
 #[cfg(debug_assertions)]
-pub const DIE_AFTER_SPAWN: &str = "YARD_TEST_DIE_AFTER_SPAWN";
+pub(crate) const DIE_AFTER_SPAWN: &str = "YARD_TEST_DIE_AFTER_SPAWN";
 
 /// The file in the job dir that holds what a command's build measured, a
 /// [`super::BuildMeasure`] as JSON.
-pub const MEASURE: &str = "measure";
+pub(crate) const MEASURE: &str = "measure";
 
 /// A test job's file naming its test slot's checkout. With it, the
 /// supervisor samples the checkout's size and `measure` gives its peak as
 /// `test_disk_mb` (ci-throughput.md section 7, measure 7).
-pub const CHECKOUT: &str = "checkout";
+pub(crate) const CHECKOUT: &str = "checkout";
 
 /// How often that checkout is walked, unless `--sample-every-ms` says.
 const DISK_EVERY: Duration = Duration::from_secs(5);
 
 /// The exit code when another supervisor already holds the job dir.
-pub const LOCKED: i32 = 3;
+pub(crate) const LOCKED: i32 = 3;
 /// What `lock` holds when a stop took it before any supervisor: no pid.
 pub const STOPPED: &str = "stopped";
 /// The exit code for bad arguments or a job dir it cannot use.
-pub const BROKEN: i32 = 2;
+pub(crate) const BROKEN: i32 = 2;
 /// The file a model job's dir holds once it ran past its limit.
-pub const TIMED_OUT: &str = "timeout";
+pub(crate) const TIMED_OUT: &str = "timeout";
 /// How often a supervisor with `--lease` reads the lease.
-pub const LEASE_CHECK: Duration = Duration::from_secs(10);
+pub(crate) const LEASE_CHECK: Duration = Duration::from_secs(10);
 /// How a job stopped at the end of its host's lease ended.
-pub const LOST: &str = "lost";
+pub(crate) const LOST: &str = "lost";
 
 /// Whether the lease in `path` has ended: the time it holds, in ms since
 /// the epoch, is past, or the file cannot be read. A worker writes it before
 /// any job starts, so a missing file is a lease nobody renewed.
-pub fn lease_past(path: &Path) -> bool {
+pub(crate) fn lease_past(path: &Path) -> bool {
     let until = fs::read_to_string(path)
         .ok()
         .and_then(|text| text.trim().parse::<u128>().ok());
@@ -153,7 +153,7 @@ fn lease_note() -> &'static str {
 }
 
 /// What a timed-out model job's last log line begins with.
-pub const TIMEOUT_NOTE_START: &str = "yard: the job ran past its timeout of ";
+pub(crate) const TIMEOUT_NOTE_START: &str = "yard: the job ran past its timeout of ";
 
 /// The note a timed-out model job's log ends with.
 pub(super) fn timeout_note(limit: Duration, waited: Duration) -> String {
@@ -170,7 +170,7 @@ pub(super) fn timeout_note(limit: Duration, waited: Duration) -> String {
 
 /// Whether `log` ends with the note of a job the supervisor cancelled at its
 /// timeout.
-pub fn ends_timed_out(log: &str) -> bool {
+pub(crate) fn ends_timed_out(log: &str) -> bool {
     log.trim_end()
         .lines()
         .next_back()
@@ -194,10 +194,6 @@ struct Args {
     /// `--sample-every-ms` says otherwise (tests shorten it).
     sample_every: Option<Duration>,
     merge_stderr: bool,
-    /// A check's: the pid of the runner that started this supervisor. The
-    /// check ends, `lost`, once the supervisor's parent is any other
-    /// process, which includes a runner that ended before this one began.
-    runner: Option<i32>,
     builtin: bool,
     /// A builtin job's `ctl` takes a `send` from the supervisor's own user
     /// too: the worker and the jobs are one user on this host.
@@ -227,7 +223,6 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         lease_check: LEASE_CHECK,
         sample_every: None,
         merge_stderr: false,
-        runner: None,
         builtin: false,
         own_uid_sends: false,
         send_socket: None,
@@ -272,9 +267,9 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
             }
             Some("--merge-stderr") => parsed.merge_stderr = true,
             Some("--runner") => {
-                let pid = value()?;
-                let pid = pid.to_str().and_then(|pid| pid.parse().ok());
-                parsed.runner = Some(pid.filter(|pid| *pid > 1).ok_or("bad --runner")?);
+                // A runner from before t-2330 still passes this while a
+                // deploy has replaced the program but not yet restarted it.
+                value()?;
             }
             Some("--builtin") => parsed.builtin = true,
             Some("--own-uid-sends") => parsed.own_uid_sends = true,
@@ -301,7 +296,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         || parsed.command.is_empty() != parsed.builtin
         || (parsed.builtin && parsed.then.is_some())
     {
-        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--test-report <path>] [--timeout-ms <ms> [--total-timeout-ms <ms>]] [--job-timeout-ms <ms>] [--lease <file> [--lease-check-ms <ms>]] [--sample-every-ms <ms>] [--merge-stderr] [--runner <pid>] ([--then <script>] -- <command...> | --builtin [--own-uid-sends] [--send-socket <path>] [--sender-uid <uid>])".into());
+        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--test-report <path>] [--timeout-ms <ms> [--total-timeout-ms <ms>]] [--job-timeout-ms <ms>] [--lease <file> [--lease-check-ms <ms>]] [--sample-every-ms <ms>] [--merge-stderr] ([--then <script>] -- <command...> | --builtin [--own-uid-sends] [--send-socket <path>] [--sender-uid <uid>])".into());
     }
     Ok(parsed)
 }
@@ -598,10 +593,6 @@ fn spawn_wait(
     if let Some(cwd) = &args.cwd {
         spawn.current_dir(cwd);
     }
-    // A runner that ended before this point has already lost the check.
-    if runner_gone(args) {
-        return Ok(runner_gone_note(args));
-    }
     // Whatever the check starts and leaves behind stays in this process's
     // tree, so its end finds it without the environment (t-755).
     if owns_tree(args) {
@@ -688,21 +679,6 @@ fn log_name(args: &Args) -> &'static str {
     }
 }
 
-/// Whether the runner this supervisor was started for has ended: its parent
-/// is another process, init or a subreaper when the runner ended first.
-fn runner_gone(args: &Args) -> bool {
-    // SAFETY: getppid takes nothing and touches no memory.
-    args.runner
-        .is_some_and(|runner| unsafe { libc::getppid() } != runner)
-}
-
-/// Record a check stopped for its runner's end, and say how it ended.
-fn runner_gone_note(args: &Args) -> String {
-    let note = "\nyard: the runner stopped, so the check was stopped\n";
-    let _ = append(&args.dir.join(log_name(args)), note);
-    LOST.to_string()
-}
-
 /// How long [`end_all`] keeps killing marked processes.
 const END_WAIT: Duration = Duration::from_secs(2);
 
@@ -749,8 +725,6 @@ fn owns_tree(args: &Args) -> bool {
 }
 
 /// Wait for the command `child` to end, applying the timeout and the lease.
-/// A check also ends when the runner that started this supervisor does:
-/// its result could not be collected (t-755).
 fn wait_child(
     args: &Args,
     child: &mut std::process::Child,
@@ -760,10 +734,6 @@ fn wait_child(
     let deadline = phase_deadline(started, args.timeout, overall);
     let mut lease_read = Instant::now();
     loop {
-        if runner_gone(args) {
-            kill_group(child.id(), Some(&mut *child));
-            return Ok(runner_gone_note(args));
-        }
         if let Some(status) = child.try_wait()? {
             return Ok(ended(status));
         }
@@ -816,7 +786,7 @@ fn ended(status: ExitStatus) -> String {
     }
 }
 
-pub fn append(path: &Path, text: &str) -> io::Result<()> {
+pub(crate) fn append(path: &Path, text: &str) -> io::Result<()> {
     OpenOptions::new()
         .append(true)
         .create(true)
@@ -827,7 +797,7 @@ pub fn append(path: &Path, text: &str) -> io::Result<()> {
 /// Write `text` to a temp file beside `path`, then rename it over `path`.
 /// The temp name carries the pid and a per-call counter, so two threads
 /// writing the same `path` at once never share a temp file.
-pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     static CALLS: AtomicU64 = AtomicU64::new(0);
     let call = CALLS.fetch_add(1, Ordering::Relaxed);
     let mut temp = path.as_os_str().to_owned();
@@ -1278,12 +1248,12 @@ mod tests {
         assert!(took < Duration::from_millis(2250), "ran {took:?}: {log}");
     }
 
-    /// Each half sleeps 0.4 s under a 0.6 s limit of its own; together they
-    /// run 0.8 s. Reusing the build's deadline for the test would kill it.
+    /// Each half sleeps 2 s under a 3 s limit of its own; together they
+    /// run 4 s. Reusing the build's deadline for the test would kill it.
     #[test]
     fn a_split_check_whose_halves_each_fit_but_together_do_not_passes() {
-        let limits = ["--timeout-ms", "600"];
-        let (result, log, _, dir) = run_timed("phase-sleeps", &limits, "sleep 0.4", "sleep 0.4");
+        let limits = ["--timeout-ms", "3000"];
+        let (result, log, _, dir) = run_timed("phase-sleeps", &limits, "sleep 2", "sleep 2");
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(result, "0", "{log}");
     }

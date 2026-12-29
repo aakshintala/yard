@@ -6,20 +6,18 @@
 
 use rusqlite::{OptionalExtension, params};
 
-#[cfg(test)]
-use super::commitments::YARDD;
 use super::{NewPost, OWNER, Post, PostKind, Store, StoreError};
 
 /// The line `restore` ends with after a compaction of a `dm` session
 /// (roles.md section 10).
-pub const STANDING_RESTORE_LINE: &str = "This is your standing topic with the owner. For each \
+pub(crate) const STANDING_RESTORE_LINE: &str = "This is your standing topic with the owner. For each \
      matter still open in it, open a topic of its own (with the ticket when there is one) and \
      name that topic here.";
 
 /// Whether an unchannelled thread not recorded as Direct is Direct with `role`, by its subscribers: the owner and that
 /// role only, and not a triage note that tags a role (console-api.md, The
 /// board). The console's Direct view and the shelf both go by it.
-pub fn direct_by_subscribers(
+pub(crate) fn direct_by_subscribers(
     no_work: bool,
     subscribers: &[String],
     triage_note: bool,
@@ -36,7 +34,7 @@ pub fn direct_by_subscribers(
 impl Store {
     /// The role a Direct thread is with, while it is in no channel: one opened
     /// as Direct, or migrated from an old conversation.
-    pub fn split_direct_role(&self, topic: i64) -> Result<Option<String>, StoreError> {
+    pub(crate) fn split_direct_role(&self, topic: i64) -> Result<Option<String>, StoreError> {
         Ok(self.conn.query_row(
             "SELECT s.role FROM direct_splits s JOIN posts p ON p.id = s.root WHERE s.root = ?1 AND p.work IS NULL",
             [topic], |row| row.get(0),
@@ -46,7 +44,7 @@ impl Store {
     /// Run `f` with the Direct rule off: a topic it opens is not recorded as
     /// Direct. For the console's triage note, which goes to the triage role to
     /// be triaged and placed, not to talk with it.
-    pub fn outside_standing<T>(&self, f: impl FnOnce() -> T) -> T {
+    pub(crate) fn outside_standing<T>(&self, f: impl FnOnce() -> T) -> T {
         let was = self.no_standing.replace(true);
         let out = f();
         self.no_standing.set(was);
@@ -109,7 +107,7 @@ impl Store {
 
     /// What `restore` adds at its end for session `session`: the line of
     /// roles.md section 10 when it is a `dm` session, else nothing.
-    pub fn restore_tail(&self, session: Option<i64>) -> Result<String, StoreError> {
+    pub(crate) fn restore_tail(&self, session: Option<i64>) -> Result<String, StoreError> {
         let Some(session) = session else {
             return Ok(String::new());
         };
@@ -123,12 +121,8 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::super::MIGRATIONS;
-    use super::super::standing_migration::legacy_standing_topic;
     use super::super::testing::store;
     use super::*;
-
-    const FIX: &str = "202612141600_standing_topic_sender";
 
     fn note(from: &str, to: &str) -> NewPost {
         NewPost {
@@ -243,50 +237,6 @@ mod tests {
         assert!(
             recipient,
             "the role is recorded as a recipient of the reply"
-        );
-    }
-
-    #[test]
-    fn the_migration_leaves_no_standing_topic_opened_by_the_owner() {
-        let (store, _) = store();
-        let roots = ["flywheel", "surveyor"].map(|role| legacy_standing_topic(&store, role));
-        // As the first build wrote them, beside a note the owner wrote.
-        store
-            .conn
-            .execute("UPDATE posts SET sender = ?1", [OWNER])
-            .unwrap();
-        let note = store
-            .outside_standing(|| {
-                store.new_post(&NewPost {
-                    sender: OWNER.to_string(),
-                    addressee: Some("flywheel".to_string()),
-                    kind: PostKind::Post,
-                    ticket: None,
-                    reply_to: None,
-                    body: "the owner's own".to_string(),
-                })
-            })
-            .unwrap()
-            .id;
-        let (_, sql) = MIGRATIONS.iter().find(|(name, _)| *name == FIX).unwrap();
-        store.conn.execute_batch(sql).unwrap();
-        for root in roots {
-            assert_eq!(store.post(root).unwrap().sender, YARDD);
-        }
-        let opened_by_owner: i64 = store
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM posts p JOIN standing_topics s ON s.topic = p.id
-                 WHERE p.sender = ?1",
-                [OWNER],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(opened_by_owner, 0);
-        assert_eq!(
-            store.post(note).unwrap().sender,
-            OWNER,
-            "the owner's own post stays"
         );
     }
 }

@@ -19,13 +19,13 @@ use crate::types::Timestamp;
 /// One preparation run: `by` is who the note is for, and `note` the
 /// `status_notes` row its end queued, none until then.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StatusPrep {
-    pub id: i64,
-    pub repo: String,
-    pub role: String,
-    pub by: String,
-    pub at: Timestamp,
-    pub note: Option<i64>,
+pub(crate) struct StatusPrep {
+    pub(crate) id: i64,
+    pub(crate) repo: String,
+    pub(crate) role: String,
+    pub(crate) by: String,
+    pub(crate) at: Timestamp,
+    pub(crate) note: Option<i64>,
 }
 
 /// Why a park is not the preparation run's.
@@ -48,7 +48,7 @@ struct WaitsFrom {
 
 impl Store {
     /// The preparation run with `id`.
-    pub fn status_prep(&self, id: i64) -> Result<StatusPrep, StoreError> {
+    pub(crate) fn status_prep(&self, id: i64) -> Result<StatusPrep, StoreError> {
         self.conn
             .query_row(
                 "SELECT id, repo, role, by, at, note FROM status_preps WHERE id = ?1",
@@ -125,7 +125,7 @@ impl Store {
     }
 
     /// Queue the note of each preparation run that ended with none queued.
-    pub fn queue_missed_status_notes(&self) -> Result<(), StoreError> {
+    pub(crate) fn queue_missed_status_notes(&self) -> Result<(), StoreError> {
         self.joined(|| {
             let missed: Vec<i64> = self
                 .conn
@@ -149,9 +149,24 @@ impl Store {
 
     /// What preparation run `id` is given now, one entry for each park and
     /// each repeat.
-    pub fn status_prep_items(&self, id: i64) -> Result<Vec<String>, StoreError> {
+    pub(crate) fn status_prep_items(&self, id: i64) -> Result<Vec<String>, StoreError> {
         let prep = self.status_prep(id)?;
         self.prep_items(&prep.repo, &prep.role)
+    }
+
+    /// Whether this preparation run includes a refused command to handle.
+    pub fn status_prep_has_denied(&self, id: i64) -> Result<bool, StoreError> {
+        let prep = self.status_prep(id)?;
+        for park in self.parks()? {
+            if park.reason == "denied"
+                && park.taker == prep.role
+                && self.in_repo(park.ticket, &prep.repo)?
+                && self.park_left(&park, &prep.role)?.is_none()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The parks `role` takes in `repo` that nothing else holds, then the
@@ -353,7 +368,7 @@ impl Store {
     }
 
     /// Whether `activation` is a preparation run, not a note.
-    pub fn is_status_prep(&self, activation: i64) -> Result<bool, StoreError> {
+    pub(crate) fn is_status_prep(&self, activation: i64) -> Result<bool, StoreError> {
         Ok(self.activation(activation)?.subject()?.kind == SubjectKind::StatusPrep)
     }
 }

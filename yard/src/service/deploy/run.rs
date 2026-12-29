@@ -19,6 +19,7 @@ use crate::config::{Config, Live};
 use crate::dispatcher::apply_caps;
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
+use crate::ports::job_runner::JobKind;
 use crate::service::Shared;
 use crate::service::deploy::Helpers;
 use crate::store::{
@@ -45,7 +46,7 @@ const CHECK_LIMIT: Duration = Duration::from_secs(60);
 type Check = Box<dyn Fn(&Path) -> Result<(), String> + Send>;
 
 /// What runs a deploy, on a thread of its own.
-pub struct Engine {
+pub(crate) struct Engine {
     config: Live,
     clock: Arc<dyn Clock>,
     shared: Arc<Shared>,
@@ -73,7 +74,12 @@ enum Fetched {
 
 impl Engine {
     /// The engine of a yardd that reads its config at `path`.
-    pub fn new(config: Live, path: PathBuf, clock: Arc<dyn Clock>, shared: Arc<Shared>) -> Engine {
+    pub(crate) fn new(
+        config: Live,
+        path: PathBuf,
+        clock: Arc<dyn Clock>,
+        shared: Arc<Shared>,
+    ) -> Engine {
         let check = move |yard: &Path| config_check(yard, &path, CHECK_LIMIT);
         Engine {
             config,
@@ -95,7 +101,7 @@ impl Engine {
     }
 
     /// Look at the deploy until yardd ends.
-    pub fn run(mut self) {
+    pub(crate) fn run(mut self) {
         let mut store = None;
         loop {
             if store.is_none() {
@@ -116,7 +122,7 @@ impl Engine {
     /// Take the deploy that runs, if one does, as far as it goes now. Each
     /// move is recorded by itself, so it can be made again after a restart
     /// at any point.
-    pub fn turn(&mut self, store: &Store) -> Result<(), StoreError> {
+    pub(crate) fn turn(&mut self, store: &Store) -> Result<(), StoreError> {
         let config = self.config.get();
         let Some(deploy) = store.deploy()? else {
             // The watch may have ended it: its old caps go into force.
@@ -311,6 +317,7 @@ impl Engine {
                     &deploy.request_id(),
                     &Action::Previous {
                         commit: deploy.commit.clone(),
+                        review_left_out: deploy.without.iter().any(|left| left == REVIEW_WORKER),
                     },
                 );
             }
@@ -330,6 +337,7 @@ impl Engine {
                 &request,
                 &Action::Install {
                     commit: deploy.commit.clone(),
+                    review_left_out: deploy.without.iter().any(|left| left == REVIEW_WORKER),
                 },
             );
         }
@@ -396,6 +404,24 @@ impl Engine {
     /// the result.
     fn finish(&self, store: &Store, config: &Config, deploy: &Deploy) -> Result<(), StoreError> {
         let now = self.clock.now();
+        let prefix = format!("{}-", deploy.name());
+        let missing_reports = if deploy.without.iter().any(|left| left == REVIEW_WORKER) {
+            others(config, deploy)
+                .into_iter()
+                .filter(|host| !self.shared.helpers.reported_install(&prefix, host))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        // After a restart, workers can re-register their helper's existing
+        // result. Give them a bounded chance before posting without it.
+        if !missing_reports.is_empty()
+            && deploy
+                .step_at
+                .is_some_and(|at| now.0.saturating_sub(at.0) < 120_000)
+        {
+            return Ok(());
+        }
         let paused = deploy
             .drained_at
             .map_or(0, |since| now.0.saturating_sub(since.0) / 60_000);
@@ -406,8 +432,35 @@ impl Engine {
                 deploy.without.join(", ")
             ),
         };
+        let mut warnings = self.shared.helpers.warnings(&prefix);
+        warnings.extend(missing_reports.into_iter().map(|host| {
+            (
+                host,
+                "the update helper's final report is unavailable".to_string(),
+            )
+        }));
+        if let Some(reason) = self
+            .answer_of(deploy)
+            .filter(|answer| answer.outcome == "installed")
+            .and_then(|answer| answer.reason)
+            .filter(|reason| !reason.is_empty())
+        {
+            warnings.push((config.service.host.clone(), reason));
+        }
+        let warnings = if warnings.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n\n{}",
+                warnings
+                    .into_iter()
+                    .map(|(host, reason)| format!("{host}: {reason}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        };
         let body = format!(
-            "{} is done: every host in it runs the {} build\n\n{left_out}\n\n\
+            "{} is done: every host in it runs the {} build\n\n{left_out}{warnings}\n\n\
              The factory was paused for {paused} minutes; the caps are back.\n\n\
              It was {}.",
             deploy.name(),
@@ -458,7 +511,7 @@ fn end_and_tell(
 }
 
 /// Put every host's caps in the store into force.
-pub fn apply_all(store: &Store, config: &Config, shared: &Shared) -> Result<(), StoreError> {
+pub(crate) fn apply_all(store: &Store, config: &Config, shared: &Shared) -> Result<(), StoreError> {
     for host in config.hosts.keys() {
         apply_caps(store, config, shared, host)?;
     }
@@ -530,14 +583,15 @@ pub(super) fn not_back(config: &Config, shared: &Shared, deploy: &Deploy) -> Vec
 /// ended. A job counts from when it holds its slot, because its handle is
 /// recorded only some time after its start; a queued one has neither. One
 /// whose worker, its host's or the review worker, is left out and not
-/// connected cannot be waited on.
+/// connected cannot be waited on. A check is never waited on: it runs on
+/// through the restart, and the new build collects its result (t-2330).
 pub(super) fn running_jobs(
     store: &Store,
     config: &Config,
     shared: &Shared,
     deploy: &Deploy,
 ) -> Result<Vec<(String, UnfinishedJob)>, StoreError> {
-    // A check or a review may hold its slot on another host than its run's.
+    // A review may hold its slot on another host than its run's.
     let slots: Vec<_> = config
         .hosts
         .keys()
@@ -549,10 +603,11 @@ pub(super) fn running_jobs(
     let gone =
         |at: &str| deploy.without.iter().any(|left| left == at) && shared.workers.get(at).is_none();
     for host in config.hosts.keys() {
-        let running = store.unfinished_jobs_on(host)?;
+        let running = store.unfinished_jobs_placed_on(host)?;
         jobs.extend(
             running
                 .into_iter()
+                .filter(|job| job.kind != JobKind::Check)
                 .filter(|job| {
                     !gone(if job.to_review_worker {
                         REVIEW_WORKER
@@ -620,6 +675,7 @@ fn fetch_on(
                 action: OrderKind::Fetch,
                 commit: deploy.commit.clone(),
                 token: Some(token.clone()),
+                review_left_out: false,
             };
             match shared.helpers.ask_host(&shared.workers, host, &order) {
                 Err(PortError::HostDown { .. }) => return Fetched::Gone,

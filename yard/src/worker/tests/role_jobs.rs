@@ -147,6 +147,7 @@ fn spec(kind: JobKind, worktree: PathBuf) -> JobSpec {
         lane: Default::default(),
         token_limit: None,
         activation: Some(ActivationJob {
+            warm_up: false,
             outputs: None,
             id: 1,
             model: "model-a".to_string(),
@@ -372,6 +373,7 @@ fn an_edit_job_of_a_caller_with_an_account_runs_in_yardds_own_runner() {
         .set_job_edit(
             edit.id,
             &crate::store::EditJob {
+                preparing: false,
                 repo: "example/widgets".to_string(),
                 base: "main".to_string(),
                 gate: None,

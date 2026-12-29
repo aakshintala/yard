@@ -21,7 +21,7 @@ impl Store {
     /// on it, whichever is later. More than three go as one card. A
     /// failed-twice alert open for 60 minutes is reminded first
     /// (`failing`). Returns the cards written.
-    pub fn alert_owner_quiet(&self, minutes: u32) -> Result<Vec<Post>, StoreError> {
+    pub(crate) fn alert_owner_quiet(&self, minutes: u32) -> Result<Vec<Post>, StoreError> {
         self.joined(|| {
             // First, so that an alert reminded here is not also due below.
             self.gather_failing()?;

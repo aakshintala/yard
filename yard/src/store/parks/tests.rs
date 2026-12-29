@@ -52,7 +52,6 @@ fn a_park_moved_to_an_activating_role_wakes_it_with_no_thread() {
         crate::store::Activating {
             wake_on: Vec::new(),
             max_parallel: 4,
-            max_minutes: 60,
             max_tokens_per_day: None,
             improve_every_hours: 0,
             always_max_bytes: 8000,
@@ -628,7 +627,6 @@ fn a_park_is_a_notice_to_its_taker_in_no_thread_that_wakes_it() {
     let activating = crate::store::Activating {
         wake_on: Vec::new(),
         max_parallel: 3,
-        max_minutes: 30,
         max_tokens_per_day: None,
         improve_every_hours: 0,
         always_max_bytes: 8000,
@@ -1661,19 +1659,6 @@ fn the_migration_lists_the_open_park_threads_of_an_old_store() {
     assert_eq!(open.len(), 2);
     store.resolve_topic(open[0], YARDD, Some("done")).unwrap();
     assert_eq!(listed(), open[1..], "a settled thread leaves the list");
-    // The list as the migration makes it, from the same posts.
-    store
-        .conn
-        .execute("DELETE FROM open_park_roots", [])
-        .unwrap();
-    let (_, sql) = crate::store::MIGRATIONS
-        .iter()
-        .find(|(name, _)| *name == "202612251120_hot_reads")
-        .unwrap();
-    let fill = &sql[sql.find("INSERT INTO open_park_roots").unwrap()..];
-    let fill = &fill[..=fill.find(';').unwrap()];
-    store.conn.execute_batch(fill).unwrap();
-    assert_eq!(listed(), open[1..]);
 
     store.resolve_stale_parks().unwrap();
     assert_eq!(open_park_roots(&store, closed), 0);
@@ -1745,7 +1730,6 @@ fn each_roles_improve_parks_input_holds_only_its_own_repos_parks() {
     let activating = || crate::store::Activating {
         wake_on: Vec::new(),
         max_parallel: 4,
-        max_minutes: 60,
         max_tokens_per_day: None,
         improve_every_hours: 0,
         always_max_bytes: 8000,

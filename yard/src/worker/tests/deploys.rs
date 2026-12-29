@@ -13,6 +13,7 @@ use crate::service::deploy::{Engine, Watch, apply_all};
 use crate::store::{Caps, Deploy, DeployEnding, DeployStep, REVIEW_WORKER};
 use crate::update_helper::testing::{Host, RUNNER_FAILED, Services};
 
+mod left_out;
 mod review_worker;
 mod token;
 
@@ -418,6 +419,32 @@ fn a_deploy_changes_every_host_with_a_yardd_restart_in_each_step() {
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].contains("is done"), "{}", told[0]);
     assert!(told[0].contains("paused for 2 minutes"), "{}", told[0]);
+}
+
+#[test]
+fn a_left_out_review_service_is_named_in_the_deploy_result() {
+    let mut world = world("deploy-review-warning", None);
+    let lanes = world.lanes();
+    lanes[0].fake.host.lock().unwrap().review_warning =
+        Some("review services down: yard-review-worker.service".to_string());
+    world.begin(&[REVIEW_WORKER]);
+    world.drive("the kept deploy to reach its last step", |world| {
+        world.step() == Some(DeployStep::Caps)
+    });
+    // A new yardd loses its in-memory reports and learns them on reconnect.
+    world.yardd.shared.helpers.forget_installs();
+    world.drive_to_end();
+    assert_eq!(world.outcome().as_deref(), Some("done"));
+    let told = world.yardd.told();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains(HOSTS[0]), "{told:?}");
+    assert!(told[0].contains("yard-review-worker.service"), "{told:?}");
+    let requests = &lanes[0].fake.host.lock().unwrap().taken;
+    assert!(
+        requests
+            .iter()
+            .any(|request| request["action"] == "install" && request["review_left_out"] == true)
+    );
 }
 
 #[test]

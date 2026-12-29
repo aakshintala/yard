@@ -10,6 +10,10 @@ use crate::ports::job_runner::{JobKind, JobOutput, JobState, Usage};
 use crate::types::TicketId;
 use crate::update_helper::{Answer, UpdateOrder};
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 mod calls;
 pub use calls::{CacheCall, CallError, GitCall, JobGitCall, TestCall};
 
@@ -26,7 +30,7 @@ pub const BUILD: &str = match option_env!("YARD_BUILD") {
 };
 
 /// What a `register` that names no build is shown as.
-pub const UNKNOWN_BUILD: &str = "unknown";
+pub(crate) const UNKNOWN_BUILD: &str = "unknown";
 
 /// A job dir under the worker's state root, as `register` lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,12 +44,12 @@ pub struct JobEntry {
 
 /// The most bytes of job entries a `register` carries: well under yardd's
 /// 16 MiB line limit, so the line fits however many job dirs the worker holds.
-pub const REGISTER_JOBS_BUDGET: usize = 8 << 20;
+pub(crate) const REGISTER_JOBS_BUDGET: usize = 8 << 20;
 
 /// `jobs` cut to [`REGISTER_JOBS_BUDGET`] bytes. Every pending, running or
 /// lost entry stays; ended ones stay newest key first while they fit. An
 /// ended dir left out is one yardd has long had a result for.
-pub fn bounded_jobs(jobs: Vec<JobEntry>, budget: usize) -> Vec<JobEntry> {
+pub(crate) fn bounded_jobs(jobs: Vec<JobEntry>, budget: usize) -> Vec<JobEntry> {
     let size = |job: &JobEntry| serde_json::to_string(job).map_or(0, |text| text.len() + 1);
     let (mut kept, mut ended): (Vec<_>, Vec<_>) = jobs
         .into_iter()
@@ -67,8 +71,8 @@ pub fn bounded_jobs(jobs: Vec<JobEntry>, budget: usize) -> Vec<JobEntry> {
 /// installed for (`docs/design/worker.md`, section 9).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolsAt {
-    pub version: String,
-    pub n: u64,
+    pub(crate) version: String,
+    pub(crate) n: u64,
 }
 
 /// The tools a job started with: its version, and the harnesses on its host
@@ -84,10 +88,10 @@ pub struct JobTools {
 /// path, its git mode (`100644`, `100755` or `120000` for a link) and its
 /// bytes in base64.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TreeEntry {
-    pub path: String,
-    pub mode: String,
-    pub data: String,
+pub(crate) struct TreeEntry {
+    pub(crate) path: String,
+    pub(crate) mode: String,
+    pub(crate) data: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,45 +111,45 @@ pub const FILES: [&str; 5] = ["text", "stdout", "stderr", "base/stdout", RERUN_L
 
 /// The worker's `<key>-rerun/stdout`: the log of a failed check whose failed
 /// tests are its rerun's (t-1386).
-pub const RERUN_LOG: &str = "rerun/stdout";
+pub(crate) const RERUN_LOG: &str = "rerun/stdout";
 
 /// The reply to `cargo`: the user the runner runs as, and what
 /// `cargo --version` did in each repo's clone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CargoReport {
-    pub uid: u32,
+pub(crate) struct CargoReport {
+    pub(crate) uid: u32,
     /// The name of `uid`, or the uid itself when the system has none.
-    pub user: String,
-    pub repos: Vec<CargoRun>,
+    pub(crate) user: String,
+    pub(crate) repos: Vec<CargoRun>,
 }
 
 /// `cargo --version` in one repo's clone: its exit status (`None` when it
 /// did not start or did not finish, with `output` saying why) and its
 /// output, stdout then stderr, trimmed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CargoRun {
-    pub repo: String,
-    pub status: Option<i32>,
-    pub output: String,
+pub(crate) struct CargoRun {
+    pub(crate) repo: String,
+    pub(crate) status: Option<i32>,
+    pub(crate) output: String,
 }
 
 /// The reply to `events`: the lines read, each a JSON object, and whether
 /// the file had none after them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EventLines {
-    pub lines: Vec<serde_json::Value>,
-    pub eof: bool,
+pub(crate) struct EventLines {
+    pub(crate) lines: Vec<serde_json::Value>,
+    pub(crate) eof: bool,
     /// The file ends in bytes with no newline: an event cut off or still
     /// being written, which `lines` leaves out.
     #[serde(default)]
-    pub partial: bool,
+    pub(crate) partial: bool,
 }
 
 /// A job file and its size when the job ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobFile {
-    pub name: String,
-    pub bytes: u64,
+    pub(crate) name: String,
+    pub(crate) bytes: u64,
 }
 
 /// What a worker says of a job that has ended: `finished`, and the reply to
@@ -175,12 +179,29 @@ pub struct Ended {
     pub manifest: Option<crate::ports::job_runner::live::outputs::Manifest>,
 }
 
+impl Ended {
+    /// The end of a check whose result cannot be read.
+    pub fn lost_check() -> Ended {
+        Ended {
+            state: JobState::Failed,
+            exit: crate::ports::job_runner::supervise::LOST.to_string(),
+            log: "stdout".to_string(),
+            tokens: None,
+            usage: Usage::default(),
+            output: JobOutput::lost_check(),
+            cut: false,
+            files: Vec::new(),
+            manifest: None,
+        }
+    }
+}
+
 /// The reply to `fetch`: up to `max` bytes from `offset`, base64, and
 /// whether they reach the end of the file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Fetched {
-    pub data: String,
-    pub eof: bool,
+pub(crate) struct Fetched {
+    pub(crate) data: String,
+    pub(crate) eof: bool,
 }
 
 /// A worker's scope, as its `register` says it: the review worker's has
@@ -188,7 +209,7 @@ pub struct Fetched {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scope {
     #[serde(default)]
-    pub review: bool,
+    pub(crate) review: bool,
 }
 
 /// One lives per line read or written, briefly, so the size of `Launch`
@@ -384,6 +405,9 @@ pub enum Message {
         id: u64,
         ticket: TicketId,
         base_branch: String,
+        /// Number of ticket.reopened events when yardd sent this call.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        reopens: u64,
         #[serde(flatten)]
         call: GitCall,
         /// The lane's token, which the git command gets as `YARD_TOKEN`;
@@ -469,6 +493,8 @@ pub enum Message {
     /// environment a check gets, so a repo's `rust-toolchain.toml` picks
     /// the toolchain. The reply carries a [`CargoReport`] (D-1067-1).
     Cargo { id: u64, repos: Vec<String> },
+    /// Doctor asks the runner which build is running, not which is on disk.
+    Build { id: u64 },
     /// Runner to the worker: a job ended. The worker sends yardd a
     /// `finished` built from it. Sent once to each worker connected then.
     Ended {
@@ -568,21 +594,21 @@ pub enum Message {
 
 /// What a model job left on record, as [`Message::Session`] asks.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionFacts {
+pub(crate) struct SessionFacts {
     /// Whether its session can be resumed.
-    pub can_resume: bool,
+    pub(crate) can_resume: bool,
     /// The harness it ran on, where its order is on record.
     #[serde(default)]
-    pub harness: Option<String>,
+    pub(crate) harness: Option<String>,
     /// When it ended, in milliseconds since the epoch.
     #[serde(default)]
-    pub finished_at: Option<i64>,
+    pub(crate) finished_at: Option<i64>,
     /// The compactions its session confirmed.
     #[serde(default)]
-    pub compactions: Option<u32>,
+    pub(crate) compactions: Option<u32>,
     /// Whether its supervisor is gone with no end recorded.
     #[serde(default)]
-    pub supervisor_gone: bool,
+    pub(crate) supervisor_gone: bool,
 }
 
 impl Message {
@@ -609,6 +635,7 @@ impl Message {
             | Message::Jobs { id }
             | Message::Repos { id }
             | Message::Cargo { id, .. }
+            | Message::Build { id }
             | Message::ToolsTree { id, .. }
             | Message::Fail { id, .. }
             | Message::Retool { id, .. }
@@ -622,7 +649,7 @@ impl Message {
     }
 
     /// The same call or reply under the id `to`; any other line unchanged.
-    pub fn with_id(mut self, to: u64) -> Message {
+    pub(crate) fn with_id(mut self, to: u64) -> Message {
         match &mut self {
             Message::Launch { id, .. }
             | Message::Started { id, .. }
@@ -644,6 +671,7 @@ impl Message {
             | Message::Jobs { id }
             | Message::Repos { id }
             | Message::Cargo { id, .. }
+            | Message::Build { id }
             | Message::ToolsTree { id, .. }
             | Message::Fail { id, .. }
             | Message::Retool { id, .. }
