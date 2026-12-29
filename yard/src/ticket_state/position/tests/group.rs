@@ -1,7 +1,7 @@
 //! The walk of a `group` node (pipeline.md section 1, "Groups").
 
 use super::*;
-use crate::conductor::pipeline::{Node, NodeType};
+use crate::ticket_state::pipeline::{Node, NodeType};
 
 /// The default with its check and both reviews as one group, and no repair
 /// node.

@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{EventRow, OWNER, Store, StoreError, parsed, text};
+use crate::config::Limits;
+use crate::ticket_state::pipeline::Pipeline;
+use crate::ticket_state::position::Shape;
 use crate::types::{IssueNumber, Priority, TicketId, Tier, Timestamp};
 
 mod close;
@@ -30,15 +33,7 @@ pub enum TicketState {
     Closed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TicketKind {
-    Task,
-    /// The conductor diagnoses a bug before it builds.
-    Bug,
-    /// A scripted change across many files.
-    Sweep,
-}
+pub use crate::ticket_state::values::TicketKind;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Ticket {
@@ -225,12 +220,8 @@ pub const TICKET_BODY_CHANGED: &str = "ticket.body_changed";
 /// another is dated one later. The import sets it from a `fixes_main_labels`
 /// label with `by` `import` and `why` `label <name>`.
 pub const TICKET_FIXES_MAIN: &str = "ticket.fixes_main";
-/// Appended by `yard ticket mark`: `{by, host}`, `host` null when cleared. It
-/// set or cleared the ticket's `host:` mark, written on the ticket in the same
-/// transaction (`docs/design/identities.md`, section 3). Not a conductor event;
-/// like `ticket.fixes_main`, it annotates the record and is never its last
-/// record.
-pub const TICKET_MARKED: &str = "ticket.marked";
+pub use crate::ticket_state::values::TICKET_MARKED;
+
 /// Appended by `yard ticket mark` for a `not-harness:` mark: `{by, not_harness,
 /// cleared}`, `not_harness` the harness name. It added or removed one of the
 /// ticket's `not-harness:<name>` marks, written on the ticket in the same
@@ -1304,3 +1295,16 @@ impl Store {
 
 #[cfg(test)]
 mod tests;
+
+impl From<&Ticket> for Shape {
+    fn from(ticket: &Ticket) -> Shape {
+        Shape {
+            kind: ticket.kind,
+            diagnose_first: ticket.diagnose_first,
+            rounds_before: ticket.rounds_before,
+            labels: crate::ticket_state::pipeline::Labels::of(&ticket.labels),
+            pipeline: Pipeline::default_pipeline(),
+            limits: Limits::DEFAULT,
+        }
+    }
+}

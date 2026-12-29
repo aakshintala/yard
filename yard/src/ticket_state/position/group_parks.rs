@@ -3,10 +3,10 @@
 //! running (console-api.md, "Running members").
 
 use super::{Facts, Shape, environment_seen, spec_gap_seen, stuck_seen};
-use crate::conductor::pipeline::NodeType;
-use crate::conductor::step::{ParkReason, ParkReport, Step};
 use crate::ports::job_runner::JobKind;
-use crate::store::ReviewKind;
+use crate::ticket_state::pipeline::NodeType;
+use crate::ticket_state::step::{ParkReason, ParkReport, Step};
+use crate::ticket_state::values::ReviewKind;
 
 /// One park of a group's members on the head.
 #[derive(Debug, Clone, PartialEq, Eq)]
