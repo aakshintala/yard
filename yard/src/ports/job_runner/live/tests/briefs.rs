@@ -715,7 +715,7 @@ fn the_briefs_carry_on_past_a_refused_command_the_job_does_not_need() {
         let brief = fs::read_to_string(root.join("briefs").join(name)).unwrap();
         assert!(brief.contains(rule), "{name}");
         if name == "build.md" || name == "fix.md" {
-            let exception = "Exception: a refused final format, lint or scan goes in `left_out` and the job ends as otherwise; a final lint refused in this job or an earlier one goes in `left_out` even when repairing a lint failure, because the local check runs it on the new head.";
+            let exception = "Exception: a refused final format, lint or scan goes in `left_out` and the job ends as otherwise; a final lint refused in this job or an earlier one goes in `left_out` and the job ends as `done` even when repairing a lint failure, because the local check runs it on the new head.";
             assert!(brief.contains(exception), "{name}");
         }
         if says.is_empty() {
