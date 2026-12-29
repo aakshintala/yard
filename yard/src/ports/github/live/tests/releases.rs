@@ -50,3 +50,33 @@ fn a_commit_contains_the_merge_only_when_ahead_of_it_or_identical() {
     }
     assert!(contains().is_err());
 }
+
+#[test]
+fn a_listed_release_keeps_its_prerelease_flag_and_publication_time_and_no_draft_is_listed() {
+    let releases = [
+        r#"{"tag_name": "v1", "draft": false, "prerelease": true,
+            "published_at": "1970-01-01T00:00:01Z"}"#,
+        r#"{"tag_name": "v2", "draft": true, "prerelease": false, "published_at": null}"#,
+    ];
+    let tags = [
+        r#"{"name": "v1", "commit": {"sha": "c1"}}"#,
+        r#"{"name": "v2", "commit": {"sha": "c2"}}"#,
+    ];
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        page("releases", 1, &releases.map(String::from)),
+        page("tags", 1, &tags.map(String::from)),
+    ]);
+    let listed = harness(&stub, "releases-fields")
+        .code_host
+        .releases(REPO)
+        .unwrap();
+    let expected = crate::ports::github::Release {
+        tag: "v1".to_string(),
+        sha: "c1".to_string(),
+        prerelease: true,
+        published_at: Some(crate::types::Timestamp(1_000)),
+    };
+    assert_eq!(listed, [expected]);
+}
