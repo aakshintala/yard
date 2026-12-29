@@ -970,6 +970,31 @@ fn a_ticket_detail_gives_why_the_ticket_waits_now() {
 }
 
 #[test]
+fn a_failed_ci_run_stands_out_in_ticket_steps() {
+    let world = world("tickets-ci-failure", Duration::from_secs(5));
+    let id = ticket(&world, "example/yard", "CI failed", "", None);
+    append(
+        &world,
+        id,
+        &[Event::CiFailed {
+            commit: CommitSha("abc123".into()),
+            checks: vec!["test".into()],
+            rerun_failed: false,
+            new: vec![],
+            jobs: vec![],
+            build_failed: vec![],
+            tests: vec![],
+        }],
+    );
+
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    let (_, step) = last(&one);
+    assert_eq!(step["kind"], "wait_ci.failed");
+    assert_eq!(step["stands_out"], "failure");
+    assert_eq!(step["run"], Value::Null);
+}
+
+#[test]
 fn a_spend_stop_parks_and_a_close_with_no_merge_is_done() {
     let world = world("tickets-stops", Duration::from_secs(5));
     let stopped = ticket(&world, "example/yard", "Spent", "", None);
@@ -1370,7 +1395,19 @@ fn a_ticket_read_lists_what_it_waits_on_and_what_waits_on_it() {
 /// `job_failed` park is flywheel's, and a moved park names its new taker.
 #[test]
 fn a_parks_who_is_its_taker_and_follows_a_move() {
-    let world = world("tickets-taker", Duration::from_secs(5));
+    let dir = crate::testing::TempDir::new("console-sweep", "charter");
+    let charter = dir.join("charter.md");
+    std::fs::write(
+        &charter,
+        format!("# Flywheel\n\n{}", crate::config::testing::MAY_DECIDE),
+    )
+    .unwrap();
+    let more = crate::config::testing::authority(dir.path())
+        + &format!(
+            "standup_chair = \"surveyor\"\nsweep_minutes = 15\n\n[roles.flywheel]\ncharter = {:?}\nmodel = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\nmax_tokens_per_day = 1000000\n",
+            charter
+        );
+    let world = world_config("tickets-taker", &more);
     let id = ticket(&world, "example/yard", "Parked", "", None);
     world.store.claim(id, &holder("box"), LEASE).unwrap();
     let payload = json!({"step": "build", "reason": "job_failed", "seen": "red", "logs": []});
@@ -1379,12 +1416,17 @@ fn a_parks_who_is_its_taker_and_follows_a_move() {
     assert_eq!(taker, "flywheel");
     let one = json_of(&world, &format!("/api/tickets/{id}"));
     assert_eq!(one["park"]["who"], "flywheel");
+    assert_eq!(
+        one["park"]["sweep_wait"],
+        json!({"since": 1_000_000, "at": 1_800_000})
+    );
     world
         .store
         .move_park(id, "surveyor", "flywheel", Some("yours now"), || Ok(()))
         .unwrap();
     let one = json_of(&world, &format!("/api/tickets/{id}"));
     assert_eq!(one["park"]["who"], "surveyor");
+    assert!(one["park"]["sweep_wait"].is_null());
 }
 
 /// An external hold is in both reads and the held text, also when parked.

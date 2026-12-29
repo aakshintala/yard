@@ -166,5 +166,10 @@
       ]
     }
   ],
-  "closed_at": 1796203200000
+  "closed_at": 1796203200000,
+  "comments": {
+    "count": 0,
+    "to": null,
+    "topic": null
+  }
 }

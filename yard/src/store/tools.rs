@@ -8,32 +8,32 @@ use crate::types::{JobId, TicketId, Timestamp};
 
 /// One deploy of the tools repo: the `n`th asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToolsWanted {
-    pub n: i64,
-    pub repo: String,
-    pub sha: String,
-    pub ticket: Option<TicketId>,
-    pub pr: Option<i64>,
-    pub by: String,
-    pub at: Timestamp,
+pub(crate) struct ToolsWanted {
+    pub(crate) n: i64,
+    pub(crate) repo: String,
+    pub(crate) sha: String,
+    pub(crate) ticket: Option<TicketId>,
+    pub(crate) pr: Option<i64>,
+    pub(crate) by: String,
+    pub(crate) at: Timestamp,
 }
 
 /// An unfinished job, its ticket and the version it runs with.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JobOnTools {
-    pub job: JobId,
-    pub ticket: TicketId,
-    pub host: String,
-    pub version: String,
+pub(crate) struct JobOnTools {
+    pub(crate) job: JobId,
+    pub(crate) ticket: TicketId,
+    pub(crate) host: String,
+    pub(crate) version: String,
 }
 
 /// A `yard job retool` asked for, written before the worker moves the link.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ToolsMove {
+pub(crate) struct ToolsMove {
     /// The version asked for; none for `current`.
-    pub to: Option<String>,
-    pub by: String,
-    pub why: String,
+    pub(crate) to: Option<String>,
+    pub(crate) by: String,
+    pub(crate) why: String,
 }
 
 fn wanted_from(row: &rusqlite::Row) -> rusqlite::Result<ToolsWanted> {
@@ -53,13 +53,13 @@ const WANTED_COLUMNS: &str = "n, repo, sha, ticket, pr, by, at";
 impl Store {
     /// Set the tools repo: each `merge.done` of a ticket in it appends a
     /// deploy in the same transaction.
-    pub fn with_tools_repo(mut self, repo: Option<String>) -> Store {
+    pub(crate) fn with_tools_repo(mut self, repo: Option<String>) -> Store {
         self.tools_repo = repo;
         self
     }
 
     /// Ask for a deploy of `repo` at `sha`; returns its number.
-    pub fn want_tools(
+    pub(crate) fn want_tools(
         &self,
         repo: &str,
         sha: &str,
@@ -97,7 +97,7 @@ impl Store {
     }
 
     /// The newest deploy asked for.
-    pub fn newest_tools(&self) -> Result<Option<ToolsWanted>, StoreError> {
+    pub(crate) fn newest_tools(&self) -> Result<Option<ToolsWanted>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -108,21 +108,9 @@ impl Store {
             .optional()?)
     }
 
-    /// Deploy `n`.
-    pub fn tools_wanted(&self, n: i64) -> Result<Option<ToolsWanted>, StoreError> {
-        Ok(self
-            .conn
-            .query_row(
-                &format!("SELECT {WANTED_COLUMNS} FROM tools_wanted WHERE n = ?1"),
-                [n],
-                wanted_from,
-            )
-            .optional()?)
-    }
-
     /// Every deploy before `n` whose note is not posted, oldest first: one a
     /// newer deploy replaced before every host answered.
-    pub fn tools_unnoted_before(&self, n: i64) -> Result<Vec<ToolsWanted>, StoreError> {
+    pub(crate) fn tools_unnoted_before(&self, n: i64) -> Result<Vec<ToolsWanted>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {WANTED_COLUMNS} FROM tools_wanted
              WHERE n < ?1 AND n NOT IN (SELECT n FROM tools_deployed) ORDER BY n"
@@ -134,7 +122,7 @@ impl Store {
     }
 
     /// Whether deploy `n`'s note is posted.
-    pub fn tools_noted(&self, n: i64) -> Result<bool, StoreError> {
+    pub(crate) fn tools_noted(&self, n: i64) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM tools_deployed WHERE n = ?1)",
             [n],
@@ -143,7 +131,7 @@ impl Store {
     }
 
     /// Mark deploy `n`'s note posted, with the hosts that had not answered.
-    pub fn note_tools(&self, n: i64, unanswered: &[String]) -> Result<(), StoreError> {
+    pub(crate) fn note_tools(&self, n: i64, unanswered: &[String]) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT OR IGNORE INTO tools_deployed (n, unanswered, at) VALUES (?1, ?2, ?3)",
             params![n, serde_json::to_string(unanswered)?, self.now().0],
@@ -153,7 +141,7 @@ impl Store {
 
     /// Record the version `job` runs with, and the harnesses whose skills
     /// it does not pin.
-    pub fn set_job_tools(
+    pub(crate) fn set_job_tools(
         &self,
         job: JobId,
         version: &str,
@@ -185,7 +173,7 @@ impl Store {
     }
 
     /// Write down the move of `job` that is about to reach its worker.
-    pub fn begin_job_move(&self, job: JobId, moving: &ToolsMove) -> Result<(), StoreError> {
+    pub(crate) fn begin_job_move(&self, job: JobId, moving: &ToolsMove) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE job_tools SET moving = ?2 WHERE job_id = ?1",
             params![job.0, serde_json::to_string(moving)?],
@@ -194,7 +182,7 @@ impl Store {
     }
 
     /// The move of `job` written down and not yet recorded.
-    pub fn job_move(&self, job: JobId) -> Result<Option<ToolsMove>, StoreError> {
+    pub(crate) fn job_move(&self, job: JobId) -> Result<Option<ToolsMove>, StoreError> {
         let row: Option<Option<String>> = self
             .conn
             .query_row(
@@ -210,7 +198,7 @@ impl Store {
     }
 
     /// Clear the move of `job`: it is recorded, or it never reached the link.
-    pub fn end_job_move(&self, job: JobId) -> Result<(), StoreError> {
+    pub(crate) fn end_job_move(&self, job: JobId) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE job_tools SET moving = NULL WHERE job_id = ?1",
             [job.0],
@@ -219,7 +207,7 @@ impl Store {
     }
 
     /// Every unfinished job with a move written down and not recorded.
-    pub fn moving_jobs(&self) -> Result<Vec<JobId>, StoreError> {
+    pub(crate) fn moving_jobs(&self) -> Result<Vec<JobId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT job_tools.job_id FROM job_tools JOIN jobs ON jobs.id = job_tools.job_id
              WHERE job_tools.moving IS NOT NULL AND jobs.state IS NULL ORDER BY jobs.id",
@@ -231,7 +219,7 @@ impl Store {
     }
 
     /// Every unfinished pinned job, oldest first.
-    pub fn unfinished_pinned_jobs(&self) -> Result<Vec<JobOnTools>, StoreError> {
+    pub(crate) fn unfinished_pinned_jobs(&self) -> Result<Vec<JobOnTools>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT jobs.id, runs.ticket_id, runs.host, job_tools.version FROM jobs
              JOIN runs ON runs.id = jobs.run_id
@@ -252,7 +240,7 @@ impl Store {
     }
 
     /// The harnesses whose skills some unfinished job does not pin.
-    pub fn unpinned_harnesses(&self) -> Result<Vec<String>, StoreError> {
+    pub(crate) fn unpinned_harnesses(&self) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT job_tools.unpinned FROM job_tools JOIN jobs ON jobs.id = job_tools.job_id
              WHERE jobs.state IS NULL",

@@ -40,7 +40,11 @@ pub(super) fn status(d: &Detail, taker: &str) -> (String, Option<String>, Option
                 cause.to_owned()
             };
             let reason = d.park.as_ref().map(|p| p.reason.trim().to_owned());
-            let since = since.map(|s| format!("Since {s}."));
+            let since = match d.park.as_ref().and_then(|p| p.sweep_wait.as_ref()) {
+                Some(sweep) => Some(format!("Waiting for the sweep at {}. Waiting since {}.",
+                    crate::ui::when(sweep.at), crate::ui::when(sweep.since))),
+                None => since.map(|s| format!("Since {s}.")),
+            };
             (format!("Parked for {}: {cause}.", home::name(taker)), reason, since)
         }
         Kind::Running => {
@@ -84,7 +88,7 @@ pub(super) fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
     if let Some(s) = second {
         let quiet = MarkdownStyle::from_kit(k).body_font(k.ty.small).text(k.c.text_muted);
         let s = links::link(&s, &known(t, d));
-        let s = crate::ui::tables::build_styled(links::drawn(&s), &s, quiet, k);
+        let s = crate::ui::tables::build_styled(links::drawn(&s), &s, quiet, crate::ui::code::Doc::new(format!("{}-since", t.id)), k);
         let s = crate::ui::theme::select_tree(s, k);
         words = words.child(el().key("ticket-since").w_full().min_w(0.0).child(s));
     }

@@ -709,6 +709,7 @@ fn activation_cost_prints_the_github_budget_left_for_each_app() {
                 ticket: None,
                 actor: None,
                 outcome: None,
+                caller: None,
             })
             .unwrap();
     }

@@ -38,7 +38,7 @@ use crate::ports::job_runner::builtin;
 use crate::ports::job_runner::live::outputs::safe_output_name;
 use crate::ports::job_runner::live::{
     BASE_SUFFIX, BASE_WAIT, LiveConfig, LiveJobRunner, ORDER, Order, RERUN_SUFFIX, ReviewOrder,
-    Tokens, check_key, lock_held,
+    Tokens, check_key, lock_held, lock_held_from, lock_starts,
 };
 use crate::ports::job_runner::supervise::{self, STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
@@ -52,8 +52,8 @@ mod tools;
 mod watch;
 
 use git::{git, git_out};
-pub use role::RoleRunner;
-pub use tools::TOOLS_GONE;
+pub(crate) use role::RoleRunner;
+pub(crate) use tools::TOOLS_GONE;
 pub(crate) use tools::link_version;
 
 /// The folder in a role's home its sessions run in ([`Runner::role_folder`]).
@@ -68,7 +68,7 @@ const TOKEN_RETRY: Duration = Duration::from_secs(1);
 
 /// What a deploy note names as unpinned for a model job on a host whose
 /// `worker.toml` has no `[skills]`: no harness has a per-job skills dir.
-pub const NO_SKILLS_TABLE: &str = "every harness (worker.toml has no [skills])";
+pub(crate) const NO_SKILLS_TABLE: &str = "every harness (worker.toml has no [skills])";
 
 /// The most a `fetch` reply carries, whatever `max` it was asked for.
 const FETCH_MAX: u64 = 4 << 20;
@@ -201,14 +201,15 @@ impl Runner {
 
     /// Take a connection only from a user other than the runner's own
     /// (`yard runner --confined`): the worker's.
-    pub fn confined(mut self, confined: bool) -> Runner {
+    pub(crate) fn confined(mut self, confined: bool) -> Runner {
         self.confined = confined;
         self
     }
 
     /// Stop serving: close every worker connection, remove the socket and
     /// make [`Runner::serve`] return. Jobs already started keep running.
-    pub fn stop(&self) {
+    #[cfg(test)]
+    pub(crate) fn stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         for peer in self.lock_peers().iter() {
             let writer = peer.writer.lock().unwrap_or_else(PoisonError::into_inner);
@@ -221,7 +222,7 @@ impl Runner {
 
     /// Bind the socket at the config's `runner` path, mode 0660, replacing a
     /// socket a runner before this one left.
-    pub fn bind(&self) -> std::io::Result<UnixListener> {
+    pub(crate) fn bind(&self) -> std::io::Result<UnixListener> {
         let path = &self.config.runner;
         if let Ok(meta) = fs::symlink_metadata(path) {
             use std::os::unix::fs::FileTypeExt;
@@ -244,7 +245,7 @@ impl Runner {
 
     /// Wait on every job left unfinished by an earlier runner, then serve each
     /// worker connection on its own thread until the listener fails.
-    pub fn serve(self: &Arc<Runner>, listener: UnixListener) -> std::io::Result<()> {
+    pub(crate) fn serve(self: &Arc<Runner>, listener: UnixListener) -> std::io::Result<()> {
         self.adopt_unmarked_checks();
         self.watch_unfinished();
         for stream in listener.incoming() {
@@ -335,9 +336,13 @@ impl Runner {
                 id,
                 ticket,
                 base_branch,
+                reopens,
                 call,
                 token,
-            } => (id, self.git(peer, ticket, &base_branch, call, token)),
+            } => (
+                id,
+                self.git(peer, ticket, &base_branch, reopens, call, token),
+            ),
             Message::JobGit {
                 id,
                 job,
@@ -457,15 +462,23 @@ impl Runner {
             return Vec::new();
         };
         let watching = self.lock_watching().clone();
+        let dirs: Vec<_> = dirs.flatten().collect();
+        let locks: Vec<String> = dirs
+            .iter()
+            .filter_map(|entry| fs::read_to_string(entry.path().join("lock")).ok())
+            .collect();
+        let starts = lock_starts(locks.iter().map(String::as_str));
         let mut jobs: Vec<JobEntry> = dirs
-            .flatten()
+            .into_iter()
             .filter_map(|entry| {
                 let key = entry.file_name().to_str()?.to_string();
                 if key_ticket(&key).is_none() || !entry.path().is_dir() {
                     return None;
                 }
                 let dir = entry.path();
-                let mut state = dir_state(&dir);
+                let mut state = dir_state_with(&dir, SystemTime::now(), |lock| {
+                    lock_held_from(lock, &starts)
+                });
                 // A check that has ended is still the runner's to finish
                 // until the wait on it ends: that wait is what starts its
                 // base run, which runs through the check's link. Between the
@@ -1115,7 +1128,8 @@ impl Runner {
     }
 
     /// The tombstone for `ticket`: [`REMOVED`] once its worktree is removed, and
-    /// [`CLOSED`] once the worker deletes its branch, closing it.
+    /// [`CLOSED`] (optionally followed by the reopen count) once the worker
+    /// deletes its branch. A later reopening can clear a close at claim.
     fn closed(&self, ticket: &str) -> PathBuf {
         self.config.state.join("closed").join(ticket)
     }
@@ -1145,6 +1159,14 @@ pub(crate) fn dir_state(dir: &Path) -> JobDirState {
 
 /// [`dir_state`] as of `now`, which the empty-lock grace is measured to.
 pub(crate) fn dir_state_at(dir: &Path, now: SystemTime) -> JobDirState {
+    dir_state_with(dir, now, lock_held)
+}
+
+pub(super) fn dir_state_with(
+    dir: &Path,
+    now: SystemTime,
+    held_by_supervisor: impl FnOnce(&str) -> bool,
+) -> JobDirState {
     if dir.join("exit").exists() {
         return match builtin::remove_token(dir) {
             Ok(()) => JobDirState::Ended,
@@ -1168,10 +1190,16 @@ pub(crate) fn dir_state_at(dir: &Path, now: SystemTime) -> JobDirState {
             .and_then(|at| now.duration_since(at).ok())
             .is_none_or(|age| age < EMPTY_LOCK_GRACE)
     } else {
-        lock_held(lock)
+        held_by_supervisor(lock)
     };
     match held {
         true => JobDirState::Running,
+        // The supervisor can write exit and end after the first check but
+        // before its lock is checked. Never report that completed job lost.
+        false if dir.join("exit").exists() => match builtin::remove_token(dir) {
+            Ok(()) => JobDirState::Ended,
+            Err(_) => JobDirState::Running,
+        },
         false => JobDirState::Lost,
     }
 }
@@ -1221,7 +1249,7 @@ pub(crate) fn peer_ids(fd: RawFd) -> Option<(u32, u32)> {
 /// worker's token nor extend its own lease. A role runner has no lease, and
 /// reaches neither the store nor a key ([`RoleRunner`]). Empty when it is
 /// confined.
-pub fn unconfined(config: &WorkerConfig) -> Vec<String> {
+pub(crate) fn unconfined(config: &WorkerConfig) -> Vec<String> {
     let mut found = Vec::new();
     if fs::File::open(&config.token_file).is_ok() {
         found.push(format!(

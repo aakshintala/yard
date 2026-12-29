@@ -17,11 +17,11 @@ pub struct StaleQuarantine {
     pub path: String,
     pub ticket: TicketId,
     /// When the merge step first read it on main naming that ticket.
-    pub since: Timestamp,
+    pub(crate) since: Timestamp,
 }
 
 /// The ticket an entry file's first line names, if it names one.
-pub fn entry_ticket(text: &str) -> Option<TicketId> {
+pub(crate) fn entry_ticket(text: &str) -> Option<TicketId> {
     text.lines().next()?.trim().parse().ok()
 }
 
@@ -29,7 +29,7 @@ impl Store {
     /// Replace `repo`'s stale entries with `entries` (path, ticket), as main
     /// was just read. An entry still listed keeps its `since`; one main no
     /// longer has, or that names an open ticket now, goes.
-    pub fn set_stale_quarantine(
+    pub(crate) fn set_stale_quarantine(
         &self,
         repo: &str,
         entries: &[(String, TicketId)],

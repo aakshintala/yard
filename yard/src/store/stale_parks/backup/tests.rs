@@ -341,8 +341,17 @@ fn a_held_ticket_or_an_open_owner_question_gets_no_day_alert() {
     let (store, clock) = store();
     let held = closed_by_backup(&store, &clock);
     store.hold(held, &Hold::Sighting).unwrap();
+    // An older hold can coexist with a park, including one recorded after
+    // the hold. Neither stale nor day-old alerts should disturb the owner.
+    store
+        .append_event(
+            held,
+            "parked",
+            &json!({"step": "check", "reason": "ci_failed", "seen": "red", "logs": []}),
+        )
+        .unwrap();
     clock.advance(HOUR * 21);
-    assert!(to_owner(tick(&store)).is_empty());
+    assert!(tick(&store).is_empty());
 
     let (asked, _) = parked(&store);
     store
@@ -356,7 +365,21 @@ fn a_held_ticket_or_an_open_owner_question_gets_no_day_alert() {
         })
         .unwrap();
     clock.advance(HOUR * 25);
-    assert!(to_owner(tick(&store)).is_empty());
+    assert!(tick(&store).is_empty());
+    store.clear_hold(held, Some(&Hold::Sighting)).unwrap();
+    assert!(
+        !to_owner(tick(&store)).is_empty(),
+        "the park alerts once its hold ends"
+    );
+
+    // A pre-existing backup alert must not later be handed to the owner for
+    // a legacy park whose sighting hold was recorded without an unpark.
+    let (legacy, clock) = crate::store::testing::store();
+    let (id, alert) = sent_to_backup(&legacy, &clock);
+    legacy.insert_hold(id, &Hold::Sighting).unwrap();
+    clock.advance(HOUR * 25);
+    assert!(to_owner(tick(&legacy)).is_empty());
+    assert!(alert_ended(&legacy, alert.id));
 }
 
 #[test]

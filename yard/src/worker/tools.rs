@@ -27,7 +27,7 @@ use super::protocol::{ToolsAt, TreeEntry};
 use crate::ports::git::live::LiveGit;
 
 /// The link to the newest deploy's version.
-pub const CURRENT: &str = "current";
+pub(crate) const CURRENT: &str = "current";
 /// The dir of one link per deploy number, `current`'s target.
 const DEPLOYS: &str = ".deploys";
 /// Where the worker records the tools repo and its `forbid` list, so a
@@ -36,20 +36,20 @@ const REPO: &str = ".repo";
 /// The prefix of a version being staged.
 const STAGING: &str = ".staging-";
 /// How many versions GC keeps whatever names them.
-pub const KEEP_NEWEST: usize = 3;
+pub(crate) const KEEP_NEWEST: usize = 3;
 
 /// One install at a time per process: two deploys answered out of order
 /// never write the same staging dir or race on `current`.
 static INSTALL: Mutex<()> = Mutex::new(());
 
 /// The version name for the tools repo at `sha`: its first 12 characters.
-pub fn version_name(sha: &str) -> String {
+pub(crate) fn version_name(sha: &str) -> String {
     sha[..sha.len().min(12)].to_string()
 }
 
 /// The commit a version was installed from: its name, or for an older
 /// version named with a `delegate` hash, its name up to the last `-`.
-pub fn version_sha(version: &str) -> &str {
+pub(crate) fn version_sha(version: &str) -> &str {
     version.rsplit_once('-').map_or(version, |(sha, _)| sha)
 }
 
@@ -57,7 +57,7 @@ pub fn version_sha(version: &str) -> &str {
 /// mode. The clone must hold the commit already: it is fetched through the
 /// host's authenticated git, [`LiveGit::have_commit`], never by a bare `git`
 /// here. Submodules are skipped.
-pub fn tree(clone: &Path, sha: &str) -> Result<Vec<TreeEntry>, String> {
+pub(crate) fn tree(clone: &Path, sha: &str) -> Result<Vec<TreeEntry>, String> {
     let git = |args: &[&str]| -> Result<Vec<u8>, String> {
         let out = Command::new("git")
             .arg("-C")
@@ -136,7 +136,7 @@ pub fn tree(clone: &Path, sha: &str) -> Result<Vec<TreeEntry>, String> {
 
 /// [`tree`] of `repo` under `clones` at `sha`, after `git` made sure the
 /// clone holds the commit.
-pub fn tree_of(
+pub(crate) fn tree_of(
     git: &LiveGit,
     clones: &Path,
     repo: &str,
@@ -147,33 +147,34 @@ pub fn tree_of(
 }
 
 /// The worker's `tools` root.
-pub struct Tools {
+pub(crate) struct Tools {
     root: PathBuf,
 }
 
 impl Tools {
-    pub fn new(root: &Path) -> Tools {
+    pub(crate) fn new(root: &Path) -> Tools {
         Tools {
             root: root.to_path_buf(),
         }
     }
 
-    pub fn root(&self) -> &Path {
+    #[cfg(test)]
+    pub(crate) fn root(&self) -> &Path {
         &self.root
     }
 
     /// The dir of `version`.
-    pub fn dir(&self, version: &str) -> PathBuf {
+    pub(crate) fn dir(&self, version: &str) -> PathBuf {
         self.root.join(version)
     }
 
     /// Whether `version` is installed.
-    pub fn has(&self, version: &str) -> bool {
+    pub(crate) fn has(&self, version: &str) -> bool {
         valid_name(version) && self.dir(version).is_dir()
     }
 
     /// The version `current` names, and the deploy it was moved for.
-    pub fn current(&self) -> Option<ToolsAt> {
+    pub(crate) fn current(&self) -> Option<ToolsAt> {
         let deploy = read_link(&self.root.join(CURRENT))?;
         let n = deploy.file_name()?.to_str()?.parse().ok()?;
         let version = read_link(&self.root.join(&deploy))?;
@@ -182,7 +183,7 @@ impl Tools {
     }
 
     /// The tools repo and `forbid` list of the last deploy.
-    pub fn repo(&self) -> Option<(String, Vec<String>)> {
+    pub(crate) fn repo(&self) -> Option<(String, Vec<String>)> {
         let text = fs::read_to_string(self.root.join(REPO)).ok()?;
         serde_json::from_str(&text).ok()
     }
@@ -190,7 +191,7 @@ impl Tools {
     /// Install `entries` as the version for `sha`, unless it
     /// is installed already, then move `current` to it for deploy `n` if
     /// `n` is the highest yet. Returns the version.
-    pub fn install(
+    pub(crate) fn install(
         &self,
         repo: &str,
         sha: &str,
@@ -279,7 +280,7 @@ impl Tools {
     /// Move `current` to `version` for deploy `n`, unless it already names
     /// deploy `n` or a later one. The link is replaced in one rename, so it
     /// resolves at every moment.
-    pub fn advance(&self, version: &str, n: u64) -> std::io::Result<bool> {
+    pub(crate) fn advance(&self, version: &str, n: u64) -> std::io::Result<bool> {
         if self.current().is_some_and(|at| at.n >= n) {
             return Ok(false);
         }
@@ -295,7 +296,7 @@ impl Tools {
     }
 
     /// Remove what a worker killed mid-install left: every staging dir.
-    pub fn clean_staging(&self) {
+    pub(crate) fn clean_staging(&self) {
         let _held = INSTALL.lock().unwrap_or_else(PoisonError::into_inner);
         let Ok(entries) = fs::read_dir(&self.root) else {
             return;
@@ -308,7 +309,7 @@ impl Tools {
     }
 
     /// Every installed version, newest first.
-    pub fn versions(&self) -> Vec<String> {
+    pub(crate) fn versions(&self) -> Vec<String> {
         let Ok(entries) = fs::read_dir(&self.root) else {
             return Vec::new();
         };
@@ -326,7 +327,7 @@ impl Tools {
 
     /// Remove each version no job in `in_use` names, keeping `current` and
     /// the newest [`KEEP_NEWEST`]. Returns what it removed.
-    pub fn gc(&self, in_use: &HashSet<String>) -> Vec<String> {
+    pub(crate) fn gc(&self, in_use: &HashSet<String>) -> Vec<String> {
         let _held = INSTALL.lock().unwrap_or_else(PoisonError::into_inner);
         let current = self.current().map(|at| at.version);
         let mut removed = Vec::new();
@@ -357,7 +358,7 @@ impl Tools {
     /// a link under it is followed once, so a root that is itself a link, or
     /// a link out to a dir the user can write, is found. A root that cannot
     /// be resolved is an error: it is not known to be unwritable.
-    pub fn writable_by(&self, uid: u32, groups: &[u32]) -> Result<Option<PathBuf>, String> {
+    pub(crate) fn writable_by(&self, uid: u32, groups: &[u32]) -> Result<Option<PathBuf>, String> {
         let writable = |meta: &fs::Metadata| {
             let mode = meta.mode();
             (meta.uid() == uid && mode & 0o200 != 0)
@@ -537,7 +538,7 @@ fn resolve(links: &std::collections::HashMap<&str, String>, path: &str) -> Optio
 }
 
 /// The groups the user `uid`, whose primary group is `gid`, belongs to.
-pub fn groups_of(uid: u32, gid: u32) -> Vec<u32> {
+pub(crate) fn groups_of(uid: u32, gid: u32) -> Vec<u32> {
     let mut groups = vec![gid];
     // SAFETY: `getpwuid_r` fills `passwd` and `buffer`, which outlive the
     // reads of `name` below; `getgrouplist` reads the NUL-terminated name
@@ -585,7 +586,7 @@ pub fn groups_of(uid: u32, gid: u32) -> Vec<u32> {
 }
 
 /// Whether `name` can name a version: no separator, and not a dot name.
-pub fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && !name.contains('/') && name != CURRENT
 }
 
@@ -696,7 +697,7 @@ fn contains(data: &[u8], text: &[u8]) -> bool {
 }
 
 /// Make `link` a symlink to `target`, replacing any link there in one rename.
-pub fn replace_link(target: &Path, link: &Path) -> std::io::Result<()> {
+pub(crate) fn replace_link(target: &Path, link: &Path) -> std::io::Result<()> {
     static COUNT: AtomicUsize = AtomicUsize::new(0);
     let n = COUNT.fetch_add(1, Ordering::Relaxed);
     let name = link.file_name().unwrap_or_default().to_string_lossy();

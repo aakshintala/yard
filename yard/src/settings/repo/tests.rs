@@ -14,7 +14,8 @@ use crate::store::{NewToken, Store};
 use crate::testing::TempDir;
 
 /// The keys a role sets alone.
-const ALONE: [&str; 14] = [
+const ALONE: [&str; 15] = [
+    "open_pr_limit",
     "pr_title",
     "commit_message",
     "overlap_wait_minutes",
@@ -57,11 +58,12 @@ const REFUSED: &str = "
     export export.state
     release_hold release_hold.events release_hold.jobs release_hold.workflow
     report report.owner report.title
-    red_main_holds_merges flake ci_verdict
+    red_main_holds_merges flake gate_jobs ci_verdict
     ci_test_jobs ci_test_jobs.artifact ci_test_jobs.job ci_test_jobs.parts
     rerun_failed_checks pull_requests
     second_review second_review.check_paths second_review.paths
     second_review.role
+    ci_covers_check_on skip_check_after_ci_failed
     lanes host_for_label mac_checks builds build_mem_gb build_free_gb
     test_mem_gb test_free_gb receipt_days pipeline ticket_template pr_template
     briefs job_build_dir cache_max_gb park_clean park_clean_after
@@ -282,6 +284,7 @@ fn a_role_sets_and_clears_its_own_repos_keys_and_the_next_use_reads_them() {
         ("overlap_wait_minutes", "7"),
         ("failure_group_hours", "3"),
         ("share_milestones", "[\"beta\"]"),
+        ("open_pr_limit", "2"),
         ("share_percent", "40"),
     ] {
         let key = format!("{WIDGETS}.{field}");
@@ -292,6 +295,7 @@ fn a_role_sets_and_clears_its_own_repos_keys_and_the_next_use_reads_them() {
     assert_eq!(after.overlap_wait_minutes, 7);
     assert_eq!(after.failure_group_hours, 3);
     assert_eq!(after.share_milestones, ["beta"]);
+    assert_eq!(after.open_pr_limit, Some(2));
     assert_eq!(after.share_percent, 40);
     for field in [
         "pr_title",
@@ -299,6 +303,7 @@ fn a_role_sets_and_clears_its_own_repos_keys_and_the_next_use_reads_them() {
         "overlap_wait_minutes",
         "failure_group_hours",
         "share_milestones",
+        "open_pr_limit",
         "share_percent",
     ] {
         world

@@ -13,9 +13,9 @@ recent "" 0 145 300 36 bg=#e0e0e0 ink=#202020 label="Recent"
 - "Channels" 0 181 300 32 bg=#e0e0e0 ink=#808080
 - "General" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "Identities" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "Eval" 48 293 221 20 bg=#e0e0e0 ink=#202020
+- "Identities" 48 293 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 297 5 12 bg=#e0e0e0 ink=#202020
 - "Fiber cutover" 48 329 236 20 bg=#e0e0e0 ink=#202020
 - "Release notes" 48 365 236 20 bg=#e0e0e0 ink=#202020
@@ -43,9 +43,9 @@ main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 picture "" 300 36 892 756 bg=#e0e0e0 ink=#202020
 back "" 316 38 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "Your picture" 368 50 808 21 bg=#e0e0e0 ink=#202020
-- "A PNG, JPEG or WebP, at most 512 KB and 64 to 1024 pixels a side. Large photos are made smaller to fit. It is shown in a circle wherever your mark is." 316 92 860 40 bg=#e0e0e0 ink=#606060
-mark-owner "" 316 148 48 48 bg=#e0e0e0 ink=#202020
-- "Y" 336 166 8 12 bg=#e0e0e0 ink=#202020
-picture-now "No picture: your mark is shown." 376 162 195 20 bg=#e0e0e0 ink=#202020
-picture-choose "" 316 212 129 24 bg=#e0e0e0 ink=#202020 label="Choose a picture"
-- "Choose a picture" 328 214 105 20 bg=#e0e0e0 ink=#202020
+- "A PNG, JPEG or WebP, at most 512 KB and 64 to 1024 pixels a side. Large photos are made smaller to fit. It is shown in a circle wherever your mark is." 422 92 648 40 bg=#e0e0e0 ink=#606060
+mark-owner "" 422 148 48 48 bg=#e0e0e0 ink=#202020
+- "Y" 442 166 8 12 bg=#e0e0e0 ink=#202020
+picture-now "No picture: your mark is shown." 482 162 195 20 bg=#e0e0e0 ink=#202020
+picture-choose "" 422 212 129 24 bg=#e0e0e0 ink=#202020 label="Choose a picture"
+- "Choose a picture" 434 214 105 20 bg=#e0e0e0 ink=#202020

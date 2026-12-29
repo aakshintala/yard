@@ -10,7 +10,7 @@ use rune::{Block, Key, KeyEvent, Mark, MarkRange, TextEdit};
 use super::display_names::{self, Display, Typed};
 
 /// `edit` with the marks and blocks the box offers: no underline, colour, headings or rules.
-pub fn rich(edit: TextEdit) -> TextEdit {
+pub(crate) fn rich(edit: TextEdit) -> TextEdit {
     edit.rich()
         .allow_marks([
             Mark::Bold,
@@ -28,14 +28,14 @@ pub fn rich(edit: TextEdit) -> TextEdit {
 }
 
 /// Makes `edit` rich unless the box is the iPhone's, keeping its text and caret.
-pub fn ensure(edit: &mut TextEdit, phone: bool) {
+pub(crate) fn ensure(edit: &mut TextEdit, phone: bool) {
     if !phone && !edit.is_rich() {
         *edit = rich(std::mem::take(edit));
     }
 }
 
 /// A draft kept as Markdown, read back for this device: rich on the Mac, as written on iPhone.
-pub fn restore(md: &str, roles: &[String], phone: bool) -> TextEdit {
+pub(crate) fn restore(md: &str, roles: &[String], phone: bool) -> TextEdit {
     if phone {
         let mut e = TextEdit::new(md);
         e.set_caret(md.len());
@@ -48,7 +48,7 @@ pub fn restore(md: &str, roles: &[String], phone: bool) -> TextEdit {
 /// Where the box's pills stand: the byte range in its text and the role each names. A draft is
 /// kept as Markdown, where a pill and a pasted `@role` read the same, so the pills are kept
 /// beside it (app.md, The box on the Mac).
-pub fn pills(edit: &TextEdit) -> Vec<(usize, usize, String)> {
+pub(crate) fn pills(edit: &TextEdit) -> Vec<(usize, usize, String)> {
     let marks = if edit.is_rich() { edit.marks() } else { &[] };
     marks
         .iter()
@@ -61,7 +61,7 @@ pub fn pills(edit: &TextEdit) -> Vec<(usize, usize, String)> {
 
 /// [`restore`] with no `@name` a pill, then a pill where `pills` kept one and the text still
 /// names that role. A name pasted as text tags nobody, and a pick keeps its tag with no nav.
-pub fn restore_pills(md: &str, phone: bool, pills: &[(usize, usize, String)]) -> TextEdit {
+pub(crate) fn restore_pills(md: &str, phone: bool, pills: &[(usize, usize, String)]) -> TextEdit {
     let mut edit = restore(md, &[], phone);
     if phone || pills.is_empty() {
         return edit;
@@ -96,7 +96,7 @@ fn listish(b: Block) -> bool {
 
 /// The roles the box's pills name, once each, in the order they stand: the tags a reply is sent
 /// with (console-api.md: a tag comes from a pick, never from a name in the text).
-pub fn tags(edit: &TextEdit) -> Vec<String> {
+pub(crate) fn tags(edit: &TextEdit) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     if edit.is_rich() {
         for m in edit.marks() {
@@ -112,7 +112,7 @@ pub fn tags(edit: &TextEdit) -> Vec<String> {
 
 /// The Markdown the box holds: `**`, `_`, `~~`, `[text](url)`, `- `, `1. `, `> `, backticks, a
 /// fence and `@role`. Markdown characters typed as plain text are escaped; code is not.
-pub fn to_markdown(edit: &TextEdit) -> String {
+pub(crate) fn to_markdown(edit: &TextEdit) -> String {
     if !edit.is_rich() {
         return edit.text.clone();
     }
@@ -457,7 +457,7 @@ fn nesting(open: &mut Vec<(usize, u8)>, spaces: usize) -> u8 {
 }
 
 /// A box holding `md`, read as [`to_markdown`] writes it; `@name` is a pill for each role named.
-pub fn from_markdown(md: &str, roles: &[String]) -> TextEdit {
+pub(crate) fn from_markdown(md: &str, roles: &[String]) -> TextEdit {
     let lines: Vec<&str> = md.split('\n').collect();
     let mut text = String::new();
     let mut marks: Vec<MarkRange> = Vec::new();
@@ -776,7 +776,7 @@ fn link(s: &str, i: usize) -> Option<(&str, String, usize)> {
 /// the caret converts nothing. `at` is where the `@` of the role list typed in this box stands: a
 /// name that did not grow from it (pasted, or restored with the draft) is text, not a pill.
 /// Returns whether it converted.
-pub fn typed(
+pub(crate) fn typed(
     edit: &mut TextEdit,
     before: &str,
     roles: &[String],
@@ -947,7 +947,7 @@ fn pill(
 
 /// Where Tab goes from the box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tab {
+pub(crate) enum Tab {
     /// The box takes it: a list item indents or outdents, a code block gets a tab.
     Edit,
     /// Focus moves on, to Send.
@@ -957,7 +957,7 @@ pub enum Tab {
 }
 
 /// What Tab or Shift-Tab does in `edit`, `None` for another key.
-pub fn tab(edit: &TextEdit, ev: &KeyEvent) -> Option<Tab> {
+pub(crate) fn tab(edit: &TextEdit, ev: &KeyEvent) -> Option<Tab> {
     let m = ev.mods;
     if ev.key != Key::Tab || m.cmd || m.alt || m.ctrl {
         return None;
@@ -974,7 +974,7 @@ pub fn tab(edit: &TextEdit, ev: &KeyEvent) -> Option<Tab> {
 
 /// A formatting control: what it does and the shortcut its tooltip names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Format {
+pub(crate) enum Format {
     Bold,
     Italic,
     Strike,
@@ -987,7 +987,7 @@ pub enum Format {
 }
 
 impl Format {
-    pub const ALL: [Format; 9] = [
+    pub(crate) const ALL: [Format; 9] = [
         Format::Bold,
         Format::Italic,
         Format::Strike,
@@ -1000,7 +1000,7 @@ impl Format {
     ];
 
     /// What VoiceOver and the tooltip call it.
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Format::Bold => "Bold",
             Format::Italic => "Italic",
@@ -1015,7 +1015,7 @@ impl Format {
     }
 
     /// Its shortcut, as the tooltip shows it.
-    pub fn keys(self) -> &'static str {
+    pub(crate) fn keys(self) -> &'static str {
         match self {
             Format::Bold => "⌘B",
             Format::Italic => "⌘I",
@@ -1030,7 +1030,7 @@ impl Format {
     }
 
     /// Whether the caret or selection has it: the control is drawn pressed.
-    pub fn active(self, edit: &TextEdit) -> bool {
+    pub(crate) fn active(self, edit: &TextEdit) -> bool {
         match self {
             Format::Bold => edit.has_mark(&Mark::Bold),
             Format::Italic => edit.has_mark(&Mark::Italic),
@@ -1045,7 +1045,7 @@ impl Format {
     }
 
     /// Applies it to `edit`, or takes it off where it is on. Link is the popover's, not this.
-    pub fn apply(self, edit: &mut TextEdit) {
+    pub(crate) fn apply(self, edit: &mut TextEdit) {
         match self {
             Format::Bold => edit.toggle_mark(Mark::Bold),
             Format::Italic => edit.toggle_mark(Mark::Italic),
@@ -1060,7 +1060,7 @@ impl Format {
     }
 
     /// The control a shortcut names. ⌘B and ⌘I the field takes itself.
-    pub fn of(ev: &KeyEvent) -> Option<Format> {
+    pub(crate) fn of(ev: &KeyEvent) -> Option<Format> {
         let m = ev.mods;
         if !m.cmd || m.ctrl {
             return None;
@@ -1092,17 +1092,17 @@ impl Format {
 
 /// The link popover (D-938-1): its Text and Link fields, and the link it edits, if any.
 #[derive(Debug, Clone, Default)]
-pub struct LinkForm {
-    pub text: TextEdit,
-    pub url: TextEdit,
+pub(crate) struct LinkForm {
+    pub(crate) text: TextEdit,
+    pub(crate) url: TextEdit,
     /// The range of the box it replaces: the selection, or the link the caret is in.
-    pub range: (usize, usize),
+    pub(crate) range: (usize, usize),
     /// The caret was in a link: the popover edits it and offers Remove.
-    pub editing: bool,
+    pub(crate) editing: bool,
 }
 
 /// The popover for `edit`: Text prefilled from the selection, or the link the caret is in.
-pub fn link_form(edit: &TextEdit) -> LinkForm {
+pub(crate) fn link_form(edit: &TextEdit) -> LinkForm {
     let (mut a, mut b) = edit.range();
     let mut url = String::new();
     let mut editing = false;
@@ -1127,7 +1127,7 @@ pub fn link_form(edit: &TextEdit) -> LinkForm {
 
 /// Applies the popover: its Text, linked to its Link, over the range it was opened on. An empty
 /// Text uses the URL as the text; an empty Link applies nothing.
-pub fn apply_link(edit: &mut TextEdit, form: &LinkForm) {
+pub(crate) fn apply_link(edit: &mut TextEdit, form: &LinkForm) {
     let url = form.url.text.trim();
     if url.is_empty() {
         return;
@@ -1152,7 +1152,7 @@ pub fn apply_link(edit: &mut TextEdit, form: &LinkForm) {
 }
 
 /// Remove in the popover: the link comes off, the text stays.
-pub fn remove_link(edit: &mut TextEdit, form: &LinkForm) {
+pub(crate) fn remove_link(edit: &mut TextEdit, form: &LinkForm) {
     let (a, b) = form.range;
     edit.set_selection(a, b);
     edit.set_link(None);
@@ -1160,7 +1160,7 @@ pub fn remove_link(edit: &mut TextEdit, form: &LinkForm) {
 }
 
 /// A URL pasted over a selection links it (D-938-1). Returns whether it did.
-pub fn paste_url(edit: &mut TextEdit, pasted: &str) -> bool {
+pub(crate) fn paste_url(edit: &mut TextEdit, pasted: &str) -> bool {
     let url = pasted.trim();
     let (a, b) = edit.range();
     let is_url = ["http://", "https://", "mailto:"]
@@ -1177,7 +1177,7 @@ pub fn paste_url(edit: &mut TextEdit, pasted: &str) -> bool {
 
 /// Plain text pasted into the box: Markdown converts as if typed, and into a code block it is
 /// plain. Returns whether it took the paste.
-pub fn paste_markdown(edit: &mut TextEdit, pasted: &str, roles: &[String]) -> bool {
+pub(crate) fn paste_markdown(edit: &mut TextEdit, pasted: &str, roles: &[String]) -> bool {
     if edit.active_block() == Block::Code || !edit.is_rich() {
         return false;
     }

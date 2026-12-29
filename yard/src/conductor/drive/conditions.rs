@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// The wait of a ticket the open blockers `by` keep from starting a job.
+pub(super) fn blockers_wait(by: &[TicketId]) -> Wait {
+    let by: Vec<String> = by.iter().map(ToString::to_string).collect();
+    Wait::Blockers(format!("waiting for {}", by.join(", ")))
+}
+
 impl Conductor<'_> {
     /// Keep the wait conditions a pass sees (`docs/design/parks.md`, section
     /// 1; D-148-1). A ticket whose GitHub calls wait on an outage holds
@@ -19,6 +25,7 @@ impl Conductor<'_> {
         &self,
         ticket: &Ticket,
         outcome: &Outcome,
+        read: Option<PrRead>,
     ) -> Result<(), ConductorError> {
         let repo = &ticket.repo;
         let outages = ["github".to_string(), format!("github:{repo}")];
@@ -128,10 +135,10 @@ impl Conductor<'_> {
                 on: Wait::ChecksPending | Wait::Rerun | Wait::FailedRunNotDone,
             }
         );
-        // The checks still to finish on the head, read once for both
-        // conditions; `None` when the read does not show them.
+        // The checks still to finish on the head, from the pass's own read of
+        // the PR; `None` when the read does not show them.
         let pending = match on_checks {
-            true => self.pending_checks(ticket)?,
+            true => pending_checks(read),
             false => Some((Vec::new(), false)),
         };
         let Some((pending, is_draft)) = pending else {
@@ -283,27 +290,6 @@ impl Conductor<'_> {
             }
         }
         Ok(())
-    }
-
-    /// The checks on the ticket's head not yet finished, read now, with
-    /// whether GitHub shows the PR as a draft; `None` when the read does not
-    /// show them.
-    pub(super) fn pending_checks(
-        &self,
-        ticket: &Ticket,
-    ) -> Result<Option<(Vec<Check>, bool)>, ConductorError> {
-        let facts = Facts::fold(&self.events(ticket.id)?);
-        Ok(match self.read_pr(ticket, &facts)? {
-            Some(PrRead::Ready(snapshot)) => Some((
-                snapshot
-                    .checks
-                    .into_iter()
-                    .filter(|check| check.state == CheckState::Pending)
-                    .collect(),
-                snapshot.draft,
-            )),
-            _ => None,
-        })
     }
 
     /// `pending`, each Actions check with its run and platform where the
@@ -524,10 +510,15 @@ impl Conductor<'_> {
             || (report.reason == ParkReason::Environment
                 && report.step == Step::Fix
                 && !facts.environment_findings().is_empty());
+        // A group's park names each member parked: one placed again, or a
+        // finding settled, since the read makes it stale.
+        let parks = group_parks(self.shape(ticket), facts);
+        let of_group = one_park(&parks)
+            .is_some_and(|park| (park.step, park.reason) == (report.step, report.reason));
         let mut written = true;
         let mut failure = None;
         self.store.append_held_if(self.held(ticket.id), |rows| {
-            if from_findings {
+            if from_findings || of_group {
                 let mut events = Vec::with_capacity(rows.len());
                 for row in rows {
                     match Event::from_row(row) {
@@ -542,7 +533,8 @@ impl Conductor<'_> {
                         }
                     }
                 }
-                let placed = place(self.shape(ticket), &Facts::fold(&events), pr).position;
+                let latest = Facts::fold(&events);
+                let placed = place(self.shape(ticket), &latest, pr).position;
                 // A stuck park also names its findings: one settled since the
                 // read makes the `seen` stale, so the pass places again.
                 // So does a spec gap park.
@@ -550,6 +542,7 @@ impl Conductor<'_> {
                     placed,
                     Position::Park(ref now) if now.reason == report.reason
                         && match report.reason {
+                            _ if of_group => group_parks(self.shape(ticket), &latest) == parks,
                             ParkReason::FindingStuck => {
                                 now.seen == stuck_seen(self.shape(ticket), facts, |_| None)
                             }
@@ -590,26 +583,45 @@ impl Conductor<'_> {
     /// unpark either is in that read or lands after the park.
     /// `seen` starts with why no check exists, read from the workflows before
     /// the transaction, once the window has run out. A PR whose mergeable
-    /// state GitHub has still not worked out says so at the end (D-596-1): a
-    /// conflict would have gone to a merge of main instead.
+    /// state GitHub has still not worked out says so at the end (D-596-1).
+    /// Return a conflict separately so it can take the merge-of-main path.
     pub(super) fn park_ci_missing(
         &self,
-        ticket: TicketId,
+        ticket: &Ticket,
         facts: &Facts,
         mergeable: Mergeable,
-    ) -> Result<Option<ParkReport>, ConductorError> {
+        located: &mut bool,
+    ) -> Result<(Option<ParkReport>, bool), Halt> {
+        let id = ticket.id;
         let Some(commit) = facts.pushed.as_ref() else {
-            return Ok(None);
+            return Ok((None, false));
         };
         let now = self.store.now();
         let window = self.settings().ci_start();
-        if ci_missing_report(&self.store.events(ticket)?, now, commit, window).is_none() {
-            return Ok(None);
+        if ci_missing_report(&self.store.events(id)?, now, commit, window).is_none() {
+            return Ok((None, false));
         }
-        let repo = self.store.ticket(ticket)?.repo;
+        if mergeable == Mergeable::Unknown {
+            self.needs_yardd(Step::WaitCi, ticket)?;
+            if self.relocate(located, Step::WaitCi, ticket, facts)? {
+                return Err(Halt::Superseded);
+            }
+            let worktree = facts
+                .worktree
+                .as_ref()
+                .ok_or(ConductorError::Missing("a worktree"))?;
+            if self.git.conflicts_with_main(worktree, commit)? {
+                // An unpark while Git was reading main starts the window again.
+                let expired =
+                    ci_missing_report(&self.store.events(id)?, self.store.now(), commit, window)
+                        .is_some();
+                return Ok((None, expired));
+            }
+        }
+        let repo = self.store.ticket(id)?.repo;
         let runs = self
             .code_host
-            .for_ticket(ticket)
+            .for_ticket(id)
             .commit_runs(&repo, &commit.0)?;
         if runs.iter().any(|run| {
             matches!(
@@ -617,7 +629,7 @@ impl Conductor<'_> {
                 "pending" | "queued" | "waiting" | "requested"
             )
         }) {
-            return Ok(None);
+            return Ok((None, false));
         }
         let workflows = match &facts.worktree {
             Some(worktree) => self.git.workflows(worktree).map_err(|e| e.to_string()),
@@ -629,7 +641,7 @@ impl Conductor<'_> {
         };
         let cause = ci_missing_cause(commit, workflows, changed);
         let mut parked = None;
-        self.store.append_held_if(self.held(ticket), |rows| {
+        self.store.append_held_if(self.held(id), |rows| {
             let Some(mut report) = ci_missing_report(rows, now, commit, window) else {
                 return Ok(None);
             };
@@ -641,12 +653,30 @@ impl Conductor<'_> {
             parked = Some(report);
             Ok(Some((name, payload)))
         })?;
-        Ok(parked)
+        Ok((parked, false))
     }
 
     /// Renew this conductor's claim, or take the ticket when nobody holds it.
     /// Fails when another holder has a live claim. A ticket being closed on
     /// request is taken even while it has open blockers.
+    /// The wait of a ticket an open blocker keeps from starting anything: it
+    /// has no pushed head. `under_way` names the job this pass may still
+    /// read: of one kind, or with `None` of any.
+    pub(super) fn blocked_start(
+        &self,
+        ticket: TicketId,
+        under_way: Option<JobKind>,
+    ) -> Result<Option<Wait>, StoreError> {
+        let by = self.store.open_blockers(ticket)?;
+        if by.is_empty()
+            || self.store.blocker_allows_pass(ticket)?
+            || self.store.job_under_way(ticket, under_way)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(blockers_wait(&by)))
+    }
+
     pub(super) fn hold_claim(&self, ticket: TicketId, closing: bool) -> Result<(), StoreError> {
         let (holder, lease) = (&self.holder, self.settings().lease());
         let renewed = match closing {
@@ -839,14 +869,27 @@ impl Conductor<'_> {
         Ok(fix_quotes::survived_fix(&self.events(ticket)?, sent))
     }
 
-    /// The jobs `yard job stop` stopped on a ticket. Its own frame keeps the
-    /// folded facts off `run_job`'s stack.
+    /// The jobs `yard job stop` stopped, with the stopper and reason for
+    /// the park's explanation. Read the stop records once.
     #[inline(never)]
     pub(super) fn stopped_jobs(
         &self,
         ticket: TicketId,
     ) -> Result<Vec<(JobId, String)>, ConductorError> {
-        Ok(Facts::fold(&self.events(ticket)?).stopped)
+        Ok(self
+            .events(ticket)?
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::JobStopped { job, by, why, .. } => {
+                    let explanation = match why.filter(|why| !why.is_empty()) {
+                        Some(why) => format!("{by}: {why}"),
+                        None => by,
+                    };
+                    Some((job, explanation))
+                }
+                _ => None,
+            })
+            .collect())
     }
 
     pub(super) fn events(&self, ticket: TicketId) -> Result<Vec<Event>, ConductorError> {
@@ -886,10 +929,9 @@ impl Conductor<'_> {
             .events(ticket)?
             .into_iter()
             .rev()
-            .find(|event| event.name == WIP_SAVED)
-            .and_then(|event| event.payload["commit"].as_str().map(str::to_string));
-        if let Some(commit) = last {
-            let payload = serde_json::json!({"commit": commit, "after_job": job.0});
+            .find(|event| event.name == WIP_SAVED);
+        if let Some(mut payload) = last.map(|event| event.payload) {
+            payload["after_job"] = serde_json::json!(job.0);
             self.store
                 .append_with_next_write(ticket, WIP_SAVED, &payload);
         }
@@ -938,28 +980,48 @@ impl Conductor<'_> {
         ticket: TicketId,
         job: JobId,
     ) -> Result<(&'static str, serde_json::Value), ConductorError> {
-        let worktree = Facts::fold(&self.events(ticket)?).worktree;
-        Ok(
-            match worktree.map(|worktree| self.git.save_wip(&worktree)) {
-                Some(Ok(commit)) => (
+        let Some(worktree) = Facts::fold(&self.events(ticket)?).worktree else {
+            let error = "the ticket has no worktree recorded";
+            return Ok((
+                WIP_FAILED,
+                serde_json::json!({"error": error, "after_job": job.0}),
+            ));
+        };
+        let error = match self.git.save_wip(&worktree) {
+            Ok(commit) => {
+                return Ok((
                     WIP_SAVED,
                     serde_json::json!({"commit": commit.0, "after_job": job.0}),
-                ),
-                Some(Err(error)) => {
-                    let error = error.to_string();
-                    (
-                        WIP_FAILED,
-                        serde_json::json!({"error": error, "after_job": job.0}),
-                    )
+                ));
+            }
+            Err(error) => error.to_string(),
+        };
+        let mut failed = serde_json::json!({"error": error, "after_job": job.0});
+        // The remote takes no workflow edit from a save: yardd's host keeps
+        // it instead (parks.md section 3).
+        if crate::conductor::refused_for_workflows(&error).is_some() {
+            let repo = self.store.ticket(ticket)?.repo;
+            match self.git.keep_refused_save(&repo, ticket, &worktree) {
+                Ok(commit) => {
+                    return Ok((
+                        WIP_SAVED,
+                        serde_json::json!({"commit": commit.0, "after_job": job.0, "kept": true}),
+                    ));
                 }
-                None => {
-                    let error = "the ticket has no worktree recorded";
-                    (
-                        WIP_FAILED,
-                        serde_json::json!({"error": error, "after_job": job.0}),
-                    )
-                }
-            },
-        )
+                Err(keep) => failed["kept_error"] = serde_json::json!(keep.to_string()),
+            }
+        }
+        Ok((WIP_FAILED, failed))
     }
+}
+
+/// The checks on the head not yet finished, with whether GitHub shows the PR
+/// as a draft; `None` when the read does not show them.
+fn pending_checks(read: Option<PrRead>) -> Option<(Vec<Check>, bool)> {
+    let Some(PrRead::Ready(snapshot)) = read else {
+        return None;
+    };
+    let checks = snapshot.checks.into_iter();
+    let pending = checks.filter(|check| check.state == CheckState::Pending);
+    Some((pending.collect(), snapshot.draft))
 }

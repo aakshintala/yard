@@ -9,25 +9,25 @@ use super::{Store, StoreError};
 use crate::types::Timestamp;
 
 /// How long a sample is kept, and the window the figures cover.
-pub const CPU_READING_DAYS: i64 = 7;
+pub(crate) const CPU_READING_DAYS: i64 = 7;
 
 /// The least time between two samples of one host, in ms.
-pub const CPU_READING_EVERY_MS: i64 = 60_000;
+pub(crate) const CPU_READING_EVERY_MS: i64 = 60_000;
 
 /// A host's CPU pressure over the window: median and 90th percentile, and
 /// how many samples they come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CpuPressure {
     pub median: i64,
-    pub p90: i64,
-    pub samples: usize,
+    pub(crate) p90: i64,
+    pub(crate) samples: usize,
 }
 
 impl Store {
     /// Keep `pressure` as `host`'s reading now, unless one was kept less
     /// than [`CPU_READING_EVERY_MS`] ago; samples older than the window are
     /// deleted. Whether it was kept.
-    pub fn note_cpu_pressure(&self, host: &str, pressure: u32) -> Result<bool, StoreError> {
+    pub(crate) fn note_cpu_pressure(&self, host: &str, pressure: u32) -> Result<bool, StoreError> {
         let now = self.now().0;
         let tx = self.transaction()?;
         let recent: bool = tx.query_row(

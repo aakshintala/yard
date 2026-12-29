@@ -23,7 +23,7 @@ mod until;
 /// `ticket.fixes_main`, it annotates the record and is never its last record. A
 /// merge-held ticket at its merge waits with reason `merge` and cause
 /// `merge_hold`.
-pub const TICKET_MERGE_HOLD: &str = "ticket.merge_hold";
+pub(crate) const TICKET_MERGE_HOLD: &str = "ticket.merge_hold";
 
 /// The ticket actions a [`TICKET_MERGE_HOLD`] event is noted as: the hold
 /// and its release, which its name alone does not tell apart.
@@ -43,12 +43,12 @@ pub(super) fn hold_action(payload: &serde_json::Value) -> &'static str {
 pub struct MergeHold {
     pub by: String,
     pub why: String,
-    pub since: Timestamp,
+    pub(crate) since: Timestamp,
 }
 
 /// Why [`Store::begin_merge`] began nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MergeStop {
+pub(crate) enum MergeStop {
     /// The ticket has a merge hold.
     Held(MergeHold),
     /// A role placed the ticket since the pass read its record: the pass
@@ -188,7 +188,7 @@ impl Store {
     /// [`Store::end_merge`] (the call's end, or the pass's end, which covers
     /// a panic), the ticket's close, or a new run of yardd, which has no
     /// pass left running.
-    pub fn begin_merge(
+    pub(crate) fn begin_merge(
         &self,
         held: Held<'_>,
         placements: u32,
@@ -216,7 +216,7 @@ impl Store {
     }
 
     /// The merge call has ended, whatever it answered.
-    pub fn end_merge(&self, id: TicketId) -> Result<(), StoreError> {
+    pub(crate) fn end_merge(&self, id: TicketId) -> Result<(), StoreError> {
         self.conn
             .execute("DELETE FROM merge_attempts WHERE ticket_id = ?1", [id.0])?;
         Ok(())
@@ -260,7 +260,7 @@ impl Store {
     }
 
     /// Every open ticket's merge hold, by ticket id.
-    pub fn merge_holds(&self) -> Result<Vec<(TicketId, MergeHold)>, StoreError> {
+    pub(crate) fn merge_holds(&self) -> Result<Vec<(TicketId, MergeHold)>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT m.ticket_id, m.by, m.why, m.since FROM merge_holds m
              JOIN tickets t ON t.id = m.ticket_id

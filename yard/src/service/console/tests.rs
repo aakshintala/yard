@@ -219,8 +219,6 @@ fn world_from(
         origin: Some(origin.to_string()),
         rp_id: None,
         session_days: 7,
-        summary_reserve_tokens: 20_000,
-        max_summary_tokens_per_day: 200_000,
         signed_writes: false,
         triage: Some("surveyor".to_string()),
         yardd_replies_to: None,
@@ -271,8 +269,6 @@ fn world_from(
             rp_id: Some("localhost".to_string()),
             origin: Some(format!("http://localhost:{}", addr.port())),
             session_days: 7,
-            summary_reserve_tokens: 20_000,
-            max_summary_tokens_per_day: 200_000,
             signed_writes,
             triage: Some("surveyor".to_string()),
             yardd_replies_to: None,
@@ -1407,6 +1403,7 @@ mod backup_push;
 mod between;
 mod close;
 mod command;
+mod comments;
 mod cost;
 mod direct_threads;
 mod dismiss;
@@ -1415,10 +1412,12 @@ mod every_role;
 mod fiber_end;
 mod files;
 mod fuel;
+mod group_members;
 mod headlines;
 mod heavy;
 mod hidden;
 mod inbox;
+mod model_picks;
 mod nav_state;
 mod overlap;
 mod parks;

@@ -13,9 +13,9 @@ recent "" 0 145 300 36 bg=#000000 ink=#e0e0e0 label="Recent"
 - "Channels" 0 181 300 32 bg=#000000 ink=#c0c0c0
 - "General" 48 221 221 20 bg=#000000 ink=#e0e0e0
 - "1" 279 225 5 12 bg=#000000 ink=#e0e0e0
-- "Identities" 48 257 221 20 bg=#000000 ink=#e0e0e0
+- "Eval" 48 257 221 20 bg=#000000 ink=#e0e0e0
 - "1" 279 261 5 12 bg=#000000 ink=#e0e0e0
-- "Eval" 48 293 221 20 bg=#000000 ink=#e0e0e0
+- "Identities" 48 293 221 20 bg=#000000 ink=#e0e0e0
 - "1" 279 297 5 12 bg=#000000 ink=#e0e0e0
 - "Fiber cutover" 48 329 236 20 bg=#000000 ink=#e0e0e0
 - "Release notes" 48 365 236 20 bg=#000000 ink=#e0e0e0
@@ -44,7 +44,7 @@ system "" 300 36 892 756 bg=#000000 ink=#e0e0e0
 - "System" 316 52 61 21 bg=#000000 ink=#e0e0e0
 - "running" 385 52 47 20 bg=#000000 ink=#e0e0e0
 system-head "" 300 89 892 55 bg=#000000 ink=#e0e0e0
-- "Yard is running, with 6 things to watch." 354 97 806 21 bg=#000000 ink=#e0e0e0
+- "Yard is running, with 5 things to watch." 354 97 806 21 bg=#000000 ink=#e0e0e0
 - "yardd up 6 h 20 min" 351 127 104 12 bg=#000000 ink=#e0e0e0
 - "main green" 486 127 58 12 bg=#000000 ink=#e0e0e0
 - "backup 0 min ago" 575 127 93 12 bg=#000000 ink=#e0e0e0
@@ -65,31 +65,29 @@ system-tab-fuel "" 557 152 55 32 bg=#000000 ink=#e0e0e0 label="Fuel 6"
 system-tab-reports "" 616 152 60 32 bg=#000000 ink=#e0e0e0 label="Reports"
 - "Reports" 626 162 40 12 bg=#000000 ink=#e0e0e0
 system-list "" 300 192 892 600 bg=#000000 ink=#e0e0e0
-system-panel "" 300 192 892 598 bg=#000000 ink=#e0e0e0 label="Overview"
+system-panel "" 300 192 892 548 bg=#000000 ink=#e0e0e0 label="Overview"
 - "mac is past its disk guard" 368 220 780 20 bg=#000000 ink=#e0e0e0
 - "No new lane starts there until it is back under." 368 242 780 12 bg=#000000 ink=#e0e0e0
 - "t-49 is running longer than it should" 368 270 780 20 bg=#000000 ink=#e0e0e0
 - "It holds its lane until it ends." 368 292 780 12 bg=#000000 ink=#e0e0e0
-- "github" 368 320 780 20 bg=#000000 ink=#e0e0e0
-- "Switchyard has it; t-41, t-49 wait on it." 368 342 780 12 bg=#000000 ink=#e0e0e0
-- "Failed: test (run 7 on ubuntu-latest)." 368 370 780 20 bg=#000000 ink=#e0e0e0
-- "Flywheel has it; t-39 wait on it." 368 392 780 12 bg=#000000 ink=#e0e0e0
-- "Design has no daily budget" 368 420 780 20 bg=#000000 ink=#e0e0e0
-- "3 posts to it since 2 Dec 09:50 started nothing." 368 442 780 12 bg=#000000 ink=#e0e0e0
-- "A topic waits for Surveyor to triage it" 368 470 780 20 bg=#000000 ink=#e0e0e0
-- "Since 2 Dec 10:06." 368 492 780 12 bg=#000000 ink=#e0e0e0
-system-glance "" 332 528 828 181 bg=#000000 ink=#e0e0e0
-- "At a glance" 332 528 75 21 bg=#000000 ink=#e0e0e0
-glance-work "" 332 557 828 50 bg=#000000 ink=#e0e0e0 label="Work, 4 running, 2 parked, 3 waiting"
-- "Work" 344 565 804 20 bg=#000000 ink=#e0e0e0
-- "4 running, 2 parked, 3 waiting" 344 587 156 12 bg=#000000 ink=#e0e0e0
-glance-machines "" 332 607 828 52 bg=#000000 ink=#e0e0e0 label="Machines, 4 of 6 lanes in use, mac: 12 GB disk free"
-- "Machines" 344 615 804 20 bg=#000000 ink=#e0e0e0
-- "4 of 6 lanes in use" 344 638 96 12 bg=#000000 ink=#e0e0e0
-- "mac: 12 GB disk free" 469 638 106 12 bg=#000000 ink=#e0e0e0
-glance-fuel "" 332 659 828 50 bg=#000000 ink=#e0e0e0 label="Fuel, no estimate for 1 of 6"
-- "Fuel" 344 667 804 20 bg=#000000 ink=#e0e0e0
-- "no estimate for 1 of 6" 344 689 109 12 bg=#000000 ink=#e0e0e0
-system-version "" 332 725 828 41 bg=#000000 ink=#e0e0e0
-- "Version" 332 725 51 21 bg=#000000 ink=#e0e0e0
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 754 828 12 bg=#000000 ink=#c0c0c0
+- "Failed: test (run 7 on ubuntu-latest)." 368 320 780 20 bg=#000000 ink=#e0e0e0
+- "Flywheel has it; t-39 wait on it." 368 342 780 12 bg=#000000 ink=#e0e0e0
+- "Design has no daily budget" 368 370 780 20 bg=#000000 ink=#e0e0e0
+- "3 posts to it since 2 Dec 09:50 started nothing." 368 392 780 12 bg=#000000 ink=#e0e0e0
+- "A topic waits for Surveyor to triage it" 368 420 780 20 bg=#000000 ink=#e0e0e0
+- "Since 2 Dec 10:06." 368 442 780 12 bg=#000000 ink=#e0e0e0
+system-glance "" 332 478 828 181 bg=#000000 ink=#e0e0e0
+- "At a glance" 332 478 75 21 bg=#000000 ink=#e0e0e0
+glance-work "" 332 507 828 50 bg=#000000 ink=#e0e0e0 label="Work, 4 running, 2 parked, 3 waiting"
+- "Work" 344 515 804 20 bg=#000000 ink=#e0e0e0
+- "4 running, 2 parked, 3 waiting" 344 537 156 12 bg=#000000 ink=#e0e0e0
+glance-machines "" 332 557 828 52 bg=#000000 ink=#e0e0e0 label="Machines, 4 of 6 lanes in use, mac: 12 GB disk free"
+- "Machines" 344 565 804 20 bg=#000000 ink=#e0e0e0
+- "4 of 6 lanes in use" 344 588 96 12 bg=#000000 ink=#e0e0e0
+- "mac: 12 GB disk free" 469 588 106 12 bg=#000000 ink=#e0e0e0
+glance-fuel "" 332 609 828 50 bg=#000000 ink=#e0e0e0 label="Fuel, no estimate for 1 of 6"
+- "Fuel" 344 617 804 20 bg=#000000 ink=#e0e0e0
+- "no estimate for 1 of 6" 344 639 109 12 bg=#000000 ink=#e0e0e0
+system-version "" 332 675 828 41 bg=#000000 ink=#e0e0e0
+- "Version" 332 675 51 21 bg=#000000 ink=#e0e0e0
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 704 828 12 bg=#000000 ink=#c0c0c0

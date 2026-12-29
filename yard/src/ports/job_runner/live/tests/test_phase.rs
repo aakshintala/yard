@@ -130,7 +130,7 @@ fn a_test_half_outlives_its_runner_and_keeps_its_slot() {
         Some(JobState::Succeeded)
     );
     before.start_test(&job, 2, None).unwrap();
-    let config = before.config.clone();
+    let config = (*before.config).clone();
     drop(before);
     let restarted = LiveJobRunner::new(config);
     assert_eq!(restarted.find(KEY).unwrap(), Some(job.clone()));
@@ -159,7 +159,7 @@ fn a_test_half_waiting_for_a_new_token_keeps_its_slot() {
     let setup = Setup::new("phase-restart-token");
     let (runner, mut spec) = build_alone(&setup, "echo built > {archive}", "exit 101");
     spec.token = Some(LaneToken("yard_lane_gone".to_string()));
-    let config = runner.config.clone();
+    let config = (*runner.config).clone();
     let job = runner.start(KEY, &spec).unwrap();
     assert_eq!(
         runner.wait_for(&job, MINUTE).unwrap(),
@@ -202,7 +202,7 @@ fn a_built_check_starts_its_tests_with_the_new_token() {
         "echo \"token=${YARD_TOKEN-unset}\"",
     );
     spec.token = Some(LaneToken("yard_lane_gone".to_string()));
-    let config = runner.config.clone();
+    let config = (*runner.config).clone();
     let job = runner.start(KEY, &spec).unwrap();
     assert_eq!(
         runner.wait_for(&job, MINUTE).unwrap(),
@@ -319,7 +319,7 @@ fn a_split_check_s_base_run_builds_and_tests_from_its_own_archive() {
         ),
         "cat {archive}; echo 'test widgets::a ... FAILED'; exit 101",
     );
-    let mut config = runner.config.clone();
+    let mut config = (*runner.config).clone();
     config.check_tests = Some("echo no archive here; exit 7".to_string());
     let runner = LiveJobRunner::new(config);
     let job = runner.start(KEY, &spec).unwrap();

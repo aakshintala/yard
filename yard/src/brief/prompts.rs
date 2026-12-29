@@ -6,7 +6,7 @@ use super::*;
 /// its session with (roles.md section 3, How an activation ends): why the
 /// last run stopped and what settles `subject`, `ticket` being the
 /// activation's.
-pub fn stopped_prompt(subject: Subject, ticket: Option<TicketId>, reason: &str) -> String {
+pub(crate) fn stopped_prompt(subject: Subject, ticket: Option<TicketId>, reason: &str) -> String {
     let id = subject.id.unwrap_or_default();
     let settles = match subject.kind {
         SubjectKind::Park => {
@@ -32,35 +32,35 @@ pub fn stopped_prompt(subject: Subject, ticket: Option<TicketId>, reason: &str) 
 
 /// The session a resumed activation goes on from (roles.md section 10,
 /// "Boundaries").
-pub struct Resuming {
+pub(crate) struct Resuming {
     /// The session's last activation.
-    pub id: i64,
-    pub end_reason: String,
-    pub ended_at: Timestamp,
+    pub(crate) id: i64,
+    pub(crate) end_reason: String,
+    pub(crate) ended_at: Timestamp,
     /// The session.
-    pub session: i64,
+    pub(crate) session: i64,
     /// The write sequence number the session's last prompt read the store
     /// at: everything after it is new to the session.
-    pub shown_seq: i64,
+    pub(crate) shown_seq: i64,
     /// The write sequence number this prompt reads the store at, which the
     /// session's `shown_seq` becomes.
-    pub read_at: i64,
+    pub(crate) read_at: i64,
     /// The newest ticket event when the session's last prompt was built:
     /// events after it are new to the session. None for a session whose
     /// last prompt predates the cursor: it gets the whole subject part.
-    pub shown_event: Option<i64>,
+    pub(crate) shown_event: Option<i64>,
     /// The newest ticket action when the session's last prompt was built:
     /// actions after it are new to the session.
-    pub shown_action: i64,
+    pub(crate) shown_action: i64,
     /// The stable part the session last saw, if recorded: a
     /// [`Brief::fixed_record`], or a bare stable hash.
-    pub fixed_hash: Option<String>,
+    pub(crate) fixed_hash: Option<String>,
 }
 
 /// The whole prompt an `unsettled` activation's session is resumed with
 /// once (roles.md section 3): one line naming its subject, `ticket` being
 /// the activation's, and what would settle it.
-pub fn unsettled_prompt(subject: Subject, ticket: Option<TicketId>) -> String {
+pub(crate) fn unsettled_prompt(subject: Subject, ticket: Option<TicketId>) -> String {
     let id = subject.id.unwrap_or_default();
     match subject.kind {
         SubjectKind::Park => {
@@ -112,22 +112,7 @@ pub fn unsettled_prompt(subject: Subject, ticket: Option<TicketId>) -> String {
 /// retired since; then the factory now and the ask. Only this prompt is
 /// budgeted, part by part as the brief is; the session's own context is
 /// not.
-pub fn resume_prompt(
-    store: &Store,
-    name: &str,
-    role: &Role,
-    brief: &Brief,
-    subject: Subject,
-    last: &Resuming,
-) -> Result<String, BriefError> {
-    Ok(resume_prompt_shown(store, name, role, brief, subject, last)?.0)
-}
-
-/// [`resume_prompt`], the newest ticket event its subject lists, if it
-/// lists any (what the session has now been shown of the ticket's events),
-/// and the owner's posts it leaves to messages of their own: every one on
-/// the subject the session was not given before.
-pub fn resume_prompt_shown(
+pub(crate) fn resume_prompt_shown(
     store: &Store,
     name: &str,
     role: &Role,

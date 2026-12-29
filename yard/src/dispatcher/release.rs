@@ -27,16 +27,16 @@ pub(super) const RED: [&str; 3] = ["failure", "timed_out", "startup_failure"];
 /// What the dispatcher keeps between reads: when each repo was last read,
 /// and the jobs of each completed run attempt it has read.
 #[derive(Default)]
-pub struct Reads {
+pub(crate) struct Reads {
     last: HashMap<String, Duration>,
     jobs: HashMap<(String, i64, u32), Vec<RunJob>>,
 }
 
 /// The run that decides, and whether it is red.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Decided {
-    pub run: WorkflowRun,
-    pub red: bool,
+pub(crate) struct Decided {
+    pub(crate) run: WorkflowRun,
+    pub(crate) red: bool,
 }
 
 /// Of `runs`, the completed run that counts and was created last
@@ -47,7 +47,7 @@ pub struct Decided {
 /// that ended any other way, is passed over. At most [`WORKFLOW_RUNS`] runs
 /// are looked at, newest created first; `None` when none of them counts.
 /// `jobs_of` reads a run's jobs, and is asked only when the hold names some.
-pub fn decide<E>(
+pub(crate) fn decide<E>(
     hold: &ReleaseHold,
     branch: &str,
     runs: &[WorkflowRun],
@@ -63,11 +63,11 @@ pub fn decide<E>(
 
 /// Which runs of one workflow count.
 pub(super) struct Counting<'a> {
-    pub events: &'a [String],
-    pub jobs: &'a [String],
+    pub(crate) events: &'a [String],
+    pub(crate) jobs: &'a [String],
     /// Whether a red run too must have done `jobs`: a release hold's must, a
     /// listed workflow's need not, since an early failure skips what follows.
-    pub red_needs_jobs: bool,
+    pub(crate) red_needs_jobs: bool,
 }
 
 impl Counting<'_> {
@@ -114,7 +114,7 @@ impl Counting<'_> {
 }
 
 /// The names of the jobs that failed, in the order listed.
-pub fn failed_jobs(jobs: &[RunJob]) -> Vec<String> {
+pub(crate) fn failed_jobs(jobs: &[RunJob]) -> Vec<String> {
     jobs.iter()
         .filter(|job| job.conclusion.as_deref().is_some_and(|c| RED.contains(&c)))
         .map(|job| job.name.clone())
@@ -123,7 +123,7 @@ pub fn failed_jobs(jobs: &[RunJob]) -> Vec<String> {
 
 /// What `release:<repo>` names for red run `run`: the run, linked, and its
 /// failed jobs.
-pub fn detail(run: &RedRun) -> String {
+pub(crate) fn detail(run: &RedRun) -> String {
     let link = match run.url.is_empty() {
         true => format!("Run {}", run.run),
         false => format!("Run {} ({})", run.run, run.url),
