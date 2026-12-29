@@ -104,7 +104,7 @@ impl Conductor<'_> {
             brief,
             facts,
             self.diagnosis_report(ticket.id)?,
-            ticket.kind == TicketKind::Bug,
+            bug_ticket(ticket),
         );
         let brief = with_plan(brief, facts);
         // A build job that succeeded after every job the record names
@@ -186,7 +186,7 @@ impl Conductor<'_> {
                                 worktree,
                                 main,
                                 paths,
-                                Vec::new(),
+                                (Vec::new(), Vec::new()),
                             )?;
                             return Ok(());
                         }

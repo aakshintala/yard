@@ -24,17 +24,20 @@ pub enum Full {
     Binary,
     /// It adds or removes a line in a file matching `merge_always_full`.
     AlwaysFull,
+    /// More than one merge needs the full branch review to read all resolutions.
+    MultipleMerges,
 }
 
 impl Full {
     /// What the PR body and a park say of the measure.
-    pub fn describe(self) -> &'static str {
+    pub(crate) fn describe(self) -> &'static str {
         match self {
             Full::Unconflicted => "it changed a file that did not conflict",
             Full::Added => "it added more lines than the limit",
             Full::Dropped => "it dropped more lines than the limit",
             Full::Binary => "a conflicted file is binary",
             Full::AlwaysFull => "it changed a file whose every change is reviewed in full",
+            Full::MultipleMerges => "the repair merged main more than once",
         }
     }
 }
@@ -42,9 +45,9 @@ impl Full {
 /// The resolution's counts and whether it resets the reviews.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Measured {
-    pub added: u32,
-    pub dropped: u32,
-    pub full: Option<Full>,
+    pub(crate) added: u32,
+    pub(crate) dropped: u32,
+    pub(crate) full: Option<Full>,
 }
 
 /// `follow_up` is the diff from the merge commit to the head the job left,

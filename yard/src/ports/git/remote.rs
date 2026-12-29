@@ -29,18 +29,18 @@ fn failed(message: String) -> PortError {
 }
 
 /// [`Git`] over a host's worker connection.
-pub struct RemoteGit {
-    pub workers: Arc<Workers>,
-    pub host: String,
+pub(crate) struct RemoteGit {
+    pub(crate) workers: Arc<Workers>,
+    pub(crate) host: String,
     /// The repo's default branch, merged into every lane.
-    pub main: String,
+    pub(crate) main: String,
     /// The token each call carries, for the git command's `YARD_TOKEN`.
-    pub lane_token: LaneToken,
+    pub(crate) lane_token: LaneToken,
     /// Read the ticket's reopen count at each send.
     pub reopens: Arc<dyn Fn(TicketId) -> Result<u64, PortError> + Send + Sync>,
     /// yardd's own git, in this process: where a `workflow_edit` park's
     /// head is kept (parks.md section 3b, D-816-1).
-    pub home: LiveGit,
+    pub(crate) home: LiveGit,
 }
 
 /// The lock that serializes whole park-bundle transfers of one ticket on one host.
@@ -121,6 +121,53 @@ impl RemoteGit {
     }
 }
 
+impl RemoteGit {
+    /// The bundle of `outgoing` the lane host's runner writes for `ticket`.
+    fn sent(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        outgoing: Outgoing,
+        entire: bool,
+    ) -> Result<Bundled, PortError> {
+        let call = GitCall::Bundle {
+            repo: repo.to_string(),
+            outgoing,
+            whole: true,
+            entire,
+            kept: false,
+        };
+        let bundled: Option<Bundled> = self.call(ticket, call)?;
+        bundled.ok_or_else(|| failed(format!("{ticket} has no worktree on {} to send", self.host)))
+    }
+
+    /// `receive` a bundle of the lane host's into yardd's own clone. One
+    /// that leaves out the base branch is tried first, then again after
+    /// fetching the remote's heads, and only then the whole history.
+    /// Returns the clone and the commit received.
+    fn take_in(
+        &self,
+        repo: &str,
+        bundle: impl Fn(bool) -> Result<Bundled, PortError>,
+        receive: impl Fn(&Bundled) -> Result<std::path::PathBuf, PortError>,
+    ) -> Result<(std::path::PathBuf, CommitSha), PortError> {
+        let first = bundle(false)?;
+        if let Ok(clone) = receive(&first) {
+            return Ok((clone, first.commit));
+        }
+        // yardd's clone may be behind the base branch the bundle leaves out:
+        // fetch it and try the same bundle again, so the whole history, which
+        // a worker message may be too large to carry, comes last.
+        if self.home.refresh_base(repo).is_ok()
+            && let Ok(clone) = receive(&first)
+        {
+            return Ok((clone, first.commit));
+        }
+        let whole = bundle(true)?;
+        Ok((receive(&whole)?, whole.commit))
+    }
+}
+
 impl Git for RemoteGit {
     fn job_worktree(&self, repo: &str, job: i64, base: &str) -> Result<Worktree, PortError> {
         self.job_call(
@@ -130,6 +177,10 @@ impl Git for RemoteGit {
                 base: base.into(),
             },
         )
+    }
+
+    fn job_worktree_path(&self, repo: &str, job: i64) -> Result<std::path::PathBuf, PortError> {
+        self.job_call(job, JobGitCall::Path { repo: repo.into() })
     }
 
     fn push_job(
@@ -178,6 +229,30 @@ impl Git for RemoteGit {
         branch: Option<&str>,
         start: &Start,
     ) -> Result<Located, PortError> {
+        // A save the remote refused is on yardd's host only: the lane host
+        // is sent it first.
+        if let Start::Kept(commit) | Start::Commit(commit) = start
+            && self.home.keeps(repo, &format!("yard/{ticket}"), commit)?
+        {
+            let receive = |bundle: Option<String>| -> Result<bool, PortError> {
+                let repo = repo.to_string();
+                let commit = commit.clone();
+                self.call(
+                    ticket,
+                    GitCall::Receive {
+                        repo,
+                        commit,
+                        bundle,
+                    },
+                )
+            };
+            if !receive(None)? && !receive(Some(self.home.bundle_save(repo, ticket, commit)?))? {
+                return Err(failed(format!(
+                    "{} did not take the kept save {}",
+                    self.host, commit.0
+                )));
+            }
+        }
         let repo = repo.to_string();
         let recorded = recorded.clone();
         let branch = branch.map(str::to_string);
@@ -187,7 +262,7 @@ impl Git for RemoteGit {
                 repo,
                 recorded,
                 branch,
-                given_up: *start != Start::Wip,
+                given_up: !matches!(start, Start::Wip | Start::Kept(_)),
                 start: Some(start.clone()),
             },
         )
@@ -274,6 +349,18 @@ impl Git for RemoteGit {
 
     fn save_wip(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::SaveWip { worktree })
+    }
+
+    fn conflicts_with_main(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<bool, PortError> {
+        let commit = commit.clone();
+        self.in_worktree(worktree, |worktree| GitCall::ConflictsWithMain {
+            worktree,
+            commit,
+        })
     }
 
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError> {
@@ -758,18 +845,9 @@ impl Git for RemoteGit {
         commit: &CommitSha,
         branch: &str,
     ) -> Result<std::path::PathBuf, PortError> {
-        let bundle = |entire: bool| -> Result<Bundled, PortError> {
-            let call = GitCall::Bundle {
-                repo: repo.to_string(),
-                outgoing: Outgoing::Commit(commit.clone()),
-                whole: true,
-                entire,
-                kept: false,
-            };
-            let bundled: Option<Bundled> = self.call(ticket, call)?;
-            let bundled = bundled.ok_or_else(|| {
-                failed(format!("{ticket} has no worktree on {} to send", self.host))
-            })?;
+        let outgoing = Outgoing::Commit(commit.clone());
+        let bundle = |entire| {
+            let bundled = self.sent(repo, ticket, outgoing.clone(), entire)?;
             match bundled.commit == *commit {
                 true => Ok(bundled),
                 false => Err(failed(format!(
@@ -778,20 +856,24 @@ impl Git for RemoteGit {
                 ))),
             }
         };
-        let first = bundle(false)?;
-        if let Ok(clone) = self.home.receive_parked(repo, ticket, branch, &first) {
-            return Ok(clone);
-        }
-        // yardd's clone may be behind the base branch the bundle leaves out:
-        // fetch it and try the same bundle again, so the whole history, which
-        // a worker message may be too large to carry, comes last.
-        if self.home.refresh_base(repo).is_ok()
-            && let Ok(clone) = self.home.receive_parked(repo, ticket, branch, &first)
-        {
-            return Ok(clone);
-        }
-        self.home
-            .receive_parked(repo, ticket, branch, &bundle(true)?)
+        self.take_in(repo, bundle, |bundled| {
+            self.home.receive_parked(repo, ticket, branch, bundled)
+        })
+        .map(|(clone, _)| clone)
+    }
+
+    fn keep_refused_save(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        worktree: &Worktree,
+    ) -> Result<CommitSha, PortError> {
+        let bundle = |entire| self.sent(repo, ticket, Outgoing::Wip, entire);
+        self.take_in(repo, bundle, |bundled| {
+            self.home
+                .receive_kept(repo, ticket, &worktree.branch, bundled)
+        })
+        .map(|(_, commit)| commit)
     }
 
     fn delete_parked(

@@ -24,8 +24,9 @@ pub(super) fn github_status(store: &Store) -> Result<(Value, String), StoreError
         }
         for route in routes {
             text += &format!(
-                "\n  {} {}: {} requests in the last hour",
-                route.method, route.route, route.count
+                "\n  {}: {} requests in the last hour",
+                route.name(),
+                route.count
             );
         }
     }
@@ -55,6 +56,7 @@ mod tests {
                 ticket: None,
                 actor: None,
                 outcome: None,
+                caller: None,
             })
             .unwrap();
         let (value, text) = github_status(&store).unwrap();

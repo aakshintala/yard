@@ -80,11 +80,11 @@ pub enum Cause {
 
 impl Cause {
     /// The causes a review may give a finding.
-    pub const REVIEW: [Cause; 3] = [Cause::Implementation, Cause::SpecGap, Cause::TestGap];
+    pub(crate) const REVIEW: [Cause; 3] = [Cause::Implementation, Cause::SpecGap, Cause::TestGap];
     /// The causes a verify may change a finding's cause to in its `causes`.
     /// It gives `older` by listing the finding in `preexisting`, and
     /// `regression` to each finding it adds.
-    pub const VERIFY: [Cause; 4] = [
+    pub(crate) const VERIFY: [Cause; 4] = [
         Cause::Implementation,
         Cause::SpecGap,
         Cause::TestGap,
@@ -120,47 +120,47 @@ pub struct NewFindings<'a> {
 /// What a scoped verify answered, as [`Store::record_verify`] records it.
 #[derive(Debug, Clone, Copy)]
 pub struct Verdict<'a> {
-    pub commit: &'a CommitSha,
-    pub job: JobId,
+    pub(crate) commit: &'a CommitSha,
+    pub(crate) job: JobId,
     /// The findings the verify was sent: those it leaves out of `open` close.
-    pub sent: &'a [FindingId],
-    pub open: &'a [FindingId],
+    pub(crate) sent: &'a [FindingId],
+    pub(crate) open: &'a [FindingId],
     /// Of `open`, those held for surveyor.
-    pub surveyor: &'a [FindingId],
+    pub(crate) surveyor: &'a [FindingId],
     /// New P1 findings on lines the fix diff added or changed: each takes
     /// the cause `regression`.
-    pub new: &'a [String],
+    pub(crate) new: &'a [String],
     /// The places in `new` of those marked `blocks_main` (t-683).
-    pub blocks_main: &'a [usize],
+    pub(crate) blocks_main: &'a [usize],
     /// Findings about behaviour this change did not introduce: each closes,
     /// takes the cause `older` and gets a ticket of its own.
-    pub preexisting: &'a [(FindingId, NewTicket)],
+    pub(crate) preexisting: &'a [(FindingId, NewTicket)],
     /// Findings whose cause the verify changed, with the new cause.
-    pub causes: &'a [(FindingId, Cause)],
+    pub(crate) causes: &'a [(FindingId, Cause)],
     /// Defects the verify saw in code the fix did not touch: each is filed
     /// as a ticket, once per text across every record.
-    pub elsewhere: &'a [(String, NewTicket)],
+    pub(crate) elsewhere: &'a [(String, NewTicket)],
     /// Defects the verify saw outside the fix diff, on lines the ticket's
     /// branch adds or changes: each is a new open finding with the cause
     /// `branch` (t-1034).
-    pub branch: &'a [String],
+    pub(crate) branch: &'a [String],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Finding {
     pub id: FindingId,
-    pub review: ReviewId,
+    pub(crate) review: ReviewId,
     pub body: String,
     pub state: FindingState,
     /// NULL in the store reads as [`Cause::Implementation`].
     pub cause: Cause,
     /// The reviewer said the change does not fix its repo's red main.
-    pub blocks_main: bool,
+    pub(crate) blocks_main: bool,
     /// Its review's brief did not ask about red main, so `blocks_main` was
     /// never assessed: it is not deferred for a red main.
-    pub unasked: bool,
+    pub(crate) unasked: bool,
     /// The follow-up ticket a deferred finding was filed as.
-    pub follow_up: Option<TicketId>,
+    pub(crate) follow_up: Option<TicketId>,
 }
 
 /// The cause in column `index`: NULL reads as [`Cause::Implementation`].
@@ -177,7 +177,8 @@ impl Store {
     /// and the event `event` builds from their ids: one transaction under the
     /// claim, so the record never shows a review without its findings or
     /// findings without their review. A review with no findings approves.
-    pub fn record_review(
+    #[cfg(test)]
+    pub(crate) fn record_review(
         &self,
         held: Held<'_>,
         kind: ReviewKind,
@@ -196,7 +197,7 @@ impl Store {
     /// [`FindingState::Noted`], never open. `findings` are the blocking ones,
     /// and only their ids reach `event`.
     #[allow(clippy::too_many_arguments)]
-    pub fn record_review_marked(
+    pub(crate) fn record_review_marked(
         &self,
         held: Held<'_>,
         kind: ReviewKind,
@@ -290,7 +291,7 @@ impl Store {
 
     /// How many of the ticket's findings are open and how many are not,
     /// across every round. Notes are neither: they are never resolved.
-    pub fn finding_counts(&self, ticket: TicketId) -> Result<(i64, i64), StoreError> {
+    pub(crate) fn finding_counts(&self, ticket: TicketId) -> Result<(i64, i64), StoreError> {
         let (open, noted) = (text(&FindingState::Open)?, text(&FindingState::Noted)?);
         Ok(self.conn.query_row(
             "SELECT COALESCE(SUM(state = ?2), 0), COALESCE(SUM(state != ?2), 0)
@@ -303,7 +304,7 @@ impl Store {
 
     /// The findings named by `ids` that belong to the ticket, open or closed,
     /// oldest first.
-    pub fn findings_named(
+    pub(crate) fn findings_named(
         &self,
         ticket: TicketId,
         ids: &[FindingId],
@@ -354,7 +355,7 @@ impl Store {
     /// filed yet, appending `sighting.filed`; and append the event `event`
     /// builds from the open ids (new ones last), the surveyor ids, every
     /// cause this verify set, and the still-open ids not sent to it.
-    pub fn record_verify(
+    pub(crate) fn record_verify(
         &self,
         held: Held<'_>,
         verdict: Verdict<'_>,
@@ -562,7 +563,7 @@ impl Store {
     /// [`FindingState::Deferred`] naming it, and append `finding.deferred`
     /// {`finding`, `ticket`} (order.md, Amendment 2026-12-12). A finding no
     /// longer open is skipped. Returns the tickets created.
-    pub fn defer_findings(
+    pub(crate) fn defer_findings(
         &self,
         held: Held<'_>,
         deferred: &[(FindingId, NewTicket)],
@@ -625,7 +626,7 @@ impl Store {
     /// the stop again, so a stop the settle does not lift stays the last
     /// record, or `unparked`, which releases one it does. A finding not open
     /// on the ticket fails with [`StoreError::NotOpen`], writing nothing.
-    pub fn settle_findings_with_ruling(
+    pub(crate) fn settle_findings_with_ruling(
         &self,
         ticket: TicketId,
         findings: &[FindingId],

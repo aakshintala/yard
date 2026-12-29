@@ -17,10 +17,10 @@ use crate::memory::NOW_LIMIT_MB;
 use crate::types::Timestamp;
 
 /// How long a sample is kept.
-pub const YARDD_SAMPLE_DAYS: i64 = 28;
+pub(crate) const YARDD_SAMPLE_DAYS: i64 = 28;
 
 /// The samples in a row that open a condition, and that close it.
-pub const YARDD_STREAK: usize = 6;
+pub(crate) const YARDD_STREAK: usize = 6;
 
 /// A run's memory samples count, to open or to close, from this long after it
 /// started:
@@ -30,14 +30,14 @@ const SETTLE_MS: i64 = 3_600_000;
 /// One sample. A figure is `None` when it could not be read; `cpu_percent`
 /// also for a run's first sample.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct YarddSample {
-    pub at: Timestamp,
+pub(crate) struct YarddSample {
+    pub(crate) at: Timestamp,
     /// When the run of `yardd` that took it started.
-    pub run_started: Timestamp,
-    pub now_bytes: Option<u64>,
-    pub peak_bytes: Option<u64>,
+    pub(crate) run_started: Timestamp,
+    pub(crate) now_bytes: Option<u64>,
+    pub(crate) peak_bytes: Option<u64>,
     /// Percent of one core since the run's sample before; may pass 100.
-    pub cpu_percent: Option<f64>,
+    pub(crate) cpu_percent: Option<f64>,
 }
 
 /// One of the two limits and the column it reads.
@@ -67,7 +67,7 @@ const WATCHED: [Watched; 2] = [
 impl Store {
     /// Keep `sample`, delete those older than [`YARDD_SAMPLE_DAYS`], and open
     /// or close each condition by the samples now kept, in one transaction.
-    pub fn note_yardd_sample(&self, sample: &YarddSample) -> Result<(), StoreError> {
+    pub(crate) fn note_yardd_sample(&self, sample: &YarddSample) -> Result<(), StoreError> {
         let bytes = |figure: Option<u64>| figure.and_then(|n| i64::try_from(n).ok());
         self.joined(|| {
             self.conn.execute(
@@ -138,7 +138,7 @@ impl Store {
     }
 
     /// The samples taken at or after `since`, oldest first.
-    pub fn yardd_samples(&self, since: Timestamp) -> Result<Vec<YarddSample>, StoreError> {
+    pub(crate) fn yardd_samples(&self, since: Timestamp) -> Result<Vec<YarddSample>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT at, run_started, now_bytes, peak_bytes, cpu_percent FROM yardd_samples
              WHERE at >= ?1 ORDER BY at, id",
@@ -163,7 +163,7 @@ impl Store {
 
     /// The CPU share of the newest sample: `None` with no sample, or when it
     /// has none.
-    pub fn latest_yardd_cpu_percent(&self) -> Result<Option<f64>, StoreError> {
+    pub(crate) fn latest_yardd_cpu_percent(&self) -> Result<Option<f64>, StoreError> {
         let latest: Option<Option<f64>> = self
             .conn
             .query_row(

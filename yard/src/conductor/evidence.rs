@@ -14,7 +14,7 @@ use crate::types::FindingId;
 /// What became of evidence yard did not keep as given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Case {
+pub(crate) enum Case {
     /// The finding had more than one block: the last was kept. Only a fix
     /// from before forms gives this.
     Repeated,
@@ -29,7 +29,7 @@ pub enum Case {
 
 impl Case {
     /// The note as the verify is shown it.
-    pub fn says(self) -> &'static str {
+    pub(crate) fn says(self) -> &'static str {
         match self {
             Case::Repeated => "the fix gave more than one EVIDENCE block; the last is shown",
             Case::NotSent => {
@@ -44,6 +44,6 @@ impl Case {
 /// A note on one finding's evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
-    pub finding: FindingId,
-    pub case: Case,
+    pub(crate) finding: FindingId,
+    pub(crate) case: Case,
 }

@@ -965,6 +965,7 @@ fn with_main_red_an_unplaced_fix_goes_before_a_placed_urgent_ticket() {
     world.lanes.green.store(false, Ordering::SeqCst);
     world.store.record_main("example/widgets", true).unwrap();
     world.clock.advance(WAIT);
+    world.observe_main(true);
     assert_eq!(world.tick(), [fix]);
 }
 

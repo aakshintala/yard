@@ -27,14 +27,14 @@ mod place;
 
 /// The kind of a shelf item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShelfKind {
+pub(crate) enum ShelfKind {
     File,
     Ticket,
     Link,
 }
 
 impl ShelfKind {
-    pub fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             ShelfKind::File => "file",
             ShelfKind::Ticket => "ticket",
@@ -55,7 +55,7 @@ impl ShelfKind {
 /// The shelf a read or a put names. `From<Option<&str>>` reads a slug as
 /// that channel's and `None` as General.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShelfPlace<'a> {
+pub(crate) enum ShelfPlace<'a> {
     General,
     /// A channel or piece of work, by slug.
     Work(&'a str),
@@ -82,7 +82,7 @@ impl<'a> From<Option<&'a str>> for ShelfPlace<'a> {
 
 /// What `yard shelf put` and `POST /api/works/{slug}/shelf` put on a shelf.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ShelfPut {
+pub(crate) enum ShelfPut {
     /// A ticket, as written: `t-<n>`.
     Ticket(String),
     /// A link: an http or https URL and its title.
@@ -107,27 +107,27 @@ fn web_url(url: &str) -> bool {
 
 /// One row of `shelf_items`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShelfItem {
-    pub id: i64,
+pub(crate) struct ShelfItem {
+    pub(crate) id: i64,
     /// The channel's slug; `None` for General and a Direct shelf.
-    pub work: Option<String>,
+    pub(crate) work: Option<String>,
     /// The role whose Direct shelf holds it; `None` for General and a
     /// channel's shelf.
-    pub direct: Option<String>,
-    pub kind: ShelfKind,
+    pub(crate) direct: Option<String>,
+    pub(crate) kind: ShelfKind,
     /// The file id, the ticket id (`t-<n>`) or the URL.
-    pub reference: String,
-    pub title: String,
-    pub by: String,
-    pub at: Timestamp,
+    pub(crate) reference: String,
+    pub(crate) title: String,
+    pub(crate) by: String,
+    pub(crate) at: Timestamp,
     /// The root of the thread it came from.
-    pub topic: Option<i64>,
-    pub pinned_by: Option<String>,
-    pub pinned_at: Option<Timestamp>,
+    pub(crate) topic: Option<i64>,
+    pub(crate) pinned_by: Option<String>,
+    pub(crate) pinned_at: Option<Timestamp>,
 }
 
 /// A shelf as a row names it, `(work, direct)`: both `None` for General.
-pub type ShelfColumns = (Option<String>, Option<String>);
+pub(crate) type ShelfColumns = (Option<String>, Option<String>);
 
 const COLUMNS: &str = "id, work, kind, ref, title, by, at, topic, pinned_by, pinned_at, direct";
 
@@ -240,7 +240,7 @@ impl Store {
     }
 
     /// Every item on the shelf `place`, oldest first.
-    pub fn shelf<'a>(
+    pub(crate) fn shelf<'a>(
         &self,
         place: impl Into<ShelfPlace<'a>>,
     ) -> Result<Vec<ShelfItem>, StoreError> {
@@ -254,7 +254,7 @@ impl Store {
     }
 
     /// The items that came from the thread of root `root`, oldest first.
-    pub fn shelf_of_topic(&self, root: i64) -> Result<Vec<ShelfItem>, StoreError> {
+    pub(crate) fn shelf_of_topic(&self, root: i64) -> Result<Vec<ShelfItem>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM shelf_items
              WHERE topic = ?1 OR topic IN (SELECT id FROM posts WHERE topic = ?1)
@@ -265,7 +265,10 @@ impl Store {
     }
 
     /// The shelves that hold `ticket`, in the order it was put on them.
-    pub fn shelves_of_ticket(&self, ticket: TicketId) -> Result<Vec<ShelfColumns>, StoreError> {
+    pub(crate) fn shelves_of_ticket(
+        &self,
+        ticket: TicketId,
+    ) -> Result<Vec<ShelfColumns>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT work, direct FROM shelf_items WHERE kind = 'ticket' AND ref = ?1
              ORDER BY at, id",
@@ -276,7 +279,7 @@ impl Store {
     }
 
     /// The item `id`; `Shelf` `missing` when no shelf holds it.
-    pub fn shelf_item(&self, id: i64) -> Result<ShelfItem, StoreError> {
+    pub(crate) fn shelf_item(&self, id: i64) -> Result<ShelfItem, StoreError> {
         self.conn
             .query_row(
                 &format!("SELECT {COLUMNS} FROM shelf_items WHERE id = ?1"),
@@ -294,7 +297,7 @@ impl Store {
     /// hold or a URL that is not http or https; `title` for a link with a
     /// blank title; `duplicate` for a ticket or URL already on that shelf.
     /// A ticket row takes the ticket's title.
-    pub fn put_on_shelf<'a>(
+    pub(crate) fn put_on_shelf<'a>(
         &self,
         place: impl Into<ShelfPlace<'a>>,
         put: &ShelfPut,
@@ -365,7 +368,12 @@ impl Store {
     /// Pin item `id` as `by`, or unpin it. Pinning a pinned item keeps its
     /// first `pinned_by` and `pinned_at`; unpinning an unpinned one changes
     /// nothing. `Shelf` `missing` for an id no shelf holds.
-    pub fn pin_shelf_item(&self, id: i64, pinned: bool, by: &str) -> Result<ShelfItem, StoreError> {
+    pub(crate) fn pin_shelf_item(
+        &self,
+        id: i64,
+        pinned: bool,
+        by: &str,
+    ) -> Result<ShelfItem, StoreError> {
         // Guarded updates: a first pin is never overwritten by a racing one.
         match pinned {
             true => self.conn.execute(
@@ -384,7 +392,7 @@ impl Store {
 
     /// Take item `id` off its shelf; the row it was. A file stays on its
     /// post. `Shelf` `missing` for an id no shelf holds.
-    pub fn remove_shelf_item(&self, id: i64) -> Result<ShelfItem, StoreError> {
+    pub(crate) fn remove_shelf_item(&self, id: i64) -> Result<ShelfItem, StoreError> {
         let item = self.shelf_item(id)?;
         let gone = self
             .conn

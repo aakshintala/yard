@@ -13,9 +13,9 @@ recent "" 0 145 300 36 bg=#000000 ink=#e0e0e0 label="Recent"
 - "Channels" 0 181 300 32 bg=#000000 ink=#c0c0c0
 - "General" 48 221 221 20 bg=#000000 ink=#e0e0e0
 - "1" 279 225 5 12 bg=#000000 ink=#e0e0e0
-- "Identities" 48 257 221 20 bg=#000000 ink=#e0e0e0
+- "Eval" 48 257 221 20 bg=#000000 ink=#e0e0e0
 - "1" 279 261 5 12 bg=#000000 ink=#e0e0e0
-- "Eval" 48 293 221 20 bg=#000000 ink=#e0e0e0
+- "Identities" 48 293 221 20 bg=#000000 ink=#e0e0e0
 - "1" 279 297 5 12 bg=#000000 ink=#e0e0e0
 - "Fiber cutover" 48 329 236 20 bg=#000000 ink=#e0e0e0
 - "Release notes" 48 365 236 20 bg=#000000 ink=#e0e0e0
@@ -51,25 +51,25 @@ inbox-counts "" 369 52 111 21 bg=#000000 ink=#c0c0c0
 inbox-unread "Unread" 300 181 70 12 bg=#000000 ink=#c0c0c0
 inbox-mark-all-read "" 1078 175 105 24 bg=#000000 ink=#e0e0e0 label="Mark all read"
 - "Mark all read" 1090 177 81 20 bg=#000000 ink=#e0e0e0
-unread-50 "" 300 199 891 80 bg=#000000 ink=#e0e0e0 label="Socket test fails on the box only"
-- "Surveyor" 362 211 56 20 bg=#000000 ink=#e0e0e0
-- "in #console" 422 211 687 20 bg=#000000 ink=#e0e0e0
-- "2 Dec 13:43" 1113 211 62 20 bg=#000000 ink=#c0c0c0
-- "Found it: the runner keeps /run between jobs." 362 233 813 20 bg=#000000 ink=#e0e0e0
-- "Replying to: Socket test fails on the box only" 362 255 813 12 bg=#000000 ink=#e0e0e0
-- "Switchyard" 362 292 69 20 bg=#000000 ink=#e0e0e0
-- "in General" 435 292 674 20 bg=#000000 ink=#e0e0e0
-- "2 Dec 13:26" 1114 292 62 20 bg=#000000 ink=#c0c0c0
-- "The queue runs on the box from tonight." 362 314 813 20 bg=#000000 ink=#e0e0e0
-- "Replying to: Moving the merge queue to the box" 362 336 813 12 bg=#000000 ink=#e0e0e0
-mark-owner "" 316 373 36 36 bg=#404040 ink=#e0e0e0
-- "Y" 330 385 8 12 bg=#404040 ink=#e0e0e0
-- "You" 362 373 24 20 bg=#000000 ink=#e0e0e0
-- "Direct" 390 373 722 20 bg=#000000 ink=#e0e0e0
-- "2 Dec 13:10" 1116 373 59 20 bg=#000000 ink=#c0c0c0
-- "Only for the signed writes." 362 395 813 20 bg=#000000 ink=#e0e0e0
-- "Replying to: Touch ID on every answer" 362 417 813 12 bg=#000000 ink=#e0e0e0
-- "Design" 362 454 43 20 bg=#000000 ink=#e0e0e0
-- "Direct" 409 454 701 20 bg=#000000 ink=#e0e0e0
-- "2 Dec 12:53" 1114 454 61 20 bg=#000000 ink=#c0c0c0
-- "Filed t-1166: the Inbox row." 362 476 813 20 bg=#000000 ink=#e0e0e0
+unread-50 "" 300 199 891 100 bg=#000000 ink=#e0e0e0 label="Socket test fails on the box only"
+- "Surveyor" 362 217 56 20 bg=#000000 ink=#e0e0e0
+- "in #console" 422 222 687 12 bg=#000000 ink=#e0e0e0
+- "2 Dec 13:43" 1113 222 62 12 bg=#000000 ink=#c0c0c0
+- "Found it: the runner keeps /run between jobs." 362 243 813 20 bg=#000000 ink=#e0e0e0
+- "Replying to: Socket test fails on the box only" 362 269 813 12 bg=#000000 ink=#e0e0e0
+- "Switchyard" 362 318 69 20 bg=#000000 ink=#e0e0e0
+- "in General" 435 323 674 12 bg=#000000 ink=#e0e0e0
+- "2 Dec 13:26" 1114 323 62 12 bg=#000000 ink=#c0c0c0
+- "The queue runs on the box from tonight." 362 344 813 20 bg=#000000 ink=#e0e0e0
+- "Replying to: Moving the merge queue to the box" 362 370 813 12 bg=#000000 ink=#e0e0e0
+mark-owner "" 316 419 36 36 bg=#404040 ink=#e0e0e0
+- "Y" 330 431 8 12 bg=#404040 ink=#e0e0e0
+- "You" 362 419 24 20 bg=#000000 ink=#e0e0e0
+- "Direct" 390 424 722 12 bg=#000000 ink=#e0e0e0
+- "2 Dec 13:10" 1116 424 59 12 bg=#000000 ink=#c0c0c0
+- "Only for the signed writes." 362 445 813 20 bg=#000000 ink=#e0e0e0
+- "Replying to: Touch ID on every answer" 362 471 813 12 bg=#000000 ink=#e0e0e0
+- "Design" 362 520 43 20 bg=#000000 ink=#e0e0e0
+- "Direct" 409 525 701 12 bg=#000000 ink=#e0e0e0
+- "2 Dec 12:53" 1114 525 61 12 bg=#000000 ink=#c0c0c0
+- "Filed t-1166: the Inbox row." 362 546 813 20 bg=#000000 ink=#e0e0e0

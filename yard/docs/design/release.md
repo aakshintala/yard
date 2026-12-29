@@ -2,6 +2,8 @@
 
 Status: design, 2026-12-25 (t-1995). Nothing here is built. Written against `4d13419f8`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
+Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The unbuilt release design is not planned. The rule that no record is lost when an update is undone remains wanted (t-2055).
+
 This page says how a release is numbered, what it must pass before it is published, how an update keeps a person's data, and which guides 1.0 comes with. How the archives are made and fetched is setup.md section 1 and worker.md section 9a. Section 7 lists the tickets.
 
 Two kinds of install differ throughout:
