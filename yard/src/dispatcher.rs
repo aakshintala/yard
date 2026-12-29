@@ -620,6 +620,11 @@ impl Dispatcher {
             // here, so a restart's holds go at the first tick (t-848).
             self.shared.slots(host).sweep_holds();
         }
+        // A check that ended gives its build slot back though no pass of its
+        // ticket reads it yet (t-2753).
+        if let Err(error) = self.lanes.free_ended_checks(&self.shared) {
+            eprintln!("yardd: freeing the slots of ended checks: {error}");
+        }
         // A build directory set aside at a deadline goes once its survivors
         // have (D-848-1).
         for dir in crate::ports::job_runner::slots::sweep_set_aside(&self.config.worktrees) {
