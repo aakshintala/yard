@@ -10,8 +10,9 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-// The sidebar and General channel come from separate showcase reads.
-const HOME = ["Orchard", "No threads yet"];
+// The sidebar and General channel come from separate showcase reads. The channel draws each
+// thread's opening text, not its title, so that opening text proves General's read landed.
+const HOME = ["Orchard", "Each channel starts with one ticket now. This room holds the news for all three."];
 const DRAW_MS = 60_000;
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm" };
 
