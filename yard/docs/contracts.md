@@ -21,8 +21,15 @@ stay in `ticket_state::step`, and merge measurement stays in
 `ticket_state::measure`; only their passive records move down. Existing
 `ticket_state` and conductor paths re-export the same payload definitions;
 event names, defaults, serialized histories and decode errors are unchanged.
-Redaction and the live token cache remain a separate slice of the store split;
-this move does not change token handling or enforcement.
+The redaction core (`values::redact`) and shared secret remover/log rules
+(`values::secret_removal`) also live below storage and the adapter. Their inputs
+are explicit values; config/key-file loading and GitHub write wrappers remain
+upstairs, with compatibility re-exports. `values::tokens::TokenCache` owns shared
+live token holdings and an opaque adapter-state attachment; HTTP/workflow cache
+state stays in the adapter's specialization. Storage keeps only `LiveTokens`,
+a shared view that sees tokens minted after the store was opened. Every writer
+still redacts at the final store write boundary; token binding, refusal rules,
+expiry and masking behaviour do not change.
 See [store-crate.md](design/store-crate.md).
 
 ## Rental port

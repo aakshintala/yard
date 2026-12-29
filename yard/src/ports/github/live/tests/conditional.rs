@@ -148,7 +148,7 @@ fn paged_304_keeps_last_page_and_unknown_304_is_an_error() {
 #[test]
 fn lru_is_bounded_and_retiring_a_token_drops_its_answers() {
     let cache = TokenCache::default();
-    let mut caches = cache.0.caches.lock().unwrap();
+    let mut caches = cache.state.caches.lock().unwrap();
     let body = "x".repeat(700_000);
     let answer = Answer {
         status: 200,
@@ -171,6 +171,7 @@ fn lru_is_bounded_and_retiring_a_token_drops_its_answers() {
         .put("one", "huge", Some("big".into()), &huge);
     assert!(caches.responses.get("one", "huge").is_none());
     caches.retire(
+        &mut cache.holdings.lock(),
         Token {
             value: "one".into(),
             renew_at: Timestamp(1),

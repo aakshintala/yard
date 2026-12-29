@@ -414,7 +414,7 @@ pub struct Store {
     keep_hosts: std::cell::Cell<bool>,
     /// What the redactor has replaced since [`Store::take_masks`] was last
     /// called: `yard post` tells its sender (t-1896).
-    masks: std::cell::Cell<crate::ports::github::redact::Masks>,
+    masks: std::cell::Cell<crate::values::redact::Masks>,
     /// Whether the post being written is not recorded as Direct
     /// ([`Store::outside_standing`]).
     no_standing: std::cell::Cell<bool>,
@@ -456,11 +456,11 @@ pub struct Store {
     /// The redactor every board post's body and headline go through on
     /// write (descriptions.md, section 4): from config in `yardd` and the
     /// CLI; a store opened without it redacts nothing.
-    redactor: Option<crate::ports::github::redact::Known>,
+    redactor: Option<crate::values::redact::Known>,
     /// The GitHub tokens yardd holds now, which the redactor removes too:
     /// set where yardd writes a post for a caller that may have asked
     /// for one.
-    held: Option<crate::ports::github::live::TokenCache>,
+    held: Option<crate::values::tokens::LiveTokens>,
     /// The hosts whose claims (`run@<host>`) take only tickets marked for
     /// them whose text came from inside the team (identities.md section 3).
     /// [`Store::claim`] holds a claim to it inside its transaction. Empty
@@ -626,7 +626,7 @@ impl Store {
             .with_chief(config.chief())
             .with_environment_hints(config)
             .with_forms(config)
-            .with_redactor(crate::ports::github::redact::Known::from_config(config))
+            .with_redactor(crate::values::redact::Known::from_config(config))
             .with_tools_repo(config.tools.as_ref().map(|tools| tools.repo.clone()))
             .with_quota(config.quota.clone())
             .with_once_days(config.owner.once_days)
