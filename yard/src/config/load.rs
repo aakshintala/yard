@@ -1209,6 +1209,9 @@ impl Config {
                 serde::de::Error::custom(format!("[session_log] remove {pattern:?}: {error}"))
             })?;
         }
+        if config.started_limit == Some(0) {
+            return Err(serde::de::Error::custom("started_limit must be at least 1"));
+        }
         if !(MIN_MERGE_LOCK_LEASE_SECS..=600).contains(&config.merge_lock_lease_secs) {
             return Err(serde::de::Error::custom(format!(
                 "merge_lock_lease_secs is {}: it is from {MIN_MERGE_LOCK_LEASE_SECS} to 600",
