@@ -91,6 +91,7 @@ mod main_fix;
 mod main_read;
 mod moves;
 mod own_samples;
+mod own_work;
 mod passes;
 mod progress;
 #[cfg(test)]

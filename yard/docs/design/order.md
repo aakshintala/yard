@@ -83,6 +83,12 @@ A host that takes unmarked work (`only_marked = false`) serves its marked ticket
 - With no marked ticket waiting, unmarked work fills H as before.
 - A ticket passed over for this waits `outranked` with key `marked` for a lane or job slot, and a build waits `build_slot` with cause `marked` (worker.md section 6b).
 
+### Ordinary work on a host with work of its own
+
+On a host named by any repo's `host_checks`, or whose kind any repo's `host_for_label` names, an ordinary ticket is one neither marked for that host nor labelled for its kind. While the host has work of its own of at least the ordinary ticket's effective priority, do not place the ordinary ticket there or move it there after a lane, job or build-slot wait. An effective-urgent ticket and a red main's fix are exempt. A ticket already placed there is unchanged.
+
+Work of its own means a ticket marked or labelled for it that is ready, waiting for a lane, job slot or build slot there, or running a job or check there; or a host check running there or waiting for a build slot there. A parked, held, blocked, CI-waiting or merge-waiting ticket does not count. A ticket kept off the host with no other host free says so in its wait detail. With no such work, ordinary tickets use its lanes and build slots as before; no build slot is kept empty by this rule. Other hosts are unchanged.
+
 ### A share of lanes for some milestones
 
 Milestone rank alone would leave every other milestone waiting while the top ones have ready tickets. So a repo can name a set of milestones and a share of its lanes for them, and neither side can stop the other. Two operating settings, changed with `yard set` by the role that owns the repo (or admin or the owner) and read at the next tick, with no release or restart (settings.md): `repos.<name>.share_milestones`, the names (for yard, `app` and `upkeep`), and `repos.<name>.share_percent`, 0 to 90 (for yard, 25). With no name, or 0, the order is as above.

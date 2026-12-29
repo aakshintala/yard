@@ -520,6 +520,7 @@ pub fn placement(
     // The best of the hosts of a kind the rule spares for labelled tickets.
     let mut spared: Option<(i64, String)> = None;
     let mut barred = false;
+    let mut own_work = Vec::new();
     // The best of the hosts past a guard, which are offered no ticket.
     let mut guarded: Option<(i64, String, Limit, String)> = None;
     // A connected worker that has sent no reading of its host yet.
@@ -545,6 +546,12 @@ pub fn placement(
         }
         if mark_bars(config, shared, ticket, host, false).is_some() {
             barred = true;
+            continue;
+        }
+        if placed_on.as_deref() != Some(host)
+            && super::own_work::has_own_work(store, config, shared, ticket, host)?
+        {
+            own_work.push(host.clone());
             continue;
         }
         match unfit(host) {
@@ -612,6 +619,9 @@ pub fn placement(
             .is_none_or(|(most, _)| *most < 2 && *score > *most)
     {
         best = spared;
+    }
+    if !own_work.is_empty() && best.as_ref().is_none_or(|(score, _)| *score <= 0) {
+        return Ok(Err(Unplaced::OwnWork { hosts: own_work }));
     }
     let guarded_any = guarded.is_some();
     // A host past a guard that would have taken the ticket, where no other
