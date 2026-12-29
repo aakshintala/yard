@@ -2,7 +2,7 @@
 //! a park before round 3, one round per unpark and none past round 4.
 
 use super::*;
-use crate::conductor::rounds::{Limit, PAST_MAX_ROUND};
+use crate::ticket_state::rounds::{Limit, PAST_MAX_ROUND};
 
 /// The default pipeline with its fix node's limit `limit`.
 fn with_fix_limit(limit: Limit) -> Shape {

@@ -14,6 +14,9 @@ use crate::worker::protocol::Message;
 
 const LABEL: &str = "area:app";
 
+#[path = "own_work.rs"]
+mod own_work;
+
 /// Each pass ends `Done`.
 struct Idle;
 
@@ -299,7 +302,17 @@ fn a_lane_wait_move_spares_the_mac_for_an_unlabelled_ticket() {
     rig.fill("rh3");
     let plan = dispatcher.plan().unwrap();
     let to = dispatcher.move_target(&plain, "rh2", &plan).unwrap();
-    assert_eq!(to.as_deref(), Some("mac"), "the Mac when no other has one");
+    assert_eq!(
+        to, None,
+        "the ready labelled ticket keeps the Mac for its own work"
+    );
+    rig.store.label(labelled.id, LABEL, true).unwrap();
+    let to = dispatcher.move_target(&plain, "rh2", &plan).unwrap();
+    assert_eq!(
+        to.as_deref(),
+        Some("mac"),
+        "the Mac when it has no work of its own"
+    );
 }
 
 /// A ticket already placed on a Linux host, whose labels now need the Mac

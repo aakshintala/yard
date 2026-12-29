@@ -119,6 +119,7 @@ impl Conductor<'_> {
             .flatten()
             .filter_map(|file| file.as_str().map(str::to_owned))
             .collect();
+        let files = self.repair_marker_paths(worktree, &merge, &files)?;
         self.git.reset_keep(worktree, &saved)?;
         if !self.git.conflict_markers(worktree, &files)?.is_empty() {
             self.git.reset_keep(worktree, head)?;

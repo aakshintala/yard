@@ -19,7 +19,7 @@ use super::event::{Event, default_review_node};
 use super::position::{CheckFailed, Facts, PlacedReview, Shape};
 use super::rounds::Limit;
 use super::step::{ParkReason, Step};
-use crate::store::ReviewKind;
+use crate::ticket_state::values::ReviewKind;
 use crate::types::TicketId;
 
 /// The pipeline node of the second review for named paths.
@@ -176,7 +176,7 @@ impl When {
     fn runs(self, shape: Shape) -> bool {
         match self {
             When::Diagnoses => shape.diagnoses(),
-            When::Bug => shape.kind == crate::store::TicketKind::Bug,
+            When::Bug => shape.kind == crate::ticket_state::values::TicketKind::Bug,
             When::Label(label) => shape.labels.carries(label),
             // The walk decides it from the facts, which a shape lacks.
             When::SecondReview => true,
@@ -298,7 +298,7 @@ pub struct Node {
 }
 
 impl Node {
-    pub(super) fn new(name: &str, kind: NodeType, edges: &[(&str, &str)]) -> Node {
+    pub(crate) fn new(name: &str, kind: NodeType, edges: &[(&str, &str)]) -> Node {
         Node {
             name: name.to_string(),
             kind,
@@ -1381,10 +1381,9 @@ impl Pipeline {
             ));
         };
         let head = &due.head;
-        let approved = facts
-            .approvals
-            .iter()
-            .find(|(role, at)| (*role == due.role || role == crate::store::ADMIN) && at == head);
+        let approved = facts.approvals.iter().find(|(role, at)| {
+            (*role == due.role || role == crate::ticket_state::values::ADMIN) && at == head
+        });
         Some(match approved {
             Some((role, _)) => format!(
                 "{role} has approved {ticket} at {head}, and that approval stands in for the {node}"
@@ -1720,7 +1719,7 @@ mod tests {
         let node = pipeline.node(node).unwrap();
         match pipeline.state(
             node,
-            Shape::from(crate::store::TicketKind::Task),
+            Shape::from(crate::ticket_state::values::TicketKind::Task),
             facts,
             u32::from(again) + 1,
         ) {
@@ -1843,7 +1842,7 @@ mod tests {
     #[test]
     fn an_answer_s_node_runs_even_when_its_condition_or_the_edges_skip_it() {
         let pipeline = Pipeline::default_pipeline();
-        let task = Shape::from(crate::store::TicketKind::Task);
+        let task = Shape::from(crate::ticket_state::values::TicketKind::Task);
         let mut facts = facts_with_a_behaviour_finding();
         facts.worktree = Some(crate::ports::git::Worktree {
             path: "w".into(),

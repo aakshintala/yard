@@ -1,0 +1,1 @@
+The owner changed the model or effort for this thread, and a following run takes this message: do not answer or act on it and start nothing new; finish or leave the step in hand, and end, saying what is done and what is half done.

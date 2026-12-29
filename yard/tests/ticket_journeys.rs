@@ -23,7 +23,9 @@ fn command(yard: &Yard, args: &[&str]) -> String {
 
 fn configured(name: &str) -> Yard {
     Yard::new(name, 1, |text| {
-        text.replace(
+        // These journeys act on newly filed tickets, not on dispatched jobs.
+        assert!(text.contains("lanes = 2\n"));
+        text.replace("lanes = 2\n", "lanes = 0\n").replace(
             "[repos]\n\n",
             "[repos.\"example/widgets\"]\nbase_branch = \"main\"\nrole = \"flywheel\"\ncheck = \"true\"\n\n",
         )

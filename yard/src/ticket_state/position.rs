@@ -9,11 +9,11 @@ use super::event::Event;
 use super::pipeline::{Brief, NodeType, Pipeline};
 use super::rounds::{Limit, Rounds};
 use super::step::{ParkReason, ParkReport, Step, Wait};
+use super::values::TicketKind;
 use crate::config::Limits;
 use crate::ports::github::{
     Check, CheckState, Mergeable, PrRead, PrSnapshot, PrState, PrWait, RunAttempt,
 };
-use crate::store::{Ticket, TicketKind};
 use crate::types::{CommitSha, FindingId};
 
 mod facts;
@@ -89,19 +89,6 @@ impl From<TicketKind> for Shape {
             diagnose_first: false,
             rounds_before: 0,
             labels: super::pipeline::Labels::default(),
-            pipeline: Pipeline::default_pipeline(),
-            limits: Limits::DEFAULT,
-        }
-    }
-}
-
-impl From<&Ticket> for Shape {
-    fn from(ticket: &Ticket) -> Shape {
-        Shape {
-            kind: ticket.kind,
-            diagnose_first: ticket.diagnose_first,
-            rounds_before: ticket.rounds_before,
-            labels: super::pipeline::Labels::of(&ticket.labels),
             pipeline: Pipeline::default_pipeline(),
             limits: Limits::DEFAULT,
         }
@@ -445,7 +432,7 @@ fn plan_review_seen(facts: &Facts) -> String {
 /// The first step the record does not show as done: the walk of the default
 /// pipeline. Check, push and wait-CI are keyed on the head commit, so each
 /// new commit goes through them again.
-pub(super) fn next_step(shape: Shape, facts: &Facts) -> Step {
+pub(crate) fn next_step(shape: Shape, facts: &Facts) -> Step {
     shape.pipeline.walk(shape, facts)
 }
 
@@ -564,7 +551,7 @@ fn judge_checks(step: Step, facts: &Facts, snapshot: &PrSnapshot) -> Position {
 /// been rerun, and whether any is a rerun's old attempt still showing or a
 /// run cancelled for a red main's fix. The
 /// rerun step merges main before it parks or reruns on this.
-pub(super) fn failed_checks(facts: &Facts, checks: &[Check]) -> (Option<String>, bool, bool) {
+pub(crate) fn failed_checks(facts: &Facts, checks: &[Check]) -> (Option<String>, bool, bool) {
     let rerun: &[RunAttempt] = match &facts.rerun {
         Some(commit) if facts.pushed.as_ref() == Some(commit) => &facts.rerun_runs,
         _ => &[],

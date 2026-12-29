@@ -2,7 +2,7 @@
 //! (review-rounds.md, section 1i).
 
 use super::position::Facts;
-use crate::store::ReviewKind;
+use crate::ticket_state::values::ReviewKind;
 use crate::types::{CommitSha, FindingId};
 
 /// The newest review of one kind, `review` node and head ([`Facts::last_reviews`]):
@@ -57,7 +57,7 @@ impl Facts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conductor::Event;
+    use crate::ticket_state::Event;
     use crate::types::{JobId, ReviewId};
 
     fn sha(s: &str) -> CommitSha {
