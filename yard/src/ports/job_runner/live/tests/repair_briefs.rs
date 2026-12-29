@@ -181,7 +181,7 @@ fn a_repair_brief_for_a_timed_out_check_names_the_failed_and_the_still_running_t
 #[test]
 fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_files() {
     let setup = Setup::new("merge");
-    let spec = JobSpec {
+    let mut spec = JobSpec {
         models: None,
         head: None,
         token: None,
@@ -192,6 +192,7 @@ fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_file
         }),
         ..setup.spec(JobKind::Fix)
     };
+    spec.brief.push_str("\n\n## The pre-merge branch\n\nThe pre-merge head has not passed yard's check. No reviews are recorded since the last review reset.");
     let mut config = setup.config();
     let builder = config.models[&(JobKind::Build, Tier::Normal)].clone();
     config.models.insert((JobKind::Fix, Tier::Normal), builder);
@@ -206,6 +207,13 @@ fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_file
     assert!(prompt.contains("Main is at abc123."));
     assert!(prompt.contains("- `src/lib.rs`\n- `README.md`\n"));
     assert!(prompt.contains("## Ticket t-3\n"), "{prompt}");
+    assert!(prompt.contains("The pre-merge head has not passed yard's check."));
+    assert!(prompt.contains("No reviews are recorded since the last review reset."));
+    spec.brief = "## The pre-merge branch\n\nThe pre-merge head passed yard's check. Reviews are recorded since the last review reset; do not use the unfinished-work exception.".to_string();
+    let reviewed = runner.prepare(&spec).unwrap().prompt.unwrap();
+    assert!(reviewed.contains("The pre-merge head passed yard's check."));
+    assert!(reviewed.contains("do not use the unfinished-work exception."));
+    assert!(!reviewed.contains("The pre-merge head has not passed yard's check."));
     assert!(!prompt.contains("Fix review findings"));
     assert!(!prompt.contains("{{"));
 }

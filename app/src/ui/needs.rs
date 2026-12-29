@@ -858,16 +858,18 @@ pub(super) fn latest_entry(
                 .gap(gap)
                 .child(header)
                 .children(needs_you.then(|| {
-                    el().key(format!("recent-needs-you-{id}"))
-                        .px(6.0)
-                        .py(1.0)
-                        .radius(4.0)
-                        .fill(k.c.warning.bg)
-                        .child(
-                            text("needs you")
-                                .font(k.ty.small_medium)
-                                .color(k.c.warning.fg),
-                        )
+                    row().child(
+                        el().key(format!("recent-needs-you-{id}"))
+                            .px(6.0)
+                            .py(1.0)
+                            .radius(4.0)
+                            .fill(k.c.warning.bg)
+                            .child(
+                                text("needs you")
+                                    .font(k.ty.small_medium)
+                                    .color(k.c.warning.fg),
+                            ),
+                    )
                 }))
                 .child(two_lines(
                     text(latest.text.clone())

@@ -206,13 +206,6 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
     ),
     exception!(
         "/api/roles/{name}/activations",
-        TicketEvents,
-        Steps,
-        "t-2615",
-        "cost_days park-answer statistics scan unrelated unparked-event candidates"
-    ),
-    exception!(
-        "/api/roles/{name}/activations",
         EndedJobs,
         Steps,
         "t-2615",
