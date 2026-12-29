@@ -1104,3 +1104,31 @@ fn a_host_check_that_loses_its_connected_host_twice_parks_and_starts_the_role() 
     // A run whose start fails here is tried again, so there may be more.
     assert!(role_runs(&world) > 0);
 }
+
+/// identities.md section 3, D-2903-1: a lane's own token marks nothing
+/// through a label. `on` refuses the label; `warn` adds it and says why it
+/// does not mark.
+#[test]
+fn a_lane_tokens_host_label_never_marks() {
+    for enforce in ["warn", "on"] {
+        let mut world = enforcing(&format!("lane-host-label-{enforce}"), enforce);
+        let id = world.ticket("a", TicketKind::Task);
+        let lane = lane_token(&world, id);
+        let label = ["ticket", "label", "t-1", "host:far-host"];
+        let answer = ask_as(&world, &label, own() + 3, Some(&lane));
+        if enforce == "on" {
+            assert!(refusal(answer).contains("may not set a ticket's labels"));
+        } else {
+            assert!(matches!(answer, Response::Ok { .. }), "{answer:?}");
+        }
+        world.tick();
+
+        assert_eq!(world.store.ticket(id).unwrap().host_mark, None);
+        let show = world.ask(&["ticket", "show", "t-1"]).text;
+        assert_eq!(
+            show.contains("no role, admin or import is recorded as setting host:far-host"),
+            enforce == "warn",
+            "{show}"
+        );
+    }
+}

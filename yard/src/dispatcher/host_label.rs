@@ -29,17 +29,27 @@ impl Dispatcher {
         }
     }
 
-    fn answer(&self, HostAsk { ticket, host }: HostAsk) -> Result<(), StoreError> {
-        let why = match host {
-            Ok(host) => match mark_refusal(&self.config, Some(&self.shared), &host, &ticket) {
-                Some(why) => Some(why),
-                None => self.mark_for(&ticket, &host).err().map(|e| e.to_string()),
-            },
-            Err(why) => Some(why),
-        };
-        // A mark that was set has already cleared what the ticket said.
-        if why.is_some() && why != self.store.host_labels(ticket.id)?.why {
-            self.store.set_host_label_why(ticket.id, why.as_deref())?;
+    /// Mark the ticket `ask` names, or say on it why not. The list `ask` came
+    /// from may be stale by now, so the ticket is read again as it is written.
+    pub(super) fn answer(&self, ask: HostAsk) -> Result<(), StoreError> {
+        let id = ask.ticket.id;
+        let role = |name: &str| self.config.grants(name).is_some();
+        let answered = self
+            .store
+            .answer_host_ask(id, role, |HostAsk { ticket, host }| {
+                let host = match host {
+                    Ok(host) => host,
+                    Err(why) => return Ok(Some(why)),
+                };
+                match mark_refusal(&self.config, Some(&self.shared), &host, &ticket) {
+                    Some(why) => Ok(Some(why)),
+                    None => self.mark_for(&ticket, &host).map(|()| None),
+                }
+            });
+        // A mark the store refused is rolled back whole, and then said.
+        if let Err(error) = answered {
+            let why = error.to_string();
+            self.store.answer_host_ask(id, role, |_| Ok(Some(why)))?;
         }
         Ok(())
     }

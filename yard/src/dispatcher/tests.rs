@@ -17,6 +17,7 @@ mod hand_ci;
 mod harness_waits;
 mod history_cost;
 mod host_fit;
+mod host_label;
 mod kinds;
 mod lane_wait_moves;
 mod limits;

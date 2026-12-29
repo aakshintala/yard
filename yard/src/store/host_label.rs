@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use rusqlite::{OptionalExtension, params};
 
+use super::tickets::TicketState;
 use super::{OWNER, Store, StoreError, Ticket};
 use crate::types::TicketId;
 
@@ -76,39 +77,78 @@ impl Store {
     ) -> Result<Vec<HostAsk>, StoreError> {
         let mut asks = Vec::new();
         for ticket in self.open_tickets()? {
-            let Some(key) = host_key(&ticket.labels) else {
-                continue;
-            };
-            if ticket.host_mark.is_some() {
-                continue;
-            }
-            let record = self.host_labels(ticket.id)?;
-            if record.done.as_ref() == Some(&key) {
-                continue;
-            }
-            let hosts: Vec<(&String, &str)> = ticket
-                .labels
-                .iter()
-                .filter_map(|label| Some((label, labelled_host(label)?)))
-                .collect();
-            let host = match hosts[..] {
-                [(label, host)] => {
-                    let vouched = record.by.get(label).is_some_and(|by| {
-                        by == "admin" || by == OWNER || by == CARRIED_BY_IMPORT || role(by)
-                    });
-                    match vouched {
-                        true => Ok(host.to_string()),
-                        false => Err(format!(
-                            "no role, admin or import is recorded as setting {label}; \
-                             a role or admin adds it again to mark the ticket"
-                        )),
-                    }
-                }
-                _ => Err(format!("the ticket has more than one host label: {key}")),
-            };
-            asks.push(HostAsk { ticket, host });
+            asks.extend(self.host_ask(ticket, &role)?);
         }
         Ok(asks)
+    }
+
+    /// Run `act` on what ticket `id` asks for now, in one write transaction,
+    /// so no mark, clear or label change lands between the read and the
+    /// write; an ask that no longer stands is left alone. `act` returns why
+    /// the ticket stays unmarked, which is kept on the ticket. An error rolls
+    /// back all of it.
+    pub(crate) fn answer_host_ask(
+        &self,
+        id: TicketId,
+        role: impl Fn(&str) -> bool,
+        act: impl FnOnce(HostAsk) -> Result<Option<String>, StoreError>,
+    ) -> Result<(), StoreError> {
+        self.atomically(|| {
+            let ticket = self.ticket(id)?;
+            if ticket.state == TicketState::Closed {
+                return Ok(());
+            }
+            let Some(ask) = self.host_ask(ticket, &role)? else {
+                return Ok(());
+            };
+            // A mark that was set has already cleared what the ticket said.
+            if let Some(why) = act(ask)?
+                && self.host_labels(id)?.why.as_ref() != Some(&why)
+            {
+                self.set_host_label_why(id, Some(&why))?;
+            }
+            Ok(())
+        })
+    }
+
+    /// What `ticket`'s host labels ask for, if it is unmarked and they have
+    /// yet to be acted on.
+    fn host_ask(
+        &self,
+        ticket: Ticket,
+        role: &impl Fn(&str) -> bool,
+    ) -> Result<Option<HostAsk>, StoreError> {
+        let Some(key) = host_key(&ticket.labels) else {
+            return Ok(None);
+        };
+        if ticket.host_mark.is_some() {
+            return Ok(None);
+        }
+        let record = self.host_labels(ticket.id)?;
+        if record.done.as_ref() == Some(&key) {
+            return Ok(None);
+        }
+        let hosts: Vec<(&String, &str)> = ticket
+            .labels
+            .iter()
+            .filter_map(|label| Some((label, labelled_host(label)?)))
+            .collect();
+        let host = match hosts[..] {
+            [(label, host)] => {
+                let vouched = record.by.get(label).is_some_and(|by| {
+                    by == "admin" || by == OWNER || by == CARRIED_BY_IMPORT || role(by)
+                });
+                match vouched {
+                    true => Ok(host.to_string()),
+                    false => Err(format!(
+                        "no role, admin or import is recorded as setting {label}; \
+                         a role or admin adds it again to mark the ticket"
+                    )),
+                }
+            }
+            _ => Err(format!("the ticket has more than one host label: {key}")),
+        };
+        Ok(Some(HostAsk { ticket, host }))
     }
 
     /// Record a `label` added or removed. `had` says the ticket carried it
