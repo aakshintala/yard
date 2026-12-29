@@ -854,7 +854,7 @@ fn run_query_try(
                 }),
             }
         };
-        let numbered = ticket_ids::numbered(sql).map_err(StoreError::Lookup)?;
+        let numbered = ticket_ids::numbered(sql, aliases).map_err(StoreError::Lookup)?;
         let mut statement = match conn.prepare(&numbered) {
             Ok(statement) => statement,
             Err(error) => {
@@ -1166,6 +1166,13 @@ mod tests {
                 "SELECT count(*) FROM (SELECT * FROM (SELECT t.id one FROM tickets t))
                      WHERE one = 't-#'",
                 "SELECT count(*) FROM (SELECT id AS wanted FROM tickets WHERE wanted = 't-#')",
+                "SELECT count(*) FROM ((SELECT id FROM tickets)) WHERE id = 't-#'",
+                "SELECT count(*) FROM (tickets) WHERE id = 't-#'",
+                "SELECT count(*) FROM jobs JOIN ((SELECT id FROM tickets)) AS chosen ON chosen.id = 't-#' WHERE key = 't-#'",
+                "SELECT count(*) FROM (SELECT key AS ticket, count(*) FROM jobs GROUP BY key HAVING ticket = 't-#')",
+                // The missing ticket_id triggers the alias-view retry. On that
+                // view SQLite resolves ticket to the new column, not key.
+                "SELECT count(*) FROM (SELECT key AS ticket, ticket_id FROM jobs WHERE ticket = 't-#')",
                 "SELECT count(*) FROM (SELECT ticket_id FROM events WHERE name = 'probe')
                      WHERE ticket_id = 't-#'",
                 // Text is compared as written.

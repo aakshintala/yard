@@ -3,6 +3,83 @@
 use super::*;
 
 #[test]
+fn corrupt_index_is_saved_and_rebuilt_without_losing_work() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "README", "unsaved edit\n");
+    sandbox.write(&worktree.path, "new-file", "new work\n");
+    let index = PathBuf::from(sandbox.run(
+        &worktree.path,
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+    ));
+    let mut truncated = fs::read(&index).unwrap();
+    truncated.truncate(truncated.len() / 2);
+    fs::write(&index, &truncated).unwrap();
+
+    assert_eq!(
+        sandbox
+            .git
+            .locate(REPO, TICKET, &worktree, None, &Start::Wip)
+            .unwrap(),
+        Located::Here
+    );
+    assert_eq!(
+        fs::read(index.with_file_name("index.yard-corrupt-0")).unwrap(),
+        truncated
+    );
+    assert_eq!(
+        fs::read_to_string(worktree.path.join("README")).unwrap(),
+        "unsaved edit\n"
+    );
+    assert_eq!(
+        fs::read_to_string(worktree.path.join("new-file")).unwrap(),
+        "new work\n"
+    );
+    sandbox.run(&worktree.path, &["fetch", "--quiet", "origin"]);
+    sandbox.git.commit(&worktree, "keep edits").unwrap();
+}
+
+#[test]
+fn readable_index_is_kept_and_failed_rebuild_names_worktree() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "README", "staged\n");
+    sandbox.run(&worktree.path, &["add", "README"]);
+    let index = PathBuf::from(sandbox.run(
+        &worktree.path,
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+    ));
+    let before = fs::read(&index).unwrap();
+    sandbox.git.worktree(REPO, TICKET).unwrap();
+    assert_eq!(fs::read(&index).unwrap(), before);
+    assert!(!index.with_file_name("index.yard-corrupt-0").exists());
+    assert_eq!(
+        sandbox.run(&worktree.path, &["diff", "--cached", "--name-only"]),
+        "README"
+    );
+
+    fs::write(&index, b"broken").unwrap();
+    sandbox.run(
+        &worktree.path,
+        &["symbolic-ref", "HEAD", "refs/heads/missing"],
+    );
+    let error = sandbox.git.worktree(REPO, TICKET).unwrap_err().to_string();
+    assert!(
+        error.contains(&worktree.path.display().to_string()),
+        "{error}"
+    );
+    assert_eq!(fs::read(&index).unwrap(), b"broken");
+    assert_eq!(
+        fs::read(index.with_file_name("index.yard-corrupt-0")).unwrap(),
+        b"broken"
+    );
+    assert_eq!(
+        fs::read_to_string(worktree.path.join("README")).unwrap(),
+        "staged\n"
+    );
+}
+
+#[test]
 fn a_remote_branch_deleted_after_the_claim_fails_the_push_and_is_not_recreated() {
     let sandbox = Sandbox::new();
     let other = sandbox.checkout("other");
