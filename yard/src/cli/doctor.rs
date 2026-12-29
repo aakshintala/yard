@@ -107,6 +107,7 @@ pub(crate) fn brief_files() -> Vec<String> {
             crate::conductor::FIX_CI_BRIEF,
             crate::brief::PREAMBLE_FILE,
             crate::briefs::CARDS_FILE,
+            "pages.md",
             "guides.md",
             crate::briefs::ROLE_NAMES_FILE,
             crate::briefs::CHEAPER_RUN_FILE,

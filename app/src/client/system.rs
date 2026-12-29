@@ -404,6 +404,9 @@ pub(crate) struct Recorded {
 pub(crate) struct Host {
     pub(crate) lanes: u32,
     pub(crate) lanes_busy: u32,
+    /// Tickets waiting to merge without a lane.
+    #[serde(default)]
+    pub(crate) lanes_at_merge: u32,
     #[serde(default)]
     pub(crate) name: String,
     #[serde(default)]
