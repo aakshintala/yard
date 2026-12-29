@@ -74,9 +74,11 @@ pub enum EmptyPush {
 pub enum MergeMain {
     UpToDate,
     Merged(CommitSha),
-    /// The merge conflicts and is left in progress in the worktree, with
-    /// the conflicted `paths` holding markers. `main` is the main commit
-    /// being merged. [`Git::abort_merge`] drops it.
+    /// A merge left in progress. `main` is the commit being merged and
+    /// `paths` names the original conflicts for a new merge. When resuming
+    /// an open merge, paths are empty: its files may already hold unsaved
+    /// resolutions and must not be mechanically replaced. [`Git::abort_merge`]
+    /// drops the merge.
     Conflict {
         main: CommitSha,
         paths: Vec<String>,
@@ -551,7 +553,9 @@ pub trait Git {
         commit: &CommitSha,
     ) -> Result<bool, PortError>;
 
-    /// Merge main into the branch.
+    /// Merge main into the branch, or return an already-open merge without
+    /// changing its files or index. In that case its main may be older than
+    /// the freshly fetched main and its conflict paths are not reconstructed.
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError>;
 
     /// When the head is a merge of main and a migration the branch adds
@@ -562,7 +566,10 @@ pub trait Git {
     /// files, and amend `merge`, the merge commit, with it when it is the
     /// head, or, when commits sit above it, commit it on top of the head
     /// with [`RENUMBER_MESSAGE`] (t-802). The branch's migrations are those
-    /// at the head and not at `merge`'s second parent. A migration main has
+    /// at the head and not at the newest main merged on the first-parent
+    /// path above `merge`, or `merge`'s second parent when there is none.
+    /// Later merges on that path must already have been validated as main.
+    /// A migration main has
     /// is never renamed. `None`, with nothing changed, when no renumber is
     /// needed or one cannot be done mechanically: the worktree has
     /// uncommitted changes, a version does not read as the format, or a

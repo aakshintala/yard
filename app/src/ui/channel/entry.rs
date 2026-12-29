@@ -322,7 +322,7 @@ pub(super) fn entry_with(
             };
             // A cut excerpt's tick follows its "…", above any image.
             let below = image && !r.root_more;
-            super::direct::markdown_text(&excerpt, None, tick.as_ref(), below, at, nav, k)
+            super::direct::markdown_text(&excerpt, None, tick.as_ref(), below, at, r.root_more, nav, k)
         }
     });
     // A tick with no word to follow is the entry's lowest part, under its files; after a cut

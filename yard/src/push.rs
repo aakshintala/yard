@@ -34,6 +34,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use web_push_native::jwt_simple::algorithms::{ECDSAP256PublicKeyLike, ES256KeyPair};
 use web_push_native::{WebPushBuilder, p256};
@@ -108,22 +109,66 @@ impl std::fmt::Debug for PushKey {
 impl PushKey {
     /// The key in the file at `path`, made there first when there is none.
     pub(crate) fn open(path: &Path) -> std::io::Result<PushKey> {
+        let _lock = Self::lock(path)?;
         match std::fs::read(path) {
-            Ok(bytes) => PushKey::from_file(path, &bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                match PushKey::write(path, path) {
-                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                        PushKey::from_file(path, &std::fs::read(path)?)
-                    }
-                    made => made,
-                }
+            Ok(bytes) if !bytes.is_empty() => PushKey::from_file(path, &bytes),
+            Ok(_) => {
+                std::fs::remove_file(path)?;
+                Self::create(path)
             }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::create(path),
             Err(error) => Err(error),
         }
     }
 
+    /// All key writers share an advisory lock, released even on process death.
+    fn lock(path: &Path) -> std::io::Result<std::fs::File> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        if let Some(dir) = path.parent() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)?;
+        }
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path.with_extension("key.lock"))?;
+        // SAFETY: the file descriptor stays open for this call and the lock's lifetime.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(file)
+    }
+
+    /// Publish a fully synced temporary key by rename. The lock keeps every
+    /// writer out between the existence check and rename; never overwrite a key.
+    fn create(path: &Path) -> std::io::Result<PushKey> {
+        let staged = path.with_extension("key.new");
+        match std::fs::remove_file(&staged) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        let key = Self::write(&staged, path)?;
+        if path.try_exists()? {
+            std::fs::remove_file(&staged)?;
+            return Self::from_file(path, &std::fs::read(path)?);
+        }
+        std::fs::rename(&staged, path)?;
+        if let Some(dir) = path.parent() {
+            std::fs::File::open(dir)?.sync_all()?;
+        }
+        Ok(key)
+    }
+
     /// A new pair in the file at `path`, replacing the one there.
     pub(crate) fn rotate(path: &Path) -> std::io::Result<PushKey> {
+        let _lock = Self::lock(path)?;
         let staged = path.with_extension("key.new");
         let _ = std::fs::remove_file(&staged);
         let key = PushKey::write(&staged, path)?;
@@ -276,7 +321,7 @@ pub(crate) fn rotate(config: &Config, store: &Store, by: &str) -> Result<usize, 
 }
 
 /// Why a notification is sent: which switch holds it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Why {
     /// A thread entered Needs you, or a record waits to be confirmed.
     NeedsYou,
@@ -289,7 +334,7 @@ pub(crate) enum Why {
 }
 
 /// One notification: what it says and how long it is worth delivering.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Notice {
     pub(crate) why: Why,
     pub(crate) role: String,
@@ -532,6 +577,14 @@ pub(crate) fn request(
     let headers = request.headers_mut();
     headers.insert("TTL", ttl.into());
     headers.insert("Urgency", ureq::http::HeaderValue::from_static("normal"));
+    if let Some(thread) = notice.thread {
+        headers.insert(
+            "Topic",
+            format!("thread-{thread}")
+                .parse()
+                .map_err(|_| "invalid push topic")?,
+        );
+    }
     Ok(request)
 }
 
@@ -675,382 +728,8 @@ impl Hub {
     }
 }
 
-/// A send to try again.
-struct Retry {
-    device: i64,
-    notice: Notice,
-    /// How many tries have failed.
-    failed: usize,
-    due: Duration,
-}
-
-/// The thread that sends notifications.
-pub(crate) struct Pusher {
-    /// The config as of the last tick: taken again from `live`, when there
-    /// is one, at the start of each tick.
-    pub(crate) config: Config,
-    live: Option<crate::config::Live>,
-    pub(crate) clock: Arc<dyn Clock>,
-    pub(crate) hub: Arc<Hub>,
-    pub(crate) transport: Arc<dyn Transport>,
-    /// The newest post already handled.
-    seen_post: i64,
-    /// The records to confirm already handled, by row, while each is still
-    /// to confirm. Rows, not a high-water mark: `pending_answers` is in
-    /// the order the owner said them, which is not the order written.
-    seen_records: HashSet<i64>,
-    /// When each thread was last sent a notification.
-    last_per_thread: HashMap<i64, Duration>,
-    retries: Vec<Retry>,
-    /// The signed token sends to the app carry.
-    tokens: apns::Tokens,
-    /// Why push to the app was last found off, logged once per change.
-    apns_off: Option<String>,
-}
-
-/// How often the sender looks for what to send.
-const EVERY: Duration = Duration::from_secs(1);
-
-impl Pusher {
-    /// A sender that sends only for what is written after `store`'s
-    /// present. It first ends each subscription not made under the current
-    /// key pair and console origin.
-    pub(crate) fn new(
-        config: Config,
-        clock: Arc<dyn Clock>,
-        hub: Arc<Hub>,
-        transport: Arc<dyn Transport>,
-        store: &Store,
-    ) -> Result<Pusher, StoreError> {
-        let pusher = Pusher {
-            config,
-            live: None,
-            clock,
-            hub,
-            transport,
-            seen_post: store.last_post_id()?,
-            seen_records: store
-                .pending_answers()?
-                .iter()
-                .map(|answer| answer.record.row)
-                .collect(),
-            last_per_thread: HashMap::new(),
-            retries: Vec::new(),
-            tokens: apns::Tokens::default(),
-            apns_off: None,
-        };
-        // A key that cannot be read is no reason not to start: each send
-        // reports it.
-        if pusher.config.console.is_some()
-            && let Err(error) = pusher.key(store)
-        {
-            eprintln!("yardd: notifications: {error}");
-        }
-        Ok(pusher)
-    }
-
-    /// A sender that follows `live`: each tick uses the config in force
-    /// then, so a reload's contact, hosts and origin reach the next
-    /// notification.
-    pub(crate) fn following(mut self, live: crate::config::Live) -> Pusher {
-        self.live = Some(live);
-        self
-    }
-
-    pub(crate) fn run(mut self) {
-        loop {
-            let done = Store::open_configured(&self.config, self.clock.clone())
-                .and_then(|store| self.tick(&store));
-            if let Err(error) = done {
-                eprintln!("yardd: notifications: {error}");
-            }
-            std::thread::sleep(EVERY);
-        }
-    }
-
-    /// Send what is due: the tests asked for, what the posts and records
-    /// written since the last tick send, and the retries whose time came.
-    /// A post or record counts as handled only once its notification is
-    /// made, so an error leaves it for the next tick.
-    pub(crate) fn tick(&mut self, store: &Store) -> Result<(), StoreError> {
-        if let Some(live) = &self.live {
-            self.config = (*live.get()).clone();
-        }
-        while self.hub.take_test() {
-            if let Err(error) = self.notify(store, &Notice::test()) {
-                self.hub.ask_test();
-                return Err(error);
-            }
-        }
-        for post in store.posts_after(self.seen_post)? {
-            if let Some(notice) = notice_for(store, &post)? {
-                self.notify(store, &notice)?;
-            }
-            self.seen_post = post.id;
-        }
-        let pending = store.pending_answers()?;
-        self.seen_records
-            .retain(|row| pending.iter().any(|answer| answer.record.row == *row));
-        for answer in pending {
-            if self.seen_records.contains(&answer.record.row) {
-                continue;
-            }
-            if let Some(notice) = named(store, record_notice(store, &answer)?)? {
-                self.notify(store, &notice)?;
-            }
-            self.seen_records.insert(answer.record.row);
-        }
-        self.send_due(store)
-    }
-
-    /// Send the retries whose time came. A retry stays queued until it is
-    /// handled: an error, from the key or from one retry, puts that retry
-    /// and every one not yet tried back for the next tick.
-    fn send_due(&mut self, store: &Store) -> Result<(), StoreError> {
-        let now = self.clock.monotonic();
-        if !self.retries.iter().any(|retry| retry.due <= now) {
-            return Ok(());
-        }
-        let key = self.key(store)?;
-        let (due, later) = std::mem::take(&mut self.retries)
-            .into_iter()
-            .partition::<Vec<_>, _>(|retry| retry.due <= now);
-        self.retries = later;
-        let mut due = due.into_iter();
-        while let Some(retry) = due.next() {
-            if let Err(error) = self.retry(store, &key, &retry, now) {
-                self.retries.push(retry);
-                self.retries.extend(due);
-                return Err(error);
-            }
-        }
-        Ok(())
-    }
-
-    /// One due retry: to its device if it is still there and the rules do
-    /// not hold it back now.
-    fn retry(
-        &mut self,
-        store: &Store,
-        key: &PushKey,
-        retry: &Retry,
-        now: Duration,
-    ) -> Result<(), StoreError> {
-        let Some(device) = store.push_device(retry.device)? else {
-            return Ok(());
-        };
-        // The rules are asked again: the owner may have switched the kind
-        // off, unsubscribed from the thread or opened the console.
-        if self.held_back(store, &retry.notice, Some(device.id), now)? {
-            return Ok(());
-        }
-        self.send(store, key, &device, &retry.notice, retry.failed)
-    }
-
-    /// Whether the rules hold `notice` back now: its switch is off, the
-    /// owner is no longer subscribed to its thread, or, with `device`, that
-    /// device's console is in view. A test is held back by none.
-    fn held_back(
-        &self,
-        store: &Store,
-        notice: &Notice,
-        device: Option<i64>,
-        now: Duration,
-    ) -> Result<bool, StoreError> {
-        if !notice.switched_on(store.push_switches()?) {
-            return Ok(true);
-        }
-        if let (Some(thread), Why::NeedsYou | Why::Alert | Why::Reply) = (notice.thread, notice.why)
-            && !store.is_subscribed(thread, OWNER)?
-        {
-            return Ok(true);
-        }
-        Ok(notice.why != Why::Test && device.is_some_and(|id| self.hub.in_view(id, now)))
-    }
-
-    /// Send `notice` to each device the rules let it reach: the switches and
-    /// subscription, then one per thread in a minute, then the devices not in view.
-    /// A test passes every rule. The minute counts only a notification that
-    /// is sent.
-    pub(crate) fn notify(&mut self, store: &Store, notice: &Notice) -> Result<(), StoreError> {
-        let now = self.clock.monotonic();
-        if self.held_back(store, notice, None, now)? {
-            return Ok(());
-        }
-        let limited = match (notice.thread, notice.why) {
-            (Some(thread), Why::NeedsYou | Why::Alert | Why::Reply) => Some(thread),
-            _ => None,
-        };
-        if let Some(thread) = limited
-            && self
-                .last_per_thread
-                .get(&thread)
-                .is_some_and(|at| now.saturating_sub(*at) < ONE_PER_THREAD)
-        {
-            return Ok(());
-        }
-        // A browser is sent to only with a contact; the app only while
-        // every `apns_*` setting is set and its key loads.
-        let contact = self
-            .config
-            .console
-            .as_ref()
-            .is_some_and(|console| console.push_contact.is_some());
-        let app = store.push_devices()?.iter().any(|device| device.is_app())
-            && self.apns_settings().is_some();
-        if !contact && !app {
-            return Ok(());
-        }
-        let key = self.key(store)?;
-        let mut devices = Vec::new();
-        for device in store.push_devices()? {
-            let reached = if device.is_app() { app } else { contact };
-            if reached && !self.held_back(store, notice, Some(device.id), now)? {
-                devices.push(device);
-            }
-        }
-        if devices.is_empty() {
-            return Ok(());
-        }
-        for device in devices {
-            self.send(store, &key, &device, notice, 0)?;
-        }
-        if let Some(thread) = limited {
-            self.last_per_thread.insert(thread, now);
-        }
-        Ok(())
-    }
-
-    /// The app's settings and key, or `None` while push to the app is off.
-    /// Why it is off is logged once each time it changes: the line names
-    /// settings, never the key's path or contents.
-    fn apns_settings(&mut self) -> Option<apns::Settings> {
-        match apns::Settings::load(&self.config) {
-            Ok(settings) => {
-                self.apns_off = None;
-                Some(settings)
-            }
-            Err(line) => {
-                if self.apns_off.as_ref() != Some(&line) {
-                    eprintln!("yardd: notifications: {line}");
-                    self.apns_off = Some(line);
-                }
-                None
-            }
-        }
-    }
-
-    /// The request that carries `notice` to `device`: `Ok(None)` when it
-    /// cannot go now (no contact for a browser, push to the app off), `Err`
-    /// when the device itself is at fault.
-    fn request_for(
-        &mut self,
-        store: &Store,
-        key: &PushKey,
-        device: &PushDevice,
-        notice: &Notice,
-        ttl: u64,
-    ) -> Result<Result<Option<PushRequest>, String>, StoreError> {
-        let Some(console) = self.config.console.clone() else {
-            return Ok(Ok(None));
-        };
-        if !device.is_app() {
-            let Some(contact) = &console.push_contact else {
-                return Ok(Ok(None));
-            };
-            return Ok(request(key, contact, &console.push_hosts, device, notice, ttl).map(Some));
-        }
-        let Some(settings) = self.apns_settings() else {
-            return Ok(Ok(None));
-        };
-        let badge = crate::service::console::topics::needs_you_count(store)?;
-        let now = self.clock.now();
-        let token = match self.tokens.token(&settings, now) {
-            Ok(token) => token,
-            Err(why) => return Ok(Err(why)),
-        };
-        let to = apns::To {
-            device: &device.endpoint,
-            id: device.id,
-            environment: device.environment.as_deref().unwrap_or(""),
-            key: device.device_key.as_deref(),
-            origin: console.origin.as_deref(),
-            hosts: &console.push_hosts,
-            topic: &settings.topic,
-            token: &token,
-            badge,
-            ttl,
-            now,
-        };
-        Ok(apns::request(&to, notice).map(Some))
-    }
-
-    /// The key pair, made first when there is none, after ending each
-    /// subscription not made under it and this console's origin.
-    fn key(&self, store: &Store) -> Result<PushKey, StoreError> {
-        let (key, ended) = end_stale(&self.config, store, YARDD, "key or origin changed")?;
-        if ended > 0 {
-            eprintln!(
-                "yardd: notifications: {ended} subscription(s) ended: the key or origin changed \
-                 (key {})",
-                key.fingerprint()
-            );
-        }
-        Ok(key)
-    }
-
-    /// One request to one device, after `failed` failed tries: a success
-    /// stamps it, "gone" removes it, and another failure marks it failing
-    /// and is tried again while tries are left.
-    fn send(
-        &mut self,
-        store: &Store,
-        key: &PushKey,
-        device: &PushDevice,
-        notice: &Notice,
-        failed: usize,
-    ) -> Result<(), StoreError> {
-        let ttl = OTHER_TTL.as_secs();
-        let request = match self.request_for(store, key, device, notice, ttl)? {
-            Ok(Some(request)) => request,
-            Ok(None) => return Ok(()),
-            Err(why) => {
-                eprintln!("yardd: notifications: device {}: {why}", device.id);
-                return store.push_failed(device.id, None);
-            }
-        };
-        let (status, wait) = match self.transport.send(request) {
-            Ok(answer) if (200..300).contains(&answer.status) => {
-                return store.push_sent(device.id);
-            }
-            Ok(Answer {
-                status: 404 | 410, ..
-            }) => {
-                store.remove_push_device(device.id, YARDD, "gone")?;
-                return Ok(());
-            }
-            Ok(Answer {
-                status: 429,
-                retry_after,
-            }) => (Some(429), retry_after.unwrap_or(RETRY_AFTER_DEFAULT)),
-            Ok(answer) => (Some(answer.status), RETRY_AFTER[failed.min(2)]),
-            Err(why) => {
-                eprintln!("yardd: notifications: device {}: {why}", device.id);
-                (None, RETRY_AFTER[failed.min(2)])
-            }
-        };
-        store.push_failed(device.id, status)?;
-        if failed < RETRY_AFTER.len() {
-            self.retries.push(Retry {
-                device: device.id,
-                notice: notice.clone(),
-                failed: failed + 1,
-                due: self.clock.monotonic() + wait,
-            });
-        }
-        Ok(())
-    }
-}
+mod sender;
+pub(crate) use sender::Pusher;
 
 /// What a record waiting to be confirmed sends: that its role needs the
 /// owner to confirm an answer, with the question asked, on one line and cut
