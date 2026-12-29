@@ -1388,32 +1388,31 @@ fn a_full_store_keeps_every_part_within_budget_with_its_left_out_counts() {
 #[test]
 fn forty_five_open_commitments_stay_within_the_commitments_budget() {
     let (store, _) = store();
-    let elsewhere = ticket(&store, "elsewhere", &[]).id;
-    let mut first = None;
+    let root_ticket = ticket(&store, "subject", &[]).id;
     for n in 0..45 {
         let head = format!("commitment {n} ");
         let text = format!(
             "{head}{}",
             "x".repeat(crate::store::TEXT_MAX_BYTES - head.len())
         );
-        let commitment = store
-            .add_commitment(ROLE, &format!("ticket:{elsewhere}:merged"), &text, 45)
+        // A trigger that names no ticket or topic: none is on the subject.
+        store
+            .add_commitment(ROLE, "deploy:done", &text, 45)
             .unwrap();
-        first.get_or_insert(commitment.id);
     }
     let role = Role::default();
     assert_eq!(role.commitments_max_bytes, 8000);
-    // A due subject lists every open commitment and is about no ticket of
-    // these, so none is on the subject.
-    let built = brief_with(&store, &role, &format!("due:{}", first.unwrap()));
+    let root = write(&store, PostKind::Post, Some(root_ticket), "root post");
+    let built = brief_with(&store, &role, &format!("topic:{}", root.id));
     fits(&built);
     let commitments = part(&built, "Commitments");
-    let shown = commitments.matches("\n- C-").count();
-    let left = commitments
-        .lines()
-        .find(|line| line.contains("commitments left out"))
-        .map_or(0, |line| line.split(' ').next().unwrap().parse().unwrap());
-    assert_eq!(shown + left, 45, "{commitments}");
+    assert_eq!(commitments.matches("\n- C-").count(), 0, "{commitments}");
+    assert!(
+        commitments.contains(&format!(
+            "45 commitments not about this subject left out; `yard commitment list --role {ROLE}`\n"
+        )),
+        "{commitments}"
+    );
 }
 
 #[test]
