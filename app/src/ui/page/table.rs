@@ -84,7 +84,7 @@ fn shown(cell: Option<&Cell>, column: &Column, zone: Zone) -> String {
     }
 }
 
-/// Numbers by size, then text without case, then the empty cells.
+/// Numbers by size, then text without case (true and false as written), then the empty cells.
 fn compare(a: Option<&Cell>, b: Option<&Cell>) -> Ordering {
     let rank = |c: Option<&Cell>| match c {
         Some(Cell::Number(_)) => 0,
@@ -94,6 +94,8 @@ fn compare(a: Option<&Cell>, b: Option<&Cell>) -> Ordering {
     match (a, b) {
         (Some(Cell::Number(a)), Some(Cell::Number(b))) => a.total_cmp(b),
         (Some(Cell::String(a)), Some(Cell::String(b))) => a.to_lowercase().cmp(&b.to_lowercase()),
+        (Some(Cell::String(a)), Some(Cell::Bool(b))) => a.to_lowercase().cmp(&b.to_string()),
+        (Some(Cell::Bool(a)), Some(Cell::String(b))) => a.to_string().cmp(&b.to_lowercase()),
         (Some(Cell::Bool(a)), Some(Cell::Bool(b))) => a.cmp(b),
         _ => rank(a).cmp(&rank(b)),
     }

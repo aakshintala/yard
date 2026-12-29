@@ -396,7 +396,7 @@ fn new_figures_keep_the_search_filter_sort_fold_and_scroll() {
 }
 
 /// Titles Mermaid could read as its own syntax.
-const AWKWARD: [&str; 10] = [
+const AWKWARD: [&str; 11] = [
     r#"say "hi""#,
     "[a] (b) {c}",
     "a --> b; c",
@@ -407,6 +407,7 @@ const AWKWARD: [&str; 10] = [
     "مراجعة الشيفرة",
     r"C:\new",
     "#35; &amp; <br>",
+    "first line\nsecond line",
 ];
 
 #[test]
@@ -420,6 +421,7 @@ fn a_diagram_draws_awkward_labels_as_written() {
         .map(|i| serde_json::json!({"from": format!("b{}", i - 1), "to": format!("b{i}")}))
         .collect();
     edges[0]["label"] = r#"to "\n" --> end"#.into();
+    edges[1]["label"] = "upper\nlower".into();
     let page = page_of(serde_json::json!(
         {"type": "graph", "id": "g", "nodes": nodes, "edges": edges}
     ));
@@ -436,6 +438,10 @@ fn a_diagram_draws_awkward_labels_as_written() {
         for label in AWKWARD.iter().chain([&r#"to "\n" --> end"#]) {
             assert!(seen.contains(&squeeze(label)), "no {label:?} in {seen}");
         }
+        // A line break starts a new line in a box and on a link.
+        let height = |text: &str| top(&rt, text)[3];
+        assert!(height("first line\nsecond line") > 1.5 * height("end"));
+        assert!(height("upper\nlower") > 1.5 * height("to \"\\\u{200b}n\" --> end"));
     }
 }
 
@@ -478,4 +484,60 @@ fn a_diagram_opens_full_screen_zooms_and_closes_and_reads_as_text() {
         super::graph::as_text(nodes, edges),
         "Build (job)\nMerge\nBuild → Merge: then"
     );
+}
+
+#[test]
+fn text_and_true_or_false_sort_together() {
+    let page = page_of(serde_json::json!({"type": "table", "id": "t",
+        "columns": [{"id": "v", "title": "Value"}], "sort": true,
+        "rows": [["z"], [true], ["a"], [false]]}));
+    let mut rt = drawn(&page, PHONE, false);
+    rt.click_by_role("columnheader", "Value");
+    settle(&mut rt);
+    let down: Vec<f32> = ["a", "false", "true", "z"]
+        .iter()
+        .map(|t| top(&rt, t)[1])
+        .collect();
+    assert!(down.is_sorted(), "{down:?}");
+}
+
+#[test]
+fn a_diagram_that_drew_less_than_it_was_given_says_so_in_its_place() {
+    let page = r#"{"v":1,"title":"T","parts":[
+{"type":"graph","id":"g","nodes":[{"id":"a","title":"Build"},{"id":"b","title":"Merge"}],"edges":[{"from":"a","to":"b"}]},
+{"type":"text","text":"After it"}]}"#;
+    super::graph::LOSE_LAST_LINE.set(true);
+    let rt = drawn(page, PHONE, false);
+    super::graph::LOSE_LAST_LINE.set(false);
+    assert!(
+        has(&rt, "The diagram drew 2 of 2 boxes and 0 of 1 links"),
+        "{}",
+        texts(&rt)
+    );
+    assert!(has(&rt, "After it") && !has(&rt, "Build"));
+}
+
+#[test]
+fn a_full_screen_diagram_too_wide_left_to_right_runs_top_to_bottom() {
+    let nodes: Vec<_> = (0..8)
+        .map(|i| serde_json::json!({"id": format!("b{i}"), "title": format!("Step number {i} of the job")}))
+        .collect();
+    let edges: Vec<_> = (1..8)
+        .map(|i| serde_json::json!({"from": format!("b{}", i - 1), "to": format!("b{i}")}))
+        .collect();
+    let page = page_of(serde_json::json!(
+        {"type": "graph", "id": "g", "nodes": nodes, "edges": edges}
+    ));
+    let mut rt = drawn(&page, MAC, false);
+    rt.click_by_role("button", "Open the diagram full screen");
+    settle(&mut rt);
+    let at = |text: &str| {
+        let of = |e: &ElementInfo| e.text.as_deref() == Some(text);
+        rt.elements().into_iter().rfind(of).unwrap().rect
+    };
+    let (first, last) = (
+        at("Step number 0 of the job"),
+        at("Step number 7 of the job"),
+    );
+    assert!(last[1] > first[1] + first[3], "{first:?} {last:?}");
 }

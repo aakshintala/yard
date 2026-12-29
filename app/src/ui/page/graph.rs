@@ -81,6 +81,8 @@ pub(super) fn full_screen<S: 'static>(
     )
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) use drawn::LOSE_LAST_LINE;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use drawn::full_screen;
 
@@ -173,6 +175,22 @@ mod drawn {
         }
     }
 
+    #[cfg(test)]
+    thread_local! {
+        /// Drops the source's last line, to make a drawing that misses it.
+        pub(in super::super) static LOSE_LAST_LINE: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
+
+    /// The diagram for `width` points: left to right only where that fits at full size.
+    fn fitted(nodes: &[Node], edges: &[Edge], width: f32, k: &Kit) -> Result<Picture, String> {
+        (width >= WIDE)
+            .then(|| draw(nodes, edges, true, k).ok())
+            .flatten()
+            .filter(|p| p.size[0] <= width)
+            .map_or_else(|| draw(nodes, edges, false, k), Ok)
+    }
+
     pub(super) fn draw(
         nodes: &[Node],
         edges: &[Edge],
@@ -190,6 +208,16 @@ mod drawn {
         style.max_width = 1.0e5;
         style = style.min_scale(1.0);
         let src = source(nodes, edges, across);
+        // Stands in for a renderer that leaves out what it was given.
+        #[cfg(test)]
+        let src = match LOSE_LAST_LINE.get() {
+            true => src
+                .trim_end()
+                .rsplit_once('\n')
+                .map_or("", |s| s.0)
+                .to_owned(),
+            false => src,
+        };
         let drawing = render_drawing(&src, &style, Hover::Off, Color::TRANSPARENT)
             .ok_or("This diagram can't be drawn")?;
         let mut found = Default::default();
@@ -212,12 +240,7 @@ mod drawn {
         pub(in super::super) fn graph(&self, nodes: &[Node], edges: &[Edge], at: &str) -> El {
             let k = self.k;
             let width = self.width;
-            // Left to right only where it fits at full size.
-            let across = (width >= WIDE)
-                .then(|| draw(nodes, edges, true, k).ok())
-                .flatten()
-                .filter(|p| p.size[0] <= width);
-            let picture = match across.map_or_else(|| draw(nodes, edges, false, k), Ok) {
+            let picture = match fitted(nodes, edges, width, k) {
                 Ok(picture) => picture,
                 Err(reason) => return failed(&reason, k),
             };
@@ -264,7 +287,7 @@ mod drawn {
             .build(k)
             .key("diagram.close");
         let room = [size.0, (size.1 - BAR).max(0.0)];
-        let body = match draw(nodes, edges, size.0 >= WIDE, k) {
+        let body = match fitted(nodes, edges, size.0, k) {
             Ok(p) => rune_kit::Canvas::new(move |s: &mut S| &mut get_mut(s).zoom, p.size, p.el)
                 .key("diagram.canvas")
                 .label("Diagram")
