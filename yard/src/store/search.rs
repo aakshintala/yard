@@ -214,6 +214,9 @@ pub(crate) struct QueryRows {
     pub(crate) rows: Vec<Vec<serde_json::Value>>,
     /// More rows matched than [`QUERY_ROWS`]; only the first are shown.
     pub(crate) more: bool,
+    /// A REAL with no JSON number (an infinity) reads as null in `rows`.
+    #[serde(skip)]
+    non_finite: bool,
 }
 
 /// One table `yard query` reads and its columns.
@@ -528,7 +531,7 @@ impl Store {
         let result = run_timed(self.query_path()?, Some(role.to_string()), sql, COUNT_TIME)?;
         let number = match (result.rows.as_slice(), result.columns.len(), result.more) {
             ([row], 1, false) => match &row[0] {
-                serde_json::Value::Null => Some(0),
+                serde_json::Value::Null if !result.non_finite => Some(0),
                 value => value.as_i64(),
             },
             _ => None,
@@ -854,6 +857,7 @@ fn run_query_try(
         let width = columns.len();
         let mut out = Vec::new();
         let mut more = false;
+        let mut non_finite = false;
         let mut rows = statement.query([]).map_err(refusal)?;
         while let Some(row) = rows.next().map_err(refusal)? {
             if out.len() == QUERY_ROWS {
@@ -861,7 +865,11 @@ fn run_query_try(
                 break;
             }
             let values = (0..width)
-                .map(|at| row.get_ref(at).map(json_value))
+                .map(|at| {
+                    let value = row.get_ref(at)?;
+                    non_finite |= matches!(value, ValueRef::Real(x) if !x.is_finite());
+                    Ok::<_, rusqlite::Error>(json_value(value))
+                })
                 .collect::<Result<Vec<_>, _>>()?;
             out.push(values);
         }
@@ -871,6 +879,7 @@ fn run_query_try(
             columns,
             rows: out,
             more,
+            non_finite,
         })
     }
 }

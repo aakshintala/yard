@@ -47,6 +47,16 @@ fn a_count_commitment_stores_the_number_its_role_may_read_and_lists_it() {
         "{}",
         at_already.text
     );
+    add(&world, "count:5", "SELECT 2", &["--repeat"]).unwrap();
+    // It may fire only from below n; no check has failed yet.
+    let stored = world
+        .store
+        .query("SELECT count_armed, count_failures FROM commitments ORDER BY id")
+        .unwrap();
+    assert_eq!(
+        serde_json::json!(stored.rows),
+        serde_json::json!([[1, 0], [1, 0], [0, 0], [1, 0]])
+    );
     let listed = world.yard(&["commitment", "list"]).unwrap().text;
     let first = listed.lines().next().unwrap();
     assert!(first.contains("\tcount:3\tlook\tnumber 0 at "), "{first}");
@@ -83,6 +93,8 @@ fn a_count_commitment_is_refused_writing_nothing() {
     refused(add(&world, "count:2", "SELECT 2", &[]), "act now");
     for query in [
         "SELECT 1.5",
+        "SELECT 1e999",
+        "SELECT -1e999",
         "SELECT '1'",
         "SELECT 1, 2",
         "SELECT 1 UNION SELECT 2",
