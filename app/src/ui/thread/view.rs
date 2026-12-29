@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::ui::Fit as _;
-use rune::{Align, El, LocalTime, ScrollSpec, col, el, row, text};
+use rune::{El, LocalTime, ScrollSpec, col, el, row, text};
 use rune_kit::markdown::{Case, Dialect, Highlight};
 use rune_kit::search::Fold;
 use rune_kit::{Button, ButtonVariant, Kit};
@@ -225,16 +225,8 @@ pub(in crate::ui) fn tick_mark(t: &Thread, p: &Post, k: &Kit) -> El {
 /// One post: the writer's mark, name and time over the text, or the text alone when it follows
 /// the same writer within five minutes.
 fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
-    let key = format!("post-{}", p.id);
     if p.kind == "event" {
-        return col().key(key).w_full().py(4.0).child(
-            text(p.text.clone())
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .wrap()
-                .w_full()
-                .align(Align::Center),
-        );
+        return conversation::event(p, k);
     }
     let extra = super::super::owner_cards::header(t, p, k);
     let (mut said, ticked) = match (&t.read, &p.question) {
@@ -572,7 +564,10 @@ pub(crate) fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
                 Some(s) => standup::view(t, thread, s, shown, k, device.phone),
                 None => posts(t, shown, |_| true, &mut None, k, device.phone),
             };
-            content.child(drawn).children(newer(t, k))
+            content
+                .child(drawn)
+                .children(newer(t, k))
+                .children(conversation::activity(thread, (device.now)(), k))
         }
         Read::Loading => content.child(
             text("Loading")
@@ -658,4 +653,3 @@ pub(crate) fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         .children(finder::bar(t, k))
         .child(reply(t, k, device))
 }
-

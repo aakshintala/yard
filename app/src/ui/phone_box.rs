@@ -90,7 +90,8 @@ pub(crate) fn area(field: TextArea, to: Target, device: &Device) -> TextArea {
 pub(crate) fn view(p: Parts, device: &Device, k: &Kit) -> El {
     let to = p.to;
     let focused = device.boxed.on == Some(to);
-    let plus = plus(to, device.boxed.menu == Some(to), p.sending || p.editing, k);
+    let plus = (!matches!(to, Target::Ticket(_)))
+        .then(|| plus(to, device.boxed.menu == Some(to), p.sending || p.editing, k));
     let send = send(&p, focused, k);
     let field = if focused || !p.full {
         p.field
@@ -130,7 +131,7 @@ pub(crate) fn view(p: Parts, device: &Device, k: &Kit) -> El {
             .w_full()
             .center_y()
             .gap(4.0)
-            .child(plus)
+            .children(plus)
             .child(el().grow(1.0))
             .children(p.picker)
             .child(send);
@@ -147,7 +148,7 @@ pub(crate) fn view(p: Parts, device: &Device, k: &Kit) -> El {
         )
     } else {
         // Send at the right once the box holds text or a file; nothing there while it is empty.
-        let send = p.full.then_some(send);
+        let send = (p.full || matches!(to, Target::Ticket(_))).then_some(send);
         out.child(
             shell(row())
                 // 51 points, as the box was before the capsule: the screens above keep their size.
@@ -157,7 +158,7 @@ pub(crate) fn view(p: Parts, device: &Device, k: &Kit) -> El {
                 .gap(4.0)
                 .center_y()
                 .radius(RESTING / 2.0)
-                .child(plus)
+                .children(plus)
                 .child(field)
                 .children(send),
         )

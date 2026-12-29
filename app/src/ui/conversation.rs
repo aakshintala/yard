@@ -2,7 +2,7 @@
 //! platform-specific shell. Screens supply their own text, actions and send state.
 
 use super::model_pick;
-use rune::{El, TextEdit, col, el, row, text};
+use rune::{Align, El, TextEdit, col, el, row, text};
 use rune_kit::{Kit, TextArea};
 
 use super::{Device, home, image, mac_box, mark, phone_box};
@@ -13,6 +13,18 @@ use crate::client::thread::Post;
 pub(crate) fn hm(at: i64) -> String {
     let time = super::local(at);
     format!("{:02}:{:02}", time.hour, time.minute)
+}
+
+/// A thread event is a centered line rather than a message from an author.
+pub(crate) fn event(p: &Post, k: &Kit) -> El {
+    col().key(format!("post-{}", p.id)).w_full().py(4.0).child(
+        text(p.text.clone())
+            .font(k.ty.small)
+            .color(k.c.text_faint)
+            .wrap()
+            .w_full()
+            .align(Align::Center),
+    )
 }
 
 /// A post's author, time and content; grouped posts omit the repeated author.
@@ -66,6 +78,30 @@ pub(crate) fn post(
         main = main.child(head);
     }
     out.child(main.child(said))
+}
+
+/// Quiet live work at the foot of either view of a thread.
+pub(crate) fn activity(thread: &crate::client::thread::Thread, now: i64, k: &Kit) -> Option<El> {
+    let lines: Vec<_> = thread
+        .activity
+        .iter()
+        .filter_map(|a| {
+            let state = match a.state.as_str() {
+                "working" => "is working",
+                "has_it" => "has it",
+                _ => return None,
+            };
+            let minutes = (now.saturating_sub(a.since).max(0) / 60_000) as u64;
+            Some(format!("{} {state}, {minutes} min", home::name(&a.role)))
+        })
+        .collect();
+    (!lines.is_empty()).then(|| {
+        text(lines.join(" · "))
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .wrap()
+            .key("thread-working")
+    })
 }
 
 /// The model that wrote a role's post, after its time.

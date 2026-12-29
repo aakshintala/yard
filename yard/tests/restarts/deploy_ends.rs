@@ -100,17 +100,32 @@ fn end_job(pass: &Pass, dir: &Path) {
     assert!(exit.exists(), "the result left the worker\n{}", pass.logs());
 }
 
-/// A rig whose ticket's build sent its form and ended while yardd was in a
-/// deploy: yardd has the form and has not collected the job.
+/// A rig whose ticket's build is waiting to send its form during a deploy:
+/// yardd has neither recorded the form nor collected the job.
 fn build_ended(name: &str) -> (Pass, TicketId, String, Deploy) {
     let mut pass = Pass::new(name, Held::Build, Model::default());
     pass.start();
     let ticket = pass.ticket();
     let key = pass.held(ticket, Held::Build.kind());
     let deploy = deploy(&mut pass);
-    end_job(&pass, &pass.job_dir(&key));
-    pass.wait_ended(&key);
+    let dir = pass.job_dir(&key);
+    pass.open();
+    let pending = pass.go.parent().unwrap().join(format!("end.{key}"));
+    pass.wait("job end to wait for the deploy", || {
+        fs::read_to_string(&pending)
+            .unwrap_or_default()
+            .contains("waiting for it, asking again in")
+    });
+    assert!(!dir.join("exit").exists(), "{}", pass.logs());
     let builds = pass.jobs(ticket, Held::Build.kind());
+    assert!(
+        pass.rig
+            .yard
+            .store()
+            .handoff(builds[0].id)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(builds.len(), 1, "{}", pass.report(ticket));
     assert_eq!(builds[0].state, None, "{}", pass.report(ticket));
     assert_eq!(pass.count(ticket, "build.done"), 0);
@@ -135,8 +150,8 @@ fn a_build_that_ends_in_a_deploy_is_collected_once_when_it_is_kept() {
     assert_eq!(pass.count(ticket, "job.retried"), 0);
 }
 
-/// D-1389-1: the form went with the store it was sent to, so the restored
-/// yardd collects the job with none and starts one more.
+/// The waiting job sends its form to the restored yardd, which records it
+/// once and collects the original build without retrying it.
 #[test]
 fn a_build_that_ends_in_a_deploy_is_collected_once_when_the_store_is_restored() {
     let (mut pass, ticket, key, deploy) = build_ended("deploy-restored");
@@ -144,16 +159,13 @@ fn a_build_that_ends_in_a_deploy_is_collected_once_when_the_store_is_restored() 
     restore(&pass, &deploy);
     start(&mut pass, &deploy);
 
+    pass.wait_ended(&key);
     assert_eq!(pass.settle(ticket), "merged", "{}", pass.report(ticket));
     let builds = pass.jobs(ticket, Held::Build.kind());
-    assert_eq!(builds.len(), 2, "{}", pass.report(ticket));
+    assert_eq!(builds.len(), 1, "{}", pass.report(ticket));
     assert_eq!(builds[0].key, key);
-    assert_eq!(builds[1].state, Some(JobState::Succeeded));
-    let mut retried = pass.events(ticket);
-    retried.retain(|event| event.name == "job.retried");
-    assert_eq!(retried.len(), 1, "{retried:?}");
-    assert_eq!(retried[0].payload["rule"], "no_result");
-    assert_eq!(retried[0].payload["job"], builds[0].id.0);
+    assert_eq!(builds[0].state, Some(JobState::Succeeded));
+    assert_eq!(pass.count(ticket, "job.retried"), 0);
     assert_eq!(pass.count(ticket, "build.done"), 1);
 }
 

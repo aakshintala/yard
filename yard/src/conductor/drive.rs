@@ -989,10 +989,16 @@ impl Conductor<'_> {
                                 .map(|()| false),
                         }) {
                         Ok(true) => continue,
-                        Ok(false) => Outcome::Wait {
-                            step: Step::WaitCi,
-                            on: Wait::ChecksPending,
-                        },
+                        Ok(false) => {
+                            // A host check can take minutes. Queue tracking
+                            // must not act on the snapshot from before it.
+                            // A failed refresh says nothing about the checks.
+                            *last_read = self.read_pr(ticket, &facts).ok().flatten();
+                            Outcome::Wait {
+                                step: Step::WaitCi,
+                                on: Wait::ChecksPending,
+                            }
+                        }
                         Err(Halt::Park(report)) => Outcome::Park(report),
                         Err(Halt::Parked(report)) => {
                             return Ok(Report {

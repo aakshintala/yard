@@ -246,15 +246,27 @@ impl Conductor<'_> {
             .filter(|name| {
                 let identity = crate::conductor::test_identity(name);
                 let failed_in = jobs.iter().filter(|job| {
-                    job.names
-                        .iter()
-                        .any(|n| crate::conductor::test_identity(n) == identity)
+                    name.strip_prefix("job:") == Some(job.job.as_str())
+                        || job
+                            .names
+                            .iter()
+                            .any(|n| crate::conductor::test_identity(n) == identity)
                 });
                 let mut excluded = failed_in
                     .map(|job| job.cancelled || gates.contains(&job.job))
                     .peekable();
-                let only_excluded = excluded.peek().is_some() && excluded.all(|yes| yes);
-                !gate(name) && !only_excluded
+                let found = excluded.peek().is_some();
+                let only_excluded = found && excluded.all(|yes| yes);
+                // If a cancelled job's log is now unavailable, it may have
+                // named this test when the rerun was recorded. Without a
+                // positive non-cancelled match we cannot make a sighting.
+                let uncertain_cancelled = !found
+                    && jobs.iter().any(|job| {
+                        job.cancelled && job.names.iter().any(|n| n == &format!("job:{}", job.job))
+                    });
+                let only_cancelled =
+                    !found && !jobs.is_empty() && jobs.iter().all(|job| job.cancelled);
+                !gate(name) && !only_excluded && !uncertain_cancelled && !only_cancelled
             })
             .cloned()
             .collect())

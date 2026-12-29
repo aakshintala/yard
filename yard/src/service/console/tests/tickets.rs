@@ -1462,7 +1462,7 @@ fn an_external_hold_is_listed_and_said_in_the_held_text() {
     for id in [held, parked] {
         world
             .store
-            .hold_with_external(id, &[], std::slice::from_ref(&new))
+            .hold_with_external(id, &[], std::slice::from_ref(&new), None)
             .unwrap();
     }
 
