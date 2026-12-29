@@ -223,7 +223,7 @@ The left column. Fixture: `fixtures/nav.json`.
 | `works[].open`, `works[].needs_you` | integer | Threads in it; those in Needs you | topics |
 | `works[].unread` | integer | Its open threads with unread posts, and its threads marked unread, open or closed (The board, Unread); 0 for a hidden channel | topics, reads |
 | `works[].last_at` | ms or null | The newest post in any of its threads; `null` with none | posts |
-| `works[].hidden` | bool | The channel is hidden; not built (t-313) | works.hidden |
+| `works[].hidden` | bool | The channel is hidden | works.hidden |
 | `general.open`, `general.needs_you` | integer | The same for the threads General lists (The board, Channels): no channel, not Direct, and not a `yardd` notice that needs nothing | topics |
 | `general.unread`, `general.last_at` | integer, ms or null | As for a channel, over the threads General lists; `unread` also takes a marked thread the owner does not follow | topics, reads |
 | `direct[].role`, `direct[].needs_you` | | One row per role | config, topics |
@@ -338,7 +338,7 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | `posts[].to` | string or null | For a question, the name it is put to. A question's owner card shows only when this is `owner`. `null` for every other kind | posts.addressee |
 | `posts[].picked_up[].role`, `posts[].picked_up[].at` | string, ms | On the owner's post, each role that picked it up and when, oldest first; `[]` on every other post (The board, Whether the role has it) | post_pickups |
 | `posts[].picked_up_by_all` | bool | Every role whose pick-up counts has picked the owner's post up; `false` on every other post | post_pickups |
-| `posts[].reactions` | array | As "Reactions" under "Screens" says; not built (t-448) | reactions |
+| `posts[].reactions` | array | As "Reactions" under "Screens" says | reactions |
 | `posts[].files[]` | array | The post's files, in the order they were added, removed ones included; `[]` for a post with none (Files on a post) | files |
 | `posts[].files[].id`, `posts[].files[].name`, `posts[].files[].kind`, `posts[].files[].size` | integer, string, string, integer | The file's id for `GET /api/files/{id}`, its cleaned name, its kind word (`png`, `jpeg`, `webp`, `gif`, `pdf`, `html`, `svg`, `markdown`, `csv`, `json`, `text`) and its size in bytes | files |
 | `posts[].files[].width`, `posts[].files[].height` | integer or null | An image's size in pixels; `null` for every other kind | files |
@@ -1314,7 +1314,7 @@ A message in Direct is an ordinary thread, as a message in a channel is (P-13101
 | The owner does | What happens |
 |---|---|
 | Starts a thread with no role named | A `post` from `owner` to the triage role, with the channel when the owner picked one. One exception: when the owner picked a channel and the first message tags a role, nothing is left to triage, so the post goes to the first role tagged and the triage role is not started |
-| Starts a thread to one or more roles, or writes in Direct | A `post` from `owner` to that role, with no channel. With several roles the root is addressed to the first role named and the others are tagged, so each is subscribed and no other role gets it |
+| Starts a thread to one or more roles, or writes in Direct | A `post` from `owner` to that role, with no channel. With several roles the root is addressed to the first role named and all named roles are tagged, so each is subscribed and no other role gets it |
 | Replies | A `post`. With a post selected, `reply_to` is that post and the screen shows it quoted above the reply. In Direct, Reply on a message opens its thread, and the reply joins that thread; the composer at the foot replies to the standing root, so its post is a new message (Direct) |
 | Tags a role | Typing `@` in the box picks a role from a list; the page sends the picked names as `tags` beside the text, not as text for `yardd` to parse. The role is subscribed and an activation starts. Before sending, the box shows which roles the post will start |
 | Refers to a post | `#<post id>` in a body renders as a link to that post in its thread |

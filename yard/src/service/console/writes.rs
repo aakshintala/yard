@@ -1087,9 +1087,8 @@ fn open_write(
             "a thread to a role is Direct and has no piece of work: send `to` or `work`, not both",
         ));
     }
-    // A list names each role once, in the order given. One role is
-    // the string form; with several the root is addressed to `all`
-    // and each is tagged, so each owes (D-275-1).
+    // A list names each role once, in the order given. With several,
+    // address the first and tag each, so only those named receive it.
     let named = match to {
         None => Vec::new(),
         Some(To::One(name)) => vec![name],
@@ -1113,7 +1112,7 @@ fn open_write(
                     tags.insert(0, name.clone());
                 }
             }
-            Some("all".to_string())
+            Some(several[0].clone())
         }
     };
     if let Some(slug) = &work {
