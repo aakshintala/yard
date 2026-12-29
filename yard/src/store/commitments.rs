@@ -7,7 +7,8 @@
 //! call that appends the matching event or writes the matching post, on ticket
 //! close, and on the dispatcher's tick for `at:`. The triggers on what
 //! `yardd` itself knows (`live:`, job end, host free, deploy) are parsed
-//! in `trigger.rs` and fired in `fact_triggers.rs`. Date and time utilities
+//! in `trigger.rs` and fired in `fact_triggers.rs`. `count:` commitments are
+//! added in `count.rs`. Date and time utilities
 //! live in `time.rs`.
 //!
 //! Commitment tests and their shared helpers live in `commitments/tests/`.
@@ -18,6 +19,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 
 mod ci_ended;
+mod count;
 mod main_green;
 mod reminders;
 mod run_ended;
@@ -154,6 +156,14 @@ pub struct Commitment {
     pub(crate) about_ticket: Option<TicketId>,
     /// Marked by its role: the run it wakes is on the role's `model`.
     pub(crate) normal_model: bool,
+    /// The SELECT of a `count:` commitment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) query: Option<String>,
+    /// The number its query last returned, and when it was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) count_read_at: Option<Timestamp>,
 }
 
 impl Commitment {
@@ -165,7 +175,8 @@ impl Commitment {
 
 pub(super) const COLUMNS: &str = "id, role, trigger, ticket, fire_at, text, state, created_at, created_by, \
      activation, fired_at, fired_post, closed_at, closed_by, closed_text, repeat, fires, \
-     subject_kind, subject_id, even_if_closed, about_ticket, normal_model";
+     subject_kind, subject_id, even_if_closed, about_ticket, normal_model, \
+     count_query, count_last, count_read_at";
 
 pub(super) fn row_commitment(row: &Row<'_>) -> rusqlite::Result<Commitment> {
     let time = |index| -> rusqlite::Result<Option<Timestamp>> {
@@ -199,6 +210,9 @@ pub(super) fn row_commitment(row: &Row<'_>) -> rusqlite::Result<Commitment> {
         even_if_closed: row.get(19)?,
         about_ticket: row.get::<_, Option<i64>>(20)?.map(TicketId),
         normal_model: row.get(21)?,
+        query: row.get(22)?,
+        count: row.get(23)?,
+        count_read_at: time(24)?,
     })
 }
 
@@ -390,12 +404,7 @@ impl Store {
         budget: Option<u64>,
     ) -> Result<Commitment, StoreError> {
         check_sender(role)?;
-        if budget.is_none() {
-            return Err(StoreError::Repeat(format!(
-                "{role} has no max_tokens_per_day: a role holds a repeating commitment only \
-                 under that daily budget, which the owner sets in [roles.{role}]"
-            )));
-        }
+        check_budget(role, budget)?;
         let fire_at = match Repeating::parse(trigger)? {
             Repeating::Every(every) => Some(self.now().0 + every),
             Repeating::Wake(_) => None,
@@ -405,20 +414,7 @@ impl Store {
         if let Some(why) = self.removed_role(role)? {
             return Err(StoreError::Board(why));
         }
-        let held: Vec<String> = self
-            .commitments(Some(role), &[CommitmentState::Open])?
-            .iter()
-            .filter(|commitment| commitment.repeat)
-            .map(Commitment::name)
-            .collect();
-        if held.len() >= REPEAT_MAX {
-            return Err(StoreError::Repeat(format!(
-                "{role} holds {} repeating commitments, the most a role may hold ({REPEAT_MAX}): \
-                 {}; drop one first",
-                held.len(),
-                held.join(", ")
-            )));
-        }
+        self.check_repeat_room(role)?;
         self.check_cap(role, cap)?;
         let id: i64 = self.conn.query_row(
             "INSERT INTO commitments
@@ -444,6 +440,25 @@ impl Store {
             tx.commit()?;
         }
         Ok(commitment)
+    }
+
+    /// Refused when `role` already holds [`REPEAT_MAX`] repeating ones.
+    fn check_repeat_room(&self, role: &str) -> Result<(), StoreError> {
+        let held: Vec<String> = self
+            .commitments(Some(role), &[CommitmentState::Open])?
+            .iter()
+            .filter(|commitment| commitment.repeat)
+            .map(Commitment::name)
+            .collect();
+        if held.len() >= REPEAT_MAX {
+            return Err(StoreError::Repeat(format!(
+                "{role} holds {} repeating commitments, the most a role may hold ({REPEAT_MAX}): \
+                 {}; drop one first",
+                held.len(),
+                held.join(", ")
+            )));
+        }
+        Ok(())
     }
 
     /// Refused when `role` already has `cap` open commitments.
@@ -1046,6 +1061,17 @@ impl Store {
             revision: 1,
             edited: false,
         })
+    }
+}
+
+/// A repeating commitment is held only under a daily budget.
+fn check_budget(role: &str, budget: Option<u64>) -> Result<(), StoreError> {
+    match budget {
+        Some(_) => Ok(()),
+        None => Err(StoreError::Repeat(format!(
+            "{role} has no max_tokens_per_day: a role holds a repeating commitment only \
+             under that daily budget, which the owner sets in [roles.{role}]"
+        ))),
     }
 }
 

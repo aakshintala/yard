@@ -866,6 +866,7 @@ impl Server {
                         keep,
                         edit,
                         repo,
+                        host,
                         base,
                         gate,
                         ..
@@ -874,6 +875,11 @@ impl Server {
                 if *output && !*slot {
                     return Err(CliError::Usage(
                         "yard job run --output needs --slot".to_string(),
+                    ));
+                }
+                if host.is_some() && !*slot {
+                    return Err(CliError::Usage(
+                        "yard job run --host needs --slot".to_string(),
                     ));
                 }
                 if *keep && *edit {

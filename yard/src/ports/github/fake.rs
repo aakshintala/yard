@@ -1586,7 +1586,9 @@ impl GitHub for FakeCodeHost {
         let mut runs: Vec<RunAttempt> = on.map(|(_, run, _)| *run).collect();
         for pr in self.prs.borrow().iter().filter(|pr| pr.head == *commit) {
             for check in pr.checks.iter().filter(|c| c.state == CheckState::Failed) {
-                let run = check.run.unwrap_or(RunAttempt { run: 1, attempt: 1 });
+                let Some(run) = check.run else {
+                    continue;
+                };
                 if !runs.contains(&run) {
                     runs.push(run);
                 }

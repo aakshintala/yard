@@ -143,10 +143,7 @@ fn put(table: &mut toml::Table, path: &[String], value: toml::Value) -> Result<(
     Ok(())
 }
 
-/// The roles whose tokens were once stored under a bare name, with no
-/// `role:` before it: for reading those old rows only. They are not roles
-/// unless `[roles]` names them.
-pub(crate) const BARE_TOKEN_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
+pub(crate) use crate::values::authority::BARE_TOKEN_ROLES;
 
 impl Config {
     /// Render the common and member portions of a shared charter, if configured.
@@ -964,6 +961,13 @@ impl Config {
                  outside yard"
             )));
         }
+        super::rentals::validate(
+            &mut config.rentals,
+            &mut config.check_machines,
+            &config.repos,
+            base,
+        )
+        .map_err(serde::de::Error::custom)?;
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
         for path in [
