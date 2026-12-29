@@ -39,24 +39,24 @@ const GIVE_UP_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const LABEL: &str = "push-label";
 
 /// The line once the console keeps this device, as `yardd` words it.
-pub const ON: &str = "Notifications are on for this device";
+pub(crate) const ON: &str = "Notifications are on for this device";
 
 /// What the Notifications screen shows of this device.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Status {
+pub(crate) struct Status {
     /// The system's permission; `None` until it is read.
-    pub allowed: Option<Allowed>,
+    pub(crate) allowed: Option<Allowed>,
     /// The system's prompt is up.
-    pub asking: bool,
+    pub(crate) asking: bool,
     /// The Mac, which waits on Rune for its push address.
-    pub waits: bool,
+    pub(crate) waits: bool,
     /// The push address the system gave, in hex.
-    pub token: Option<String>,
+    pub(crate) token: Option<String>,
     /// [`ON`], or why the address was not sent.
-    pub line: Option<String>,
+    pub(crate) line: Option<String>,
     /// Test only: how many removals the console has answered, whatever it said.
     #[cfg(test)]
-    pub removals: u32,
+    pub(crate) removals: u32,
 }
 
 /// A device the console keeps for this one.

@@ -83,6 +83,101 @@ fn done_reasons(world: &World, ticket: TicketId) -> Vec<String> {
         .collect()
 }
 
+/// An overlap entered by the merge check must be settled before the next
+/// lock request, or its own dormant turn prevents it from ever resuming.
+#[test]
+fn an_overlap_at_merge_yields_the_turn_and_resumes_after_the_ticket_ahead_stops() {
+    use super::merge_lock::{MERGE_LOCK, merge_checked};
+
+    for parked in [false, true] {
+        let world = World::new();
+        let a = ahead(&world, &["src/widget.rs"]);
+        let blocker = world.ticket(TicketKind::Task, &[]);
+        let b = world.ticket(TicketKind::Task, &[]);
+        let repo = world.store.ticket(b).unwrap().repo;
+        world
+            .store
+            .take_merge_lock(&repo, blocker, "blocker", MERGE_LOCK)
+            .unwrap();
+        world.code_host.open_with(CheckState::Passed);
+        let report = merge_checked(&world).run(b).unwrap();
+        assert!(
+            matches!(
+                report.outcome,
+                Outcome::Wait {
+                    step: Step::Merge,
+                    on: Wait::Held(_, yard::ports::HeldBy::MergeLock { .. })
+                }
+            ),
+            "{report:?}"
+        );
+        world
+            .store
+            .release_merge_lock(&repo, blocker, "blocker")
+            .unwrap();
+        let b_head = pushed(&world, b);
+        world.git.set_head(b_head.clone());
+        world.git.set_merge_main(MergeMain::Conflict {
+            main: sha("main1"),
+            paths: vec!["src/widget.rs".to_string()],
+        });
+        let expected = format!("waits for {a} (src/widget.rs)");
+        for _ in 0..2 {
+            let report = merge_checked(&world).run(b).unwrap();
+            assert_eq!(
+                overlap_detail(&report),
+                Some(expected.as_str()),
+                "{report:?}"
+            );
+            assert!(matches!(
+                report.outcome,
+                Outcome::Wait {
+                    step: Step::Merge,
+                    ..
+                }
+            ));
+        }
+        assert_eq!(times(&world, b, "merge.overlap_wait"), 1);
+        assert_eq!(world.store.merge_lock_holder(&repo).unwrap(), None);
+        if parked {
+            append(
+                &world,
+                a,
+                &Event::Parked(ParkReport {
+                    step: Step::WaitCi,
+                    reason: ParkReason::CiFailed,
+                    seen: "a check failed".to_string(),
+                    logs: Vec::new(),
+                }),
+            );
+        } else {
+            let a_head = pushed(&world, a);
+            world.git.set_head(a_head.clone());
+            world.git.set_merge_main(MergeMain::UpToDate);
+            world
+                .code_host
+                .set_pr(
+                    PrNumber(1),
+                    FakeCodeHost::snapshot(&a_head, CheckState::Passed),
+                )
+                .unwrap();
+            assert_eq!(merge_checked(&world).run(a).unwrap().outcome, Outcome::Done);
+        }
+        world.git.set_head(b_head.clone());
+        world.git.set_merge_main(MergeMain::UpToDate);
+        // A green PR with unknown mergeability must resume too: no
+        // conflicting/no-checks observation settles this wait for us.
+        let mut snapshot = FakeCodeHost::snapshot(&b_head, CheckState::Passed);
+        snapshot.mergeable = Mergeable::Unknown;
+        world.code_host.set_pr(PrNumber(2), snapshot).unwrap();
+        assert_eq!(merge_checked(&world).run(b).unwrap().outcome, Outcome::Done);
+        assert_eq!(
+            done_reasons(&world, b),
+            [if parked { "parked" } else { "merged" }]
+        );
+    }
+}
+
 /// A build blocked by an overlapping ticket must keep waiting without
 /// repeatedly recording its preflight or parking for lack of progress.
 #[test]

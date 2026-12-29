@@ -1,6 +1,6 @@
 # eval
 
-The paired eval's measures (`docs/design/eval.md`, ticket E3). One script, `measure.py`, standard library only. Every path is an argument; the rules are in `config` (JSON), written before the run and not changed after. Fill `prices` (dollars per million tokens, by model) before the run: an unpriced model is named as unfilled.
+The paired eval will not run; the bench uses the shared parts. The paired eval's measures (`docs/design/eval.md`, ticket E3). One script, `measure.py`, standard library only. Every path is an argument; the rules are in `config` (JSON), written before the run and not changed after. Fill `prices` (dollars per million tokens, by model) before the run: an unpriced model is named as unfilled.
 
 | Command | Prints |
 |---|---|
@@ -55,20 +55,6 @@ The triage role then writes `user_visible` (true or false) for every bug in the 
 | `python3 -I eval/draw.py use-reserve --dir eval/<run> --replaces 03` | The next reserve of pair 03's stratum takes the next pair, 11 to 16, in the order used, with its pin; its text becomes `NN.md`. A stratum with no reserve left logs the place as empty (`empty` in `draw.json`) and the run goes on one pair short: not a fault. A seventh reserve is a setup fault |
 
 Nothing is held or marked on the product repo: the pool's issues are closed, so no real lane takes one.
-
-### Steps for the role (surveyor, at the start of t-189, E5)
-
-A lane cannot do these: it may not file on the mirrors or write the triage role's text. Surveyor runs them after this ticket's tools are merged and E2's mirrors can be made, in this order:
-
-1. Write the lanes file from the old tools' journals, then: `python3 -I eval/pool.py build --product <owner/name> --cutoff <day> --out eval/<run>/pool.json`. The triage role reads what it left out, adds to the hand list what no signal caught (and runs it again), and writes `user_visible` for each bug.
-2. `python3 -I eval/draw.py draw --pool eval/<run>/pool.json --seed <n> --dir eval/<run>` (exit 2 is a short pool: the eval waits).
-3. The triage role writes `eval/<run>/NN.md` for each pair and `reserve-<issue>.md` for each reserve. Then `python3 -I eval/draw.py check --dir eval/<run> --repo-dir <clone>` must pass. For each issue whose text it cannot make pass: `python3 -I eval/draw.py pass-over --dir eval/<run> --issue <N> --repo-dir <clone>`, write the new issue's text, and check again.
-4. When `check` passes and no more is to be passed over: `python3 -I eval/draw.py start --dir eval/<run>`. After it, a failing frozen text is no longer passed over.
-5. For each pair 01 to 10: `python3 -I eval/mirror.py make ...` and `check ...` (Mirrors), then `python3 -I eval/mirror.py file --product <owner/name> --pair NN --dir eval/<run>`. It is done when issue NN is open on both mirrors.
-6. For a pair dropped for a setup fault: `python3 -I eval/draw.py use-reserve --dir eval/<run> --replaces NN`, then make, check and file the new pair (11 to 16) as in step 4. If it logs an empty place, there is nothing to file: the run goes on one pair short.
-7. If section 8 stops the whole run early: stop every ticket in flight and record it as stopped by the run with the step it had reached, and log the pairs not started as not owed (section 8, "The run stops early").
-
-Tests: `python3 -m unittest discover -s eval` from `yard/`.
 
 ## The bench's draw
 

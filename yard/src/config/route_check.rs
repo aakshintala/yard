@@ -13,18 +13,18 @@ use super::Config;
 
 /// One reason on one repo whose route changed.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct Difference {
-    pub repo: String,
-    pub reason: String,
+pub(crate) struct Difference {
+    pub(crate) repo: String,
+    pub(crate) reason: String,
     /// What of the park the route turned on, when it did: the filer of a
     /// `spec_gap`, the kind of a `question`.
-    pub case: Option<String>,
-    pub before: String,
-    pub now: String,
+    pub(crate) case: Option<String>,
+    pub(crate) before: String,
+    pub(crate) now: String,
 }
 
 /// Every park reason, by its recorded name.
-pub fn reasons() -> Vec<String> {
+pub(crate) fn reasons() -> Vec<String> {
     let mut reasons: Vec<String> = crate::conductor::ParkReason::ALL
         .iter()
         .filter_map(|reason| serde_json::to_value(reason).ok())
@@ -143,7 +143,7 @@ fn before(config: &Config, repo: &str, reason: &str, case: &Case) -> String {
 /// Each reason, in each case it can differ by, on each configured repo whose
 /// taker under `config` is not the role that took it before. Empty when
 /// routing is unchanged.
-pub fn differences(config: &Config) -> Vec<Difference> {
+pub(crate) fn differences(config: &Config) -> Vec<Difference> {
     let routing = config.park_routing();
     let mut found = Vec::new();
     for repo in config.repos.keys() {
@@ -168,11 +168,11 @@ pub fn differences(config: &Config) -> Vec<Difference> {
 
 /// Who takes one of the alerts that follow the repo's role, for one repo.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct RepoAlert {
-    pub repo: String,
+pub(crate) struct RepoAlert {
+    pub(crate) repo: String,
     /// The `[alerts]` key: `ci`, `stall` or `churn`.
-    pub key: &'static str,
-    pub role: String,
+    pub(crate) key: &'static str,
+    pub(crate) role: String,
 }
 
 impl std::fmt::Display for RepoAlert {
@@ -183,7 +183,7 @@ impl std::fmt::Display for RepoAlert {
 
 /// The role that takes each repo's `ci`, `stall` and `churn` alerts, for each
 /// of the three keys the config leaves unset.
-pub fn repo_alerts(config: &Config) -> Vec<RepoAlert> {
+pub(crate) fn repo_alerts(config: &Config) -> Vec<RepoAlert> {
     let routing = config.park_routing();
     let keys = [
         ("ci", &config.alerts.ci),
@@ -204,7 +204,7 @@ pub fn repo_alerts(config: &Config) -> Vec<RepoAlert> {
 }
 
 /// The report of [`differences`]: a line each, or the one line saying none.
-pub fn report(config: &Config) -> (String, Vec<Difference>) {
+pub(crate) fn report(config: &Config) -> (String, Vec<Difference>) {
     let found = differences(config);
     let checked: usize = reasons()
         .iter()

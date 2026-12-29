@@ -193,6 +193,7 @@ impl World {
             repo: REPO.to_string(),
             config: Arc::new(config),
             retake: None,
+            told_main_red: Default::default(),
         }
     }
 
@@ -255,6 +256,7 @@ impl World {
                     && name != "job.started"
                     && name != "build.baseline"
                     && name != "build.start_state"
+                    && name != "questions.start_head"
                     && !name.starts_with("ci.queued_")
                     // Before every merge call; `unanswered_merge.rs` reads it.
                     && name != "merge.sent"

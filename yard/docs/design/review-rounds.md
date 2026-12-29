@@ -335,7 +335,7 @@ Spec 4.4 says the conductor "does not go up a rung on failure (#2)". That stays:
 
 ### 2c. A bug that reproduces only where the local check does not run
 
-The diagnosis says so with `local: false`, and names where the fix is proven: `host`, a host in yardd's `[hosts]` that serves the repo and runs where the bug shows (for this repo's macOS bugs, the Mac), or else `ci_job`, the CI check that runs where it fails, by the name GitHub shows for its check run (for this repo, `check-macos`). The diagnose brief lists the hosts a ticket may be marked for, each with the OS its worker reports (`mac`, `linux`, or `OS not known` for a host not connected yet), and asks for one of them over a CI job, since a job that runs only on main proves nothing on the pull request (t-823). It names at most one of the two; `yard job end` refuses `host` with `ci_job` or with `local: true`.
+The diagnosis says so with `local: false`, and names where the fix is proven: `host`, a host in yardd's `[hosts]` that serves the repo and runs where the bug shows (for this repo's macOS bugs, the Mac), or else `ci_job`, the CI check that runs where it fails, by the name GitHub shows for its check run (for this repo, `check-macos`, which runs on a timer and by hand, not on pull requests: `gh workflow run yard-macos.yml --ref <ticket branch>` puts its check run on the PR's head, and until then the ticket parks `no_ci_job` as absent). The diagnose brief lists the hosts a ticket may be marked for, each with the OS its worker reports (`mac`, `linux`, or `OS not known` for a host not connected yet), and asks for one of them over a CI job, since a job that runs only on main proves nothing on the pull request (t-823). It names at most one of the two; `yard job end` refuses `host` with `ci_job` or with `local: true`.
 
 | Case | What the conductor does |
 |---|---|
@@ -427,14 +427,16 @@ The build brief's diagnosis section quotes `test_patch` and says: "The diagnosis
 - When the patch is already committed, nothing is added, even where the build has since edited the test.
 - When it does not apply, the ticket parks `job_failed` with git's reason, and no build starts without the test.
 
-**When the diagnosis wrote no test**, on a `bug` ticket (D-1532-1):
+**When the diagnosis wrote no test**, a ticket with kind `bug` or label `bug` follows the same rule (D-1532-1, t-2676). This includes a build with no diagnosis and a diagnosis ending `not_found`. A test-only task without the bug kind or label is not on this path. As with a diagnosis-written test, the request applies in every repo without a setting; a repo's CI decides whether it needs a red commit.
 
-| The diagnosis gave | The build's brief |
+| The diagnosis gave | The author's brief |
 |---|---|
 | A `test` already in the repo | Says it already fails, and asks for no commit of a test alone |
-| Only a `command`, or no verdict | Asks for a failing test in a commit of its own before any fix, quoting the command as the way to see the bug: a command that shows a bug says nothing about whether a test could |
+| Only a `command`, no verdict, `not_found`, or no diagnosis | Asks for a failing test in a commit of its own before any fix, quoting the command when present as the way to see the bug: a command that shows a bug says nothing about whether a test could |
 
-The build may decide that no test can show the bug. It then makes no test commit, and never an empty one or one of a test that passes without the fix. It says why in one or two sentences on a line of its form's `left_out` that starts `Why no test:`, which the PR body shows under "Why no test" (section 4). The review reads that reason as it reads any claim. Yard checks none of this; the repo's CI does.
+The build gets this request whether or not a diagnosis ran. A fix job gets the same request when no diagnosis `test` or `test_patch` exists and the branch head is its merge base with main: the branch has no commit of its own yet. A branch that already has commits gets no such request in a fix job; its first commit cannot change, and history is never rewritten. The request overrides the build or fix brief's instruction to leave changes uncommitted for this one commit only. The author commits only the new failing test and any seam it needs, then leaves the fix for Yard's later commit. Yard does not inspect that commit or check that it fails; the repo's CI does.
+
+If an existing test already reproduces the bug, the author makes no test-only commit, even when no diagnosis named it. The author may also decide that no test can show the bug. It then makes no test commit, and never an empty one or one of a test that passes without the fix. It says why in one or two sentences on a line of its form's `left_out` that starts `Why no test:`, which the PR body shows under "Why no test" (section 4). Neither exception stops or parks a ticket for lack of a test commit. The review reads that reason as it reads any claim. Yard checks none of this; the repo's CI does.
 
 What it does not check. The conductor does not check that the diff touches only tests: in a repo whose tests sit beside the code (Rust's `#[cfg(test)]` modules), a path rule cannot tell them apart. The review reads the test with the fix, as it reads any test, and the brief's rule stands.
 

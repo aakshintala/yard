@@ -10,14 +10,18 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-// What only a drawn Home says, each from a different sample read: a work in `nav.json`'s sidebar
-// and a thread of the General channel beside it.
-const HOME = ["Fiber cutover", "The failing check is the socket test on Linux"];
+// The sidebar and General channel come from separate showcase reads.
+const HOME = ["Orchard", "No threads yet"];
 const DRAW_MS = 60_000;
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm" };
 
 const root = resolve(process.argv[2] ?? "");
 if (!process.argv[2]) throw new Error("usage: node web-test.mjs DIR");
+
+// The console's private test data must not ship in the public showcase bundle.
+if (readFileSync(join(root, "app_bg.wasm")).includes(Buffer.from("Running the eval against 22 small repos."))) {
+  throw new Error("console fixture data is embedded in the web bundle");
+}
 
 const chrome = [process.env.CHROME, "google-chrome", "chromium", "chromium-browser", "chrome-headless-shell"]
   .find((name) => name && spawnSync(name, ["--version"]).status === 0);

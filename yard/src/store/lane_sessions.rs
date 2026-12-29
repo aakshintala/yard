@@ -19,15 +19,15 @@ pub struct LaneSession {
     /// it; `None` from a runner that names none.
     pub model: Option<String>,
     /// The host the session's file is on.
-    pub host: Option<String>,
+    pub(crate) host: Option<String>,
     /// The directory the session ran in: a harness finds a session by it.
-    pub worktree: Option<String>,
+    pub(crate) worktree: Option<String>,
     /// When its last prompt was given.
-    pub prompted_at: Option<Timestamp>,
+    pub(crate) prompted_at: Option<Timestamp>,
     /// The ticket revision its last prompt carried.
-    pub revision: Option<i64>,
-    pub compactions: i64,
-    pub reset_at: Option<Timestamp>,
+    pub(crate) revision: Option<i64>,
+    pub(crate) compactions: i64,
+    pub(crate) reset_at: Option<Timestamp>,
     /// When its last turn ended, and its transcript size then: what the
     /// session-age rule reads (`crate::session_age`).
     pub last_ended_at: Option<Timestamp>,
@@ -94,7 +94,7 @@ impl Store {
     /// Give up `ticket`'s lane session: the harness refused to resume it
     /// after its job started. It keeps no job, and no reset is recorded, so
     /// the next author job starts a new session.
-    pub fn lane_session_refused(&self, ticket: TicketId) -> Result<(), StoreError> {
+    pub(crate) fn lane_session_refused(&self, ticket: TicketId) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE sessions SET job = NULL WHERE kind = 'lane' AND key = ?1",
             [lane_key(ticket)],

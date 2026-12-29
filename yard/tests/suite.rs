@@ -18,6 +18,9 @@ mod own_process;
 mod roles_d;
 #[path = "support/team.rs"]
 mod team;
+#[cfg(debug_assertions)]
+#[path = "support/test_clock.rs"]
+mod test_clock;
 
 mod binary_version;
 mod build_script;
@@ -41,7 +44,9 @@ mod job_cost;
 mod job_end;
 mod job_lease;
 mod job_stop;
+mod macos_due_script;
 mod macos_install_users;
+mod masked_post;
 mod merge_check_script;
 mod position_fold;
 mod previous_store;

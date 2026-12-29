@@ -23,9 +23,9 @@ use crate::types::{CommitSha, PrNumber};
 /// A `yard/ci` status [`hand_verdicts`] posted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandVerdict {
-    pub pr: PrNumber,
-    pub head: CommitSha,
-    pub state: String,
+    pub(crate) pr: PrNumber,
+    pub(crate) head: CommitSha,
+    pub(crate) state: String,
     pub description: String,
 }
 
