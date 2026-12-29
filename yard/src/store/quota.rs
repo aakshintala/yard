@@ -333,32 +333,27 @@ impl Store {
     ) -> Result<Vec<ProviderMeasure>, StoreError> {
         use std::collections::BTreeMap;
         let mut statement = self.conn.prepare(
-            "SELECT payload FROM events WHERE name = 'job.model_picked' AND at >= ?1
-             ORDER BY seq",
+            "SELECT events.payload, jobs.tokens FROM events
+             LEFT JOIN jobs ON jobs.id = json_extract(events.payload, '$.job')
+             WHERE events.name = 'job.model_picked' AND events.at >= ?1
+             ORDER BY events.seq",
         )?;
-        let payloads: Vec<String> = statement
-            .query_map([since.0], |row| row.get(0))?
+        let payloads: Vec<(String, Option<i64>)> = statement
+            .query_map([since.0], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?;
         // The latest pick of each job is the one it started on.
-        let mut picks: BTreeMap<i64, (String, bool)> = BTreeMap::new();
-        for payload in payloads {
+        let mut picks: BTreeMap<i64, (String, bool, Option<i64>)> = BTreeMap::new();
+        for (payload, tokens) in payloads {
             let payload: serde_json::Value = serde_json::from_str(&payload)?;
             let (Some(job), Some(provider)) =
                 (payload["job"].as_i64(), payload["provider"].as_str())
             else {
                 continue;
             };
-            picks.insert(job, (provider.to_string(), is_fallback(&payload)));
+            picks.insert(job, (provider.to_string(), is_fallback(&payload), tokens));
         }
         let mut by_provider: BTreeMap<String, ProviderMeasure> = BTreeMap::new();
-        let mut tokens = self.conn.prepare("SELECT tokens FROM jobs WHERE id = ?1")?;
-        for (job, (provider, fallback)) in picks {
-            // A job row gone leaves no tokens; any other read error is the
-            // store's, not zero tokens.
-            let used: Option<i64> = tokens
-                .query_row([job], |row| row.get(0))
-                .optional()?
-                .flatten();
+        for (_, (provider, fallback, used)) in picks {
             let line = by_provider
                 .entry(provider.clone())
                 .or_insert_with(|| ProviderMeasure {
@@ -521,6 +516,45 @@ mod tests {
                 .is_empty()
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn provider_measures_use_a_fixed_number_of_statements() {
+        use crate::ports::job_runner::JobKind;
+        use crate::store::testing::{count_operation, store, ticket};
+        use serde_json::json;
+
+        let (mut store, _) = store();
+        let id = ticket(&store, "picks", &[]).id;
+        let run = store.start_run(id, "host").unwrap();
+        let seed = |store: &Store, n| {
+            for _ in 0..n {
+                let job = store.new_job(run, id, JobKind::Build).unwrap().id;
+                store
+                    .append_event(
+                        id,
+                        "job.model_picked",
+                        &json!({"job": job, "provider": "p"}),
+                    )
+                    .unwrap();
+            }
+        };
+        seed(&store, 10);
+        let counter = count_operation(&mut store);
+        assert_eq!(
+            store.provider_measures(Timestamp(0)).unwrap()[0].started,
+            10
+        );
+        let small = counter.taken();
+        drop(counter);
+        seed(&store, 90);
+        let counter = count_operation(&mut store);
+        assert_eq!(
+            store.provider_measures(Timestamp(0)).unwrap()[0].started,
+            100
+        );
+        let big = counter.taken();
+        assert_eq!(small.selects, big.selects, "{small:?} vs {big:?}");
     }
 
     /// Section 5's measures from a store with known picks, fallbacks,

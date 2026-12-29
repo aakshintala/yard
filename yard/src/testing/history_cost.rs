@@ -233,20 +233,6 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
         "refs::of calls tickets_filed_from, joining tickets to activations"
     ),
     exception!(
-        "/api/sessions/{run}/events",
-        SessionEvents,
-        Steps,
-        "t-2089",
-        "show_session_run loads the whole run before applying after"
-    ),
-    exception!(
-        "/api/sessions/{run}/events",
-        SessionEvents,
-        EventRows,
-        "t-2089",
-        "show_session_run loads the whole run before applying after"
-    ),
-    exception!(
         "/api/inbox",
         ClosedTickets,
         Writes,
