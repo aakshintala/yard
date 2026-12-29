@@ -52,11 +52,9 @@ pub(crate) struct Owed {
     /// `question`, `alert` or `park`: an alert or a question may be dismissed, a park may not.
     #[serde(default)]
     pub(crate) kind: String,
-    /// The newest post's first line and its sender.
+    /// The newest post's first line.
     #[serde(default)]
     pub(crate) last: String,
-    #[serde(default)]
-    pub(crate) last_from: String,
     /// The newest post's id; in a standing topic, its newest unread post's.
     #[serde(default)]
     pub(crate) last_id: Option<u64>,
@@ -83,11 +81,8 @@ impl Owed {
             root_text: String::new(),
             last_at: self.last_at,
             last: super::inbox::Last {
-                // The asker stands in where a read names no sender.
-                by: match self.last_from.as_str() {
-                    "" => self.asked_by.clone(),
-                    by => by.to_owned(),
-                },
+                // The asker stands in: this read names no sender of the newest post.
+                by: self.asked_by.clone(),
                 line: self.last.clone(),
             },
             last_id: self.last_id,

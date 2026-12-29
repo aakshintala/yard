@@ -139,7 +139,6 @@ What waits on the owner, the answers to confirm, then alerts. Fixture: `fixtures
 | `topics[].title` | string | The stored title when one is set; else, for a role's standing topic, the role's name (its root is `yardd`'s note and is never a title, t-1257); else the question in one sentence, or the root's first line | topics' title; standing_topics; question body `title`; the root's body |
 | `topics[].replies` | integer | Posts after the root | posts with topic = id |
 | `topics[].last` | string | First line of the newest post | posts.body |
-| `topics[].last_from` | string | The sender of the newest post; with `last`, what Recent's row draws when the Inbox's read does not hold the thread | posts.sender |
 | `topics[].asked_by` | string | Who asked: the role that wrote the question, or `yardd` for its own alert | posts.sender |
 | `topics[].work` | string or null | The slug of the channel the topic's root is placed in; `null` for General. As `topics[].work` in the thread list | works, posts.work |
 | `topics[].activity` | array | As in the thread list | activations, post_pickups |
