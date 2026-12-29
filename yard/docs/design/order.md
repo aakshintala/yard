@@ -120,6 +120,22 @@ A parked ticket gives up its lane and keeps its pull request open, so the lane c
 - A held ticket waits with `open_prs` (worker.md section 6b), its `detail` the count and the limit. It keeps its place in the order.
 - `yard status` shows `open PRs: <n> of <limit>` for each repo.
 
+### Work in progress limits new starts
+
+The open pull request limit does not see a ticket that is being written or checked and has no pull request yet. The optional `started_limit` (settings.md), one for the whole of yard and not per repo, bounds all of them: the most tickets in progress at once. It is at least 1; unset, there is no limit. A live change takes effect at the next tick.
+
+A ticket is in progress when it is open, its first job has started, and it has not merged or closed, on any host, with or without a lane or a pull request. A parked ticket is not; one that comes back counts again at once. No unstarted ticket starts while the count is at or over the limit. A ticket let into a pass counts from that moment, so free lanes in one tick never pass the limit; if its pass ends with no job started, its place is free again. Which ticket starts next follows the order and the milestone shares above, and a start must pass the open pull request limit too.
+
+Each repo has a minimum: what the hosts' lane reserves for it add up to (`[hosts.<name>] reserve`, or `yard caps --reserve`). While a repo has a ticket ready to start and is in fewer places than its minimum, another repo's unstarted ticket does not take the places it is still owed. With nothing ready, its places are free. Two points keep this simple:
+
+- A repo under its own minimum is held by the limit only, never by another repo's owed places, so minimums that add up to more than the limit stall nothing.
+- Which repos have a ticket ready is read once a tick, so a repo whose last ready ticket has just started keeps its owed places until the next tick.
+
+- Started tickets are never held, and lowering the limit stops nothing running.
+- An effective-`urgent` ticket, and a `fixes_main` ticket while its repo's main is red, start anyway, and count. A red release run lifts no limit.
+- A held ticket keeps its place in the order and waits with `started_limit` (worker.md section 6b), its `detail` the count, the limit and any places owed to other repos.
+- `yard status` shows one total and the limit, with the count per repo.
+
 ## 4. The ticket that fixes a red main
 
 `yard ticket new --fixes-main` and `yard ticket fixes-main <ticket> [--clear] --by <role>` mark a ticket as the fix for its repo's red main. Any role or the owner may set it, with `--why` required; a lane may not.

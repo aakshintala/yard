@@ -87,6 +87,13 @@ pub enum Refusal {
         open: usize,
         limit: u32,
     },
+    /// Work in progress is at `started_limit`, or its free places are owed to
+    /// other repos' minimums (order.md section 3).
+    StartedLimit {
+        count: usize,
+        limit: u32,
+        owed: usize,
+    },
     Unread(String),
     Guard {
         host: String,
@@ -154,6 +161,13 @@ impl fmt::Display for Refusal {
             Refusal::OpenPrs { repo, open, limit } => {
                 write!(f, "open ticket PRs of {repo}: {open} of {limit}")
             }
+            Refusal::StartedLimit { count, limit, owed } => {
+                write!(f, "work in progress: {count} of {limit}")?;
+                match owed {
+                    0 => Ok(()),
+                    owed => write!(f, ", {owed} held for other repos' ready tickets"),
+                }
+            }
             Refusal::Unread(host) => {
                 write!(f, "{host} has sent no reading of its disks and memory yet")
             }
@@ -191,6 +205,7 @@ impl Refusal {
             Refusal::LaneCap { .. } | Refusal::Reserved { .. } => Some(Reason::LaneCap),
             Refusal::RepoLanes { .. } => Some(Reason::RepoLanes),
             Refusal::OpenPrs { .. } => Some(Reason::OpenPrs),
+            Refusal::StartedLimit { .. } => Some(Reason::StartedLimit),
             Refusal::Guard { limit, .. } => Some(limit_reason(*limit)),
             Refusal::Sweep { .. } => Some(Reason::Sweep),
             Refusal::Spend { .. } => Some(Reason::Spend),
@@ -209,7 +224,8 @@ impl Refusal {
             | Refusal::RunMarked(_)
             | Refusal::Held(_)
             | Refusal::Blocked { .. }
-            | Refusal::OpenPrs { .. } => None,
+            | Refusal::OpenPrs { .. }
+            | Refusal::StartedLimit { .. } => None,
             Refusal::NotInHosts { host, .. }
             | Refusal::Unregistered(host)
             | Refusal::Disconnected(host)
