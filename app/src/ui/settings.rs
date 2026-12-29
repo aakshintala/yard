@@ -996,6 +996,9 @@ pub(super) mod tests {
         for (kind, name) in [(Kind::Models, "models-narrow"), (Kind::Limits, "limits-narrow")] {
             rt.update(move |st, _| section::open(st, kind));
             crate::access_tests::check(&mut rt, name);
+            rt.update(|st, _| st.text_size = 200);
+            crate::access_tests::check(&mut rt, &format!("{name}-200"));
+            rt.update(|st, _| st.text_size = 100);
             click(&mut rt, "back");
         }
     }
