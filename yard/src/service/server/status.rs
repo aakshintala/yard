@@ -636,11 +636,13 @@ pub(crate) fn status(
         .iter()
         .map(|park| store.stop_sweep_wait(park.ticket))
         .collect::<Result<Vec<_>, _>>()?;
-    let (github, github_text) = github_status(&store)?;
+    let (github_usage, github_text) = github_status(&store)?;
     let outage = store.outage()?;
 
     let value = json!({
-        "github": github,
+        "github": github_usage["apps"],
+        "github_callers": github_usage["callers"],
+        "github_tickets": github_usage["tickets"],
         "host": config.service.host,
         "paused": state.paused,
         "pause_reason": state.pause_reason,

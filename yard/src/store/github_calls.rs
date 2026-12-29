@@ -31,8 +31,7 @@ pub struct GithubCall {
     /// `granted`, `refused`, `unconfigured` or `github_error`. `None` on a
     /// row for one HTTP request.
     pub outcome: Option<String>,
-    /// The part of yard that read one pull request; `None` for every other
-    /// request.
+    /// The part of yard that made the request, when named.
     pub caller: Option<String>,
 }
 
@@ -44,6 +43,15 @@ pub(crate) struct GithubAllowance {
     /// Unix seconds, as GitHub reports it.
     pub(crate) reset: i64,
     pub(crate) window: i64,
+}
+
+/// Counts for one caller or ticket over all routes in the last hour.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct GithubUsageCount {
+    pub(crate) name: Option<String>,
+    pub(crate) charged: i64,
+    pub(crate) unchanged: i64,
+    pub(crate) unanswered: i64,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -98,6 +106,35 @@ impl Store {
                 limit: row.get(2)?,
                 reset: row.get(3)?,
                 window: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Last-hour request counts across all routes; unanswered calls are not
+    /// assumed to have spent an allowance.
+    pub(crate) fn github_usage_counts(
+        &self,
+        by_ticket: bool,
+    ) -> Result<Vec<GithubUsageCount>, StoreError> {
+        let group = if by_ticket {
+            "CAST(ticket AS TEXT)"
+        } else {
+            "caller"
+        };
+        let sql = format!(
+            "SELECT {group}, SUM(status IS NOT NULL AND status != 304),
+            COALESCE(SUM(status = 304), 0), SUM(status IS NULL) FROM github_calls
+            WHERE at >= ?1 AND method != 'gh-token' GROUP BY {group}
+            ORDER BY 2 DESC, 3 DESC, 1"
+        );
+        let mut statement = self.conn.prepare(&sql)?;
+        let rows = statement.query_map([self.now().0 - 3_600_000], |row| {
+            Ok(GithubUsageCount {
+                name: row.get(0)?,
+                charged: row.get(1)?,
+                unchanged: row.get(2)?,
+                unanswered: row.get(3)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

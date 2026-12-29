@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 pub(super) fn github_status(store: &Store) -> Result<(Value, String), StoreError> {
     let allowances = store.github_allowances()?;
     let counts = store.github_route_counts()?;
+    let callers = store.github_usage_counts(false)?;
+    let tickets = store.github_usage_counts(true)?;
     let mut apps = Vec::new();
     let mut text = String::new();
     for app in ["agents", "reviewer"] {
@@ -30,7 +32,19 @@ pub(super) fn github_status(store: &Store) -> Result<(Value, String), StoreError
             );
         }
     }
-    Ok((json!(apps), text))
+    for (label, groups) in [("caller", &callers), ("ticket", &tickets)] {
+        for group in groups {
+            let name = group.name.as_deref().unwrap_or("unnamed");
+            text += &format!(
+                "\n  {label} {name}: {} non-304 responses, {} unchanged (304), {} unanswered in the last hour",
+                group.charged, group.unchanged, group.unanswered
+            );
+        }
+    }
+    Ok((
+        json!({"apps": apps, "callers": callers, "tickets": tickets}),
+        text,
+    ))
 }
 
 #[cfg(test)]
@@ -59,17 +73,61 @@ mod tests {
                 caller: None,
             })
             .unwrap();
+        for (caller, ticket, status, route) in [
+            (Some("conductor"), Some(7), Some(200), "/a"),
+            (Some("conductor"), Some(7), Some(304), "/b"),
+            (Some("dispatcher"), Some(8), None, "/c"),
+        ] {
+            store
+                .record_github_call(&GithubCall {
+                    app: "reviewer".into(),
+                    method: "GET".into(),
+                    route: route.into(),
+                    status,
+                    remaining: None,
+                    rate_limit: None,
+                    rate_reset: None,
+                    rate_resource: None,
+                    installation_token: Some(true),
+                    ticket: ticket.map(crate::types::TicketId),
+                    actor: None,
+                    outcome: None,
+                    caller: caller.map(str::to_string),
+                })
+                .unwrap();
+        }
         let (value, text) = github_status(&store).unwrap();
+        assert!(
+            value["callers"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"name":"conductor","charged":1,"unchanged":1,"unanswered":0}))
+        );
+        assert!(
+            value["tickets"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"name":"7","charged":1,"unchanged":1,"unanswered":0}))
+        );
+        assert!(
+            value["tickets"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"name":"8","charged":0,"unchanged":0,"unanswered":1}))
+        );
+        assert!(
+            text.contains("caller conductor: 1 non-304 responses, 1 unchanged (304), 0 unanswered")
+        );
         assert_eq!(
-            value[0]["allowance"],
+            value["apps"][0]["allowance"],
             json!({"remaining":900,"limit":5000,"reset":3600})
         );
-        assert_eq!(value[0]["routes"][0]["count"], 1);
+        assert_eq!(value["apps"][0]["routes"][0]["count"], 1);
         assert!(text.contains("900 of 5000 remaining; resets 3600"));
         assert!(text.contains("github reviewer: no current allowance"));
         clock.advance(Duration::from_secs(3600));
         let (value, text) = github_status(&store).unwrap();
-        assert!(value[0]["allowance"].is_null());
+        assert!(value["apps"][0]["allowance"].is_null());
         assert!(text.contains("github agents: no current allowance"));
         assert!(!text.contains("900 of 5000"));
     }
