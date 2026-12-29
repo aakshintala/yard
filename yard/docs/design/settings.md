@@ -92,6 +92,12 @@ Operating settings, the whole list:
 | `repos.<name>.open_pr_limit` | The file's, or unset | At least 1. Caps open ticket PRs before new starts; the lower of this and the lane count is in force at the next tick (order.md section 3) |
 | `repos.<name>.share_percent` | 0 | 0 to 90. The share, as a percentage of the lanes the repo's tickets hold; 0, or an empty list above, is no share |
 
+The questions brief, split-form validation and pending-split check read the
+repo's `split_lines` in force at each use, including on an already open store.
+Clearing it restores the file's limit. A read error follows the settings
+last-good-value rule; with no last good value the operation fails rather than
+silently using a different limit.
+
 `[limits]` and `console.stuck_minutes` are new keys; today their values are constants. A key joins this list by a change to this page.
 
 Where a row says a role may only lower or only raise a value, the bound is the file's value: a role moves it freely on the safe side of the file's value and never past it. The other side loosens a guard (a stuck job burns longer, saved work is deleted sooner), and that is admin's: `yard set` as admin, or the file.
