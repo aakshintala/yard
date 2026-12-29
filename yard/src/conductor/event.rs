@@ -1202,6 +1202,18 @@ pub enum Event {
     /// still counts.
     #[serde(rename = "host_check.completed")]
     HostCheckCompleted { step: Step, host: String },
+    /// The host check `check` on `host` failed on `commit`: written with the
+    /// `check.failed` of its job `job`, in one write. A first one sends the
+    /// fix to the ticket's own host; a later one of the same `check`, with a
+    /// build or fix job done in between, marks the ticket for `host`. An
+    /// unpark with a ruling starts the count again.
+    #[serde(rename = "host_check.failed")]
+    HostCheckFailed {
+        job: JobId,
+        commit: CommitSha,
+        check: String,
+        host: String,
+    },
     /// After merge or close, beside the worktree's removal: the ticket's
     /// worktrees on `host`, where one of the repo's `host_checks` ran for it,
     /// are gone, its `<ticket>-check` scratch checkout with them (repos.md

@@ -88,6 +88,7 @@
     "reason": null,
     "since": null
   },
+  "stalled": null,
   "paused_repos": [],
   "merging": {
     "now": 0,
