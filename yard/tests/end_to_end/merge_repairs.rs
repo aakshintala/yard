@@ -64,7 +64,15 @@ fn a_conflict_at_the_merge_step_three_times_gets_three_repairs_and_no_park() {
         .map(|(at, _)| record[at - 1].as_str())
         .collect();
     assert_eq!(starts[1..], ["review.done", "review.done"]);
-    let mains: Vec<_> = jobs_of(&world, JobKind::Fix)
+    let fixes = jobs_of(&world, JobKind::Fix);
+    let first_repair = fixes.iter().find(|job| job.conflict.is_some()).unwrap();
+    assert!(
+        first_repair
+            .brief
+            .contains("The pre-merge head passed yard's check.")
+    );
+    assert!(first_repair.brief.contains("Reviews are recorded since the last review reset; do not use the unfinished-work exception."));
+    let mains: Vec<_> = fixes
         .iter()
         .filter_map(|job| job.conflict.as_ref().map(|c| c.main.clone()))
         .collect();

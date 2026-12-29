@@ -402,6 +402,7 @@ fn key(id: i64) -> LaneKey {
         milestone: usize::MAX,
         marked: false,
         id: t(id),
+        slot_wait_age: None,
     }
 }
 

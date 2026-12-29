@@ -58,7 +58,10 @@ fn settings_tickets_a_ticket_a_channel_and_a_thread_open_on_the_sample_data() {
 
     // Home combines the sidebar and General channel reads.
     shows(&mut rt, "Orchard");
-    shows(&mut rt, "No threads yet");
+    shows(
+        &mut rt,
+        "Each channel starts with one ticket now. This room holds the news for all three.",
+    );
     if let Some(dir) = crate::shots::dir() {
         crate::shots::write(&mut rt, &dir, "showcase-home");
     }
