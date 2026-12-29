@@ -15,7 +15,7 @@
 //! Select draws none: a click on a row there chooses it.
 
 mod read_all;
-pub(super) use read_all::{through as read_through, recent_control};
+pub(super) use read_all::{recent_control, through as read_through};
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -23,8 +23,7 @@ use std::sync::Arc;
 
 use rune::{El, GesturePhase, ScrollPos, ScrollSpec, Tx, WheelEvent, col, el, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Kit, SwipeAction, SwipeEvent, SwipeRow, SwipeSide, SwipeState,
-    TextRole,
+    Button, ButtonVariant, Kit, SwipeAction, SwipeEvent, SwipeRow, SwipeSide, SwipeState, TextRole,
 };
 
 use super::card;

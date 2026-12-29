@@ -47,7 +47,14 @@ pub(super) fn items(events: &[Event]) -> Vec<Item<'_>> {
             Some(Item::Commands(g)) => g.next = Some(e),
             _ => {}
         }
-        out.push(if tool { Item::Commands(Group { commands: vec![e], next: None }) } else { Item::One(e) });
+        out.push(if tool {
+            Item::Commands(Group {
+                commands: vec![e],
+                next: None,
+            })
+        } else {
+            Item::One(e)
+        });
     }
     out
 }
@@ -60,15 +67,29 @@ impl Group<'_> {
 
     /// Its count, how many failed when any did, and how long it took when that is known.
     fn words(&self, run: &Run, now: i64) -> (String, Option<String>, Option<String>) {
-        let failed = self.commands.iter().filter(|e| e.meta.get("failed").and_then(Value::as_bool) == Some(true));
-        let failed = Some(failed.count()).filter(|n| *n > 0).map(|n| format!("{} failed", grouped(n as u64)));
+        let failed = self
+            .commands
+            .iter()
+            .filter(|e| e.meta.get("failed").and_then(Value::as_bool) == Some(true));
+        let failed = Some(failed.count())
+            .filter(|n| *n > 0)
+            .map(|n| format!("{} failed", grouped(n as u64)));
         let end = match self.next {
             Some(e) => e.at,
             // A job that ended while its run has no end written has no time to give.
-            None => run.ended_at.or_else(|| run.outcome.is_none().then_some(now)),
+            None => run
+                .ended_at
+                .or_else(|| run.outcome.is_none().then_some(now)),
         };
-        let took = self.commands[0].at.zip(end).map(|(from, to)| span(to - from));
-        (format!("{} commands", grouped(self.commands.len() as u64)), failed, took)
+        let took = self.commands[0]
+            .at
+            .zip(end)
+            .map(|(from, to)| span(to - from));
+        (
+            format!("{} commands", grouped(self.commands.len() as u64)),
+            failed,
+            took,
+        )
     }
 
     /// The line it folds to, and whether it is open; `None` for a lone command, which is its own row.
@@ -79,7 +100,11 @@ impl Group<'_> {
         let (at, id) = (s.at, self.id());
         let open = s.groups.contains(&id);
         let (count, failed, took) = self.words(run, now);
-        let label = [Some(&count), failed.as_ref(), took.as_ref()].into_iter().flatten().cloned().collect::<Vec<_>>();
+        let label = [Some(&count), failed.as_ref(), took.as_ref()]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>();
         let part = |words: String| text(words).font(k.ty.ui).wrap().min_w(0.0);
         let mut words = row().grow(1.0).min_w(0.0).flex_wrap().gap(8.0);
         words = words.child(part(count).font(k.ty.ui_medium).color(k.c.text_base));
@@ -120,7 +145,9 @@ fn toggle(at: u64, id: i64) -> impl Fn(&mut State, &mut Tx) + 'static {
 /// The group of several commands that holds event `n`.
 pub(super) fn holding(log: &Log, n: i64) -> Option<i64> {
     items(&log.events).into_iter().find_map(|item| match item {
-        Item::Commands(g) if g.commands.len() > 1 && g.commands.iter().any(|e| e.n == n) => Some(g.id()),
+        Item::Commands(g) if g.commands.len() > 1 && g.commands.iter().any(|e| e.n == n) => {
+            Some(g.id())
+        }
         _ => None,
     })
 }

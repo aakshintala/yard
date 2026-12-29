@@ -78,6 +78,7 @@ mod count_checks;
 mod main_waits;
 mod merge_stall;
 mod run_waits;
+mod shipped;
 pub(crate) use backup::BackupRuns;
 pub(crate) use backup::{Made as BackupMade, now as backup_now};
 mod fit;
@@ -323,6 +324,26 @@ impl Dispatcher {
             stop_target_reads: Default::default(),
             own: own_samples::Sampler::default(),
         };
+        for open in dispatcher.store.open_conditions()? {
+            for host in dispatcher.config.hosts.keys() {
+                if open.name != format!("host:{host}:disk") {
+                    continue;
+                }
+                for id in &open.tickets {
+                    let ticket = dispatcher.store.ticket(*id)?;
+                    if let Some(repo) = dispatcher.config.repos.get(&ticket.repo) {
+                        dispatcher.shared.slots(host).restore_disk_wait(
+                            crate::service::gate::Need {
+                                ticket: Some(*id),
+                                repo: ticket.repo,
+                                disk_gb: repo.build_free_gb,
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }
+            }
+        }
         dispatcher.delete_old_outputs(Timestamp(started_at));
         dispatcher.start_releases();
         Ok(dispatcher)

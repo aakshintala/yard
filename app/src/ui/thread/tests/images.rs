@@ -35,15 +35,33 @@ fn a_post_draws_its_image_in_reserved_space_and_other_files_as_rows() {
     let mut rt = opened(&fake, PHONE, 500);
     let [_, _, w, h] = rect(&rt, "file-7");
     let post = rect(&rt, "body-1");
-    assert!(w <= post[2] + 0.5 && h <= image::TALL, "no wider than the post: {w}x{h}");
-    assert!((w / h - 2.0).abs() < 0.01, "its space is held from its size before it is read: {w}x{h}");
+    assert!(
+        w <= post[2] + 0.5 && h <= image::TALL,
+        "no wider than the post: {w}x{h}"
+    );
+    assert!(
+        (w / h - 2.0).abs() < 0.01,
+        "its space is held from its size before it is read: {w}x{h}"
+    );
     let (a, b) = (rect(&rt, "file-11"), rect(&rt, "file-12"));
-    assert_eq!((a[1], a[2], a[3]), (b[1], 100.0, 100.0), "small images share a row");
+    assert_eq!(
+        (a[1], a[2], a[3]),
+        (b[1], 100.0, 100.0),
+        "small images share a row"
+    );
     assert!(b[0] > a[0] + a[2]);
     assert!(a[1] > rect(&rt, "file-7")[1], "the wide one fills its own");
-    until(&mut rt, |st| shown(st).is_some_and(|t| image::loaded(&t.origin, 7)));
+    until(&mut rt, |st| {
+        shown(st).is_some_and(|t| image::loaded(&t.origin, 7))
+    });
     let words = texts(&rt);
-    for w in ["PDF", "plan.pdf", "182.0 KB", "old.txt was removed", "lost.zip is missing"] {
+    for w in [
+        "PDF",
+        "plan.pdf",
+        "182.0 KB",
+        "old.txt was removed",
+        "lost.zip is missing",
+    ] {
         assert!(words.contains(&w.to_owned()), "{w}: {words:?}");
     }
     crate::ui_tests::tap(&mut rt, "file-8");
@@ -54,14 +72,20 @@ fn a_post_draws_its_image_in_reserved_space_and_other_files_as_rows() {
 /// Opens image 7 by a press and waits for its pixels.
 pub(crate) fn image_open(rt: &mut Runtime<State>) {
     crate::ui_tests::tap(rt, "file-7");
-    until(rt, |st| matches!(st.top(), Screen::Image(i) if image::full_loaded(&i.origin, i.id)));
+    until(
+        rt,
+        |st| matches!(st.top(), Screen::Image(i) if image::full_loaded(&i.origin, i.id)),
+    );
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
 }
 
 fn zoomed(rt: &mut Runtime<State>) -> bool {
-    read(rt, |st| matches!(st.top(), Screen::Image(i) if i.zoom.zoomed()))
+    read(
+        rt,
+        |st| matches!(st.top(), Screen::Image(i) if i.zoom.zoomed()),
+    )
 }
 
 #[test]
@@ -73,8 +97,14 @@ fn an_image_opens_full_size_and_back_closes_it_on_the_phone_and_the_mac() {
         image_open(&mut rt);
         assert_eq!(text_of(&rt, "image-name").as_deref(), Some("wide.png"));
         let full = rect(&rt, "image-full");
-        assert!(full[2] > size.0 * 0.8 && full[2] <= size.0, "fitted to the width: {full:?}");
-        assert!((full[2] / full[3] - 2.0).abs() < 0.01, "its shape kept: {full:?}");
+        assert!(
+            full[2] > size.0 * 0.8 && full[2] <= size.0,
+            "fitted to the width: {full:?}"
+        );
+        assert!(
+            (full[2] / full[3] - 2.0).abs() < 0.01,
+            "its shape kept: {full:?}"
+        );
         #[cfg(target_os = "linux")]
         let name = format!("{name}-linux");
         #[cfg(target_os = "linux")]
@@ -146,7 +176,10 @@ fn two_fingers_pinch_and_drag_an_image_on_the_phone() {
     rt.touch(2, rune::TouchPhase::Moved, cx + 110.0, cy + 20.0, 0.09);
     rt.frame(0.4);
     let after = rect(&rt, "image-full");
-    assert!(after[0] != before[0] || after[1] != before[1], "a drag pans: {before:?} to {after:?}");
+    assert!(
+        after[0] != before[0] || after[1] != before[1],
+        "a drag pans: {before:?} to {after:?}"
+    );
     rt.touch(2, rune::TouchPhase::Ended, cx + 110.0, cy + 20.0, 0.10);
     rt.touch(1, rune::TouchPhase::Ended, cx - 50.0, cy + 20.0, 0.11);
     rt.frame(0.4);
@@ -168,7 +201,11 @@ fn an_image_opens_with_every_pixel_it_has_up_to_the_texture_limit() {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    assert_eq!(image::full_size(KEPT, 7), None, "it is let go when its screen closes");
+    assert_eq!(
+        image::full_size(KEPT, 7),
+        None,
+        "it is let go when its screen closes"
+    );
 }
 
 #[test]
@@ -179,10 +216,16 @@ fn a_picture_over_8192_a_side_is_read_and_scaled_down_as_a_tile_and_at_full_size
     let mut rt = opened(&fake, PHONE, 500);
     until(&mut rt, |_| image::loaded(KEPT, 7));
     let (w, h) = image::tile_size(KEPT, 7).expect("the tile is read");
-    assert!(w <= 1200 && w > 1000 && h < 20, "a tile scaled to its side: {w}x{h}");
+    assert!(
+        w <= 1200 && w > 1000 && h < 20,
+        "a tile scaled to its side: {w}x{h}"
+    );
     image_open(&mut rt);
     let (w, h) = image::full_size(KEPT, 7).expect("the full-size image is read");
-    assert!(w <= 8192 && w > 8000 && h < 100, "scaled to the texture limit: {w}x{h}");
+    assert!(
+        w <= 8192 && w > 8000 && h < 100,
+        "scaled to the texture limit: {w}x{h}"
+    );
 }
 
 #[test]
@@ -227,7 +270,10 @@ fn tiles_that_land_after_they_are_asked_for_are_trimmed_to_the_budget_by_the_app
         none_reading && held < n as usize && bytes <= image::TILE_BYTES
     });
     let (held, bytes) = seen.get();
-    assert!(held < n as usize, "the oldest are let go as the rest land: {held} held");
+    assert!(
+        held < n as usize,
+        "the oldest are let go as the rest land: {held} held"
+    );
     assert!(bytes <= image::TILE_BYTES, "{bytes} bytes held");
 }
 
@@ -266,7 +312,8 @@ fn an_image_that_cannot_be_read_says_so_and_retry_reads_it_again() {
 
 #[test]
 fn a_file_sent_before_a_reply_with_no_answer_is_uploaded_again_when_sent_a_day_later() {
-    static CLOCK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(crate::ui_tests::NOW);
+    static CLOCK: std::sync::atomic::AtomicI64 =
+        std::sync::atomic::AtomicI64::new(crate::ui_tests::NOW);
     let fake = Arc::new(Fake::console());
     let mut rt = crate::ui_tests::runtime_on(&fake, kept(KEPT), PHONE, || {
         CLOCK.load(std::sync::atomic::Ordering::SeqCst)
@@ -278,19 +325,39 @@ fn a_file_sent_before_a_reply_with_no_answer_is_uploaded_again_when_sent_a_day_l
     paste_image(&mut rt);
     type_reply(&mut rt, "Yes");
     fake.lose_writes(true);
-    fake.after_write("POST /api/topics/10/reply", "/api/topics/10", with_owner_files("Yes", None));
+    fake.after_write(
+        "POST /api/topics/10/reply",
+        "/api/topics/10",
+        with_owner_files("Yes", None),
+    );
     crate::ui_tests::tap(&mut rt, "send");
     until(&mut rt, |st| {
-        shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.as_ref().is_some_and(|u| u.check == Check::Missing))
+        shown(st).is_some_and(|t| {
+            t.idle() && !t.sending && t.unsure.as_ref().is_some_and(|u| u.check == Check::Missing)
+        })
     });
     assert_eq!(fake.uploads().len(), 1);
     // The post is not there, so the draft is sent again; the hour its file's id lasts is over.
-    CLOCK.store(crate::ui_tests::NOW + crate::ui_tests::DAY, std::sync::atomic::Ordering::SeqCst);
+    CLOCK.store(
+        crate::ui_tests::NOW + crate::ui_tests::DAY,
+        std::sync::atomic::Ordering::SeqCst,
+    );
     fake.answer_writes(200, r#"{"ok":true}"#);
     crate::ui_tests::tap(&mut rt, "send");
-    until(&mut rt, |st| sent_back(st) && shown(st).is_some_and(|t| t.files.is_empty()));
-    assert_eq!(fake.uploads().len(), 2, "the file goes up again from its copy");
-    assert!(files_sent(&fake).last().is_some_and(|f| f.as_array().is_some_and(|a| a.len() == 1)), "the retried image went with the post");
+    until(&mut rt, |st| {
+        sent_back(st) && shown(st).is_some_and(|t| t.files.is_empty())
+    });
+    assert_eq!(
+        fake.uploads().len(),
+        2,
+        "the file goes up again from its copy"
+    );
+    assert!(
+        files_sent(&fake)
+            .last()
+            .is_some_and(|f| f.as_array().is_some_and(|a| a.len() == 1)),
+        "the retried image went with the post"
+    );
 }
 
 #[test]
@@ -309,8 +376,17 @@ fn a_file_whose_copy_cannot_be_kept_is_not_attached_and_the_owner_is_told() {
     rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
     until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
     paste_image(&mut rt);
-    assert!(!has(&rt, "chip-0"), "a file that would not survive a restart is not shown as attached");
+    assert!(
+        !has(&rt, "chip-0"),
+        "a file that would not survive a restart is not shown as attached"
+    );
     assert!(texts(&rt).contains(&"Could not keep pasted-1.png on this device.".to_owned()));
-    assert_eq!(read(&mut rt, |st| crate::prefs::get::<serde_json::Value>(&st.prefs, &attach::key(&draft_key(KEPT, 10)))), None);
+    assert_eq!(
+        read(&mut rt, |st| crate::prefs::get::<serde_json::Value>(
+            &st.prefs,
+            &attach::key(&draft_key(KEPT, 10))
+        )),
+        None
+    );
     std::fs::remove_dir_all(&dir).ok();
 }

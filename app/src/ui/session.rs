@@ -17,11 +17,11 @@ use rune::{El, ScrollSpec, Span, Tx, col, el, row, text};
 use rune_kit::{Button, Kit};
 use serde_json::Value;
 
+use super::search::Sessions;
 use super::settings::note;
 use super::{Device, Fit, Screen, State, home, links};
 use crate::client::nav::Nav;
 use crate::client::search::{self, Found, Page, Query};
-use super::search::Sessions;
 use crate::client::sessions::{self as client, Event, Failed, Hit, Log};
 use crate::client::{Fetch, ReadError};
 
@@ -111,14 +111,20 @@ fn refresh(st: &mut State, at: u64) {
     let work = move |f: &dyn Fetch| client::events(f, &origin, run, after);
     let started = super::run(st, work, move |st, log, tx| landed(st, at, log, tx));
     if !started {
-        landed(st, at, Err(Failed::Read(ReadError::NoAnswer)), &mut Tx::default());
+        landed(
+            st,
+            at,
+            Err(Failed::Read(ReadError::NoAnswer)),
+            &mut Tx::default(),
+        );
     }
 }
 
 /// Reads the page on top again on the page's schedule, as the ticket page does.
 pub(super) fn tick(st: &mut State) -> bool {
     match st.screens.last() {
-        Some((at, Screen::Session(s))) if !matches!(&s.read, Read::Ready(l) if l.run.ended_at.is_some()) => {
+        Some((at, Screen::Session(s))) if !matches!(&s.read, Read::Ready(l) if l.run.ended_at.is_some()) =>
+        {
             let at = *at;
             refresh(st, at);
             true
@@ -128,13 +134,17 @@ pub(super) fn tick(st: &mut State) -> bool {
 }
 
 fn landed(st: &mut State, at: u64, answer: Result<Log, Failed>, tx: &mut Tx) {
-    let linked = answer.as_ref().map(|new| link(new, home::nav_now(st))).unwrap_or_default();
+    let linked = answer
+        .as_ref()
+        .map(|new| link(new, home::nav_now(st)))
+        .unwrap_or_default();
     let Some(s) = find(st, at) else { return };
     match (answer, &mut s.read) {
         (Ok(new), Read::Ready(log)) => {
             let last = log.events.last().map_or(-1, |e| e.n);
             let reading = group::lone(log).filter(|n| s.opened.contains(n));
-            log.events.extend(new.events.into_iter().filter(|e| e.n > last));
+            log.events
+                .extend(new.events.into_iter().filter(|e| e.n > last));
             // An open command that others joined stays in view, so their group is open.
             if let Some(id) = reading.and_then(|n| group::holding(log, n)) {
                 s.groups.insert(id);
@@ -148,7 +158,11 @@ fn landed(st: &mut State, at: u64, answer: Result<Log, Failed>, tx: &mut Tx) {
             s.notice = None;
         }
         (Ok(log), _) => {
-            if let Some(e) = s.goto.take().and_then(|n| log.events.iter().find(|e| e.n == n)) {
+            if let Some(e) = s
+                .goto
+                .take()
+                .and_then(|n| log.events.iter().find(|e| e.n == n))
+            {
                 tx.scroll_into_view(format!("event-{}", e.n));
                 // One taller than the page shows from its line, not from its end.
                 match e.kind.as_str() {
@@ -176,8 +190,13 @@ fn landed(st: &mut State, at: u64, answer: Result<Log, Failed>, tx: &mut Tx) {
 /// ticket has them.
 fn link(log: &Log, nav: Option<&Nav>) -> HashMap<i64, String> {
     let known = links::Known::of(nav, log.run.repo.as_deref(), None);
-    let written = log.events.iter().filter(|e| matches!(e.kind.as_str(), "told" | "said"));
-    written.map(|e| (e.n, links::link(&e.text, &known))).collect()
+    let written = log
+        .events
+        .iter()
+        .filter(|e| matches!(e.kind.as_str(), "told" | "said"));
+    written
+        .map(|e| (e.n, links::link(&e.text, &known)))
+        .collect()
 }
 
 /// Opens or folds the instructions or the command of event `n`, whose line stays where it is.
@@ -218,10 +237,19 @@ fn failed(f: Failed, run: i64) -> (String, bool) {
 
 fn notice(f: Failed, s: &Session, key: &str, k: &Kit) -> El {
     let (words, signs) = failed(f, s.run);
-    let mut out = col().key(key.to_owned()).w_full().gap(8.0).child(note(words, k));
+    let mut out = col()
+        .key(key.to_owned())
+        .w_full()
+        .gap(8.0)
+        .child(note(words, k));
     if signs {
         out = out.child(
-            row().px(16.0).child(Button::new("Sign in").on_press(sign_in(s.at)).build(k).key("session-sign-in")),
+            row().px(16.0).child(
+                Button::new("Sign in")
+                    .on_press(sign_in(s.at))
+                    .build(k)
+                    .key("session-sign-in"),
+            ),
         );
     }
     out
@@ -232,7 +260,11 @@ pub(crate) fn view(s: &Session, k: &Kit, back: bool, device: &Device) -> El {
         .key("session")
         .w_full()
         .h_full()
-        .child(super::settings::head(&format!("Session {}", s.run), back, k));
+        .child(super::settings::head(
+            &format!("Session {}", s.run),
+            back,
+            k,
+        ));
     let log = match &s.read {
         Read::Ready(log) => log,
         Read::Loading => return page.child(note("Reading", k)),
@@ -248,7 +280,13 @@ pub(crate) fn view(s: &Session, k: &Kit, back: bool, device: &Device) -> El {
     }
     if let Some(at) = log.run.pruned_at {
         let words = format!("Its events were deleted by age, {}.", super::when(at));
-        body = body.child(text(words).font(k.ty.ui).color(k.c.text_muted).wrap().key("session-pruned"));
+        body = body.child(
+            text(words)
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .wrap()
+                .key("session-pruned"),
+        );
     } else {
         // The last message so far, which the end's text often is again.
         let mut last = "";
@@ -277,7 +315,11 @@ pub(crate) fn view(s: &Session, k: &Kit, back: bool, device: &Device) -> El {
     }
     // While it runs the list follows its end, as a thread's does, and its last events are followed
     // too; a run that had ended opens at its top.
-    let scroll = if s.live { ScrollSpec::stick_bottom() } else { ScrollSpec::default() };
+    let scroll = if s.live {
+        ScrollSpec::stick_bottom()
+    } else {
+        ScrollSpec::default()
+    };
     page.child(
         row().w_full().grow(1.0).min_h(0.0).justify_center().child(
             col()
@@ -295,7 +337,12 @@ pub(crate) fn view(s: &Session, k: &Kit, back: bool, device: &Device) -> El {
 /// when it started and ended, how many events it holds, and the secrets removed.
 fn facts(log: &Log, k: &Kit) -> El {
     let r = &log.run;
-    let mut out = row().key("session-facts").w_full().flex_wrap().gap(6.0).pt(4.0);
+    let mut out = row()
+        .key("session-facts")
+        .w_full()
+        .flex_wrap()
+        .gap(6.0)
+        .pt(4.0);
     if let Some(t) = &r.ticket {
         let id = t.clone();
         out = out.child(
@@ -308,7 +355,11 @@ fn facts(log: &Log, k: &Kit) -> El {
                 .key("session-ticket"),
         );
     } else if let Some(role) = &r.role {
-        out = out.child(text(home::name(role)).font(k.ty.ui_medium).color(k.c.text_base));
+        out = out.child(
+            text(home::name(role))
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base),
+        );
     }
     let mut words = Vec::new();
     let mut kind = r.kind.clone();
@@ -316,15 +367,26 @@ fn facts(log: &Log, k: &Kit) -> El {
         kind.push_str(" review");
     }
     words.push(kind);
-    let ran: Vec<String> = [&r.model, &r.harness].into_iter().flatten().cloned().collect();
+    let ran: Vec<String> = [&r.model, &r.harness]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
     if !ran.is_empty() {
         words.push(ran.join(" on "));
     }
     if let Some(at) = r.started_at {
         words.push(format!("started {}", super::when(at)));
     }
-    words.push(r.ended_at.map_or("running".into(), |at| format!("ended {}", super::when(at))));
-    words.push(format!("{} event{}", r.events, if r.events == 1 { "" } else { "s" }));
+    words.push(
+        r.ended_at
+            .map_or("running".into(), |at| format!("ended {}", super::when(at))),
+    );
+    words.push(format!(
+        "{} event{}",
+        r.events,
+        if r.events == 1 { "" } else { "s" }
+    ));
     if r.removed > 0 {
         let plural = if r.removed == 1 { "" } else { "s" };
         words.push(format!("{} secret{plural} removed", r.removed));
@@ -345,12 +407,18 @@ fn number(meta: &Value, name: &str) -> Option<u64> {
 
 /// Text as a post draws it: `shown` is already linked.
 fn drawn(shown: &str, id: String, k: &Kit) -> El {
-    el().w_full().min_w(0.0).child(super::theme::select_tree(super::tables::build(links::drawn(shown), shown, super::code::Doc::new(id), k), k))
+    el().w_full().min_w(0.0).child(super::theme::select_tree(
+        super::tables::build(links::drawn(shown), shown, super::code::Doc::new(id), k),
+        k,
+    ))
 }
 
 /// The first line of instructions that has words, without a heading's marks.
 fn first_words(told: &str) -> &str {
-    told.lines().map(|l| l.trim_start_matches('#').trim()).find(|l| !l.is_empty()).unwrap_or("")
+    told.lines()
+        .map(|l| l.trim_start_matches('#').trim())
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
 }
 
 /// The line an event folds to, holding its time.
@@ -364,7 +432,11 @@ fn line(key: String, e: &Event, k: &Kit) -> El {
 
 /// `line` as the button that opens and folds event `e`.
 fn folds(line: El, label: String, s: &Session, e: &Event, open: bool) -> El {
-    line.role("button").label(label).expanded(open).focusable(true).on_press(toggle(s.at, e.n))
+    line.role("button")
+        .label(label)
+        .expanded(open)
+        .focusable(true)
+        .on_press(toggle(s.at, e.n))
 }
 
 fn arrow(open: bool, k: &Kit) -> El {
@@ -375,10 +447,21 @@ fn arrow(open: bool, k: &Kit) -> El {
 fn fold(s: &Session, e: &Event, open: bool, k: &Kit) -> El {
     const NAME: &str = "Instructions";
     let first = first_words(&e.text);
-    let label = if first.is_empty() { NAME.to_owned() } else { format!("{NAME}: {first}") };
+    let label = if first.is_empty() {
+        NAME.to_owned()
+    } else {
+        format!("{NAME}: {first}")
+    };
     folds(line(format!("told-{}", e.n), e, k), label, s, e, open)
         .child(text(NAME).font(k.ty.ui_medium).color(k.c.text_base))
-        .child(text(first.to_owned()).font(k.ty.ui).color(k.c.text_muted).fit(k).grow(1.0).min_w(0.0))
+        .child(
+            text(first.to_owned())
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .fit(k)
+                .grow(1.0)
+                .min_w(0.0),
+        )
         .child(arrow(open, k))
 }
 
@@ -391,7 +474,12 @@ fn event(s: &Session, e: &Event, last: &str, k: &Kit) -> El {
     }
     let name = |words: String| text(words).font(k.ty.ui_medium).color(k.c.text_base);
     let quiet = |words: String| text(words).font(k.ty.small).color(k.c.text_muted).wrap();
-    let plain = |words: String| text(words).font(k.ty.ui).color(k.c.text_base).wrap_anywhere();
+    let plain = |words: String| {
+        text(words)
+            .font(k.ty.ui)
+            .color(k.c.text_base)
+            .wrap_anywhere()
+    };
     let shown = s.linked.get(&e.n).map_or(e.text.as_str(), String::as_str);
     let mut out = col().key(format!("event-{}", e.n)).w_full().gap(4.0);
     match e.kind.as_str() {
@@ -402,7 +490,11 @@ fn event(s: &Session, e: &Event, last: &str, k: &Kit) -> El {
                 out = out.child(drawn(shown, format!("run-{}-{}", s.run, e.n), k));
             }
         }
-        "said" => out = out.child(head).child(drawn(shown, format!("run-{}-{}", s.run, e.n), k)),
+        "said" => {
+            out = out
+                .child(head)
+                .child(drawn(shown, format!("run-{}-{}", s.run, e.n), k))
+        }
         "tool" => out = out.child(command::view(s, e, s.opened.contains(&e.n), k)),
         "compacted" => {
             let mut words = "Context compacted".to_owned();
@@ -418,7 +510,9 @@ fn event(s: &Session, e: &Event, last: &str, k: &Kit) -> El {
                 words.push(status.to_owned());
             }
             match meta.get("limit") {
-                Some(Value::String(limit)) if !limit.is_empty() => words.push(format!("stopped by {limit}")),
+                Some(Value::String(limit)) if !limit.is_empty() => {
+                    words.push(format!("stopped by {limit}"))
+                }
                 Some(Value::Bool(true)) => words.push("stopped by a limit".into()),
                 _ => {}
             }
@@ -427,7 +521,13 @@ fn event(s: &Session, e: &Event, last: &str, k: &Kit) -> El {
             }
             head = head.child(name("Ended".into()));
             if !words.is_empty() {
-                head = head.child(text(words.join(" · ")).font(k.ty.ui).color(k.c.text_muted).wrap().min_w(0.0));
+                head = head.child(
+                    text(words.join(" · "))
+                        .font(k.ty.ui)
+                        .color(k.c.text_muted)
+                        .wrap()
+                        .min_w(0.0),
+                );
             }
             out = out.child(head);
             if !e.text.is_empty() && e.text.trim() != last {
@@ -449,13 +549,19 @@ fn event(s: &Session, e: &Event, last: &str, k: &Kit) -> El {
 
 fn capital(s: &str) -> String {
     let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
 }
 
 /// Search's first page for `query`, and the session hits to add after its last page. Sessions
 /// alone ask only the sessions' search; all kinds ask both (In and From narrow posts only), and a
 /// sessions' search that fails leaves the threads and tickets as they are.
-pub(super) fn found(f: &dyn Fetch, origin: &str, query: &Query) -> Result<(Page, Vec<Found>, Sessions), search::Failed> {
+pub(super) fn found(
+    f: &dyn Fetch,
+    origin: &str,
+    query: &Query,
+) -> Result<(Page, Vec<Found>, Sessions), search::Failed> {
     match query.kind.as_deref() {
         Some("session") => {
             let results = hits(f, origin, &query.words).map_err(|e| match e {
@@ -463,7 +569,14 @@ pub(super) fn found(f: &dyn Fetch, origin: &str, query: &Query) -> Result<(Page,
                 Failed::Read(r) => search::Failed::Read(r),
                 Failed::Missing | Failed::Refused => search::Failed::Read(ReadError::NotYard),
             })?;
-            Ok((Page { results, next_before: None }, Vec::new(), Sessions::Ok))
+            Ok((
+                Page {
+                    results,
+                    next_before: None,
+                },
+                Vec::new(),
+                Sessions::Ok,
+            ))
         }
         None => {
             let page = search::get(f, origin, query, None)?;
@@ -486,7 +599,11 @@ pub(super) fn hits(f: &dyn Fetch, origin: &str, words: &str) -> Result<Vec<Found
 
 /// What a failed sessions' read leaves beside the other results.
 pub(super) fn unread(e: &Failed) -> Sessions {
-    if *e == Failed::SignIn { Sessions::SignIn } else { Sessions::Failed }
+    if *e == Failed::SignIn {
+        Sessions::SignIn
+    } else {
+        Sessions::Failed
+    }
 }
 
 /// A session hit's row key.
@@ -499,12 +616,22 @@ pub(super) fn hit_key(h: &Hit) -> String {
 /// opens the run's page at the event.
 pub(super) fn hit(h: &Hit, query: &[&str], selected: bool, k: &Kit) -> El {
     let top = match (&h.ticket, &h.role) {
-        (Some(t), _) => [Some(t.clone()), h.title.clone()].into_iter().flatten().collect::<Vec<_>>().join(" "),
+        (Some(t), _) => [Some(t.clone()), h.title.clone()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" "),
         (None, Some(role)) => home::name(role),
         (None, None) => format!("Session {}", h.run),
     };
     let (snippet, words) = h.marked(query);
-    let spans: Vec<Span> = words.into_iter().map(|r| Span { weight: Some(700.0), ..Span::new(r.start, r.end) }).collect();
+    let spans: Vec<Span> = words
+        .into_iter()
+        .map(|r| Span {
+            weight: Some(700.0),
+            ..Span::new(r.start, r.end)
+        })
+        .collect();
     let (run, n) = (h.run, h.n);
     let mut out = col()
         .key(hit_key(h))
@@ -520,11 +647,33 @@ pub(super) fn hit(h: &Hit, query: &[&str], selected: bool, k: &Kit) -> El {
             row()
                 .w_full()
                 .gap(8.0)
-                .child(text(top).font(k.ty.ui).color(k.c.text_base).grow(1.0).min_w(0.0).truncate())
-                .child(text(super::when(h.at)).font(k.ty.small).color(k.c.text_muted)),
+                .child(
+                    text(top)
+                        .font(k.ty.ui)
+                        .color(k.c.text_base)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    text(super::when(h.at))
+                        .font(k.ty.small)
+                        .color(k.c.text_muted),
+                ),
         )
-        .child(text(format!("Session · {}", capital(&h.kind))).font(k.ty.small).color(k.c.text_muted).wrap())
-        .child(text(snippet).font(k.ty.ui).color(k.c.text_muted).spans(spans).wrap_anywhere());
+        .child(
+            text(format!("Session · {}", capital(&h.kind)))
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap(),
+        )
+        .child(
+            text(snippet)
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .spans(spans)
+                .wrap_anywhere(),
+        );
     if selected {
         out = out.fill(k.c.bg_deep);
     }
@@ -538,8 +687,20 @@ pub(super) fn search_failed(k: &Kit, again: fn(&mut State)) -> El {
         .px(16.0)
         .py(8.0)
         .gap(8.0)
-        .child(text("Sessions could not be searched").font(k.ty.ui).color(k.c.text_base).wrap())
-        .child(row().child(Button::new("Retry").on_press(again).build(k).key("search-sessions-retry")))
+        .child(
+            text("Sessions could not be searched")
+                .font(k.ty.ui)
+                .color(k.c.text_base)
+                .wrap(),
+        )
+        .child(
+            row().child(
+                Button::new("Retry")
+                    .on_press(again)
+                    .build(k)
+                    .key("search-sessions-retry"),
+            ),
+        )
 }
 
 /// Sessions' search wanted a reader: Sign in, then search again.
@@ -548,22 +709,29 @@ pub(super) fn search_sign_in(k: &Kit, again: fn(&mut State)) -> El {
         .key("search-sign-in")
         .px(16.0)
         .gap(8.0)
-        .child(text("Sign in to search sessions").font(k.ty.ui).color(k.c.text_base).wrap())
-        .child(row().child(
-            Button::new("Sign in")
-                .on_press(move |st: &mut State| {
-                    super::signin::refused(
-                        st,
-                        Box::new(move |st, signed| {
-                            if signed {
-                                again(st);
-                            }
-                        }),
-                    )
-                })
-                .build(k)
-                .key("search-sign-in-button"),
-        ))
+        .child(
+            text("Sign in to search sessions")
+                .font(k.ty.ui)
+                .color(k.c.text_base)
+                .wrap(),
+        )
+        .child(
+            row().child(
+                Button::new("Sign in")
+                    .on_press(move |st: &mut State| {
+                        super::signin::refused(
+                            st,
+                            Box::new(move |st, signed| {
+                                if signed {
+                                    again(st);
+                                }
+                            }),
+                        )
+                    })
+                    .build(k)
+                    .key("search-sign-in-button"),
+            ),
+        )
 }
 
 #[cfg(test)]

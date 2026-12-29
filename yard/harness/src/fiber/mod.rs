@@ -115,6 +115,8 @@ impl From<Tokens> for Usage {
 /// Signals from a running session. `Activity` fires on every line folded.
 #[derive(Debug, Clone)]
 pub(crate) enum HubEvent {
+    /// The hub named the session, before any turn event need arrive.
+    Session(String, std::sync::mpsc::Sender<()>),
     Progress(ProgressSnapshotRaw),
     Activity,
     /// The hub applied the steer the client sent with this id.
@@ -194,28 +196,14 @@ fn socket_in(env: &[(String, String)]) -> Result<PathBuf, String> {
 /// The hub builds every session's environment itself and takes nothing else
 /// of the job's.
 fn session_env(spec: &Spec) -> Vec<String> {
-    [
-        "RUST_TEST_THREADS",
-        "TMPDIR",
-        "YARD_FIBER_SESSION",
-        "YARD_TOOLS",
-        "PATH",
-        "PYTHONDONTWRITEBYTECODE",
-        "YARD_URL",
-        "YARD_CONFIG",
-        "YARD_TOKEN_FILE",
-        "YARD_TOKEN",
-        "YARD_WORKTREE",
-        "YARD_SLOT_WAITS",
-        "YARD_SLOT_JOB_FILE",
-    ]
-    .iter()
-    .filter_map(|name| spec.env.iter().rev().find(|(k, _)| k == name))
-    .map(|(k, v)| match k.as_str() {
-        "YARD_TOKEN" => format!("{k}="),
-        _ => format!("{k}={v}"),
-    })
-    .collect()
+    crate::env::FIBER_SESSION
+        .iter()
+        .filter_map(|name| spec.env.iter().rev().find(|(k, _)| k == name))
+        .map(|(k, v)| match k.as_str() {
+            "YARD_TOKEN" => format!("{k}="),
+            _ => format!("{k}={v}"),
+        })
+        .collect()
 }
 
 /// The steers of one attempt: each id with its text until the hub applies
@@ -293,6 +281,7 @@ pub(crate) fn attempt(
         in_tool: false,
         in_flight: crate::InFlight::Neither,
         session: None,
+        session_reported: None,
         compactions: Vec::new(),
         usage: Usage::default(),
         log: Vec::new(),
@@ -349,6 +338,12 @@ pub(crate) fn attempt(
                 let mut s = seen_d.lock().unwrap_or_else(|e| e.into_inner());
                 match event {
                     HubEvent::Steered(_) => {}
+                    HubEvent::Session(id, reported) => {
+                        if s.session.is_none() {
+                            s.session = Some(id);
+                        }
+                        s.session_reported = Some(reported);
+                    }
                     HubEvent::Log(events) => {
                         s.last = clock.now();
                         s.log.extend(events);
@@ -427,6 +422,7 @@ struct Seen {
     in_tool: bool,
     in_flight: crate::InFlight,
     session: Option<String>,
+    session_reported: Option<std::sync::mpsc::Sender<()>>,
     compactions: Vec<u64>,
     /// The usage the hub showed so far.
     usage: Usage,
@@ -456,10 +452,11 @@ fn report(
     given: &mut Usage,
     on: &mut dyn FnMut(&Event),
 ) {
-    let (session, compactions, usage, log) = {
+    let (session, reported, compactions, usage, log) = {
         let mut s = seen.lock().unwrap_or_else(|e| e.into_inner());
         (
             s.session.clone(),
+            s.session_reported.take(),
             s.compactions.clone(),
             s.usage,
             std::mem::take(&mut s.log),
@@ -470,6 +467,9 @@ fn report(
     {
         on(&Event::Session(id.clone()));
         *shown = Some(id);
+    }
+    if let Some(reported) = reported {
+        let _ = reported.send(());
     }
     let more = usage.minus(given);
     if more != Usage::default() {

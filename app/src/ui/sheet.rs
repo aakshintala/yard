@@ -168,7 +168,13 @@ pub(crate) fn open(st: &mut State, role: &str) {
 /// it stands in the thread's place (`nav::sheet_over_thread`).
 pub(super) fn open_from_thread(st: &mut State, role: &str) {
     let ours = |s: &Screen| matches!(s, Screen::Sheet(s) if s.role == role);
-    let there = st.nav.entries().iter().rev().copied().find(|id| ours(st.screen(*id)));
+    let there = st
+        .nav
+        .entries()
+        .iter()
+        .rev()
+        .copied()
+        .find(|id| ours(st.screen(*id)));
     super::places::conceal(st);
     if let Some(id) = there {
         // The sheet is under the thread: it is on the stack a second time, so it is the one
@@ -225,7 +231,12 @@ fn open_direct_page(st: &mut State, role: &str) {
         }
         return;
     }
-    let page = st.nav.entries().iter().copied().find(|e| ours(st.screen(*e)));
+    let page = st
+        .nav
+        .entries()
+        .iter()
+        .copied()
+        .find(|e| ours(st.screen(*e)));
     if let Some(page) = page {
         // The page is on the stack a second time, over the sheet, so it is the one screen with
         // its draft and its place in the list.
@@ -363,7 +374,10 @@ fn state_words(role: &Role, now: i64) -> Option<(String, String)> {
         "working" => match role.running.iter().map(|r| r.started_at).min() {
             Some(at) => {
                 let (short, full) = crate::time::span(at, now);
-                Some((format!("Working for {short}"), format!("Working for {full}")))
+                Some((
+                    format!("Working for {short}"),
+                    format!("Working for {full}"),
+                ))
             }
             None => same("Working".into()),
         },
@@ -425,7 +439,11 @@ fn current(out: El, role: &Role, now: i64, k: &Kit) -> El {
             None => note("Nothing running", k),
         });
     }
-    out = out.children(running.into_iter().map(|r| item(r.subject.clone(), None, k)));
+    out = out.children(
+        running
+            .into_iter()
+            .map(|r| item(r.subject.clone(), None, k)),
+    );
     if role.queued > 0 {
         out = out.child(
             text(format!("{} queued", role.queued))
@@ -474,11 +492,7 @@ fn entry(s: &Sheet, e: Entry, k: &Kit) -> El {
     // At a larger text size the mark goes under the words, which would lose their room to it.
     let stacked = text_size::larger_than_plain(k);
     let top = if stacked {
-        col()
-            .w_full()
-            .gap(2.0)
-            .child(words.wrap())
-            .children(mark)
+        col().w_full().gap(2.0).child(words.wrap()).children(mark)
     } else {
         let words = if open { words.wrap() } else { words.truncate() };
         let top = row()
@@ -525,7 +539,11 @@ fn today_entries(role: &Role, now: i64) -> Vec<Entry> {
             if !who.is_empty() {
                 detail.push(who.join(" · "));
             }
-            let kind = if p.kind == "alert" { "Alert" } else { "Decision" };
+            let kind = if p.kind == "alert" {
+                "Alert"
+            } else {
+                "Decision"
+            };
             Entry {
                 key: format!("sheet-post-{}", p.id),
                 words: p.lines.join("\n"),
@@ -768,8 +786,10 @@ fn head(s: &Sheet, back: bool, now: i64, k: &Kit) -> El {
     }
     let picture = s.picture.as_deref();
     let drawn = mark::view(s.mark.as_ref(), picture, &s.role, 36.0, false, k);
-    bar.child(crate::ui::image::face::button(drawn, &s.role, picture, 36.0))
-        .child(who)
+    bar.child(crate::ui::image::face::button(
+        drawn, &s.role, picture, 36.0,
+    ))
+    .child(who)
 }
 
 pub(crate) fn view(s: &Sheet, k: &Kit, back: bool, device: &Device) -> El {

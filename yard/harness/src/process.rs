@@ -102,8 +102,10 @@ pub(crate) fn attempt(
         Session::Fresh(id) | Session::Resume(id) => id.to_string(),
     };
     let mut parser = Parser::new(spec.resume.is_some()).opening(&spec.prompt, &spec.owner_messages);
+    let mut command = Command::new(&spec.program);
+    crate::env::clean_for_job(Driver::Claude, &mut command);
     let spawned = handle.spawn(
-        Command::new(&spec.program)
+        command
             .args(claude::argv(&spec.model, spec.effort.as_deref(), session))
             .args(
                 // A settings file holds the run's other settings: Claude Code
