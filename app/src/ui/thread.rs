@@ -36,9 +36,7 @@ mod unsure;
 mod view;
 
 pub(super) use view::{at, tick_mark};
-use view::posts;
-#[cfg(test)]
-use view::cut;
+use view::{cut, posts};
 pub(crate) use view::view;
 
 pub(super) use post_link::fade;
