@@ -29,7 +29,6 @@ fn plain_helper_runs_in_a_directory_named_like_a_job_worktree() {
         "model-a",
         "Edit widgets.",
         Some(&cwd),
-        false,
     )
     .unwrap();
     wait_until("the helper to end", || {
