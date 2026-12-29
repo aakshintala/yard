@@ -82,10 +82,7 @@ fn hovering_the_bars_pictures_names_everyone_and_a_press_lists_them_owner_first(
         rt.frame(1.0 / 60.0);
     }
     let everyone = ALL.map(name).join(", ");
-    assert_eq!(
-        rt.help_tooltip().map(|(t, _)| t.to_owned()),
-        Some(everyone)
-    );
+    assert_eq!(rt.help_tooltip().map(|(t, _)| t.to_owned()), Some(everyone));
 
     assert!(!has(&rt, "thread-subscriber-0"), "no list before a press");
     tap(&mut rt, "thread-subscribers");
@@ -137,10 +134,7 @@ fn keyboard_focus_on_the_bars_pictures_names_everyone() {
         rt.frame(1.0 / 60.0);
     }
     let everyone = ALL.map(name).join(", ");
-    assert_eq!(
-        rt.help_tooltip().map(|(t, _)| t.to_owned()),
-        Some(everyone)
-    );
+    assert_eq!(rt.help_tooltip().map(|(t, _)| t.to_owned()), Some(everyone));
     // They go as the keyboard moves on.
     rt.key(rune::KeyEvent {
         key: rune::Key::Tab,
@@ -179,7 +173,16 @@ fn under_900_points_the_threads_own_menu_starts_with_the_subscribers_and_a_rows_
 
         let mut rt = opened(&fake, size, 10);
         rt.update(|st, _| {
-            crate::ui::thread::menu::open_row_at(st, 10, "Row".into(), [200.0, 200.0], crate::ui::thread::menu::RowThread { inside: false, unread: None })
+            crate::ui::thread::menu::open_row_at(
+                st,
+                10,
+                "Row".into(),
+                [200.0, 200.0],
+                crate::ui::thread::menu::RowThread {
+                    inside: false,
+                    unread: None,
+                },
+            )
         });
         settle(&mut rt);
         assert!(has(&rt, "thread-rename"), "the row's menu is open");
@@ -199,7 +202,14 @@ fn listed(size: (f32, f32)) -> Runtime<State> {
     fake.serve("/api/nav", nav.to_string());
     let mut rt = opened(&fake, size, 10);
     let wide = has(&rt, "thread-subscribers");
-    tap(&mut rt, if wide { "thread-subscribers" } else { "thread-more" });
+    tap(
+        &mut rt,
+        if wide {
+            "thread-subscribers"
+        } else {
+            "thread-more"
+        },
+    );
     settle(&mut rt);
     rt
 }
@@ -268,7 +278,10 @@ fn a_press_on_a_lines_picture_opens_the_sheet_as_the_line_does() {
         rt.pointer_up(x + w / 2.0, y + h / 2.0);
         settle(&mut rt);
         assert_eq!(sheet(&mut rt).as_deref(), Some("surveyor"), "{size:?}");
-        assert!(!has(&rt, "thread-subscriber-0"), "{size:?}: the list closed");
+        assert!(
+            !has(&rt, "thread-subscriber-0"),
+            "{size:?}: the list closed"
+        );
     }
 }
 
@@ -297,14 +310,21 @@ fn a_roles_line_takes_hover_and_the_keyboard_and_return_presses_it() {
             let [x, y, w, h] = line(&rt, i).rect;
             rt.pointer_move(x + w - 12.0, y + h / 2.0);
             settle(&mut rt);
-            assert_eq!(ground(&mut rt, size.0, i) != rest, lit, "{size:?}: line {i}");
+            assert_eq!(
+                ground(&mut rt, size.0, i) != rest,
+                lit,
+                "{size:?}: line {i}"
+            );
         }
         // The list again, opened from the keyboard.
         let mut rt = listed(size);
         rt.pointer_move(1.0, 1.0);
         crate::ui_tests::press(&mut rt, rune::Key::Escape);
         settle(&mut rt);
-        assert!(!has(&rt, "thread-subscriber-0"), "{size:?}: Escape closes it");
+        assert!(
+            !has(&rt, "thread-subscriber-0"),
+            "{size:?}: Escape closes it"
+        );
         // A menu's rows go by the arrows.
         let (control, next) = match size == WIDE {
             true => ("thread-subscribers", rune::Key::Tab),
@@ -324,10 +344,17 @@ fn a_roles_line_takes_hover_and_the_keyboard_and_return_presses_it() {
             }
             crate::ui_tests::press(&mut rt, next.clone());
         }
-        assert_eq!(reached, [1, 3, 4], "{size:?}: the keyboard passes over the plain lines");
+        assert_eq!(
+            reached,
+            [1, 3, 4],
+            "{size:?}: the keyboard passes over the plain lines"
+        );
         crate::ui_tests::press(&mut rt, rune::Key::Enter);
         settle(&mut rt);
         assert_eq!(sheet(&mut rt).as_deref(), Some("flywheel"), "{size:?}");
-        assert!(!has(&rt, "thread-subscriber-0"), "{size:?}: the list closed");
+        assert!(
+            !has(&rt, "thread-subscriber-0"),
+            "{size:?}: the list closed"
+        );
     }
 }
