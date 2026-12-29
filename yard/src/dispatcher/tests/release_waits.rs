@@ -9,12 +9,15 @@ use super::*;
 use crate::ports::clock::fake::FakeClock;
 use crate::ports::github::fake::FakeCodeHost;
 use crate::ports::github::{GitHub, Release};
+use crate::ports::{HeldBy, PortError};
 use crate::store::{CommitmentState, PostFilter, PostKind};
 
-/// Two days, past the margin under which an older release is still compared.
 const DAYS_MS: i64 = 2 * 24 * 60 * 60 * 1000;
 
 struct Releases(Arc<Mutex<FakeCodeHost>>);
+
+/// GitHub holds the listing of this repo's releases with a rate limit.
+struct RateLimited;
 
 impl Lanes for Releases {
     fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
@@ -64,6 +67,7 @@ fn a_release_wait_fires_once_on_the_first_release_that_holds_the_merge() {
     let publish = |tag: &str, prerelease: bool, after: i64, commits: &[&str]| {
         let release = Release {
             tag: tag.to_string(),
+            sha: commits.join(" "),
             prerelease,
             published_at: Some(Timestamp(10 * DAYS_MS + after)),
         };
@@ -95,6 +99,7 @@ fn a_release_wait_fires_once_on_the_first_release_that_holds_the_merge() {
     store
         .append_event(ticket, "merge.done", &json!({"commit": "m1"}))
         .unwrap();
+    // Published days before yard recorded the merge: still compared.
     publish("v1", false, -DAYS_MS, &["m0"]);
     publish("nightly-1", true, 1, &["m1"]);
     publish("v2-rc", true, 2, &["m1"]);
@@ -117,6 +122,60 @@ fn a_release_wait_fires_once_on_the_first_release_that_holds_the_merge() {
     for role in ["scout", "surveyor", "chief"] {
         assert_eq!(told(&again, role).len(), 1, "{role}");
     }
+}
+
+#[test]
+fn a_release_wait_counts_a_late_recorded_merge_a_moved_tag_and_a_prerelease_for_nightly() {
+    let (config, _dir) = config("release-history");
+    let clock = Arc::new(FakeClock::new(Timestamp(10 * DAYS_MS)));
+    let github = Arc::new(Mutex::new(FakeCodeHost::new()));
+    let lanes = Arc::new(Releases(github.clone()));
+    let dispatcher = Dispatcher::new(config, clock, lanes, Arc::new(Shared::new(1))).unwrap();
+    let store = &dispatcher.store;
+    let ticket = crate::store::testing::ticket(store, "one", &[]).id;
+    store
+        .append_event(ticket, "merge.done", &json!({"commit": "m1"}))
+        .unwrap();
+    for (role, suffix) in [("scout", ""), ("chief", ":nightly")] {
+        let trigger = format!("release:{ticket}{suffix}");
+        store.add_commitment(role, &trigger, "go on", 20).unwrap();
+    }
+    let publish = |tag: &str, prerelease: bool, commit: &str| {
+        let release = Release {
+            tag: tag.to_string(),
+            sha: commit.to_string(),
+            prerelease,
+            published_at: Some(Timestamp(DAYS_MS)),
+        };
+        github.lock().unwrap().put_release(release, &[commit]);
+    };
+    let fired = |role: &str| -> Vec<String> {
+        let filter = PostFilter {
+            addressee: role,
+            after: 0,
+            kind: Some(PostKind::Due),
+            open_questions: false,
+        };
+        let posts = store.read_posts(&filter).unwrap();
+        let last = |body: &str| body.lines().last().unwrap().to_string();
+        posts.iter().map(|post| last(&post.body)).collect()
+    };
+    let found = |tag: &str| {
+        [format!(
+            "release {tag} of example/widgets contains {ticket}"
+        )]
+    };
+
+    publish("stable", false, "m0");
+    publish("v2-rc", true, "m1");
+    dispatcher.fire_release_waits();
+    assert!(fired("scout").is_empty());
+    assert_eq!(fired("chief"), found("v2-rc"));
+
+    // Published over a week before the merge was recorded, and its tag moved.
+    publish("stable", false, "m1");
+    dispatcher.fire_release_waits();
+    assert_eq!(fired("scout"), found("stable"));
 }
 
 #[test]
@@ -173,4 +232,62 @@ fn a_release_wait_tells_of_three_failed_reads_once_and_of_a_close_without_a_merg
     assert_eq!(told("surveyor").len(), 1);
     assert!(told("surveyor")[0].contains("closed without a merge"));
     assert_eq!(open(), 1);
+}
+
+impl Lanes for RateLimited {
+    fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+        unreachable!("no ticket to launch")
+    }
+
+    fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        Ok(BaseCi::Green)
+    }
+
+    fn releases(&self, _: &str) -> Result<Vec<Release>, ConductorError> {
+        Err(ConductorError::Port(PortError::RateLimited {
+            port: "github",
+            wait: std::time::Duration::from_secs(60),
+            message: "rate limited".to_string(),
+            held_by: HeldBy::Port,
+        }))
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!("no adoption in this test")
+    }
+}
+
+#[test]
+fn a_release_wait_tells_of_three_rate_limited_reads() {
+    let (config, _dir) = config("release-limited");
+    let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+    let lanes = Arc::new(RateLimited);
+    let dispatcher = Dispatcher::new(config, clock, lanes, Arc::new(Shared::new(1))).unwrap();
+    let store = &dispatcher.store;
+    let ticket = crate::store::testing::ticket(store, "one", &[]).id;
+    store
+        .append_event(ticket, "merge.done", &json!({"commit": "m1"}))
+        .unwrap();
+    let trigger = format!("release:{ticket}");
+    store
+        .add_commitment("scout", &trigger, "go on", 20)
+        .unwrap();
+    for _ in 0..3 {
+        dispatcher.fire_release_waits();
+    }
+    let filter = PostFilter {
+        addressee: "scout",
+        after: 0,
+        kind: Some(PostKind::Due),
+        open_questions: false,
+    };
+    let posts = store.read_posts(&filter).unwrap();
+    assert_eq!(posts.len(), 1);
+    assert!(posts[0].body.contains("3 times in a row"));
 }

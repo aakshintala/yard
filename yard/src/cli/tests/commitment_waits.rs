@@ -137,6 +137,7 @@ fn a_wait_on_a_release_is_refused_when_it_could_never_fire_or_already_has() {
 
     let release = |tag: &str, prerelease: bool| Release {
         tag: tag.to_string(),
+        sha: tag.to_string(),
         prerelease,
         published_at: None,
     };
@@ -148,10 +149,12 @@ fn a_wait_on_a_release_is_refused_when_it_could_never_fire_or_already_has() {
         .unwrap();
     // Only a form that counts pre-releases finds it released.
     add(&world, &trigger, &[]).unwrap();
-    refused(
-        &format!("{trigger}:prerelease"),
-        "is already in the release v1-rc",
-    );
+    for form in [":prerelease", ":nightly"] {
+        refused(
+            &format!("{trigger}{form}"),
+            "is already in the release v1-rc",
+        );
+    }
     world.code_host.fail_workflow_reads(true);
     refused(&trigger, "can't be read");
     assert_eq!(open(&world), 2);

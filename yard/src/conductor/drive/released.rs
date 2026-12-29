@@ -6,13 +6,10 @@
 //!
 //! Edit it for: what a `release:` commitment counts, says or refuses.
 
+use std::collections::HashMap;
+
 use crate::ports::github::{GitHub, Release};
 use crate::store::{Counts, Store, StoreError, Trigger};
-use crate::types::Timestamp;
-
-/// A release published this long before the merge is not compared with it:
-/// it cannot contain the merge. The margin covers clocks that disagree.
-const SKEW_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// The reads of GitHub a `release:` wait makes.
 pub trait Releases {
@@ -41,36 +38,34 @@ fn nightly(release: &Release) -> bool {
 }
 
 fn counted(release: &Release, counts: Counts) -> bool {
-    if nightly(release) {
-        counts == Counts::Nightly
-    } else {
-        !release.prerelease || counts == Counts::Prerelease
+    match counts {
+        Counts::Nightly => true,
+        Counts::Prerelease => !nightly(release),
+        Counts::Stable => !nightly(release) && !release.prerelease,
     }
 }
 
 /// The tag of the earliest published of `releases` that `counts` and contains
-/// `commit`, merged at `merged`. A nightly is compared whenever it was
-/// published, as its tag moves.
+/// `commit`. `compared` holds, by tag, the commit each tag pointed at when it
+/// was found not to hold `commit`: it is compared again only once the tag
+/// moves. What this call finds is added, so a read that fails part way keeps it.
 pub fn first_containing<R: Releases>(
     reads: &R,
     repo: &str,
     mut releases: Vec<Release>,
     counts: Counts,
     commit: &str,
-    merged: Timestamp,
+    compared: &mut HashMap<String, String>,
 ) -> Result<Option<String>, R::Error> {
     releases.sort_by(|a, b| (a.published_at, &a.tag).cmp(&(b.published_at, &b.tag)));
     for release in releases {
-        let too_old = !nightly(&release)
-            && release
-                .published_at
-                .is_some_and(|at| at.0 < merged.0 - SKEW_MS);
-        if !too_old
-            && counted(&release, counts)
-            && reads.tag_contains(repo, &release.tag, commit)?
-        {
+        if !counted(&release, counts) || compared.get(&release.tag) == Some(&release.sha) {
+            continue;
+        }
+        if reads.tag_contains(repo, &release.tag, commit)? {
             return Ok(Some(release.tag));
         }
+        compared.insert(release.tag, release.sha);
     }
     Ok(None)
 }
@@ -97,9 +92,10 @@ where
     if releases.is_empty() {
         return Err(refused(format!("{repo} has no releases")));
     }
-    if let Some((commit, merged)) = &target.merge
+    if let Some(commit) = &target.merge
         && let Some(tag) =
-            first_containing(reads, repo, releases, counts, commit, *merged).map_err(unread)?
+            first_containing(reads, repo, releases, counts, commit, &mut HashMap::new())
+                .map_err(unread)?
     {
         return Err(refused(format!("{ticket} is already in the release {tag}")));
     }

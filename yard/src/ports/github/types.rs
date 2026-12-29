@@ -156,6 +156,8 @@ pub struct RunAttempt {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     pub tag: String,
+    /// The commit the tag points at now.
+    pub sha: String,
     pub prerelease: bool,
     pub published_at: Option<Timestamp>,
 }

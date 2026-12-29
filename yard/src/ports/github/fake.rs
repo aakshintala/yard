@@ -368,10 +368,13 @@ impl FakeCodeHost {
         runs.push((workflow.to_string(), run));
     }
 
-    /// Publish `release`, whose tag's history holds `commits`.
+    /// Publish `release`, whose tag's history holds `commits`, in place of the
+    /// one with its tag.
     pub fn put_release(&self, release: super::Release, commits: &[&str]) {
         let commits = commits.iter().map(|commit| commit.to_string()).collect();
-        self.releases.borrow_mut().push((release, commits));
+        let mut releases = self.releases.borrow_mut();
+        releases.retain(|(listed, _)| listed.tag != release.tag);
+        releases.push((release, commits));
     }
 
     /// The runs in progress [`GitHub::active_runs`] lists.

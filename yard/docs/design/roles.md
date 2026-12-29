@@ -332,9 +332,9 @@ With no head pushed yet the add is accepted, and waits for the first one; it is 
 
 A release is a nightly when its tag contains "nightly", in any case, whether or not GitHub marks it a pre-release. Drafts never count.
 
-A ticket not yet merged is accepted, and nothing is read until it merges. From then on the dispatcher reads the releases on its PR refresh, and no model runs before the fire. Releases are tried in the order they were published, leaving out those published more than a day before the merge, and only the newest 1000 are read. The `due` post's event line is "release <tag> of <owner>/<name> contains <ticket>".
+A ticket not yet merged is accepted, and nothing is read until it merges. From then on the dispatcher reads the releases on its PR refresh, and no model runs before the fire. Releases are tried in the order they were published, every one of them, however old and however many. `yardd` keeps the commit each tag pointed at when it was found not to contain the merge (table `release_compared`), so a later read compares only new releases and moved tags. The `due` post's event line is "release <tag> of <owner>/<name> contains <ticket>".
 
-A ticket closed without a merge fires the commitment on the next read, saying no release will contain it; this includes one already closed at `add`. A read that fails is tried again on the next refresh, and after 3 failures in a row the role gets one `due` post saying why; the commitment stays open. A rate limit is not counted.
+A ticket closed without a merge fires the commitment on the next read, saying no release will contain it; this includes one already closed at `add`. A read that fails is tried again on the next refresh, and after 3 failures in a row the role gets one `due` post saying why; the commitment stays open. A rate limit is a failed read like any other.
 
 `add` is refused for an unknown ticket, a repo with no releases, releases that cannot be read, and a ticket already in a release that counts, naming its tag. `yard park --until`, a merge hold's `--until` and `wake_on` do not take this trigger. yardd reads releases with the GitHub access it already has.
 

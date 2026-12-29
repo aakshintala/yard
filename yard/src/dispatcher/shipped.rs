@@ -2,8 +2,7 @@
 //! read on the PR refresh, once it has merged.
 
 use super::Dispatcher;
-use crate::conductor::{ConductorError, Releases, first_containing};
-use crate::ports::PortError;
+use crate::conductor::{Releases, first_containing};
 use crate::service::LaneReleases;
 use crate::store::ReleaseWait;
 
@@ -32,7 +31,7 @@ impl Dispatcher {
             target,
         } = wait;
         let repo = &target.repo;
-        let Some((commit, merged)) = &target.merge else {
+        let Some(commit) = &target.merge else {
             if target.closed {
                 let line = format!("{ticket} closed without a merge: no release will contain it");
                 self.store.fire_released(*id, &line)?;
@@ -40,20 +39,17 @@ impl Dispatcher {
             return Ok(());
         };
         let reads = LaneReleases(&*self.lanes);
+        let mut compared = self.store.release_compared(*id)?;
         let found = reads.releases(repo).and_then(|releases| {
-            first_containing(&reads, repo, releases, *counts, commit, *merged)
+            first_containing(&reads, repo, releases, *counts, commit, &mut compared)
         });
+        self.store.keep_release_compared(*id, &compared)?;
         match found {
             Ok(Some(tag)) => {
                 let line = format!("release {tag} of {repo} contains {ticket}");
                 self.store.fire_released(*id, &line)
             }
             Ok(None) => self.store.release_read(*id),
-            // A rate limit passes: read again later.
-            Err(ConductorError::Port(PortError::RateLimited { message, .. })) => {
-                eprintln!("yardd: reading the releases of {repo}: {message}");
-                Ok(())
-            }
             Err(error) => {
                 eprintln!("yardd: reading the releases of {repo}: {error}");
                 let line = format!(

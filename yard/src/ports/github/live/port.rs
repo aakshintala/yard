@@ -3,9 +3,6 @@
 use super::*;
 use crate::ports::github::reader::reading;
 
-/// The most pages of 100 releases one `release:` wait reads.
-const RELEASE_PAGES: u32 = 10;
-
 impl LiveGitHub {
     /// A PR already open for the branch takes the request's title and body in
     /// one call: an earlier pass may have died with an edit unsaid.
@@ -1363,34 +1360,49 @@ impl GitHub for LiveGitHub {
             prerelease: bool,
             published_at: Option<String>,
         }
-        let what = "list the releases";
-        let mut releases = Vec::new();
-        for page in 1..=RELEASE_PAGES {
-            let listed: Vec<Listed> = self
-                .call(
-                    App::Agents,
-                    repo,
-                    "GET",
-                    "/repos/{owner}/{repo}/releases",
-                    &format!("/repos/{repo}/releases?per_page=100&page={page}"),
-                    None,
-                )?
-                .expect_ok(what)?
-                .json(what)?;
-            let full = listed.len() == 100;
-            for release in listed.into_iter().filter(|release| !release.draft) {
+        #[derive(Deserialize)]
+        struct Tag {
+            name: String,
+            commit: Tagged,
+        }
+        #[derive(Deserialize)]
+        struct Tagged {
+            sha: String,
+        }
+        let listed = self.every_page(
+            repo,
+            "/repos/{owner}/{repo}/releases",
+            &format!("/repos/{repo}/releases"),
+            "list the releases",
+            |page: Vec<Listed>| page,
+        )?;
+        if listed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tags = self.every_page(
+            repo,
+            "/repos/{owner}/{repo}/tags",
+            &format!("/repos/{repo}/tags"),
+            "list the tags",
+            |page: Vec<Tag>| page,
+        )?;
+        let tags: std::collections::HashMap<String, String> = tags
+            .into_iter()
+            .map(|tag| (tag.name, tag.commit.sha))
+            .collect();
+        // A release whose tag was deleted holds no commit: it is left out.
+        let releases = listed.into_iter().filter(|release| !release.draft);
+        Ok(releases
+            .filter_map(|release| {
                 let at = release.published_at.as_deref();
-                releases.push(super::super::Release {
+                Some(super::super::Release {
                     published_at: at.and_then(crate::store::parse_stamp),
+                    sha: tags.get(&release.tag_name)?.clone(),
                     tag: release.tag_name,
                     prerelease: release.prerelease,
-                });
-            }
-            if !full {
-                break;
-            }
-        }
-        Ok(releases)
+                })
+            })
+            .collect())
     }
 
     fn tag_contains(&self, repo: &str, tag: &str, commit: &str) -> Result<bool, PortError> {
