@@ -96,10 +96,13 @@ established; source-level risk alone does not establish public reachability.
 6. **F13 — Posts and GitHub output do not have a universal password scrubber.**
    **Shown coverage limit; suspected actual disclosure.** The outbound redactor
    learns configured key/token values, held installation tokens and issued yard
-   tokens, and recognizes GitHub token shapes
-   (`yard/src/ports/github/redact.rs:94`, `:141`). That is not the session
-   logger's broader shape/environment policy. An arbitrary password, a newly
-   read provider key or an encoded secret may be unknown to it. A model may
+   tokens. Posts and GitHub text now use the shared job-output secret remover,
+   `session_log::Redactor::remove_output` (the counted variant for notices),
+   for known values of at least 8 characters and built-in token shapes,
+   including provider API keys, Bearer values, PEM and AWS keys. Removed
+   values read `[secret removed]`; host/path masks remain separate. An
+   unknown password or an encoded secret remains outside this protection.
+   Already saved logs are not rewritten and the pass keeps no unredacted copy. A model may
    repeat such text into a post, brief or public PR. Defensive trace: identify
    the secret's source, determine which redactor knows it, then check the exact
    output surface; a redacted post is not proof of a redacted archive or file.

@@ -226,9 +226,9 @@ Admin only.
 | The check | The config is loaded without the role's files. A failure (a stand-up chair, an alert or a report owner that names the role) changes nothing and prints the load error |
 | The files | Both move to `roles.d/removed/`, named `<name>-<ms>.toml` and `<name>-<ms>.md`. Nothing is deleted |
 | Tokens | Every live token of the role is revoked |
-| Its threads | Each alert thread whose root is addressed to the role is resolved by `yardd`, with an `event` saying the role was removed; every other thread, its Direct threads included, stays open |
+| Its threads | Each open alert thread whose root is addressed to the role is resolved by `yardd`, with an `event` saying the role was removed; every other thread, its Direct threads included, stays open |
 | The reload | As `yard config reload` |
-| The record | `role.removed` {`name`, `by`, `tokens_revoked`, `topics_closed`} |
+| The record | `role.removed` {`name`, `by`, `tokens_revoked`, `topics_closed`}; `topics_closed` lists only the alerts resolved by this removal |
 | One transaction | After the reload, the last check of the role's work, the revoking, the resolving and the record are one write transaction: a failure in any takes the role back |
 | After it | A park or commitment written for the role is refused, naming it: the write reads the latest `config.reloaded` (its `roles`) or `role.removed` inside its own transaction, so a request that checked the config from before the removal cannot leave work nobody takes (t-731) |
 
@@ -273,6 +273,7 @@ Trigger forms. Each names something `yardd` already records.
 | `at:<YYYY-MM-DDTHH:MM>`, `at:<YYYY-MM-DDTHH:MMZ>` | That time, on the dispatcher's tick. Without `Z` it is read in the owner's time zone (`[console] time_zone`), with `Z` in UTC; either way it is stored as `at:…Z` and printed in the zone (contracts.md, Printed times). A time skipped when the clocks go forward is refused; one that occurs twice means the first. For a real deadline only, with `--no-event` (below) |
 | `in:<n>m`, `in:<n>h`, `in:<n>d` | Stored as `at:` at add time |
 | `every:<n>h`, `every:<n>d` | Each `n` hours or days from add time (repeating commitments only); at least 1 hour |
+| `count:<n>`, with `--query "<SELECT>"` | The query's number reaching `n` (count commitments, below). Registered and listed; not checked yet |
 
 A stop's `--until` (parks.md section 2) and a hold's (move.md) also take three forms that `yard commitment add` refuses: `question:<id>:answered` (the `answer` to that question), `ticket:<id>:unparked` (the next `unparked` on the ticket) and `alert:<id>:resolved` (that alert resolved, by the line that clears it; console-api.md, Alerts a role acts on).
 
@@ -296,6 +297,17 @@ Rules:
 - A timed reminder (`at:`, `in:`, `every:`) does not start a run on its fire: it waits for the role's next sweep, and all of a role's due ones share one run (section 3, Reminder sweeps; t-1476), with its alerts and event reminders when the shared sweep is on (section 3, The shared sweep; t-2202). `yard commitment add --on-time` starts one at once instead, for one real deadline, so it takes `at:` and `in:` only (D-1476-1). With `every:` it is refused: "--on-time works with at: or in: only; a repeating reminder waits for the next sweep". With an event trigger: "--on-time works with at: or in: only; an event reminder waits for the shared sweep, or with it off starts when the event happens". A refused add stores nothing.
 - A reminder that needs the role's `model` whatever `wake_models` says is marked: `yard commitment add --normal-model`, or `yard commitment mark <id> --normal-model` on an open or fired one (`--clear` undoes it). `add` and `list` show a marked one as ", normal model". Who may `mark` is who may `done` and `drop`.
 - A one-time timed reminder says what it stands in for: `yard commitment add` with `at:` or `in:` is refused without `--no-event "<what you are waiting for>"` (at most 400 bytes, not blank), and the refusal lists the event triggers to wait on instead. The text is kept in `commitments.no_event`, so `yard query` finds the events still missing. `--no-event` is refused on an event trigger and on `every:`; repeating reminders are unchanged (t-1581).
+
+#### Count commitments
+
+`yard commitment add --role <r> --when count:<n> --query "<SELECT>" --then <text>` registers a wait for a number to reach `n`, so a role does not start a session to count. This stage stores and lists it (t-2904): no sweep reads it again, so it does not fire or wake anyone yet. Existing triggers are unchanged.
+
+- The SELECT returns one row with one whole number; NULL counts as 0. It reads what `yard query` lets that role read, by the same guard, whoever adds it, on a read-only connection stopped after 1 second.
+- `add` runs it once and prints the number. It refuses: a SELECT that fails, runs past 1 second or does not return one whole number; `n` below 1; `count:` without `--query`, or `--query` with another trigger; `--no-event`, `--on-time`, `--even-if-closed` or `--ticket` with it; a one-time one whose number is already `n` or more, since the role can act now.
+- With `--repeat` it is to fire when the number goes from below `n` to `n` or more, and again only after a check found it below. One added already at `n` is accepted and says it waits for the number to fall first.
+- A role holds at most 10 open `count:` commitments; the eleventh is refused, naming them. `commitments_cap`, the limit of 10 repeating ones and the daily budget a repeating one needs hold as for others.
+- `yard commitment list` shows the SELECT, the last number and when it was read.
+- `yard park --until`, a hold's `--until` and `wake_on` refuse `count:`.
 
 #### CI ending on a head
 
@@ -346,6 +358,10 @@ Table `commitments`:
 | `waiting_since` | For one waiting for a sweep (a timed one, or an event one with the shared sweep on), ms: its fire or return; NULL otherwise |
 | `clean_runs` | How many clean runs left this `at:` or `in:` one open |
 | `listed_at` | For a `met` one, ms: when an activation whose brief listed it ended cleanly; NULL until then. Table `commitment_listings` (`activation`, `commitment`) holds which activations' briefs listed which |
+| `count_query` | For a `count:` one, its SELECT; NULL on every other, as are the four below |
+| `count_last`, `count_read_at` | The last number read, and when, ms |
+| `count_failures` | Checks failed in a row; 0 while nothing checks |
+| `count_armed` | 1 when it may fire: the last number was below `n` |
 | `created_at`, `created_by` | Ms; the actor |
 | `activation` | Activation that added it, or NULL |
 | `fired_at`, `fired_post` | Ms; the `due` post |
@@ -355,7 +371,7 @@ Commands:
 
 | Command | Effect |
 |---|---|
-| `yard commitment add --role <r> --when <trigger> --then <text> [--repeat \| --even-if-closed] [--on-time] [--no-event <text>] [--ticket <id>]` | Adds an open commitment. Refused at `commitments_cap`. `--no-event` is required for a one-time `at:` or `in:` and refused otherwise. `--ticket` names the ticket a timed reminder is about (section 3, Reminder sweeps). With `--even-if-closed` its ticket's close fires it rather than leaving it `met`. With `--repeat` it fires on every match and is stored with `repeat` 1, under the limits above |
+| `yard commitment add --role <r> --when <trigger> --then <text> [--repeat \| --even-if-closed] [--on-time] [--no-event <text>] [--ticket <id>] [--query <SELECT>]` | Adds an open commitment. `--query` goes with `count:<n>` only (count commitments, above). Refused at `commitments_cap`. `--no-event` is required for a one-time `at:` or `in:` and refused otherwise. `--ticket` names the ticket a timed reminder is about (section 3, Reminder sweeps). With `--even-if-closed` its ticket's close fires it rather than leaving it `met`. With `--repeat` it fires on every match and is stored with `repeat` 1, under the limits above |
 | `yard commitment list [--role <r>] [--state open\|fired\|all]` | Lists them, oldest first |
 | `yard commitment done <id> [--text <s>]` | Marks it done. Refused on a repeating commitment, whose end is `drop`. Refused on an `at:` (or `in:`) commitment that has not fired, with "C-<n> is due at <T> and has not fired; finish it after it fires, or drop it with --why": for a time trigger the time is the point, and a role that reads the text in its brief must not act on it early (t-1070). A post, topic or ticket trigger may be done before it fires. Nothing about the commitment is hidden from the role |
 | `yard commitment drop <id> --why <s>` | Marks it dropped |
