@@ -31,7 +31,7 @@ fn refused(reason: &str) -> CliError {
 }
 
 /// Run a `yard token` command as `caller`.
-pub fn token_command(
+pub(crate) fn token_command(
     command: &TokenCommand,
     caller: &Caller,
     store: &Store,
@@ -229,14 +229,18 @@ fn line(token: &Token) -> String {
 /// and git calls share one token while its claim lasts. The token itself is
 /// kept in memory only: the store has its hash.
 #[derive(Clone, Default)]
-pub struct LaneTokens(Arc<Mutex<HashMap<TicketId, (i64, String)>>>);
+pub(crate) struct LaneTokens(Arc<Mutex<HashMap<TicketId, (i64, String)>>>);
 
 impl LaneTokens {
     /// `ticket`'s lane token: the one already issued under its live claim, or
     /// a new one. `None` when the ticket has no live claim or its lane is
     /// stopped, whose tokens a stop revoked; an error when the
     /// store cannot be read or a token cannot be made.
-    pub fn for_ticket(&self, store: &Store, ticket: TicketId) -> Result<Option<String>, PortError> {
+    pub(crate) fn for_ticket(
+        &self,
+        store: &Store,
+        ticket: TicketId,
+    ) -> Result<Option<String>, PortError> {
         let failed = |error: &dyn std::fmt::Display| PortError::Failed {
             port: "lane token",
             message: format!("no token for {ticket}: {error}"),

@@ -32,7 +32,7 @@ impl Counts {
 
 /// `GET /api/nav`: queries only metadata and folds it as SQLite yields it.
 /// `jobs` are the roles yard runs as jobs: the others have no state.
-pub fn nav(
+pub(crate) fn nav(
     store: &Store,
     roles: &[&str],
     jobs: &[&str],
@@ -90,10 +90,11 @@ pub fn nav(
     })?;
     let marks = store.marks(roles)?;
     let pictures = store.picture_hashes()?;
+    let smalls = store.small_picture_hashes()?;
     let names = store.role_names()?;
     let entry = |role: &String, mark: &RoleMark| {
-        let entry =
-            json!({"mark": mark.mark, "name": names.get(role), "picture": pictures.get(role)});
+        let entry = json!({"mark": mark.mark, "name": names.get(role), "picture": pictures.get(role),
+            "small": smalls.get(role)});
         (role.clone(), entry)
     };
     let role_marks: serde_json::Map<String, Value> =

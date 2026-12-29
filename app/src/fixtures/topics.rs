@@ -3,13 +3,16 @@
 
 use serde_json::Value;
 
-pub const THREADS: &str = fixture!("threads.json");
-pub const TOPICS: &str = fixture!("topics.json");
+pub(crate) const THREADS: &str = fixture!("threads.json");
+pub(crate) const TOPICS: &str = fixture!("topics.json");
 
 /// `?role=<name>`: the open threads the role is a member of, newest last post first, as the
 /// server filters (a role added by a tag is a member, whoever the root was from and to).
 fn subscribers(t: &Value) -> &[Value] {
-    t.get("subscribers").or_else(|| t.get("members")).and_then(Value::as_array).map_or(&[], Vec::as_slice)
+    t.get("subscribers")
+        .or_else(|| t.get("members"))
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
 }
 
 fn with_role(topics: &str, role: &str) -> String {
@@ -62,8 +65,14 @@ fn direct(t: &Value) -> bool {
 fn ended_notice(t: &Value) -> bool {
     let yardd = |v: &Value| v.as_str() == Some("yardd");
     let open = t["state"] == "open";
-    let waiting = open && matches!(t["kind"].as_str(), Some("alert" | "question" | "park" | "permission"));
-    let owed = t["owes"].as_array().is_some_and(|o| o.iter().any(|r| r == "owner"));
+    let waiting = open
+        && matches!(
+            t["kind"].as_str(),
+            Some("alert" | "question" | "park" | "permission")
+        );
+    let owed = t["owes"]
+        .as_array()
+        .is_some_and(|o| o.iter().any(|r| r == "owner"));
     yardd(&t["from"])
         && yardd(&t["last_from"])
         && t["repliers"].as_array().is_none_or(|r| r.iter().all(yardd))
@@ -72,7 +81,7 @@ fn ended_notice(t: &Value) -> bool {
 }
 
 /// The page `query` gives over `threads`, the `topics` of a `GET /api/topics` answer.
-pub fn page(threads: &str, query: &str) -> String {
+pub(crate) fn page(threads: &str, query: &str) -> String {
     let all: Value = serde_json::from_str(threads).expect("the fixture is JSON");
     let mut work = None;
     let mut general = false;
@@ -111,7 +120,7 @@ pub fn page(threads: &str, query: &str) -> String {
     serde_json::json!({"topics": rows, "next_before": next, "unread": unread}).to_string()
 }
 
-pub fn serve(path: &str) -> Option<&'static str> {
+pub(crate) fn serve(path: &str) -> Option<&'static str> {
     let query = path.strip_prefix("/api/topics?")?;
     if let Some(body) = every_with_role(TOPICS, query) {
         return Some(Box::leak(body.into_boxed_str()));
@@ -144,7 +153,12 @@ mod tests {
         ]})
         .to_string();
         let got: Value = serde_json::from_str(&page(&all, "general=1&order=started")).unwrap();
-        let ids: Vec<i64> = got["topics"].as_array().unwrap().iter().map(|t| t["id"].as_i64().unwrap()).collect();
+        let ids: Vec<i64> = got["topics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_i64().unwrap())
+            .collect();
         assert_eq!(ids, [3, 4, 5]);
     }
 
@@ -158,7 +172,12 @@ mod tests {
         .to_string();
         let ids = |role| {
             let page: Value = serde_json::from_str(&with_role(&topics, role)).unwrap();
-            page["topics"].as_array().unwrap().iter().map(|t| t["id"].as_i64().unwrap()).collect::<Vec<_>>()
+            page["topics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["id"].as_i64().unwrap())
+                .collect::<Vec<_>>()
         };
         assert_eq!(ids("surveyor"), [1]);
         assert_eq!(ids("flywheel"), [2, 1]);

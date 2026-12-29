@@ -17,19 +17,19 @@ use crate::types::{CommitSha, TicketId};
 /// How CI ended on a head.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CiEnd {
-    pub head: CommitSha,
+    pub(crate) head: CommitSha,
     /// The set is `draft_checks`, else `required_checks`.
-    pub draft: bool,
+    pub(crate) draft: bool,
     /// The set names no check.
-    pub empty: bool,
-    pub failed: Vec<String>,
+    pub(crate) empty: bool,
+    pub(crate) failed: Vec<String>,
     /// Failures main already has, which don't count as failed.
-    pub on_main: Vec<String>,
+    pub(crate) on_main: Vec<String>,
 }
 
 impl CiEnd {
     /// The `due` post's line: the set, pass or fail, and what failed.
-    pub fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         let set = match self.draft {
             true => "draft checks",
             false => "required checks",
@@ -55,7 +55,7 @@ impl CiEnd {
 impl Store {
     /// Keep the verdict `end` on the ticket's head and fire every open
     /// `ci_ended` commitment on the ticket with it.
-    pub fn end_ci(&self, ticket: TicketId, end: &CiEnd) -> Result<(), StoreError> {
+    pub(crate) fn end_ci(&self, ticket: TicketId, end: &CiEnd) -> Result<(), StoreError> {
         self.joined(|| {
             let line = end.line();
             self.conn.execute(
@@ -68,7 +68,7 @@ impl Store {
     }
 
     /// The line of the verdict yard gave on this head and set, if it did.
-    pub fn ci_end(
+    pub(crate) fn ci_end(
         &self,
         ticket: TicketId,
         head: &CommitSha,
@@ -87,7 +87,7 @@ impl Store {
 
     /// Fire every open `ci_ended` commitment on the ticket with `line`, and
     /// meet each merge hold that waits for it.
-    pub fn fire_ci_ends(&self, ticket: TicketId, line: &str) -> Result<(), StoreError> {
+    pub(crate) fn fire_ci_ends(&self, ticket: TicketId, line: &str) -> Result<(), StoreError> {
         self.joined(|| {
             self.meet_merge_holds(&Trigger::CiEnded(ticket))?;
             for commitment in self.open_on(ticket)? {
@@ -101,7 +101,7 @@ impl Store {
 
     /// Close as `met` every open `ci_ended` commitment on a ticket that
     /// merged before its checks ended, as its close would.
-    pub fn meet_ci_ends(&self, ticket: TicketId) -> Result<(), StoreError> {
+    pub(crate) fn meet_ci_ends(&self, ticket: TicketId) -> Result<(), StoreError> {
         self.joined(|| {
             for commitment in self.open_on(ticket)? {
                 if matches!(Trigger::parse(&commitment.trigger), Ok(Trigger::CiEnded(_))) {
@@ -145,7 +145,7 @@ impl Store {
     }
 
     /// Whether a hold keeps the ticket from starting.
-    pub fn held(&self, ticket: TicketId) -> Result<bool, StoreError> {
+    pub(crate) fn held(&self, ticket: TicketId) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             &format!("SELECT {HELD} FROM tickets WHERE id = :id"),
             named_params! { ":id": ticket.0, ":now": self.now().0 },

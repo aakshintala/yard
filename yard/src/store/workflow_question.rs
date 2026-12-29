@@ -1,7 +1,6 @@
-//! The owner's question for a push that changes a workflow's `permissions:`
+//! The owner's question for a workflow push that needs approval
 //! (console-api.md Amendment 14, "The question"): what each job may do
-//! before and after, the change in words, what it widens, a recommendation
-//! only when nothing widens, and each file's diff.
+//! before and after, the reasons for asking, and each file's diff.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,7 +8,7 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 use super::posts::fit_template;
 use super::{QuestionBody, QuestionDiff, QuestionOption};
-use crate::conductor::WorkflowChange;
+use crate::conductor::{WorkflowChange, WorkflowRisk};
 use crate::types::TicketId;
 
 /// The key of the option that approves the push.
@@ -51,16 +50,25 @@ pub(super) fn permissions_question(
     for change in changes {
         context.push(file_context(change, &mut widens, &mut unchanged));
     }
-    let widened = widens.line();
-    context.push(widened.clone().unwrap_or_else(|| {
-        if unchanged {
-            "No permission changes."
-        } else {
-            "Nothing is widened."
-        }
-        .to_string()
-    }));
-    let nothing_widens = widened.is_none();
+    let reasons: Vec<String> = changes
+        .iter()
+        .flat_map(|change| {
+            change
+                .reasons
+                .iter()
+                .map(move |reason| reason_line(&change.path, reason))
+        })
+        .collect();
+    if unchanged {
+        context.push("No permission changes.".to_string());
+    } else if reasons.is_empty() {
+        context.push(
+            widens
+                .line()
+                .unwrap_or_else(|| "Nothing is widened.".to_string()),
+        );
+    }
+    context.extend(reasons.iter().cloned());
     // The headline names the ticket by its id alone: its title is here.
     context.push(format!(
         "Ticket: {}",
@@ -70,13 +78,13 @@ pub(super) fn permissions_question(
         QuestionOption {
             key: APPROVE.to_string(),
             label: "Approve the push".to_string(),
-            recommended: nothing_widens,
+            recommended: false,
             body: Vec::new(),
             for_: Some(vec![
                 "The holder of the `workflows` grant pushes it, and the ticket goes on."
                     .to_string(),
             ]),
-            against: Some(widened.iter().cloned().collect()),
+            against: Some(reasons),
         },
         QuestionOption {
             key: "B".to_string(),
@@ -87,7 +95,7 @@ pub(super) fn permissions_question(
                 if unchanged {
                     "The workflow stays as it is now."
                 } else {
-                    "The workflow keeps the permissions it has now."
+                    "The workflow change is not pushed."
                 }
                 .to_string(),
             ]),
@@ -96,13 +104,12 @@ pub(super) fn permissions_question(
             ]),
         },
     ];
-    let recommendation = match (nothing_widens, unchanged) {
-        (true, true) => "Approve: no permission changes.".to_string(),
-        (true, false) => "Approve: nothing is widened.".to_string(),
-        (false, _) => {
-            "Yard recommends nothing: what a workflow may do is yours to weigh.".to_string()
-        }
-    };
+    let recommendation = if unchanged {
+        "Approve: no permission changes."
+    } else {
+        "Yard recommends nothing: what a workflow may do is yours to weigh."
+    }
+    .to_string();
     QuestionBody {
         topic: repo.to_string(),
         keep_list: true,
@@ -111,7 +118,7 @@ pub(super) fn permissions_question(
                 "{id} edits a workflow that may do more than read code"
             ))
         } else {
-            question_title(id)
+            question_title(id, changes)
         },
         context,
         options,
@@ -134,11 +141,67 @@ pub(super) fn permissions_question(
     }
 }
 
-/// "t-N: a workflow's permissions change": the ticket by its id, within a
-/// template's 70 characters (console-api.md, "One template for every post
-/// `yardd` writes").
-fn question_title(id: TicketId) -> String {
-    fit_template(&format!("{id}: a workflow's permissions change"))
+/// A plain title for the highest-priority reason, within the template limit.
+fn question_title(id: TicketId, changes: &[WorkflowChange]) -> String {
+    let risks = || changes.iter().flat_map(|change| change.reasons.iter());
+    let title = if risks()
+        .any(|r| matches!(r, WorkflowRisk::Write { scope, .. } if scope == "contents"))
+    {
+        "a job could write to the repo".to_string()
+    } else if let Some(scope) = risks()
+        .filter_map(|r| match r {
+            WorkflowRisk::Write { scope, .. } if scope != "id-token" => Some(scope),
+            _ => None,
+        })
+        .min()
+    {
+        format!("a job could write to {scope}")
+    } else if risks().any(|r| matches!(r, WorkflowRisk::Write { scope, .. } if scope == "id-token"))
+    {
+        "a job could sign in to outside services".to_string()
+    } else if risks().any(|r| matches!(r, WorkflowRisk::Secret { .. })) {
+        "a job could use a secret".to_string()
+    } else if risks().any(|r| matches!(r, WorkflowRisk::Environment { .. })) {
+        "a job could use an environment".to_string()
+    } else if let Some(trigger) = risks()
+        .filter_map(|r| match r {
+            WorkflowRisk::Trigger(name) => Some(name),
+            _ => None,
+        })
+        .min()
+    {
+        format!("a workflow could run on {trigger}")
+    } else if risks().any(|r| matches!(r, WorkflowRisk::Default(_))) {
+        "a job could get the repository's default access".to_string()
+    } else {
+        "Yard can't tell what a workflow could do".to_string()
+    };
+    fit_template(&format!("{id}: {title}"))
+}
+
+fn reason_line(path: &str, reason: &WorkflowRisk) -> String {
+    match reason {
+        WorkflowRisk::Write { job, scope } if scope == "id-token" => format!(
+            "{path}: job {job} gains id-token access and could sign in to outside services."
+        ),
+        WorkflowRisk::Write { job, scope } => format!("{path}: job {job} gains {scope}: write."),
+        WorkflowRisk::Secret { job, name } if name == "inherit" => {
+            format!("{path}: job {job} uses secrets: inherit.")
+        }
+        WorkflowRisk::Secret { job, name } => format!("{path}: job {job} uses secret {name}."),
+        WorkflowRisk::Environment { job, name } => {
+            let name = name
+                .strip_prefix("String(\"")
+                .and_then(|s| s.strip_suffix("\")"))
+                .unwrap_or(name);
+            format!("{path}: job {job} uses environment {name}.")
+        }
+        WorkflowRisk::Trigger(name) => format!("{path}: the workflow can run on {name}."),
+        WorkflowRisk::Default(job) => {
+            format!("{path}: job {job} uses the repository's default permissions.")
+        }
+        WorkflowRisk::Unknown => format!("{path}: Yard cannot tell what the workflow could do."),
+    }
 }
 
 /// What the change widens, over every file.
@@ -627,6 +690,7 @@ mod tests {
             before: before.map(str::to_string),
             after: after.map(str::to_string),
             permissions: true,
+            reasons: Vec::new(),
         }
     }
 
@@ -654,7 +718,10 @@ mod tests {
     #[test]
     fn a_new_file_with_contents_read_shows_the_block_and_widens_contents() {
         let question = ask(None, Some(APP));
-        assert_eq!(question.title, "t-293: a workflow's permissions change");
+        assert_eq!(
+            question.title,
+            "t-293: Yard can't tell what a workflow could do"
+        );
         assert!(question.keep_list);
         let file = &question.context[0];
         assert!(file.contains(PATH), "{file}");
@@ -673,7 +740,7 @@ mod tests {
         );
         assert_eq!(
             question.options[0].against.as_deref().unwrap(),
-            ["Widens: contents."]
+            [] as [&str; 0]
         );
         assert!(
             question.options[1]
@@ -715,7 +782,7 @@ mod tests {
         );
         assert!(question.context[0].contains("Before:"));
         assert!(question.context[0].contains("After:"));
-        assert!(approve_recommended(&question));
+        assert!(!approve_recommended(&question));
         let changed = after.replace("contents: write", "contents: read");
         let question = permissions_question(
             "T",
@@ -727,15 +794,25 @@ mod tests {
             ],
             200,
         );
-        assert_eq!(question.title, "t-293: a workflow's permissions change");
+        assert_eq!(
+            question.title,
+            "t-293: Yard can't tell what a workflow could do"
+        );
         assert_eq!(question.context[2], "Nothing is widened.");
-        assert_eq!(question.recommendation, "Approve: nothing is widened.");
+        assert!(
+            question
+                .recommendation
+                .starts_with("Yard recommends nothing")
+        );
         assert_eq!(
             question.options[1].for_.as_deref().unwrap(),
-            ["The workflow keeps the permissions it has now."]
+            ["The workflow change is not pushed."]
         );
         let question = ask(Some(&before), Some("permissions: [\n"));
-        assert_eq!(question.title, "t-293: a workflow's permissions change");
+        assert_eq!(
+            question.title,
+            "t-293: Yard can't tell what a workflow could do"
+        );
         assert!(question.context[1].starts_with("Cannot tell"));
         assert!(!approve_recommended(&question));
     }
@@ -762,13 +839,17 @@ mod tests {
     }
 
     #[test]
-    fn a_narrowing_recommends_approve() {
+    fn a_narrowing_does_not_recommend_approval_when_other_risks_may_exist() {
         let wide = APP.replace("contents: read", "contents: write");
         let question = ask(Some(&wide), Some(APP));
         assert!(question.context[0].contains("- contents goes from write to read"));
         assert_eq!(question.context[1], "Nothing is widened.");
-        assert!(approve_recommended(&question));
-        assert_eq!(question.recommendation, "Approve: nothing is widened.");
+        assert!(!approve_recommended(&question));
+        assert!(
+            question
+                .recommendation
+                .starts_with("Yard recommends nothing")
+        );
     }
 
     #[test]
@@ -940,6 +1021,125 @@ mod tests {
     }
 
     #[test]
+    fn owner_card_names_each_risk_from_the_workflow_comparison() {
+        use crate::conductor::workflow_edits;
+        use crate::ports::git::WorkflowFile;
+        let base =
+            "on: push\npermissions: {contents: read}\njobs: {build: {steps: [{run: echo ok}]}}";
+        let cases = [
+            (
+                base.replace("echo ok", "\"echo ${{ secrets.DEPLOY_KEY }}\""),
+                "a job could use a secret",
+                "secret DEPLOY_KEY",
+            ),
+            (
+                base.replace("steps:", "secrets: inherit, steps:"),
+                "a job could use a secret",
+                "secrets: inherit",
+            ),
+            (
+                base.replace("steps:", "environment: production, steps:"),
+                "a job could use an environment",
+                "environment production.",
+            ),
+            (
+                base.replace("on: push", "on: pull_request_target"),
+                "a workflow could run on pull_request_target",
+                "pull_request_target",
+            ),
+            (
+                base.replace(
+                    "build: {",
+                    "candidate-publish: {permissions: {contents: write}}, build: {",
+                ),
+                "a job could write to the repo",
+                "candidate-publish gains contents: write",
+            ),
+            (
+                base.replace("permissions: {contents: read}\n", ""),
+                "a job could get the repository's default access",
+                "repository's default permissions",
+            ),
+            (
+                "jobs: [".to_string(),
+                "Yard can't tell what a workflow could do",
+                "cannot tell",
+            ),
+            (
+                base.replace("contents: read", "id-token: write"),
+                "a job could sign in to outside services",
+                "id-token",
+            ),
+            (
+                base.replace("contents: read", "issues: write"),
+                "a job could write to issues",
+                "issues: write",
+            ),
+        ];
+        for (head, title, detail) in cases {
+            let files = [WorkflowFile {
+                path: PATH.into(),
+                head: Some(head),
+                remote: Some(base.into()),
+                base: Some(base.into()),
+            }];
+            let edits = workflow_edits(&files);
+            assert_eq!(edits.permissions, [PATH]);
+            let card = permissions_question("Build", TicketId(293), "yard", &edits.changes, 200);
+            let expected_title = if matches!(
+                title,
+                "a job could use a secret"
+                    | "a job could use an environment"
+                    | "a workflow could run on pull_request_target"
+            ) {
+                "t-293 edits a workflow that may do more than read code".to_string()
+            } else {
+                format!("t-293: {title}")
+            };
+            assert_eq!(card.title, expected_title);
+            assert!(
+                card.context
+                    .iter()
+                    .any(|line| line.contains(PATH) && line.contains(detail)),
+                "{detail}: {:?}",
+                card.context
+            );
+            assert!(
+                card.options[0]
+                    .against
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .any(|line| line.contains(PATH) && line.contains(detail))
+            );
+            assert!(
+                !card
+                    .context
+                    .iter()
+                    .any(|line| line.contains("Nothing is widened."))
+            );
+        }
+        let head = base
+            .replace("contents: read", "contents: write")
+            .replace("echo ok", "\"echo ${{ secrets.KEY }}\"");
+        let edits = workflow_edits(&[WorkflowFile {
+            path: PATH.into(),
+            head: Some(head),
+            remote: Some(base.into()),
+            base: Some(base.into()),
+        }]);
+        let card = permissions_question("Build", TicketId(293), "yard", &edits.changes, 200);
+        assert_eq!(card.title, "t-293: a job could write to the repo");
+        assert_eq!(card.options[0].against.as_ref().unwrap().len(), 2);
+        assert!(card.context.iter().any(|line| line.contains("secret KEY")));
+        assert!(
+            card.context
+                .iter()
+                .any(|line| line.contains("contents: write"))
+        );
+    }
+
+    #[test]
     fn every_changed_file_has_its_diff_not_only_the_one_that_asks() {
         let asks = change(Some(APP), Some(&APP.replace("read", "none")));
         let steps = WorkflowChange {
@@ -947,30 +1147,35 @@ mod tests {
             before: Some(APP.to_string()),
             after: Some(APP.replace("swift build", "swift test")),
             permissions: false,
+            reasons: Vec::new(),
         };
         let gone = WorkflowChange {
             path: ".github/workflows/old.yml".to_string(),
             before: Some(APP.to_string()),
             after: None,
             permissions: false,
+            reasons: Vec::new(),
         };
         let added = WorkflowChange {
             path: ".github/workflows/new.yml".to_string(),
             before: None,
             after: Some(APP.to_string()),
             permissions: false,
+            reasons: Vec::new(),
         };
         let narrowed = WorkflowChange {
             path: ".github/workflows/narrowed.yml".to_string(),
             before: Some(APP.replace("contents: read", "contents: write")),
             after: Some(APP.to_string()),
             permissions: false,
+            reasons: Vec::new(),
         };
         let default = WorkflowChange {
             path: ".github/workflows/default.yml".to_string(),
             before: Some(APP.replace("permissions:\n  contents: read\n", "")),
             after: Some(APP.to_string()),
             permissions: false,
+            reasons: Vec::new(),
         };
         let question = permissions_question(
             "T",
@@ -1020,7 +1225,10 @@ mod tests {
             &[change(None, Some(APP))],
             200,
         );
-        assert_eq!(question.title, "t-293: a workflow's permissions change");
+        assert_eq!(
+            question.title,
+            "t-293: Yard can't tell what a workflow could do"
+        );
         assert!(question.title.chars().count() <= super::super::posts::TEMPLATE_HEADLINE_CHARS);
         let ticket = question.context.last().unwrap();
         assert_eq!(ticket, &format!("Ticket: {}", long.trim()));

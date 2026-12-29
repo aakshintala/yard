@@ -22,19 +22,19 @@ const WINDOW: &str = "window";
 
 /// Which of the menu's commands can run now. The menu is set again when it changes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Enabled {
+pub(crate) struct Enabled {
     /// Next and previous thread: the screen holds a list of threads.
-    pub walk: bool,
+    pub(crate) walk: bool,
     /// Reply and Find in thread: a thread is open.
-    pub thread: bool,
-    pub back: bool,
+    pub(crate) thread: bool,
+    pub(crate) back: bool,
     /// Larger text and Smaller text: a step above, and below, the app's text size.
-    pub larger: bool,
-    pub smaller: bool,
+    pub(crate) larger: bool,
+    pub(crate) smaller: bool,
 }
 
 /// What can run on the screens open in `st`.
-pub fn enabled(st: &State) -> Enabled {
+pub(crate) fn enabled(st: &State) -> Enabled {
     let (larger, smaller) = text_size::room(st.text_size);
     Enabled {
         walk: list(st).is_some(),
@@ -51,7 +51,7 @@ fn key(shortcut: &str) -> rune::Shortcut {
 
 /// The menu bar's items: About and Settings in the app's menu, then a command for each key of
 /// D-307-1, point 5.
-pub fn items(on: Enabled) -> Vec<MenuItem<State>> {
+pub(crate) fn items(on: Enabled) -> Vec<MenuItem<State>> {
     vec![
         MenuItem::about("About Yard", |st: &mut State, _| super::open_about(st)),
         MenuItem::new("Settings…", super::settings::open_from_menu)
@@ -164,7 +164,11 @@ fn list(st: &State) -> Option<Vec<(u64, String)>> {
 
 /// The thread `by` places from `open` in `list`, which does not wrap; the first when no thread
 /// is open.
-pub fn walked(list: &[(u64, String)], open: Option<u64>, by: isize) -> Option<&(u64, String)> {
+pub(crate) fn walked(
+    list: &[(u64, String)],
+    open: Option<u64>,
+    by: isize,
+) -> Option<&(u64, String)> {
     let at = match open {
         Some(id) => list.iter().position(|(i, _)| *i == id)? as isize + by,
         None => 0,
@@ -187,7 +191,7 @@ fn walk(st: &mut State, by: isize) {
 
 /// The Needs you entry after `open` in `owed`, wrapping at the end, never `open` itself. Every
 /// entry opens a thread: Needs you lists no ticket pages.
-pub fn after(owed: &[(u64, String)], open: Option<u64>) -> Option<&(u64, String)> {
+pub(crate) fn after(owed: &[(u64, String)], open: Option<u64>) -> Option<&(u64, String)> {
     let at = open.and_then(|id| owed.iter().position(|(i, _)| *i == id));
     let from = at.map_or(0, |i| i + 1);
     (0..owed.len())
@@ -227,7 +231,14 @@ fn next_needing(st: &mut State, tx: &mut Tx) {
 /// New thread (D-307-1, point 3): in a channel or a role's page, its box; anywhere else, the
 /// box of General, which reads "New thread" as Home's box does.
 fn new_thread(st: &mut State, tx: &mut Tx) {
-    if !matches!(base(st), Screen::Channel(_)) {
+    let direct_about = match st.nav.entries() {
+        [.., below, top] => matches!(
+            (st.screen(*below), st.screen(*top)),
+            (Screen::Channel(c), Screen::Sheet(s)) if c.place == Place::Role(s.role.clone())
+        ),
+        _ => false,
+    };
+    if !direct_about && !matches!(base(st), Screen::Channel(_)) {
         channel::open_bare(st, Place::Channel(Channel::General, "General".into()));
     }
     // A thread drawn over the channel goes, so its box shows.
@@ -242,7 +253,7 @@ fn reply(st: &mut State, tx: &mut Tx) {
 
 /// The count the Dock icon shows: what needs the owner, which the nav's `needs_you` holds whole,
 /// each record that waits to be confirmed once.
-pub fn count(nav: &Nav) -> u32 {
+pub(crate) fn count(nav: &Nav) -> u32 {
     nav.needs_you
 }
 
@@ -663,6 +674,44 @@ mod tests {
                 .contains("Nothing needs you"),
             "VoiceOver hears it"
         );
+    }
+
+    #[test]
+    fn new_thread_keeps_direct_with_about_open() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = runtime(&fake, kept(KEPT), crate::ui_tests::MAC);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| channel::open(st, Place::Role("flywheel".into())));
+        rt.update(|st, _| super::super::sheet::open(st, "flywheel"));
+        rt.update(new_thread);
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(read(&mut rt, |st| {
+            st.nav.entries().iter().any(|id| matches!(st.screen(*id), Screen::Channel(c) if c.place == Place::Role("flywheel".into())))
+        }));
+        let focused = crate::ui_tests::on_screen(&rt)
+            .into_iter()
+            .find(|e| e.focused)
+            .map(|e| e.path);
+        assert!(focused.is_some_and(|p| p.contains("compose-text")));
+        for c in "look".chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        crate::ui_tests::tap(&mut rt, "compose-send");
+        until(&mut rt, |_| {
+            fake.written()
+                .iter()
+                .any(|(_, url, _)| url.ends_with("/api/topics"))
+        });
+        let sent: serde_json::Value = fake
+            .written()
+            .into_iter()
+            .find(|(_, url, _)| url.ends_with("/api/topics"))
+            .map(|(_, _, body)| serde_json::from_slice(&body).unwrap())
+            .unwrap();
+        assert_eq!(sent["to"], "flywheel");
     }
 
     #[test]

@@ -109,6 +109,9 @@ pub fn pass(
             slots.end_pass(id);
         } else {
             slots.forget_job_waiter(id);
+            // Admission may have kept a slot for a job this pass never
+            // started (order.md section 4).
+            slots.drop_unstarted(id);
         }
     }
     let now = clock.monotonic();
@@ -255,10 +258,12 @@ impl Dispatcher {
             let mut out: Vec<String> = Vec::new();
             let mut free = false;
             for entry in list {
-                let marked = entry
-                    .harness
-                    .as_ref()
-                    .is_some_and(|harness| ticket.not_harness.contains(harness));
+                let marked = self
+                    .config
+                    .harness_for(&entry.model)
+                    .is_some_and(|(harness, _)| {
+                        ticket.not_harness.iter().any(|mark| mark == harness)
+                    });
                 match (
                     marked,
                     quota.bar(&entry.provider(), entry.quota_key.as_deref()),
@@ -445,6 +450,21 @@ fn record_wait(
             }
         }
     };
+    // A job slot can refuse a new ticket before it is placed, too. Its
+    // structured refusal knows whether it was placed; do not infer that
+    // from the selected host or rewrite placed waits.
+    if matches!(
+        result,
+        Ok(Report {
+            outcome: Outcome::Wait {
+                on: Wait::Held(_, crate::ports::HeldBy::JobCap { placed: false, .. }),
+                ..
+            },
+            ..
+        })
+    ) {
+        waiting.host = hosts::sole_host(config, shared, &store.ticket(id)?);
+    }
     // The pass took time: its ticket may have been held, blocked or parked
     // since, and its record ended the row. Checked and written together, and
     // no admission or other pass counts lanes in between.

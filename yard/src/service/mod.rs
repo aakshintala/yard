@@ -10,30 +10,34 @@
 //!
 //! Edit it for: The CLI's socket.
 
+#[cfg(test)]
+mod activation_test;
 pub mod actor;
-pub mod authz;
-pub mod backup_push;
+pub(crate) mod authz;
+pub(crate) mod backup_push;
 pub mod console;
 mod daemon;
-pub mod dead_holds;
-pub mod deploy;
-pub mod deploy_pick;
-pub mod drops;
+pub(crate) mod dead_holds;
+pub(crate) mod deploy;
+pub(crate) mod deploy_pick;
+pub(crate) mod drops;
 pub mod gate;
-pub mod hold;
+pub(crate) mod hold;
 pub mod hosts;
+mod job_log;
 mod lines;
 mod live_lanes;
 pub mod owner;
 pub(crate) mod pass;
 pub mod quick_check;
-pub mod reload;
-pub mod roles_d;
+pub(crate) mod reload;
+mod requests;
+pub(crate) mod roles_d;
 pub mod server;
-pub mod slot;
-pub mod tokens;
-pub mod tools;
-pub mod workers;
+pub(crate) mod slot;
+pub(crate) mod tokens;
+pub(crate) mod tools;
+pub(crate) mod workers;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::AtomicUsize;
@@ -59,8 +63,10 @@ use gate::{BuildSlots, Starts};
 pub use daemon::{ServiceError, bind, main, pipeline_parks, started};
 use daemon::{check_install, load_keys};
 pub(crate) use daemon::{named_thread, restart_text, restart_workers, workers_up};
+#[cfg(test)]
+pub(crate) use live_lanes::lane_token_from;
 use live_lanes::live_ports;
-pub use live_lanes::{LiveLanes, branch_heads, lane_token_from, ticket_host};
+pub(crate) use live_lanes::{LiveLanes, branch_heads, ticket_host};
 use pass::FreshJobs;
 #[cfg(test)]
 use pass::admit_caps;
@@ -75,12 +81,17 @@ pub use pass::{
 /// The name passes on `host` hold their claims under. `yard run` uses the
 /// same one, so a pass run by hand and one `yardd` runs share the claim and
 /// the host's pass lock.
-pub fn holder(host: &str) -> String {
+pub(crate) fn holder(host: &str) -> String {
     format!("run@{host}")
 }
 
 /// What the dispatcher, the server and the passes share in memory.
 pub struct Shared {
+    /// Each repo's milestones as GitHub was last told of them
+    /// ([`Shared::retiring`]). Empty at a start, so the first sync tells it.
+    milestones_told: std::sync::Mutex<
+        std::collections::BTreeMap<String, Arc<std::sync::Mutex<crate::sync::Told>>>,
+    >,
     state: Mutex<State>,
     /// Held across one admission's store reads, so admissions do not race
     /// each other while `state` stays free for everyone else.
@@ -95,7 +106,7 @@ pub struct Shared {
     #[cfg(test)]
     accounts_waiting: Mutex<Option<std::sync::mpsc::Sender<&'static str>>>,
     /// The fence between each ticket's job starts and the owner's Stop.
-    pub starts: Starts,
+    pub(crate) starts: Starts,
     /// One `BuildSlots` per host, made on first use with the cap
     /// [`Shared::new`] was given; the dispatcher sets each host's cap.
     slots: Mutex<HashMap<String, Arc<BuildSlots>>>,
@@ -108,38 +119,39 @@ pub struct Shared {
     /// while the in-process hosts' disks are read: a reading taken after the
     /// deletion must not be credited again, and a second host's low-disk
     /// check sees the first one's credit.
-    pub disk: Mutex<()>,
+    pub(crate) disk: Mutex<()>,
     /// The workers' connections, by host.
     pub workers: Arc<Workers>,
     /// The hosts' slot directories as last read, for `yard status`.
-    pub sizes: slot::SlotSizes,
+    pub(crate) sizes: slot::SlotSizes,
     /// `yard wait` requests being answered now.
     pub waits: AtomicUsize,
+    requests: requests::Requests,
     /// The console's heavy reads being answered now.
     heavy: console::heavy::Reads,
     /// What the console answers at once, counted.
     places: console::places::Places,
     /// The GitHub tokens, kept across passes and main reads, and the values
     /// `yard gh-token` hands out, so redaction sees them.
-    pub tokens: TokenCache,
+    pub(crate) tokens: TokenCache,
     /// What yardd asks of the hosts' update helpers.
-    pub helpers: deploy::Helpers,
+    pub(crate) helpers: deploy::Helpers,
     /// Whether the dispatcher reads the disks and memory of each host that
     /// runs in this process. Set by `yardd`; tests set readings themselves.
     read_local_gauges: std::sync::atomic::AtomicBool,
     /// What the console tells the notification sender: which device's
     /// console is in view, and the tests asked for.
-    pub push: Arc<crate::push::Hub>,
+    pub(crate) push: Arc<crate::push::Hub>,
     /// The log of dropped and refused connections, one line per peer and
     /// reason per minute.
-    pub drops: drops::Drops,
+    pub(crate) drops: drops::Drops,
     /// The dispatcher's wake signal: raised by what changes what a tick acts
     /// on, so the next tick need not wait out `tick_secs` (pipeline.md,
     /// "Tick cadence").
-    pub wake: dispatcher::Wake,
+    pub(crate) wake: dispatcher::Wake,
     /// How long the dispatcher's tick has run and its step, for
     /// `yard status` to say when it is stuck.
-    pub tick: dispatcher::TickProgress,
+    pub(crate) tick: dispatcher::TickProgress,
     /// The store backups and pushes running now.
     pub backups: dispatcher::BackupRuns,
     /// Per repo, held while its issues are polled or imported, so the two
@@ -148,11 +160,11 @@ pub struct Shared {
 }
 
 /// The longest reason a pause may carry, in bytes.
-pub const PAUSE_REASON_MAX: usize = 200;
+pub(crate) const PAUSE_REASON_MAX: usize = 200;
 
 /// The one plain line a pause is recorded under on the board and in the
 /// activity: "Paused launching: <reason>".
-pub fn pause_line(reason: Option<&str>) -> String {
+pub(crate) fn pause_line(reason: Option<&str>) -> String {
     match reason {
         Some(reason) => format!("Paused launching: {reason}"),
         None => "Paused launching".to_string(),
@@ -161,7 +173,7 @@ pub fn pause_line(reason: Option<&str>) -> String {
 
 /// The line a pause of one repo is recorded under: "Paused launching for
 /// <repo>: <reason>".
-pub fn repo_pause_line(repo: &str, reason: Option<&str>) -> String {
+pub(crate) fn repo_pause_line(repo: &str, reason: Option<&str>) -> String {
     match reason {
         Some(reason) => format!("Paused launching for {repo}: {reason}"),
         None => format!("Paused launching for {repo}"),
@@ -170,7 +182,7 @@ pub fn repo_pause_line(repo: &str, reason: Option<&str>) -> String {
 
 /// A pause's reason as it is held: `None` for none or a blank one; refused
 /// when it is more than one line or over [`PAUSE_REASON_MAX`] bytes.
-pub fn pause_reason(reason: Option<&str>) -> Result<Option<String>, String> {
+pub(crate) fn pause_reason(reason: Option<&str>) -> Result<Option<String>, String> {
     let Some(reason) = reason.map(str::trim).filter(|reason| !reason.is_empty()) else {
         return Ok(None);
     };
@@ -186,14 +198,13 @@ pub fn pause_reason(reason: Option<&str>) -> Result<Option<String>, String> {
     Ok(Some(reason.to_string()))
 }
 
-/// A job yardd is still trying to stop: its ticket, host, the last error
+/// A job yardd is still trying to stop: its host, the last error
 /// and since when its stop has failed.
 #[derive(Debug, Clone)]
-pub struct StuckStop {
-    pub ticket: TicketId,
-    pub host: String,
-    pub error: String,
-    pub since: crate::types::Timestamp,
+pub(crate) struct StuckStop {
+    pub(crate) host: String,
+    pub(crate) error: String,
+    pub(crate) since: crate::types::Timestamp,
 }
 
 /// The service's state. Only the pause is stored, so a restart keeps it
@@ -218,18 +229,18 @@ pub struct State {
     /// pause. Stored, so a restart keeps them (`docs/design/settings.md`, "A
     /// pause for one repo"). Independent of `paused`: each is lifted alone.
     #[serde(skip)]
-    pub paused_repos: BTreeMap<String, crate::store::Pause>,
+    pub(crate) paused_repos: BTreeMap<String, crate::store::Pause>,
     /// Repos whose main is red: nothing new launches there and merges wait.
     pub red: BTreeSet<String>,
     /// What the release run of each repo with a `release_hold` reads
     /// (order.md, Amendment 2026-12-09): rebuilt from GitHub, memory only. A
     /// repo `yardd` has not read yet since it started is `Unread`.
     #[serde(skip)]
-    pub release: BTreeMap<String, hold::Release>,
+    pub(crate) release: BTreeMap<String, hold::Release>,
     /// The PRs whose merge waited on each red main, counted when it turns
     /// green. Memory only, and not in the status payload.
     #[serde(skip)]
-    pub held: BTreeMap<String, BTreeSet<crate::types::PrNumber>>,
+    pub(crate) held: BTreeMap<String, BTreeSet<crate::types::PrNumber>>,
     /// Tickets with a pass running in this process.
     pub running: BTreeSet<TicketId>,
     /// When a ticket whose last pass ended in a wait or an error may run
@@ -240,7 +251,7 @@ pub struct State {
     /// How many passes in a row over a ticket ended in an error, counted
     /// since the ticket's latest `unparked`, by its event seq.
     #[serde(skip)]
-    pub errors: HashMap<TicketId, (i64, u32)>,
+    pub(crate) errors: HashMap<TicketId, (i64, u32)>,
     /// Hosts whose jobs run in a worker that has not registered since yardd
     /// started: their unfinished jobs are not yet reserved, so no pass
     /// launches there.
@@ -250,11 +261,11 @@ pub struct State {
     /// the `down_since` it alerted for, so each time it goes down alerts
     /// once.
     #[serde(skip)]
-    pub down_alerted: HashMap<String, i64>,
+    pub(crate) down_alerted: HashMap<String, i64>,
     /// The refusal each host's open down card was last told of (t-719): a
     /// worker refused after the card opened adds its reason to the card once.
     #[serde(skip)]
-    pub down_refused: HashMap<String, String>,
+    pub(crate) down_refused: HashMap<String, String>,
     /// The jobs whose stop failed, by key, with their tickets: each keeps
     /// its build slot and is stopped again on every tick until it stops,
     /// whatever the ticket's state. No pass over the ticket starts meanwhile.
@@ -264,7 +275,7 @@ pub struct State {
     /// `yard status` lists them. An entry whose key left `unstopped` is
     /// stale and not shown.
     #[serde(skip)]
-    pub stuck_stops: BTreeMap<String, StuckStop>,
+    pub(crate) stuck_stops: BTreeMap<String, StuckStop>,
     /// Tickets yardd stopped whose stop failed before its jobs could be
     /// listed, so none is in `unstopped` yet: all its jobs are stopped again
     /// on every tick until one stop gets through. No pass over the ticket
@@ -280,29 +291,29 @@ pub struct State {
     /// and tickets placed on a host not in `[hosts]`, as the last tick found
     /// them, with the repo and why.
     #[serde(skip)]
-    pub unplaced: std::collections::BTreeMap<TicketId, (String, String)>,
+    pub(crate) unplaced: std::collections::BTreeMap<TicketId, (String, String)>,
     /// Tickets logged as unplaced in this run of yardd: each is logged once.
     #[serde(skip)]
-    pub unplaced_logged: BTreeSet<TicketId>,
+    pub(crate) unplaced_logged: BTreeSet<TicketId>,
     /// The Apps whose key yardd found at startup: `agents`, `reviewer`.
     /// `yard doctor` reads them from the status.
-    pub keys: Vec<String>,
+    pub(crate) keys: Vec<String>,
     /// Tickets whose `host:<name>:harness` wait ended on a tick, and whose
     /// pass has not started since: their admission checks the lane cap as a
     /// ticket's start does. Memory only.
     #[serde(skip)]
-    pub harness_resumed: BTreeSet<TicketId>,
+    pub(crate) harness_resumed: BTreeSet<TicketId>,
     /// The repos with a ticket waiting for a lane, each with a host it could
     /// start on: a repo's
     /// held lanes on a host are lent while it is not here for that host
     /// (repos.md section 5, "Lanes held for a repo"). Set by each tick's
     /// launch, before it admits. Memory only.
     #[serde(skip)]
-    pub lane_wanted: BTreeSet<(String, String)>,
+    pub(crate) lane_wanted: BTreeSet<(String, String)>,
     /// The `NoModel` wait each ticket's last pass ended in, so it is told to
     /// the operator once, not on every pass.
     #[serde(skip)]
-    pub no_model: HashMap<TicketId, String>,
+    pub(crate) no_model: HashMap<TicketId, String>,
 }
 
 impl State {
@@ -319,7 +330,7 @@ impl State {
 
     /// Whether `repo`'s merges are held by its release run: it is red, or
     /// not read yet since `yardd` started.
-    pub fn release_held(&self, repo: &str) -> bool {
+    pub(crate) fn release_held(&self, repo: &str) -> bool {
         matches!(
             self.release.get(repo),
             Some(hold::Release::Unread | hold::Release::Red(_))
@@ -327,7 +338,7 @@ impl State {
     }
 
     /// The run that holds `repo`'s merges, while its release run is red.
-    pub fn release_red(&self, repo: &str) -> Option<&hold::RedRun> {
+    pub(crate) fn release_red(&self, repo: &str) -> Option<&hold::RedRun> {
         match self.release.get(repo) {
             Some(hold::Release::Red(run)) => Some(run),
             _ => None,
@@ -336,14 +347,14 @@ impl State {
 
     /// Whether launching is paused for `repo`'s tickets: the global pause,
     /// or the repo's own.
-    pub fn launch_paused(&self, repo: &str) -> bool {
+    pub(crate) fn launch_paused(&self, repo: &str) -> bool {
         self.paused || self.paused_repos.contains_key(repo)
     }
 
     /// The repos paused on their own as `yard status` and `/api/system`
     /// give them: `{repo, by, since, reason}` each, read only on the
     /// console (settings.md, "A pause for one repo").
-    pub fn paused_repos_json(&self) -> Vec<serde_json::Value> {
+    pub(crate) fn paused_repos_json(&self) -> Vec<serde_json::Value> {
         let row = |(repo, pause): (&String, &crate::store::Pause)| {
             serde_json::json!({
                 "repo": repo, "by": pause.by, "since": pause.since.0, "reason": pause.reason,
@@ -356,7 +367,7 @@ impl State {
     /// transaction with `post` (`None` for a repeat that changes nothing),
     /// then update this process's copy of it. A second pause replaces who and why and keeps
     /// the first one's time.
-    pub fn pause_repo_stored(
+    pub(crate) fn pause_repo_stored(
         &mut self,
         store: &Store,
         repo: &str,
@@ -387,7 +398,7 @@ impl State {
 
     /// When a pause given at `now` is paused since: the first pause's time
     /// while it lasts.
-    pub fn pause_since(&self, now: crate::types::Timestamp) -> crate::types::Timestamp {
+    pub(crate) fn pause_since(&self, now: crate::types::Timestamp) -> crate::types::Timestamp {
         self.paused_since.filter(|_| self.paused).unwrap_or(now)
     }
 
@@ -396,7 +407,7 @@ impl State {
     /// nothing), then pause launching: the stored pause is what a restarted
     /// `yardd` starts paused with. A failure leaves both the store and
     /// memory as they were.
-    pub fn pause_stored(
+    pub(crate) fn pause_stored(
         &mut self,
         store: &Store,
         by: String,
@@ -420,7 +431,7 @@ impl State {
     }
 
     /// Take up the pause `store` holds, as `yardd` does at start.
-    pub fn restore_pause(&mut self, store: &Store) -> Result<(), StoreError> {
+    pub(crate) fn restore_pause(&mut self, store: &Store) -> Result<(), StoreError> {
         if let Some(pause) = store.pause()? {
             self.pause(pause.by, pause.reason, pause.since);
         }
@@ -477,6 +488,7 @@ impl Shared {
 
     pub fn new(build_cap: u32) -> Shared {
         Shared {
+            milestones_told: Default::default(),
             state: Mutex::new(State::default()),
             admission: Mutex::new(()),
             accounts: RwLock::new(()),
@@ -491,6 +503,7 @@ impl Shared {
             workers: Arc::new(Workers::default()),
             sizes: slot::SlotSizes::default(),
             waits: AtomicUsize::new(0),
+            requests: requests::Requests::default(),
             heavy: console::heavy::Reads::default(),
             places: console::places::Places::default(),
             tokens: TokenCache::default(),
@@ -508,7 +521,7 @@ impl Shared {
     /// Run `poll`, a poll of `repo`'s issues, once no import of them runs.
     /// `poll` is given what it asks before each issue: whether launching is
     /// still on for `repo`.
-    pub fn polling<T>(&self, repo: &str, poll: impl FnOnce(&dyn Fn() -> bool) -> T) -> T {
+    pub(crate) fn polling<T>(&self, repo: &str, poll: impl FnOnce(&dyn Fn() -> bool) -> T) -> T {
         self.in_issue_turn(repo, || poll(&|| !self.lock().launch_paused(repo)))
     }
 
@@ -516,15 +529,32 @@ impl Shared {
     /// A pause stops a running poll at its next issue, so an import given
     /// while paused does not wait for the rest of its listing. `import` must
     /// read the config itself: the wait may outlast a change to it.
-    pub fn importing<T>(&self, repo: &str, import: impl FnOnce() -> T) -> T {
+    pub(crate) fn importing<T>(&self, repo: &str, import: impl FnOnce() -> T) -> T {
         self.in_issue_turn(repo, import)
     }
 
     /// Whether a poll or an import of `repo` runs now.
     #[cfg(test)]
-    pub fn issue_turn_held(&self, repo: &str) -> bool {
+    pub(crate) fn issue_turn_held(&self, repo: &str) -> bool {
         let turns = self.issue_turns.lock().unwrap();
         turns.get(repo).is_some_and(|turn| turn.try_lock().is_err())
+    }
+
+    /// Run `tell`, which tells GitHub of `repo`'s finished milestones, with
+    /// what it was last told. One runs at a time for a repo, so a pass that
+    /// read the tickets earlier cannot write over a later one.
+    pub fn retiring<T>(&self, repo: &str, tell: impl FnOnce(&mut crate::sync::Told) -> T) -> T {
+        let told = {
+            let mut repos = self
+                .milestones_told
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            repos.entry(repo.to_string()).or_default().clone()
+        };
+        let mut told = told
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        tell(&mut told)
     }
 
     fn in_issue_turn<T>(&self, repo: &str, run: impl FnOnce() -> T) -> T {
@@ -543,12 +573,12 @@ impl Shared {
 
     /// Have the dispatcher read this process's own disks and memory for each
     /// host that runs in it.
-    pub fn read_local_gauges(&self) {
+    pub(crate) fn read_local_gauges(&self) {
         self.read_local_gauges
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    pub fn reads_local_gauges(&self) -> bool {
+    pub(crate) fn reads_local_gauges(&self) -> bool {
         self.read_local_gauges
             .load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -558,7 +588,7 @@ impl Shared {
     }
 
     /// The job under `key` stopped: it leaves `unstopped`.
-    pub fn stopped(&self, key: &str) {
+    pub(crate) fn stopped(&self, key: &str) {
         let mut state = self.lock();
         state.unstopped.remove(key);
         state.stuck_stops.remove(key);
@@ -566,7 +596,7 @@ impl Shared {
 
     /// A stop of the job under `key` failed with `error`: it goes into
     /// `unstopped`, and `yard status` lists it from the first failure on.
-    pub fn stop_failed(
+    pub(crate) fn stop_failed(
         &self,
         key: String,
         ticket: TicketId,
@@ -579,7 +609,6 @@ impl Shared {
         state.stuck_stops.insert(
             key.clone(),
             StuckStop {
-                ticket,
                 host: host.to_string(),
                 error: error.to_string(),
                 since,
@@ -591,13 +620,13 @@ impl Shared {
     /// The state if no one holds it now, for a test that checks the lock is
     /// held across a read.
     #[cfg(test)]
-    pub fn try_lock(&self) -> Option<MutexGuard<'_, State>> {
+    pub(crate) fn try_lock(&self) -> Option<MutexGuard<'_, State>> {
         self.state.try_lock().ok()
     }
 
     /// Take `key` out of every host's build queue for good
     /// ([`gate::BuildSlots::withdraw`]); whether a slot is held under it.
-    pub fn withdraw_build(&self, key: &str) -> bool {
+    pub(crate) fn withdraw_build(&self, key: &str) -> bool {
         let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
         slots.values().fold(false, |held, slots| {
             slots.withdraw(key);
@@ -607,7 +636,7 @@ impl Shared {
 
     /// Free every slot, on any host, held for the job under `key`, which has
     /// ended ([`gate::BuildSlots::free_ended`]).
-    pub fn free_ended(&self, key: &str) {
+    pub(crate) fn free_ended(&self, key: &str) {
         let slots: Vec<_> = {
             let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
             slots.values().cloned().collect()
@@ -666,7 +695,7 @@ impl Shared {
     }
 
     /// The lock one admission holds from its first check to its insert.
-    pub fn admission(&self) -> MutexGuard<'_, ()> {
+    pub(crate) fn admission(&self) -> MutexGuard<'_, ()> {
         self.admission
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -676,7 +705,7 @@ impl Shared {
 /// What the service runs passes and reads main through. The live one wires
 /// the real adapters from the config; tests use the fakes.
 /// The live git and GitHub [`Lanes::move_ports`] gives.
-pub type MovePorts = (Box<dyn Git>, Box<dyn crate::ports::github::GitHub>);
+pub(crate) type MovePorts = (Box<dyn Git>, Box<dyn crate::ports::github::GitHub>);
 
 pub trait Lanes: Send + Sync {
     /// Run one conductor pass over the ticket on this host, through
@@ -852,6 +881,14 @@ pub trait Lanes: Send + Sync {
         _poll: bool,
         _shared: &Shared,
     ) -> Result<(), ConductorError> {
+        Ok(())
+    }
+
+    /// Free the build slot of each check that has ended with no pass of its
+    /// ticket running to read it (contracts.md, the merge step). Lanes that
+    /// start no job of their own have none. Called by the dispatcher's tick,
+    /// so no pass starts meanwhile.
+    fn free_ended_checks(&self, _shared: &Shared) -> Result<(), ServiceError> {
         Ok(())
     }
 

@@ -19,6 +19,7 @@ use super::{
     App, BaseCi, BaseRun, BaseRuns, Check, CheckRuns, CheckState, CommitSha, GitHub, LiveGitHub,
     PAGE, PortError, query,
 };
+use crate::ports::github::main_state_cache::BaseReading;
 use crate::ports::github::{
     CommitCi, FailedLog, FinishedMainRun, MAC_CHECK, MAC_CHECK_DUE, MainReading,
 };
@@ -69,6 +70,37 @@ impl LiveGitHub {
             BaseCi::Green if runs.is_empty() => BaseCi::Pending,
             _ if unfinished(&runs) => BaseCi::Pending,
             read => read,
+        })
+    }
+
+    /// [`Self::read_base_ci`], [`Self::read_base_failed`] and the head from
+    /// one read of the head, its runs and its checks.
+    pub(super) fn read_base_reading(&self, repo: &str) -> Result<BaseReading, PortError> {
+        let Some((head, runs)) = self.base_runs(repo)? else {
+            return Ok(BaseReading {
+                ci: BaseCi::Pending,
+                failed: Vec::new(),
+                head: None,
+            });
+        };
+        let checks = self.checks(repo, &head.0)?;
+        let running = unfinished(&runs);
+        let ci = match base_state(&checks) {
+            BaseCi::Green if runs.is_empty() => BaseCi::Pending,
+            _ if running => BaseCi::Pending,
+            state => state,
+        };
+        let failed = match running {
+            true => Vec::new(),
+            false => checks
+                .into_iter()
+                .filter(|check| check.state == CheckState::Failed)
+                .collect(),
+        };
+        Ok(BaseReading {
+            ci,
+            failed,
+            head: Some(head),
         })
     }
 

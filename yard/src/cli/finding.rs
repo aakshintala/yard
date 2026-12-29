@@ -33,7 +33,7 @@ pub enum FindingCommand {
 
 /// The ids and the cause `ids_then_cause` holds: every word but the last is
 /// a finding id, the last a cause.
-pub fn ids_and_cause(words: &[String]) -> Result<(Vec<FindingId>, Cause), CliError> {
+pub(crate) fn ids_and_cause(words: &[String]) -> Result<(Vec<FindingId>, Cause), CliError> {
     let Some((cause, ids)) = words.split_last() else {
         return Err(CliError::Usage(
             "name the findings, then the cause".to_string(),

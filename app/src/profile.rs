@@ -8,14 +8,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rune::LocalTime;
 
 /// Home warns from this many days before the profile ends.
-pub const WARN_DAYS: i64 = 14;
+pub(crate) const WARN_DAYS: i64 = 14;
 
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Profile {
+pub(crate) enum Profile {
     /// No profile in the bundle: the simulator, `run-mac.sh`, a test.
     None,
     /// A profile that could not be read; no warning is shown for it.
@@ -39,7 +39,7 @@ fn embedded_path() -> Option<PathBuf> {
 }
 
 /// The profile in this app's bundle.
-pub fn embedded() -> Profile {
+pub(crate) fn embedded() -> Profile {
     let Some(path) = embedded_path() else {
         return Profile::None;
     };
@@ -56,7 +56,7 @@ pub fn embedded() -> Profile {
 /// A profile's end. The profile is a signed message whose content, a property list, is stored
 /// in it as plain XML; its `ExpirationDate` is a `<date>` in UTC, a key of the list's top
 /// dictionary. A list that is cut short or whose tags do not nest is not read, whatever it holds.
-pub fn read(bytes: &[u8]) -> Profile {
+pub(crate) fn read(bytes: &[u8]) -> Profile {
     let text = String::from_utf8_lossy(bytes);
     top_level_date(&text)
         .and_then(parse_date)
@@ -200,10 +200,10 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 }
 
 /// An instant as a clock reads it: the device's time zone, or a fixed one in a test.
-pub type Zone = fn(i64) -> LocalTime;
+pub(crate) type Zone = fn(i64) -> LocalTime;
 
 /// The device's own time zone.
-pub fn local(ms: i64) -> LocalTime {
+pub(crate) fn local(ms: i64) -> LocalTime {
     LocalTime::at(ms)
 }
 
@@ -219,21 +219,21 @@ fn format_day(t: LocalTime) -> String {
 
 /// Now, in milliseconds since 1970 UTC.
 #[cfg(target_arch = "wasm32")]
-pub fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     // `SystemTime::now` panics in a browser.
     js_sys::Date::now() as i64
 }
 
 /// Now, in milliseconds since 1970 UTC.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
 }
 
 /// The About sheet's line for the profile; `None` when there is none.
-pub fn about_line(profile: Profile, now: i64, zone: Zone) -> Option<String> {
+pub(crate) fn about_line(profile: Profile, now: i64, zone: Zone) -> Option<String> {
     match profile {
         Profile::None => None,
         Profile::Unreadable => Some("Profile: could not be read".into()),
@@ -246,7 +246,7 @@ pub fn about_line(profile: Profile, now: i64, zone: Zone) -> Option<String> {
 
 /// Home's warning, from `WARN_DAYS` days before the profile ends; `None` before that and when
 /// there is no profile that could be read.
-pub fn warning(profile: Profile, now: i64, zone: Zone) -> Option<String> {
+pub(crate) fn warning(profile: Profile, now: i64, zone: Zone) -> Option<String> {
     let Profile::Ends(end) = profile else {
         return None;
     };

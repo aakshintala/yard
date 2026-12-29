@@ -311,7 +311,10 @@ fn a_pr_read_with_a_stale_head_or_no_checks_is_a_wait() {
     // So is a check that has not finished.
     let pending = FakeCodeHost::snapshot(&commit, CheckState::Pending);
     world.code_host.set_pr(pr, pending).unwrap();
+    let reads = world.code_host.pr_reads();
     assert_eq!(world.run(ticket).outcome, waits(Wait::ChecksPending));
+    // The pass reads the PR once: what keeps the conditions reuses its read.
+    assert_eq!(world.code_host.pr_reads(), reads + 1);
 
     // A wait appends nothing and starts no job, and the lane keeps its claim.
     assert_eq!(world.record(ticket), record);
@@ -740,6 +743,87 @@ fn a_conflicting_pr_with_no_checks_merges_main_and_is_not_ci_missing() {
     );
     // The window ran out an hour ago, yet nothing was parked.
     assert!(!world.record(ticket).iter().any(|name| name == "parked"));
+}
+
+#[test]
+fn an_unknown_pr_with_no_checks_and_a_conflicting_base_repairs_instead_of_parking() {
+    let world = World::new();
+    let ticket = no_checks_at_the_pushed_head(&world);
+    conflict_against(&world, 1);
+    world.clock.advance(CI_START + Duration::from_secs(60));
+
+    let report = world.run(ticket);
+    assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    assert!(
+        world
+            .record(ticket)
+            .iter()
+            .any(|name| name == "merge.repaired")
+    );
+}
+
+#[test]
+fn an_unreadable_base_does_not_park_a_no_checks_pr() {
+    let world = World::new();
+    let ticket = no_checks_at_the_pushed_head(&world);
+    world.clock.advance(CI_START + Duration::from_secs(60));
+    world.git.fail_next_conflict_probe(PortError::Failed {
+        port: "git",
+        message: "fetch failed".to_string(),
+    });
+
+    let error = world.conductor("lane-a").run(ticket).unwrap_err();
+    assert!(error.to_string().contains("fetch failed"), "{error}");
+    assert!(!world.record(ticket).iter().any(|name| name == "parked"));
+}
+
+#[test]
+fn an_unavailable_worker_waits_instead_of_failing_the_ci_wait() {
+    let world = World::new();
+    let ticket = no_checks_at_the_pushed_head(&world);
+    world.clock.advance(CI_START + Duration::from_secs(60));
+    world.git.fail_next_conflict_probe(PortError::HostDown {
+        host: "mac".to_string(),
+    });
+
+    assert_eq!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::WaitCi,
+            on: Wait::HostDown("mac".to_string()),
+        }
+    );
+    assert!(!world.record(ticket).iter().any(|name| name == "parked"));
+}
+
+#[test]
+fn an_unknown_pr_relocates_the_worktree_before_checking_main() {
+    let world = World::new();
+    let ticket = no_checks_at_the_pushed_head(&world);
+    let recorded = world.git.worktree(REPO, ticket).unwrap();
+    let worktree = Worktree {
+        path: "/elsewhere/worktrees/example/widgets/t-1".into(),
+        branch: recorded.branch,
+    };
+    world.git.locate_next(Located::Rerooted {
+        worktree: worktree.clone(),
+        commit: sha("c1"),
+    });
+    world.clock.advance(CI_START + Duration::from_secs(60));
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected ci_missing after relocation");
+    };
+    assert_eq!(report.reason, ParkReason::CiMissing);
+    let events = world.store.events(ticket).unwrap();
+    let rerooted = events
+        .iter()
+        .find(|event| event.name == "worktree.rerooted")
+        .unwrap();
+    assert_eq!(
+        rerooted.payload["worktree"]["path"],
+        worktree.path.to_str().unwrap()
+    );
 }
 
 #[test]

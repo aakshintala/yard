@@ -193,3 +193,38 @@ fn a_picture_is_served_with_its_headers_to_a_session_only_and_nav_carries_its_ha
     );
     assert_eq!(status(&head), "404");
 }
+
+#[test]
+fn a_close_up_is_served_with_small_and_nav_carries_both_hashes() {
+    let (world, phone) = enrolled_with("pictures-close-up", false);
+    let (full, close) = (jpeg(300, 300), png(128, 128));
+    let set = world
+        .store
+        .set_picture("flywheel", &full, "flywheel")
+        .unwrap();
+    let get = |path: &str| raw(&world, Some(&phone.session), "GET", path, BYTES, b"");
+    let nav = json_of(&world, "/api/nav");
+    assert_eq!(nav["roles"]["flywheel"].get("small"), Some(&Value::Null));
+    let (head, _) = get("/api/pictures/flywheel?small=1");
+    assert_eq!(status(&head), "404");
+    let small = world
+        .store
+        .set_small_picture("flywheel", &close, "flywheel")
+        .unwrap();
+    let nav = json_of(&world, "/api/nav");
+    assert_eq!(nav["roles"]["flywheel"]["picture"], set.hash.as_str());
+    assert_eq!(nav["roles"]["flywheel"]["small"], small.hash.as_str());
+    let (head, body) = get(&format!("/api/pictures/flywheel?small=1&v={}", small.hash));
+    assert_eq!(status(&head), "200", "{head}");
+    assert_eq!(body, close);
+    assert_eq!(header(&head, "content-type"), Some("image/png"));
+    assert_eq!(
+        header(&head, "cache-control"),
+        Some("private, max-age=31536000, immutable")
+    );
+    // The full picture's hash does not name the close-up.
+    let (head, _) = get(&format!("/api/pictures/flywheel?small=1&v={}", set.hash));
+    assert_eq!(header(&head, "cache-control"), Some("no-store"));
+    let (_, body) = get(&format!("/api/pictures/flywheel?v={}", set.hash));
+    assert_eq!(body, full);
+}

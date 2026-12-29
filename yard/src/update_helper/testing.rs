@@ -34,30 +34,30 @@ pub(crate) enum Services {
 /// The builds of one fake host.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Host {
-    pub installed: String,
-    pub previous: Option<String>,
-    pub fetched: BTreeSet<String>,
+    pub(crate) installed: String,
+    pub(crate) previous: Option<String>,
+    pub(crate) fetched: BTreeSet<String>,
     /// Whether it is yardd's own host: an install then waits for a `keep` or
     /// an `undo`.
-    pub yardds: bool,
+    pub(crate) yardds: bool,
     /// The reason every `fetch` is refused with, if any.
-    pub no_fetch: Option<String>,
+    pub(crate) no_fetch: Option<String>,
     /// The reason every `install` is refused with, if any.
-    pub no_install: Option<String>,
+    pub(crate) no_install: Option<String>,
     /// Warning returned when a review worker was left out.
     pub review_warning: Option<String>,
     /// What an install that is not on yardd's own host waits on.
-    pub services: Services,
+    pub(crate) services: Services,
     /// Every request taken, in order.
-    pub taken: Vec<Value>,
+    pub(crate) taken: Vec<Value>,
     /// Whether a `fetch` is done by the real `deploy/yard-update.py`.
-    pub real_fetch: bool,
+    pub(crate) real_fetch: bool,
     /// The `Authorization` headers the real helper sent GitHub.
-    pub sent: Vec<String>,
+    pub(crate) sent: Vec<String>,
 }
 
 impl Host {
-    pub fn on(installed: &str, previous: Option<&str>) -> Host {
+    pub(crate) fn on(installed: &str, previous: Option<&str>) -> Host {
         Host {
             installed: installed.to_string(),
             previous: previous.map(str::to_string),
@@ -156,8 +156,8 @@ fn save(helper: &Helper, host: &Host) {
 
 /// A fake helper that runs until dropped.
 pub(crate) struct FakeHelper {
-    pub helper: Helper,
-    pub host: Arc<Mutex<Host>>,
+    pub(crate) helper: Helper,
+    pub(crate) host: Arc<Mutex<Host>>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -166,7 +166,11 @@ impl FakeHelper {
     /// A helper in `dir` on a host with `host`'s builds. `restarted` is
     /// called with the commit of each build it puts in place, before the
     /// result says so, as the services restart before it.
-    pub fn start(dir: &Path, host: Host, restarted: impl Fn(&str) + Send + 'static) -> FakeHelper {
+    pub(crate) fn start(
+        dir: &Path,
+        host: Host,
+        restarted: impl Fn(&str) + Send + 'static,
+    ) -> FakeHelper {
         fs::create_dir_all(dir.join("request")).unwrap();
         let helper = Helper {
             dir: dir.to_path_buf(),
@@ -192,7 +196,7 @@ impl FakeHelper {
     }
 
     /// The `action` and `id` of each request taken.
-    pub fn taken(&self) -> Vec<(String, String)> {
+    pub(crate) fn taken(&self) -> Vec<(String, String)> {
         let text = |value: &Value| value.as_str().unwrap().to_string();
         self.host
             .lock()

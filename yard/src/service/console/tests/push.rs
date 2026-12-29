@@ -110,6 +110,42 @@ fn web_device(world: &World, n: u8) -> i64 {
         .unwrap()
 }
 
+/// Re-registering from another passkey transfers the endpoint, so revoking
+/// the former passkey does not silence the device.
+#[test]
+fn reregistering_moves_the_device_to_the_new_session_passkey() {
+    let (world, phone) = console("push-transfer", true);
+    let first = world.store.owner_credentials().unwrap()[0].id;
+    let expires = Timestamp(world.store.now().0 + 60_000);
+    world
+        .store
+        .new_enrolment("second", "laptop", expires, "admin")
+        .unwrap();
+    let second = world
+        .store
+        .finish_enrolment("second", "second", "{}", 0)
+        .unwrap()
+        .unwrap()
+        .id;
+    let session = "second-session";
+    let hash = crate::service::owner::sha256_hex(session.as_bytes());
+    world.store.new_session(&hash, second, expires).unwrap();
+    let (_, original) = write(&world, &phone.session, "/api/push/subscriptions", &app(1));
+    let (status, moved) = write(&world, session, "/api/push/subscriptions", &app(1));
+    assert_eq!(status, "200");
+    assert_eq!(original["id"], moved["id"]);
+    let id = moved["id"].as_i64().unwrap();
+    assert!(world.store.revoke_owner_credential(first, "admin").unwrap());
+    assert!(world.store.push_device(id).unwrap().is_some());
+    assert!(
+        world
+            .store
+            .revoke_owner_credential(second, "admin")
+            .unwrap()
+    );
+    assert!(world.store.push_device(id).unwrap().is_none());
+}
+
 /// A device is stored, listed and removed; each is audited.
 #[test]
 fn a_subscription_is_stored_listed_and_removed() {

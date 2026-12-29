@@ -48,7 +48,7 @@ pub(super) enum At {
 
 /// What the owner is doing with the cards.
 #[derive(Default, Clone, PartialEq)]
-pub struct Cards {
+pub(crate) struct Cards {
     /// A Confirm, "Not what I said" or End pressed and waiting for its second press: the
     /// decision, and the write.
     asking: Option<(String, Act)>,
@@ -500,6 +500,7 @@ pub(super) fn card(c: &Cards, a: &Recorded, at: At, inert: bool, k: &Kit) -> El 
                 crate::platform::open_url(st, tx, url);
             }),
         &a.text,
+        crate::ui::code::Doc::new(format!("answer-{}-{}", a.decision, a.recorded_at)),
         k,
     );
     let said = crate::ui::theme::select_tree(said, k);

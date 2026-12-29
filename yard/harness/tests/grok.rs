@@ -278,6 +278,8 @@ fn a_grok_job_runs_end_to_end_against_a_stand_in() {
             "grok-4.7",
             "--cwd",
             workspace.as_str(),
+            "--reasoning-effort",
+            "high",
             "--session-id",
             id,
         ]
