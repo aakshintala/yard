@@ -48,7 +48,28 @@ pub struct Measured {
     pub(crate) added: u32,
     pub(crate) dropped: u32,
     pub(crate) full: Option<Full>,
+    /// What still resets them after a clean repeat review: more than
+    /// [`REPEAT_ADDED_LINES`] added, a binary conflict or an always-full file.
+    pub(crate) full_after_clean_repeat: Option<Full>,
 }
+
+impl Measured {
+    /// `merge.resolved`'s `full` and `skipped`, `skip` when this is a
+    /// conflict repair after a clean repeat in a repo that sets
+    /// `merge_skip_repeat`. What stays full then does so even where the
+    /// repo's own limit is higher.
+    pub(crate) fn after_repeat(&self, skip: bool) -> (Option<Full>, Option<Full>) {
+        match (skip, self.full_after_clean_repeat) {
+            (false, _) => (self.full, None),
+            (true, Some(still)) => (self.full.or(Some(still)), None),
+            (true, None) => (None, self.full),
+        }
+    }
+}
+
+/// The added lines past which a conflict repair is read in full even after
+/// a clean repeat review.
+const REPEAT_ADDED_LINES: u32 = 100;
 
 /// `follow_up` is the diff from the merge commit to the head the job left,
 /// when the job committed after its merge: its lines count under the same
@@ -77,6 +98,15 @@ pub fn measure(resolution: &Resolution, follow_up: &[Remerged], config: &MergeMe
         Some(Full::Added)
     } else if measured.dropped > config.limit {
         Some(Full::Dropped)
+    } else if !resolution.binary.is_empty() {
+        Some(Full::Binary)
+    } else if always_full {
+        Some(Full::AlwaysFull)
+    } else {
+        None
+    };
+    measured.full_after_clean_repeat = if measured.added > REPEAT_ADDED_LINES {
+        Some(Full::Added)
     } else if !resolution.binary.is_empty() {
         Some(Full::Binary)
     } else if always_full {
@@ -181,6 +211,50 @@ mod tests {
         assert_eq!(measure(&kept, &[], &config).full, None);
     }
 
+    #[test]
+    fn after_a_clean_repeat_only_100_added_lines_binary_and_always_full_stay_full() {
+        let config = MergeMeasure {
+            always_full: globs(&["docs/*.md"]),
+            ..MergeMeasure::default()
+        };
+        let cases = [
+            // Past the repo's limit, dropped and unconflicted: no repeat.
+            (
+                resolution(vec![file("a", true, 100, 500), file("b", false, 0, 1)], &[]),
+                (None, Some(Full::Unconflicted)),
+            ),
+            (
+                resolution(vec![file("a", true, 101, 0)], &[]),
+                (Some(Full::Added), None),
+            ),
+            // An earlier measure hides neither a binary nor an always-full file.
+            (
+                resolution(vec![file("a", true, 0, 500)], &["img.png"]),
+                (Some(Full::Dropped), None),
+            ),
+            (
+                resolution(vec![file("docs/a.md", false, 1, 0)], &[]),
+                (Some(Full::Unconflicted), None),
+            ),
+        ];
+        for (resolution, repaired) in cases {
+            let measured = measure(&resolution, &[], &config);
+            assert_eq!(measured.after_repeat(true), repaired);
+        }
+    }
+
+    #[test]
+    fn after_a_clean_repeat_over_100_added_lines_is_full_under_a_higher_limit() {
+        let config = MergeMeasure {
+            limit: 200,
+            ..MergeMeasure::default()
+        };
+        let repair = resolution(vec![file("a", true, 101, 0)], &[]);
+        let measured = measure(&repair, &[], &config);
+        assert_eq!(measured.after_repeat(true), (Some(Full::Added), None));
+        assert_eq!(measured.after_repeat(false), (None, None));
+    }
+
     /// The job's commits after its merge count their lines under the same
     /// rules, and a change there is not a change to an unconflicted file.
     #[test]
@@ -197,7 +271,8 @@ mod tests {
             Measured {
                 added: 13,
                 dropped: 5,
-                full: None
+                full: None,
+                full_after_clean_repeat: None,
             }
         );
         let large = [file("b", false, 21, 0)];

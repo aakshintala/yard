@@ -55,6 +55,8 @@ pub struct State {
     /// The issues filed, as GitHub lists them.
     issues: Vec<Value>,
     milestones: Vec<Value>,
+    /// Whether the `ci` run of every commit is still going.
+    pub ci_running: bool,
     /// The one release artifact: its commit, its zip and the zip's digest.
     release: Option<(String, PathBuf, String)>,
     /// Every request, as `<METHOD> <path> -> <status>`.
@@ -95,6 +97,7 @@ impl GitHub {
             labels: BTreeMap::new(),
             issues: Vec::new(),
             milestones: Vec::new(),
+            ci_running: false,
             release: None,
             seen: Vec::new(),
         }));

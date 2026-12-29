@@ -82,6 +82,26 @@ impl Dispatcher {
             positions.insert(id, at);
         }
         let mut queue = Queue::new(places);
+        // Compare repos by lanes actually held, not by unrelated milestone
+        // positions. The count spans hosts; admission still chooses a host.
+        let mut held = Vec::new();
+        for host in self.config.hosts.keys() {
+            held.extend(self.store.held_by(&holder(host))?);
+        }
+        let mut counted: BTreeSet<TicketId> = admits::lanes_in_use(
+            &self.store,
+            &held,
+            &state.running,
+            &state.harness_resumed,
+            None,
+        )?
+        .taking
+        .into_iter()
+        .collect();
+        let mut repo_lanes: BTreeMap<String, usize> = BTreeMap::new();
+        for id in &counted {
+            *repo_lanes.entry(self.store.ticket(*id)?.repo).or_default() += 1;
+        }
         let mut medians = Medians::new();
         let mut launched = Vec::new();
         let mut unplaced = std::collections::BTreeMap::new();
@@ -171,7 +191,7 @@ impl Dispatcher {
             while let Some((id, mut host)) = candidates
                 .next()
                 .or_else(|| {
-                    let id = queue.pick(&shares.repos)?;
+                    let id = queue.pick_fair(&shares.repos, &repo_lanes)?;
                     Some((id, hosts.get(&id).cloned().flatten()))
                 })
                 .or_else(|| closes.next())
@@ -452,6 +472,9 @@ impl Dispatcher {
                     // One released counts once its pass takes a lane back.
                     if !released.contains(&id) {
                         shares.take(id, &ticket.repo);
+                        if counted.insert(id) {
+                            *repo_lanes.entry(ticket.repo.clone()).or_default() += 1;
+                        }
                     }
                     // Let in with nothing holding it. The wait its last pass
                     // ended in is over: a ticket holding a lane has no row

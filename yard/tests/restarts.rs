@@ -32,12 +32,15 @@
 //!
 //! `signed_answer.rs` uses the same kit for a start-to-finish test with no
 //! restart: a parked question waits for the owner's signed answer (t-2594).
+//! `app_rig.rs` serves one ticket on the same kit to the app's journey test.
 //!
 //! `rollback.rs` uses it too, for a deploy and a rollback the real update
 //! helper carries out on a stand-in host (`host.py`, Linux only, t-2596).
 //!
 //! Edit it for: a case for a state a restart must survive.
 
+#[path = "restarts/app_rig.rs"]
+mod app_rig;
 #[path = "restarts/backup_restore.rs"]
 mod backup_restore;
 #[path = "restarts/deploy.rs"]
