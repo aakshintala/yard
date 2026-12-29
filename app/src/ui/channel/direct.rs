@@ -70,7 +70,12 @@ pub(crate) fn check(st: &mut State) {
         return;
     };
     // A kept page is drawn once before it is put where it was left.
-    if c.restore.is_none() && at_foot(c) && c.messages.last().map(|p| p.id) == c.foot.map(|(id, _)| id) {
+    let newest = c.messages.last().map(|p| p.id);
+    if c.restore.is_none()
+        && at_foot(c)
+        && newest == c.foot.map(|(id, _)| id)
+        && newest.is_some_and(|id| c.near.contains(&id))
+    {
         mark(st);
     }
 }
