@@ -119,23 +119,43 @@ pub(crate) fn gh_record(store: &Store, caller: &Caller, text: &str) -> Result<Ou
 mod tests {
     use super::*;
     use crate::service::actor::Actor;
+    use crate::store::Token;
     use crate::store::testing::store;
     use crate::types::Timestamp;
 
     #[test]
     fn a_reported_request_keeps_its_session_and_route_and_no_secret() {
         let (store, _) = store();
-        let caller = Caller {
+        // Two activations of one role stay apart.
+        let session = |activation_id| Caller {
             actor: Actor::Identity("role:chief".into()),
-            token: Presented::None,
+            token: Presented::Valid(Box::new(Token {
+                id: 1,
+                identity: "role:chief".into(),
+                scope: serde_json::json!({}),
+                bind_uid: None,
+                ticket: None,
+                claim_gen: None,
+                created_at: Timestamp(0),
+                expires_at: None,
+                revoked_at: None,
+                revoked_by: None,
+                last_used_at: None,
+                last_used_from: None,
+                replaces: None,
+                activation_id: Some(activation_id),
+            })),
         };
         let text = r#"[{"method":"GET","path":"/repos/o/r/contents/ghs_SECRET?t=SECRET",
             "status":200,"remaining":9,"limit":10,"reset":99,"resource":"core"}]"#;
-        gh_record(&store, &caller, text).unwrap();
+        gh_record(&store, &session(7), text).unwrap();
+        gh_record(&store, &session(8), text).unwrap();
         let rows = store.github_calls(Timestamp(0)).unwrap();
+        let mut callers: Vec<_> = rows.iter().map(|r| r.1.caller.as_deref()).collect();
+        callers.sort();
+        assert_eq!(callers, [Some("gh chief A-7"), Some("gh chief A-8")]);
         let row = &rows[0].1;
         assert_eq!(row.route, "/repos/{owner}/{repo}/contents/{x}");
-        assert_eq!(row.caller.as_deref(), Some("gh chief"));
         assert_eq!((row.remaining, row.rate_reset), (Some(9), Some(99)));
         assert!(!format!("{rows:?}").contains("SECRET"));
     }

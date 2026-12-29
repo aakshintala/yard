@@ -34,28 +34,54 @@ enum Part {
 
 /// Splits `gh`'s stderr under `GH_DEBUG=api` into the trace, which is read
 /// and dropped, and the rest, which is the user's.
+///
+/// A body may hold lines that look like the trace's own, so nothing after
+/// the first request is known to be `gh`'s until `gh` ends: it is `held`,
+/// and dropped if the trace goes on.
 #[derive(Default)]
 struct Trace {
     part: Part,
     current: Option<GhRequest>,
     done: Vec<GhRequest>,
+    /// Whether a request has begun.
+    begun: bool,
+    held: Vec<u8>,
 }
 
 impl Trace {
-    /// Whether `line` is to be shown.
+    /// Takes one line of `gh`'s stderr; whether to show it now.
+    fn take(&mut self, raw: &[u8]) -> bool {
+        let line = String::from_utf8_lossy(raw);
+        if self.line(line.trim_end()) {
+            if self.begun {
+                self.held.extend_from_slice(raw);
+                return false;
+            }
+            return true;
+        }
+        self.held.clear();
+        false
+    }
+
+    /// Whether `line` is outside the trace.
     fn line(&mut self, line: &str) -> bool {
-        if line.starts_with("* Request at ") {
+        // Only between requests: inside one, this is a body's line.
+        if matches!(self.part, Part::Outside) && line.starts_with("* Request at ") {
             self.finish();
             self.part = Part::Request;
+            self.begun = true;
+            return false;
+        }
+        // Also when outside: an earlier such line was a body's.
+        if self.begun && line.starts_with("* Request took ") {
+            self.finish();
+            self.part = Part::Outside;
             return false;
         }
         if matches!(self.part, Part::Outside) {
             return true;
         }
-        if line.starts_with("* Request took ") {
-            self.finish();
-            self.part = Part::Outside;
-        } else if matches!(self.part, Part::Request) {
+        if matches!(self.part, Part::Request) {
             if let Some(sent) = line.strip_prefix("> ") {
                 let mut words = sent.split(' ');
                 if let (Some(method), Some(path), None) =
@@ -117,7 +143,7 @@ pub(crate) fn run_gh(
         let mut stderr = std::io::BufReader::new(stderr);
         let mut line = Vec::new();
         while stderr.read_until(b'\n', &mut line).map_err(failed)? > 0 {
-            if trace.line(String::from_utf8_lossy(&line).trim_end()) {
+            if trace.take(&line) {
                 // A closed stderr must not stop `gh`.
                 let _ = errors.write_all(&line);
             }
@@ -125,6 +151,7 @@ pub(crate) fn run_gh(
         }
     }
     let status = child.wait().map_err(failed)?;
+    let _ = errors.write_all(&trace.held);
     trace.finish();
     if !trace.done.is_empty()
         && let Err(error) = record(&trace.done)
@@ -206,6 +233,10 @@ mod tests {
 < X-Ratelimit-Reset: 99999
 < X-Ratelimit-Resource: core
 
+a plain-text body
+* Request at SECRET
+> DELETE /SECRET HTTP/1.1
+* Request took SECRET
 SECRET
 
 * Request took 1ms

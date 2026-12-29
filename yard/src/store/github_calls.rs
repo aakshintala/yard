@@ -122,18 +122,28 @@ impl Store {
 
     /// Per core reset window that ended less than an hour ago or is still
     /// open: the fall from the highest to the lowest `remaining` in its
-    /// rows, less the charged rows after the highest. Windows are never
-    /// merged, so two counters never mix.
+    /// rows, less the charged rows after the highest. A row with no figure
+    /// (no answer, or no rate headers) counts against the windows whose
+    /// first and last rows it falls between, as it may have been charged.
+    /// Windows are never merged, so two counters never mix.
     pub(crate) fn github_gaps(&self) -> Result<Vec<GithubGap>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT app, rate_reset, MAX(0, MAX(remaining) - MIN(remaining)
-              - (SUM(status != 304) - MAX(status != 304 AND remaining = top)))
-             FROM (SELECT app, rate_limit, rate_reset, remaining, status,
+            "SELECT app, rate_reset, MAX(0, fall - (SELECT COUNT(*) FROM github_calls u
+              WHERE u.app = w.app AND u.installation_token = 1 AND u.method != 'gh-token'
+              AND (u.remaining IS NULL OR u.rate_reset IS NULL)
+              AND (u.status IS NULL OR u.status != 304)
+              AND (u.rate_resource IS NULL OR u.rate_resource = 'core')
+              AND u.route != '/graphql' AND u.route NOT LIKE '/search%'
+              AND u.at BETWEEN w.first AND w.last))
+             FROM (SELECT app, rate_limit, rate_reset, MIN(at) AS first, MAX(at) AS last,
+              MAX(remaining) - MIN(remaining)
+              - (SUM(status != 304) - MAX(status != 304 AND remaining = top)) AS fall
+             FROM (SELECT app, rate_limit, rate_reset, remaining, status, at,
               MAX(remaining) OVER (PARTITION BY app, rate_limit, rate_reset) AS top
               FROM github_calls WHERE at >= ?1 AND rate_reset > ?2
               AND rate_resource = 'core' AND installation_token = 1
               AND remaining IS NOT NULL AND status IS NOT NULL)
-             GROUP BY app, rate_limit, rate_reset ORDER BY app, rate_reset",
+             GROUP BY app, rate_limit, rate_reset) w ORDER BY app, rate_reset",
         )?;
         let now = self.now().0;
         let rows = statement.query_map([now - 7_200_000, now / 1000 - 3600], |row| {
@@ -449,9 +459,10 @@ mod tests {
 
     #[test]
     fn a_gap_is_the_fall_no_row_accounts_for_within_one_window() {
-        let (store, _) = store();
+        let (store, clock) = store();
         // Window 3600: 100 down to 94 with three charged rows after the
-        // first and one 304, so 3 are nobody's. Window 3601 has none.
+        // first, one 304 and one that got no answer, so 2 are nobody's.
+        // Window 3601 has none.
         for (reset, remaining, status) in [
             (3600, 100, 200),
             (3601, 50, 200),
@@ -468,9 +479,21 @@ mod tests {
             row.installation_token = Some(true);
             store.record_github_call(&row).unwrap();
         }
+        // After window 3601's last row, so it lowers only window 3600.
+        clock.advance(Duration::from_secs(1));
+        let mut timed_out = call("/a", None);
+        timed_out.remaining = None;
+        timed_out.installation_token = Some(true);
+        store.record_github_call(&timed_out).unwrap();
+        let mut last = call("/a", Some(304));
+        last.remaining = Some(94);
+        last.rate_reset = Some(3600);
+        last.rate_resource = Some("core".into());
+        last.installation_token = Some(true);
+        store.record_github_call(&last).unwrap();
         let gaps = store.github_gaps().unwrap();
         let found: Vec<_> = gaps.iter().map(|g| (g.reset, g.unrecorded)).collect();
-        assert_eq!(found, [(3600, 3), (3601, 0)]);
+        assert_eq!(found, [(3600, 2), (3601, 0)]);
     }
 
     #[test]
