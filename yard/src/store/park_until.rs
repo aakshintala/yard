@@ -72,7 +72,7 @@ pub struct Until {
     /// Its row in `park_untils_held`; 0 for one that is pending.
     pub(super) held: i64,
     /// The trigger as stored, and as every surface shows it.
-    pub trigger: String,
+    pub(crate) trigger: String,
     pub(super) set_seq: i64,
     pub(super) set_post: i64,
     pub(super) set_at: i64,
@@ -251,7 +251,7 @@ impl Store {
     /// Make `until`, held by [`Store::check_until`], pending on `ticket` for
     /// the stop by `by`, in place of the pending trigger, which it returns.
     /// Called in the transaction that records the stop.
-    pub fn set_until(
+    pub(crate) fn set_until(
         &self,
         ticket: TicketId,
         by: &str,
@@ -280,7 +280,7 @@ impl Store {
     }
 
     /// End the hold on `until`: its command recorded no stop.
-    pub fn discard_until(&self, until: &Until) -> Result<(), StoreError> {
+    pub(crate) fn discard_until(&self, until: &Until) -> Result<(), StoreError> {
         self.conn
             .execute("DELETE FROM park_untils_held WHERE id = ?1", [until.held])?;
         Ok(())
@@ -395,7 +395,7 @@ impl Store {
 
     /// Drop, fire or give up each pending trigger. The dispatcher calls it
     /// on each tick, with the names of the configured hosts.
-    pub fn settle_untils(&self, hosts: &[String]) -> Result<(), StoreError> {
+    pub(crate) fn settle_untils(&self, hosts: &[String]) -> Result<(), StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT ticket_id, stopped_by, trigger, set_seq, set_post, set_at,
                     met_at IS NOT NULL

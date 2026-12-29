@@ -10,7 +10,7 @@ use super::{Fetch, NoAnswer, ReadError};
 
 /// Why a read gave no run or no hits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Failed {
+pub(crate) enum Failed {
     /// 401: no reader. The page offers Sign in.
     SignIn,
     /// 404: no such run.
@@ -22,67 +22,67 @@ pub enum Failed {
 
 /// What a session run's read gives: the run whole, and its events after the `n` asked.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Log {
-    pub run: Run,
+pub(crate) struct Log {
+    pub(crate) run: Run,
     #[serde(default)]
-    pub events: Vec<Event>,
+    pub(crate) events: Vec<Event>,
 }
 
 /// A run, as `runs[]` of a ticket's sessions gives it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Run {
-    pub id: i64,
+pub(crate) struct Run {
+    pub(crate) id: i64,
     #[serde(default)]
-    pub ticket: Option<String>,
+    pub(crate) ticket: Option<String>,
     #[serde(default)]
-    pub role: Option<String>,
+    pub(crate) role: Option<String>,
     #[serde(default)]
-    pub kind: String,
+    pub(crate) kind: String,
     #[serde(default)]
-    pub side: Option<String>,
+    pub(crate) side: Option<String>,
     #[serde(default)]
-    pub harness: Option<String>,
+    pub(crate) harness: Option<String>,
     #[serde(default)]
-    pub model: Option<String>,
+    pub(crate) model: Option<String>,
     #[serde(default)]
-    pub started_at: Option<i64>,
+    pub(crate) started_at: Option<i64>,
     /// `None` while it runs: the page reads again with `after`.
     #[serde(default)]
-    pub ended_at: Option<i64>,
+    pub(crate) ended_at: Option<i64>,
     /// Secrets removed from its events.
     #[serde(default)]
-    pub removed: u64,
+    pub(crate) removed: u64,
     #[serde(default)]
-    pub events: u64,
+    pub(crate) events: u64,
     /// When its events were deleted by age.
     #[serde(default)]
-    pub pruned_at: Option<i64>,
+    pub(crate) pruned_at: Option<i64>,
     /// `done`, `failed` or `stopped`; `None` while it runs and for an activation.
     #[serde(default)]
-    pub outcome: Option<String>,
+    pub(crate) outcome: Option<String>,
     /// What its job cost, when yard has it.
     #[serde(default)]
-    pub cost_usd: Option<f64>,
+    pub(crate) cost_usd: Option<f64>,
     /// `<owner>/<name>` of its ticket, which a bare `PR #<n>` in its messages is of.
     #[serde(default)]
-    pub repo: Option<String>,
+    pub(crate) repo: Option<String>,
 }
 
 /// One event: `told`, `said`, `tool`, `compacted`, `usage`, `call1_usage` or `end`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Event {
-    pub n: i64,
+pub(crate) struct Event {
+    pub(crate) n: i64,
     #[serde(default)]
-    pub at: Option<i64>,
-    pub kind: String,
+    pub(crate) at: Option<i64>,
+    pub(crate) kind: String,
     #[serde(default)]
-    pub text: String,
+    pub(crate) text: String,
     #[serde(default)]
-    pub meta: Value,
+    pub(crate) meta: Value,
 }
 
 /// `GET <origin>/api/sessions/<run>/events`, with `?after=<n>` for the events after `n` only.
-pub fn events(
+pub(crate) fn events(
     fetch: &dyn Fetch,
     origin: &str,
     run: i64,
@@ -96,7 +96,7 @@ pub fn events(
 }
 
 /// `GET <origin>/api/sessions/search?q=<words>`: the events that hold every word, newest first.
-pub fn search(fetch: &dyn Fetch, origin: &str, words: &str) -> Result<Vec<Hit>, Failed> {
+pub(crate) fn search(fetch: &dyn Fetch, origin: &str, words: &str) -> Result<Vec<Hit>, Failed> {
     let url = format!("{origin}/api/sessions/search?q={}", escape(words.trim()));
     read::<Hits>(fetch, &url).map(|h| h.hits)
 }
@@ -122,29 +122,29 @@ struct Hits {
 
 /// An event that holds the words.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Hit {
-    pub run: i64,
-    pub n: i64,
+pub(crate) struct Hit {
+    pub(crate) run: i64,
+    pub(crate) n: i64,
     /// The event's kind.
     #[serde(default)]
-    pub kind: String,
+    pub(crate) kind: String,
     #[serde(default)]
-    pub ticket: Option<String>,
+    pub(crate) ticket: Option<String>,
     #[serde(default)]
-    pub title: Option<String>,
+    pub(crate) title: Option<String>,
     #[serde(default)]
-    pub role: Option<String>,
-    pub at: i64,
+    pub(crate) role: Option<String>,
+    pub(crate) at: i64,
     /// The matching text, each word found between `[` and `]`.
     #[serde(default)]
-    pub snippet: String,
+    pub(crate) snippet: String,
 }
 
 impl Hit {
     /// The snippet without its markers, and the byte ranges they held: the words found. The text
     /// may hold brackets of its own, so of the innermost pairs those that hold a word of the
     /// query are the markers; when none does, every innermost pair is.
-    pub fn marked(&self, query: &[&str]) -> (String, Vec<std::ops::Range<usize>>) {
+    pub(crate) fn marked(&self, query: &[&str]) -> (String, Vec<std::ops::Range<usize>>) {
         // A `]` closes the nearest `[` before it; a bracket the text itself holds stays in the text.
         let chars: Vec<char> = self.snippet.chars().collect();
         let mut open = Vec::new();

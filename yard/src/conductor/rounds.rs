@@ -15,7 +15,7 @@ pub const STOP_AT: u32 = 6;
 
 /// The words a park past a limit's `max_round` holds in its `seen`: an
 /// unpark or `yard ack` of that park is refused (parks.md, "Lift a brake").
-pub const PAST_MAX_ROUND: &str = "is past max_round";
+pub(crate) const PAST_MAX_ROUND: &str = "is past max_round";
 
 /// A pipeline node's `limit`: the round from which each new round alerts
 /// the roles, the round that parks with `reason` unless acknowledged.
@@ -26,15 +26,15 @@ pub const PAST_MAX_ROUND: &str = "is past max_round";
 pub struct Limit {
     pub alert: Option<u32>,
     pub park: u32,
-    pub reason: super::step::ParkReason,
-    pub per_unpark: Option<u32>,
-    pub max_round: Option<u32>,
+    pub(crate) reason: super::step::ParkReason,
+    pub(crate) per_unpark: Option<u32>,
+    pub(crate) max_round: Option<u32>,
 }
 
 impl Limit {
     /// Today's round rule (contracts.md): the `fix` node's limit in the
     /// default pipeline.
-    pub const ROUNDS: Limit = Limit {
+    pub(crate) const ROUNDS: Limit = Limit {
         alert: Some(ALERT_AT),
         park: STOP_AT,
         reason: super::step::ParkReason::RoundLimit,
@@ -44,7 +44,7 @@ impl Limit {
 
     /// The default `fix_ci` node's limit: every round counts, a blocked
     /// one too (ci-throughput.md, section 3).
-    pub const FIX_CI: Limit = Limit {
+    pub(crate) const FIX_CI: Limit = Limit {
         alert: Some(3),
         park: 5,
         reason: super::step::ParkReason::CiFailed,
@@ -53,7 +53,7 @@ impl Limit {
     };
 
     /// About to start `round` under this limit.
-    pub fn starting(self, round: u32, acknowledged: bool) -> Rounds {
+    pub(crate) fn starting(self, round: u32, acknowledged: bool) -> Rounds {
         Rounds {
             round,
             alert: self.alert.is_some_and(|alert| round >= alert),
@@ -65,7 +65,7 @@ impl Limit {
     /// `admitted_from` was the next to start (`None`: none given). It admits
     /// `per_unpark` rounds from there, or every later one when unset, and
     /// never a round past `max_round`.
-    pub fn starting_admitted(self, round: u32, admitted_from: Option<u32>) -> Rounds {
+    pub(crate) fn starting_admitted(self, round: u32, admitted_from: Option<u32>) -> Rounds {
         let admitted = admitted_from.is_some_and(|from| {
             self.per_unpark
                 .is_none_or(|n| round < from.saturating_add(n))
@@ -77,13 +77,13 @@ impl Limit {
 
     /// Whether `round` is past `max_round`: it may not start, whatever
     /// was acknowledged or ruled.
-    pub fn past_max(self, round: u32) -> bool {
+    pub(crate) fn past_max(self, round: u32) -> bool {
         self.max_round.is_some_and(|max| round > max)
     }
 
     /// What a park before `round`, past `max_round`, says: the words an
     /// unpark's refusal looks for, and what to do instead.
-    pub fn past_max_seen(self, round: u32) -> String {
+    pub(crate) fn past_max_seen(self, round: u32) -> String {
         format!(
             "round {round} {PAST_MAX_ROUND} {}: no unpark admits another round; close the \
              ticket, split it, or raise max_round",
@@ -95,11 +95,11 @@ impl Limit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rounds {
     /// The round the ticket is in, or is about to start. 0 before any fix.
-    pub round: u32,
+    pub(crate) round: u32,
     /// True when this round is about to start and the roles must be alerted.
-    pub alert: bool,
+    pub(crate) alert: bool,
     /// True when this round must not start.
-    pub stop: bool,
+    pub(crate) stop: bool,
 }
 
 impl Rounds {
@@ -113,7 +113,8 @@ impl Rounds {
     }
 
     /// About to start `round`.
-    pub fn starting(round: u32, acknowledged: bool) -> Rounds {
+    #[cfg(test)]
+    pub(crate) fn starting(round: u32, acknowledged: bool) -> Rounds {
         Limit::ROUNDS.starting(round, acknowledged)
     }
 }

@@ -14,6 +14,8 @@ mod already_on_main;
 mod branch_findings;
 #[path = "end_to_end/cache_suspect.rs"]
 mod cache_suspect;
+#[path = "end_to_end/cancelled_run.rs"]
+mod cancelled_run;
 #[path = "end_to_end/check_failures.rs"]
 mod check_failures;
 #[path = "end_to_end/check_repeat.rs"]
@@ -370,7 +372,7 @@ mod workflow_edit {
         // job's new block, the scope in words, and the diff.
         assert!(
             body.title
-                .ends_with(&format!("{ticket}: a workflow's permissions change")),
+                .ends_with(&format!("{ticket}: a job could write to issues")),
             "{}",
             body.title
         );
@@ -381,7 +383,7 @@ mod workflow_edit {
         );
         assert!(file.contains("- issues is added with write"), "{file}");
         assert!(file.contains("- contents is removed"), "{file}");
-        assert_eq!(body.context[1], "Widens: issues.");
+        assert!(body.context[1].contains("job test gains issues: write"));
         assert!(body.options.iter().all(|option| !option.recommended));
         assert_eq!(body.diffs[0].path, PATH);
         assert!(body.diffs[0].text.contains("+      issues: write\n"));

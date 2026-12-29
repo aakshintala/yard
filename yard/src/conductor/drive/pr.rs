@@ -1,6 +1,7 @@
 //! The pull request: readiness, second review, briefs, body and the worktree's place.
 
 use super::*;
+use crate::ports::github::reader::reading;
 
 /// Where [`Conductor::fill_brief`] puts main's known failing tests and the
 /// work on the ticket's branch into the brief of a job that writes to it,
@@ -121,6 +122,7 @@ impl Conductor<'_> {
         pr: PrNumber,
         facts: &Facts,
     ) -> Result<(), Halt> {
+        let _reading = reading("conductor::mark_ready");
         let error = match self.code_host.for_ticket(ticket).mark_ready(repo, pr) {
             Ok(()) => {
                 self.append(ticket, &Event::PrMarkedReady { pr })?;
@@ -570,6 +572,7 @@ impl Conductor<'_> {
         // This lookup is for the ticket's own moved branch, which may have
         // existed before the ticket was filed; it must not use the lane-branch
         // creation-time cutoff used by close.rs.
+        let _reading = reading("conductor::existing_work");
         let open = match github.find_pr(&ticket.repo, branch, None)? {
             Some(pr) if github.fetch_pr(&ticket.repo, pr)?.state == PrState::Open => Some(pr),
             _ => None,
@@ -941,7 +944,11 @@ impl Conductor<'_> {
                 [tip, second] => second == replaced && self.siblings(worktree, tip, replaced),
                 _ => false,
             };
-            shape && self.git.tree(worktree, commit).ok() == self.git.tree(worktree, replaced).ok()
+            shape
+                && matches!(
+                    (self.git.tree(worktree, commit), self.git.tree(worktree, replaced)),
+                    (Ok(a), Ok(b)) if a == b
+                )
         };
         if &current != head && rebuilds(head, &current) {
             self.git.move_branch(worktree, &current, head)?;
@@ -1123,6 +1130,9 @@ impl Conductor<'_> {
                 return Ok(true);
             }
             Located::Rerooted { .. } | Located::Missing => return Ok(false),
+        }
+        if self.recover_placed_merge(ticket.id, facts, worktree, recorded)? {
+            return Ok(true);
         }
         let ticket = ticket.id;
         let commit = self.git.current_head(worktree)?;
