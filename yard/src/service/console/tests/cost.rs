@@ -341,6 +341,18 @@ pub(in crate::service::console) fn operations() -> Vec<&'static str> {
 }
 
 #[test]
+fn reports_cost_ignores_closed_ticket_history_without_exception() {
+    let mut small = Fixture::new("reports-cost-small", SMALL);
+    let mut history = SMALL;
+    history.closed *= 10;
+    let mut large = Fixture::new("reports-cost-large", history);
+    let base = small.measure(Route::Reports, None);
+    let big = large.measure(Route::Reports, None);
+    compare(&[], "/api/reports", Axis::ClosedTickets, &base, &big)
+        .unwrap_or_else(|why| panic!("{why}\n1x: {base:?}\n10x: {big:?}"));
+}
+
+#[test]
 fn every_get_is_bounded_on_every_history_axis() {
     let started = Instant::now();
     let mut small = Fixture::new("get-cost-small", SMALL);
