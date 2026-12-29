@@ -262,6 +262,23 @@ fn outside_ticket(world: &World, title: &str) -> TicketId {
     world.store.new_ticket_moved(&new, &moved).unwrap().id
 }
 
+#[test]
+fn host_label_marks_and_places_on_only_marked_host() {
+    let mut world = two_hosts("host-label-only-marked", |text| {
+        text.replacen(
+            "builds = 1\n",
+            "builds = 1\nworker_token = \"keys/lane.token\"\n",
+            1,
+        )
+    });
+    let _far = fake_worker_with(&world.shared, "far-host", &["example/widgets"], None, true);
+    let ticket = world.ticket("labelled", TicketKind::Task);
+    world.ask(&["ticket", "label", "t-1", "host:far-host"]);
+    world.tick();
+    assert_eq!(world.store.ticket(ticket).unwrap().host_mark.as_deref(), Some("far-host"));
+    assert_eq!(placed_on(&world, ticket).as_deref(), Some("far-host"));
+}
+
 /// identities.md section 3, ticket 12: a host whose worker sets
 /// `only_marked` is offered only tickets marked for it whose text came from
 /// inside the team, by the dispatcher and by `yard run --host` alike.
