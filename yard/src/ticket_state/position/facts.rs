@@ -325,6 +325,11 @@ pub struct Facts {
     /// repair of a failed check (D-241-1): the lane's last build or fix goes
     /// back once, with the failed log, whatever the base shows.
     pub(crate) merge_grant: bool,
+    /// The newest check job marked `check.direct`.
+    pub(crate) check_direct: Option<JobId>,
+    /// The newest check job whose failure goes straight to the fix
+    /// (`check.to_fix`).
+    pub(crate) check_to_fix: Option<JobId>,
     /// The merges of main git does not reproduce whose resolution no review
     /// has read yet, oldest first: the merge step waits on one review of them
     /// all. A later merge adds to the list; it never replaces an earlier one.

@@ -1488,7 +1488,9 @@ impl Pipeline {
             Event::Fixed { node, .. } | Event::CheckFixed { node, .. } => job(Brief::Fix, node),
             Event::Planned { node, .. } => job(Brief::Plan, node),
             Event::PlanVerified { node, .. } => job(Brief::PlanVerify, node),
-            Event::Checked { .. } | Event::CheckFailed { .. } => typed(NodeType::Check, "check"),
+            Event::Checked { .. } | Event::CheckFailed { .. } | Event::CheckRerunPassed { .. } => {
+                typed(NodeType::Check, "check")
+            }
             Event::Pushed { .. } | Event::PrOpened { .. } => typed(NodeType::Publish, "publish"),
             Event::CiPassed { .. } => typed(NodeType::WaitCi, "wait_ci"),
             Event::Merged { .. } => typed(NodeType::Merge, "merge"),

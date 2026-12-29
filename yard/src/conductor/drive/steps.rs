@@ -1357,8 +1357,8 @@ impl Conductor<'_> {
             _ => shape.pipeline.group_failure(facts),
         };
         let check_only = failed_check.filter(|_| findings.is_empty());
-        if let Some(failure) = check_only
-            && self.judged_without_fix(ticket, facts, worktree, failure)?
+        if let Some(failure) = failed_check
+            && self.judged_without_fix(ticket, facts, worktree, failure, check_only.is_some())?
         {
             return Ok(());
         }
@@ -1418,10 +1418,13 @@ impl Conductor<'_> {
             None => brief,
         };
         let brief = match failed_check {
-            Some(failure) => match self.host_failure_note(ticket.id, failure)? {
-                Some(note) => format!("{brief}\n\n{note}"),
-                None => brief,
-            },
+            Some(failure) => {
+                let brief = self.with_rerun_first(facts, failure, brief)?;
+                match self.host_failure_note(ticket.id, failure)? {
+                    Some(note) => format!("{brief}\n\n{note}"),
+                    None => brief,
+                }
+            }
             None => brief,
         };
         let round = facts.fixes + 1;
@@ -1527,6 +1530,14 @@ impl Conductor<'_> {
                 node,
             },
         });
+        if let Some(failure) = check_only
+            && let Some(Event::CheckFixed { commit, .. }) = events.last()
+            && *commit == failure.commit
+            && self.passes_unchanged(facts, failure)
+        {
+            let commit = commit.clone();
+            events.push(Event::CheckRerunPassed { job, commit });
+        }
         // Yardd's own CI fix round whose job says the failure is not the
         // change's parks as a fix that failed CI does (D-847-1). The park is
         // written with `fix.done`, so a pass that dies between them cannot
