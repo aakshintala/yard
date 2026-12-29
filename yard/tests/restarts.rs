@@ -38,6 +38,8 @@
 //!
 //! Edit it for: a case for a state a restart must survive.
 
+#[path = "restarts/backup_restore.rs"]
+mod backup_restore;
 #[path = "restarts/deploy.rs"]
 mod deploy;
 #[path = "restarts/deploy_ends.rs"]
@@ -62,7 +64,7 @@ mod passes;
 #[path = "restarts/rollback.rs"]
 mod rollback;
 #[path = "restarts/signed_answer.rs"]
-mod signed_answer;
+pub(crate) mod signed_answer;
 #[cfg(debug_assertions)]
 #[path = "restarts/stopping.rs"]
 mod stopping;
