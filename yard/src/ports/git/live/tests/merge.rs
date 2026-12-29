@@ -3,6 +3,22 @@
 use super::*;
 
 #[test]
+fn merge_main_resumes_an_open_merge_with_staged_resolution() {
+    let sandbox = Sandbox::new();
+    sandbox.push_to_main("base", "shared", "base\n");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "shared", "branch\n");
+    sandbox.git.commit(&worktree, "branch change").unwrap();
+    sandbox.push_to_main("change", "shared", "main\n");
+    let first = sandbox.git.merge_main(&worktree);
+    assert!(matches!(first, Ok(MergeMain::Conflict { .. })), "{first:?}");
+    sandbox.write(&worktree.path, "shared", "resolved work\n");
+    sandbox.run(&worktree.path, &["add", "shared"]);
+    let resumed = sandbox.git.merge_main(&worktree);
+    assert!(matches!(resumed, Ok(MergeMain::Conflict { .. })), "{resumed:?}");
+}
+
+#[test]
 fn saved_dirty_worktree_merges_separate_main_edits() {
     let sandbox = Sandbox::new();
     sandbox.push_to_main("base", "shared", "top\nmiddle\nbottom\n");
