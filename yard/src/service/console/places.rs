@@ -13,20 +13,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// Connections open at once, whatever they ask, counted as they are
 /// accepted. It leaves room over the other caps together for connections
 /// still sending their request, which count against nothing else.
-pub const MAX_CONNECTIONS: usize = 128;
+pub(crate) const MAX_CONNECTIONS: usize = 128;
 /// `/v1/command` requests answered at once. A lane waiting for a build slot
 /// holds one for up to 30 seconds, so this is well over the number of lanes.
-pub const MAX_COMMANDS: usize = 64;
+pub(crate) const MAX_COMMANDS: usize = 64;
 /// Every other request answered at once, the large reads
 /// ([`super::heavy::MAX_OPEN`]) apart: the app's reads and writes, sign-in,
 /// files and pages.
-pub const MAX_REQUESTS: usize = 16;
+pub(crate) const MAX_REQUESTS: usize = 16;
 /// Of the commands, the `wait`s served at once. A wait holds its connection
 /// for minutes; one over this cap is told to retry.
-pub const MAX_WAITS: usize = 8;
+pub(crate) const MAX_WAITS: usize = 8;
 
 /// The console's counts, all but the large reads'.
-pub struct Places {
+pub(crate) struct Places {
     pub(super) connections: Count,
     pub(super) commands: Count,
     pub(super) requests: Count,

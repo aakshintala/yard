@@ -10,7 +10,8 @@
 //! `--session-id`, so a run stopped before its `end` record still has one to
 //! resume. A run stopped in its first seconds reports the id too, though
 //! grok may not have saved the session yet: resuming it then fails with
-//! `No session found`.
+//! `No session found`. When an effort is set, every run passes it as
+//! `--reasoning-effort`.
 //!
 //! The records: `text` and `thought` carry pieces of a message, not whole
 //! ones; `tool_call` starts a call and `tool_call_update` ends it with the
@@ -26,8 +27,6 @@
 //!   stays unknown otherwise.
 //! - A compaction, or a usage that is one turn's own: the newest turn's
 //!   counts stay zero. A run that did not end normally has no usage.
-//! - An effort. [`Spec::effort`] is not passed: `--reasoning-effort` has not
-//!   been tried.
 
 use crate::claude::{NO_RESULT, is_limit};
 use crate::process;
@@ -43,7 +42,7 @@ const API_KEY: &str = "XAI_API_KEY";
 
 /// The session a run is started with.
 #[derive(Debug, Clone, Copy)]
-pub enum Session<'a> {
+pub(crate) enum Session<'a> {
     /// A new session under this id.
     Fresh(&'a str),
     /// The session of this id, continued.
@@ -52,7 +51,12 @@ pub enum Session<'a> {
 
 /// Argv for a run, without the program. The prompt is not in it: standard
 /// input carries it, since a brief can be longer than one argument may be.
-pub fn argv(model: &str, session: Session, workspace: &Path) -> Vec<String> {
+pub(crate) fn argv(
+    model: &str,
+    effort: Option<&str>,
+    session: Session,
+    workspace: &Path,
+) -> Vec<String> {
     let mut args: Vec<String> = [
         "--no-auto-update",
         "-p",
@@ -66,6 +70,9 @@ pub fn argv(model: &str, session: Session, workspace: &Path) -> Vec<String> {
     .map(String::from)
     .to_vec();
     args.push(workspace.to_string_lossy().into_owned());
+    if let Some(effort) = effort {
+        args.extend(["--reasoning-effort".into(), effort.into()]);
+    }
     let (flag, id) = match session {
         Session::Fresh(id) => ("--session-id", id),
         Session::Resume(id) => ("--resume", id),
@@ -330,7 +337,12 @@ pub(crate) fn attempt(
     let launched = spec.resume.as_deref();
     let spawned = handle.spawn(
         Command::new(&spec.program)
-            .args(argv(&spec.model, session, &spec.cwd))
+            .args(argv(
+                &spec.model,
+                spec.effort.as_deref(),
+                session,
+                &spec.cwd,
+            ))
             .current_dir(&spec.cwd)
             .envs(spec.env.iter().map(|(k, v)| (k, v)))
             .env_remove(API_KEY)
@@ -342,7 +354,7 @@ pub(crate) fn attempt(
     );
     let mut child = match spawned {
         Ok(c) => c,
-        Err(e) => return parser.finish(false, format!("{}: {e}", spec.program), launched),
+        Err(e) => return parser.finish(false, process::spawn_failure(spec, &e), launched),
     };
     // A thread, so a prompt larger than the pipe never holds the watchdog.
     // The pipe closes once the prompt is written: grok reads it to its end.
@@ -377,7 +389,7 @@ mod tests {
 
     #[test]
     fn a_fresh_run_names_its_session_and_a_resume_continues_one() {
-        let args = argv("grok-4.7", Session::Fresh("sid"), Path::new("/w"));
+        let args = argv("grok-4.7", None, Session::Fresh("sid"), Path::new("/w"));
         assert_eq!(
             args,
             [
@@ -394,8 +406,21 @@ mod tests {
                 "sid",
             ]
         );
-        let args = argv("grok-4.7", Session::Resume("sid"), Path::new("/w"));
+        let args = argv("grok-4.7", None, Session::Resume("sid"), Path::new("/w"));
         assert_eq!(args[args.len() - 2..], ["--resume", "sid"]);
+        assert!(!args.iter().any(|arg| arg == "--reasoning-effort"));
+        for session in [Session::Fresh("sid"), Session::Resume("sid")] {
+            let args = argv("grok-4.7", Some("high"), session, Path::new("/w"));
+            assert_eq!(
+                args[args.len() - 4..args.len() - 2],
+                ["--reasoning-effort", "high"]
+            );
+            let flag = match session {
+                Session::Fresh(_) => "--session-id",
+                Session::Resume(_) => "--resume",
+            };
+            assert_eq!(args[args.len() - 2..], [flag, "sid"]);
+        }
     }
 
     #[test]

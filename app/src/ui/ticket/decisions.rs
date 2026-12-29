@@ -37,7 +37,7 @@ pub(super) fn decisions(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
                 .py(10.0)
                 .gap(2.0)
                 .child(text(dec.id.clone()).font(k.ty.ui_medium).color(ink).wrap())
-                .child(prose_in(&dec.text, &known, ink, k))
+                .child(prose_in(format!("{}-decision-{}", t.id, dec.id), &dec.text, &known, ink, k))
                 .child(text(capital(&by.join(" · "))).font(k.ty.small).color(k.c.text_muted).wrap());
             let Some(asked) = dec.asked.as_deref().filter(|a| !a.trim().is_empty()) else { return one };
             let open = t.asked.contains(&dec.id);
@@ -45,7 +45,7 @@ pub(super) fn decisions(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
             if !open {
                 return one;
             }
-            one.child(prose_in(asked, &known, k.c.text_base, k).key(format!("decision-asked-{}", dec.id)))
+            one.child(prose_in(format!("{}-asked-{}", t.id, dec.id), asked, &known, k.c.text_base, k).key(format!("decision-asked-{}", dec.id)))
         });
         out = out.child(listed("ticket-decisions", rows.collect(), k));
     }

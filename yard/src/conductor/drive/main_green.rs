@@ -21,10 +21,10 @@ use crate::types::CommitSha;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MainSince {
     /// Main's history holds the commit.
-    pub on_main: bool,
+    pub(crate) on_main: bool,
     /// The newest commit at or after it that passed; none when main's
     /// history does not hold it, as a force push can leave it.
-    pub green: Option<CommitSha>,
+    pub(crate) green: Option<CommitSha>,
 }
 
 /// Where main has passed since each of `shas`, by the `counted` checks. It

@@ -10,7 +10,7 @@ use super::{Thread, live_threads};
 use crate::store::{OWNER, Store, StoreError};
 
 /// The page a read or `POST /api/seen?in=` names.
-pub enum Channel {
+pub(crate) enum Channel {
     /// A channel, by its slug.
     Work(String),
     /// General: no channel, not Direct and not a yardd notice that needs
@@ -23,7 +23,7 @@ pub enum Channel {
 
 impl Channel {
     /// The page `in=` names: a work slug, `general` or `role:<name>`.
-    pub fn of(name: &str) -> Channel {
+    pub(crate) fn of(name: &str) -> Channel {
         match (name, name.strip_prefix("role:")) {
             (_, Some(role)) => Channel::Role(role.to_string()),
             ("general", None) => Channel::General,
@@ -115,7 +115,11 @@ impl Unread {
 /// that were marked: those unread, or whose row was behind their newest
 /// post; so a repeat marks none. A Direct conversation counts one for each
 /// marked thread inside it, and one for the rest of it. `None` for no such channel or role.
-pub fn mark(store: &Store, roles: &[&str], channel: Channel) -> Result<Option<usize>, StoreError> {
+pub(crate) fn mark(
+    store: &Store,
+    roles: &[&str],
+    channel: Channel,
+) -> Result<Option<usize>, StoreError> {
     store.joined(|| {
         let Some(on) = On::of(store, roles, channel)? else {
             return Ok(None);
@@ -147,7 +151,7 @@ pub fn mark(store: &Store, roles: &[&str], channel: Channel) -> Result<Option<us
 }
 
 #[cfg(test)]
-pub fn mark_legacy(
+pub(crate) fn mark_legacy(
     store: &Store,
     roles: &[&str],
     channel: Channel,

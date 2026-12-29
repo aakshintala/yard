@@ -15,7 +15,6 @@ fn noted() -> (Store, i64) {
         Activating {
             wake_on: Vec::new(),
             max_parallel: 4,
-            max_minutes: 60,
             max_tokens_per_day: None,
             improve_every_hours: 0,
             always_max_bytes: 8000,

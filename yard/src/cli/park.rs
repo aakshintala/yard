@@ -517,7 +517,7 @@ pub(super) fn owner_said_at(
 /// [`Store::unpark_override`]. `pushed` is the paths the commits a `--ran`
 /// push would push change, or why they could not be read; `read_park` is the
 /// `seq` of the park they were read for.
-pub fn unpark_override(
+pub(crate) fn unpark_override(
     store: &Store,
     config: &Config,
     (ticket, by): (TicketId, &str),
@@ -573,7 +573,7 @@ pub(super) fn doc_path(doc: &str) -> Result<(), CliError> {
 /// (review-rounds.md, section 1g). `--ci-job` and `--waive-proof` each need
 /// a ruling, never come together, and a CI job's name is checked
 /// (section 2c).
-pub fn check_unpark_flags(command: &Command) -> Result<(), CliError> {
+pub(crate) fn check_unpark_flags(command: &Command) -> Result<(), CliError> {
     let Command::Unpark(UnparkArgs {
         overrides,
         ruling,

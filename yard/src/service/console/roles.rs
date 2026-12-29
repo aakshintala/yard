@@ -24,7 +24,7 @@ fn head(name: &str, status: Option<&RoleStatus>) -> Value {
 /// `GET /api/roles`: `roles` are the config's role names; `callers` are the
 /// identities that run `yard job run` and are no role (`owner`, t-1211), whose
 /// jobs are read at `/api/roles/owner/activations`.
-pub fn list(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
+pub(crate) fn list(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
     let roles = roles
         .iter()
         .map(|name| Ok(head(name, store.role_status(name)?.as_ref())))
@@ -35,7 +35,7 @@ pub fn list(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
 
 /// `GET /api/roles/{name}`; `None` for a name not in `roles`. `jobs` are
 /// the roles yard runs as jobs: any other has no state.
-pub fn one(
+pub(crate) fn one(
     store: &Store,
     roles: &[&str],
     jobs: &[&str],
@@ -91,7 +91,7 @@ const WEEK_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// usage beside the long session's recorded day, then each activation
 /// queued or ended in those days, newest first. `None` for a name not in `roles` and
 /// not the `owner` identity, whose jobs run outside any role (t-1211).
-pub fn activations(
+pub(crate) fn activations(
     store: &Store,
     roles: &[&str],
     name: &str,
@@ -251,12 +251,10 @@ fn decision(store: &Store, body: &str) -> Result<Value, StoreError> {
         };
         let decisions = store.decisions(TicketId(ticket))?;
         if let Some(found) = decisions.iter().find(|decision| decision.n == n) {
-            // debt: ratified_at is null until decisions store a ratification
-            // time (console API slice 6).
             return Ok(json!({
                 "id": found.name(),
                 "ratified_by": found.ratified_by,
-                "ratified_at": null,
+                "ratified_at": found.ratified_at.map(|at| at.0),
             }));
         }
     }

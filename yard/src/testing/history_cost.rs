@@ -93,13 +93,6 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
         "`Store::events` loads one ticket's whole history each tick"
     ),
     exception!(
-        TICK,
-        EndedJobs,
-        Steps,
-        "t-2436",
-        "five statements each scan every job"
-    ),
-    exception!(
         "/api/system",
         TicketEvents,
         Steps,
@@ -238,13 +231,6 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
         Steps,
         "t-2616",
         "refs::of calls tickets_filed_from, joining tickets to activations"
-    ),
-    exception!(
-        "/api/status",
-        EndedJobs,
-        Steps,
-        "t-2616",
-        "jobs_without_cost/jobs_at_zero scan historical jobs"
     ),
     exception!(
         "/api/sessions/{run}/events",

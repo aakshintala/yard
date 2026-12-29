@@ -11,10 +11,10 @@ pub const PARK_MOVED: &str = "park.moved";
 /// How often parks with `reason` were moved from `from` to `to`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParkMoves {
-    pub reason: String,
-    pub from: String,
-    pub to: String,
-    pub moves: u32,
+    pub(crate) reason: String,
+    pub(crate) from: String,
+    pub(crate) to: String,
+    pub(crate) moves: u32,
 }
 
 /// Whether the record shows the ticket's branch pushed: a push step's
@@ -29,7 +29,7 @@ impl Store {
     /// `park_moves[]` of `GET /api/rounds` (parks.md section 5): the
     /// `park.moved` records since `since`, counted per reason of the park
     /// they moved and per pair of roles, most moves first.
-    pub fn park_moves(&self, since: Timestamp) -> Result<Vec<ParkMoves>, StoreError> {
+    pub(crate) fn park_moves(&self, since: Timestamp) -> Result<Vec<ParkMoves>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT DISTINCT ticket_id FROM events WHERE name = ?1 AND at >= ?2")?;
@@ -197,7 +197,7 @@ impl Store {
     /// transaction, with no post (console-api.md, What `yardd` posts).
     /// Work the record does not show saved is never given up:
     /// [`LaneMove::NoSave`], and nothing is written.
-    pub fn move_after_lane_wait(
+    pub(crate) fn move_after_lane_wait(
         &self,
         ticket: TicketId,
         from: &str,
@@ -209,7 +209,11 @@ impl Store {
     /// Whether [`Store::move_after_lane_wait`] would give no work up for
     /// `ticket`: [`LaneMove::Ready`], or [`LaneMove::NoSave`]. Writes nothing,
     /// so the dispatcher can say why a ticket stays before any host is chosen.
-    pub fn lane_move_saved(&self, ticket: TicketId, from: &str) -> Result<LaneMove, StoreError> {
+    pub(crate) fn lane_move_saved(
+        &self,
+        ticket: TicketId,
+        from: &str,
+    ) -> Result<LaneMove, StoreError> {
         let mover = Mover::LaneWait { dry: true };
         self.move_ticket(ticket, from, "", YARDD, mover)
     }
