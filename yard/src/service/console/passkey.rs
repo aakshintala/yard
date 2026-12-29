@@ -222,6 +222,14 @@ pub(super) struct Admitted {
 }
 
 impl Admitted {
+    /// Read the admitting session's credential inside the write transaction.
+    pub(super) fn credential(&self, store: &Store) -> Result<i64, Refusal> {
+        Ok(store
+            .session(&self.session_hash)?
+            .ok_or_else(|| sign_in("sign in with your passkey"))?
+            .credential)
+    }
+
     pub(crate) fn signed(&self) -> bool {
         matches!(self.one_use, Some(OneUse::Signed(_)))
     }
@@ -283,6 +291,16 @@ fn new_session_value() -> Result<String, Refusal> {
     })?;
     Ok(base64url(&bytes))
 }
+
+/// Fixed passkey write routes, without their `/auth/` prefix.
+pub(super) const AUTH_ROUTES: [&str; 6] = [
+    "enrol/options",
+    "enrol",
+    "login/options",
+    "login",
+    "logout",
+    "challenge",
+];
 
 impl Console {
     fn webauthn(&self) -> Option<Webauthn> {
@@ -612,15 +630,7 @@ impl Console {
         if route == "origin" {
             return self.origin(request.method);
         }
-        const ROUTES: [&str; 6] = [
-            "enrol/options",
-            "enrol",
-            "login/options",
-            "login",
-            "logout",
-            "challenge",
-        ];
-        if !ROUTES.contains(&route) {
+        if !AUTH_ROUTES.contains(&route) {
             return Answer::error(404, true);
         }
         if request.method != "POST" {
