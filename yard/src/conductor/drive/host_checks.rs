@@ -39,6 +39,12 @@ pub trait OtherHosts {
         Ok(false)
     }
 
+    /// Keeps any ticket from being noted to move while the guard lives, so
+    /// that what [`Self::yields`] said still holds when a job is reserved.
+    fn hold_notes(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        None
+    }
+
     /// Whether `host` is in the fleet, connected or not.
     fn in_fleet(&self, _host: &str) -> bool {
         true
@@ -210,7 +216,8 @@ impl Conductor<'_> {
                     config: self.settings().config(),
                     fresh: None,
                     hosts: None,
-                    others: None,
+                    // Its job start asks again whether the ticket is to move.
+                    others: self.others,
                     retake: None,
                 };
                 ran = Some(there.host_check_there(ticket, run, step, check, pushed));

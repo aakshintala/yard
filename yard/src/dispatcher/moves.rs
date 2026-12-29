@@ -83,6 +83,8 @@ impl Dispatcher {
                 };
                 if busy {
                     noted.insert(id);
+                    let _noting = self.shared.noting.lock();
+                    let _noting = _noting.unwrap_or_else(std::sync::PoisonError::into_inner);
                     self.shared.lock().yielding.insert(id);
                 } else {
                     self.move_to(&ticket, from, to, MoveWhy::OwnWork, plan);

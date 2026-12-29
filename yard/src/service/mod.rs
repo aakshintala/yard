@@ -96,6 +96,10 @@ pub struct Shared {
     /// Held across one admission's store reads, so admissions do not race
     /// each other while `state` stays free for everyone else.
     admission: Mutex<()>,
+    /// Held while a pass asks whether its ticket is to move and reserves the
+    /// next job, and while the dispatcher notes a ticket, so no note lands
+    /// between the two.
+    pub(crate) noting: Mutex<()>,
     /// Which account each role runs in, held still: read from choosing the
     /// config a session or plain helper starts under until its job is
     /// recorded running, written by a reload from its look for running work
@@ -501,6 +505,7 @@ impl Shared {
             milestones_told: Default::default(),
             state: Mutex::new(State::default()),
             admission: Mutex::new(()),
+            noting: Mutex::new(()),
             accounts: RwLock::new(()),
             #[cfg(test)]
             accounts_waiting: Mutex::new(None),

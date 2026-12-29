@@ -3,6 +3,7 @@
 
 use crate::hermetic;
 
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,7 +20,20 @@ use yard::types::{TicketId, Tier, Timestamp};
 
 const REPO: &str = "example/widgets";
 
-struct Yielding;
+/// Says the ticket is to move from its `from`th ask on.
+struct Yielding {
+    from: u32,
+    asked: Cell<u32>,
+}
+
+impl Yielding {
+    fn from(from: u32) -> Yielding {
+        Yielding {
+            from,
+            asked: Cell::new(0),
+        }
+    }
+}
 
 impl OtherHosts for Yielding {
     fn on_host(
@@ -32,14 +46,26 @@ impl OtherHosts for Yielding {
     }
 
     fn yields(&self, _ticket: TicketId) -> Result<bool, StoreError> {
-        Ok(true)
+        self.asked.set(self.asked.get() + 1);
+        Ok(self.asked.get() >= self.from)
     }
 }
 
 #[test]
 fn a_yielding_ticket_starts_no_job() {
+    starts_no_job(1);
+}
+
+/// The note lands after the pass first asked, while it made up the job.
+#[test]
+fn a_ticket_noted_while_its_job_is_made_up_starts_none() {
+    starts_no_job(2);
+}
+
+fn starts_no_job(from: u32) {
+    let yielding = Yielding::from(from);
     let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
-    let passes = hermetic::temp_path("yielding");
+    let passes = hermetic::temp_path(&format!("yielding-{from}"));
     let _ = std::fs::remove_dir_all(&passes);
     let store = Store::in_memory(clock).unwrap();
     let ticket = store
@@ -59,7 +85,7 @@ fn a_yielding_ticket_starts_no_job() {
     let conductor = Conductor {
         fresh: None,
         hosts: None,
-        others: Some(&Yielding),
+        others: Some(&yielding),
         store: &store,
         code_host: &github,
         jobs: &jobs,

@@ -232,6 +232,11 @@ impl crate::conductor::OtherHosts for Others<'_> {
         Ok(matches!(saved, crate::store::LaneMove::Ready))
     }
 
+    fn hold_notes(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        let noting = self.shared.noting.lock();
+        Some(noting.unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
     fn in_fleet(&self, host: &str) -> bool {
         self.config.hosts.contains_key(host)
     }
