@@ -719,6 +719,11 @@ mod tests {
         assert!(!one_select("SELECT 1; SELECT 2"));
     }
     #[test]
+    fn query_comments_do_not_change_statement_boundaries() {
+        assert!(one_select("SELECT 1 -- don't"));
+        assert!(!one_select("SELECT 1 -- '\n; SELECT 2 -- '"));
+    }
+    #[test]
     fn limits_and_unknown_properties() {
         assert!(parse(br#"{"v":1,"title":"x","parts":[],"extra":1}"#).is_err());
         assert!(parse(br#"{"v":1,"title":"x","parts":[{"type":"bar_chart","id":"x","bars":[],"from":{"query":"q","name":"n","value":"v"}}]}"#).is_err());
