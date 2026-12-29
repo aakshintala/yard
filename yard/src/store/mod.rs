@@ -262,8 +262,9 @@ pub(crate) use builds::{Pair, RepoHostBuilds};
 pub(crate) use claims::blocker_allows_pass;
 pub use claims::{Claim, Held, MergeLockKeeper};
 pub use commitments::{
-    CiEnd, Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
-    days_from_civil, format_at, format_stamp, parse_at, parse_day, parse_stamp, stamp_before,
+    CiEnd, Commitment, CommitmentState, Counts, ReleaseTarget, ReleaseWait, TEXT_MAX_BYTES,
+    TRIGGER_FORMS, Trigger, YARDD, age_words, days_from_civil, format_at, format_stamp, parse_at,
+    parse_day, parse_stamp, stamp_before,
 };
 #[cfg(test)]
 pub(crate) use conditions::WaitStat;
