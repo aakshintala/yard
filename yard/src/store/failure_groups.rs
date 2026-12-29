@@ -85,17 +85,17 @@ impl Store {
     /// Returns the posts written. No head is known to hold a flake fix:
     /// [`Store::group_failures_with`] asks git.
     pub fn group_failures(&self, repo: &str, window_ms: i64) -> Result<Vec<Post>, StoreError> {
-        self.group_failures_with(repo, window_ms, &|_, _, _| false)
+        self.group_failures_with(repo, window_ms, &|_, _| false)
     }
 
-    /// Alerts as described above. `holds(ticket, fix, head)` says whether
-    /// `head` of `ticket` holds the commit `fix`; it is asked only of a
+    /// Alerts as described above. `holds(fix, head)` says whether
+    /// `head` holds the commit `fix`; it is asked only of a
     /// failure older than the merge of the test's closed flake ticket.
     pub fn group_failures_with(
         &self,
         repo: &str,
         window_ms: i64,
-        holds: &dyn Fn(TicketId, &CommitSha, &CommitSha) -> bool,
+        holds: &dyn Fn(&CommitSha, &CommitSha) -> bool,
     ) -> Result<Vec<Post>, StoreError> {
         let since = Timestamp(self.now().0 - window_ms);
         let mut posts = Vec::new();
@@ -114,10 +114,7 @@ impl Store {
                     .iter()
                     .filter(|seen| {
                         seen.at >= merged
-                            || seen
-                                .head
-                                .as_ref()
-                                .is_some_and(|head| holds(seen.ticket, &fix, head))
+                            || seen.head.as_ref().is_some_and(|head| holds(&fix, head))
                     })
                     .map(|seen| seen.ticket)
                     .collect();
@@ -162,18 +159,26 @@ impl Store {
         Ok(tests)
     }
 
-    /// The fix commit of `test`'s flake ticket and when its merge was
-    /// recorded, when that ticket is closed.
+    /// The fix commit of a closed flake ticket of `test` and when its merge
+    /// was recorded, the latest merge of them. An open ticket beside it does
+    /// not hide it.
     fn closed_flake_fix(
         &self,
         repo: &str,
         test: &str,
     ) -> Result<Option<(CommitSha, Timestamp)>, StoreError> {
-        let Some((ticket, fix, merged)) = self.merged_fix_at(repo, test)? else {
-            return Ok(None);
-        };
-        let closed = self.ticket(ticket)?.state == TicketState::Closed;
-        Ok(closed.then_some((fix, merged)))
+        let mut latest: Option<(CommitSha, Timestamp)> = None;
+        for ticket in self.flake_tickets_in(repo, test)? {
+            if self.ticket(ticket)?.state != TicketState::Closed {
+                continue;
+            }
+            if let Some((fix, merged)) = self.merged_fix_of(ticket, test)?
+                && latest.as_ref().is_none_or(|(_, at)| merged > *at)
+            {
+                latest = Some((fix, merged));
+            }
+        }
+        Ok(latest)
     }
 
     /// Each test that failed on a ticket of `repo` since `since`, with its
@@ -475,11 +480,28 @@ mod tests {
             .unwrap();
         store.close(flake).unwrap();
         let holds =
-            |_, fix: &CommitSha, head: &CommitSha| fix.0 == "fix" && head.0.starts_with("with-");
+            |fix: &CommitSha, head: &CommitSha| fix.0 == "fix" && head.0.starts_with("with-");
         let posts = store
             .group_failures_with(REPO, 24 * HOUR_MS, &holds)
             .unwrap();
         assert_eq!(posts.len(), 1, "{posts:?}");
+    }
+
+    #[test]
+    fn an_open_flake_ticket_does_not_hide_the_closed_fix() {
+        let (store, clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        let fixed = ticket(&store, "Flaky test: t::flaky", &[]).id;
+        seen(&store, a, "t::flaky");
+        seen(&store, b, "t::flaky");
+        clock.advance(Duration::from_secs(60));
+        let merged = json!({"pr": 1, "commit": "fix"});
+        store.append_event(fixed, "merge.done", &merged).unwrap();
+        store.close(fixed).unwrap();
+        ticket(&store, "Flaky test: t::flaky", &[]);
+        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+        assert!(posts.is_empty(), "{posts:?}");
     }
 
     #[test]

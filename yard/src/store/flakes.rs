@@ -68,20 +68,21 @@ impl Store {
         repo: &str,
         test: &str,
     ) -> Result<Option<(TicketId, CommitSha)>, StoreError> {
-        Ok(self
-            .merged_fix_at(repo, test)?
-            .map(|(ticket, commit, _)| (ticket, commit)))
-    }
-
-    /// [`Store::merged_fix`], with when its merge was recorded.
-    pub(super) fn merged_fix_at(
-        &self,
-        repo: &str,
-        test: &str,
-    ) -> Result<Option<(TicketId, CommitSha, Timestamp)>, StoreError> {
         let Some(ticket) = self.flake_ticket_in(repo, test)? else {
             return Ok(None);
         };
+        Ok(self
+            .merged_fix_of(ticket, test)?
+            .map(|(commit, _)| (ticket, commit)))
+    }
+
+    /// The merged fix `ticket` holds for `test`, with when its merge was
+    /// recorded.
+    pub(super) fn merged_fix_of(
+        &self,
+        ticket: TicketId,
+        test: &str,
+    ) -> Result<Option<(CommitSha, Timestamp)>, StoreError> {
         if self.filed_as_host(ticket, test)? {
             return Ok(None);
         }
@@ -110,7 +111,7 @@ impl Store {
         });
         Ok(merged.and_then(|event| {
             let commit = event.payload.get("commit").and_then(Value::as_str)?;
-            Some((ticket, CommitSha(commit.to_string()), event.at))
+            Some((CommitSha(commit.to_string()), event.at))
         }))
     }
 

@@ -30,11 +30,11 @@ impl Dispatcher {
                 .unwrap_or(i64::MAX / 3_600_000)
                 .saturating_mul(3_600_000);
             // An answer git cannot give leaves the older failure uncounted.
-            let holds = |ticket, fix: &CommitSha, head: &CommitSha| {
+            let holds = |fix: &CommitSha, head: &CommitSha| {
                 self.lanes
-                    .head_holds(ticket, fix, head)
+                    .head_holds(name, fix, head)
                     .unwrap_or_else(|error| {
-                        eprintln!("yardd: asking whether {head} of {ticket} holds {fix}: {error}");
+                        eprintln!("yardd: asking whether {head} of {name} holds {fix}: {error}");
                         false
                     })
             };

@@ -591,20 +591,12 @@ impl Lanes for LiveLanes {
 
     fn head_holds(
         &self,
-        ticket: TicketId,
+        repo: &str,
         commit: &crate::types::CommitSha,
         head: &crate::types::CommitSha,
     ) -> Result<bool, ConductorError> {
-        let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?;
-        let repo = store.ticket(ticket)?.repo;
-        let events = crate::conductor::event_read::lenient(&store.history(ticket)?);
-        let Some(worktree) = crate::conductor::Facts::fold(&events).worktree else {
-            return Ok(false);
-        };
-        let live = live_ports(&self.config.get(), &self.yard, Some(&repo), &self.tokens)?;
-        let host = ticket_host(&store, &self.config.get(), ticket)?;
-        let git = self.git(&host, live.git)?;
-        Ok(git.is_ancestor(&worktree, commit, head)?)
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.git.clone_holds(repo, commit, head)?)
     }
 
     fn delete_closed(&self, ticket: TicketId) -> Result<(), ConductorError> {
