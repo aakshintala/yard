@@ -1166,6 +1166,10 @@ mod tests {
                 "SELECT count(*) FROM (SELECT * FROM (SELECT t.id one FROM tickets t))
                      WHERE one = 't-#'",
                 "SELECT count(*) FROM (SELECT id AS wanted FROM tickets WHERE wanted = 't-#')",
+                "SELECT count(*) FROM ((SELECT id FROM tickets)) WHERE id = 't-#'",
+                "SELECT count(*) FROM (tickets) WHERE id = 't-#'",
+                "SELECT count(*) FROM jobs JOIN ((SELECT id FROM tickets)) AS chosen ON chosen.id = 't-#' WHERE key = 't-#'",
+                "SELECT count(*) FROM (SELECT key AS ticket, count(*) FROM jobs GROUP BY key HAVING ticket = 't-#')",
                 "SELECT count(*) FROM (SELECT ticket_id FROM events WHERE name = 'probe')
                      WHERE ticket_id = 't-#'",
                 // Text is compared as written.

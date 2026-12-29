@@ -265,10 +265,33 @@ fn parse(sql: &str) -> Parsed {
         let mut at = i + 1;
         loop {
             let (mut name, source) = if tokens.get(at).is_some_and(|t| t.is("(")) {
-                let body = inside[at];
                 let Some(close) = closes[at] else { break };
+                let mut inner = at + 1;
+                let mut end = close;
+                while tokens.get(inner).is_some_and(|t| t.is("(")) && closes[inner] == Some(end - 1)
+                {
+                    end -= 1;
+                    inner += 1;
+                }
+                let source = if inner + 1 == end {
+                    match word(inner) {
+                        Some(table) => match ctes.iter().find(|(name, ..)| *name == table.text) {
+                            Some((_, body, columns)) => Source::Query(*body, columns.clone()),
+                            None => Source::Table(table.text.clone()),
+                        },
+                        None => Source::Query(inside[at], Vec::new()),
+                    }
+                } else {
+                    // `inner` starts the SELECT in its own scope, even when
+                    // more parentheses enclose it than the FROM requires.
+                    Source::Query(scope_of[inner], Vec::new())
+                };
                 at = close + 1;
-                (String::new(), Source::Query(body, Vec::new()))
+                let name = match &source {
+                    Source::Table(table) => table.clone(),
+                    Source::Query(..) => String::new(),
+                };
+                (name, source)
             } else {
                 let Some(mut table) = word(at) else { break };
                 if tokens.get(at + 1).is_some_and(|t| t.is(".")) {
@@ -508,6 +531,20 @@ impl Parsed {
                 .collect();
             if !tables.is_empty() {
                 let is_id = name == "id" && tables.contains(&"tickets");
+                // `jobs.ticket` is a query-only fallback, not a stored
+                // column. SQLite resolves a SELECT alias first when the
+                // original jobs table has no column of that name.
+                if qualifier.is_none()
+                    && name == "ticket"
+                    && tables.iter().all(|t| *t == "jobs")
+                    && let Some((_, (from, to))) =
+                        self.selected(scope).into_iter().find(|(n, (from, to))| {
+                            *n == Some(name)
+                                && !self.column(*from, *to).is_some_and(|at| self.is(at, name))
+                        })
+                {
+                    return self.holds(scope, from, to, depth + 1);
+                }
                 if is_id || COLUMNS.contains(&name) {
                     return Some(Holds::TicketId);
                 }
