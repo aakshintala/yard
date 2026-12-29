@@ -1,6 +1,6 @@
 # Pages: charts, tables and screens a role describes
 
-Status: approved 2026-12-26; step 1 in build. Nothing here is in the app. It replaces the version of 25 December, in which pages were scripts.
+Status: approved 2026-12-26; step 1 in build. Nothing here can be reached in the app. It replaces the version of 25 December, in which pages were scripts.
 
 A **page** is one JSON file of parts and figures. It holds no code and no formulas. The app draws it with Rune's own parts, and the app does the searching, sorting, filtering, folding and layout. A page can sit in a message, or have its own place in the app and show live figures. The first live page is the spend dashboard.
 
@@ -66,6 +66,10 @@ A page names its queries, and a part says which query and columns fill it. A que
 
 The tests used figures written into the file. Filling parts from queries has not been tried yet, so step 1 tries it first.
 
+## Filling a checked page
+
+`yard page fill <file> [--out <path>]` checks first, then evaluates named queries with the caller's query rights and views. It returns filled JSON without storing the page, with `filled_at` in epoch milliseconds and an `errors` map for failed queries. Each part fed by a failed query, missing column, missing stat row, wrong type or excessive figure count carries an error instead of its figures; other parts still fill. Empty charts, tables and timelines are valid, and NULL is an empty table cell but an error in a chart. The command succeeds even when individual parts fail. A query has one second and 500 rows; exceeding 500 rows fails it. All results together are limited to 512 KiB. The short `briefs/pages.md` guide ships with yard but is not added to role briefs.
+
 ## HTML with live figures
 
 Today `yardd` shows a role's HTML in a sealed frame that can fetch nothing except code, styles and fonts from a few listed hosts. That stays. For live figures the page around the frame, which is `yardd`'s own, fetches the named queries and hands the results in.
@@ -92,6 +96,12 @@ A configured role. A lane may not: it reads text from repositories, and what it 
 - One setting turns all pages off and leaves the text.
 
 A role gets a short guide, `briefs/pages.md`, with worked examples.
+
+## What the app checks and draws so far
+
+The app checks a filled page by the rules under "Version 1 format and validation", repeated in `app/src/client/page.rs` because the app shares no crate with `yardd`. Unlike `yard page check`, it takes what filling adds: `filled_at`, `errors`, a part's `error` in place of its figures, and empty charts and timelines. A page that was never filled is taken too, and each part that waits for a query says so. A filled page that still holds a query or `from` where a figure belongs is refused.
+
+Heading, text, note, Markdown, code, fold, diff, big numbers, timeline and both charts draw in the app's theme. Rune's charts hold figures as 32-bit numbers, too coarse for a time, so a chart writes each figure from the page's own number; one whose figures read differently but are the same in 32 bits shows an error instead. Bars lie flat under 500 points wide, numbers wrap onto more rows and a diff wraps its lines. A table or diagram shows that it is not drawn yet, and a link opens nothing until the app can show its address and ask. No screen shows a page yet.
 
 ## What the tests showed
 
@@ -132,6 +142,6 @@ Storing pages changes the store, so a second role agrees to that step before it 
 
 ## Version 1 format and validation
 
-The format uses the part properties in the tested page guide, except that cards are not page parts. A page has version `v: 1`, a title, an optional note, optional named queries, and parts. Each query is one SELECT. Stats values may be strings, numbers or query-and-column references. Bar charts, line charts, tables and timelines may instead name a query and its result columns in `from`; figures and `from` cannot appear together. Formats are money (US dollars), number, percent (0–100), duration (milliseconds), and time (epoch milliseconds). No formulas are supported. Unknown keys are refused.
+The format uses the part properties in the tested page guide, except that cards are not page parts. A page has version `v: 1`, a title, an optional note, optional named queries, and parts. Each query is one SELECT. SQL line and block comments do not introduce quotes or statement separators; a trailing comment after the SELECT's semicolon is allowed. Stats values may be strings, numbers or query-and-column references. Bar charts, line charts, tables and timelines may instead name a query and its result columns in `from`; figures and `from` cannot appear together. Formats are money (US dollars), number, percent (0–100), duration (milliseconds), and time (epoch milliseconds). No formulas are supported. Unknown keys are refused.
 
 Limits: 512 KiB per file, 256 parts, eight levels of parts, ten queries, 2,000 table rows, 16 table columns, 64 chart points, eight chart series, eight stats, 40 timeline items, 12 graph nodes, 18 graph edges, and 16 KiB per string. Numbers must be finite; graph edge endpoints must name nodes, and positions are forbidden. A query reference must name a declared query. Validation does not run queries. `yard page check <file>` sends the file to yardd for this validation and returns its plain-text form, naming each query that feeds a part rather than evaluating it. Invalid input is refused with locations and reasons. Configured roles, the owner and admin may check; a lane may not. These limits supersede the earlier prototype guide's limits.

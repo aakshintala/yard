@@ -97,6 +97,7 @@ mod park;
 mod roles;
 mod stats;
 mod stop;
+mod thread_costs;
 mod thread_export;
 mod ticket_args;
 mod tickets;
@@ -805,6 +806,13 @@ fn run_remote(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
 /// caller: yardd is told no path.
 fn written(command: &Command, output: Output) -> Result<Output, CliError> {
     match command {
+        Command::Page {
+            command: PageCommand::Fill { out: Some(out), .. },
+        } => {
+            std::fs::write(out, &output.text)
+                .map_err(|error| CliError::Usage(format!("{}: {error}", out.display())))?;
+            Ok(output)
+        }
         Command::Park {
             command: ParkCommand::Bundle { out, .. },
         } => write_bundle(output, out),
@@ -1051,7 +1059,7 @@ fn request_with_input(command: &Command, input: &mut dyn Read) -> Result<Request
     let mut command = command.clone();
     let mut stdin = String::new();
     if let Command::Page {
-        command: PageCommand::Check { file },
+        command: PageCommand::Check { file } | PageCommand::Fill { file, .. },
     } = &mut command
     {
         let mut bytes = Vec::new();
@@ -1066,6 +1074,12 @@ fn request_with_input(command: &Command, input: &mut dyn Read) -> Result<Request
         stdin = String::from_utf8(bytes)
             .map_err(|e| CliError::Usage(format!("$: invalid UTF-8: {e}")))?;
         *file = PathBuf::from("-");
+    }
+    if let Command::Page {
+        command: PageCommand::Fill { out, .. },
+    } = &mut command
+    {
+        *out = None;
     }
     // A park directory's files go as JSON `[[name, text], ...]`.
     if let Command::Import {
@@ -1299,11 +1313,12 @@ pub(crate) fn share_read(
     store: &Store,
     config: &Config,
     shares: Shares,
+    shared: Option<&crate::service::Shared>,
 ) -> Result<Output, CliError> {
     match command {
         Command::Ticket {
             command: TicketCommand::Ready,
-        } => tickets::ready_shared(store, config, shares),
+        } => tickets::ready_shared(store, config, shares, shared),
         Command::Milestone {
             command: MilestoneCommand::List { repo, all },
         } => milestones_shared(store, repo.as_deref(), &shares, *all),

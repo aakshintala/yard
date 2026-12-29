@@ -310,6 +310,11 @@ pub struct State {
     /// launch, before it admits. Memory only.
     #[serde(skip)]
     pub(crate) lane_wanted: BTreeSet<(String, String)>,
+    /// The repos with a ticket ready to start, which `started_limit` keeps
+    /// their minimum places for (order.md section 3). Set with `lane_wanted`.
+    /// Memory only.
+    #[serde(skip)]
+    pub(crate) place_wanted: BTreeSet<String>,
     /// The `NoModel` wait each ticket's last pass ended in, so it is told to
     /// the operator once, not on every pass.
     #[serde(skip)]
@@ -1078,6 +1083,17 @@ pub trait Lanes: Send + Sync {
             port: "git",
             message: format!("this yardd has no git, so cannot read {ticket}'s commits"),
         }))
+    }
+
+    /// Whether `head` holds `commit` in its history, asked of the service
+    /// host's clone of `repo`. Lanes with no git know of none.
+    fn head_holds(
+        &self,
+        _repo: &str,
+        _commit: &crate::types::CommitSha,
+        _head: &crate::types::CommitSha,
+    ) -> Result<bool, ConductorError> {
+        Ok(false)
     }
 
     /// Delete the ref a close saved the ticket's work to, through the git of

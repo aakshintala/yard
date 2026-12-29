@@ -207,6 +207,7 @@ fn session_env(spec: &Spec) -> Vec<String> {
         "YARD_TOKEN",
         "YARD_WORKTREE",
         "YARD_SLOT_WAITS",
+        "YARD_SLOT_JOB_FILE",
     ]
     .iter()
     .filter_map(|name| spec.env.iter().rev().find(|(k, _)| k == name))
@@ -690,9 +691,23 @@ impl FiberState {
                 rec.requested
                     && rec.command.as_deref().is_some_and(|command| {
                         let mut words = command.lines().next().unwrap_or("").split_whitespace();
-                        let Some(program) = words.next() else {
+                        let Some(mut program) = words.next() else {
                             return false;
                         };
+                        if program.rsplit('/').next() == Some("env") {
+                            while let Some(word) = words.next() {
+                                if word == "-u" {
+                                    if words.next().is_none() {
+                                        return false;
+                                    }
+                                } else if word.contains('=') {
+                                    continue;
+                                } else {
+                                    program = word;
+                                    break;
+                                }
+                            }
+                        }
                         let program = program.trim_matches(['\'', '"']);
                         program.rsplit('/').next() == Some("yard")
                             && words.next() == Some("job")
@@ -1364,6 +1379,14 @@ mod tests {
         assert_eq!(
             actual.denied_ending,
             Some((command.into(), "not authorized".into()))
+        );
+        let prefixed = format!(
+            "env -u YARD_CONFIG -u YARD_TOKEN YARD_URL=address YARD_TOKEN_FILE=file {command}"
+        );
+        let resumed = fold(&[call("a", &prefixed), deny("a")]);
+        assert_eq!(
+            resumed.denied_ending(),
+            Some((prefixed, "not authorized".into()))
         );
         let other = fold(&[call("a", "git status"), deny("a")]);
         assert_eq!(other.denied_ending(), None);

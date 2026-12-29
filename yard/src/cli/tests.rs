@@ -24,6 +24,7 @@ mod cards;
 mod charter;
 mod commands;
 mod commitment_waits;
+mod count_commitments;
 mod decisions;
 mod entry;
 mod environment_evidence;

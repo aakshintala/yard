@@ -7,9 +7,24 @@ use super::*;
 fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_check() {
     let setup = Setup::new("repair");
     let log = setup.root.join("state/t-3-check-1-1/stdout");
-    fs::create_dir_all(log.parent().unwrap()).unwrap();
     let lines: Vec<String> = (1..=250).map(|n| format!("line {n}")).collect();
-    fs::write(&log, lines.join("\n")).unwrap();
+    let key = "ghs_abcdefghijklmnopqrstuvwxyz1234567890";
+    let mut config = setup.config();
+    config.check = format!(
+        "printf '%s\\n' '{}'; printf 'example FAILED: ghs_'; printf 'abcdefghijklmnopqrstuvwxyz1234567890\\n'; exit 1",
+        lines.join("\n")
+    );
+    let check_runner = LiveJobRunner::new(config);
+    let check = check_runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
+    assert_eq!(
+        check_runner.wait_for(&check, wait::bound()).unwrap(),
+        Some(JobState::Failed)
+    );
+    let saved = fs::read_to_string(&log).unwrap();
+    assert!(!saved.contains(key), "{saved}");
+    assert!(saved.contains("example FAILED"), "{saved}");
     let spec = JobSpec {
         models: None,
         head: None,
@@ -27,8 +42,22 @@ fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_ch
     let prompt = fs::read_to_string(setup.root.join("state/t-3-build-1-1/prompt.md")).unwrap();
     assert!(prompt.contains("## The local check failed"));
     assert!(prompt.contains("- `widgets::holds_three`\n"));
-    assert!(prompt.contains("line 51\n") && prompt.contains("line 250"));
-    assert!(!prompt.contains("line 50\n"));
+    assert!(prompt.contains("line 52\n") && prompt.contains("line 250"));
+    assert!(!prompt.contains("line 51\n"));
+    assert!(
+        prompt.contains("example FAILED: [secret removed]"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains(key), "{prompt}");
+    // Previously saved logs are protected on read without being rewritten.
+    fs::write(&log, format!("old example FAILED: {key}\n")).unwrap();
+    let old = runner.prepare(&spec).unwrap().prompt.unwrap();
+    assert!(
+        old.contains("old example FAILED: [secret removed]"),
+        "{old}"
+    );
+    assert!(!old.contains(key), "{old}");
+    assert!(fs::read_to_string(&log).unwrap().contains(key));
     assert!(prompt.contains(&format!("`{}`", log.display())));
     // The failure follows the ticket; the rules for repairing it are static
     // text before the ticket (t-1079).
@@ -152,7 +181,7 @@ fn a_repair_brief_for_a_timed_out_check_names_the_failed_and_the_still_running_t
 #[test]
 fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_files() {
     let setup = Setup::new("merge");
-    let spec = JobSpec {
+    let mut spec = JobSpec {
         models: None,
         head: None,
         token: None,
@@ -163,6 +192,7 @@ fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_file
         }),
         ..setup.spec(JobKind::Fix)
     };
+    spec.brief.push_str("\n\n## The pre-merge branch\n\nThe pre-merge head has not passed yard's check. No reviews are recorded since the last review reset.");
     let mut config = setup.config();
     let builder = config.models[&(JobKind::Build, Tier::Normal)].clone();
     config.models.insert((JobKind::Fix, Tier::Normal), builder);
@@ -177,6 +207,13 @@ fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_file
     assert!(prompt.contains("Main is at abc123."));
     assert!(prompt.contains("- `src/lib.rs`\n- `README.md`\n"));
     assert!(prompt.contains("## Ticket t-3\n"), "{prompt}");
+    assert!(prompt.contains("The pre-merge head has not passed yard's check."));
+    assert!(prompt.contains("No reviews are recorded since the last review reset."));
+    spec.brief = "## The pre-merge branch\n\nThe pre-merge head passed yard's check. Reviews are recorded since the last review reset; do not use the unfinished-work exception.".to_string();
+    let reviewed = runner.prepare(&spec).unwrap().prompt.unwrap();
+    assert!(reviewed.contains("The pre-merge head passed yard's check."));
+    assert!(reviewed.contains("do not use the unfinished-work exception."));
+    assert!(!reviewed.contains("The pre-merge head has not passed yard's check."));
     assert!(!prompt.contains("Fix review findings"));
     assert!(!prompt.contains("{{"));
 }

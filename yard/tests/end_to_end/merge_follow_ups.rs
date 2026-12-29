@@ -258,6 +258,74 @@ fn a_parked_multi_merge_repair_placed_at_check_checks_the_saved_head() {
 }
 
 #[test]
+fn a_placed_check_does_not_recover_a_resumed_merge_with_markers() {
+    use yard::ports::job_runner::{Blocked, BlockedKind};
+
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    world.jobs.script(
+        JobKind::Fix,
+        JobState::Failed,
+        JobOutput::Blocked(Blocked {
+            kind: BlockedKind::Denied,
+            text: "save refused".to_string(),
+            command: None,
+            cwd: None,
+            refused: None,
+            reading: None,
+        }),
+    );
+    world.git.fail_next_wip_saves(2);
+    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+    unpark(&world, ticket);
+    world.git.set_repair(FakeRepair::Markers);
+    // The later main is not known at judgment, so the repair parks with no
+    // merge commit and saves the multi-merge head, as the placement path needs.
+    let report = repair_then(&world, ticket, None, &|| {
+        world.git.set_parents("m2", &["c2", "main2"]);
+        world.git.set_head(sha("m2"));
+    });
+    let Outcome::Park(park) = report.outcome else {
+        panic!("{report:?}")
+    };
+    assert!(
+        park.seen.contains("the repair made no merge commit"),
+        "{park:?}"
+    );
+    let events = world.store.events(ticket).unwrap();
+    let started = events
+        .iter()
+        .rev()
+        .find(|event| event.name == "merge.repair_started")
+        .unwrap();
+    assert_eq!(started.payload["files"], serde_json::json!([]));
+    unpark(&world, ticket);
+    world
+        .store
+        .place_ticket(ticket, "check", "flywheel", "D-1-1", |_| Ok(()))
+        .unwrap();
+    world.git.set_merge_base(Some("main2"));
+    world.git.track_changes();
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot(&sha("c1"), CheckState::Pending),
+        )
+        .unwrap();
+    world.run(ticket);
+    let events = world.store.events(ticket).unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.name == "check.done" && event.payload["commit"] == "m2"),
+        "{events:#?}"
+    );
+    assert!(!world.git.pushed().contains(&sha("m2")));
+}
+
+#[test]
 fn a_parked_repair_placed_at_check_does_not_replace_a_newer_head() {
     let world = World::new();
     let ticket = conflicting_at_ci_wait(&world);
@@ -566,7 +634,7 @@ fn a_repair_that_died_after_the_renumber_commit_judges_the_jobs_head_and_renumbe
 // t-762, D-762-1: git refuses a merge of main for the worktree's own files.
 
 /// Runs `git` in `dir` and gives its output; a failure fails the test.
-fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+pub(super) fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
     let output = hermetic::command("git")
         .args(args)
         .current_dir(dir)
@@ -578,7 +646,7 @@ fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
 
 /// A bare remote whose main holds `app/Cargo.toml`, a clone of it where live
 /// git makes worktrees, and the ticket's worktree on a branch at main.
-fn real_worktree(root: &std::path::Path, ticket: TicketId) -> (LiveGit, Worktree) {
+pub(super) fn real_worktree(root: &std::path::Path, ticket: TicketId) -> (LiveGit, Worktree) {
     let _ = std::fs::remove_dir_all(root);
     std::fs::create_dir_all(root).unwrap();
     git_in(

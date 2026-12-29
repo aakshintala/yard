@@ -47,7 +47,7 @@ use serde_json::json;
 use crate::conductor::pipeline::NodeType;
 use crate::conductor::{
     ConductorError, Event, Facts, Outcome, ParkReason, ParkReport, Position, Report, Shape, Step,
-    Wait, place,
+    Wait, overlap_stands, place,
 };
 use crate::config::Config;
 use crate::gauges::Limit;
@@ -56,8 +56,8 @@ use crate::ports::github::{BaseCi, main_counted};
 use crate::ports::job_runner::JobKind;
 use crate::service::{Lanes, ServiceError, Shared, State, holder};
 use crate::store::{
-    BrakeSpend, Caps, EventRow, Reason, RepoSpends, Store, StoreError, Ticket, TicketKind,
-    TicketState, Waiting,
+    BrakeSpend, Caps, EventRow, OpenWait, Reason, RepoSpends, Store, StoreError, Ticket,
+    TicketKind, TicketState, Waiting,
 };
 use crate::types::{TicketId, Timestamp};
 
@@ -84,6 +84,7 @@ mod fix_first;
 mod github_usage;
 mod gone_close;
 mod hand_ci;
+mod host_label;
 mod hosts;
 mod kinds;
 mod launch;
@@ -91,6 +92,7 @@ mod main_fix;
 mod main_read;
 mod moves;
 mod own_samples;
+mod own_work;
 mod passes;
 mod progress;
 #[cfg(test)]
@@ -102,10 +104,12 @@ mod quarantine_read;
 mod reserve;
 mod serving;
 mod share;
+mod wip;
 pub(crate) use share::{Queue, Share, Shares};
 mod upkeep;
 mod urgent;
 mod watch;
+use admits::waits_at_merge;
 pub use admits::{
     HOST_LOST, LaneUse, admission, admit, forgotten, host_lanes, parked, placed, saved_given_up,
     stopped, takes_lane, unrooted_move,
@@ -127,65 +131,19 @@ pub(crate) use kinds::{KindRule, host_kind, kind_rule};
 pub(crate) use main_fix::{Filed, GREEN_LOOKBACK, MainRun, read_main_run, read_main_run_at};
 pub use passes::{Medians, brake, brake_noting, note_stop, park_here, park_stopped, pass};
 pub(crate) use passes::{admitted_row, take_lane_back, write_wait};
-use passes::{cut_name, stands_down, stop_jobs, sweep_conflict};
+use passes::{cut_name, end_merge_waits, stands_down, stop_jobs, sweep_conflict};
 #[cfg(test)]
 use passes::{median, no_model_notice};
 use reserve::held_from;
 pub(crate) use reserve::{reserve_use, reserves};
 
-/// Event names that stop a ticket until one of [`RELEASES`] follows.
-pub(crate) const STOPS: [&str; 2] = ["parked", SPEND_STOPPED];
-/// Event names that release a stop: an unpark, or a close request, which
-/// must run.
-pub(crate) const RELEASES: [&str; 2] = [UNPARKED, "close.requested"];
-/// Appended by `yardd`, not the conductor, when the spend brake stopped the
-/// ticket, at launch or before one of its jobs starts. `measure` is always
-/// `cost`. `cost_usd` is the ticket's cost and `median_cost_usd` the upper
-/// median cost of the merged tickets it was compared with: `median_of` is
-/// `tier` when those are the repo's merged tickets of the ticket's effective
-/// tier (named in `median_tier`), and `all` when they are all the repo's merged
-/// tickets (`median_tier` null); `median_sample` is how many there were. Both
-/// sides are counted the same way: each model job's recorded cost, estimated by
-/// the runner or not, and a started job with no cost (the job about to start,
-/// with no handle yet, is not counted) at the upper median cost of the repo's
-/// jobs of its step and the tier recorded on its row, else of its step across
-/// tiers, else $0. `estimated_jobs` counts the ticket's jobs counted at a
-/// median and `jobs_at_zero` those counted at $0. A cost of zero is a cost, so
-/// a median of $0 stops a ticket that spent anything. `estimated_share` is the
-/// part of `cost_usd` the runner itself estimated; a cost whose record does not
-/// say whether it was estimated counts as estimated. `tokens` and
-/// `median_tokens` are the reported counts, input plus output. Wall time is not
-/// spend. `note`, absent when none: when the brake stopped yardd's own CI fix
-/// round, `(was about to send a CI fix round for <checks>)`, which the console
-/// adds to the park's `seen` (t-847). The store call that appends it sets
-/// `for`, the taker, as for `parked`.
-pub(crate) const SPEND_STOPPED: &str = "spend.stopped";
-/// Appended by `yard unpark`: the ticket may run again.
-pub(crate) const UNPARKED: &str = "unparked";
-/// Appended by the Claim step under the claim, before the worktree is made,
-/// when the record does not already place the ticket there: `{host}`, the host
-/// the ticket runs on from then on. One with none runs on `[service] host`.
-pub(crate) const PLACED: &str = "placed";
-/// Appended by `yard ticket mark <id> host:<name>` on a placed ticket, in one
-/// transaction with the mark and the release of every claim on the ticket; or
-/// by `yardd` after a wait for a lane (`by: "yardd"`, `why: "lane_wait"`, no
-/// mark, and never with work given up: parks.md section 3, "Moved after a lane
-/// wait"). `{from, to, by, saved}`: `to` is the host it runs on from then on
-/// (parks.md section 3, "Moving a placed ticket"). `saved` is the commit of the
-/// `wip.saved` that follows the last job's end, `none` when no job of the
-/// ticket has ended, or, with `--from-branch`, what the record shows saved:
-/// `branch` when the branch was pushed, else the newest `wip.saved` commit,
-/// else `none`; a move that gave work up also carries `after_job`, the last job
-/// it gave up. Refused while a job of the ticket has not ended, on a
-/// `workflow_edit` park, and, without `--from-branch`, unless a `wip.saved`
-/// follows the last job's end. A parked ticket stays parked, and its topic gets
-/// "Moved from <from> to <to> by <by>". Like `park.moved`, an annotation.
-pub(crate) const PLACEMENT_MOVED: &str = "placement.moved";
-/// Appended by admission: `{host}` when an urgent ticket back from a
-/// build-slot wait took a lane on `host` over the cap, `{host: null}` when it
-/// next takes a lane without going over. The latest one says whose lane is
-/// the one over a host's cap, across a restart (order.md section 4).
-pub(crate) const LANE_OVER_CAP: &str = "lane.over_cap";
+pub(crate) use crate::ticket_state::values::LANE_OVER_CAP;
+pub(crate) use crate::values::constants::PLACED;
+pub(crate) use crate::values::constants::PLACEMENT_MOVED;
+pub(crate) use crate::values::constants::RELEASES;
+pub(crate) use crate::values::constants::SPEND_STOPPED;
+pub(crate) use crate::values::constants::STOPS;
+pub(crate) use crate::values::constants::UNPARKED;
 /// The brake needs this many merged tickets before a median means anything.
 pub(crate) const MIN_MERGED: usize = 3;
 
@@ -574,6 +532,10 @@ impl Dispatcher {
                 crate::memory::PASS_HISTORY_LIMIT_BYTES / (1024 * 1024)
             ));
         }
+        // Histories and the tick's other temporary allocations are gone.
+        // Worker-only traffic must give them back too, without waiting for
+        // a large console request to happen to trim the allocator.
+        crate::memory::trim_after_work();
         launched
     }
 
@@ -660,6 +622,8 @@ impl Dispatcher {
         self.sweep_check_worktrees();
         progress.step("closing tickets whose repo left the config");
         self.close_without_repos();
+        progress.step("marking tickets for their hosts");
+        self.mark_asked();
         progress.step("reading the wait conditions");
         if let Err(error) = self.release_idle_holders() {
             eprintln!("yardd: releasing idle condition holders: {error}");
@@ -724,6 +688,10 @@ impl Dispatcher {
             .alert_stale_parks(parks.stale_hours, parks.absent_minutes)
         {
             eprintln!("yardd: sending the owner the parks nobody acts on: {error}");
+        }
+        progress.step("pruning stale live roots");
+        if let Err(error) = self.store.prune_live_roots() {
+            eprintln!("yardd: pruning stale live roots: {error}");
         }
         progress.step("deleting old records");
         self.delete_old_saves(now);

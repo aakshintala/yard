@@ -12,6 +12,7 @@ impl Dispatcher {
             apply_caps(&self.store, &self.config, &self.shared, host)?;
         }
         apply_review_job_cap(&self.shared);
+        end_merge_waits(&self.store, &self.config, &self.shared)?;
         // Before placement: a moved ticket is placed on its new host and
         // starts there this tick.
         self.move_waited()?;
@@ -73,15 +74,33 @@ impl Dispatcher {
         let mut positions = BTreeMap::new();
         for (at, (id, host, key)) in ordered.into_iter().enumerate() {
             let ticket = self.store.ticket(id)?;
-            let old_slot_wait = self
-                .slot_wait_age(id, host.as_deref())?
-                .is_some_and(|age| age >= urgent::LONG_SLOT_WAIT);
-            let movable = key.share_may_move() && !closing.contains(&id) && !old_slot_wait;
+            let movable =
+                key.share_may_move() && !closing.contains(&id) && key.slot_wait_age.is_none();
             places.push(shares.place(&ticket, movable, at));
             hosts.insert(id, host);
             positions.insert(id, at);
         }
         let mut queue = Queue::new(places);
+        // Compare repos by lanes actually held, not by unrelated milestone
+        // positions. The count spans hosts; admission still chooses a host.
+        let mut held = Vec::new();
+        for host in self.config.hosts.keys() {
+            held.extend(self.store.held_by(&holder(host))?);
+        }
+        let mut counted: BTreeSet<TicketId> = admits::lanes_in_use(
+            &self.store,
+            &held,
+            &state.running,
+            &state.harness_resumed,
+            None,
+        )?
+        .taking
+        .into_iter()
+        .collect();
+        let mut repo_lanes: BTreeMap<String, usize> = BTreeMap::new();
+        for id in &counted {
+            *repo_lanes.entry(self.store.ticket(*id)?.repo).or_default() += 1;
+        }
         let mut medians = Medians::new();
         let mut launched = Vec::new();
         let mut unplaced = std::collections::BTreeMap::new();
@@ -171,7 +190,7 @@ impl Dispatcher {
             while let Some((id, mut host)) = candidates
                 .next()
                 .or_else(|| {
-                    let id = queue.pick(&shares.repos)?;
+                    let id = queue.pick_fair(&shares.repos, &repo_lanes)?;
                     Some((id, hosts.get(&id).cloned().flatten()))
                 })
                 .or_else(|| closes.next())
@@ -351,6 +370,14 @@ impl Dispatcher {
                 // stays current. A ticket in backoff keeps the row its pass
                 // wrote; one paused past its retry time waits on the pause.
                 if backing_off {
+                    if state.launch_paused(&ticket.repo) && !busy.contains(&id) {
+                        if let Some(on) = host.as_deref().or(pinned.as_deref()) {
+                            shared.slots(on).forget_job_waiter(id);
+                        }
+                        shared
+                            .slots(crate::store::REVIEW_WORKER)
+                            .forget_job_waiter(id);
+                    }
                     continue;
                 }
                 if state.launch_paused(&ticket.repo) {
@@ -452,6 +479,9 @@ impl Dispatcher {
                     // One released counts once its pass takes a lane back.
                     if !released.contains(&id) {
                         shares.take(id, &ticket.repo);
+                        if counted.insert(id) {
+                            *repo_lanes.entry(ticket.repo.clone()).or_default() += 1;
+                        }
                     }
                     // Let in with nothing holding it. The wait its last pass
                     // ended in is over: a ticket holding a lane has no row
@@ -633,60 +663,19 @@ impl Dispatcher {
         })
     }
 
-    /// Use the held host when present, otherwise the ticket's recorded
-    /// placement: an expired claim does not end its build-slot wait.
-    fn slot_wait_age(
-        &self,
-        id: TicketId,
-        host: Option<&str>,
-    ) -> Result<Option<Duration>, StoreError> {
-        let pinned = match host {
-            Some(_) => None,
-            None => pinned(&self.store.history(id)?, &self.config),
-        };
-        match host.or(pinned.as_deref()) {
-            Some(on) => urgent::wait_age(&self.store, &self.shared, id, on),
-            None => Ok(None),
-        }
-    }
-
     /// [`lane_keys`] over this dispatcher's store and config.
     pub(super) fn lane_order(
         &self,
         waiting: Vec<(TicketId, Option<String>)>,
         ready: &[(Ticket, crate::store::Effective)],
     ) -> Result<Vec<(TicketId, Option<String>, LaneKey)>, StoreError> {
-        let ordered = lane_keys(&self.store, &self.config, waiting, ready)?;
-        let mut aged = Vec::with_capacity(ordered.len());
-        for (id, host, key) in ordered {
-            let age = self
-                .slot_wait_age(id, host.as_deref())?
-                .filter(|age| *age >= urgent::LONG_SLOT_WAIT);
-            aged.push((id, host, key, age));
-        }
-        // Keep fixes and urgent work ahead, then try old slot waits from the
-        // longest wait. Within every other group retain the ordinary order.
-        aged.sort_by_key(|(_, _, key, age)| {
-            let group = if !key.not_fix || key.level == Some(crate::types::Priority::Urgent) {
-                0
-            } else if age.is_some() {
-                1
-            } else {
-                2
-            };
-            (
-                group,
-                if group == 1 {
-                    age.map(std::cmp::Reverse)
-                } else {
-                    None
-                },
-            )
-        });
-        Ok(aged
-            .into_iter()
-            .map(|(id, host, key, _)| (id, host, key))
-            .collect())
+        ordered_waiters(
+            &self.store,
+            &self.config,
+            Some(&self.shared),
+            waiting,
+            ready,
+        )
     }
 
     /// Start a pass over a ticket `admit` let in, on its own thread. When
@@ -728,6 +717,40 @@ impl Dispatcher {
     }
 }
 
+/// Lane order shared by dispatch and `ticket ready`, including old slot waits.
+pub(super) fn ordered_waiters(
+    store: &Store,
+    config: &Config,
+    shared: Option<&Shared>,
+    waiting: Vec<(TicketId, Option<String>)>,
+    ready: &[(Ticket, crate::store::Effective)],
+) -> Result<Vec<(TicketId, Option<String>, LaneKey)>, StoreError> {
+    let mut ordered = lane_keys(store, config, shared, waiting, ready)?;
+    ordered.sort_by_key(|(_, _, key)| wait_group(key, key.slot_wait_age));
+    Ok(ordered)
+}
+
+pub(super) fn wait_group(
+    key: &LaneKey,
+    age: Option<Duration>,
+) -> (u8, Option<std::cmp::Reverse<Duration>>) {
+    let group = if !key.not_fix || key.level == Some(crate::types::Priority::Urgent) {
+        0
+    } else if age.is_some() {
+        1
+    } else {
+        2
+    };
+    (
+        group,
+        if group == 1 {
+            age.map(std::cmp::Reverse)
+        } else {
+            None
+        },
+    )
+}
+
 /// `waiting`, the tickets that need a lane to start, in the order lanes
 /// go to them (worker.md section 6a): a red main's fix first, urgent
 /// tickets included (DECISION-t-863-1), then urgent; then by effective
@@ -744,6 +767,7 @@ impl Dispatcher {
 pub(super) fn lane_keys(
     store: &Store,
     config: &Config,
+    shared: Option<&Shared>,
     waiting: Vec<(TicketId, Option<String>)>,
     ready: &[(Ticket, crate::store::Effective)],
 ) -> Result<Vec<(TicketId, Option<String>, LaneKey)>, StoreError> {
@@ -753,9 +777,15 @@ pub(super) fn lane_keys(
     let mut keyed = Vec::new();
     for (at, (id, host)) in waiting.into_iter().enumerate() {
         let events = store.events(id)?;
-        let resumed = match pinned(&events, config) {
+        let placed = pinned(&events, config);
+        let resumed = match placed.as_ref() {
             Some(_) if stopped(&events).is_none() => Some(waited_since(&events)),
             _ => None,
+        };
+        let age = match host.as_deref().or(placed.as_deref()) {
+            Some(on) => urgent::wait_age(store, shared, id, on)?
+                .filter(|age| *age >= urgent::LONG_SLOT_WAIT),
+            None => None,
         };
         let level = effective.get(&id).copied();
         let urgent_at = ready
@@ -776,6 +806,7 @@ pub(super) fn lane_keys(
             milestone: milestones.get(&id).copied().unwrap_or(usize::MAX),
             marked: store.ticket(id)?.host_mark.is_some(),
             id,
+            slot_wait_age: age,
         };
         keyed.push((key, (id, host)));
     }

@@ -3,6 +3,7 @@
 //!
 //! Edit it for: A change to what `yard activation` prints or does.
 
+use super::thread_costs::thread_cost_lines;
 use super::*;
 
 /// One role's fresh-activation call-1 cache-write measurement.
@@ -328,7 +329,28 @@ pub(super) fn activation_command(
             call1_hours,
             quality,
             day,
+            threads,
         } => {
+            if day.is_some() && !quality && !threads {
+                return Err(CliError::Usage(
+                    "--day needs --quality or --threads".to_string(),
+                ));
+            }
+            if *threads && let Some(role) = role {
+                let to = match day {
+                    Some(day) => store.day_named(day).ok_or_else(|| {
+                        CliError::Usage(format!("--day {day} is not a date, YYYY-MM-DD"))
+                    })?,
+                    None => store.today(),
+                };
+                if *days == 0 {
+                    return Err(CliError::Usage("--days must be at least 1".to_string()));
+                }
+                let from = store.day_numbered(to.number - i64::from(*days - 1));
+                let report = store.thread_costs(role, &from.date(), &to.date())?;
+                let text = thread_cost_lines(&report);
+                return Output::new(report, text);
+            }
             let roles = match role {
                 Some(role) => vec![role.as_str()],
                 None => config.role_names(),

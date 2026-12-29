@@ -68,12 +68,18 @@ pub(crate) struct Queue {
     left: Vec<Place>,
     /// The ticket [`Queue::pick`] gave last, until it is let in.
     picked: Option<usize>,
+    /// The first place belonging to the picked ticket's repo.
+    place: usize,
 }
 
 impl Queue {
     /// `left` in the order with no share.
     pub(crate) fn new(left: Vec<Place>) -> Queue {
-        Queue { left, picked: None }
+        Queue {
+            left,
+            picked: None,
+            place: 0,
+        }
     }
 
     /// The next ticket to try. The one given before, unless [`Queue::let_in`]
@@ -87,13 +93,42 @@ impl Queue {
         self.picked.map(|index| self.left[index].id)
     }
 
-    /// The ticket last given takes the first place; the one that stood there
-    /// moves to where that ticket was.
+    /// Pick a repo with the fewest lanes, without passing a ticket protected
+    /// from reordering. Equal counts go to the lowest-id repo head.
+    pub(crate) fn pick_fair(
+        &mut self,
+        shares: &BTreeMap<String, Share>,
+        lanes: &BTreeMap<String, usize>,
+    ) -> Option<TicketId> {
+        if let Some(passed) = self.picked.take() {
+            self.left.remove(passed);
+        }
+        let first = self.left.first()?;
+        let at = if !first.movable {
+            0
+        } else {
+            let mut seen = BTreeSet::new();
+            self.left
+                .iter()
+                .take_while(|place| place.movable)
+                .enumerate()
+                .filter(|(_, place)| seen.insert(&place.repo))
+                .min_by_key(|(_, place)| (lanes.get(&place.repo).copied().unwrap_or(0), place.id))
+                .map(|(at, _)| at)?
+        };
+        self.place = at;
+        self.picked = next(&self.left[at..], shares).map(|index| at + index);
+        self.picked.map(|index| self.left[index].id)
+    }
+
+    /// The ticket last given takes its repo's first place; the one that stood
+    /// there moves to where that ticket was.
     pub(crate) fn let_in(&mut self) {
         if let Some(index) = self.picked.take() {
-            self.left.swap(0, index);
-            self.left.remove(0);
+            self.left.swap(self.place, index);
+            self.left.remove(self.place);
         }
+        self.place = 0;
     }
 }
 
@@ -183,21 +218,35 @@ impl Shares {
         store: &Store,
         config: &Config,
         ready: Vec<(Ticket, Effective)>,
+        shared: Option<&Shared>,
     ) -> Result<Vec<(Ticket, Effective)>, StoreError> {
-        if self.repos.is_empty() {
-            return Ok(ready);
-        }
         let closing: BTreeSet<TicketId> = store.close_requested()?.into_iter().collect();
         let waiting = ready.iter().map(|(ticket, _)| (ticket.id, None)).collect();
-        let movable: BTreeSet<TicketId> = launch::lane_keys(store, config, waiting, &ready)?
+        let keys: BTreeMap<TicketId, LaneKey> =
+            launch::lane_keys(store, config, shared, waiting, &ready)?
+                .into_iter()
+                .map(|(id, _, key)| (id, key))
+                .collect();
+        let mut ranked = Vec::with_capacity(ready.len());
+        for (ticket, _) in &ready {
+            let id = ticket.id;
+            let key = keys[&id];
+            let age = key.slot_wait_age;
+            ranked.push((ticket, key, age));
+        }
+        // Ready's ordinary order is already authoritative. Only promote
+        // long waiters; do not reorder the protected and ordinary groups.
+        ranked.sort_by_key(|(_, key, age)| launch::wait_group(key, *age));
+        let places = ranked
             .into_iter()
-            .filter(|(id, _, key)| key.share_may_move() && !closing.contains(id))
-            .map(|(id, _, _)| id)
-            .collect();
-        let places = ready
-            .iter()
             .enumerate()
-            .map(|(at, (ticket, _))| self.place(ticket, movable.contains(&ticket.id), at))
+            .map(|(at, (ticket, key, age))| {
+                self.place(
+                    ticket,
+                    key.share_may_move() && !closing.contains(&ticket.id) && age.is_none(),
+                    at,
+                )
+            })
             .collect();
         let mut queue = Queue::new(places);
         let mut by_id: BTreeMap<TicketId, (Ticket, Effective)> =

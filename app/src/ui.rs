@@ -98,6 +98,7 @@ pub(crate) mod card;
 pub(crate) mod cards;
 mod code;
 pub(crate) mod compose;
+mod conversation;
 mod destination_picker;
 mod dialog_surface;
 mod display_names;
@@ -113,12 +114,15 @@ pub(crate) mod mac;
 mod mac_box;
 pub(crate) mod mark;
 mod measure;
+mod model_pick;
 mod moved;
 mod nav;
 mod new_thread;
 mod notify;
 mod owner_cards;
-#[allow(dead_code)] // Store is connected to navigation in the next slice.
+// Nothing reachable draws a page yet.
+#[cfg_attr(not(test), allow(dead_code))]
+mod page;
 mod page_cache;
 mod pause;
 mod phone_box;
@@ -214,6 +218,8 @@ pub struct Device {
     pub(crate) unsaved: bool,
     /// iPhone's box: which is focused and whose + menu is open (`phone_box`). Set when drawn.
     pub(crate) boxed: phone_box::Focus,
+    /// The box whose model menu is open.
+    pub(crate) picking: Option<attach::Target>,
     /// The app's own text size, in percent of the device's (`text_size`): the device's first step
     /// in `State::device`, which Actual size goes back to, and the step drawn once drawn.
     pub(crate) text_size: u32,
@@ -248,6 +254,7 @@ impl Device {
             band: 0.0,
             unsaved: false,
             boxed: phone_box::Focus::default(),
+            picking: None,
             text_size: text_size::first(cfg!(target_os = "ios")),
             theme: ColorScheme::System,
             formatting: true,
@@ -261,6 +268,9 @@ impl Device {
 
 pub struct State {
     fetch: Arc<dyn Fetch>,
+    /// Refused writes keep running off the UI thread while this app lives.
+    write_life: Arc<()>,
+    updating: usize,
     prefs: Prefs,
     /// Lands the answer of a read made off the UI thread. `None` only in a `--snap` run.
     handle: Option<AppHandle<State>>,
@@ -302,6 +312,9 @@ pub struct State {
     /// Thread reads answered, the dropped ones included (tests only).
     #[cfg(test)]
     pub(crate) thread_answers: u32,
+    /// The pick writes started, which a test reads to see that a second one waits.
+    #[cfg(test)]
+    pub(crate) pick_writes: u32,
     /// The open screens, by id, the one drawn last on top. Rune's stack holds the ids; a screen
     /// it has popped stays here until its slide out is over.
     nav: NavigationStackState<u64>,
@@ -333,6 +346,8 @@ pub struct State {
     /// Replies on their way, by the origin and thread they go to: the number of the send, so a
     /// screen of that thread opened before its answer holds Send (`thread::send`).
     going: HashMap<(String, u64), u64>,
+    /// New posts on their way, so reopening their channel cannot send a waiting draft twice.
+    posting: HashSet<(String, String)>,
     /// Card notes on their way, kept across leaving and reopening a thread.
     card_writes: HashMap<(String, u64, u64), String>,
     /// The tab open on each ticket's page, by the ticket's id (`ticket/tabs.rs`).
@@ -351,6 +366,8 @@ pub struct State {
     pub(crate) keychain: Credentials,
     /// The sign-in sheet.
     pub(crate) signin: signin::SignIn,
+    /// The channel and Direct pages left, for the session.
+    pages: page_cache::Cache,
     pub(crate) enrol: enrol::Enrol,
     /// What a gesture lands in when its image has closed under it.
     spare_zoom: StageZoom,
@@ -378,6 +395,10 @@ pub struct State {
     opened_focus: Option<(u64, &'static str)>,
     /// iPhone's box whose + menu is open.
     plus: Option<attach::Target>,
+    /// The open model menu of a message box.
+    picking: Option<model_pick::Open>,
+    /// Picks being written, by thread and group: the newest one chosen.
+    picks_out: std::collections::HashMap<(u64, model_pick::Group), String>,
     /// The Mac box's formatting row is shown, kept on the device (`mac_box`).
     formatting: bool,
     /// The Mac box's link popover, while open: the box it edits and its fields.
@@ -463,6 +484,7 @@ impl State {
             passkey: platform::passkey(handle.as_ref()),
             keychain,
             signin: signin::SignIn::default(),
+            pages: page_cache::Cache::default(),
             enrol: enrol::Enrol::default(),
             pictures: crate::pictures::dir(prefs.path()),
             ended: crate::ended::dir(prefs.path()),
@@ -474,6 +496,7 @@ impl State {
             boxed: None,
             opened_focus: None,
             plus: None,
+            picking: None,
             formatting: mac_box::kept(&prefs),
             link: None,
             link_at: Cell::new(None),
@@ -496,6 +519,10 @@ impl State {
             #[cfg(test)]
             tried: 0,
             fetch,
+            picks_out: Default::default(),
+            write_life: Arc::new(()),
+            updating: 0,
+            posting: HashSet::new(),
             widths: split::Widths::kept(&prefs),
             cards: [card::Card::new("main-rule"), card::Card::new("side-rule")],
             places: places::Places::default(),
@@ -524,6 +551,8 @@ impl State {
             ran: 0,
             #[cfg(test)]
             thread_answers: 0,
+            #[cfg(test)]
+            pick_writes: 0,
             nav: stack(0),
             screens: vec![(0, screen)],
             next: 1,
@@ -605,6 +634,12 @@ impl State {
             _ => None,
         };
         let entries = self.nav.entries().to_vec();
+        let session = (!self.signin.ended()).then(|| signin::signed(self));
+        for (i, screen) in &mut self.screens {
+            if let Screen::Channel(c) = screen {
+                channel::visit::left(&mut self.pages, c, entries.contains(i), session);
+            }
+        }
         self.screens
             .retain(|(i, _)| entries.contains(i) || leaving == Some(*i));
         if !self
@@ -639,6 +674,7 @@ pub(crate) fn shown(st: &mut State, visible: bool, tx: &mut Tx) {
         notify::refresh(st);
         home::foreground(st);
     }
+    channel::gate(st);
     channel::direct::check(st);
 }
 
@@ -674,6 +710,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= system::retry(st, now, tx);
     changed |= answers::reveal(st, tx);
     changed |= search::tick(st, now, tx);
+    channel::gate(st);
     changed |= channel::uncover(st);
     changed |= channel::dwell(st, now, tx);
     changed |= channel::seek(st, tx);
@@ -834,10 +871,34 @@ fn run<T: Send + 'static>(
         return false;
     };
     let fetch = Arc::clone(&st.fetch);
+    let life = Arc::downgrade(&st.write_life);
+    let waiting = handle.clone();
     let signed = signin::signed(st);
     rune::task::spawn("read", move || {
         let watch = signin::Watch::new(&*fetch);
-        let answer = work(&watch);
+        let pause = move |delay| {
+            if life.strong_count() == 0 {
+                return false;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            std::thread::sleep(delay);
+            #[cfg(target_arch = "wasm32")]
+            let _ = delay;
+            life.strong_count() != 0 && !cfg!(target_arch = "wasm32")
+        };
+        let changed = move |active| {
+            waiting.update(move |st, _| {
+                if active {
+                    st.updating += 1;
+                } else {
+                    st.updating = st.updating.saturating_sub(1);
+                }
+            });
+        };
+        let answer = {
+            let updating = crate::client::updating::Waiting::new(&watch, &pause, &changed);
+            work(&updating)
+        };
         let refused = watch.refused();
         handle.update(move |st, tx| {
             done(st, answer, tx);
@@ -1069,6 +1130,9 @@ pub(crate) fn app_with(
 
 /// Test only: counts the answers a read has posted to the UI thread, so a test waits for the
 /// next one on a condition instead of sleeping.
+#[cfg(test)]
+mod updating_tests;
+
 #[cfg(test)]
 mod band_tests;
 

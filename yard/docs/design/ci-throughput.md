@@ -187,9 +187,11 @@ From the second round on the same failing test, the brief adds the earlier round
 
 `fix_ci` carries `limit = { alert = 3, park = 5, reason = "ci_failed" }`. Every round counts, a `blocked` one included.
 
-The review-findings fix brief drops "The whole suite runs on main after merge, not before", which stopped being true when PR CI came back. The same line goes from build.md, the deploy briefs for yard, worker.md section 6d and pipeline.md section 5.
+The review-findings fix brief drops "The whole suite runs on main after merge, not before", which stopped being true when PR CI came back. The same line goes from build.md, worker.md section 6d and pipeline.md section 5.
 
 With a verdict, `wait_ci.failed` carries the unforgiven tests in `new` and every failed check in `checks`: main's own red does not remove a check, since the verdict judged it test by test, and the brief names each new test and leaves the rest of a job's log to main. A `blocked` round counts whatever its kind: `flake` as `fix_ci.flake`, and any other kind (`environment`, `denied`, `main_red`, `other`), which parks for its taker (parks.md), as `fix_ci.blocked` with the job and its kind; the failure stands, so the next pass after the park starts the next round, and that round's brief carries the blocked job's handoff like any earlier round's. `fix_ci.flake` is written when the job ends, before GitHub is asked for the rerun, so a rerun GitHub refuses or has not yet room for (`NotYet`) leaves the round counted and the rerun owed: the next pass asks again and starts no new fix job. The flake rerun is not `wait_ci`'s once-per-commit rerun, which leaves a run past attempt 1 alone: it asks GitHub to rerun the failed jobs of each failed run at whatever attempt that run is on (`rerun_failed_jobs`; attempt 2 becomes attempt 3), refused only by GitHub's 403, 404 or 422 (t-994). `fix_ci.rerun_asked` is written before GitHub is asked, with `requested`, the attempt each failed run was on, and again with `declined` when GitHub answers `NotYet` or refuses. A stop between the ask and `wait_ci.rerun` landing leaves an ask with no answer, and the next pass replays it by the recorded attempts, since GitHub raises `run_attempt` as soon as it takes a rerun: a run past its recorded attempt took the request, so the pass records that attempt and waits on it; a run still on it did not, so the request is sent again. A 422 because the run is already in progress counts as taken: the run is read again and waited on. Only a real refusal parks `ci_failed`. Each run is asked on its own: when GitHub takes some and refuses (or has no room for) another, the ask stays recorded and the pass parks `ci_failed` (or waits), so the next pass reads the taken runs back, asks the rest again, and no run is dropped. An ask recorded before t-994, with no `requested` (an older `runs` list there named the runs past their first attempt, not the runs asked of, and is not read), has no baseline to tell a taken request from `wait_ci`'s own rerun, so it parks `ci_failed` and the next pass asks afresh (t-971). An owed rerun finishes a round already counted, so the node's limit neither parks nor alerts before it is retried; only the failure that stands after it is a new round.
+
+When an owed flake rerun finds no failed Actions run, yard records that fact, clears the old failure and the obligation, and returns to `wait_ci` without counting another round. It reads the checks live: pending waits, green passes, and a new Actions failure follows the normal failure path. If a check still fails while no Actions run is failed (including an external status or a verdict with a missing report), it parks `ci_failed` naming the check, without another fix loop. No failed Actions run alone is not a CI pass; GitHub's actual refusals still park as above.
 
 Built (t-860), as pipeline.md section 1 describes. Until section 1 is built, "the new failures" are the failed checks less those main's own red run failed, unless the ticket fixes main; with section 1 they are the verdict's unforgiven ones. A `mac_checks`-only failure sends `fix_ci` to a connected Mac host, or parks `ci_failed` with none (t-940). Measure 3 reads `parks[].total_secs` for `ci_failed` and `fix_ci_rounds` of `GET /api/rounds`.
 
@@ -203,7 +205,7 @@ The local check runs, on the slot's checkout of the head:
 - the build of every test target;
 - the tests of the modules the change touches, chosen from the diff by a script in the repo;
 - every build-script test when `build.rs` or `build_version.rs` changes;
-- the app's live tests when the change touches yard's service or wire types (`yard/src/service`, `yard/src/types`);
+- the app's live tests when the change touches yard's service or wire types (`yard/src/service`, `yard/src/types`, or the shared identities now defined in `yard/src/values/ids.rs`);
 - the console check when `console/`, `console-api.md` or `app.md` change, the eval unit tests when `eval/` changes, and the Python tests in `deploy/` and `deploy/setup/` when any `deploy/` file changes; either deploy test part failing fails the check.
 
 A changed path the script cannot map selects the whole crate's tests. The choice is a script in the repo, not yard config, so yard stays ignorant of cargo, as repos.md section 3 holds.
@@ -211,6 +213,8 @@ A changed path the script cannot map selects the whole crate's tests. The choice
 How well the changed modules' tests catch, two ways. Against the 26 PRs from 12-13 to 12-15 with a CI test failure of their own (one PR each, two flakes left out), they caught 25, at a median of 46 s of test time on CI. The miss was a change to yard that broke the app's live tests, which the live-tests rule covers; one more, a `build.rs` change, needs the build-script rule. Against the 30 local-check failures before 12-11 whose failing test belonged to the PR, they caught 18. The truth for a scoped check lies between the two. The 46 s is test time only; the whole check, with clippy and the build of every test target, is not yet measured (section 7).
 
 The full suite stays in CI: it takes 7 to 14 minutes on a lane host, which the hosts' slots cannot carry for every check. Module-plus-dependents selection was measured and rejected: yard's modules form one cycle, so it selects the whole suite.
+
+The repo's `merge_check` runs the migration-version check and quick source scans on the merged tree, not a compile recheck. PRs have run the full Linux suite since 14 December; the recheck caught compile clashes in two tickets ever, last on 16 December. A clash only visible when changes compile together is found by main's run and fixed forward (t-2900).
 
 Source scans written as tests (the hermetic lint, `this_tree_passes`, the migration-version check) read the source tree, not the code's behaviour. As scripts they run in seconds without a build, before the build starts, locally and in CI and in `merge_check`; their test bodies move to the scripts unchanged in what they refuse.
 
@@ -387,7 +391,7 @@ From the store, weekly, against the four weeks before. `python3 eval/verdict_mea
 - worker.md section 6: test slots, `test_slot_threads` and their guards; 6a's rejection gains the eviction exception; 6d loses the stale line.
 - `src/conductor/event.rs`: `ticket.evicted`, `ci.cancelled_for_fix`, `ci.requeued`, `test_slot.*` as `build_slot.*`.
 - settings.md: the keys above, and `[hosts.<h>] test_slots`, `test_slot_threads`.
-- Briefs: `fix-ci.md` new; `fix.md`, `build.md` and the yard deploy briefs lose the stale line.
+- Briefs: `fix-ci.md` new; `fix.md` and `build.md` lose the stale line.
 - `.github/workflows`: nextest, a JUnit report and the binary list from every test job (a prerequisite of section 1, useful without it).
 
 For section 1:

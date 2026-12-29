@@ -105,12 +105,17 @@ pub(crate) fn brief_files() -> Vec<String> {
             crate::conductor::EXISTING_WORK_BRIEF,
             crate::conductor::SLOT_KEPT_BRIEF,
             crate::conductor::FIX_CI_BRIEF,
+            crate::conductor::RERUN_FIRST_BRIEF,
             crate::brief::PREAMBLE_FILE,
             crate::briefs::CARDS_FILE,
+            "pages.md",
             "guides.md",
             crate::briefs::ROLE_NAMES_FILE,
             crate::briefs::CHEAPER_RUN_FILE,
             crate::briefs::HAND_OVER_MESSAGE_FILE,
+            crate::briefs::PICKED_RUN_FILE,
+            crate::briefs::REPICK_MESSAGE_FILE,
+            crate::briefs::REPICKED_FILE,
             crate::briefs::HANDED_UP_FILE,
             crate::briefs::HANDED_UP_WHY_FILE,
             crate::briefs::HANDED_UP_MESSAGES_FILE,
@@ -1513,6 +1518,8 @@ fn report(
     let mut checks = all_checks(&config);
     checks.extend(mode_check);
     checks.extend(token_checks(&config, worker.as_ref()));
+    let lane = worker.as_ref().map(|worker| worker.runner.as_path());
+    checks.extend(role_tools::checks(&config, lane));
     // Builds run in this host's runner, as its user: cargo is asked of it.
     if let Some(worker) = &worker {
         checks.extend(runner_cargo_checks(&config, &worker.runner));
@@ -1551,6 +1558,7 @@ fn report(
 #[cfg(test)]
 mod cargo_tests;
 mod memory;
+mod role_tools;
 mod roles;
 mod sleep;
 #[cfg(test)]

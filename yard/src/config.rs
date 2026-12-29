@@ -24,8 +24,10 @@ pub(crate) mod limits;
 pub(crate) mod live;
 mod load;
 pub(crate) mod park_clean;
+mod rentals;
 mod repo;
 mod role;
+pub(crate) mod role_tools;
 pub(crate) mod route_check;
 pub(crate) mod routes;
 mod sections;
@@ -54,6 +56,9 @@ pub struct SharedCharter {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// Optional global work-in-progress limit; reporting only until admission is built.
+    #[serde(default)]
+    pub(crate) started_limit: Option<u32>,
     /// The store's database file.
     pub database: PathBuf,
     /// How long a conductor's claim lasts without renewal. It is renewed at
@@ -89,6 +94,11 @@ pub struct Config {
     pub worktrees: PathBuf,
     /// The repos yard serves, by `owner/name`.
     pub repos: BTreeMap<String, Repo>,
+    /// Rental accounts and optional check-machine configuration.
+    #[serde(default)]
+    pub(crate) rentals: BTreeMap<String, rentals::Rental>,
+    #[serde(default)]
+    pub(crate) check_machines: rentals::CheckMachines,
     /// The hosts lanes run on, by name.
     pub(crate) hosts: BTreeMap<String, Host>,
     /// The `[hosts.<name>]` names in the order the file gives them: ties in

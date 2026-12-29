@@ -7,8 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// The lanes disk's floor when no `[[disks]]` entry names it, in GB.
-pub(crate) const LANES_DISK_MIN_FREE_GB: u64 = 20;
+pub(crate) use crate::values::constants::LANES_DISK_MIN_FREE_GB;
 
 /// The default floor on available memory, in percent of the host's memory.
 pub(crate) const MIN_AVAIL_MEM_PCT: u32 = 10;

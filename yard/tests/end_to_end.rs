@@ -40,6 +40,8 @@ mod close_and_reruns;
 mod close_issue;
 #[path = "end_to_end/diagnose_hosts.rs"]
 mod diagnose_hosts;
+#[path = "end_to_end/direct_fix.rs"]
+mod direct_fix;
 #[path = "end_to_end/file_size_failures.rs"]
 mod file_size_failures;
 #[path = "end_to_end/fix_again.rs"]
@@ -71,6 +73,8 @@ mod job_retries;
 mod lost_hub_live;
 #[path = "end_to_end/merge_conflicts.rs"]
 mod merge_conflicts;
+#[path = "end_to_end/merge_diagnosis.rs"]
+mod merge_diagnosis;
 #[path = "end_to_end/merge_follow_ups.rs"]
 mod merge_follow_ups;
 #[path = "end_to_end/merge_generated.rs"]
@@ -81,6 +85,8 @@ mod merge_lock;
 mod merge_overlap;
 #[path = "end_to_end/merge_repairs.rs"]
 mod merge_repairs;
+#[path = "end_to_end/merge_saved_copies.rs"]
+mod merge_saved_copies;
 #[path = "end_to_end/models_and_titles.rs"]
 mod models_and_titles;
 #[path = "end_to_end/no_verdict_retries.rs"]

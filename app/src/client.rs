@@ -13,6 +13,9 @@ pub(crate) mod files;
 pub(crate) mod inbox;
 pub(crate) mod nav;
 pub(crate) mod needs_you;
+// Nothing reachable draws a page yet.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod page;
 pub(crate) mod picture;
 pub(crate) mod push;
 pub(crate) mod reactions;
@@ -30,6 +33,7 @@ pub(crate) mod thread;
 pub(crate) mod ticket;
 pub(crate) mod tickets;
 pub(crate) mod topics;
+pub(crate) mod updating;
 pub(crate) mod works;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -115,6 +119,13 @@ pub trait Fetch: Send + Sync {
         _headers: &[(&str, &str)],
     ) -> Result<Answer, NoAnswer> {
         Err(NoAnswer)
+    }
+
+    /// Waits before resending a write explicitly refused during an update. The app's
+    /// updating client supplies the bounded pause and status line; other clients do not retry.
+    /// `attempt` starts at zero. False stops waiting, for example when the app closes.
+    fn wait_updating(&self, _attempt: u32) -> bool {
+        false
     }
 
     /// Sets the session token of the console at `origin`, sent as `Authorization: Bearer` on the

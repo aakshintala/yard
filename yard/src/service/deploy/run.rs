@@ -779,6 +779,76 @@ mod tests {
     }
 
     #[test]
+    fn workers_deadline_keeps_a_reconnected_fallback_but_undoes_a_missing_host() {
+        use crate::ports::job_runner::remote::Connection;
+        use crate::store::testing::store;
+        use crate::testing::TempDir;
+        use crate::update_helper::Helper;
+        use std::net::{TcpListener, TcpStream};
+
+        for (connected, expected) in [(true, DeployEnding::Keep), (false, DeployEnding::Undo)] {
+            let dir = TempDir::new("deploy-run", if connected { "back" } else { "missing" });
+            let mut config =
+                Config::parse(&crate::config::testing::full("yard.db"), dir.path()).unwrap();
+            let host = config.hosts.keys().next().unwrap().clone();
+            config.hosts.get_mut(&host).unwrap().worker_token = Some(PathBuf::from("token"));
+            config.service.host = "own-host".to_string();
+            let (store, clock) = store();
+            let deploy = store
+                .begin_deploy("abc123", std::slice::from_ref(&host))
+                .unwrap()
+                .unwrap();
+            store.deploy_step(deploy.id, DeployStep::Workers).unwrap();
+            let id = store.deploy_request(deploy.id).unwrap().unwrap();
+            let helper = Helper {
+                dir: dir.path().to_path_buf(),
+                ..Helper::default()
+            };
+            let answer = |id: &str, action: &str, outcome: &str| {
+                serde_json::json!({
+                    "id": id, "action": action, "commit": "abc123", "outcome": outcome,
+                    "reason": "", "running": "abc123", "from": null, "to": null,
+                })
+            };
+            std::fs::write(
+                helper.result_file(),
+                answer(&id, "previous", "answering").to_string(),
+            )
+            .unwrap();
+            let shared = Arc::new(Shared::new(1));
+            shared.helpers.set(helper, "abc123", "token");
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut peer = None;
+            if connected {
+                let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+                peer = Some(listener.accept().unwrap());
+                assert!(
+                    shared
+                        .workers
+                        .insert(Arc::new(Connection::new(&host, stream)))
+                );
+            }
+            let fallback: Answer =
+                serde_json::from_value(answer(&format!("{id}-install"), "install", "installed"))
+                    .unwrap();
+            shared.helpers.registered_install(&host, fallback.clone());
+            shared.helpers.registered_install(&host, fallback);
+            clock.advance(Duration::from_secs(301));
+            let engine = Engine::new(
+                Live::from(config.clone()),
+                dir.path().join("yard.toml"),
+                clock,
+                shared,
+            );
+            engine
+                .workers(&store, &config, &store.deploy().unwrap().unwrap())
+                .unwrap();
+            assert_eq!(store.deploy().unwrap().unwrap().ending, Some(expected));
+            drop(peer);
+        }
+    }
+
+    #[test]
     fn a_config_the_new_build_reads_is_taken_even_when_a_park_moved() {
         let dir = crate::testing::TempDir::new("deploy-run", "check");
         let check = |script: &str, limit| {

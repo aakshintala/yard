@@ -157,6 +157,13 @@ pub(crate) struct Direct {
     /// What the role's jobs say of it; none for a role not run as jobs.
     #[serde(default)]
     pub(crate) state: Option<RoleState>,
+    /// The models the role lists for the owner's pick; empty when it takes none, and from a
+    /// server that has no picks.
+    #[serde(default)]
+    pub(crate) models: Vec<String>,
+    /// The efforts it lists, likewise.
+    #[serde(default)]
+    pub(crate) efforts: Vec<String>,
 }
 
 /// A role's state under Direct (console-api.md, `direct[].state`).
