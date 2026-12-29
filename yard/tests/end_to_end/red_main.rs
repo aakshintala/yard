@@ -1597,6 +1597,24 @@ fn drive_unholding(world: &World, ticket: TicketId) -> Outcome {
 }
 
 #[test]
+fn an_unholding_repo_does_not_repeat_a_check_when_finished_logs_name_other_tests() {
+    let world = unfinished_main_after_a_failed_run();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    fail_on_main(&world, 9, "ci", "widgets::other");
+    for _ in 0..3 {
+        world.jobs.script(
+            JobKind::Check,
+            JobState::Failed,
+            local_failure(&["widgets::on_main"], &["widgets::on_main"]),
+        );
+    }
+
+    let outcome = drive_unholding(&world, ticket);
+    assert!(matches!(outcome, Outcome::Wait { on: Wait::MainRed(_), .. }), "{outcome:?}; events: {:?}", world.record(ticket));
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
+}
+
+#[test]
 fn an_unholding_repo_waits_on_the_last_finished_run_until_a_later_one_passes() {
     let world = unfinished_main_after_a_failed_run();
     let ticket = world.ticket(TicketKind::Task, &[]);
