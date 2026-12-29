@@ -433,6 +433,8 @@ impl Store {
             "SELECT EXISTS (
                  SELECT 1 FROM ticket_note_sequences n JOIN posts p ON p.id = n.post
                  WHERE p.ticket = ?1 AND p.sender = ?2 AND n.after_seq >= ?3
+                   AND n.after_seq >= COALESCE((SELECT MAX(seq) FROM events
+                       WHERE ticket_id = ?1 AND name = 'park.moved' AND seq >= ?3), ?3)
              )",
             params![ticket.0, role, seq],
             |row| row.get(0),

@@ -34,6 +34,9 @@ import textwrap
 import time
 import tomllib
 
+# Allow a default 30-minute activation to finish, plus time for delivery.
+SESSION_WAIT = 35 * 60
+
 CONFIG = "/etc/yard/yard.toml"
 WORKER_CONFIG = "/etc/yard/worker.toml"
 CREDENTIALS = "/etc/yard/credentials"
@@ -344,7 +347,7 @@ class Run:
                 if (post["id"] > after and post["sender"].split(":")[-1] == role
                         and marker in post["body"]):
                     return post["body"]
-        return self.wait(question)
+        return self.wait(question, SESSION_WAIT)
 
     def activations(self, role, root):
         rows = self.ask("activation", "list", "--role", role) or []
@@ -568,7 +571,7 @@ class Run:
         def all_ended():
             rows = self.activations(role, root)
             return rows if all(r["state"] == "ended" for r in rows) else None
-        rows = self.wait(all_ended)
+        rows = self.wait(all_ended, SESSION_WAIT)
         self.need(f"{role}: the first session ends", rows is not None)
         saved = {f for f in self.host.files(projects) - before
                  if f.endswith(".jsonl") and Path(f).parent.parent == Path(projects)}
@@ -590,7 +593,7 @@ class Run:
                     if (row["state"], row["end_reason"], row["resumed"]) == (
                             "ended", "settled", False):
                         return row
-        settled = self.wait(fresh)
+        settled = self.wait(fresh, SESSION_WAIT)
         self.check(f"{role}: a fresh session starts and settles the subject", settled is not None)
         second = self.answer(role, root, sent, "ANSWERS") if settled else None
         self.side_by_side(first, second or "(no answer)")

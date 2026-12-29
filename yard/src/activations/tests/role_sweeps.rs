@@ -100,7 +100,11 @@ fn swept_thread_reply_uses_topic_model() {
     let root = h.post(ROLE, "surveyor", PostKind::Post, None);
     h.post("surveyor", ROLE, PostKind::Post, Some(root));
     let [id] = boundary(&h).try_into().unwrap();
-    assert!(model(&h, id).starts_with("model-b-topic"), "{}", model(&h, id));
+    assert!(
+        model(&h, id).starts_with("model-b-topic"),
+        "{}",
+        model(&h, id)
+    );
 }
 
 #[test]

@@ -371,6 +371,19 @@ class RoleAccountCheck(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("FAIL  scout: the moved conversation resumes", out)
 
+    def test_slow_sessions_have_time_to_settle_and_reply(self):
+        from unittest.mock import patch
+
+        def slow(self, fn, seconds=300):
+            if fn.__name__ in ("all_ended", "fresh", "question") and seconds <= 300:
+                return None
+            return fn()
+
+        with patch.object(check.Run, "wait", slow):
+            code, out = self.run_check(FakeHost(), "--lost-conversation")
+        self.assertEqual(code, 0, out)
+        self.assertIn("ok    scout: a fresh session starts and settles the subject", out)
+
     def test_a_fresh_session_settles_after_its_conversation_is_lost(self):
         host = FakeHost()
         code, out = self.run_check(host, "--lost-conversation")
