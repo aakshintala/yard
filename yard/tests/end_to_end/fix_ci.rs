@@ -1677,21 +1677,33 @@ fn published_before_review() -> yard::conductor::pipeline_load::RepoPipelines {
 fn a_waiting_review_fix_and_its_ci_fix_are_verified_before_the_ci_fix_is_pushed() {
     let mut world = World::new();
     world.pipelines = published_before_review();
-    world.jobs.script(JobKind::Review, JobState::Succeeded, JobOutput::Review {
-        blocks_main: Vec::new(),
-        findings: vec![("The widget drops its fourth item.".to_string(), Cause::Implementation)],
-        notes: Vec::new(),
-    });
+    world.jobs.script(
+        JobKind::Review,
+        JobState::Succeeded,
+        JobOutput::Review {
+            blocks_main: Vec::new(),
+            findings: vec![(
+                "The widget drops its fourth item.".to_string(),
+                Cause::Implementation,
+            )],
+            notes: Vec::new(),
+        },
+    );
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.code_host.open_with(CheckState::Passed);
     for _ in 0..6 {
         world.run(ticket);
-        if world.record(ticket).iter().any(|n| n == "fix.done") { break; }
+        if world.record(ticket).iter().any(|n| n == "fix.done") {
+            break;
+        }
     }
     let pushed = payloads(&world, ticket, "push.done").pop().unwrap();
     let fixed = pushed["commit"].as_str().unwrap().to_string();
     for attempt in [1, 2] {
-        world.code_host.set_pr(PrNumber(1), failing(&fixed, &["ci"], attempt)).unwrap();
+        world
+            .code_host
+            .set_pr(PrNumber(1), failing(&fixed, &["ci"], attempt))
+            .unwrap();
         world.run(ticket);
     }
     assert_eq!(drive(&world, ticket), Outcome::Done);

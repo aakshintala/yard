@@ -278,14 +278,65 @@ impl Conductor<'_> {
         // stopped judged nothing either: a new one carries on with the merge
         // (parks.md section 2).
         let stopped = self.stopped_jobs(ticket.id)?;
-        let newest = self
+        let repair_jobs: Vec<_> = self
             .store
             .jobs(ticket.id)?
             .into_iter()
             .rev()
             .take_while(|job| pending.after_job.is_none_or(|after| job.id > after))
-            .find(|job| job.kind == JobKind::Fix && job.commit.as_ref() == Some(main));
+            .filter(|job| job.kind == JobKind::Fix && job.commit.as_ref() == Some(main))
+            .collect();
+        let newest = repair_jobs.first().cloned();
         let has_job = newest.is_some();
+        let mut interrupted = false;
+        let mut newest_blocked = false;
+        for (index, job) in repair_jobs.iter().enumerate() {
+            let blocked = self
+                .store
+                .handoff(job.id)?
+                .is_some_and(|handoff| handoff.outcome == "blocked");
+            if index == 0 {
+                newest_blocked = blocked;
+            }
+            if blocked || stopped.iter().any(|(id, _)| *id == job.id) {
+                interrupted = true;
+                break;
+            }
+        }
+        // A stopped or blocked job can have committed its merge before it ended.
+        // Unpark adopts that commit as the head, but the repair is still owed.
+        // Judge a replacement job against the head at which the merge began,
+        // and only when the adopted head actually contains that merge. This
+        // also holds after a restart while the replacement job is running.
+        let mut original_head = None;
+        if !pending.rerooted && interrupted {
+            let events = self.events(ticket.id)?;
+            if let Some(start) = events
+                .iter()
+                .rposition(|event| matches!(event, Event::MergeRepairStarted { .. }))
+                && events[start + 1..]
+                    .iter()
+                    .any(|event| matches!(event, Event::WorktreeMoved { commit } if commit == head))
+                && let Some(before) = Facts::fold(&events[..start]).head
+                && &before != head
+            {
+                let mut at = head.clone();
+                loop {
+                    match &self.git.parents(worktree, &at)?[..] {
+                        [first, second]
+                            if first == &before
+                                && (second == main
+                                    || self.git.is_ancestor(worktree, main, second)?) =>
+                        {
+                            original_head = Some(before);
+                            break;
+                        }
+                        [only] if only != &before => at = only.clone(),
+                        _ => break,
+                    }
+                }
+            }
+        }
         let running = newest.as_ref().is_some_and(|job| job.state.is_none());
         let finished = match newest {
             _ if mechanical => None,
@@ -293,6 +344,7 @@ impl Conductor<'_> {
                 if job.state.is_some()
                     && !job.never_started()
                     && !stopped.iter().any(|(id, _)| *id == job.id)
+                    && !(newest_blocked && original_head.is_some())
                     && !self.asked_question(job.id) =>
             {
                 let events = self.events(ticket.id)?;
@@ -448,15 +500,16 @@ impl Conductor<'_> {
             // a format fix say: the first-parent history from the head
             // reaches the merge through single-parent commits only (t-802).
             let mut at = commit.clone();
+            let repair_head = original_head.as_ref().unwrap_or(head);
             let merged = loop {
                 match &self.git.parents(worktree, &at)?[..] {
                     [first, second] => {
-                        break (first == head
+                        break (first == repair_head
                             && (second == main
                                 || self.git.is_ancestor(worktree, main, second)?))
                         .then(|| (at.clone(), second.clone()));
                     }
-                    [only] if only != head => at = only.clone(),
+                    [only] if only != repair_head => at = only.clone(),
                     _ => break None,
                 }
             };

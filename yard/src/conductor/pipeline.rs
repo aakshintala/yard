@@ -981,6 +981,15 @@ impl Pipeline {
             }
             NodeType::Command if facts.failed_here(Some(&node.name)) => State::Done("fail"),
             NodeType::Command => State::Run(Step::Command),
+            // A changed CI fix must be judged before its first push, even
+            // when the configured pipeline normally publishes before review.
+            NodeType::Publish
+                if facts.pushed.as_ref() != head
+                    && facts.fix_unverified
+                    && facts.ci_fix_verify.is_some() =>
+            {
+                State::Run(Step::Verify)
+            }
             NodeType::Publish if facts.pushed.as_ref() != head => State::Run(Step::Push),
             NodeType::Publish if facts.pr.is_none() => State::Run(Step::OpenPr),
             NodeType::Publish => State::Done("done"),
@@ -1204,7 +1213,12 @@ impl Pipeline {
                 None
             }
         };
-        let step = if self.reviews_before_publish() {
+        let step = if facts.pushed.as_ref() != head
+            && facts.fix_unverified
+            && facts.ci_fix_verify.is_some()
+        {
+            Some(Step::Verify)
+        } else if self.reviews_before_publish() {
             reviewed().or_else(published)
         } else {
             published().or_else(reviewed)
