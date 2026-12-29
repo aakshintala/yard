@@ -20,7 +20,7 @@ use std::rc::Rc;
 use rune::{Align, El, LocalTime, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::markdown::{Case, Dialect, Highlight};
 use rune_kit::search::Fold;
-use rune_kit::{Button, ButtonVariant, Kit, TextArea};
+use rune_kit::{Button, ButtonVariant, Kit};
 use serde::Serialize;
 
 pub(super) mod bar;
@@ -47,9 +47,10 @@ pub(crate) use finder::Find;
 pub(super) use finder::open as find_in;
 use unsure::{Check, Unsure, draft_key, notes_key, unsure_key};
 
+use super::conversation::hm;
 use super::attach::{self, Attached, Target};
 use super::{
-    Device, Screen, State, about, cards, home, image, links, mac_box, mark, post_actions, rich,
+    Device, Screen, State, about, cards, conversation, home, image, links, mac_box, post_actions, rich,
 };
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
@@ -1084,12 +1085,6 @@ pub(super) fn keep_draft(st: &mut State, id: u64) {
     }
 }
 
-/// The time on a post, "12:10"; the day is on the day line above it.
-fn hm(at: i64) -> String {
-    let t = super::local(at);
-    format!("{:02}:{:02}", t.hour, t.minute)
-}
-
 /// The calendar day of `at` in the device's zone, as a number of days.
 fn day(at: i64) -> i64 {
     let t: LocalTime = super::local(at);
@@ -1307,44 +1302,7 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
                 .align(Align::Center),
         );
     }
-    let mut out = row()
-        .key(key)
-        .w_full()
-        .gap(10.0)
-        .pt(if grouped { 2.0 } else { 10.0 });
-    let side = el().w(28.0);
-    out = match grouped {
-        true => out.child(side),
-        false => {
-            let nav = t.nav.as_ref();
-            let picture = nav.and_then(|n| n.drawn(&p.sender));
-            let drawn = mark::view(
-                nav.and_then(|n| n.mark(&p.sender)),
-                picture,
-                &p.sender,
-                28.0,
-                false,
-                k,
-            );
-            out.child(side.child(image::face::button(drawn, &p.sender, picture, 28.0)))
-        }
-    };
-    let mut main = col().grow(1.0).min_w(0.0).gap(2.0);
-    if !grouped {
-        let mut head = row()
-            .gap(6.0)
-            .center_y()
-            .child(
-                text(home::name(&p.sender))
-                    .font(k.ty.ui_medium)
-                    .color(k.c.text_base),
-            )
-            .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint));
-        if let Some(dismiss) = super::owner_cards::header(t, p, k) {
-            head = head.w_full().child(el().grow(1.0)).child(dismiss);
-        }
-        main = main.child(head);
-    }
+    let extra = super::owner_cards::header(t, p, k);
     let (mut said, ticked) = match (&t.read, &p.question) {
         (Read::Ready(thread), Some(q)) => (cards::question(t, thread, p, q, k, phone), false),
         _ => body(t, p, k),
@@ -1371,7 +1329,8 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
         home::name(&p.sender),
         p.text.lines().next().unwrap_or_default()
     );
-    let row = post_link::dress(t, p.id, out.child(main.child(said)), k);
+    let row = conversation::post(p, t.nav.as_ref(), grouped, extra, said, k);
+    let row = post_link::dress(t, p.id, row, k);
     post_actions::wrap(at, label, row, k)
 }
 
@@ -1527,13 +1486,7 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         true => ("Edit your post".to_owned(), "Edit your post"),
         false => (bar::placeholder(t, device.phone), "Reply"),
     };
-    let field = TextArea::new(&t.draft)
-        .selection_color(crate::ui::theme::selection(k))
-        .auto_grow(2, 64)
-        .width(None)
-        .placeholder(placeholder)
-        .label(label)
-        .return_inserts_newline(cfg!(target_os = "ios"))
+    let field = conversation::field(&t.draft, placeholder, label, k)
         .on_edit(edits(id))
         .on_change(move |st: &mut State, _: &mut Tx| keep_draft(st, id))
         .on_submit(move |st: &mut State, _: &mut Tx| send(st, id))
@@ -1590,7 +1543,8 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         false => !t.sending && !t.checking() && !empty,
     };
     if device.phone {
-        return out.child(super::phone_box::reply(t, field, chips, ready, device, k));
+        let parts = super::phone_box::reply(t, field, chips, ready);
+        return out.child(conversation::box_view(conversation::BoxParts::Phone(parts), device, k));
     }
     out = out.children(chips);
     let press = move |st: &mut State| send(st, id);
@@ -1614,7 +1568,7 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         sending: t.sending,
         attach: !editing,
     };
-    out.child(mac_box::view(parts, device, k))
+    out.child(conversation::box_view(conversation::BoxParts::Mac(parts), device, k))
 }
 
 pub(crate) fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
