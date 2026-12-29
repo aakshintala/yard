@@ -55,5 +55,5 @@ back "" 316 38 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "Deep" 388 372 588 20 bg=#e0e0e0 ink=#202020
 - "GPT-6.1 Terra, then Gemini 4 Pro" 388 396 588 12 bg=#e0e0e0 ink=#606060
 - "Roles" 356 418 680 42 bg=#e0e0e0 ink=#202020
-- "Surveyor" 388 470 588 20 bg=#e0e0e0 ink=#202020
-- "Claude Opus 5.5" 388 494 588 12 bg=#e0e0e0 ink=#606060
+- "Surveyor" 388 482 376 20 bg=#e0e0e0 ink=#202020
+- "Claude Opus 5.5" 837 482 103 20 bg=#e0e0e0 ink=#202020
