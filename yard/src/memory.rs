@@ -149,6 +149,27 @@ pub(crate) fn trim() {
     }
 }
 
+/// Trim at a dispatcher boundary, including when no app is reading.
+/// An over-limit boundary logs allocator accounting and resident memory
+/// before and after; other threads can allocate between these readings.
+pub(crate) fn trim_after_work() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        let before = own().filter(|own| own.now_bytes >= NOW_LIMIT_MB << 20);
+        let allocated = before.and_then(|_| allocator());
+        trim();
+        if let Some(before) = before {
+            eprintln!(
+                "yardd: memory at dispatcher end: before={before:?} allocator={allocated:?}; after={:?} allocator={:?}",
+                own(),
+                allocator(),
+            );
+        }
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    trim();
+}
+
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     #[test]
