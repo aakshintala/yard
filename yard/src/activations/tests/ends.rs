@@ -4,6 +4,37 @@
 use super::*;
 
 #[test]
+fn restarting_a_post_includes_its_later_thread_posts() {
+    let h = harness("");
+    h.jobs.hold(true);
+    let root = h.post("owner", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    let other = h.post("surveyor", ROLE, PostKind::Post, Some(root));
+    let follow = h.post("owner", ROLE, PostKind::Post, Some(root));
+    h.store.restart_role_activations(ROLE).unwrap();
+    h.tick();
+    h.tick();
+    assert_eq!(h.row(first).end_reason, Some(EndReason::Stopped));
+    let jobs = h.jobs.started();
+    let brief = &jobs.last().unwrap().brief;
+    assert!(brief.contains(&format!("P-{follow}")), "{brief}");
+    assert!(brief.contains(&format!("P-{other}")), "{brief}");
+    let messages = &jobs
+        .last()
+        .unwrap()
+        .activation
+        .as_ref()
+        .unwrap()
+        .owner_messages;
+    assert!(
+        messages.iter().any(|message| message
+            .starts_with(&format!("[yard] post P-{follow} by owner "))
+            && message.ends_with("hello")),
+        "{messages:?}"
+    );
+}
+
+#[test]
 fn restarting_a_role_stops_running_work_and_only_restarts_unanswered_subjects() {
     let mut h = harness("max_parallel = 3\n");
     h.jobs.hold(true);

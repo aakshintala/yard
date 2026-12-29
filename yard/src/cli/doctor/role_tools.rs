@@ -3,6 +3,7 @@
 //! a tool, and what it refuses").
 
 use std::io::{BufReader, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
@@ -17,9 +18,25 @@ use crate::worker::runner::probe_tool;
 const WAIT: Duration = Duration::from_secs(60);
 
 /// One line per activating role and tool it can reach. A role with an
-/// `account` asks its own runner; another asks `lane`, this host's runner,
-/// and with none looks as the user running the doctor.
+/// `account` asks its own runner; another asks `lane`, this host's runner.
+/// Without either, doctor probes locally only when it runs as yardd's user.
 pub(super) fn checks(config: &Config, lane: Option<&Path>) -> Vec<Check> {
+    checks_with_daemon_user(config, lane, || daemon_user(config))
+}
+
+fn daemon_user(config: &Config) -> Result<u32, String> {
+    let stream = UnixStream::connect(&config.service.socket)
+        .map_err(|e| format!("cannot reach yardd: {e}"))?;
+    crate::worker::runner::peer_ids(stream.as_raw_fd())
+        .map(|(uid, _)| uid)
+        .ok_or_else(|| "cannot determine yardd's user".to_string())
+}
+
+fn checks_with_daemon_user(
+    config: &Config,
+    lane: Option<&Path>,
+    daemon_user: impl Fn() -> Result<u32, String>,
+) -> Vec<Check> {
     let mut checks = Vec::new();
     for (name, role) in config.activating_roles() {
         let socket = role.runner_socket().or(lane.map(Path::to_path_buf));
@@ -37,7 +54,14 @@ pub(super) fn checks(config: &Config, lane: Option<&Path>) -> Vec<Check> {
             let report = match &socket {
                 Some(socket) => ask(socket, harness, program)
                     .map_err(|e| format!("cannot check: {}: {e}", socket.display())),
-                None => Ok(probe_tool(harness, program, &config.jobs.path)),
+                None => match daemon_user() {
+                    // SAFETY: geteuid cannot fail.
+                    Ok(uid) if uid == unsafe { libc::geteuid() } => {
+                        Ok(probe_tool(harness, program, &config.jobs.path))
+                    }
+                    Ok(_) => Err("tool unknown: doctor is not running as yardd's user".to_string()),
+                    Err(why) => Err(format!("tool unknown: {why}")),
+                },
             };
             checks.push(line(label, harness, program, &whose, report));
         }

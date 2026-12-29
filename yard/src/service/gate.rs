@@ -266,9 +266,7 @@ pub(crate) fn fixes_red_main(store: &Store, ticket: TicketId) -> bool {
     };
     ticket.fixes_main
         && ticket.state == crate::store::TicketState::Open
-        && store
-            .red_mains()
-            .is_ok_and(|red| red.contains(&ticket.repo))
+        && store.red_main(&ticket.repo).unwrap_or(false)
 }
 
 /// How long a `yard slot run`'s hold may go on after its command's timeout:

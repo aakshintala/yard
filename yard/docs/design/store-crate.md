@@ -22,14 +22,24 @@ job-key parsing and shared constants into `src/values/`, with old-path
 re-exports. `Cause`/`Causes` and the model-pin record move with runner results
 and quota inputs; runner request assembly stays upstairs. Config integration
 tests stay with config; self-contained value tests move with their definitions.
-Event payloads and their remaining closure, redaction and the token cache wait
-for the following slices. The current head already places some ticket values
+Event payloads and their remaining passive closure now live in `values` too
+(t-2956): events, steps/waits/parks, evidence notes, merge-reset `Full`, and
+shared ticket rows/review kinds/event constants. Both the `ticket_state` and
+conductor paths remain re-exports of the same definitions. Park hint assembly
+and configured merge measurement stay above the leaf. The event serialization
+tests move unchanged to `values/event/tests.rs`; the moved modules and tests
+import only values and external libraries. Redaction and the token cache wait
+for the following slice. The current head already places some ticket values
 under `ticket_state`; those are not evidence that the whole leaf is closed.
 The t-2955 inventory was repeated against fetched main `10145ba3b`: the two
 scans below found 347 named upward references and 1,444 `crate::` references
 in store. The slice's worktree finds 347 and 1,445 respectively (old paths
 remain re-exports); every `crate::` path under `src/values/`, tests included,
 stays within `crate::values`. Relative module imports were also inspected.
+The t-2956 scan repeated on fetched main `7c7cfdcd7` finds 350 named upward
+references and 1,452 `crate::` references in store. These lexical counts remain
+unchanged by this slice because compatibility paths stay in use; the payload
+closure below them now has no reverse imports.
 No crate split has yet been built or measured. [compile-memory.md](compile-memory.md)
 retains the supplied Linux baseline and explicitly marks the unbuilt comparison. This design
 supersedes only the single-store preparation step of that study, not the

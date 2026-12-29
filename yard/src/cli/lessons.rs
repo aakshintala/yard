@@ -327,8 +327,29 @@ fn session_log_command(command: &SessionCommand, store: &Store) -> Result<Output
             Output::new(runs, text)
         }
         SessionCommand::Show { run, from, kind } => {
-            let id = run_id(run, store)?;
-            let Some((row, events)) = store.show_session_run(id, *from, kind.as_deref())? else {
+            let mut id = run_id(run, store)?;
+            let mut shown = store.show_session_run(id, *from, kind.as_deref())?;
+            // A number that is no session run may be a job's: its run is shown.
+            // A number that is a session run stays the run, even when a job has
+            // it too. Pipeline run ids are a separate sequence and do not count.
+            if let Ok(number) = run.parse::<i64>()
+                && shown.is_none()
+                && !store.session_run_exists(number)?
+                && let Some((key, job_kind)) = store.job_key_kind(number)?
+            {
+                let Some(row) = store.session_run(&key)? else {
+                    let log = match job_kind.as_str() {
+                        "build" | "check" => format!(": `yard job log {number}` prints its log"),
+                        _ => String::new(),
+                    };
+                    return Err(CliError::Usage(format!(
+                        "job {number} has no session log{log}"
+                    )));
+                };
+                id = row.id;
+                shown = store.show_session_run(id, *from, kind.as_deref())?;
+            }
+            let Some((row, events)) = shown else {
                 return Err(CliError::Usage(format!("run {run} does not exist")));
             };
             let mut lines = vec![run_line(&row)];

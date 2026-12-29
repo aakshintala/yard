@@ -661,11 +661,15 @@ pub(super) fn start_pusher(
     shared: &Arc<Shared>,
 ) -> Result<(), ServiceError> {
     let config = current.get();
+    let transport: Arc<dyn crate::push::Transport> =
+        Arc::new(crate::push::Live::new(crate::push::SEND_LIMIT));
+    #[cfg(feature = "app-live-tests")]
+    let transport = crate::push::app_live::transport(transport);
     let pusher = crate::push::Pusher::new(
         (*config).clone(),
         clock.clone(),
         shared.push.clone(),
-        Arc::new(crate::push::Live::new(crate::push::SEND_LIMIT)),
+        transport,
         &Store::open_configured(&config, clock.clone())?,
     )?
     .following(current.clone());

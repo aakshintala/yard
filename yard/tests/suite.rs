@@ -33,6 +33,7 @@ mod ci_split_script;
 mod commitment_time;
 mod console_contract;
 mod copy_role_conversations;
+mod count_check;
 mod credential_socket;
 mod descriptions;
 mod end_to_end;

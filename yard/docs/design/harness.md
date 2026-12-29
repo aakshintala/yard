@@ -320,7 +320,7 @@ Store: `session_runs` (`id`, `session_id`, `job`, `ticket`, `role`, `kind`, `sid
 Commands, for a role or the owner, and for a job within the rule above:
 
 - `yard session list [--ticket <id>] [--role <r>] [--since <n>h|d]`: one line per run.
-- `yard session show <run> [--from <n>] [--kind told|said|tool|permission|reviewer_usage]`: its events. `<run>` is a run's id as `session list` prints it, or a job's key (`t-<n>-...`), which shows that job's run (a job has one: `session_runs.job` is unique).
+- `yard session show <run> [--from <n>] [--kind told|said|tool|permission|reviewer_usage]`: its events. `<run>` is a run's id as `session list` prints it, or a job's key (`t-<n>-...`), which shows that job's run (a job has one: `session_runs.job` is unique). A number no session run has but a job does shows that job's run (a pipeline run's id does not count); a job with no session log is refused, and a check or build job's refusal names `yard job log <number>`.
 - `yard session search <words> [--ticket <id>] [--role <r>] [--since <n>h|d]`: full-text search, newest first, 50 rows unless `--limit`, each with the run, the event's number and a snippet.
 
 `yard query` gives the two tables for a role's or the owner's token, through a view that applies the exception above.
@@ -562,7 +562,7 @@ Config load checks every role that can activate, against **every** model its `mo
 - The setting that names a role's account is t-1729's. The message uses its name once it exists.
 - An install with no `[harness.claude]` loads. Nothing else may ask for a Claude login.
 
-**Built (t-1818):** Config load checks every model in an activating role's model steps (`model`, `wake_models` and `owner_threads`), and `yard doctor` prints the same refusal. `auto_mode_rules` is required only when such a role can reach Claude Code. For each tool a role reaches, the doctor asks the role's own runner, else this host's runner, else looks itself, whether the program is there and signed in, with `claude auth status` or `agy login --status`; Fiber and Grok have no way to ask, so their login is reported as unknown. Today only Claude Code can start clean and take the job's environment, so config refuses a role that reaches any other tool. No role runs on a tool without a reviewer until those role launches are built (t-1731).
+**Built (t-1818):** Config load checks every model in an activating role's model steps (`model`, `wake_models` and `owner_threads`), and `yard doctor` prints the same refusal. `auto_mode_rules` is required only when such a role can reach Claude Code. For each tool a role reaches, the doctor asks the role's own runner, else this host's runner. With neither, it identifies the running `yardd`'s user from its socket's peer credentials: if that is the doctor's user, it looks locally and fails for a missing program or login; if the user differs or cannot be determined, the tool is unknown and the line says why without failing. It checks login with `claude auth status` or `agy login --status`; Fiber and Grok have no way to ask, so their login is reported as unknown. Today only Claude Code can start clean and take the job's environment, so config refuses a role that reaches any other tool. No role runs on a tool without a reviewer until those role launches are built (t-1731).
 
 ### When a tool updates
 

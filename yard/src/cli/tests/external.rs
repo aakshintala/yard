@@ -131,6 +131,50 @@ fn each_refused_external_hold_writes_nothing() {
     assert!(claimed >= before);
 }
 
+/// `--why` with `--external` and a start hold: the reason is recorded on the
+/// sighting hold and on the external hold, and a reason that is not one
+/// line is refused before GitHub is read.
+#[test]
+fn a_reason_on_an_external_hold_is_recorded_and_checked() {
+    let world = world("external-why");
+    let reason = |sql: &str| {
+        let database = rusqlite::Connection::open(&world.config.database).unwrap();
+        database
+            .query_row(sql, [], |row| row.get::<_, Option<String>>(0))
+            .unwrap()
+    };
+    let args = [
+        "ticket",
+        "hold",
+        "t-1",
+        "--sighting",
+        "--external",
+        ISSUE,
+        "--why",
+        "waiting on the tool",
+    ];
+    world.value(&args);
+    assert_eq!(
+        reason("SELECT why FROM holds WHERE ticket_id = 1"),
+        Some("waiting on the tool".to_string())
+    );
+    assert_eq!(
+        reason("SELECT why FROM external_holds WHERE ticket_id = 1"),
+        Some("waiting on the tool".to_string())
+    );
+
+    let reads = world.code_host.external_reads().len();
+    let split = ["ticket", "hold", "t-1", "--sighting", "--external", PULL];
+    let two_lines = [&split[..], &["--why", "two\nlines"]].concat();
+    let refused = world.yard(&two_lines).unwrap_err().to_string();
+    assert!(refused.contains("one line"), "{refused}");
+    let long = "x".repeat(201);
+    let too_long = [&split[..], &["--why", &long]].concat();
+    assert!(world.yard(&too_long).is_err());
+    assert_eq!(world.code_host.external_reads().len(), reads);
+    assert_eq!(external(&world).as_array().unwrap().len(), 1);
+}
+
 #[test]
 fn an_external_hold_leaves_a_parked_ticket_parked() {
     let world = parked_on_failed("external-parked", JobKind::Build);

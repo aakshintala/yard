@@ -325,9 +325,6 @@ pub(super) fn ticket_command(
             store.set_merge_hold_until(*ticket, by, why, until, &hosts)?;
             merge_held_output(store, *ticket, by)
         }
-        TicketCommand::Hold(HoldArgs { why: Some(_), .. }) => Err(CliError::Usage(
-            "--why goes with --merge-only: a start hold needs no reason".to_string(),
-        )),
         TicketCommand::Hold(HoldArgs {
             clear: false,
             external,
@@ -342,10 +339,14 @@ pub(super) fn ticket_command(
             issue,
             external,
             clear,
+            why,
             ..
         }) => {
             let until = until.as_deref();
-            hold(store, *ticket, until, *sighting, issue, external, *clear)?;
+            let why = why.as_deref();
+            hold(
+                store, *ticket, until, *sighting, issue, external, *clear, why,
+            )?;
             show(store, *ticket)
         }
         TicketCommand::Capture(TicketCaptureArgs {
@@ -853,9 +854,28 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
     }
 }
 
+/// The refusal of an `--until` that is no day: a ticket's close is a wait on
+/// another ticket, which `yard ticket block` makes, not a start hold.
+fn not_a_day(ticket: TicketId, until: &str) -> String {
+    let closes = until
+        .strip_prefix("ticket:")
+        .and_then(|rest| rest.strip_suffix(":closed"))
+        .and_then(|on| on.parse::<i64>().ok());
+    match closes {
+        Some(on) => format!(
+            "--until {until} is no start hold: a start hold waits on a day, --sighting or \
+             --issue. To make {ticket} wait for {}, run `yard ticket block {ticket} --by {}`",
+            TicketId(on),
+            TicketId(on)
+        ),
+        None => format!("\"{until}\" is not a day: write YYYY-MM-DD"),
+    }
+}
+
 /// The holds `yard ticket hold` names, its external ones aside.
 fn named_holds(
     store: &Store,
+    ticket: TicketId,
     until: Option<&str>,
     sighting: bool,
     issues: &[i64],
@@ -871,7 +891,7 @@ fn named_holds(
         Some(day) => match store.day_named(day).map(|day| day.start) {
             Some(until) if !clear => holds.push(Hold::Date { until }),
             Some(_) => return usage("--clear --until takes no day"),
-            None => return usage(&format!("\"{day}\" is not a day: write YYYY-MM-DD")),
+            None => return usage(&not_a_day(ticket, day)),
         },
     }
     if sighting {
@@ -898,6 +918,7 @@ fn running(ticket: TicketId, holder: &str) -> CliError {
 /// `yard ticket hold`: set the named holds, or with `clear` remove them, or
 /// every hold when none is named. A hold is set only on a ticket that is
 /// not running. Setting an external hold reads GitHub: [`hold_external`].
+#[allow(clippy::too_many_arguments)] // the flags `yard ticket hold` takes, each named at its call
 pub(super) fn hold(
     store: &Store,
     ticket: TicketId,
@@ -906,8 +927,14 @@ pub(super) fn hold(
     issues: &[i64],
     external: &[String],
     clear: bool,
+    why: Option<&str>,
 ) -> Result<(), CliError> {
-    let holds = named_holds(store, until, sighting, issues, clear)?;
+    if clear && why.is_some() {
+        return Err(CliError::Usage(
+            "--why goes with a hold being set, not with --clear".to_string(),
+        ));
+    }
+    let holds = named_holds(store, ticket, until, sighting, issues, clear)?;
     if clear {
         let external = external
             .iter()
@@ -932,7 +959,7 @@ pub(super) fn hold(
         ));
     }
     for hold in &holds {
-        match store.hold(ticket, hold) {
+        match store.hold_why(ticket, hold, why) {
             // Checked by the store in the transaction that inserts the hold.
             Err(StoreError::AlreadyClaimed { holder, .. }) => {
                 return Err(running(ticket, &holder));
