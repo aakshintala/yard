@@ -188,11 +188,18 @@ pub(crate) struct HandOver {
     pub(crate) to_normal: bool,
     /// The run whose subject this one takes over.
     pub(crate) handed_from: Option<i64>,
+    /// A message changed its owner thread's pick while it ran.
+    pub(crate) repick: bool,
 }
 
 impl HandOver {
-    /// Whether a normal-model run follows this one.
+    /// Whether a run follows this one to take its subject over.
     pub(crate) fn moves(&self) -> bool {
+        self.forces_normal() || self.repick
+    }
+
+    /// Whether that run is the normal model's.
+    pub(crate) fn forces_normal(&self) -> bool {
         self.hand_up.is_some() || self.to_normal
     }
 }
@@ -200,7 +207,8 @@ impl HandOver {
 impl Store {
     pub(crate) fn hand_over(&self, id: i64) -> Result<HandOver, StoreError> {
         Ok(self.conn.query_row(
-            "SELECT wake_model, hand_up, to_normal, handed_from FROM activations WHERE id = ?1",
+            "SELECT wake_model, hand_up, to_normal, handed_from, repick
+             FROM activations WHERE id = ?1",
             [id],
             |row| {
                 Ok(HandOver {
@@ -208,6 +216,7 @@ impl Store {
                     hand_up: row.get(1)?,
                     to_normal: row.get(2)?,
                     handed_from: row.get(3)?,
+                    repick: row.get(4)?,
                 })
             },
         )?)
@@ -234,8 +243,10 @@ impl Store {
                 params![id, wake_model],
             )?;
             if !wake_model {
-                self.conn
-                    .execute("UPDATE sends SET hand_over = 0 WHERE activation = ?1", [id])?;
+                self.conn.execute(
+                    "UPDATE sends SET hand_over = 0 WHERE activation = ?1 AND repick = 0",
+                    [id],
+                )?;
             }
             Ok(())
         })

@@ -7,7 +7,7 @@ use super::super::step::{ParkReason, ParkReport, Step};
 use crate::ports::git::Worktree;
 use crate::ports::github::RunAttempt;
 use crate::ports::job_runner::{Diagnosis, JobKind};
-use crate::store::{Cause, ReviewKind};
+use crate::ticket_state::values::{Cause, ReviewKind};
 use crate::types::{CommitSha, FindingId, JobId, PrNumber, Tier};
 
 /// What failed in a local check that names nothing.
