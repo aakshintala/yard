@@ -7,7 +7,7 @@
 //! Edit it for: when the checks run, and how one is run and stopped.
 
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -34,11 +34,19 @@ pub(super) struct Checks {
 
 impl Default for Checks {
     fn default() -> Checks {
-        Checks::counting(Arc::new(in_process_of_its_own))
+        let exe = std::env::current_exe().unwrap_or_else(|_| "yardd".into());
+        Checks::running(exe)
     }
 }
 
 impl Checks {
+    /// Checks run by the `yard` command of `exe`, this program's own file.
+    pub(super) fn running(exe: PathBuf) -> Checks {
+        Checks::counting(Arc::new(move |path, role, sql| {
+            in_process_of_its_own(&exe, path, role, sql)
+        }))
+    }
+
     fn counting(count: Count) -> Checks {
         Checks {
             count,
@@ -92,10 +100,9 @@ impl Checks {
 }
 
 /// Run `yard count-check`, whose exit ends a query still running.
-fn in_process_of_its_own(path: &Path, role: &str, sql: &str) -> Result<i64, String> {
+fn in_process_of_its_own(exe: &Path, path: &Path, role: &str, sql: &str) -> Result<i64, String> {
     let failed = |error: std::io::Error| format!("running the check: {error}");
-    let exe = std::env::current_exe().map_err(failed)?;
-    let mut child = Command::new(crate::ports::git::live::cli_binary(&exe))
+    let mut child = Command::new(crate::ports::git::live::cli_binary(exe))
         .arg("count-check")
         .arg(path)
         .arg(role)
@@ -151,7 +158,7 @@ mod tests {
     use crate::ports::clock::fake::FakeClock;
 
     /// Removes a store's files when dropped.
-    struct Files(std::path::PathBuf);
+    struct Files(PathBuf);
 
     impl Drop for Files {
         fn drop(&mut self) {

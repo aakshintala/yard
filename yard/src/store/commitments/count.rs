@@ -54,17 +54,18 @@ impl Store {
 
     /// The open `count:` commitments, to check in this order.
     pub(crate) fn count_checks(&self) -> Result<Vec<CountCheck>, StoreError> {
-        Ok(self
-            .commitments(None, &[CommitmentState::Open])?
-            .into_iter()
-            .filter_map(|commitment| {
-                Some(CountCheck {
-                    id: commitment.id,
-                    query: commitment.query?,
-                    role: commitment.role,
-                })
+        let mut statement = self.conn.prepare(
+            "SELECT id, role, count_query FROM commitments
+             WHERE state = ?1 AND count_query IS NOT NULL ORDER BY id",
+        )?;
+        let rows = statement.query_map([text_of(CommitmentState::Open)?], |row| {
+            Ok(CountCheck {
+                id: row.get(0)?,
+                role: row.get(1)?,
+                query: row.get(2)?,
             })
-            .collect())
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Store what a check of commitment `id` read, and fire it: when the
@@ -207,6 +208,7 @@ mod tests {
     use super::*;
     use crate::ports::clock::fake::FakeClock;
     use crate::store::testing::{routing, ticket};
+    use crate::store::{Activating, ParkRouting};
     use crate::types::Timestamp;
 
     /// Removes a store's files when dropped.
@@ -220,10 +222,26 @@ mod tests {
         }
     }
 
+    /// The test team, with `flywheel` a role that yardd starts.
+    fn activating() -> ParkRouting {
+        let mut routing = routing();
+        routing.activating.insert(
+            "flywheel".to_string(),
+            Activating {
+                wake_on: Vec::new(),
+                max_parallel: 3,
+                max_tokens_per_day: Some(1_000_000),
+                improve_every_hours: 0,
+                always_max_bytes: 8000,
+            },
+        );
+        routing
+    }
+
     fn open(path: &Path) -> Store {
         Store::open(path, Arc::new(FakeClock::new(Timestamp(1_000))))
             .unwrap()
-            .with_routing(routing())
+            .with_routing(activating())
     }
 
     /// A store in a file of its own, which a check's connection can open.
@@ -257,6 +275,14 @@ mod tests {
             .unwrap()
             .map(Result::unwrap)
             .collect()
+    }
+
+    /// How many runs of the role are queued.
+    fn queued(store: &Store) -> i64 {
+        number(
+            store,
+            "SELECT count(*) FROM activations WHERE role = 'flywheel' AND state = 'queued'",
+        )
     }
 
     /// The number of open tickets, which `file` raises and `close` lowers.
@@ -305,6 +331,7 @@ mod tests {
         let dues = dues(&store);
         assert_eq!(dues.len(), 1);
         assert!(dues[0].contains("count is 2, n is 2"), "{}", dues[0]);
+        assert_eq!(queued(&store), 1);
         let state = store.commitment(added.id).unwrap().state;
         assert_eq!(state, CommitmentState::Fired);
     }
@@ -327,6 +354,36 @@ mod tests {
         ticket(&store, "b", &[]);
         check(&store);
         assert_eq!(dues(&store).len(), 2);
+        assert_eq!(queued(&store), 2, "each match is its own run");
+    }
+
+    #[test]
+    fn with_the_shared_sweep_on_a_match_and_a_report_wait_for_the_next_boundary() {
+        let (_, files) = on_disk("sweep");
+        let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+        let mut routing = activating();
+        routing.sweep.minutes = 15;
+        routing.sweep.max_members = 10;
+        let store = Store::open(&files.0, clock.clone())
+            .unwrap()
+            .with_routing(routing);
+        add(&store, "count:1", OPEN, true);
+        let failing = add(&store, "count:5", OPEN, false);
+        ticket(&store, "a", &[]);
+        check(&store);
+        for _ in 0..3 {
+            store
+                .record_count(failing.id, Err("broken".into()))
+                .unwrap();
+        }
+        store.sweep_roles().unwrap();
+        assert_eq!(queued(&store), 0, "no run before the boundary");
+
+        clock.step(Timestamp(15 * 60_000));
+        store.sweep_roles().unwrap();
+
+        assert_eq!(queued(&store), 1);
+        assert_eq!(number(&store, "SELECT count(*) FROM role_batch_members"), 2);
     }
 
     #[test]
@@ -352,6 +409,7 @@ mod tests {
 
         let reported = dues(&store);
         assert_eq!(reported.len(), 2);
+        assert_eq!(queued(&store), 2);
         assert!(
             reported[0].contains("count check failed 3 times in a row: no such column: x"),
             "{}",
