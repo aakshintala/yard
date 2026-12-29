@@ -60,6 +60,116 @@ fn next_review(events: &[Event]) -> String {
     due.unwrap().name.clone()
 }
 
+/// Switching off a review keeps completed work and all findings, whether
+/// the remaining review runs alone or in a group.
+#[test]
+fn removing_a_review_keeps_tickets_moving_and_findings_verified() {
+    for grouped_pipeline in [false, true] {
+        let mut pipeline = if grouped_pipeline {
+            grouped()
+        } else {
+            Pipeline::default_pipeline().clone()
+        };
+        pipeline
+            .nodes
+            .retain(|node| node.name != "behaviour_review");
+        if grouped_pipeline {
+            let group = pipeline
+                .nodes
+                .iter_mut()
+                .find(|node| node.name == "verdicts")
+                .unwrap();
+            group.members.retain(|member| member != "behaviour_review");
+        } else {
+            let code = pipeline
+                .nodes
+                .iter_mut()
+                .find(|node| node.name == "code_review")
+                .unwrap();
+            code.edges = vec![
+                ("approved".into(), "second_review".into()),
+                ("findings".into(), "fix".into()),
+            ];
+        }
+        for (code_findings, old_findings) in [
+            (&[][..], &[][..]),
+            (&[1][..], &[][..]),
+            (&[][..], &[2][..]),
+            (&[1][..], &[2][..]),
+        ] {
+            let mut events = to_the_reviews();
+            events.push(reviewed(code_findings));
+            let mut removed = review(ReviewKind::Behaviour, old_findings);
+            if let Event::Reviewed { node, .. } = &mut removed {
+                *node = Some("behaviour_review".into());
+            }
+            events.push(removed);
+            let facts = Facts::fold(&events);
+            assert_eq!(pipeline.gone(&facts), None);
+            let expected = if code_findings.is_empty() && old_findings.is_empty() {
+                Step::Push
+            } else {
+                Step::Fix
+            };
+            assert_eq!(pipeline.walk(TicketKind::Task.into(), &facts), expected);
+            if expected == Step::Fix {
+                events.push(round(1).remove(0));
+                assert_eq!(
+                    pipeline.walk(TicketKind::Task.into(), &Facts::fold(&events)),
+                    Step::Check
+                );
+                events.push(checked("f1"));
+                let facts = Facts::fold(&events);
+                assert_eq!(pipeline.walk(TicketKind::Task.into(), &facts), Step::Verify);
+                assert_eq!(pipeline.verify_node(&facts), "code_review");
+            }
+        }
+        let mut unread = to_the_reviews();
+        let mut removed = review(ReviewKind::Behaviour, &[]);
+        if let Event::Reviewed { node, .. } = &mut removed {
+            *node = Some("behaviour_review".into());
+        }
+        unread.push(removed);
+        assert_eq!(
+            pipeline.walk(TicketKind::Task.into(), &Facts::fold(&unread)),
+            Step::Review
+        );
+        unread.push(Event::TicketPlaced {
+            node: "behaviour_review".into(),
+            by: "role".into(),
+            decision: "D-1-1".into(),
+            after_job: None,
+        });
+        assert_eq!(
+            pipeline.gone(&Facts::fold(&unread)),
+            Some("behaviour_review".into())
+        );
+        let mut gated_only = pipeline.clone();
+        gated_only.nodes.retain(|node| node.name != "code_review");
+        if grouped_pipeline {
+            let group = gated_only
+                .nodes
+                .iter_mut()
+                .find(|node| node.name == "verdicts")
+                .unwrap();
+            group.members.retain(|member| member != "code_review");
+        }
+        unread.pop();
+        assert_eq!(
+            gated_only.gone(&Facts::fold(&unread)),
+            Some("behaviour_review".into())
+        );
+        let mut non_review = built("c1");
+        if let Event::Built { node, .. } = &mut non_review {
+            *node = Some("removed_build".into());
+        }
+        assert_eq!(
+            pipeline.gone(&Facts::fold(&[non_review])),
+            Some("removed_build".into())
+        );
+    }
+}
+
 #[test]
 fn every_member_runs_in_order_before_the_group_passes() {
     let mut events = to_the_reviews();

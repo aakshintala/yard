@@ -5,6 +5,31 @@ use crate::conductor::{Facts, Shape, Step, event::Event};
 use crate::types::{JobId, ReviewId};
 
 const YARD: &str = include_str!("../../../deploy/pipelines/yard.toml");
+const ONE_REVIEW: &str = include_str!("../../../deploy/pipelines/yard-one-review.toml");
+
+#[test]
+fn one_review_pipeline_is_the_default_without_behaviour_review() {
+    let loaded = load(ONE_REVIEW).unwrap();
+    let pipeline = loaded.get("yard").unwrap();
+    let default = Pipeline::default_pipeline();
+    assert_eq!(pipeline.nodes.len() + 1, default.nodes.len());
+    assert_eq!(pipeline.rounds_node, default.rounds_node);
+    assert_eq!(pipeline.unreviewed, default.unreviewed);
+    for node in &default.nodes {
+        if node.name == "behaviour_review" {
+            assert!(pipeline.node(&node.name).is_none());
+            continue;
+        }
+        let mut expected = node.clone();
+        if node.name == "code_review" {
+            expected.edges = vec![
+                ("approved".into(), "second_review".into()),
+                ("findings".into(), "fix".into()),
+            ];
+        }
+        assert_eq!(pipeline.node(&node.name), Some(&expected), "{}", node.name);
+    }
+}
 
 fn yard() -> &'static Pipeline {
     load(YARD).unwrap().get("yard").unwrap()
