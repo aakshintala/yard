@@ -12,7 +12,7 @@ use rusqlite::{OptionalExtension, params};
 use super::super::{EventRow, Store, StoreError};
 #[cfg(test)]
 use super::HOLD_MAIN;
-use super::{HELD, Hold, TICKET_FIXES_MAIN, UNKNOWN_FILER};
+use super::{HELD, Hold, TICKET_FIXES_MAIN, UNKNOWN_FILER, bad_why};
 use crate::types::{IssueNumber, TicketId, Timestamp};
 
 /// A hold as its row's key and date: kind, issue (0 unless an issue hold)
@@ -50,6 +50,25 @@ impl Store {
     pub fn hold(&self, id: TicketId, hold: &Hold) -> Result<(), StoreError> {
         let tx = self.transaction()?;
         self.put_hold(id, hold)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// [`Store::hold`] with the reason it is set for (`yard ticket hold --why`):
+    /// one line of at most 200 bytes, as a merge hold's is. A hold set again
+    /// takes the reason it is set with, so no `why` clears it.
+    pub fn hold_why(&self, id: TicketId, hold: &Hold, why: Option<&str>) -> Result<(), StoreError> {
+        if let Some(reason) = why.and_then(bad_why) {
+            return Err(StoreError::Refused { ticket: id, reason });
+        }
+        let why = why.map(str::trim).filter(|why| !why.is_empty());
+        let tx = self.transaction()?;
+        self.put_hold(id, hold)?;
+        let (kind, issue, _) = hold_row(hold);
+        self.conn.execute(
+            "UPDATE holds SET why = ?4 WHERE ticket_id = ?1 AND kind = ?2 AND issue = ?3",
+            params![id.0, kind, issue, why],
+        )?;
         tx.commit()?;
         Ok(())
     }

@@ -288,6 +288,27 @@ impl Store {
             .ok_or(StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows))
     }
 
+    /// The key and kind (`build`, `check`, ...) of the job numbered `id`, if
+    /// a job has that number. `yard session show` and `yard job log` name a
+    /// job by its number.
+    /// Whether a run has this id, with or without a session log.
+    pub(crate) fn run_exists(&self, id: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE id = ?1)",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn job_key_kind(&self, id: i64) -> Result<Option<(String, String)>, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT key, kind FROM jobs WHERE id = ?1", [id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?)
+    }
+
     /// The run of the job keyed `job`, if any of its events was stored.
     pub(crate) fn session_run(&self, job: &str) -> Result<Option<SessionRun>, StoreError> {
         Ok(self

@@ -68,6 +68,7 @@ pub(crate) fn hold_external(
     let id = args.ticket;
     let holds = named_holds(
         store,
+        id,
         args.until.as_deref(),
         args.sighting,
         &args.issue,

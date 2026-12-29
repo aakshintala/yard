@@ -1935,3 +1935,90 @@ fn read_decisions_owner_lists_the_rulings_that_hold() {
         );
     }
 }
+
+/// `session show <number>`: when no run has that id but a job does, the
+/// job's run is shown. Job and run ids are counted apart, and only run 1
+/// exists here, so job 3 is no run.
+#[test]
+fn session_show_takes_a_job_number_when_no_run_has_it() {
+    use crate::ports::job_runner::JobKind;
+
+    let world = World::new("session-show-job-number");
+    let t = world
+        .store
+        .new_ticket(&crate::store::testing::new_ticket("t", &[]))
+        .unwrap();
+    let run = world.store.start_run(t.id, "test-host").unwrap();
+    world.store.new_job(run, t.id, JobKind::Build).unwrap();
+    world.store.new_job(run, t.id, JobKind::Build).unwrap();
+    let job = world.store.new_job(run, t.id, JobKind::Build).unwrap();
+    let batch = [json!({"kind": "said", "at": 1_000, "text": "chose the job's narrow fix"})];
+    world.store.log_append(&job.key, 0, &batch).unwrap();
+
+    let show = world
+        .yard(&["session", "show", &job.id.0.to_string()])
+        .unwrap();
+    assert!(
+        show.text.contains("chose the job's narrow fix"),
+        "{}",
+        show.text
+    );
+}
+
+/// A job number with no session log is refused, and the refusal names
+/// `yard job log <number>` for a check or build job.
+#[test]
+fn session_show_names_the_job_log_command_for_a_job_number_with_no_log() {
+    use crate::ports::job_runner::JobKind;
+
+    let world = World::new("session-show-job-no-log");
+    let t = world
+        .store
+        .new_ticket(&crate::store::testing::new_ticket("t", &[]))
+        .unwrap();
+    let run = world.store.start_run(t.id, "test-host").unwrap();
+    world.store.new_job(run, t.id, JobKind::Build).unwrap();
+    world.store.new_job(run, t.id, JobKind::Build).unwrap();
+    let job = world.store.new_job(run, t.id, JobKind::Check).unwrap();
+    let number = job.id.0;
+
+    let error = world
+        .yard(&["session", "show", &number.to_string()])
+        .err()
+        .unwrap();
+    let text = error.to_string();
+    assert!(
+        text.contains(&format!("job {number} has no session log")),
+        "{text}"
+    );
+    assert!(text.contains(&format!("yard job log {number}")), "{text}");
+    assert!(!text.contains("does not exist"), "{text}");
+}
+
+/// A number that is both a run and a job still means the run: run 1 exists
+/// with no session log and job 1 exists too, and `session show 1` refuses
+/// about run 1, not about job 1's missing log.
+#[test]
+fn session_show_of_a_number_that_is_a_run_and_a_job_means_the_run() {
+    use crate::ports::job_runner::JobKind;
+
+    let world = World::new("session-show-run-and-job");
+    let t = world
+        .store
+        .new_ticket(&crate::store::testing::new_ticket("t", &[]))
+        .unwrap();
+    let run = world.store.start_run(t.id, "test-host").unwrap();
+    let job = world.store.new_job(run, t.id, JobKind::Build).unwrap();
+    assert_eq!(
+        job.id.0, run.0,
+        "the test needs a run and a job with one id"
+    );
+
+    let error = world
+        .yard(&["session", "show", &run.0.to_string()])
+        .err()
+        .unwrap();
+    let text = error.to_string();
+    assert!(text.contains(&format!("run {}", run.0)), "{text}");
+    assert!(!text.contains("job "), "{text}");
+}
