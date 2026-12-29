@@ -47,7 +47,7 @@ fn migration_preserves_reply_threads_without_inventing_non_thread_placements() {
     let migrations = super::super::MIGRATIONS;
     let index = migrations
         .iter()
-        .position(|(name, _)| *name == "202612291303_role_placements")
+        .position(|(name, _)| *name == "202612291305_role_placements")
         .unwrap();
     for (_, sql) in &migrations[..index] {
         conn.execute_batch(sql).unwrap();

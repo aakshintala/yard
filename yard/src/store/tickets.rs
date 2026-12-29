@@ -1045,6 +1045,19 @@ impl Store {
         )
     }
 
+    /// Whether this repo's latest recorded main is red, without scanning other repos.
+    pub(crate) fn red_main(&self, repo: &str) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT state = 'red' FROM main_states WHERE repo = ?1 ORDER BY seq DESC LIMIT 1",
+                [repo],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
     /// The repos whose main the store last recorded red.
     pub(crate) fn red_mains(&self) -> Result<BTreeSet<String>, StoreError> {
         let mut statement = self.conn.prepare(

@@ -1026,13 +1026,18 @@ impl Store {
         // A match of a repeating trigger is its own subject: the activation
         // keeps that match and its ticket, and a second match does not fold
         // into the first. An `every:` fire has no match, so its fires fold.
-        let subject = match (commitment.repeat, Repeating::parse(&commitment.trigger)) {
-            (true, Ok(Repeating::Wake(_))) => Subject {
+        // A repeating `count:` fire is a match too: each keeps its number.
+        let matches = matches!(
+            Repeating::parse(&commitment.trigger),
+            Ok(Repeating::Wake(_))
+        ) || commitment.query.is_some();
+        let subject = match commitment.repeat && matches {
+            true => Subject {
                 kind: SubjectKind::Due,
                 id: Some(post.id),
                 wake: Some(Wake::Fire),
             },
-            _ => Subject::of(SubjectKind::Due, Some(commitment.id)),
+            false => Subject::of(SubjectKind::Due, Some(commitment.id)),
         };
         // A reminder waits for the role's next sweep, unless it is urgent.
         let match_post = (subject.wake == Some(Wake::Fire)).then_some(post.id);

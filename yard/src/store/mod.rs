@@ -153,6 +153,7 @@ mod round_alerts;
 mod rounds;
 mod runs;
 mod search;
+pub use search::count_at;
 pub(crate) mod second_review;
 mod sends;
 mod service;

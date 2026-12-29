@@ -282,6 +282,9 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn server(live: &Live) -> Server {
+        // Real yardd opens its store before serving requests. The deploy
+        // preflight reads that existing store without creating or changing it.
+        Store::open_configured(&live.get(), Arc::new(crate::ports::clock::SystemClock)).unwrap();
         struct NoLanes;
         impl super::super::Lanes for NoLanes {
             fn pass(

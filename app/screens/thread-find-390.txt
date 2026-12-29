@@ -38,6 +38,7 @@ mark-owner "" 16 707 28 28 bg=#e0e0e0 ink=#e0e0e0
 - "You" 54 707 24 20 bg=#e0e0e0 ink=#e0e0e0
 - "10:52" 84 711 28 12 bg=#e0e0e0 ink=#e0e0e0
 - "A third slower is fine for a week. Go ahead, \u{2068}@flywheel\u{2069}.\u{a0}\u{e000}" 54 729 320 45 bg=#e0e0e0 ink=#808080
+thread-working "Flywheel is working, 66 min · Surveyor has it, 65 min" 16 774 358 12 under the bar
 find-bar "" 0 621 390 85 bg=#e0e0e0 ink=#202020
 - "the box" 24 632 342 16 bg=#e0e0e0 ink=#202020 label="Find in thread"
 find-count "1 of 4" 16 674 214 12 bg=#e0e0e0 ink=#202020

@@ -1,7 +1,9 @@
 //! Shared identities and passive records below storage and adapters.
 //!
 //! This group imports only itself and external libraries. Execution, configured
-//! assembly, event payloads and secret handling stay with their existing owners.
+//! assembly and secret handling stay with their existing owners. Event payloads,
+//! steps and their passive supporting records live here; configured hint and
+//! merge-measurement behaviour stays above this leaf.
 
 pub mod authority;
 pub mod clock;
@@ -12,7 +14,12 @@ pub mod ids;
 pub mod job_key;
 pub mod limits;
 
+pub mod event;
+pub mod evidence;
+pub mod merge_measure;
 pub mod port;
 pub mod runner;
+pub mod step;
 #[cfg(test)]
 mod tests;
+pub mod ticket;

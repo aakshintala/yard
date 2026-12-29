@@ -173,6 +173,8 @@ pub(crate) struct Thread {
     #[serde(default)]
     pub(crate) owes: Vec<String>,
     pub(crate) posts: Vec<Post>,
+    #[serde(default)]
+    pub(crate) activity: Vec<Activity>,
     /// It holds the owner's unread mark.
     #[serde(default)]
     pub(crate) marked: bool,
@@ -245,6 +247,14 @@ pub(crate) struct Thread {
     /// The owner's effort pick, likewise.
     #[serde(default)]
     pub(crate) effort_pick: Option<String>,
+}
+
+/// A role working on this thread or holding its newest owner post.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct Activity {
+    pub(crate) role: String,
+    pub(crate) state: String,
+    pub(crate) since: i64,
 }
 
 /// The `standup` of a stand-up's thread.
