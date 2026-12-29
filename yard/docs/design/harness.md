@@ -97,7 +97,8 @@ A cost of copying: a fix made in `delegate` after a harness was copied does not 
 
 ### A job's environment
 
-A harness process yard starts begins with an empty environment and is given a
+A harness process yard starts, and the model job's supervisor that starts it,
+begins with an empty environment and is given a
 named list (access-audit finding F12). `harness/src/env.rs` holds the lists, one per
 harness, and is the only place that does:
 
@@ -110,6 +111,10 @@ harness, and is the only place that does:
 | Claude Code sign-in | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR` |
 | Antigravity sign-in | `GEMINI_API_KEY` |
 | Grok Build sign-in | none: a file under `HOME`. `XAI_API_KEY` is never passed |
+
+The supervisor is given its harness's list and `FIBER_HOME`, which it reads to
+find the hub. The runner passes it the names it left out in
+`YARD_DROPPED_ENV`, so the job's log names them too.
 
 `YARD_SET_ENV` is how the runner names what it set on the job's supervisor:
 git settings, the order's own variables, a repo's `check_env` entries and a

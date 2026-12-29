@@ -63,6 +63,8 @@ impl LiveJobRunner {
             sccache_wait: super::sccache::START_WAIT,
             #[cfg(test)]
             sample_every: None,
+            #[cfg(test)]
+            parent_env: Vec::new(),
             own_env: super::process_env,
         }
     }
@@ -470,13 +472,34 @@ impl LiveJobRunner {
         self.tools_env(&mut command, dir, skills);
         // The harness starts from an empty environment: name what was set
         // here, so it is passed on whatever it is called.
-        let set: Vec<_> = command
+        let explicit: Vec<_> = command
             .get_envs()
+            .map(|(name, value)| (name.to_owned(), value.map(ToOwned::to_owned)))
+            .collect();
+        let set: Vec<_> = explicit
+            .iter()
             .filter(|(_, value)| value.is_some())
             .filter_map(|(name, _)| name.to_str())
             .collect();
-        let set = set.join(",");
-        command.env(harness::env::SET_BY_YARD, set);
+        // The supervisor, too, starts from an empty environment: what it
+        // inherits is named, and what was set above is put back on top.
+        let parent = std::env::vars_os();
+        #[cfg(test)]
+        let parent = parent.chain(
+            self.parent_env
+                .iter()
+                .map(|(name, value)| (name.into(), value.into())),
+        );
+        let driver = harness::Driver::named(&harness_of(order)?.name);
+        let left_out = harness::env::clean_supervisor(driver, &mut command, parent);
+        command.env(harness::env::SET_BY_YARD, set.join(","));
+        command.env(harness::env::LEFT_OUT, left_out.join(","));
+        for (name, value) in explicit {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
         Ok(command)
     }
 

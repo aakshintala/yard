@@ -4,6 +4,7 @@
 //! passed on from the parent. Edit it to add a name.
 
 use crate::Driver;
+use std::ffi::OsString;
 use std::process::Command;
 
 /// The names the runner set on the supervisor for this job (the order's own,
@@ -115,19 +116,35 @@ pub(crate) const FIBER_SESSION: &[&str] = &[
     "YARD_SLOT_JOB_FILE",
 ];
 
+/// What a job's supervisor reads itself, beyond the system and yard names.
+const SUPERVISOR: &[&str] = &["FIBER_HOME"];
+
+/// The names the runner left out of the supervisor's environment,
+/// comma-separated, for the job's log.
+pub const LEFT_OUT: &str = "YARD_DROPPED_ENV";
+
+fn common(name: &str) -> bool {
+    COMMON.contains(&name)
+        || FAMILIES.iter().any(|family| name.starts_with(family))
+        || BUILD_FAMILIES.iter().any(|family| name.starts_with(family))
+            && !SECRETS.iter().any(|secret| name.contains(secret))
+}
+
+fn sign_in(driver: Driver) -> &'static [&'static str] {
+    match driver {
+        Driver::Claude => CLAUDE_SIGN_IN,
+        Driver::Grok => GROK_SIGN_IN,
+        Driver::Antigravity => ANTIGRAVITY_SIGN_IN,
+        // Its sessions are signed in by the hub.
+        Driver::Fiber => &[],
+    }
+}
+
 fn listed(driver: Driver, name: &str) -> bool {
-    let (common, sign_in) = match driver {
-        Driver::Claude => (true, CLAUDE_SIGN_IN),
-        Driver::Grok => (true, GROK_SIGN_IN),
-        Driver::Antigravity => (true, ANTIGRAVITY_SIGN_IN),
-        Driver::Fiber => (false, FIBER_SESSION),
-    };
-    sign_in.contains(&name)
-        || common
-            && (COMMON.contains(&name)
-                || FAMILIES.iter().any(|family| name.starts_with(family))
-                || BUILD_FAMILIES.iter().any(|family| name.starts_with(family))
-                    && !SECRETS.iter().any(|secret| name.contains(secret)))
+    match driver {
+        Driver::Fiber => FIBER_SESSION.contains(&name),
+        _ => sign_in(driver).contains(&name) || common(name),
+    }
 }
 
 /// Whether a parent variable is passed on. `set_by_yard` is the value of
@@ -162,6 +179,31 @@ pub(crate) fn clean_for_job(driver: Driver, command: &mut Command) {
     apply(driver, command, &set_by_yard());
 }
 
+/// Empty the environment of a job's supervisor and give it what it and its
+/// harness take from `parent`, the runner's. `driver` is `None` for a name
+/// yard has no driver for. Gives the names left out, for [`LEFT_OUT`]. Call
+/// it before setting anything else on the command.
+pub fn clean_supervisor(
+    driver: Option<Driver>,
+    command: &mut Command,
+    parent: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Vec<String> {
+    command.env_clear();
+    let mut left_out = Vec::new();
+    for (name, value) in parent {
+        let text = name.to_string_lossy();
+        if common(&text)
+            || SUPERVISOR.contains(&&*text)
+            || driver.is_some_and(|driver| sign_in(driver).contains(&&*text))
+        {
+            command.env(name, value);
+        } else if text != LEFT_OUT {
+            left_out.push(text.into_owned());
+        }
+    }
+    left_out
+}
+
 /// The names a job of `driver` is not given, sorted and without values, for
 /// the job's log. `given` is what the launch sets itself (`Spec::env`). For
 /// Fiber they are those of `given` a session is not sent.
@@ -180,6 +222,15 @@ pub fn dropped(driver: Driver, given: &[(String, String)]) -> Vec<String> {
             .filter(|name| given.iter().all(|(given, _)| given != name))
             .collect()
     };
+    // What the runner already left out, unless it then set the name itself.
+    let left_out = std::env::var(LEFT_OUT).unwrap_or_default();
+    names.extend(
+        left_out
+            .split(',')
+            .filter(|name| !name.is_empty() && std::env::var_os(name).is_none())
+            .map(String::from),
+    );
+    names.retain(|name| name != LEFT_OUT);
     names.sort();
     names.dedup();
     names

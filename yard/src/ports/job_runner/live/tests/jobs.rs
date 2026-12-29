@@ -32,7 +32,18 @@ fn a_runner_without_the_tool_reads_no_review_verify_or_diagnose() {
 #[test]
 fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set() {
     let setup = Setup::new("activation");
-    let runner = setup.runner();
+    let mut runner = setup.runner();
+    // One the supervisor is not given, and one it is and the harness is not.
+    runner.parent_env = vec![
+        ("MADE_UP_KEY_2733".into(), "made-up-value-2733".into()),
+        ("FIBER_HOME".into(), "/made-up-home-2733".into()),
+    ];
+    // The environment the harness's parent, the supervisor, started with.
+    fs::write(
+        setup.bin("claude.pre"),
+        "ps eww $PPID > \"$dir/supervisor.env\"\n",
+    )
+    .unwrap();
     let text = setup.record("DONE", "Closed the topic.");
     let spec = JobSpec {
         models: None,
@@ -64,13 +75,22 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
     );
     let result = runner.result(&job).unwrap();
     assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
-    // What was left out is named in the job's own log; cargo sets `CARGO`
-    // for the tests, and no list has it.
+    // What was left out is named in the job's own log, never its value;
+    // cargo sets `CARGO` for the tests, and no list has it.
     let stderr = fs::read_to_string(setup.root.join(format!("state/{key}/stderr"))).unwrap();
     assert!(
         stderr.contains("environment variables not passed to the harness:")
-            && stderr.contains("CARGO,"),
+            && stderr.contains("CARGO,")
+            && stderr.contains("FIBER_HOME")
+            && stderr.contains("MADE_UP_KEY_2733")
+            && !stderr.contains("made-up-value-2733")
+            && !stderr.contains("made-up-home-2733"),
         "{stderr}"
+    );
+    let inherited = fs::read_to_string(setup.bin("supervisor.env")).unwrap();
+    assert!(
+        inherited.contains("YARD_ACTIVATION=9") && !inherited.contains(" CARGO="),
+        "{inherited}"
     );
     let prompt = setup.root.join(format!("state/{key}/prompt.md"));
     assert_eq!(fs::read_to_string(&prompt).unwrap(), spec.brief);
