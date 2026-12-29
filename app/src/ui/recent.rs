@@ -595,6 +595,62 @@ mod tests {
     }
 
     #[test]
+    fn seen_after_leaving_thread_updates_reopened_recent_kept_copy() {
+        let fake = Arc::new(Fake::console());
+        fake.answer_writes(200, r#"{"ok":true}"#);
+        let mut page: serde_json::Value = serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+        page["topics"][3]["unread"] = true.into();
+        fake.serve("/api/recent", page.to_string());
+        let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+        fake.hold_reads("/api/recent");
+        fake.hold_writes();
+        click(&mut rt, "unread-11");
+        until(&mut rt, |_| fake.written().iter().any(|(_, url, _)| url.ends_with("/api/topics/11/seen")));
+        rt.update(|st, _| super::super::back(st));
+        until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+        assert!(has(&rt, "recent-unread-11"));
+        fake.release_writes();
+        until(&mut rt, |st| st.last.recent_written(KEPT, 11) > 0);
+        assert!(!has(&rt, "recent-unread-11"));
+        rt.update(|st, _| { super::super::back(st); open(st); });
+        until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+        assert!(has(&rt, "unread-11"));
+        assert!(!has(&rt, "recent-unread-11"), "reopened Recent must draw the kept read row");
+        fake.release_reads();
+    }
+
+    #[test]
+    fn pending_page_keeps_seen_row_read_after_scrolling_to_top() {
+        let fake = Arc::new(Fake::console());
+        fake.answer_writes(200, r#"{"ok":true}"#);
+        let mut page: serde_json::Value = serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+        page["topics"][3]["unread"] = true.into();
+        let seed = page["topics"][0].clone();
+        for id in 100..120 { let mut row = seed.clone(); row["id"] = id.into(); page["topics"].as_array_mut().unwrap().push(row); }
+        fake.serve("/api/recent", page.to_string());
+        let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+        let [x,y,w,h] = rect(&rt, "recent-list");
+        rt.wheel(x+w/2.0, y+h/2.0, -80.0);
+        for _ in 0..20 { rt.frame(1.0/60.0); }
+        assert!(rt.scroll_offset_f64("recent-list").unwrap().1 > 1.0);
+        rt.update(|st, _| { tick(st); });
+        until(&mut rt, |st| matches!(st.top(), Screen::Recent(r) if !r.busy && r.pending.is_some()));
+        fake.hold_reads("/api/recent");
+        click(&mut rt, "unread-11");
+        until(&mut rt, |st| st.last.recent_written(KEPT, 11) > 0);
+        rt.update(|st, _| super::super::back(st));
+        until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+        assert!(!has(&rt, "recent-unread-11"));
+        let [x,y,w,h] = rect(&rt, "recent-list");
+        rt.wheel(x+w/2.0, y+h/2.0, 10000.0);
+        for _ in 0..60 { rt.frame(1.0/60.0); }
+        assert!(rt.scroll_offset_f64("recent-list").unwrap().1 <= 1.0);
+        assert!(has(&rt, "unread-11"));
+        assert!(!has(&rt, "recent-unread-11"), "pending page must retain the read state");
+        fake.release_reads();
+    }
+
+    #[test]
     fn seen_write_updates_the_recent_row_beside_the_thread_on_mac() {
         let fake = Arc::new(Fake::console());
         fake.answer_writes(200, r#"{"ok":true}"#);
