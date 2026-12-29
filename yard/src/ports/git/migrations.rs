@@ -6,14 +6,14 @@ use super::VersionFormat;
 
 /// The version of a migration entry: its name before the first `_`. An
 /// entry with no `_` has none and is never renamed.
-pub fn version(name: &str) -> Option<&str> {
+pub(crate) fn version(name: &str) -> Option<&str> {
     name.split_once('_')
         .map(|(version, _)| version)
         .filter(|version| !version.is_empty())
 }
 
 /// The name a reference uses: the entry's name up to its first `.`.
-pub fn stem(name: &str) -> &str {
+pub(crate) fn stem(name: &str) -> &str {
     name.split_once('.').map_or(name, |(stem, _)| stem)
 }
 
@@ -24,7 +24,7 @@ pub fn stem(name: &str) -> &str {
 /// after the newest in `head`, so none takes a version any other has.
 /// Versions compare as numbers, so `9` sorts before `10`. `Err` says why it
 /// cannot be done: a version of an added entry that does not read as `format`.
-pub fn plan(
+pub(crate) fn plan(
     main: &[String],
     head: &[String],
     format: VersionFormat,
@@ -82,7 +82,7 @@ fn read(version: &str, format: VersionFormat) -> Result<u64, String> {
 
 /// The version after `version` in `format`: a minute or a second later, or
 /// one more, as wide as the number needs.
-pub fn next(version: &str, format: VersionFormat) -> Result<String, String> {
+pub(crate) fn next(version: &str, format: VersionFormat) -> Result<String, String> {
     let bad = || format!("migration version {version} is not {}", name(format));
     if !version.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(bad());
@@ -181,7 +181,7 @@ fn days_in(year: u32, month: u32) -> u32 {
 /// `text` with each `(from, to)` stem replaced where it stands alone: not
 /// next to a letter, digit or `_`, so a reference to `1_a` is not found in
 /// `1_ab` or `21_a`. The stems that were replaced, by index into `stems`.
-pub fn replace(text: &str, stems: &[(&str, &str)]) -> (String, Vec<usize>) {
+pub(crate) fn replace(text: &str, stems: &[(&str, &str)]) -> (String, Vec<usize>) {
     let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
     let mut out = String::with_capacity(text.len());
     let mut used = Vec::new();
@@ -217,7 +217,7 @@ pub fn replace(text: &str, stems: &[(&str, &str)]) -> (String, Vec<usize>) {
 /// letter, digit, `_`, `.`, `-` or `/`), a reference by version that is not
 /// a stem. A short number is read as one too: a stale reference is worse than
 /// a renumber left to the conflict path.
-pub fn names_version(text: &str, versions: &[&str]) -> bool {
+pub(crate) fn names_version(text: &str, versions: &[&str]) -> bool {
     let word = |c: Option<char>| {
         c.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | '/'))
     };

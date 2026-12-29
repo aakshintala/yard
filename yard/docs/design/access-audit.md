@@ -789,7 +789,7 @@ Grouped GET/HEAD spelling denotes two methods of the same route, not two grants.
 | GET/HEAD `/api/works/{slug}/shelf` | A | R | A | R | R | R | R | R | R | R | B; one slug segment, http:910 |
 | GET/HEAD `/api/direct/{role}/shelf` | A | R | A | R | R | R | R | R | R | R | B; role, http:925 |
 | GET/HEAD `/api/nav` | A | R | A | R | R | R | R | R | R | R | B; http:878 |
-| GET/HEAD `/api/pictures/{name}` | A | R | A | R | R | R | R | R | R | R | B; picture existence/cache hash, http:1222 |
+| GET/HEAD `/api/pictures/{name}` | A | R | A | R | R | R | R | R | R | R | B; picture or close-up (`small=1`) existence/cache hash, http:1222 |
 | GET/HEAD `/api/files/{id}` | A | R | A | R | R | R | R | R | R | R | B; readable_file as owner; text redirects unless framed, file:125,202 |
 | GET/HEAD `/api/files/{id}/text` | A | R | A | R | R | R | R | R | R | R | B; text kinds only, file:171 |
 | GET/HEAD `/api/push` | A | R | A | R | R | R | R | R | R | R | B; public key/device metadata, push:116 |

@@ -7,20 +7,20 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 /// One scripted answer, for the request line it expects (`GET /path?query`).
-pub struct Reply {
-    pub expect: String,
-    pub status: u16,
-    pub headers: Vec<(&'static str, String)>,
-    pub body: String,
+pub(crate) struct Reply {
+    pub(crate) expect: String,
+    pub(crate) status: u16,
+    pub(crate) headers: Vec<(&'static str, String)>,
+    pub(crate) body: String,
     /// Promise more body than is sent, then close: a read that fails.
-    pub cut: bool,
+    pub(crate) cut: bool,
     /// Run just before this answer is written, so a test can move a clock
     /// between two calls.
-    pub before_send: Option<Box<dyn Fn() + Send>>,
+    pub(crate) before_send: Option<Box<dyn Fn() + Send>>,
 }
 
 /// `status` with `body`, for the request `expect`.
-pub fn reply(expect: &str, status: u16, body: &str) -> Reply {
+pub(crate) fn reply(expect: &str, status: u16, body: &str) -> Reply {
     Reply {
         expect: expect.to_string(),
         status,
@@ -33,17 +33,17 @@ pub fn reply(expect: &str, status: u16, body: &str) -> Reply {
 
 impl Reply {
     /// Send the headers and the status, then drop the connection mid-body.
-    pub fn cut(mut self) -> Reply {
+    pub(crate) fn cut(mut self) -> Reply {
         self.cut = true;
         self
     }
 
-    pub fn header(mut self, name: &'static str, value: &str) -> Reply {
+    pub(crate) fn header(mut self, name: &'static str, value: &str) -> Reply {
         self.headers.push((name, value.to_string()));
         self
     }
 
-    pub fn before_send(mut self, hook: impl Fn() + Send + 'static) -> Reply {
+    pub(crate) fn before_send(mut self, hook: impl Fn() + Send + 'static) -> Reply {
         self.before_send = Some(Box::new(hook));
         self
     }
@@ -51,22 +51,23 @@ impl Reply {
 
 /// A request the stub was sent.
 #[derive(Debug, Clone)]
-pub struct Sent {
+pub(crate) struct Sent {
     /// `METHOD /path?query`.
-    pub line: String,
-    pub authorization: String,
-    pub body: String,
+    pub(crate) line: String,
+    pub(crate) authorization: String,
+    pub(crate) if_none_match: Option<String>,
+    pub(crate) body: String,
 }
 
-pub struct Stub {
-    pub url: String,
+pub(crate) struct Stub {
+    pub(crate) url: String,
     sent: Arc<Mutex<Vec<Sent>>>,
 }
 
 impl Stub {
     /// Serve `script` in order. A request that does not match the next line
     /// gets a 599, which fails the call under test.
-    pub fn start(script: Vec<Reply>) -> Stub {
+    pub(crate) fn start(script: Vec<Reply>) -> Stub {
         let mut script = script.into_iter();
         Stub::spawn(move |line| {
             let reply = script.next()?;
@@ -83,7 +84,7 @@ impl Stub {
 
     /// Answer every request with what `answer` makes of its line, for as long
     /// as the test runs.
-    pub fn serve(answer: impl Fn(&str) -> Reply + Send + 'static) -> Stub {
+    pub(crate) fn serve(answer: impl Fn(&str) -> Reply + Send + 'static) -> Stub {
         Stub::spawn(move |line| Some(answer(line)))
     }
 
@@ -124,12 +125,12 @@ impl Stub {
     }
 
     /// Every request sent so far, oldest first.
-    pub fn sent(&self) -> Vec<Sent> {
+    pub(crate) fn sent(&self) -> Vec<Sent> {
         self.sent.lock().unwrap().clone()
     }
 
     /// The request lines sent so far.
-    pub fn lines(&self) -> Vec<String> {
+    pub(crate) fn lines(&self) -> Vec<String> {
         self.sent().into_iter().map(|sent| sent.line).collect()
     }
 }
@@ -145,6 +146,7 @@ fn read_request(reader: &mut impl BufRead) -> Sent {
     );
     let mut length = 0;
     let mut authorization = String::new();
+    let mut if_none_match = None;
     loop {
         let mut header = String::new();
         reader.read_line(&mut header).unwrap();
@@ -155,6 +157,7 @@ fn read_request(reader: &mut impl BufRead) -> Sent {
         let (name, value) = header.split_once(':').unwrap_or((header, ""));
         match name.to_ascii_lowercase().as_str() {
             "content-length" => length = value.trim().parse().unwrap(),
+            "if-none-match" => if_none_match = Some(value.trim().to_string()),
             "authorization" => authorization = value.trim().to_string(),
             _ => {}
         }
@@ -164,6 +167,7 @@ fn read_request(reader: &mut impl BufRead) -> Sent {
     Sent {
         line,
         authorization,
+        if_none_match,
         body: String::from_utf8(body).unwrap(),
     }
 }

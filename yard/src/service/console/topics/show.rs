@@ -67,7 +67,32 @@ fn reactions_of(store: &Store, post: i64) -> Result<Value, StoreError> {
     Ok(json!(on.remove(&post).unwrap_or_default()))
 }
 
-/// The thread summary: the shape of `GET /api/topics`.
+/// The `topics[]` rows of `GET /api/topics` and a role's Direct read: each
+/// thread's summary with its root's pick-ups, read for all the roots at once.
+pub(super) fn topic_rows(
+    store: &Store,
+    roles: &[&str],
+    threads: &[Thread],
+    jobs: Option<&[crate::store::Activation]>,
+) -> Result<Vec<Value>, StoreError> {
+    let roots: Vec<i64> = threads
+        .iter()
+        .map(|thread| thread.topic.shown_root().id)
+        .collect();
+    let pickups = store.pickups_of(&roots)?;
+    threads
+        .iter()
+        .map(|thread| {
+            let mut row = thread_summary_with(store, roles, thread, jobs)?;
+            let (picked, by_all) = picked_up(thread.topic.shown_root(), &thread.topic, &pickups);
+            row["root_picked_up"] = picked;
+            row["root_picked_up_by_all"] = json!(by_all);
+            Ok(row)
+        })
+        .collect()
+}
+
+/// The thread summary
 pub(super) fn thread_summary(
     store: &Store,
     roles: &[&str],

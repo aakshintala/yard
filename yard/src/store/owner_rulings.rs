@@ -13,31 +13,31 @@ use crate::types::{TicketId, Timestamp};
 
 /// One owner answer as the owner's rulings list it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct OwnerRuling {
+pub(crate) struct OwnerRuling {
     /// `D-<ticket>-<n>` or `D-P<topic>-<n>` for one recorded in session,
     /// `P-<post>` for a console answer.
-    pub id: String,
+    pub(crate) id: String,
     /// When the owner said it: a console answer when it was posted.
-    pub said_at: Timestamp,
-    pub ticket: Option<TicketId>,
+    pub(crate) said_at: Timestamp,
+    pub(crate) ticket: Option<TicketId>,
     /// The root of the topic it answers.
-    pub topic: Option<i64>,
+    pub(crate) topic: Option<i64>,
     /// `console` or `in_session`.
-    pub source: &'static str,
+    pub(crate) source: &'static str,
     /// The role that recorded one given in session.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub recorded_by: Option<String>,
+    pub(crate) recorded_by: Option<String>,
     /// The owner's words, whole.
-    pub text: String,
-    pub state: LifeState,
+    pub(crate) text: String,
+    pub(crate) state: LifeState,
     /// The id of the later answer that holds over a `replaced` one.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub replaced_by: Option<String>,
+    pub(crate) replaced_by: Option<String>,
     /// The role that ended an `ended` one, and why.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub ended_by: Option<String>,
+    pub(crate) ended_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub ended_why: Option<String>,
+    pub(crate) ended_why: Option<String>,
     /// Orders two answers said at the same moment: when each was written,
     /// then its post or row id within its own table.
     #[serde(skip)]
@@ -53,7 +53,7 @@ pub struct OwnerRuling {
 
 impl OwnerRuling {
     /// The subject as a reader sees it: `ticket <id>`, `topic <post>` or `-`.
-    pub fn subject(&self) -> String {
+    pub(crate) fn subject(&self) -> String {
         match (self.ticket, self.topic) {
             (Some(ticket), _) => format!("ticket {ticket}"),
             (None, Some(topic)) => format!("topic {topic}"),
@@ -65,7 +65,7 @@ impl OwnerRuling {
     /// the state naming what replaced or ended it, and a newline, carriage
     /// return or tab in the words shown as `\n`, `\r` or `\t`, never cut.
     /// A withheld one gives [`Withheld::line`].
-    pub fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         if let Some(withheld) = &self.withheld {
             return withheld.line();
         }
@@ -93,7 +93,7 @@ impl OwnerRuling {
     }
 
     /// The `--json` form: the ruling, or what the caller reads in its place.
-    pub fn json(&self) -> serde_json::Value {
+    pub(crate) fn json(&self) -> serde_json::Value {
         match &self.withheld {
             Some(withheld) => serde_json::json!(withheld),
             None => serde_json::json!(self),
@@ -132,7 +132,7 @@ fn escape(text: &str) -> String {
 impl Store {
     /// The owner's rulings, newest said first: with `all` false, every
     /// answer that holds; with `all`, every one, each with its state.
-    pub fn owner_rulings(&self, all: bool) -> Result<Vec<OwnerRuling>, StoreError> {
+    pub(crate) fn owner_rulings(&self, all: bool) -> Result<Vec<OwnerRuling>, StoreError> {
         let mut rulings = Vec::new();
         let mut statement = self.conn.prepare(&format!(
             "SELECT {} FROM posts WHERE sender = ?1 AND kind = 'answer' ORDER BY id",

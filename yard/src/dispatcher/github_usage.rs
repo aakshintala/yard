@@ -23,7 +23,7 @@ pub(super) fn alert(store: &Store, roles: &RoleList) -> Result<(), StoreError> {
             .iter()
             .filter(|r| r.app == allowance.app)
             .take(3)
-            .map(|r| format!("{} {}: {}", r.method, r.route, r.count))
+            .map(|r| format!("{}: {}", r.name(), r.count))
             .collect::<Vec<_>>()
             .join("\n");
         let body = format!(
@@ -62,6 +62,7 @@ mod tests {
             ticket: None,
             actor: None,
             outcome: None,
+            caller: None,
         }
     }
     fn posts(store: &Store) -> Vec<String> {

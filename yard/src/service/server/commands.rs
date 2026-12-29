@@ -57,6 +57,50 @@ impl Server {
         crate::cli::share_read(command, store, &config, shares)
     }
 
+    /// `yard ticket place`, then the end of any check the placement
+    /// superseded. No start of the ticket runs between the two, so a check
+    /// waiting for a build slot cannot take it.
+    pub(super) fn place(
+        &self,
+        command: &Command,
+        ticket: TicketId,
+        request: &Request,
+        caller: &Caller,
+    ) -> Result<Output, CliError> {
+        let _fence = self.shared.starts.stop(ticket);
+        let placed = self.execute_on_store(command, request, caller)?;
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+        let now = self.clock.now();
+        let checks = crate::cli::end_superseded_checks(
+            &store,
+            ticket,
+            &|key| self.shared.withdraw_build(key),
+            &|key| {
+                crate::service::hosts::stop_or_lease(
+                    self.lanes.stop_job(ticket, key),
+                    &self.config.get(),
+                    &self.shared,
+                    now.0,
+                )?;
+                Ok(())
+            },
+            // The dispatcher tries it again, and `yard status` lists it.
+            &|key, error| {
+                eprintln!("yardd: stopping {ticket}'s check {key}: {error}");
+                match store.job_host(key) {
+                    Ok(Some(host)) => {
+                        self.shared
+                            .stop_failed(key.to_string(), ticket, &host, error, now)
+                    }
+                    Ok(None) => {}
+                    Err(error) => eprintln!("yardd: reading {key}'s host: {error}"),
+                }
+            },
+        )?;
+        crate::service::pass::free_ended(&store, &self.shared, &checks)?;
+        Ok(placed)
+    }
+
     /// A command the store runs, with the caller's grants and the table's
     /// guard: every command [`Self::execute`] does not run itself.
     pub(super) fn execute_on_store(
@@ -484,6 +528,15 @@ impl Server {
         // Checked in the transaction that stores it, so two asks at once
         // cannot each pass against the old holds.
         let asked = store.joined(|| {
+            // A drain's zero holds until the deploy ends (worker.md, 9a).
+            let opens = builds.is_some_and(|n| n > 0) || jobs.is_some_and(|n| n > 0);
+            if opens
+                && let Some(deploy) = store.deploy()?
+                && deploy.step >= crate::store::DeployStep::Drain
+                && deploy.caps.contains_key(on)
+            {
+                return Err(CliError::Deploying(super::deploying_text(&deploy.name())));
+            }
             let set = store.caps(on)?.unwrap_or(crate::store::Caps {
                 lanes: configured.lanes,
                 builds: configured.builds,
@@ -1493,7 +1546,12 @@ impl Server {
     }
 
     pub(super) fn status_history(&self) -> Result<Output, CliError> {
-        let (value, text) = super::status_history::status_history(&self.config.get(), &self.clock)?;
+        let (mut value, mut text) =
+            super::status_history::status_history(&self.config.get(), &self.clock)?;
+        let (requests, request_text) = self.shared.requests.snapshot();
+        value["requests"] = requests;
+        text.push('\n');
+        text.push_str(&request_text);
         Ok(Output {
             value,
             text,

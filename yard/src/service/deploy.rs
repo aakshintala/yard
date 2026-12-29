@@ -26,19 +26,21 @@ mod helpers;
 mod rollback;
 mod run;
 mod start;
-pub use helpers::Helpers;
-pub use rollback::{Rollback, rollback};
-pub use run::{Engine, apply_all};
-pub use start::{Start, start, status, stop};
+pub(crate) use helpers::Helpers;
+pub(crate) use rollback::{Rollback, rollback};
+pub(crate) use run::Engine;
+#[cfg(test)]
+pub(crate) use run::apply_all;
+pub(crate) use start::{Start, start, status, stop};
 
 /// Where the updater (`deploy/yard-update.py`) writes the state of the
 /// request it last took.
-pub const RESULT_FILE: &str = "/var/lib/yard-update/result.json";
+pub(crate) const RESULT_FILE: &str = "/var/lib/yard-update/result.json";
 
 /// [`RESULT_FILE`]; the restart suite names a file of its own in
 /// `YARD_TEST_UPDATE_RESULT`, since the real one is the host's. Never set
 /// outside tests/restarts.rs.
-pub fn result_file() -> PathBuf {
+pub(crate) fn result_file() -> PathBuf {
     std::env::var_os("YARD_TEST_UPDATE_RESULT").map_or_else(|| RESULT_FILE.into(), PathBuf::from)
 }
 
@@ -107,7 +109,7 @@ fn verdict(result: &Answer, deploy: &Deploy, build: Option<&str>) -> Verdict {
 }
 
 /// yardd's watch of the updater's result while a deploy is unconfirmed.
-pub struct Watch {
+pub(crate) struct Watch {
     path: PathBuf,
     /// The build this yardd is of ([`running_build`]).
     build: Option<String>,
@@ -125,7 +127,7 @@ struct Held {
 
 impl Watch {
     /// A watch of the result file at `path`.
-    pub fn new(path: PathBuf) -> Watch {
+    pub(crate) fn new(path: PathBuf) -> Watch {
         Watch {
             path,
             build: running_build().map(str::to_string),
@@ -146,7 +148,7 @@ impl Watch {
     /// held any more. What needs `chief` is told them, or the owner when
     /// the config names none, once. With no such deploy the file is not
     /// read.
-    pub fn check(
+    pub(crate) fn check(
         &mut self,
         store: &Store,
         workers: &Workers,

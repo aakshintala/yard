@@ -10,6 +10,17 @@ use crate::store::Quarantine;
 /// directory.
 const OLD_QUARANTINE_LIST: (&str, &str) = ("yard/scripts", "quarantine.txt");
 
+/// The last refusal in a check's output, not necessarily its final line.
+pub(super) fn refusal_line(exit: &str, log: &str) -> Option<String> {
+    if exit.trim() != "exit 75" {
+        return None;
+    }
+    read_report(log)
+        .lines()
+        .rfind(|line| line.starts_with("not started: ") || line.contains(": not started: "))
+        .map(|line| line.chars().take(500).collect())
+}
+
 /// Add `result`'s flaky tests to its failed ones, for a repo whose `flake`
 /// is `fail`. Not when its log is the rerun's, which says they passed: a
 /// failed check names only tests its log says failed (t-1386).
@@ -152,6 +163,12 @@ impl Conductor<'_> {
             Seen::Ci => ("ci".to_string(), "ci", "in CI", None),
             Seen::Local(job) => (self.host.clone(), "local", "in the local check", Some(job)),
         };
+        // A gate's failure and a cancelled run's are no flake of CI's.
+        let tests = match seen {
+            Seen::Ci => self.sightable(ticket, commit, tests)?,
+            Seen::Local(_) => tests.to_vec(),
+        };
+        let tests = tests.as_slice();
         let mut file = Vec::new();
         let mut then = Vec::new();
         for test in tests {
@@ -196,6 +213,64 @@ impl Conductor<'_> {
             &lacks,
         )?;
         Ok(())
+    }
+
+    /// Of `names` that failed in CI on `commit`, those that may sight,
+    /// file or reopen a flake: not a job of the repo's `gate_jobs`, and not
+    /// a name that only gates and cancelled runs failed.
+    pub(super) fn sightable(
+        &self,
+        ticket: &Ticket,
+        commit: &CommitSha,
+        names: &[String],
+    ) -> Result<Vec<String>, ConductorError> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let gates = self.settings().gate_jobs();
+        // A gate by name: `job:<gate>`, or a verdict's `<gate>: <test>`.
+        let gate = |name: &str| {
+            gates.iter().any(|gate| {
+                name.strip_prefix("job:") == Some(gate)
+                    || name
+                        .strip_prefix(gate.as_str())
+                        .is_some_and(|rest| rest.starts_with(": "))
+            })
+        };
+        let jobs = self
+            .code_host
+            .for_ticket(ticket.id)
+            .job_failures(&ticket.repo, commit)?;
+        Ok(names
+            .iter()
+            .filter(|name| {
+                let identity = crate::conductor::test_identity(name);
+                let failed_in = jobs.iter().filter(|job| {
+                    job.names
+                        .iter()
+                        .any(|n| crate::conductor::test_identity(n) == identity)
+                });
+                let mut excluded = failed_in
+                    .map(|job| job.cancelled || gates.contains(&job.job))
+                    .peekable();
+                let only_excluded = excluded.peek().is_some() && excluded.all(|yes| yes);
+                !gate(name) && !only_excluded
+            })
+            .cloned()
+            .collect())
+    }
+
+    /// Whether every failure on `commit` was a cancelled run's.
+    pub(super) fn only_cancelled(
+        &self,
+        ticket: &Ticket,
+        commit: &CommitSha,
+    ) -> Result<bool, ConductorError> {
+        let jobs = self
+            .code_host
+            .for_ticket(ticket.id)
+            .job_failures(&ticket.repo, commit)?;
+        Ok(!jobs.is_empty() && jobs.iter().all(|job| job.cancelled))
     }
 
     /// Each test main's quarantine names, with its ticket, as main holds it
@@ -625,6 +700,24 @@ impl Conductor<'_> {
             return Ok(());
         }
         let short = commit.0[..commit.0.len().min(7)].to_string();
+        if state == JobState::Failed
+            && let Some(line) = refusal_line(&exit, &result.log)
+        {
+            self.append(
+                ticket.id,
+                &Event::CheckLost {
+                    job,
+                    commit,
+                    token_lost: false,
+                },
+            )?;
+            return Err(Halt::Park(ParkReport {
+                step: Step::Command,
+                reason: ParkReason::Environment,
+                seen: format!("the command node {node} on {short} was refused: {line}"),
+                logs: vec![result.log],
+            }));
+        }
         let seen = match end {
             _ if state != JobState::Failed => None,
             CheckEnd::Passed | CheckEnd::Failed | CheckEnd::TimedOut => None,
@@ -736,6 +829,23 @@ impl Conductor<'_> {
             && let Some(wait) = self.blocked_on_slots(Step::Check, ticket.id, job, &result.log)?
         {
             return Err(wait);
+        }
+        if let Some(line) = refusal_line(&exit, &result.log) {
+            let short = &commit.0[..commit.0.len().min(7)];
+            self.append(
+                ticket.id,
+                &Event::CheckLost {
+                    job,
+                    commit: commit.clone(),
+                    token_lost: false,
+                },
+            )?;
+            return Err(Halt::Park(ParkReport {
+                step: Step::Check,
+                reason: ParkReason::Environment,
+                seen: format!("the local check on {short} was refused: {line}"),
+                logs: vec![result.log],
+            }));
         }
         // The tests that passed their rerun are flaky, whatever the ones
         // that failed again lead to. A pass that died after recording them
@@ -889,6 +999,7 @@ impl Conductor<'_> {
                 &commit,
                 (Vec::new(), failures),
                 Some(recorded.clone()),
+                false,
             )?
         {
             return Ok(());
@@ -987,19 +1098,19 @@ impl Conductor<'_> {
             _ => None,
         };
         // Every failed test fails on the base too, and a check of main's
-        // `main_checks` is red: the failure is main's. No fix round or park: the ticket waits for
+        // `main_checks` is red (`local_main_read` says by which run): the failure is main's. No fix round or park: the ticket waits for
         // main, then merges it in and the check runs again (order.md,
         // section 4). The ticket marked to fix main is not held by its red.
         if tests.is_none()
             && !ticket.fixes_main
             && !suspects(&result.output).is_empty()
-            && let Some(red) = self.red_main(ticket)?.filter(|red| !red.failed.is_empty())
+            && let Some(red) = self
+                .local_main_read(ticket)?
+                .0
+                .filter(|red| !red.failed.is_empty())
         {
-            let event = Event::CheckMainRed {
-                job,
-                commit,
-                what: red.what(),
-            };
+            let tests = suspects(&result.output);
+            let event = self.check_main_red(ticket, job, commit, red.what(), tests)?;
             return Ok(self.append(ticket.id, &event)?);
         }
         match tests {

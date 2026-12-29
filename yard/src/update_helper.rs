@@ -20,31 +20,39 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::ports::job_runner::LaneToken;
 
 /// The helper's folder on every host.
-pub const ROOT: &str = "/var/lib/yard-update";
+pub(crate) const ROOT: &str = "/var/lib/yard-update";
 
 /// The helper's reason for refusing a `previous` whose commit its
 /// `state.json` does not name as the build before: the one refusal that a
 /// `fetch` and an `install` may mend.
-pub const NOT_THE_PREVIOUS: &str = "that is not the build before this one";
+pub(crate) const NOT_THE_PREVIOUS: &str = "that is not the build before this one";
 
 /// The helper's reason for refusing a `fetch` of a build it still holds and
 /// would install.
-pub const ALREADY_STAGED: &str = "build already staged";
+pub(crate) const ALREADY_STAGED: &str = "build already staged";
 
 /// The outcome a worker reports for an order its helper never answered. The
 /// helper itself writes no such outcome.
-pub const UNANSWERED: &str = "unanswered";
+pub(crate) const UNANSWERED: &str = "unanswered";
 
 /// What a request asks of the helper, with exactly the fields it takes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
-pub enum Action {
+pub(crate) enum Action {
     /// Download and check the build of `commit`; change nothing installed.
     Fetch { commit: String, token: LaneToken },
     /// Install a build fetched before.
-    Install { commit: String },
+    Install {
+        commit: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        review_left_out: bool,
+    },
     /// Put back the build before this one, which must be `commit`.
-    Previous { commit: String },
+    Previous {
+        commit: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        review_left_out: bool,
+    },
     /// End an install on yardd's host: the new build stays.
     Keep,
     /// End an install on yardd's host: the old build and store come back.
@@ -67,23 +75,23 @@ struct Request<'a> {
 pub struct Answer {
     /// The request it answers; `None` when the helper could read none.
     #[serde(deserialize_with = "present")]
-    pub id: Option<String>,
+    pub(crate) id: Option<String>,
     #[serde(deserialize_with = "present")]
-    pub action: Option<String>,
+    pub(crate) action: Option<String>,
     #[serde(deserialize_with = "present")]
-    pub commit: Option<String>,
-    pub outcome: String,
+    pub(crate) commit: Option<String>,
+    pub(crate) outcome: String,
     #[serde(deserialize_with = "present")]
-    pub reason: Option<String>,
+    pub(crate) reason: Option<String>,
     /// The full commit of the build now installed.
     #[serde(deserialize_with = "present")]
-    pub running: Option<String>,
+    pub(crate) running: Option<String>,
     /// Between which times a new yardd ran unconfirmed, in unix seconds;
     /// `None` when it never started.
     #[serde(deserialize_with = "present")]
-    pub from: Option<i64>,
+    pub(crate) from: Option<i64>,
     #[serde(deserialize_with = "present")]
-    pub to: Option<i64>,
+    pub(crate) to: Option<i64>,
 }
 
 /// A field that may be null but not absent: serde reads an absent `Option`
@@ -102,7 +110,7 @@ impl Answer {
     }
 
     /// The helper's reason in words.
-    pub fn why(&self) -> &str {
+    pub(crate) fn why(&self) -> &str {
         match self.reason.as_deref().map(str::trim) {
             Some(reason) if !reason.is_empty() => reason,
             _ => "it gave no reason",
@@ -113,7 +121,7 @@ impl Answer {
 /// What yardd may order of a lane host's helper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum OrderKind {
+pub(crate) enum OrderKind {
     Fetch,
     Install,
     Previous,
@@ -126,14 +134,17 @@ pub enum OrderKind {
 pub struct UpdateOrder {
     /// The id of its first request. A `previous` that falls back adds
     /// `-fetch` and `-install` to it.
-    pub id: String,
-    pub action: OrderKind,
+    pub(crate) id: String,
+    pub(crate) action: OrderKind,
     /// The full commit of the build.
-    pub commit: String,
+    pub(crate) commit: String,
     /// The read-only GitHub token a `fetch` needs, and a `previous` for its
     /// fallback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub token: Option<LaneToken>,
+    pub(crate) token: Option<LaneToken>,
+    /// The review worker was explicitly excluded from this deploy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_left_out: bool,
 }
 
 impl UpdateOrder {
@@ -144,7 +155,7 @@ impl UpdateOrder {
     /// The rule of worker.md, section 9a: a `previous` refused because
     /// another build is the one before is followed by a `fetch` and an
     /// `install` of the commit. Any other refusal ends the order.
-    pub fn next(&self, last: Option<&Answer>) -> Result<Option<(String, Action)>, String> {
+    pub(crate) fn next(&self, last: Option<&Answer>) -> Result<Option<(String, Action)>, String> {
         let commit = self.commit.clone();
         let fetch = |id: String| match &self.token {
             Some(token) => Ok(Some((
@@ -163,6 +174,7 @@ impl UpdateOrder {
                 id,
                 Action::Install {
                     commit: self.commit.clone(),
+                    review_left_out: self.review_left_out,
                 },
             )))
         };
@@ -193,13 +205,19 @@ impl UpdateOrder {
         match self.action {
             OrderKind::Fetch => fetch(self.id.clone()),
             OrderKind::Install => install(self.id.clone()),
-            OrderKind::Previous => Ok(Some((self.id.clone(), Action::Previous { commit }))),
+            OrderKind::Previous => Ok(Some((
+                self.id.clone(),
+                Action::Previous {
+                    commit,
+                    review_left_out: self.review_left_out,
+                },
+            ))),
         }
     }
 
     /// Whether `last` is about this order: one of its requests, or a
     /// worker's word that one was never answered.
-    pub fn is_of(&self, last: &Answer) -> bool {
+    pub(crate) fn is_of(&self, last: &Answer) -> bool {
         last.id
             .as_deref()
             .and_then(|id| id.strip_prefix(self.id.as_str()))
@@ -209,14 +227,14 @@ impl UpdateOrder {
 
 /// The update helper of this host, seen from the user who may ask it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Helper {
+pub(crate) struct Helper {
     /// [`ROOT`] but in tests.
-    pub dir: PathBuf,
+    pub(crate) dir: PathBuf,
     /// How often its result is read while one is waited for.
-    pub every: Duration,
+    pub(crate) every: Duration,
     /// How long a request may go without an end. Longer than a download, and
     /// than the most a lane host's install takes.
-    pub limit: Duration,
+    pub(crate) limit: Duration,
 }
 
 impl Default for Helper {
@@ -231,14 +249,14 @@ impl Default for Helper {
 
 /// The build the helper keeps from before the installed one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BuildBefore {
-    pub commit: String,
+pub(crate) struct BuildBefore {
+    pub(crate) commit: String,
     /// Its `yard`, which can check the config before that build is back.
-    pub cli: PathBuf,
+    pub(crate) cli: PathBuf,
 }
 
 impl Helper {
-    pub fn result_file(&self) -> PathBuf {
+    pub(crate) fn result_file(&self) -> PathBuf {
         self.dir.join("result.json")
     }
 
@@ -248,13 +266,13 @@ impl Helper {
 
     /// The helper's last result. A file that is missing, unreadable, half
     /// written or without one of the fields is an error.
-    pub fn answer(&self) -> Result<Answer, String> {
+    pub(crate) fn answer(&self) -> Result<Answer, String> {
         read(&self.result_file())
     }
 
     /// The build before the installed one, as the helper's `state.json` names
     /// it: the only one a `previous` puts back. `None` when it keeps none.
-    pub fn build_before(&self) -> Result<Option<BuildBefore>, String> {
+    pub(crate) fn build_before(&self) -> Result<Option<BuildBefore>, String> {
         #[derive(Deserialize)]
         struct State {
             previous: Option<String>,
@@ -271,7 +289,7 @@ impl Helper {
 
     /// Ask the helper for `action` under `id`, and do not wait. The file is
     /// put there whole, by rename, and only its owner can read it.
-    pub fn request(&self, id: &str, action: &Action) -> Result<(), String> {
+    pub(crate) fn request(&self, id: &str, action: &Action) -> Result<(), String> {
         let wrong = |error: std::io::Error| {
             format!("the update helper's request could not be written: {error}")
         };
@@ -299,12 +317,13 @@ impl Helper {
 
     /// Ask the helper for `action` under `id` and wait for its end. A
     /// request the helper has answered or works on is not made again.
-    pub fn ask(&self, id: &str, action: &Action) -> Result<Answer, String> {
+    pub(crate) fn ask(&self, id: &str, action: &Action) -> Result<Answer, String> {
         let before = self.answer().ok();
         if !before.as_ref().is_some_and(|last| last.answers(id)) {
             self.request(id, action)?;
         }
         let started = Instant::now();
+        let mut written = started;
         loop {
             if let Ok(now) = self.answer() {
                 if now.answers(id) && now.outcome != "working" {
@@ -325,25 +344,34 @@ impl Helper {
                     self.limit.as_secs() / 60
                 ));
             }
+            // launchd can miss the notice of a request written while the
+            // helper is exiting, so one nobody took is written again.
+            if written.elapsed() >= self.every * 20 && self.waits(id) {
+                self.request(id, action)?;
+                written = Instant::now();
+            }
             std::thread::sleep(self.every);
         }
     }
 
     /// Take back a request nobody took, so its token does not stay there.
     fn withdraw(&self, id: &str) {
-        let file = self.request_file();
-        let ours = fs::read(&file)
+        if self.waits(id) {
+            let _ = fs::remove_file(self.request_file());
+        }
+    }
+
+    /// Whether the request `id` is there, taken by nobody.
+    fn waits(&self, id: &str) -> bool {
+        fs::read(self.request_file())
             .ok()
             .and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok())
-            .is_some_and(|request| request["id"] == id);
-        if ours {
-            let _ = fs::remove_file(&file);
-        }
+            .is_some_and(|request| request["id"] == id)
     }
 }
 
 /// Read a result file, as [`Helper::answer`] does.
-pub fn read(path: &std::path::Path) -> Result<Answer, String> {
+pub(crate) fn read(path: &std::path::Path) -> Result<Answer, String> {
     let text = fs::read(path).map_err(|error| error.to_string())?;
     serde_json::from_slice(&text).map_err(|error| error.to_string())
 }

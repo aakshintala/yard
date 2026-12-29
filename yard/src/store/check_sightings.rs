@@ -13,16 +13,16 @@ use crate::types::{TicketId, Timestamp};
 
 /// The last read of a ticket's head checks that showed one running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CheckSighting {
-    pub running_at: Timestamp,
+pub(crate) struct CheckSighting {
+    pub(crate) running_at: Timestamp,
     /// Whether no later read has shown none running.
-    pub still_running: bool,
+    pub(crate) still_running: bool,
 }
 
 impl Store {
     /// A read of `ticket`'s head checks, made now, showed at least one
     /// running (`running`) or none.
-    pub fn see_checks(&self, ticket: TicketId, running: bool) -> Result<(), StoreError> {
+    pub(crate) fn see_checks(&self, ticket: TicketId, running: bool) -> Result<(), StoreError> {
         if running {
             self.conn.execute(
                 "INSERT INTO check_sightings (ticket, running_at, still_running)
@@ -41,7 +41,10 @@ impl Store {
     }
 
     /// `None` when no read of `ticket`'s checks has shown one running.
-    pub fn check_sighting(&self, ticket: TicketId) -> Result<Option<CheckSighting>, StoreError> {
+    pub(crate) fn check_sighting(
+        &self,
+        ticket: TicketId,
+    ) -> Result<Option<CheckSighting>, StoreError> {
         Ok(self
             .conn
             .query_row(

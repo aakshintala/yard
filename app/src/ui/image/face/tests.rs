@@ -101,9 +101,11 @@ fn in_conversation(rt: &mut Runtime<State>) -> bool {
 
 fn full_size(rt: &mut Runtime<State>) -> Option<(u32, u32)> {
     read(rt, |st| match st.top() {
-        Screen::Image(Image { origin, face: Some(face), .. }) => {
-            full(origin, face).0.map(|p| p.size())
-        }
+        Screen::Image(Image {
+            origin,
+            face: Some(face),
+            ..
+        }) => full(origin, face).0.map(|p| p.size()),
         _ => None,
     })
 }
@@ -123,7 +125,11 @@ fn opens_and_closes(rt: &mut Runtime<State>, key: &str, title: &str) {
     assert_eq!(viewing(rt).as_deref(), Some(title));
     until(rt, loaded);
     frames(rt);
-    assert_eq!(full_size(rt), Some((600, 600)), "the stored picture, not the mark's");
+    assert_eq!(
+        full_size(rt),
+        Some((600, 600)),
+        "the stored picture, not the mark's"
+    );
     assert!(has(rt, "image-share") && has(rt, "image-full"));
     rt.update(|st, _| crate::ui::back(st));
     frames(rt);
@@ -143,7 +149,11 @@ fn first_face(rt: &Runtime<State>) -> (String, String) {
 }
 
 fn title(role: &str) -> String {
-    if role == ROLE { "The Coordinator".into() } else { home::id_name(role) }
+    if role == ROLE {
+        "The Coordinator".into()
+    } else {
+        home::id_name(role)
+    }
 }
 
 #[test]
@@ -153,16 +163,27 @@ fn a_picture_in_the_role_list_opens_and_the_rest_of_its_row_opens_the_conversati
         let mut rt = at_home(&fake, size, true);
         let row = element(&rt, "role-coordinator").expect("the row");
         let face = element(&rt, "face-coordinator").expect("its picture");
-        assert_eq!([face.rect[2], face.rect[3]], [22.0, 22.0], "no larger than the picture");
+        assert_eq!(
+            [face.rect[2], face.rect[3]],
+            [22.0, 22.0],
+            "no larger than the picture"
+        );
         opens_and_closes(&mut rt, "face-coordinator", "The Coordinator");
         // Just beside the picture, above it, and the middle of the row: each is the row's.
         let [x, y, w, h] = face.rect;
         let [rx, ry, rw, rh] = row.rect;
-        for (px, py) in [(x + w + 3.0, y + h / 2.0), (x + w / 2.0, ry + 2.0), (rx + rw / 2.0, ry + rh / 2.0)] {
+        for (px, py) in [
+            (x + w + 3.0, y + h / 2.0),
+            (x + w / 2.0, ry + 2.0),
+            (rx + rw / 2.0, ry + rh / 2.0),
+        ] {
             let mut rt = at_home(&fake, size, true);
             click_at(&mut rt, px, py);
             assert_eq!(viewing(&mut rt), None);
-            assert!(in_conversation(&mut rt), "({px}, {py}) opens the conversation");
+            assert!(
+                in_conversation(&mut rt),
+                "({px}, {py}) opens the conversation"
+            );
         }
     }
 }
@@ -174,7 +195,8 @@ fn a_picture_in_a_direct_message_opens() {
         let mut rt = at_home(&fake, size, true);
         rt.update(|st, _| channel::open(st, channel::Place::Role(ROLE.into())));
         until(&mut rt, |st| {
-            st.open().any(|s| matches!(s, Screen::Channel(c) if matches!(c.read, channel::Read::Ready)))
+            st.open()
+                .any(|s| matches!(s, Screen::Channel(c) if matches!(c.read, channel::Read::Ready)))
         });
         frames(&mut rt);
         let (key, role) = first_face(&rt);
@@ -188,9 +210,10 @@ fn a_picture_on_a_thread_s_post_opens() {
         let fake = pictured();
         let mut rt = at_home(&fake, size, true);
         rt.update(|st, _| thread::open(st, KEPT.into(), 10, "Opened".into()));
-        until(&mut rt, |st| {
-            matches!(st.top(), Screen::Thread(t) if matches!(t.read, thread::Read::Ready(_)))
-        });
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, thread::Read::Ready(_))),
+        );
         frames(&mut rt);
         let button = element(&rt, "face-design").expect("a picture on a post");
         assert_eq!(button.role, "button");
@@ -209,7 +232,10 @@ fn the_picture_at_the_head_of_a_role_s_sheet_opens() {
         until(&mut rt, crate::ui::sheet::settled);
         frames(&mut rt);
         opens_and_closes(&mut rt, "face-coordinator", "The Coordinator");
-        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Sheet(_))), "back on the sheet");
+        assert!(
+            read(&mut rt, |st| matches!(st.top(), Screen::Sheet(_))),
+            "back on the sheet"
+        );
     }
 }
 
@@ -223,7 +249,9 @@ fn a_role_with_no_picture_has_nothing_to_open() {
         assert!(!tree.contains(", picture") && !tree.contains("View picture"));
         press(&mut rt, "mark-coordinator");
         assert_eq!(viewing(&mut rt), None);
-        assert!(read(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Channel(_)))));
+        assert!(read(&mut rt, |st| st
+            .open()
+            .any(|s| matches!(s, Screen::Channel(_)))));
     }
 }
 
@@ -235,7 +263,10 @@ fn a_press_on_the_dot_at_the_picture_s_corner_opens_the_conversation() {
         row.as_object_mut().unwrap().remove("state");
     };
     let working: Change = |row| row["state"] = "working".into();
-    for (change, dot) in [(reading, "running-coordinator"), (working, "working-coordinator")] {
+    for (change, dot) in [
+        (reading, "running-coordinator"),
+        (working, "working-coordinator"),
+    ] {
         for size in SIZES {
             let fake = pictured_with(change);
             let mut rt = at_home(&fake, size, true);
@@ -243,7 +274,10 @@ fn a_press_on_the_dot_at_the_picture_s_corner_opens_the_conversation() {
             let [x, y, w, h] = element(&rt, dot).expect("the dot").rect;
             // A point of the dot that lies over the picture too.
             let (px, py) = (x + w / 4.0, y + h / 4.0);
-            assert!(px < face[0] + face[2] && py < face[1] + face[3], "{dot} is on the picture");
+            assert!(
+                px < face[0] + face[2] && py < face[1] + face[3],
+                "{dot} is on the picture"
+            );
             click_at(&mut rt, px, py);
             assert_eq!(viewing(&mut rt), None, "{dot}");
             assert!(in_conversation(&mut rt), "{dot} opens the conversation");
@@ -256,7 +290,10 @@ fn node<'a>(tree: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Va
     if tree["key"] == key {
         return Some(tree);
     }
-    tree["children"].as_array()?.iter().find_map(|c| node(c, key))
+    tree["children"]
+        .as_array()?
+        .iter()
+        .find_map(|c| node(c, key))
 }
 
 /// Whether anything under `node` can be acted on.
@@ -332,7 +369,10 @@ fn share_hands_over_the_stored_picture_under_the_display_name() {
     tap(&mut rt, "image-share");
     #[cfg(target_os = "linux")]
     {
-        assert_eq!(rt.file_dialog().unwrap().1.file_name.as_deref(), Some("The Coordinator.png"));
+        assert_eq!(
+            rt.file_dialog().unwrap().1.file_name.as_deref(),
+            Some("The Coordinator.png")
+        );
         let file = std::env::temp_dir().join(format!("yard-face-save-{}.png", std::process::id()));
         rt.resolve_file_dialog(Some(file.clone())).unwrap();
         rt.frame(1.0 / 60.0);
@@ -347,13 +387,19 @@ fn share_hands_over_the_stored_picture_under_the_display_name() {
         rt.resolve_file_dialog(Some(invalid.clone())).unwrap();
         rt.frame(1.0 / 60.0);
         assert!(!invalid.exists());
-        assert_eq!(read(&mut rt, |st| st.notice.as_ref().map(|n| n.0.clone())).as_deref(), Some("Couldn't share The Coordinator.png"));
+        assert_eq!(
+            read(&mut rt, |st| st.notice.as_ref().map(|n| n.0.clone())).as_deref(),
+            Some("Couldn't share The Coordinator.png")
+        );
     }
     #[cfg(not(target_os = "linux"))]
     {
         let shared = crate::ui::image::share::shared();
         let file = shared.last().expect("a file shared");
-        assert_eq!(file.file_name().and_then(|n| n.to_str()), Some("The Coordinator.png"));
+        assert_eq!(
+            file.file_name().and_then(|n| n.to_str()),
+            Some("The Coordinator.png")
+        );
         assert_eq!(std::fs::read(file).unwrap(), stored());
     }
 }
@@ -363,4 +409,35 @@ fn the_share_name_ends_as_the_bytes_call_for() {
     assert_eq!(file_name("Design", &[0xff, 0xd8, 0xff, 0]), "Design.jpg");
     assert_eq!(file_name("Design", b"RIFF....WEBP"), "Design.webp");
     assert_eq!(file_name("Design", b"\x89PNG\r\n\x1a\n"), "Design.png");
+}
+
+#[test]
+fn a_close_up_is_drawn_small_and_the_full_picture_is_read_only_when_opened() {
+    let full = crate::pictures::tests::picture(500, 500, false, ImageFormat::Png);
+    let close = crate::pictures::tests::picture(300, 300, false, ImageFormat::Png);
+    let (full_hash, close_hash) = (
+        crate::pictures::sha256_hex(&full),
+        crate::pictures::sha256_hex(&close),
+    );
+    for size in SIZES {
+        let fake = pictured();
+        let mut nav: serde_json::Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        nav["roles"][ROLE]["picture"] = full_hash.clone().into();
+        nav["roles"][ROLE]["small"] = close_hash.clone().into();
+        fake.picture(ROLE, &full_hash, &full);
+        fake.small_picture(ROLE, &close_hash, &close);
+        fake.serve("/api/nav", nav.to_string());
+        let mut rt = at_home(&fake, size, false);
+        until(&mut rt, |_| mark::landed(&close_hash));
+        frames(&mut rt);
+        assert!(element(&rt, "picture-coordinator").is_some());
+        let full_url = format!("/api/pictures/{ROLE}?v={full_hash}");
+        let asked = |url: &str| fake.asked().iter().any(|a| a.ends_with(url));
+        assert!(asked(&format!("{ROLE}?small=1&v={close_hash}")));
+        assert!(!asked(&full_url), "not before it is opened");
+        press(&mut rt, "face-coordinator");
+        until(&mut rt, loaded);
+        assert_eq!(full_size(&mut rt), Some((500, 500)));
+        assert!(asked(&full_url));
+    }
 }

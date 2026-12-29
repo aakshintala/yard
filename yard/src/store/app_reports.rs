@@ -10,19 +10,24 @@ use super::{NewPost, PostKind, Store, StoreError};
 
 /// The first line of every report's post. It tells the role the words below
 /// are the app's, and nobody's message.
-pub const APP_REPORT_HEADLINE: &str = "Automatic report from the app";
+pub(crate) const APP_REPORT_HEADLINE: &str = "Automatic report from the app";
 
 impl Store {
     /// The role the app's reports go to, when `[console] app_reports` names
     /// one.
-    pub fn app_reports_role(&self) -> Option<&str> {
+    pub(crate) fn app_reports_role(&self) -> Option<&str> {
         self.routing.app_reports.as_deref()
     }
 
     /// Posts the report `id` to `role` as a thread of its own, and returns
     /// the thread's root. An id already posted returns that root again and
     /// writes nothing.
-    pub fn post_app_report(&self, id: &str, text: &str, role: &str) -> Result<i64, StoreError> {
+    pub(crate) fn post_app_report(
+        &self,
+        id: &str,
+        text: &str,
+        role: &str,
+    ) -> Result<i64, StoreError> {
         self.joined(|| {
             let taken: Option<i64> = self
                 .conn

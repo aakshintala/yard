@@ -8,6 +8,7 @@
 //! Edit it for: the order tickets start in, which tickets are ready, and
 //! adding, removing or reading dependency edges.
 
+use crate::ports::job_runner::JobKind;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::params;
@@ -34,7 +35,7 @@ pub struct Effective {
     /// When `urgent` was set: the earliest of the ticket's own time and
     /// every inherited one, so a blocker never sorts after the ticket it
     /// blocks. `None` unless `level` is `urgent`.
-    pub urgent_at: Option<Timestamp>,
+    pub(crate) urgent_at: Option<Timestamp>,
     /// The ticket whose level or time is the one in effect, when that is
     /// not the ticket's own.
     pub from: Option<TicketId>,
@@ -42,7 +43,7 @@ pub struct Effective {
     /// effect: the ticket is marked and its repo's main is red. Such a
     /// ticket sorts ahead of every other urgent one (`docs/design/order.md`,
     /// section 4). `None` otherwise.
-    pub fixes_main_at: Option<Timestamp>,
+    pub(crate) fixes_main_at: Option<Timestamp>,
 }
 
 impl Store {
@@ -176,7 +177,7 @@ impl Store {
     /// `milestones`, of its own milestone and that of every open ticket it
     /// blocks, through any number of edges. A ticket with no milestone in
     /// that set is absent.
-    pub fn effective_milestones(&self) -> Result<BTreeMap<TicketId, usize>, StoreError> {
+    pub(crate) fn effective_milestones(&self) -> Result<BTreeMap<TicketId, usize>, StoreError> {
         let milestones = self.milestone_order()?;
         let mut own: BTreeMap<TicketId, Option<usize>> = BTreeMap::new();
         {
@@ -252,7 +253,7 @@ impl Store {
 
     /// Every ticket that waits on `id`, open or closed: the open ones first,
     /// then by id.
-    pub fn blocks(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
+    pub(crate) fn blocks(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
         self.edges(
             "SELECT deps.ticket_id FROM deps
              JOIN tickets other ON other.id = deps.ticket_id
@@ -273,7 +274,7 @@ impl Store {
     }
 
     /// The open tickets that block `id`, lowest id first.
-    pub fn open_blockers(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
+    pub(crate) fn open_blockers(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT deps.blocked_by FROM deps
              JOIN tickets blocker ON blocker.id = deps.blocked_by
@@ -303,7 +304,7 @@ impl Store {
     }
 
     /// The ready list: open tickets with no live claim and no hold. A blocker
-    /// excludes a ticket unless it has a pushed head. Ordered by
+    /// excludes a ticket unless it has a pushed head or a job not yet read. Ordered by
     /// [`Store::ready_ordered`].
     pub fn ready_list(&self) -> Result<Vec<Ticket>, StoreError> {
         #[cfg(test)]
@@ -392,7 +393,10 @@ impl Store {
                    OR EXISTS (SELECT 1 FROM events WHERE ticket_id = tickets.id
                               AND name IN ('push.done', 'head.adopted')
                               AND seq > COALESCE((SELECT MAX(seq) FROM events r
-                                  WHERE r.ticket_id = tickets.id AND r.name = 'ticket.reopened'), 0)))
+                                  WHERE r.ticket_id = tickets.id AND r.name = 'ticket.reopened'), 0))
+                   OR EXISTS (SELECT 1 FROM jobs JOIN runs ON runs.id = jobs.run_id
+                              WHERE runs.ticket_id = tickets.id AND jobs.state IS NULL
+                              AND jobs.handle IS NOT NULL AND jobs.kind != :helper))
                AND NOT EXISTS (
                    SELECT 1 FROM claims
                    WHERE claims.ticket_id = tickets.id AND claims.expires_at > :now)
@@ -405,6 +409,7 @@ impl Store {
                 rusqlite::named_params! {
                     ":open": text(&TicketState::Open)?,
                     ":now": self.now().0,
+                    ":helper": text(&JobKind::Helper)?,
                 },
                 ticket_from,
             )?

@@ -29,10 +29,14 @@ use crate::worker::protocol::{
     Ended, FILES, Fetched, JobFile, JobTools, Message, TestCall, ToolsAt,
 };
 
+mod finished;
+
+use finished::Finished;
+
 const PORT: &str = "job_runner";
 
 /// The most of a job file `yardd` keeps: the last 64 MiB.
-pub const KEEP: u64 = 64 << 20;
+pub(crate) const KEEP: u64 = 64 << 20;
 /// The bytes one `fetch` asks for.
 const CHUNK: u64 = 1 << 20;
 
@@ -45,14 +49,14 @@ fn failed(message: String) -> PortError {
 
 /// One worker's connection, as `yardd` holds it.
 pub struct Connection {
-    pub host: String,
+    pub(crate) host: String,
     writer: Mutex<TcpStream>,
     next: AtomicU64,
     alive: AtomicBool,
     /// Calls waiting on their reply, by id.
     pending: Mutex<HashMap<u64, Sender<Message>>>,
-    /// Jobs the worker said ended, by key.
-    finished: Mutex<HashMap<String, Ended>>,
+    /// Recent completion notifications, by key; full results stay on the worker.
+    finished: Mutex<Finished>,
     changed: Condvar,
     /// The host's own ceiling from its latest `capacity`; `None` until one
     /// arrives.
@@ -82,38 +86,38 @@ pub struct Connection {
 
 /// Whether a connection's token is still live (identities.md, amendment
 /// 2026-12-06): read from the store at each line and each order.
-pub type TokenLive = Arc<dyn Fn() -> bool + Send + Sync>;
+pub(crate) type TokenLive = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// A worker's tools (`docs/design/worker.md`, section 9): whether it keeps
 /// versions, the newest it holds, and the deploy last sent to it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct HostTools {
-    pub pinned: bool,
-    pub at: Option<ToolsAt>,
-    pub sent: Option<u64>,
+pub(crate) struct HostTools {
+    pub(crate) pinned: bool,
+    pub(crate) at: Option<ToolsAt>,
+    pub(crate) sent: Option<u64>,
 }
 
 /// A worker's `capacity`: its ceilings (`None` is none) and the repos it
 /// has clones of.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Capacity {
-    pub lanes: Option<u32>,
-    pub builds: Option<u32>,
+pub(crate) struct Capacity {
+    pub(crate) lanes: Option<u32>,
+    pub(crate) builds: Option<u32>,
     /// The most model jobs at once (worker.md section 6a).
-    pub jobs: Option<u32>,
-    pub repos: Vec<String>,
+    pub(crate) jobs: Option<u32>,
+    pub(crate) repos: Vec<String>,
     /// The host takes only tickets marked for it (identities.md section 3).
-    pub only_marked: bool,
+    pub(crate) only_marked: bool,
     /// The harnesses the host runs no job on.
-    pub refuse_harness: Vec<String>,
+    pub(crate) refuse_harness: Vec<String>,
     /// The host's `worker.toml` `check_env`, as configured.
-    pub check_env: Vec<String>,
+    pub(crate) check_env: Vec<String>,
     /// The `RUST_TEST_THREADS` each model job gets (worker.md section 6c),
     /// 0 for none; `None` from an older worker.
-    pub test_threads: Option<u32>,
+    pub(crate) test_threads: Option<u32>,
     /// The host's OS as the worker reports it (`mac`, `linux`); `None`
     /// from an older worker.
-    pub os: Option<String>,
+    pub(crate) os: Option<String>,
 }
 
 impl Connection {
@@ -124,7 +128,7 @@ impl Connection {
             next: AtomicU64::new(1),
             alive: AtomicBool::new(true),
             pending: Mutex::new(HashMap::new()),
-            finished: Mutex::new(HashMap::new()),
+            finished: Mutex::new(Finished::default()),
             changed: Condvar::new(),
             capacity: Mutex::new(None),
             tools: Mutex::new(HostTools::default()),
@@ -144,12 +148,12 @@ impl Connection {
     /// What the call `id`, still waiting on its reply, asked: a `launch`, a
     /// `find` or a `result`, and the key it named. `None` for any other call
     /// or none.
-    pub fn asked(&self, id: u64) -> Option<(ReceiptAnswer, String)> {
+    pub(crate) fn asked(&self, id: u64) -> Option<(ReceiptAnswer, String)> {
         self.lock_asked().get(&id).cloned()
     }
 
     /// Check `live` before each line taken and each order sent from now on.
-    pub fn set_token_check(&self, live: TokenLive) {
+    pub(crate) fn set_token_check(&self, live: TokenLive) {
         *self
             .token_live
             .lock()
@@ -161,7 +165,7 @@ impl Connection {
     /// A revoke takes this gate before it commits ([`Workers::revoking`]), so
     /// what `take` does is whole before the revoke commits, or does not
     /// start.
-    pub fn gated<T>(&self, take: impl FnOnce() -> T) -> Option<T> {
+    pub(crate) fn gated<T>(&self, take: impl FnOnce() -> T) -> Option<T> {
         let _gate = self.hold();
         match self.closed_if_dead() {
             true => None,
@@ -203,7 +207,7 @@ impl Connection {
     /// Whether the gate is held now: a test's proof that a commit runs under
     /// it.
     #[cfg(test)]
-    pub fn gate_held(&self) -> bool {
+    pub(crate) fn gate_held(&self) -> bool {
         self.gate.try_lock().is_err()
     }
 
@@ -213,13 +217,13 @@ impl Connection {
     }
 
     /// The version the worker's `register` gave, `None` before it is set.
-    pub fn version(&self) -> Option<String> {
+    pub(crate) fn version(&self) -> Option<String> {
         let version = self.version.lock().unwrap_or_else(PoisonError::into_inner);
         (!version.is_empty()).then(|| version.clone())
     }
 
     /// The address the worker connected from, without its port.
-    pub fn peer_ip(&self) -> Option<String> {
+    pub(crate) fn peer_ip(&self) -> Option<String> {
         let writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         writer.peer_addr().ok().map(|addr| addr.ip().to_string())
     }
@@ -229,18 +233,18 @@ impl Connection {
     }
 
     /// What the worker's `register` said of its tools.
-    pub fn set_tools(&self, pinned: bool, at: Option<ToolsAt>) {
+    pub(crate) fn set_tools(&self, pinned: bool, at: Option<ToolsAt>) {
         let mut tools = self.lock_tools();
         tools.pinned = pinned;
         tools.at = at;
     }
 
-    pub fn tools(&self) -> HostTools {
+    pub(crate) fn tools(&self) -> HostTools {
         self.lock_tools().clone()
     }
 
     /// Send deploy `n` of the tools repo `repo` at `sha`.
-    pub fn send_tools(
+    pub(crate) fn send_tools(
         &self,
         repo: &str,
         sha: &str,
@@ -260,34 +264,34 @@ impl Connection {
     }
 
     /// The `tools_ok` and `tools_failed` the worker sent since the last call.
-    pub fn take_answers(&self) -> Vec<Message> {
+    pub(crate) fn take_answers(&self) -> Vec<Message> {
         std::mem::take(&mut *self.answers.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// The host's latest `capacity`, if it sent one.
-    pub fn capacity(&self) -> Option<Capacity> {
+    pub(crate) fn capacity(&self) -> Option<Capacity> {
         self.capacity
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    pub fn alive(&self) -> bool {
+    pub(crate) fn alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst)
     }
 
     /// Leave what the `register` listed for the registration after this one.
-    pub fn defer(&self) {
+    pub(crate) fn defer(&self) {
         self.deferred.store(true, Ordering::SeqCst);
     }
 
     /// Whether a `finished` about `key` was taken in.
     #[cfg(test)]
-    pub fn has_finished(&self, key: &str) -> bool {
+    pub(crate) fn has_finished(&self, key: &str) -> bool {
         self.lock_finished().contains_key(key)
     }
 
-    fn lock_finished(&self) -> MutexGuard<'_, HashMap<String, Ended>> {
+    fn lock_finished(&self) -> MutexGuard<'_, Finished> {
         self.finished.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -296,7 +300,7 @@ impl Connection {
     }
 
     /// Send a line that needs no reply.
-    pub fn send(&self, message: &Message) -> Result<(), PortError> {
+    pub(crate) fn send(&self, message: &Message) -> Result<(), PortError> {
         let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         writer
             .write_all(message.line().as_bytes())
@@ -304,17 +308,17 @@ impl Connection {
     }
 
     /// A fresh call id, for a call whose reply is read by hand.
-    pub fn next_id(&self) -> u64 {
+    pub(crate) fn next_id(&self) -> u64 {
         self.next.fetch_add(1, Ordering::SeqCst)
     }
 
     /// Send the call `make` builds with a fresh id and wait for its reply.
-    pub fn call(&self, make: impl FnOnce(u64) -> Message) -> Result<Message, PortError> {
+    pub(crate) fn call(&self, make: impl FnOnce(u64) -> Message) -> Result<Message, PortError> {
         self.call_for(PORT, make)
     }
 
     /// [`Connection::call`] for `port`: its errors name that port.
-    pub fn call_for(
+    pub(crate) fn call_for(
         &self,
         port: &'static str,
         make: impl FnOnce(u64) -> Message,
@@ -368,7 +372,7 @@ impl Connection {
                 *id
             }
             Message::Finished { key, ended } => {
-                self.lock_finished().insert(key.clone(), ended.clone());
+                self.lock_finished().insert(key, ended);
                 self.changed.notify_all();
                 return;
             }
@@ -439,16 +443,38 @@ impl Connection {
     }
 
     /// Wait up to `timeout` for a `finished` about `key`.
-    fn wait_finished(&self, key: &str, timeout: Duration) -> Option<Ended> {
+    fn wait_finished(
+        &self,
+        key: &str,
+        timeout: Duration,
+        mut generation: u64,
+    ) -> Result<Option<JobState>, PortError> {
         let until = Instant::now() + timeout;
         let mut finished = self.lock_finished();
         loop {
             if let Some(ended) = finished.get(key) {
-                return Some(ended.clone());
+                return Ok(Some(ended.state));
+            }
+            if !self.alive() {
+                return Ok(None);
+            }
+            // An evicted notification is not evidence that a job still runs.
+            // Ask without holding the mutex: receive delivers the reply.
+            if finished.generation != generation {
+                generation = finished.generation;
+                drop(finished);
+                match self.asked_ended(key) {
+                    Ok(Some(ended)) => return Ok(Some(ended.state)),
+                    Ok(None) => {}
+                    Err(_) if !self.alive() => return Ok(None),
+                    Err(error) => return Err(error),
+                }
+                finished = self.lock_finished();
+                continue;
             }
             let now = Instant::now();
             if now >= until || !self.alive() {
-                return None;
+                return Ok(None);
             }
             finished = self
                 .changed
@@ -458,16 +484,15 @@ impl Connection {
         }
     }
 
-    /// How the job ended, or `None` while it runs. The worker answers a job
-    /// that has not ended with null; any other failure is an error. The
-    /// review worker is always asked: its `result` answer carries the nonce
-    /// and head a job's receipt is written from, and a job that ended while
-    /// `yardd` was down gets its receipt there.
+    /// How the job ended, preserving a recent notification's advertised files.
+    /// Review receipts must instead come from a fresh worker answer.
+    /// Its `result` answer also carries the nonce and head a review job's
+    /// receipt is written from, including a job that ended while yardd was down.
     fn ended(&self, key: &str) -> Result<Option<Ended>, PortError> {
         if self.host != REVIEW_WORKER
-            && let Some(ended) = self.lock_finished().get(key)
+            && let Some(ended) = self.lock_finished().get(key).cloned()
         {
-            return Ok(Some(ended.clone()));
+            return Ok(Some(ended));
         }
         self.asked_ended(key)
     }
@@ -509,7 +534,7 @@ pub struct Workers {
     started: i64,
     /// Held by a registration from the check that no worker is connected to
     /// its connection's insertion, and by `yard host forget` throughout.
-    registration: Mutex<()>,
+    registration: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Whether `[tools]` is set: a host that keeps tools launches nothing
     /// until it holds a version.
     pinning: AtomicBool,
@@ -532,6 +557,9 @@ pub struct Workers {
     /// Connections in their registration, not yet in `by_host`: a revoke
     /// reaches them too.
     registering_conns: Mutex<Vec<Arc<Connection>>>,
+    /// Run once by the next registration after its token's use is recorded.
+    #[cfg(test)]
+    pub(crate) after_token_use: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// A worker's version, from its `register`, and its `test_threads`, from
@@ -556,11 +584,13 @@ impl Default for Workers {
             connected: Condvar::new(),
             acked: Mutex::default(),
             started: now_ms(),
-            registration: Mutex::new(()),
+            registration: Mutex::default(),
             addrs: Mutex::default(),
             up: Mutex::default(),
             sent: Mutex::default(),
             split: Mutex::default(),
+            #[cfg(test)]
+            after_token_use: Mutex::default(),
             stamp: Mutex::new(None),
             pinning: AtomicBool::new(false),
             job_tools: Mutex::default(),
@@ -571,7 +601,7 @@ impl Default for Workers {
 
 /// Keeps a connection in its registration where [`Workers::revoking`] finds
 /// it, until dropped.
-pub struct Registering<'a> {
+pub(crate) struct Registering<'a> {
     workers: &'a Workers,
     connection: Arc<Connection>,
 }
@@ -585,7 +615,7 @@ impl Drop for Registering<'_> {
 }
 
 /// Milliseconds since the epoch, now.
-pub fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64)
@@ -593,8 +623,17 @@ pub fn now_ms() -> i64 {
 
 impl Workers {
     /// Take connect and disconnect times from `clock` (ms since the epoch).
-    pub fn set_clock(&self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) {
+    #[cfg(test)]
+    pub(crate) fn set_clock(&self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) {
         *self.stamp.lock().unwrap_or_else(PoisonError::into_inner) = Some(clock);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_after_token_use(&self) {
+        let pause = self.after_token_use.lock().unwrap().take();
+        if let Some(pause) = pause {
+            pause();
+        }
     }
 
     fn stamp_now(&self) -> i64 {
@@ -614,7 +653,7 @@ impl Workers {
 
     /// When `host`'s worker last disconnected, in ms since the epoch; `None`
     /// while connected or if it never connected in this run of yardd.
-    pub fn down_since(&self, host: &str) -> Option<i64> {
+    pub(crate) fn down_since(&self, host: &str) -> Option<i64> {
         match self.get(host) {
             Some(_) => None,
             None => self.lock_down().get(host).copied(),
@@ -623,7 +662,7 @@ impl Workers {
 
     /// When `host`'s live connection was inserted, in ms since the epoch;
     /// `None` while it is not connected.
-    pub fn connected_since(&self, host: &str) -> Option<i64> {
+    pub(crate) fn connected_since(&self, host: &str) -> Option<i64> {
         self.get(host)?;
         self.up
             .lock()
@@ -639,7 +678,8 @@ impl Workers {
     /// Note the version `host`'s worker gave in its `register`. A new
     /// registration is a new worker: the threads of the last one are dropped
     /// until this one sends its `capacity`.
-    pub fn note_version(&self, host: &str, version: &str) {
+    #[cfg(test)]
+    pub(crate) fn note_version(&self, host: &str, version: &str) {
         self.note_sent(
             host,
             WorkerSent {
@@ -660,7 +700,7 @@ impl Workers {
     }
 
     /// `note_capacity` of `message`, if it is a `capacity` from `host`.
-    pub fn heard(&self, host: &str, message: &Message) {
+    pub(crate) fn heard(&self, host: &str, message: &Message) {
         if let Message::Capacity {
             test_threads,
             split,
@@ -686,7 +726,7 @@ impl Workers {
     /// The `split` of `host`'s worker's latest `capacity` in this run,
     /// connected or not: whether its jobs run as a user other than the
     /// worker's. `None` if none was heard.
-    pub fn split(&self, host: &str) -> Option<bool> {
+    pub(crate) fn split(&self, host: &str) -> Option<bool> {
         self.split
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -696,7 +736,7 @@ impl Workers {
 
     /// What `host`'s worker last sent of itself in this run, connected or
     /// not; `None` if it never registered.
-    pub fn sent(&self, host: &str) -> Option<WorkerSent> {
+    pub(crate) fn sent(&self, host: &str) -> Option<WorkerSent> {
         self.lock_sent().get(host).cloned()
     }
 
@@ -705,10 +745,12 @@ impl Workers {
     /// whichever takes it first finishes before the other starts, so a forget
     /// never acts on a host whose worker is registering, and a registration
     /// never reads a host's tickets half-forgotten.
-    pub fn registering(&self) -> MutexGuard<'_, ()> {
-        self.registration
+    pub(crate) fn registering(&self, host: &str) -> Arc<Mutex<()>> {
+        let mut locks = self
+            .registration
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner);
+        locks.entry(host.to_owned()).or_default().clone()
     }
 
     /// When this run of yardd started, in ms since the epoch.
@@ -717,7 +759,7 @@ impl Workers {
     }
 
     /// Note that yardd just answered `host`'s `register` or heartbeat.
-    pub fn ack(&self, host: &str) {
+    pub(crate) fn ack(&self, host: &str) {
         self.acked_at(host, now_ms());
     }
 
@@ -730,22 +772,22 @@ impl Workers {
 
     /// When yardd last answered `host`'s worker in this run, in ms since
     /// the epoch.
-    pub fn last_ack(&self, host: &str) -> Option<i64> {
+    pub(crate) fn last_ack(&self, host: &str) -> Option<i64> {
         let acked = self.acked.lock().unwrap_or_else(PoisonError::into_inner);
         acked.get(host).copied()
     }
 
     /// Set whether `[tools]` is set.
-    pub fn set_pinning(&self, pinning: bool) {
+    pub(crate) fn set_pinning(&self, pinning: bool) {
         self.pinning.store(pinning, Ordering::SeqCst);
     }
 
-    pub fn pinning(&self) -> bool {
+    pub(crate) fn pinning(&self) -> bool {
         self.pinning.load(Ordering::SeqCst)
     }
 
     /// Every live connection.
-    pub fn connections(&self) -> Vec<Arc<Connection>> {
+    pub(crate) fn connections(&self) -> Vec<Arc<Connection>> {
         self.lock()
             .values()
             .filter(|c| c.alive())
@@ -761,7 +803,7 @@ impl Workers {
 
     /// Make `connection`, still in its registration, visible to
     /// [`Workers::revoking`] until the guard drops.
-    pub fn register_pending(&self, connection: &Arc<Connection>) -> Registering<'_> {
+    pub(crate) fn register_pending(&self, connection: &Arc<Connection>) -> Registering<'_> {
         self.lock_registering().push(connection.clone());
         Registering {
             workers: self,
@@ -783,7 +825,7 @@ impl Workers {
     /// connection is in that list from before its token is checked to the
     /// end of its registration, and the table is only inserted into from
     /// there.
-    pub fn revoking<T>(&self, commit: impl FnOnce() -> T) -> T {
+    pub(crate) fn revoking<T>(&self, commit: impl FnOnce() -> T) -> T {
         let pending = self.lock_registering();
         let mut all = self.connections();
         for registering in pending.iter() {
@@ -811,7 +853,7 @@ impl Workers {
 
     /// The address `host`'s worker last connected from, if one has in
     /// this run.
-    pub fn addr(&self, host: &str) -> Option<String> {
+    pub(crate) fn addr(&self, host: &str) -> Option<String> {
         self.addrs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -828,7 +870,7 @@ impl Workers {
     /// as they are then, and is taken as at any start of yardd
     /// (docs/design/worker.md, section 9a). Called once no deploy is
     /// unconfirmed.
-    pub fn close_deferred(&self) {
+    pub(crate) fn close_deferred(&self) {
         let deferred: Vec<Arc<Connection>> = self
             .lock()
             .values()
@@ -908,15 +950,17 @@ impl Workers {
 /// A ticket's lane token: `None` when it has no live claim to issue one
 /// under, and an error when the store cannot be read or the token cannot be
 /// issued, which stops the launch or git call it was for.
-pub type LaneToken = Arc<dyn Fn(TicketId) -> Result<Option<String>, PortError> + Send + Sync>;
+pub(crate) type LaneToken =
+    Arc<dyn Fn(TicketId) -> Result<Option<String>, PortError> + Send + Sync>;
 
 /// Makes the nonce of a launch to the review worker and keeps it on the job
 /// row under the key with the head the order names, returning it
 /// ([`Store::order_review`]).
-pub type OrderReview = Arc<dyn Fn(&str, &CommitSha) -> Result<String, PortError> + Send + Sync>;
+pub(crate) type OrderReview =
+    Arc<dyn Fn(&str, &CommitSha) -> Result<String, PortError> + Send + Sync>;
 
 /// An [`OrderReview`] on the store the config names, opened for each call.
-pub fn order_review_in(config: &crate::config::Config) -> OrderReview {
+pub(crate) fn order_review_in(config: &crate::config::Config) -> OrderReview {
     let config = config.clone();
     Arc::new(move |key, head| {
         let store = Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock))
@@ -957,13 +1001,13 @@ pub struct RemoteJobRunner {
 
 /// Whether a job of `kind` is the review worker's once trust is on: a
 /// review, behaviour or verify job.
-pub fn reviews(kind: JobKind) -> bool {
+pub(crate) fn reviews(kind: JobKind) -> bool {
     matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
 }
 
 /// The message of the refusal a [`ReviewRouter`] gives a launch whose caller
 /// counted its slot on a route other than the one trust reads now.
-pub const REROUTED: &str = "review trust changed while the job's slot was taken, so the job waits to be counted on its host";
+pub(crate) const REROUTED: &str = "review trust changed while the job's slot was taken, so the job waits to be counted on its host";
 
 /// A pass's jobs: review, behaviour and verify jobs go to the review worker
 /// once review trust is on, every other job to the ticket's host.
@@ -972,10 +1016,10 @@ pub const REROUTED: &str = "review trust changed while the job's slot was taken,
 /// effect at its next launch with no drain: a new review or verify is sent to
 /// the review worker, while a job started before it is found, waited on and
 /// stopped where it runs (identities.md ticket 6, D-63-1).
-pub struct ReviewRouter<'a, R = RemoteJobRunner> {
-    pub lanes: &'a dyn JobRunner,
-    pub review: R,
-    pub store: &'a Store,
+pub(crate) struct ReviewRouter<'a, R = RemoteJobRunner> {
+    pub(crate) lanes: &'a dyn JobRunner,
+    pub(crate) review: R,
+    pub(crate) store: &'a Store,
 }
 
 impl<R: JobRunner> ReviewRouter<'_, R> {
@@ -1039,6 +1083,10 @@ impl<R: JobRunner> ReviewRouter<'_, R> {
 }
 
 impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
+    fn await_stop(&self, ticket: crate::types::TicketId) {
+        self.lanes.await_stop(ticket);
+    }
+
     /// Whether a model job ends through `yard job end` is the lane runner's
     /// to say: the conductor's no-result retry for a build depends on it,
     /// and the trait's default would turn it off for every pass.
@@ -1543,6 +1591,15 @@ impl JobRunner for RemoteJobRunner {
             self.workers.wait_connected(&self.host, timeout);
             return Ok(None);
         };
+        let generation = {
+            let finished = connection.lock_finished();
+            if connection.host != REVIEW_WORKER
+                && let Some(ended) = finished.get(&job.0)
+            {
+                return Ok(Some(ended.state));
+            }
+            finished.generation
+        };
         match connection.ended(&job.0) {
             Ok(Some(ended)) => return Ok(Some(ended.state)),
             Ok(None) => {}
@@ -1553,9 +1610,7 @@ impl JobRunner for RemoteJobRunner {
             }
             Err(error) => return Err(error),
         }
-        Ok(connection
-            .wait_finished(&job.0, timeout)
-            .map(|ended| ended.state))
+        connection.wait_finished(&job.0, timeout, generation)
     }
 
     /// Whether the check's build can run alone on this host: the repo's

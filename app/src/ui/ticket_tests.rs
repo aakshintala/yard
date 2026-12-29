@@ -282,7 +282,11 @@ fn the_pages_are_drawn() {
 #[test]
 fn a_parked_ticket_has_unpark_and_answer_and_move_to_a_role_in_more() {
     let fake = Arc::new(Fake::console());
+    let mut detail: Value = serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == "t-38").unwrap().1).unwrap();
+    detail["park"]["sweep_wait"] = json!({"since": 0, "at": 900_000});
+    fake.serve("/api/tickets/t-38", detail.to_string());
     let mut rt = opened(&fake, PHONE, "t-38");
+    assert!(shows(&rt, "Waiting for the sweep at 1 Jan 00:15. Waiting since 1 Jan 00:00."), "{:?}", texts(&rt));
     assert!(shows(&rt, "Parked for Flywheel: merge conflict in 2 files."), "{:?}", texts(&rt));
     assert!(has(&rt, "ticket-unpark") && has(&rt, "ticket-answer") && !has(&rt, "ticket-move"));
     crate::ui::icons::assert_glyph(&rt, "ticket-more", "More");

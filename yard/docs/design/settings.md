@@ -88,6 +88,7 @@ Operating settings, the whole list:
 | `repos.<name>.close_issue` | The file's | `"always"`, `"merged"` or `"never"` |
 | `repos.<name>.split_lines`, `repos.<name>.merge_method` | The file's | As config load checks them |
 | `repos.<name>.alert_workflows` | The file's | A whole TOML array of inline tables, checked as config load checks it |
+| `repos.<name>.open_pr_limit` | The file's, or unset | At least 1. Caps open ticket PRs before new starts; the lower of this and the lane count is in force at the next tick (order.md section 3) |
 | `repos.<name>.share_percent` | 0 | 0 to 90. The share, as a percentage of the lanes the repo's tickets hold; 0, or an empty list above, is no share |
 
 `[limits]` and `console.stuck_minutes` are new keys; today their values are constants. A key joins this list by a change to this page.
@@ -110,7 +111,7 @@ For `repos.<name>.*`, the role must own the repo (`role` names it), irrespective
 
 | Group | Keys and bounds |
 |---|---|
-| Alone | `pr_title`, `commit_message`, `overlap_wait_minutes`, `failure_group_hours`, `ci_start_minutes`, `fix_cancel_after_secs`, `share_milestones`, `share_percent`, `pull_requests.labels`, `split_lines`, `merge_method`, `close_issue`, `file_flake_tickets`, `alert_workflows` |
+| Alone | `open_pr_limit`, `pr_title`, `commit_message`, `overlap_wait_minutes`, `failure_group_hours`, `ci_start_minutes`, `fix_cancel_after_secs`, `share_milestones`, `share_percent`, `pull_requests.labels`, `split_lines`, `merge_method`, `close_issue`, `file_flake_tickets`, `alert_workflows` |
 | Alone, unless it drops an entry | `deep_paths`; exact strings, preserving every entry of the file's list, with or without a decision. Dropping a file entry is the chief's to change in the file |
 | Ratified decision | `pull_requests.draft`, `pull_requests.draft_checks` |
 | Refused | Every other repo key, including `milestones`, `required_checks`, `added_checks`, `review`, `merge_approval`, `no_ci` and check commands |
@@ -138,7 +139,7 @@ yard settings [--json]                  # every operating key: in force, the fil
 | Who | Every role and admin; no lane and no worker. identities.md section 1 gains the row `set`, `settings`. `--why` is required, at most 200 bytes, except with `--dry-run`. A `repos.<name>.*` key also needs the role to own the repo (Repo settings, above) |
 | Stored | One row per key in the store: value, by, why, at. `setting.changed` {`key`, `from`, `to`, `by`, `why`, `decision`} is appended; `to` is null on `--clear` |
 | Checked | The value is checked against its bound, then the file with every set value applied is checked as config load checks it. A failure is refused with that message and writes nothing |
-| Read | `yardd` reads the value in force at each use. A running job keeps what it started with; the next job takes the new value. Each use reads the stored rows. The merged config (the file with the set values applied) is built once for a given file and set of rows and shared by every store in the process; it is built again when a set, a clear or a reload changes either. A merge that fails is logged, the file's config is used, and the failure is not kept |
+| Read | `yardd` reads the value in force at each use. A running job keeps what it started with; the next job takes the new value. Each use reads the stored rows. The merged config (the file with the set values applied) is built once for a given file and set of rows and shared by every store in the process; it is built again when a set, a clear or a reload changes either. A merge that fails is logged, the file's config is used, and the failure is not kept. `tests/restarts/journeys.rs` checks that an upload limit set by command takes effect immediately and after a restart |
 | Chief's, admin's and the owner's value | A value set by the configured chief (`chief = true`) is changed or cleared only by that chief, admin or the owner. A value set by admin or the owner from the console is changed or cleared only by admin or the owner. A refusal names the setter and time. The lock covers overlapping model keys in either direction. The one-way bounds bind neither admin nor owner |
 | A set value the file no longer allows | At start and at a reload, in this order: the file alone is checked, and a failure is the file's (start fails, a reload is refused). Then each stored value is checked alone against the file (its bound, its pool); one that fails is not used. Then the file with the remaining values is checked whole; if that fails, none of the remaining values of the failing table is used. For each value not used the file's is in force, `yard settings` marks the row `ignored` with the reason, and `setting.ignored` is appended once. `yardd` still starts and the reload still applies |
 | Decisions | Existing non-repo operating settings keep their current rules. For repo keys, yardd checks the caller's ratified major post and exact preview line as specified above, atomically with the write; the last change includes clears, preventing replay |
