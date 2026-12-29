@@ -292,6 +292,10 @@ pub(super) fn shown(config: &Config, key: &Key) -> String {
                 console.workflow_diff_max_lines
             })
             .to_string(),
+        ["started_limit"] => config
+            .started_limit
+            .map(|n| n.to_string())
+            .unwrap_or_default(),
         ["dispatch_stop_after"] => config.dispatch_stop_after.to_string(),
         // With no [console] table, the defaults the upload check uses.
         ["console", name] => {

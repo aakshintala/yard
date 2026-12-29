@@ -24,7 +24,8 @@ pub(super) const STEPS: [&str; 7] = [
 ];
 
 /// The keys that are numbers or role names, with their bounds.
-const FIXED: [(&str, Bound); 26] = [
+const FIXED: [(&str, Bound); 27] = [
+    ("started_limit", Bound::AtLeast(1)),
     ("jobs.job_timeout_secs", Bound::Range(60, 86_400)),
     ("jobs.check_timeout_secs", Bound::Range(60, 86_400)),
     ("waits.alert_after_minutes", Bound::AtLeast(1)),
@@ -119,7 +120,7 @@ pub(crate) const LIST: &str = "models.<step> and models.<step>.<small|normal|dee
      limits.git_timeout_secs, limits.github_timeout_secs, merge_lock_lease_secs, \
      console.stuck_minutes, console.silent_minutes, \
      console.yardd_replies_to, console.workflow_diff_max_lines, console.file_max_bytes, console.files_max_total_bytes, console.file_kinds, \
-     dispatch_stop_after";
+     dispatch_stop_after, started_limit";
 
 /// What a set value may be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
