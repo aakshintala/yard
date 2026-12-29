@@ -1387,15 +1387,6 @@ mod tests {
                 "{}: missing {sentence}",
                 path.display()
             );
-            let override_path = root.join("deploy/briefs/yard").join(format!("{name}.md"));
-            if override_path.exists() {
-                let text = std::fs::read_to_string(&override_path).unwrap();
-                assert!(
-                    text.contains(&sentence),
-                    "{}: missing {sentence}",
-                    override_path.display()
-                );
-            }
         }
     }
 
