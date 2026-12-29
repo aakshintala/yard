@@ -33,7 +33,7 @@ pub(crate) struct Sheet {
     /// The keys of the rows a press has opened.
     opened: HashSet<String>,
     older: Older,
-    older_loaded: bool,
+    older_loaded: usize,
 }
 
 enum Read {
@@ -196,7 +196,7 @@ fn build(st: &mut State, role: &str) -> Option<(String, Screen)> {
         tab: Tab::Today,
         opened: HashSet::new(),
         older: Older::Idle,
-        older_loaded: false,
+        older_loaded: 0,
     });
     Some((origin, sheet))
 }
@@ -239,6 +239,7 @@ fn open_direct_page(st: &mut State, role: &str) {
 /// Reads `name`'s sheet and its threads with the owner, for each sheet of it on the stack.
 fn read(st: &mut State, origin: String, name: String) {
     let seq = super::report::week::fresh();
+    let loaded = sheets(st, &name).last().map_or(0, |s| s.older_loaded);
     for s in sheets(st, &name) {
         s.reading = Some(seq);
     }
@@ -246,7 +247,20 @@ fn read(st: &mut State, origin: String, name: String) {
         st,
         move |f| {
             let sheet = roles::get(f, &origin, &name);
-            let threads = roles::threads(f, &origin, &name, None).ok();
+            let threads = (|| {
+                let mut page = roles::threads(f, &origin, &name, None)?;
+                for _ in 0..loaded {
+                    let Some(before) = page.next_before else { break };
+                    let older = roles::threads(f, &origin, &name, Some(before))?;
+                    for row in older.topics {
+                        if !page.topics.iter().any(|held| held.id == row.id) {
+                            page.topics.push(row);
+                        }
+                    }
+                    page.next_before = older.next_before;
+                }
+                Ok::<_, crate::client::ReadError>(page)
+            })().ok();
             (name, sheet, threads)
         },
         move |st, (name, sheet, threads), _| {
@@ -257,7 +271,7 @@ fn read(st: &mut State, origin: String, name: String) {
                 s.reading = None;
                 match &sheet {
                     Ok(role) => {
-                        let mut next = if s.older == Older::Reading {
+                        let next = if s.older == Older::Reading || s.older_loaded != loaded {
                             // Let an explicit older-page read finish against its current cursor.
                             match &s.read {
                                 Read::Ready(_, old) => old.clone(),
@@ -269,17 +283,6 @@ fn read(st: &mut State, origin: String, name: String) {
                                 _ => None,
                             })
                         };
-                        if s.older_loaded && let (Some(page), Read::Ready(_, Some(old))) = (&mut next, &s.read) {
-                            // Keep pages the owner explicitly loaded below the newest page.
-                            for row in &old.topics {
-                                if !page.topics.iter().any(|r| r.id == row.id) {
-                                    page.topics.push(row.clone());
-                                }
-                            }
-                            if old.next_before != page.next_before {
-                                page.next_before = old.next_before;
-                            }
-                        }
                         s.read = Read::Ready(Box::new(role.clone()), next);
                     }
                     Err(_) if matches!(s.read, Read::Ready(_, _)) => {}
@@ -343,7 +346,7 @@ fn older(st: &mut State, role: &str) {
                         }
                         held.next_before = page.next_before;
                         held.total = page.total;
-                        s.older_loaded = true;
+                        s.older_loaded += 1;
                         s.older = Older::Idle;
                     }
                     Err(_) => s.older = Older::Failed,
