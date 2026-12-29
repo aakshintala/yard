@@ -1201,12 +1201,66 @@ impl LiveGit {
         }
     }
 
-    /// Repair a corrupt lane index only after Git reports an index format error.
-    /// Keep the original under a unique name, even across repeated repairs.
+    /// Check the trailing index checksum, which `ls-files` may not verify.
+    /// Git permits an all-zero checksum when index.skipHash is enabled.
+    fn index_checksum_valid(&self, path: &Path, index: &Path) -> Result<bool, PortError> {
+        let bytes = match fs::read(index) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => {
+                return Err(failed(format!(
+                    "{}: cannot read index: {error}",
+                    path.display()
+                )));
+            }
+        };
+        let format = self.git(path, &["rev-parse", "--show-object-format=storage"])?;
+        let algorithm = match format.as_str() {
+            "sha1" => &ring::digest::SHA1_FOR_LEGACY_USE_ONLY,
+            "sha256" => &ring::digest::SHA256,
+            _ => {
+                return Err(failed(format!(
+                    "{}: unknown Git object format {format}",
+                    path.display()
+                )));
+            }
+        };
+        let Some(split) = bytes.len().checked_sub(algorithm.output_len()) else {
+            return Ok(false);
+        };
+        let (body, checksum) = bytes.split_at(split);
+        // Even when Git omits the checksum, every entry has a fixed stat
+        // block, object id, flags and at least two bytes for its name.
+        // This catches a truncated index whose tail happens to be all zero.
+        let Some(header) = body.get(..12) else {
+            return Ok(false);
+        };
+        let entries = u32::from_be_bytes([header[8], header[9], header[10], header[11]]) as usize;
+        let entry_min = 44 + algorithm.output_len();
+        let Some(minimum) = entries
+            .checked_mul(entry_min)
+            .and_then(|size| size.checked_add(12))
+        else {
+            return Ok(false);
+        };
+        if body.len() < minimum {
+            return Ok(false);
+        }
+        Ok(checksum.iter().all(|byte| *byte == 0)
+            || ring::digest::digest(algorithm, body).as_ref() == checksum)
+    }
+
+    /// Repair a corrupt lane index when Git reports an index format error or
+    /// its checksum does not match. Keep the original under a unique name.
     pub(super) fn repair_index(&self, path: &Path) -> Result<(), PortError> {
         let args = ["ls-files", "--stage"];
         let output = self.run(path, &args)?;
-        if output.success {
+        let index = self.git(
+            path,
+            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        )?;
+        let index = PathBuf::from(index);
+        if output.success && self.index_checksum_valid(path, &index)? {
             return Ok(());
         }
         let corrupt = [
@@ -1217,9 +1271,10 @@ impl LiveGit {
             "bad index version",
             "unknown index entry format",
         ];
-        if !corrupt
-            .iter()
-            .any(|message| output.stderr.contains(message))
+        if !output.success
+            && !corrupt
+                .iter()
+                .any(|message| output.stderr.contains(message))
         {
             return Err(failed(format!(
                 "{}: {}",
@@ -1227,11 +1282,6 @@ impl LiveGit {
                 output.failure(&args)
             )));
         }
-        let index = self.git(
-            path,
-            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
-        )?;
-        let index = PathBuf::from(index);
         let mut n = 0u32;
         let backup = loop {
             let backup = index.with_file_name(format!("index.yard-corrupt-{n}"));

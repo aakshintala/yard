@@ -12,7 +12,9 @@ fn corrupt_index_is_saved_and_rebuilt_without_losing_work() {
         &worktree.path,
         &["rev-parse", "--path-format=absolute", "--git-path", "index"],
     ));
-    fs::write(&index, b"broken").unwrap();
+    let mut truncated = fs::read(&index).unwrap();
+    truncated.truncate(truncated.len() / 2);
+    fs::write(&index, &truncated).unwrap();
 
     assert_eq!(
         sandbox
@@ -23,7 +25,7 @@ fn corrupt_index_is_saved_and_rebuilt_without_losing_work() {
     );
     assert_eq!(
         fs::read(index.with_file_name("index.yard-corrupt-0")).unwrap(),
-        b"broken"
+        truncated
     );
     assert_eq!(
         fs::read_to_string(worktree.path.join("README")).unwrap(),
