@@ -454,7 +454,7 @@ fn a_full_config_parses_and_relative_paths_follow_the_file() {
             max_mem_pressure: None,
             max_cpu_pressure: None,
             build_threads: None,
-            clear_below_gb: 30,
+            clear_below_gb: None,
             send_mid_run: true,
             test_threads: 4,
             test_slots: 0,
@@ -1085,6 +1085,28 @@ fn a_docs_path_key_is_a_prefix_in_which_a_star_is_one_directory() {
     assert!(!under("crates/*", "crates/README.md"));
 }
 
+/// An unset cap keeps the lane limit; zero cannot be loaded.
+#[test]
+fn open_pr_limit_is_optional_and_positive() {
+    let text = testing::full("yard.db");
+    let path = std::path::Path::new("/srv/yard");
+    assert_eq!(
+        Config::parse(&text, path).unwrap().repos["example/widgets"].open_pr_limit,
+        None
+    );
+    let zero = text.replacen(
+        "[repos.\"example/widgets\"]",
+        "[repos.\"example/widgets\"]\nopen_pr_limit = 0",
+        1,
+    );
+    assert!(
+        Config::parse(&zero, path)
+            .unwrap_err()
+            .to_string()
+            .contains("open_pr_limit")
+    );
+}
+
 #[test]
 fn split_lines_defaults_to_800_and_is_at_least_1() {
     let text = testing::full("yard.db");
@@ -1354,6 +1376,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         environment_hints: Vec::new(),
         docs: Default::default(),
         merge_full_review_lines: DEFAULT_MERGE_FULL_REVIEW_LINES,
+        open_pr_limit: None,
         split_lines: DEFAULT_SPLIT_LINES,
         merge_uncounted: Vec::new(),
         merge_always_full: Vec::new(),
@@ -1637,4 +1660,32 @@ fn a_report_owner_that_is_no_configured_role_fails_the_load() {
             .contains("owner = \"nobody\" names no configured role"),
         "{error}"
     );
+}
+
+/// A worker's host reads 30 GB as its `clear_below_gb`. yard.toml's
+/// `[hosts.<name>] clear_below_gb` wins over it when set, so 50 GB free is
+/// below 65 and the host clears; unset, the worker's 30 applies and 50 GB
+/// free clears nothing (repos.md section 5).
+#[test]
+fn a_host_s_clear_below_gb_in_yard_toml_wins_over_a_worker_s_reading() {
+    let scratch = crate::testing::TempDir::new("config", "clear-below");
+    let mut config = Config::parse(&testing::full("yard.db"), scratch.path()).unwrap();
+    let reading = crate::gauges::Gauges {
+        disks: vec![crate::gauges::DiskGauge {
+            path: "/worktrees".to_string(),
+            free_gb: 50,
+            min_free_gb: 20,
+            lanes: true,
+            unreadable: false,
+        }],
+        clear_below_gb: 30,
+        ..Default::default()
+    };
+    let unset = clear_below_applied(&config, "lane-host", reading.clone());
+    assert_eq!(unset.clear_below_gb, 30);
+    assert!(!unset.below_clear());
+    config.hosts.get_mut("lane-host").unwrap().clear_below_gb = Some(65);
+    let set = clear_below_applied(&config, "lane-host", reading);
+    assert_eq!(set.clear_below_gb, 65);
+    assert!(set.below_clear());
 }

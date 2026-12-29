@@ -8,6 +8,7 @@ use super::*;
 use crate::hermetic;
 use yard::conductor::OtherHosts;
 use yard::config::HostCheck;
+use yard::store::StoreError;
 
 /// The mac host, as the pass reaches it: its own git and job runner, or a
 /// host that does not answer, or one whose build slot is taken.
@@ -724,13 +725,41 @@ fn failing_mac() -> Mac {
     mac
 }
 
-/// A failed host check stops the merge and reads as a failed local check
-/// (`check.failed` on the pushed head); the ticket is marked and moved to the
-/// check's host, so the fix round runs there (t-823).
-#[test]
-fn a_failed_host_check_records_a_failed_check_and_moves_the_fix_round_to_the_mac() {
-    let world = World::new();
+/// A mac whose host check also fails on the head with the first fix, which
+/// is what marks the ticket for it.
+fn failing_twice_mac() -> Mac {
     let mac = failing_mac();
+    mac.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&["app::another"], &[]),
+        "error[E0425]: cannot find value `board` in this scope",
+    );
+    mac
+}
+
+/// The jobs that write the branch and were sent a failed check.
+fn fixes_of(world: &World) -> Vec<JobSpec> {
+    let mut jobs = jobs_of(world, JobKind::Fix);
+    jobs.extend(jobs_of(world, JobKind::Build));
+    jobs.retain(|spec| spec.brief.contains("ran on another host"));
+    jobs
+}
+
+/// The first failure of a host check is fixed on the ticket's own host, from
+/// the mac's output, and a fixed head that passes there merges unmarked.
+#[test]
+fn a_first_host_check_failure_is_fixed_where_the_ticket_is() {
+    let world = World::new();
+    let mac = Mac::new();
+    mac.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&["app::opens_the_board"], &[]),
+        "error[E0425]: cannot find value `board` in this scope",
+    );
+    mac.jobs
+        .script(JobKind::Check, JobState::Succeeded, local_failure(&[], &[]));
     world.git.set_changed_paths(&["Cargo.lock"]);
     let ticket = world.ticket(TicketKind::Task, &[]);
     let facts = mac_facts(None);
@@ -738,8 +767,55 @@ fn a_failed_host_check_records_a_failed_check_and_moves_the_fix_round_to_the_mac
     let mut conductor = checked_on(&world, &mac, "test-host");
     conductor.hosts = Some(&read);
 
-    let outcome = conductor.run(ticket).unwrap().outcome;
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
 
+    let fixes = fixes_of(&world);
+    assert_eq!(fixes.len(), 1, "{:?}", world.record(ticket));
+    let brief = &fixes[0].brief;
+    for text in ["host check `macos`", "host `mac`", "may not reproduce"] {
+        assert!(brief.contains(text), "{text}: {brief}");
+    }
+    let output = match &fixes[0].repair {
+        Some(repair) => std::fs::read_to_string(&repair.log).unwrap(),
+        None => brief.clone(),
+    };
+    assert!(output.contains("cannot find value `board`"), "{output}");
+    assert_eq!(world.store.ticket(ticket).unwrap().host_mark, None);
+    assert_eq!(mac.checks().len(), 2);
+}
+
+/// The same check failing again after that fix marks the ticket for the mac,
+/// whatever tests fail, and the next fix runs there. A pass stopped before
+/// the first fix does not count the failure twice.
+#[test]
+fn a_second_host_check_failure_after_a_fix_moves_the_fix_round_to_the_mac() {
+    let world = World::new();
+    let mac = failing_twice_mac();
+    world.git.set_changed_paths(&["Cargo.lock"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let facts = mac_facts(None);
+    let read = || facts.clone();
+    let mut conductor = checked_on(&world, &mac, "test-host");
+    conductor.hosts = Some(&read);
+    // The pass stops at the fix job's start, after the failure is recorded.
+    let stopped = Cell::new(false);
+    let retake = || {
+        let failed = world.record(ticket).contains(&"check.failed".to_string());
+        if failed && !stopped.replace(true) {
+            return Err(StoreError::NoTicket(ticket));
+        }
+        Ok(())
+    };
+    conductor.retake = Some(&retake);
+    assert!(conductor.run(ticket).is_err());
+    assert_eq!(world.store.ticket(ticket).unwrap().host_mark, None);
+    assert!(fixes_of(&world).is_empty());
+    conductor.retake = None;
+
+    let outcome = drive_with(&world, &conductor, ticket);
+
+    assert_eq!(fixes_of(&world).len(), 1);
+    assert_eq!(mac.checks().len(), 2);
     assert_eq!(
         outcome,
         Outcome::Wait {
@@ -748,11 +824,10 @@ fn a_failed_host_check_records_a_failed_check_and_moves_the_fix_round_to_the_mac
         }
     );
     let record = world.record(ticket);
-    assert!(record.contains(&"check.failed".to_string()), "{record:?}");
     assert!(!record.contains(&"parked".to_string()), "{record:?}");
     assert!(!record.contains(&"merge.done".to_string()));
     let events = world.store.events(ticket).unwrap();
-    let failed = events.iter().find(|e| e.name == "check.failed").unwrap();
+    let failed = events.iter().rfind(|e| e.name == "check.failed").unwrap();
     let pushed = world.git.pushed().last().unwrap().clone();
     assert_eq!(failed.payload["commit"], pushed.to_string());
     assert_eq!(yard::dispatcher::placed(&events), Some("mac"));
@@ -769,7 +844,7 @@ fn a_failed_host_check_records_a_failed_check_and_moves_the_fix_round_to_the_mac
 fn host_fit_recheck_runs_the_local_check_on_the_failed_host() {
     for fails_again in [false, true] {
         let world = World::new();
-        let mac = failing_mac();
+        let mac = failing_twice_mac();
         world.git.set_changed_paths(&["Cargo.lock"]);
         let ticket = world.ticket(TicketKind::Task, &[]);
         let facts = mac_facts(None);
@@ -777,7 +852,7 @@ fn host_fit_recheck_runs_the_local_check_on_the_failed_host() {
         let mut linux = checked_on(&world, &mac, "test-host");
         linux.hosts = Some(&read);
         assert!(matches!(
-            linux.run(ticket).unwrap().outcome,
+            drive_with(&world, &linux, ticket),
             Outcome::Wait {
                 on: Wait::Marked(_),
                 ..
@@ -828,7 +903,7 @@ fn host_fit_recheck_runs_the_local_check_on_the_failed_host() {
             assert!(jobs_of(&world, JobKind::Fix).is_empty());
         }
         assert!(jobs_of(&world, JobKind::Check).len() > checks);
-        assert_eq!(mac.checks().len(), 1, "no second remote host check");
+        assert_eq!(mac.checks().len(), 2, "no further remote host check");
     }
 }
 
@@ -837,7 +912,7 @@ fn host_fit_recheck_runs_the_local_check_on_the_failed_host() {
 #[test]
 fn a_failed_host_check_that_cannot_mark_the_mac_parks_ci_failed() {
     let world = World::new();
-    let mac = failing_mac();
+    let mac = failing_twice_mac();
     world.git.set_changed_paths(&["Cargo.lock"]);
     let ticket = world.ticket(TicketKind::Task, &[]);
     let facts = mac_facts(Some("it is draining"));
@@ -1243,7 +1318,7 @@ fn a_moved_ticket_at_the_ci_wait_makes_its_worktree_before_the_host_check_runs_g
 #[test]
 fn a_moved_ticket_at_the_ci_wait_is_not_looked_at_on_the_old_path_for_main() {
     let world = World::new();
-    let mac = failing_mac();
+    let mac = failing_twice_mac();
     world.git.set_changed_paths(&["app/Sources/View.swift"]);
     world.code_host.open_with(CheckState::Pending);
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -1253,6 +1328,22 @@ fn a_moved_ticket_at_the_ci_wait_is_not_looked_at_on_the_old_path_for_main() {
     conductor.hosts = Some(&read);
 
     // The host check fails and marks the ticket for the mac, as yardd sees it.
+    // The first failure is fixed here; CI is pending on the fixed head when
+    // the second one marks the ticket.
+    let fixed = conductor.run(ticket).unwrap().outcome;
+    let Outcome::Wait {
+        on: Wait::Pr(PrWait::StaleHead { pushed, .. }),
+        ..
+    } = fixed
+    else {
+        panic!(
+            "{fixed:?} {:?} {}",
+            world.record(ticket),
+            mac.checks().len()
+        );
+    };
+    let pending = FakeCodeHost::snapshot(&pushed, CheckState::Pending);
+    world.code_host.set_pr(PrNumber(1), pending).unwrap();
     let first = conductor.run(ticket).unwrap().outcome;
     assert_eq!(
         first,
@@ -2100,4 +2191,59 @@ fn a_job_found_gone_after_its_macs_loss_counts_once() {
 
     mac_registers_without_its_job(&path, &mac, ticket);
     parks_as_lost_twice(&conductor, ticket);
+}
+
+/// An unpark with a ruling starts the count again: the next failure is fixed
+/// on the ticket's own host once more, and only the one after it marks.
+#[test]
+fn a_ruling_allows_one_more_fix_before_the_move_to_the_mac() {
+    let world = World::new();
+    let mac = failing_mac();
+    // The check of the fixed head gives no result, which parks.
+    mac.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        JobOutput::None,
+        "no result",
+    );
+    for _ in 0..2 {
+        mac.jobs.script(
+            JobKind::Check,
+            JobState::Failed,
+            local_failure(&["app::opens_the_board"], &[]),
+        );
+    }
+    world.git.set_changed_paths(&["Cargo.lock"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let facts = mac_facts(None);
+    let read = || facts.clone();
+    let mut conductor = checked_on(&world, &mac, "test-host");
+    conductor.hosts = Some(&read);
+    let parked = drive_with(&world, &conductor, ticket);
+    assert!(matches!(parked, Outcome::Park(_)), "{parked:?}");
+    world
+        .store
+        .unpark_with_ruling(
+            ticket,
+            yard::store::DecisionKind::Role,
+            "coordinator",
+            "run it again",
+            None,
+            None,
+            false,
+            None,
+            || Ok(()),
+        )
+        .unwrap();
+
+    let outcome = drive_with(&world, &conductor, ticket);
+
+    assert_eq!(mac.checks().len(), 4, "{:?}", world.record(ticket));
+    assert_eq!(
+        outcome,
+        Outcome::Wait {
+            step: Step::Build,
+            on: Wait::Marked("mac".to_string()),
+        }
+    );
 }
