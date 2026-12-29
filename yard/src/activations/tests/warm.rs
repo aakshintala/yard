@@ -74,6 +74,44 @@ fn a_quiet_role_is_warmed_with_its_sessions_fixed_part() {
 }
 
 #[test]
+fn shared_members_warm_once_and_a_member_request_keeps_the_group_in_use() {
+    let mut h = harness(WARM);
+    let shared = h._dir.join("shared.md");
+    std::fs::write(&shared, "Shared rules.\n").unwrap();
+    let role = h.config.role(ROLE);
+    h.config
+        .roles
+        .as_mut()
+        .unwrap()
+        .insert("other".into(), role);
+    h.config.shared_charters.insert(
+        "team".into(),
+        crate::config::SharedCharter {
+            members: vec![ROLE.into(), "other".into()],
+            charter: shared,
+        },
+    );
+    set_up(&mut h, &[ROLE, "other"]);
+    let real = session(&h);
+    h.clock.advance(MINUTE * 4);
+    h.post("owner", "other", PostKind::Post, None);
+    h.tick();
+    let other = h.jobs.started().last().unwrap().clone();
+    h.tick();
+    assert_eq!(after(&h, 1), 0, "other member used the shared entry");
+    assert_eq!(after(&h, 5), 1, "one request for both members");
+    let warm = warm_ups(&h).pop().unwrap();
+    let end = real.brief.find(FIXED_CLOSE).unwrap() + FIXED_CLOSE.len();
+    let other_end = other.brief.find(FIXED_CLOSE).unwrap() + FIXED_CLOSE.len();
+    assert_eq!(&real.brief[..end], &other.brief[..other_end]);
+    assert_eq!(
+        warm.brief,
+        format!("{}Reply with OK.\n", &real.brief[..end])
+    );
+    assert_eq!(after(&h, 5), 2, "one request in each quiet spell");
+}
+
+#[test]
 fn a_model_only_the_owners_threads_name_is_warmed() {
     let mut h = harness(WARM);
     let text = "start = \"sonnet\"\n\

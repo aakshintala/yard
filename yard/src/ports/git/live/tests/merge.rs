@@ -3,6 +3,60 @@
 use super::*;
 
 #[test]
+fn merge_main_resumes_an_open_merge_with_staged_resolution() {
+    let sandbox = Sandbox::new();
+    sandbox.push_to_main("base", "shared", "base\n");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "shared", "branch\n");
+    sandbox.git.commit(&worktree, "branch change").unwrap();
+    sandbox.push_to_main("change", "shared", "main\n");
+    let first = sandbox.git.merge_main(&worktree);
+    assert!(matches!(first, Ok(MergeMain::Conflict { .. })), "{first:?}");
+    let main = sandbox.run(&worktree.path, &["rev-parse", "MERGE_HEAD"]);
+    let unresolved = fs::read_to_string(worktree.path.join("shared")).unwrap();
+    let again = sandbox.git.merge_main(&worktree).unwrap();
+    assert_eq!(
+        again,
+        MergeMain::Conflict {
+            main: CommitSha(main.clone()),
+            paths: vec![]
+        }
+    );
+    assert_eq!(
+        fs::read_to_string(worktree.path.join("shared")).unwrap(),
+        unresolved
+    );
+    sandbox.write(&worktree.path, "shared", "resolved work\n");
+    sandbox.run(&worktree.path, &["add", "shared"]);
+    sandbox.write(&worktree.path, "unsaved", "keep me\n");
+    sandbox.push_to_main("later", "another", "newer main\n");
+    let resumed = sandbox.git.merge_main(&worktree);
+    assert!(
+        matches!(resumed, Ok(MergeMain::Conflict { .. })),
+        "{resumed:?}"
+    );
+    assert_eq!(
+        resumed.unwrap(),
+        MergeMain::Conflict {
+            main: CommitSha(main),
+            paths: vec![]
+        }
+    );
+    assert_eq!(
+        sandbox.run(&worktree.path, &["show", ":shared"]),
+        "resolved work"
+    );
+    assert_eq!(
+        fs::read_to_string(worktree.path.join("shared")).unwrap(),
+        "resolved work\n"
+    );
+    assert_eq!(
+        fs::read_to_string(worktree.path.join("unsaved")).unwrap(),
+        "keep me\n"
+    );
+}
+
+#[test]
 fn conflict_probe_fetches_main_without_changing_the_branch_or_worktree() {
     let sandbox = Sandbox::new();
     sandbox.push_to_main("base", "shared", "base\n");

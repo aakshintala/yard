@@ -98,6 +98,34 @@ fn the_merge_check_skips_the_clippy_recheck_when_main_has_not_moved() {
 /// first has merged, the second's merge of main renumbers its own after
 /// main's newest, in the merge commit, and the merge check passes.
 #[test]
+fn a_later_main_merge_renumbers_only_branch_migrations_on_top() {
+    let (sandbox, worktree, _, first_merge) = two_branches_at_one_version();
+    let main_file = format!("{MIGRATIONS}/202612111102_main.sql");
+    sandbox.push_to_main(
+        "newer main",
+        &main_file,
+        "CREATE TABLE main_new (id INTEGER);\n",
+    );
+    let MergeMain::Merged(second_merge) = sandbox.git.merge_main(&worktree).unwrap() else {
+        panic!("expected a second merge");
+    };
+
+    let done = sandbox
+        .git
+        .renumber_migrations(&worktree, &migrations_rule(), &first_merge)
+        .unwrap()
+        .expect("a renumber");
+    assert_eq!(done.renumbers.len(), 1);
+    assert_eq!(done.renumbers[0].from, "202612111100_second.sql");
+    assert_eq!(done.renumbers[0].to, "202612111103_second.sql");
+    assert!(worktree.path.join(main_file).exists());
+    assert_eq!(
+        sandbox.git.parents(&worktree, &done.commit).unwrap(),
+        [second_merge]
+    );
+}
+
+#[test]
 fn a_merge_of_main_renumbers_the_branchs_migration_that_shares_mains_version() {
     let (sandbox, worktree, mine, merged) = two_branches_at_one_version();
     let path = &worktree.path;

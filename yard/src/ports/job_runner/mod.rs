@@ -9,6 +9,7 @@ pub mod fake;
 mod fiber_env;
 pub(crate) mod format;
 pub mod live;
+pub(crate) mod output;
 pub(crate) mod peak_mem;
 pub(crate) mod pin;
 pub(crate) mod placed;
