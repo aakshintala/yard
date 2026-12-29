@@ -352,12 +352,20 @@ fn one_post(store: &Store, id: i64, note: Option<String>) -> Result<Output, CliE
     let mut post = store.post(id)?;
     store.pick_up_as_caller(&[post.id])?;
     store.mark_close_notes([&mut post])?;
-    let mut text = post_text(&post);
-    if let Some(note) = note {
-        text += &format!("\n{note}");
-    }
     let id = post.id;
-    file::with_files(store, Output::raw(post, text)?, &[id])
+    // A post in no topic says so in the value too, since --json prints only
+    // the value: `topic` is null and `note` carries the explanation.
+    let output = match note {
+        Some(note) => {
+            let text = format!("{}\n{note}", post_text(&post));
+            Output::raw(
+                serde_json::json!({"topic": null, "note": note, "post": post}),
+                text,
+            )?
+        }
+        None => Output::raw(&post, post_text(&post))?,
+    };
+    file::with_files(store, output, &[id])
 }
 
 pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, CliError> {

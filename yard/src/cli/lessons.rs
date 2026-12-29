@@ -329,11 +329,12 @@ fn session_log_command(command: &SessionCommand, store: &Store) -> Result<Output
         SessionCommand::Show { run, from, kind } => {
             let mut id = run_id(run, store)?;
             let mut shown = store.show_session_run(id, *from, kind.as_deref())?;
-            // A number that is no run may be a job's: its run is shown. A
-            // number that is a run stays the run, even when a job has it too.
+            // A number that is no session run may be a job's: its run is shown.
+            // A number that is a session run stays the run, even when a job has
+            // it too. Pipeline run ids are a separate sequence and do not count.
             if let Ok(number) = run.parse::<i64>()
                 && shown.is_none()
-                && !store.run_exists(number)?
+                && !store.session_run_exists(number)?
                 && let Some((key, job_kind)) = store.job_key_kind(number)?
             {
                 let Some(row) = store.session_run(&key)? else {

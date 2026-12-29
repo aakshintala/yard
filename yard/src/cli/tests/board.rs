@@ -2235,6 +2235,16 @@ fn read_topic_of_a_post_in_no_topic_prints_it_and_says_so() {
         .unwrap();
     assert!(read.text.contains("the plan for the fix"), "{}", read.text);
     assert!(read.text.contains("has no topic"), "{}", read.text);
+    // `--json` prints the value, so the value says it too.
+    assert!(read.value["topic"].is_null(), "{}", read.value);
+    assert!(
+        read.value["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("has no topic")),
+        "{}",
+        read.value
+    );
+    assert_eq!(read.value["post"]["body"], "the plan for the fix");
     assert!(world.yard(&["read", "--topic", "9999"]).is_err());
 }
 

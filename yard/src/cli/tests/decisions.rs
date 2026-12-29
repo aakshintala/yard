@@ -1995,11 +1995,11 @@ fn session_show_names_the_job_log_command_for_a_job_number_with_no_log() {
     assert!(!text.contains("does not exist"), "{text}");
 }
 
-/// A number that is both a run and a job still means the run: run 1 exists
-/// with no session log and job 1 exists too, and `session show 1` refuses
-/// about run 1, not about job 1's missing log.
+/// A number that is a session run and also a job still means the session
+/// run: session run 1 belongs to job 2, and job 1 has no session log, so
+/// `session show 1` shows job 2's log rather than refusing about job 1.
 #[test]
-fn session_show_of_a_number_that_is_a_run_and_a_job_means_the_run() {
+fn session_show_of_a_session_run_number_that_is_also_a_job_means_the_run() {
     use crate::ports::job_runner::JobKind;
 
     let world = World::new("session-show-run-and-job");
@@ -2008,17 +2008,52 @@ fn session_show_of_a_number_that_is_a_run_and_a_job_means_the_run() {
         .new_ticket(&crate::store::testing::new_ticket("t", &[]))
         .unwrap();
     let run = world.store.start_run(t.id, "test-host").unwrap();
-    let job = world.store.new_job(run, t.id, JobKind::Build).unwrap();
-    assert_eq!(
-        job.id.0, run.0,
-        "the test needs a run and a job with one id"
-    );
+    let no_log = world.store.new_job(run, t.id, JobKind::Build).unwrap();
+    let with_log = world.store.new_job(run, t.id, JobKind::Build).unwrap();
+    assert_eq!(no_log.id.0, 1, "the test needs job 1 to have no log");
+    let batch = [json!({"kind": "said", "at": 1_000, "text": "job two's narrow fix"})];
+    world.store.log_append(&with_log.key, 0, &batch).unwrap();
+    let session_run: String = {
+        let database = rusqlite::Connection::open(&world.config.database).unwrap();
+        database
+            .query_row("SELECT job FROM session_runs WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(session_run, with_log.key, "session run 1 must be job 2's");
 
-    let error = world
-        .yard(&["session", "show", &run.0.to_string()])
-        .err()
+    let show = world.yard(&["session", "show", "1"]).unwrap();
+    assert!(show.text.contains("job two's narrow fix"), "{}", show.text);
+}
+
+/// A pipeline run with the same number as a job does not stop that job's
+/// session log from being shown: run 3 exists, job 3 has a log, and
+/// `session show 3` shows the log.
+#[test]
+fn session_show_takes_a_job_number_that_a_pipeline_run_also_has() {
+    use crate::ports::job_runner::JobKind;
+
+    let world = World::new("session-show-pipeline-run-collision");
+    let t = world
+        .store
+        .new_ticket(&crate::store::testing::new_ticket("t", &[]))
         .unwrap();
-    let text = error.to_string();
-    assert!(text.contains(&format!("run {}", run.0)), "{text}");
-    assert!(!text.contains("job "), "{text}");
+    let run = world.store.start_run(t.id, "test-host").unwrap();
+    world.store.start_run(t.id, "test-host").unwrap();
+    let last = world.store.start_run(t.id, "test-host").unwrap();
+    assert_eq!(last.0, 3, "the test needs a pipeline run numbered 3");
+    world.store.new_job(run, t.id, JobKind::Build).unwrap();
+    world.store.new_job(run, t.id, JobKind::Build).unwrap();
+    let job = world.store.new_job(run, t.id, JobKind::Build).unwrap();
+    assert_eq!(job.id.0, 3, "the test needs job 3");
+    let batch = [json!({"kind": "said", "at": 1_000, "text": "job three's narrow fix"})];
+    world.store.log_append(&job.key, 0, &batch).unwrap();
+
+    let show = world.yard(&["session", "show", "3"]).unwrap();
+    assert!(
+        show.text.contains("job three's narrow fix"),
+        "{}",
+        show.text
+    );
 }

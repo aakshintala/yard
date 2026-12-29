@@ -66,6 +66,8 @@ pub(crate) fn hold_external(
     args: &HoldArgs,
 ) -> Result<Output, CliError> {
     let id = args.ticket;
+    // Checked before GitHub is read: a refused reason reads nothing and writes nothing.
+    Store::check_why(id, args.why.as_deref())?;
     let holds = named_holds(
         store,
         id,
@@ -124,6 +126,8 @@ pub(crate) fn hold_external(
                 .map(|comment| (comment.created_at, comment.url)),
         });
     }
-    store.hold_with_external(id, &holds, &read).map_err(taken)?;
+    store
+        .hold_with_external(id, &holds, &read, args.why.as_deref())
+        .map_err(taken)?;
     show(store, id)
 }

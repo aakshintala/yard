@@ -97,25 +97,29 @@ impl Store {
         }
     }
 
-    /// Put `holds` ([`Store::hold`]'s rules) and `external` on a ticket, all
-    /// or none. An external hold the ticket has is left as it was.
+    /// Put `holds` ([`Store::hold_why`]'s rules, with `why` on each) and
+    /// `external` on a ticket, all or none. An external hold the ticket has
+    /// is left as it was, reason and all.
     pub fn hold_with_external(
         &self,
         id: TicketId,
         holds: &[Hold],
         external: &[NewExternalHold],
+        why: Option<&str>,
     ) -> Result<(), StoreError> {
+        Self::check_why(id, why)?;
+        let why = why.map(str::trim).filter(|why| !why.is_empty());
         let tx = self.transaction()?;
         for hold in holds {
-            self.put_hold(id, hold)?;
+            self.put_hold_why(id, hold, why)?;
         }
         self.external_holdable(id)?;
         let mut added = 0;
         for hold in external {
             added += self.conn.execute(
                 "INSERT OR IGNORE INTO external_holds (ticket_id, repo, number, url, state,
-                     checked_at, comment_at, comment_url, set_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                     checked_at, comment_at, comment_url, set_at, why)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     id.0,
                     hold.repo,
@@ -126,6 +130,7 @@ impl Store {
                     hold.comment.as_ref().map(|(at, _)| at.0),
                     hold.comment.as_ref().map(|(_, url)| url),
                     self.now().0,
+                    why,
                 ],
             )?;
         }

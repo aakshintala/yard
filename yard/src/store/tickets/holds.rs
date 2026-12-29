@@ -58,18 +58,37 @@ impl Store {
     /// one line of at most 200 bytes, as a merge hold's is. A hold set again
     /// takes the reason it is set with, so no `why` clears it.
     pub fn hold_why(&self, id: TicketId, hold: &Hold, why: Option<&str>) -> Result<(), StoreError> {
-        if let Some(reason) = why.and_then(bad_why) {
-            return Err(StoreError::Refused { ticket: id, reason });
-        }
-        let why = why.map(str::trim).filter(|why| !why.is_empty());
+        Self::check_why(id, why)?;
         let tx = self.transaction()?;
+        self.put_hold_why(id, hold, why)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Refuse a `--why` that is not one line of at most 200 bytes. Callers
+    /// check it before any other write or read, so a refusal writes nothing.
+    pub fn check_why(id: TicketId, why: Option<&str>) -> Result<(), StoreError> {
+        match why.and_then(bad_why) {
+            Some(reason) => Err(StoreError::Refused { ticket: id, reason }),
+            None => Ok(()),
+        }
+    }
+
+    /// [`Store::put_hold`] and the reason it is set for, for a caller's
+    /// transaction. `why` must have passed [`Store::check_why`].
+    pub(in crate::store) fn put_hold_why(
+        &self,
+        id: TicketId,
+        hold: &Hold,
+        why: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let why = why.map(str::trim).filter(|why| !why.is_empty());
         self.put_hold(id, hold)?;
         let (kind, issue, _) = hold_row(hold);
         self.conn.execute(
             "UPDATE holds SET why = ?4 WHERE ticket_id = ?1 AND kind = ?2 AND issue = ?3",
             params![id.0, kind, issue, why],
         )?;
-        tx.commit()?;
         Ok(())
     }
 
