@@ -29,8 +29,9 @@
 //!   in those refused. A refused one is closed unanswered and counted in the
 //!   record's `/yard/sendsRefused`.
 //!
-//! The harness's own error or limit message goes to `stderr` as it is, and
-//! to the `end` event with its secrets removed: unredacted text is never
+//! The harness's own error or limit message goes to `stderr` with secrets
+//! removed, as does its final record. Each decoded JSON string is scrubbed.
+//! The `end` event also has its secrets removed: unredacted text is never
 //! written to the other files.
 //!
 //! - `token`: on a harness that does not carry the job's environment
@@ -570,6 +571,11 @@ pub(crate) fn run(
         };
         errors.push_str(&format!("In flight: {detail}.\n"));
     }
+    let output_redactor = super::output::Redactor::new(
+        session_log::secret_values(order.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .into_iter()
+            .chain(order.token.iter().map(|token| token.0.clone())),
+    )?;
     // A session that ran to its end, or was stopped idle after it (an idle
     // end writes exit 0 and its handoff decides the job, so yard commits its
     // change as an exited one's), has its change formatted before yard
@@ -584,6 +590,7 @@ pub(crate) fn run(
             super::format::FORMAT_TIMEOUT,
             ends_all.then_some(dir),
         ) {
+            let line = output_redactor.text(&line);
             errors.push_str(&format!("\n{line}\n"));
             if let Err(error) = super::format::keep_note(dir, &line) {
                 unwritten.get_or_insert(error);
@@ -604,19 +611,17 @@ pub(crate) fn run(
             token.display()
         ));
     }
-    supervise::append(&dir.join("stderr"), &errors)?;
-    supervise::write_atomic(
-        &dir.join(RECORD),
-        &record(
-            &finished,
-            &picked.name,
-            refused.load(Ordering::SeqCst),
-            compactions,
-            last_context,
-            repeated.seen_at,
-        )
-        .to_string(),
-    )?;
+    supervise::append(&dir.join("stderr"), &output_redactor.text(&errors))?;
+    let mut saved_record = record(
+        &finished,
+        &picked.name,
+        refused.load(Ordering::SeqCst),
+        compactions,
+        last_context,
+        repeated.seen_at,
+    );
+    output_redactor.value(&mut saved_record);
+    supervise::write_atomic(&dir.join(RECORD), &saved_record.to_string())?;
     let outcome = json!({"status": finished.status, "ended": ended_name(finished.last.ended),
         "limit": finished.last.limit, "retries": finished.retries});
     let end = log.end(now_ms(), outcome, finished.last.error.as_deref());
