@@ -940,6 +940,17 @@ impl Pipeline {
                 Some(false) => State::Done("findings"),
                 None => State::Run(Step::PlanVerify),
             },
+            // A fix must be checked even when it leaves the head unchanged.
+            // A failure of that check follows the normal fail edge.
+            NodeType::Check
+                if facts.fix_unverified && facts.check_before_fix && self.one_always_review() =>
+            {
+                if facts.failed_here(None) {
+                    State::Done("fail")
+                } else {
+                    State::Run(Step::Check)
+                }
+            }
             // A visit in a cycle is done by its own record: the k-th visit
             // needs the k-th check that ended on the head.
             NodeType::Check if !facts.check_results.is_empty() => {
@@ -1011,7 +1022,9 @@ impl Pipeline {
             // Its findings went to a fix and the walk came round: the fix's
             // scoped verify is this node's job.
             NodeType::Review(_)
-                if again && facts.fix_unverified && self.owns_findings(node, facts) =>
+                if facts.fix_unverified
+                    && (again || (self.one_always_review() && !facts.check_before_fix))
+                    && self.owns_findings(node, facts) =>
             {
                 State::Run(Step::Verify)
             }
@@ -1094,6 +1107,23 @@ impl Pipeline {
             .find(|node| matches!(node.kind, NodeType::Review(_)))
     }
 
+    /// An unconditional review can take responsibility for findings from a
+    /// review removed while tickets were open.
+    fn first_always_review(&self) -> Option<&Node> {
+        self.nodes
+            .iter()
+            .find(|node| matches!(node.kind, NodeType::Review(_)) && node.when.is_none())
+    }
+
+    /// Whether the pipeline has exactly one unconditional review.
+    fn one_always_review(&self) -> bool {
+        self.nodes
+            .iter()
+            .filter(|node| matches!(node.kind, NodeType::Review(_)) && node.when.is_none())
+            .count()
+            == 1
+    }
+
     /// Whether `node` has a finding of its own open. A fix with no finding
     /// open (a CI fix) is still unverified: the first `review` node has it.
     fn owns_findings(&self, node: &Node, facts: &Facts) -> bool {
@@ -1105,7 +1135,13 @@ impl Pipeline {
         }
         facts.open_findings.iter().any(|id| {
             match facts.raised_under.iter().find(|(_, known)| known == id) {
-                Some((raised, _)) => *raised == node.name,
+                Some((raised, _)) => {
+                    *raised == node.name
+                        || (self.node(raised).is_none()
+                            && self
+                                .first_always_review()
+                                .is_some_and(|first| first.name == node.name))
+                }
                 None => first,
             }
         })
@@ -1529,6 +1565,13 @@ impl Pipeline {
         match self.node_of(last) {
             Ok(_) => None,
             Err(name) if name.is_empty() => None,
+            Err(name)
+                if self.node(&name).is_none()
+                    && matches!(last, Event::Reviewed { .. } | Event::Verified { .. })
+                    && self.first_always_review().is_some() =>
+            {
+                None
+            }
             Err(name) => Some(name),
         }
     }
