@@ -262,6 +262,7 @@ pub(in crate::ui) fn mark_read_listed(st: &mut State, id: u64, post: Option<u64>
 
 /// A Mark unread that was not taken: the screen reads as before.
 fn stayed(st: &mut State, id: u64) {
+    crate::ui::places::unread_stayed(st, id);
     for (_, s) in &mut st.screens {
         if let Screen::Thread(t) = s
             && t.id == id
@@ -639,6 +640,7 @@ fn send(st: &mut State, id: u64, what: &'static str, body: Value, done: &'static
                     After::Title(title) => retitle(st, id, title),
                     After::Follow(on) => set_followed(st, id, *on),
                     After::Unread => {
+                        crate::ui::places::forget_unread(st, id);
                         if matches!(st.top(), Screen::Thread(t) if t.id == id) {
                             crate::ui::places::close_thread(st);
                         }
