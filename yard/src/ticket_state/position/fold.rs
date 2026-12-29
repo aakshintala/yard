@@ -167,11 +167,49 @@ impl Facts {
 
     /// No review has read the head: every `review` node runs again.
     fn clear_reviews(&mut self) {
+        // A repeat that recorded both kinds is over. Until the reset, every
+        // review counts in it, a second node of a kind too.
+        if [ReviewKind::Code, ReviewKind::Behaviour]
+            .iter()
+            .all(|kind| self.clean_repeats.iter().any(|(known, _)| known == kind))
+        {
+            self.repeat_due = false;
+        }
         self.reviewed.clear();
+        self.clean_repeats.clear();
         self.reviewed_nodes.clear();
         for placed in &mut self.placed_reviews {
             placed.read.clear();
         }
+    }
+
+    /// Whether the latest code and behaviour reviews were both a repeat
+    /// after a conflict repair with no blocking finding, and still stand.
+    pub(crate) fn after_clean_repeat(&self) -> bool {
+        [ReviewKind::Code, ReviewKind::Behaviour]
+            .iter()
+            .all(|kind| self.clean_repeats.contains(&(*kind, true)))
+    }
+
+    /// A code or behaviour review of `kind` ended, `clean` with no blocking
+    /// finding.
+    fn reviewed_repeat(&mut self, kind: ReviewKind, clean: bool) {
+        let clean = clean && self.repeat_due;
+        match self
+            .clean_repeats
+            .iter_mut()
+            .find(|(known, _)| *known == kind)
+        {
+            Some(entry) => entry.1 &= clean,
+            None => self.clean_repeats.push((kind, clean)),
+        }
+    }
+
+    /// A commit by hand: the next reviews are no repeat, and none stands as
+    /// one.
+    fn end_repeats(&mut self) {
+        self.repeat_due = false;
+        self.clean_repeats.clear();
     }
 
     /// Record `node` as the one that raised each of `findings` it has not
@@ -789,6 +827,7 @@ impl Facts {
                     facts.head_job = None;
                     facts.check_failed = None;
                     facts.checked = None;
+                    facts.end_repeats();
                     // No review saw a commit by hand, so both run again. A
                     // fix waiting on its verify needs none: the verify's
                     // diff, from the fix base to the head, holds the move.
@@ -833,6 +872,7 @@ impl Facts {
                     facts.pushed = Some(commit.clone());
                     facts.pushed_all.push(commit.clone());
                     facts.clear_reviews();
+                    facts.end_repeats();
                     facts.head_past_merges(commit);
                 }
                 Event::MergeSent { head, .. } => facts.merges_sent.push(head.clone()),
@@ -967,6 +1007,7 @@ impl Facts {
                         files: files.clone(),
                         commit: commit.clone(),
                         full: None,
+                        skipped: None,
                         merge_commit: None,
                         follow_ups: Vec::new(),
                     });
@@ -980,14 +1021,18 @@ impl Facts {
                     conflicted,
                     differs,
                     full,
+                    skipped,
                     merge_commit,
                     follow_ups,
                     ..
                 } => {
+                    let mut conflict_repair = false;
                     if let Some(repair) = facts.repairs.last_mut()
                         && &repair.commit == commit
                     {
+                        conflict_repair = true;
                         repair.full = *full;
+                        repair.skipped = *skipped;
                         repair.merge_commit = merge_commit.clone();
                         repair.follow_ups = follow_ups.clone();
                     }
@@ -995,6 +1040,7 @@ impl Facts {
                         Some(_) => {
                             facts.clear_reviews();
                             facts.resolution.clear();
+                            facts.repeat_due |= conflict_repair;
                         }
                         None => facts.resolution.push(MergeResolved {
                             commit: commit.clone(),
@@ -1123,6 +1169,7 @@ impl Facts {
                     let node = node.as_deref().unwrap_or(default_review_node(*kind));
                     facts.reviewed.push(*kind);
                     if matches!(kind, ReviewKind::Code | ReviewKind::Behaviour) {
+                        facts.reviewed_repeat(*kind, findings.is_empty());
                         facts.reviewed_nodes.push(node.to_string());
                         // A review begun before a placement does not answer it.
                         for placed in &mut facts.placed_reviews {

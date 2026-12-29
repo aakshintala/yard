@@ -744,6 +744,11 @@ pub enum Event {
         dropped: u32,
         #[serde(default)]
         full: Option<Full>,
+        /// The measure past which a conflict repair was, when the repo's
+        /// `merge_skip_repeat` sent it to the `merge` review alone after a
+        /// clean repeat review; `full` is then null.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skipped: Option<Full>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         merge_commit: Option<CommitSha>,
         /// The job's commits after the merge, oldest first, so the PR note
