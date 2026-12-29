@@ -1,0 +1,112 @@
+//! Doctor checks that each activating role's tools are installed and signed
+//! in where its activations run (`docs/design/harness.md`, "How config names
+//! a tool, and what it refuses").
+
+use std::io::{BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::Duration;
+
+use super::Check;
+use crate::config::{Config, role_tools};
+use crate::worker::protocol::{Message, ToolReport};
+use crate::worker::runner::probe_tool;
+
+/// How long to wait for a runner's answer: longer than its login command may
+/// take.
+const WAIT: Duration = Duration::from_secs(60);
+
+/// One line per activating role and tool it can reach. A role with an
+/// `account` asks its own runner; another asks `lane`, this host's runner,
+/// and with none looks as the user running the doctor.
+pub(super) fn checks(config: &Config, lane: Option<&Path>) -> Vec<Check> {
+    let mut checks = Vec::new();
+    for (name, role) in config.activating_roles() {
+        let socket = role.runner_socket().or(lane.map(Path::to_path_buf));
+        for (harness, _) in role_tools::reached(config, role) {
+            let Some(settings) = config.harness.get(harness) else {
+                continue;
+            };
+            let program = &settings.program;
+            let label = format!("[roles.{name}] {harness} tool");
+            let whose = match (&role.account, &socket) {
+                (Some(account), _) => format!("the account {account}"),
+                (None, Some(_)) => "the lane runner's account".to_string(),
+                (None, None) => "this user's account".to_string(),
+            };
+            let report = match &socket {
+                Some(socket) => ask(socket, harness, program)
+                    .map_err(|e| format!("cannot check: {}: {e}", socket.display())),
+                None => Ok(probe_tool(harness, program, &config.jobs.path)),
+            };
+            checks.push(line(label, harness, program, &whose, report));
+        }
+    }
+    checks
+}
+
+fn line(
+    label: String,
+    harness: &str,
+    program: &str,
+    whose: &str,
+    report: Result<ToolReport, String>,
+) -> Check {
+    let (result, note) = match report {
+        Err(why) => (Ok(()), why),
+        Ok(ToolReport { found: false, .. }) => (
+            Err(format!("program {program} is missing in {whose}")),
+            String::new(),
+        ),
+        Ok(ToolReport {
+            signed_in: Some(false),
+            ..
+        }) => (
+            Err(format!("{harness}'s login is missing in {whose}")),
+            String::new(),
+        ),
+        Ok(ToolReport {
+            signed_in: Some(true),
+            ..
+        }) => (Ok(()), format!("signed in, in {whose}")),
+        Ok(ToolReport {
+            signed_in: None, ..
+        }) => (
+            Ok(()),
+            format!("login unknown: {harness} could not be asked"),
+        ),
+    };
+    Check {
+        note: Some(note).filter(|note| !note.is_empty()),
+        ..Check::new(label, result)
+    }
+}
+
+fn ask(socket: &Path, harness: &str, program: &str) -> Result<ToolReport, String> {
+    let mut stream = UnixStream::connect(socket).map_err(|e| e.to_string())?;
+    stream
+        .set_read_timeout(Some(WAIT))
+        .map_err(|e| e.to_string())?;
+    let call = Message::Tool {
+        id: 1,
+        harness: harness.to_string(),
+        program: program.to_string(),
+    };
+    stream
+        .write_all(call.line().as_bytes())
+        .map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(stream);
+    loop {
+        match crate::worker::read(&mut reader).map_err(|e| e.to_string())? {
+            Some(Message::Reply { id: 1, ok }) => {
+                return serde_json::from_value(ok).map_err(|e| e.to_string());
+            }
+            Some(Message::Error { id: 1, error }) => return Err(error.message),
+            Some(_) => continue,
+            None => return Err("the runner closed the connection".to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
