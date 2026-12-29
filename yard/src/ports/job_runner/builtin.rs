@@ -29,8 +29,9 @@
 //!   in those refused. A refused one is closed unanswered and counted in the
 //!   record's `/yard/sendsRefused`.
 //!
-//! The harness's own error or limit message goes to `stderr` as it is, and
-//! to the `end` event with its secrets removed: unredacted text is never
+//! The harness's own error or limit message goes to `stderr` with secrets
+//! removed, as does its final record. Each decoded JSON string is scrubbed.
+//! The `end` event also has its secrets removed: unredacted text is never
 //! written to the other files.
 //!
 //! - `token`: on a harness that does not carry the job's environment
@@ -579,6 +580,11 @@ pub(crate) fn run(
         };
         errors.push_str(&format!("In flight: {detail}.\n"));
     }
+    let output_redactor = super::output::Redactor::new(
+        session_log::secret_values(order.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .into_iter()
+            .chain(order.token.iter().map(|token| token.0.clone())),
+    )?;
     // A session that ran to its end, or was stopped idle after it (an idle
     // end writes exit 0 and its handoff decides the job, so yard commits its
     // change as an exited one's), has its change formatted before yard
@@ -593,6 +599,7 @@ pub(crate) fn run(
             super::format::FORMAT_TIMEOUT,
             ends_all.then_some(dir),
         ) {
+            let line = output_redactor.text(&line);
             errors.push_str(&format!("\n{line}\n"));
             if let Err(error) = super::format::keep_note(dir, &line) {
                 unwritten.get_or_insert(error);
@@ -613,19 +620,17 @@ pub(crate) fn run(
             token.display()
         ));
     }
-    supervise::append(&dir.join("stderr"), &errors)?;
-    supervise::write_atomic(
-        &dir.join(RECORD),
-        &record(
-            &finished,
-            &picked.name,
-            refused.load(Ordering::SeqCst),
-            compactions,
-            last_context,
-            repeated.seen_at,
-        )
-        .to_string(),
-    )?;
+    supervise::append(&dir.join("stderr"), &output_redactor.text(&errors))?;
+    let mut saved_record = record(
+        &finished,
+        &picked.name,
+        refused.load(Ordering::SeqCst),
+        compactions,
+        last_context,
+        repeated.seen_at,
+    );
+    output_redactor.value(&mut saved_record);
+    supervise::write_atomic(&dir.join(RECORD), &saved_record.to_string())?;
     let outcome = json!({"status": finished.status, "ended": ended_name(finished.last.ended),
         "limit": finished.last.limit, "retries": finished.retries});
     let end = log.end(now_ms(), outcome, finished.last.error.as_deref());
@@ -777,6 +782,12 @@ fn ending(
         };
         set.push((slot_waits::ENV, waits));
     }
+    if let Some(session) = session.filter(|_| fiber_env::has_slot_file(dir)) {
+        set.push((
+            fiber_env::SLOT_ENV,
+            session.join(fiber_env::SLOT_FILE).display().to_string(),
+        ));
+    }
     let program = quote(&yard.display().to_string());
     let (yard_with, env) = match session {
         Some(_) => {
@@ -813,7 +824,11 @@ fn ending(
         "{yard_with} job end <outcome> --job {} --form - <<'EOF'",
         quote(&key)
     );
-    let build = format!("{yard_with} slot run --job {} -- <command>", quote(&key));
+    let build = if session.is_some() && fiber_env::has_slot_file(dir) {
+        format!("{yard_with} slot run -- <command>")
+    } else {
+        format!("{yard_with} slot run --job {} -- <command>", quote(&key))
+    };
     // The template's text before `## Ending this job` is the same for every
     // job; a template with no such heading, such as a repo's own, is all
     // job text.
@@ -1807,13 +1822,26 @@ mod tests {
         // A session that has the pairs: plain commands, and the pairs name
         // the job's files through the conversation path.
         let conversation = Path::new("/state/.sessions/first");
+        // A resumed session created before the job-file pair keeps its keyed command.
+        let old = ending(&dir, &env, yard, Some(template), Some(conversation))
+            .unwrap()
+            .unwrap();
+        assert!(
+            old.job
+                .contains("BUILD '/bin/yard' slot run --job 't-1-build-1' -- <command>"),
+            "{}",
+            old.job
+        );
+        assert!(old.env.iter().all(|(name, _)| name != "YARD_SLOT_JOB_FILE"));
+        // A new session records that its environment has the slot job file.
+        fiber_env::lead_to(&dir, None).unwrap();
         let brief = include_str!("../../../briefs/ending.md");
         let Ending { rules, job, env } = ending(&dir, &env, yard, Some(brief), Some(conversation))
             .unwrap()
             .unwrap();
         for command in [
             "\n'/bin/yard' job end <outcome> --job 't-1-build-1' --form - <<'EOF'",
-            "\n'/bin/yard' slot run --job 't-1-build-1' -- <command>",
+            "\n'/bin/yard' slot run -- <command>",
         ] {
             assert!(job.contains(command), "{job}");
         }
@@ -1835,6 +1863,21 @@ mod tests {
             rules.contains("asks you to end this job yourself"),
             "{rules}"
         );
+        let second = dir.with_file_name("t-1-build-2");
+        std::fs::create_dir_all(&second).unwrap();
+        fiber_env::lead_to(&second, Some(&dir)).unwrap();
+        let second_env = |name: &str| match name {
+            "YARD_JOB" => Some("t-1-build-2".to_string()),
+            "YARD_URL" => Some("http://yardd".to_string()),
+            "YARD_TOKEN" => Some("yard_lane_secret".to_string()),
+            "YARD_WORKTREE" => Some("/lane/tree".to_string()),
+            _ => None,
+        };
+        let next = ending(&second, &second_env, yard, Some(brief), Some(conversation))
+            .unwrap()
+            .unwrap();
+        assert!(next.job.contains("\n'/bin/yard' slot run -- <command>"));
+        assert!(next.job.contains("--job 't-1-build-2'"));
         let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
         assert_eq!(
             env,
@@ -1842,6 +1885,7 @@ mod tests {
                 pair("YARD_URL", "http://yardd"),
                 pair("YARD_TOKEN_FILE", "/state/.sessions/first/token"),
                 pair("YARD_WORKTREE", "/lane/tree"),
+                pair("YARD_SLOT_JOB_FILE", "/state/.sessions/first/slot-job"),
                 pair("YARD_TOKEN", ""),
             ]
         );

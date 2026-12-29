@@ -5,13 +5,13 @@
 use super::*;
 use crate::ports::clock::fake::FakeClock;
 
-const HELD: &str = "example/widgets";
-const OTHER: &str = "example/other";
+pub(super) const HELD: &str = "example/widgets";
+pub(super) const OTHER: &str = "example/other";
 
 /// Passes that hold their lane until the test opens them, so a tick's
 /// starts stay running.
 #[derive(Default)]
-struct Gate {
+pub(super) struct Gate {
     /// Whether every host's harness refuses a step (a gap in the fit).
     gap: std::sync::atomic::AtomicBool,
     open: std::sync::Mutex<BTreeSet<TicketId>>,
@@ -19,7 +19,7 @@ struct Gate {
 }
 
 impl Gate {
-    fn open(&self, id: TicketId) {
+    pub(super) fn open(&self, id: TicketId) {
         self.open.lock().unwrap().insert(id);
         self.moved.notify_all();
     }
@@ -69,17 +69,17 @@ impl Lanes for Gate {
     }
 }
 
-struct Rig {
-    store: Store,
-    shared: Arc<Shared>,
-    gate: Arc<Gate>,
-    dispatcher: Dispatcher,
-    _dir: TempDir,
+pub(super) struct Rig {
+    pub(super) store: Store,
+    pub(super) shared: Arc<Shared>,
+    pub(super) gate: Arc<Gate>,
+    pub(super) dispatcher: Dispatcher,
+    pub(super) _dir: TempDir,
 }
 
 /// The service host with 2 lanes, `held` of them held for `example/widgets`,
 /// and a second repo, `example/other`, with no hold.
-fn rig(name: &str, held: u32, edit: impl FnOnce(&mut Config)) -> Rig {
+pub(super) fn rig(name: &str, held: u32, edit: impl FnOnce(&mut Config)) -> Rig {
     let (config, dir) = config(name);
     let mut config = one_build_entry(config, 2);
     let host = config.service.host.clone();
@@ -110,14 +110,14 @@ fn rig(name: &str, held: u32, edit: impl FnOnce(&mut Config)) -> Rig {
 }
 
 impl Rig {
-    fn ticket_of(&self, title: &str, repo: &str) -> TicketId {
+    pub(super) fn ticket_of(&self, title: &str, repo: &str) -> TicketId {
         let mut new = new_ticket(title, &[]);
         new.repo = repo.to_string();
         self.store.new_ticket(&new).unwrap().id
     }
 
     /// Let `id`'s pass end and wait until its lane is free again.
-    fn finish(&self, id: TicketId) {
+    pub(super) fn finish(&self, id: TicketId) {
         self.gate.open(id);
         for _ in 0..2000 {
             if !self.shared.lock().running.contains(&id) {
@@ -250,4 +250,52 @@ fn a_hold_set_live_replaces_the_configs_and_zero_drops_it() {
     rig.store.set_reserve(&host, OTHER, 1).unwrap();
     rig.store.set_reserve(&host, HELD, 0).unwrap();
     assert_eq!(held(&rig), BTreeMap::from([(OTHER.to_string(), 1)]));
+}
+
+#[test]
+fn cross_repo_milestone_fairness_repro() {
+    let mut rig = rig("cross-repo-milestone", 0, |_| {});
+    let a = rig.ticket_of("ranked one", HELD);
+    let b = rig.ticket_of("ranked two", HELD);
+    let c = rig.ticket_of("unranked other", OTHER);
+    rig.store.set_milestone(a, Some("first")).unwrap();
+    rig.store.set_milestone(b, Some("first")).unwrap();
+    let started = rig.dispatcher.tick().unwrap();
+    rig.gate.open(a);
+    rig.gate.open(b);
+    rig.gate.open(c);
+    assert!(
+        started.contains(&c),
+        "unranked repo must get a lane; started {started:?}"
+    );
+}
+
+#[test]
+fn a_repo_with_an_existing_lane_yields_the_next_to_another_repo() {
+    let mut rig = rig("cross-repo-held", 0, |_| {});
+    let held = rig.ticket_of("held", HELD);
+    assert_eq!(rig.dispatcher.tick().unwrap(), [held]);
+    let ranked = rig.ticket_of("ranked", HELD);
+    rig.store.set_milestone(ranked, Some("first")).unwrap();
+    let other = rig.ticket_of("other", OTHER);
+    let started = rig.dispatcher.tick().unwrap();
+    rig.gate.open(held);
+    rig.gate.open(ranked);
+    rig.gate.open(other);
+    assert_eq!(started, [other]);
+}
+
+#[test]
+fn a_single_repo_keeps_its_milestone_order() {
+    let mut rig = rig("single-repo-milestone", 0, |_| {});
+    let unranked = rig.ticket_of("unranked", HELD);
+    let first = rig.ticket_of("first", HELD);
+    let second = rig.ticket_of("second", HELD);
+    rig.store.set_milestone(first, Some("first")).unwrap();
+    rig.store.set_milestone(second, Some("first")).unwrap();
+    let started = rig.dispatcher.tick().unwrap();
+    rig.gate.open(unranked);
+    rig.gate.open(first);
+    rig.gate.open(second);
+    assert_eq!(started, [first, second]);
 }

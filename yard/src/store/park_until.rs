@@ -287,7 +287,7 @@ impl Store {
     }
 
     /// The trigger `ticket` unparks on, while one is pending.
-    pub(crate) fn pending_until(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+    pub fn pending_until(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
         Ok(self
             .conn
             .query_row(

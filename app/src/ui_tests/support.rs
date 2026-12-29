@@ -338,6 +338,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
     /// How far under the picker's foot, in points, its shadow still shades a text's background.
     const SHADOW: f32 = 16.0;
     const KEYS: &[&str] = &[
+        "updating",
         "text-file",
         "quote-702",
         "sheet-id",
@@ -602,6 +603,8 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "inbox-mark-all-read",
         "all-read",
         "unread-50",
+        "unread-latest-13",
+        "unread-latest-14",
         "owed-about-1",
         "owed-about-215",
         "unread-about-50",

@@ -6,9 +6,10 @@
 
 use crate::ui::Fit as _;
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use rune::{El, KeyEvent, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, Kit};
@@ -21,15 +22,17 @@ use crate::client::nav::Nav;
 use crate::client::thread::Post;
 use crate::client::topics::{self, Page, Row};
 use crate::client::works::Change;
-use entry::{day, day_line, entry, hm};
+use entry::{day, hm};
 
 pub(in crate::ui) use unread::{dwell, nav_landed, seek};
 
 pub(super) mod direct;
 mod entry;
 mod head;
+mod rows;
 mod send;
 mod unread;
+pub(super) mod visit;
 pub(in crate::ui) use entry::mark_of;
 pub(super) use head::head;
 #[cfg(test)]
@@ -161,6 +164,9 @@ pub(crate) struct Channel {
     /// (console-api.md, "Text cut short"). `None` keeps the rows at the foot.
     blank: Option<f32>,
     rects: HashMap<u64, [f32; 4]>,
+    /// The threads and messages on screen, as the list last reported them: only their places
+    /// above are current.
+    near: Vec<u64>,
     /// Where the foot of each entry with no reply is: its last line, or "Show more" when its
     /// root is cut.
     feet: HashMap<u64, [f32; 4]>,
@@ -179,6 +185,21 @@ pub(crate) struct Channel {
     /// Where the list is and how far it can scroll, `[offset, max]`, as the last layout since its
     /// rows changed reported it.
     reach: Rc<Cell<Option<[f32; 2]>>>,
+    /// As `reach`, but not forgotten when the rows change: says on leaving whether the reader was
+    /// scrolled up.
+    last: Rc<Cell<Option<[f32; 2]>>>,
+    /// Where a kept page's list is yet to be put (`visit.rs`).
+    restore: Option<visit::Scroll>,
+    /// The page has been kept since it left the stack.
+    stored: bool,
+    /// Its kept older rows are yet to be read again since it was opened (`visit::catch_up`).
+    recheck: bool,
+    /// The session generation its content was read in.
+    session: u64,
+    /// A read of a round before this one was asked for in a session that has ended since.
+    ended_round: u64,
+    /// The page is on screen: a read that follows another stops when it is not (`visit::gate`).
+    shown: Arc<AtomicBool>,
     pull_armed: bool,
     pull_busy: bool,
     /// The console its rows were read from: the root's images are read from there.
@@ -200,6 +221,8 @@ pub(crate) struct Channel {
     held: bool,
     /// The newest message as last laid out: its id and place in window points.
     foot: Option<(u64, [f32; 4])>,
+    /// Ticks whose words a long press has opened.
+    ticks: HashSet<u64>,
 }
 
 impl Channel {
@@ -242,6 +265,7 @@ impl Channel {
             start: 0.0,
             blank: None,
             rects: HashMap::new(),
+            near: Vec::new(),
             feet: HashMap::new(),
             whole: HashMap::new(),
             dwell: HashMap::new(),
@@ -249,6 +273,13 @@ impl Channel {
             goto: None,
             laid: 0,
             reach: Rc::default(),
+            last: Rc::default(),
+            restore: None,
+            stored: false,
+            recheck: false,
+            session: 0,
+            ended_round: 0,
+            shown: Arc::new(AtomicBool::new(true)),
             pull_armed: true,
             pull_busy: false,
             origin: String::new(),
@@ -260,7 +291,37 @@ impl Channel {
             marking: false,
             held: false,
             foot: None,
+            ticks: HashSet::new(),
         }
+    }
+
+    /// The session ended: what was read in it goes, and no read asked for in it lands. The
+    /// draft, files and unsure send stay.
+    pub(super) fn ended(&mut self) {
+        self.round += 1;
+        self.ended_round = self.round;
+        self.read = Read::Loading;
+        self.rows.clear();
+        self.messages.clear();
+        self.threads.clear();
+        self.unread_marks.clear();
+        self.next_before = None;
+        self.standing = None;
+        self.count = 0;
+        self.oldest = None;
+        self.whole.clear();
+        self.rects.clear();
+        self.feet.clear();
+        self.dwell.clear();
+        self.seek = None;
+        self.stepped = None;
+        self.all = None;
+        self.restore = None;
+        self.recheck = false;
+        self.fresh = None;
+        self.older = false;
+        self.pull_busy = false;
+        self.relaid();
     }
 
     /// The rows changed: the list is laid out again before it is measured.
@@ -326,6 +387,15 @@ fn find(st: &mut State) -> Option<&mut Channel> {
     })
 }
 
+/// Opens or shuts the words of post `post`'s tick (`thread/tick.rs`).
+pub(in crate::ui) fn toggle_tick(st: &mut State, post: u64) {
+    if let Some(c) = find(st)
+        && !c.ticks.remove(&post)
+    {
+        c.ticks.insert(post);
+    }
+}
+
 /// Shows a channel's new settings on its page, if it is open: the name at the top and the box,
 /// and what the box's panels and More read from the nav.
 pub(super) fn edited(st: &mut State, slug: &str, change: &Change) {
@@ -373,8 +443,9 @@ pub(super) fn list_reach(st: &mut State) -> Option<([f32; 2], bool)> {
 /// Where the list of a channel was scrolled when an image or a text file covered it.
 pub(super) struct Covered {
     key: String,
-    y: f32,
-    /// The cover has closed: the list is scrolled to `y` once it is laid out again.
+    /// The thread or message at the top, and where its top was from the list's.
+    at: (u64, f32),
+    /// The cover has closed: the list is put back there once it is laid out again.
     closed: bool,
 }
 
@@ -382,9 +453,12 @@ pub(super) struct Covered {
 pub(super) fn covered(st: &mut State) -> Option<Covered> {
     let c = find(st)?;
     let [y, max] = c.reach.get()?;
-    (y < max - 0.5).then(|| Covered {
+    if y >= max - 0.5 {
+        return None;
+    }
+    Some(Covered {
         key: c.place.key(),
-        y,
+        at: visit::top(c)?,
         closed: false,
     })
 }
@@ -404,7 +478,10 @@ pub(super) fn uncovered(st: &mut State, list: Covered, tx: &mut Tx) -> (Option<C
     if c.reach.get().is_none() {
         return (Some(list), false);
     }
-    tx.scroll_to_instant("channel-list", 0.0, list.y);
+    let (id, dy) = list.at;
+    if let Some(key) = rows::key(c, id) {
+        tx.scroll_to_anchor(rune::ScrollAnchor::new(key, f64::from(-dy)));
+    }
     (None, true)
 }
 
@@ -428,14 +505,25 @@ pub(crate) fn open_bare(st: &mut State, place: Place) {
 }
 
 fn open_as(st: &mut State, place: Place, bare: bool) {
-    let c = build(st, place, bare);
+    let mut c = build(st, place, bare);
+    visit::restore(st, &mut c);
     super::open_place(st, Screen::Channel(c));
+    visit::again(st);
     load(st, None);
+}
+
+/// Opens a Direct conversation over Recent on a narrow window, at its message if given.
+pub(super) fn open_over_at(st: &mut State, place: Place, post: Option<u64>) {
+    open_over(st, place);
+    if let Some(c) = find(st) {
+        c.goto = post;
+    }
 }
 
 /// Opens `place` over the screens there, on a narrow window: Back returns to the one on top.
 pub(super) fn open_over(st: &mut State, place: Place) {
-    let c = build(st, place, false);
+    let mut c = build(st, place, false);
+    visit::restore(st, &mut c);
     super::push(st, Screen::Channel(c));
     load(st, None);
 }
@@ -445,6 +533,7 @@ fn build(st: &mut State, place: Place, bare: bool) -> Channel {
     let nav = home::nav(st).cloned();
     let saved = crate::prefs::get::<Saved>(&st.prefs, &place.key());
     let mut c = Channel::new(place, nav, saved);
+    c.session = super::signin::signed(st);
     if bare {
         c.bare = true;
         c.draft = c.draft.unplaced();
@@ -496,6 +585,8 @@ pub(super) fn tick(st: &mut State) -> bool {
     }
 }
 
+pub(super) use visit::gate;
+
 /// Remember a hidden channel and refresh it as soon as it is drawn again.
 pub(super) fn uncover(st: &mut State) -> bool {
     let drawn = unread::drawn(st);
@@ -532,6 +623,7 @@ fn load(st: &mut State, before: Option<i64>) {
     let (Some(handle), Some(origin)) = (st.handle.clone(), st.kept()) else {
         return;
     };
+    let since = super::signin::signed(st);
     let Some(c) = find(st) else {
         return;
     };
@@ -549,6 +641,11 @@ fn load(st: &mut State, before: Option<i64>) {
         }
     }
     let round = c.round;
+    // The oldest and newest kept rows, while the older of them are to be read again.
+    let kept = (before.is_none() && c.recheck)
+        .then(|| Some((c.rows.first()?.id, c.rows.last()?.id)))
+        .flatten();
+    let shown = Arc::clone(&c.shown);
     // The send this read checks, when there is one.
     let probe = c
         .unsure
@@ -576,6 +673,10 @@ fn load(st: &mut State, before: Option<i64>) {
         }
         if let (Ok(page), None) = (&answer, before) {
             proof.standing = direct::read(&*fetch, &origin, page);
+        }
+        proof.session = since;
+        if let (Ok(page), Some(kept)) = (&answer, kept) {
+            proof.caught = Some(visit::catch_up(&*fetch, &origin, &asked, page, kept, &shown));
         }
         handle.update(move |st, _| landed(st, &asked, before, round, answer, proof));
     });
@@ -619,6 +720,9 @@ fn landed(
         }
         return;
     };
+    if round < c.ended_round {
+        return;
+    }
     let mut sent = false;
     if before.is_none() {
         // A read superseded by a newer one is out of date, and may predate a thread just sent.
@@ -669,6 +773,15 @@ fn landed(
     let standing = proof.standing;
     match (answer, before) {
         (Ok(mut page), None) => {
+            // What an ended session read is not joined to what this one reads.
+            if std::mem::replace(&mut c.session, proof.session) != proof.session
+                && matches!(c.read, Read::Ready)
+            {
+                c.rows.clear();
+                c.messages.clear();
+                c.next_before = None;
+                c.read = Read::Loading;
+            }
             // The standing topic is the conversation, drawn as its messages, not as an entry.
             c.standing = page.standing;
             let told = page.unread;
@@ -702,21 +815,56 @@ fn landed(
                 c.messages.clear();
                 moved = true;
             }
-            // Older threads already read stay, below the newest page.
+            // Older threads already read stay, below the newest page, when the page still meets
+            // them; else more than a page has arrived between, and they are read again.
             let oldest = page.topics.first().map(|r| r.id);
+            let meets = page.next_before.is_none()
+                || oldest.is_some_and(|a| c.rows.iter().any(|o| o.id >= a));
+            let reader = (!meets && !c.rows.is_empty())
+                .then(|| visit::reader(c))
+                .flatten();
             let mut rows: Vec<Row> = c
                 .rows
                 .iter()
-                .filter(|o| oldest.is_some_and(|a| o.id < a))
+                .filter(|o| meets && oldest.is_some_and(|a| o.id < a))
                 .filter(|o| page.topics.iter().all(|r| r.id != o.id))
                 .cloned()
                 .collect();
-            let next = if rows.is_empty() {
+            let mut next = if rows.is_empty() {
                 page.next_before
             } else {
                 c.next_before
             };
+            if let Some(mut caught) = proof.caught {
+                c.recheck = !caught.done;
+                if meets && !caught.rows.is_empty() {
+                    // The pages read again stand for the kept rows from their cursor up.
+                    let from = caught.next.map_or(0, |at| u64::try_from(at).unwrap_or(0));
+                    rows.retain(|r| r.id < from);
+                    if rows.is_empty() {
+                        next = caught.next;
+                    }
+                    caught.rows.retain(|r| {
+                        page.topics.iter().all(|n| n.id != r.id) && Some(r.id) != c.standing
+                    });
+                    rows.append(&mut caught.rows);
+                }
+            }
+            // What the console says is read is read here, on the older rows too.
+            if let Some(u) = &told {
+                let first = u.oldest.unwrap_or(u64::MAX);
+                for r in rows.iter_mut().filter(|r| r.id < first) {
+                    (r.unread, r.marked) = (false, false);
+                }
+            }
             rows.extend(page.topics);
+            // The reader's thread went with the older rows: the list opens at its foot.
+            if let Some(id) = reader
+                && rows.iter().all(|r| r.id != id)
+                && c.messages.iter().all(|m| m.id != id)
+            {
+                c.restore = Some(visit::Scroll::Foot);
+            }
             // The console counts the whole channel; with no word from it, the rows are all there is.
             (c.count, c.oldest) = match told {
                 Some(u) => (u.count, u.oldest),
@@ -737,6 +885,8 @@ fn landed(
             }
             c.read = Read::Ready;
         }
+        // The rows this page was to join were dropped since it was asked for.
+        (Ok(_), Some(before)) if c.next_before != Some(before) => c.older = false,
         (Ok(page), Some(_)) => {
             c.relaid();
             let mut rows = page.topics;
@@ -866,7 +1016,6 @@ fn pick(st: &mut State, named: Named) {
 }
 
 fn list(c: &Channel, k: &Kit, device: &Device) -> El {
-    let nav = c.nav.as_ref();
     // Chat is at most 860 points wide, centred in the column (console-api.md, "The Mac's shell, from 900px").
     let mut rows = col()
         .w_full()
@@ -956,39 +1105,9 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
                     .key("channel-empty"),
             )
         }
-        Read::Ready => {
-            let mut last = None;
-            for item in direct::merged(&c.rows, &c.messages) {
-                let d = day(item.at());
-                if last.as_ref() != Some(&d) {
-                    rows = rows.child(day_line(d.clone(), k));
-                    last = Some(d);
-                }
-                rows = rows.child(match item {
-                    direct::Item::Thread(r) => {
-                        let thumbs = matches!(c.place, Place::Channel(..));
-                        entry(
-                            r,
-                            c.whole.get(&r.id),
-                            &c.origin,
-                            nav,
-                            k,
-                            device.phone,
-                            thumbs,
-                        )
-                    }
-                    direct::Item::Message(p) => {
-                        let newest = c.messages.last().is_some_and(|n| n.id == p.id);
-                        let fold = c.threads.iter().find(|t| t.root == p.id);
-                        // Messages are read only from a standing topic, so it is set.
-                        let standing = c.standing.unwrap_or_default();
-                        direct::message(p, fold, standing, newest, c, k, device.phone)
-                    }
-                });
-            }
-        }
+        Read::Ready => rows = rows.child(rows::stack(c, day, k, device)),
     }
-    let reach = Rc::clone(&c.reach);
+    let (reach, last) = (Rc::clone(&c.reach), Rc::clone(&c.last));
     card::follow(
         col()
             .key("channel-list")
@@ -998,7 +1117,10 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
             .items_center()
             .scroll(ScrollSpec::stick_bottom())
             .always_bounce_y(true)
-            .on_scroll_offset(move |at: ScrollPos| reach.set(Some([at.offset[1], at.max[1]])))
+            .on_scroll_offset(move |at: ScrollPos| {
+                reach.set(Some([at.offset[1], at.max[1]]));
+                last.set(reach.get());
+            })
             .keyboard_dismiss_mode(rune::KeyboardDismissMode::OnDrag)
             .on_layout(|st: &mut State, rect: [f32; 4]| {
                 if let Some(c) = find(st) {

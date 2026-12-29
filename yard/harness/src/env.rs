@@ -33,6 +33,7 @@ const COMMON: &[&str] = &[
     "YARD_JOB",
     "YARD_OUTPUT_DIR",
     "YARD_SLOT_HELPER",
+    "YARD_SLOT_JOB_FILE",
     "YARD_SLOT_WAITS",
     "YARD_TOKEN",
     "YARD_TOKEN_FILE",
@@ -111,6 +112,7 @@ pub(crate) const FIBER_SESSION: &[&str] = &[
     "YARD_TOKEN",
     "YARD_WORKTREE",
     "YARD_SLOT_WAITS",
+    "YARD_SLOT_JOB_FILE",
 ];
 
 fn listed(driver: Driver, name: &str) -> bool {

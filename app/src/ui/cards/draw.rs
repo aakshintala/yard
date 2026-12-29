@@ -40,6 +40,7 @@ fn md(words: &str, key: String, k: &Kit) -> El {
             }),
         words,
         style,
+        crate::ui::code::Doc::new(key.clone()),
         k,
     );
     let m = crate::ui::theme::select_tree(m, k);
@@ -278,6 +279,19 @@ fn option(
     block
 }
 
+/// Files on an option answer belong to the answer, even while its post is folded into a card.
+fn answer_files(t: &Thread, a: Option<&Answer<'_>>, k: &Kit) -> Option<El> {
+    let answer = a.filter(|a| a.opt.is_some())?.post;
+    let at = crate::ui::thread::at(t, answer);
+    let files = crate::ui::image::on_post(&t.origin, at, &answer.files, k)?;
+    let label = format!(
+        "{}: {}",
+        home::name(&answer.sender),
+        answer.text.lines().next().unwrap_or_default()
+    );
+    Some(crate::ui::post_actions::wrap(at, label, files, k))
+}
+
 /// A question's card, in place of its post's text: who asks, the question, the context, a block
 /// for each option, and a foot with Add a note and, once an option is picked, Send answer.
 /// Hairlines part them. Answered, it folds to one row: a tick (the owner's answer's receipt
@@ -345,6 +359,9 @@ pub(crate) fn question(
         let mut out = frame(format!("question-{}", p.id), false, k).child(head);
         if let Some(note) = note {
             out = out.child(note);
+        }
+        if let Some(files) = answer_files(t, a.as_ref(), k) {
+            out = out.child(files);
         }
         return out;
     }
@@ -465,6 +482,7 @@ pub(crate) fn question(
         }
     } else if a.as_ref().is_some_and(|a| a.opt.is_some()) {
         tail.extend(note);
+        tail.extend(answer_files(t, a.as_ref(), k));
     }
     if !answered && to_owner && thread.state != "open" {
         tail.push(match withdrawn {

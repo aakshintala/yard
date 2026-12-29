@@ -416,6 +416,20 @@ impl Store {
             .optional()?)
     }
 
+    /// Helper job `id` where it was started with `--slot`, running or ended.
+    pub(crate) fn slot_helper(&self, id: JobId) -> Result<Option<SlotHelper>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, key, slot_repo, slot_host FROM jobs
+                 WHERE id = ?1 AND kind = ?2
+                   AND slot_repo IS NOT NULL AND slot_host IS NOT NULL",
+                params![id.0, text(&JobKind::Helper)?],
+                slot_helper_from,
+            )
+            .optional()?)
+    }
+
     /// Every running helper job started with `--slot`, oldest first: the
     /// jobs whose runner is their host's, not the control host's.
     pub(crate) fn running_slot_helpers(&self) -> Result<Vec<SlotHelper>, StoreError> {
@@ -458,8 +472,8 @@ impl Store {
 
     /// The role whose activation or helper the job keyed `key` is, or the
     /// caller of a helper run outside any activation; `None` for a key that
-    /// is neither's, and for an edit job, which runs in `yardd`'s own runner
-    /// whatever its caller's account (harness.md, Edit mode).
+    /// is neither's, and for an edit job, which runs on the service host's
+    /// runner whatever its caller's account (harness.md, Edit mode).
     pub(crate) fn role_of_job(&self, key: &str) -> Result<Option<String>, StoreError> {
         let helper: Option<Option<String>> = self
             .conn
@@ -488,6 +502,15 @@ impl Store {
             Ok(_) | Err(StoreError::NoActivation(_)) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    /// Whether `key` is an edit job's.
+    pub(crate) fn is_edit_job(&self, key: &str) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM jobs WHERE key = ?1 AND edit IS NOT NULL)",
+            params![key],
+            |row| row.get(0),
+        )?)
     }
 
     /// Record that the worktree of the `--slot` helper `id` was removed.
@@ -648,6 +671,7 @@ mod tests {
             .set_job_edit(
                 edit.id,
                 &crate::store::EditJob {
+                    preparing: false,
                     repo: "example/widgets".to_string(),
                     base: "main".to_string(),
                     gate: None,

@@ -128,13 +128,83 @@ fn a_follow_up_over_the_line_limit_resets_the_reviews() {
 }
 
 #[test]
-fn a_repair_with_a_second_merge_after_the_first_is_still_parked() {
+fn a_repair_with_two_merges_of_main_is_checked_and_fully_reviewed() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    world.git.set_merge_base(Some("main2"));
+    // Both merges have job-written resolution text. Main's own later
+    // changes appear in the aggregate follow-up diff, not as repair text.
+    world.git.set_remerge(
+        vec![Remerged {
+            path: "src/widget.rs".to_string(),
+            conflicted: true,
+            added: 1,
+            removed: 1,
+        }],
+        &[],
+        vec![],
+    );
+    world.git.set_follow_up(vec![Remerged {
+        path: "src/widget.rs".to_string(),
+        conflicted: true,
+        added: 40,
+        removed: 2,
+    }]);
+    let reviews_before = jobs_of(&world, JobKind::Review).len();
+
+    let report = repair_then(&world, ticket, None, &|| {
+        world.git.set_parents("m2", &["c2", "main2"]);
+        world.git.set_head(sha("m2"));
+    });
+
+    assert!(waits_for_ci(&report), "{report:?}");
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("m2")]);
+    let events = world.store.events(ticket).unwrap();
+    let repaired = events.iter().find(|e| e.name == "merge.repaired").unwrap();
+    assert_eq!(repaired.payload["main"], "main2");
+    assert!(
+        events
+            .iter()
+            .any(|e| e.name == "check.done" && e.payload["commit"] == "m2")
+    );
+    let resolved = last_resolved(&world, ticket);
+    assert_eq!(resolved["full"], "multiple_merges");
+    assert_eq!(resolved["added"], 1);
+    assert_eq!(resolved["dropped"], 1);
+
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot(&sha("m2"), CheckState::Passed),
+        )
+        .unwrap();
+    assert_eq!(world.run(ticket), done());
+    let reviews = jobs_of(&world, JobKind::Review);
+    assert!(reviews.len() > reviews_before);
+    assert!(
+        reviews
+            .iter()
+            .skip(reviews_before)
+            .all(|review| review.head == Some(sha("m2")) && review.merge_review.is_none())
+    );
+    assert!(
+        jobs_of(&world, JobKind::Behaviour)
+            .iter()
+            .any(|review| review.head == Some(sha("m2")))
+    );
+}
+
+#[test]
+fn a_later_merge_of_another_branch_is_parked() {
     let world = World::new();
     let ticket = conflicting_at_ci_wait(&world);
     conflict_in_widget(&world);
 
     let report = repair_then(&world, ticket, None, &|| {
-        world.git.set_parents("m2", &["c2", "main1"]);
+        world.git.add_commit("other", "main1");
+        world.git.set_parents("m2", &["c2", "other"]);
         world.git.set_head(sha("m2"));
     });
 
@@ -142,11 +212,158 @@ fn a_repair_with_a_second_merge_after_the_first_is_still_parked() {
         panic!("{report:?}");
     };
     assert_eq!(park.reason, ParkReason::MergeConflict, "{park:?}");
+    assert!(park.seen.contains("merges of current main"), "{park:?}");
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+}
+
+#[test]
+fn a_parked_multi_merge_repair_placed_at_check_checks_the_saved_head() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    // At judgment main has not yet advanced to main2, so the repair parks.
+    let report = repair_then(&world, ticket, None, &|| {
+        world.git.set_parents("m2", &["c2", "main2"]);
+        world.git.set_head(sha("m2"));
+    });
+    assert!(matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    unpark(&world, ticket);
+    world
+        .store
+        .place_ticket(ticket, "check", "flywheel", "D-1-1", |_| Ok(()))
+        .unwrap();
+    world.git.set_merge_base(Some("main2"));
+    world.git.track_changes();
+    // CI can still be waiting on the old head: recovery must precede the
+    // PR read, not depend on a step being dispatched.
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot(&sha("c1"), CheckState::Pending),
+        )
+        .unwrap();
+
+    let report = world.run(ticket);
+    assert!(waits_for_ci(&report), "{report:?}");
+    let events = world.store.events(ticket).unwrap();
     assert!(
-        park.seen.contains("nor single-parent commits after one"),
+        events
+            .iter()
+            .any(|event| event.name == "check.done" && event.payload["commit"] == "m2"),
+        "{events:#?} jobs={:#?}",
+        world.store.jobs(ticket).unwrap()
+    );
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("m2")]);
+}
+
+#[test]
+fn a_placed_check_does_not_recover_a_resumed_merge_with_markers() {
+    use yard::ports::job_runner::{Blocked, BlockedKind};
+
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    world.jobs.script(
+        JobKind::Fix,
+        JobState::Failed,
+        JobOutput::Blocked(Blocked {
+            kind: BlockedKind::Denied,
+            text: "save refused".to_string(),
+            command: None,
+            cwd: None,
+            refused: None,
+            reading: None,
+        }),
+    );
+    world.git.fail_next_wip_saves(2);
+    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+    unpark(&world, ticket);
+    world.git.set_repair(FakeRepair::Markers);
+    // The later main is not known at judgment, so the repair parks with no
+    // merge commit and saves the multi-merge head, as the placement path needs.
+    let report = repair_then(&world, ticket, None, &|| {
+        world.git.set_parents("m2", &["c2", "main2"]);
+        world.git.set_head(sha("m2"));
+    });
+    let Outcome::Park(park) = report.outcome else {
+        panic!("{report:?}")
+    };
+    assert!(
+        park.seen.contains("the repair made no merge commit"),
         "{park:?}"
     );
-    assert_eq!(world.git.pushed(), [sha("c1")]);
+    let events = world.store.events(ticket).unwrap();
+    let started = events
+        .iter()
+        .rev()
+        .find(|event| event.name == "merge.repair_started")
+        .unwrap();
+    assert_eq!(started.payload["files"], serde_json::json!([]));
+    unpark(&world, ticket);
+    world
+        .store
+        .place_ticket(ticket, "check", "flywheel", "D-1-1", |_| Ok(()))
+        .unwrap();
+    world.git.set_merge_base(Some("main2"));
+    world.git.track_changes();
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot(&sha("c1"), CheckState::Pending),
+        )
+        .unwrap();
+    world.run(ticket);
+    let events = world.store.events(ticket).unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.name == "check.done" && event.payload["commit"] == "m2"),
+        "{events:#?}"
+    );
+    assert!(!world.git.pushed().contains(&sha("m2")));
+}
+
+#[test]
+fn a_parked_repair_placed_at_check_does_not_replace_a_newer_head() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    let report = repair_then(&world, ticket, None, &|| {
+        world.git.set_parents("m2", &["c2", "main2"]);
+        world.git.set_head(sha("m2"));
+    });
+    assert!(matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    unpark(&world, ticket);
+    world
+        .store
+        .place_ticket(ticket, "check", "flywheel", "D-1-1", |_| Ok(()))
+        .unwrap();
+    world.git.set_merge_base(Some("main2"));
+    world.git.track_changes();
+    world.git.set_head(sha("new-work"));
+    world
+        .code_host
+        .set_pr(
+            PrNumber(1),
+            FakeCodeHost::snapshot(&sha("c1"), CheckState::Pending),
+        )
+        .unwrap();
+
+    let _ = world.run(ticket);
+    assert_eq!(
+        world.git.current_head(&world.worktree(ticket)).unwrap(),
+        sha("new-work")
+    );
+    assert!(
+        !world
+            .store
+            .events(ticket)
+            .unwrap()
+            .iter()
+            .any(|event| event.name == "worktree.moved" && event.payload["commit"] == "m2")
+    );
 }
 
 #[test]
@@ -417,7 +634,7 @@ fn a_repair_that_died_after_the_renumber_commit_judges_the_jobs_head_and_renumbe
 // t-762, D-762-1: git refuses a merge of main for the worktree's own files.
 
 /// Runs `git` in `dir` and gives its output; a failure fails the test.
-fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+pub(super) fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
     let output = hermetic::command("git")
         .args(args)
         .current_dir(dir)
@@ -429,7 +646,7 @@ fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
 
 /// A bare remote whose main holds `app/Cargo.toml`, a clone of it where live
 /// git makes worktrees, and the ticket's worktree on a branch at main.
-fn real_worktree(root: &std::path::Path, ticket: TicketId) -> (LiveGit, Worktree) {
+pub(super) fn real_worktree(root: &std::path::Path, ticket: TicketId) -> (LiveGit, Worktree) {
     let _ = std::fs::remove_dir_all(root);
     std::fs::create_dir_all(root).unwrap();
     git_in(

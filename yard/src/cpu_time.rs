@@ -8,12 +8,7 @@
 
 use std::time::Duration;
 
-/// The percent of one core `yardd` is held to. On 2026-12-24 `yardd` used 58%
-/// to 92% of one core per 10 minutes on the box, from 19:20Z to 20:40Z, with
-/// the fault t-1748 is to fix, whose target is a small share of a core: an
-/// alert before that fix is correct. The yard role revisits the number after
-/// it.
-pub(crate) const CPU_LIMIT_PERCENT: u64 = 50;
+pub(crate) use crate::values::constants::CPU_LIMIT_PERCENT;
 
 /// The processor time this process has used, user and system, or `None` where
 /// the system does not say.
@@ -55,6 +50,30 @@ pub(crate) fn own() -> Option<Duration> {
 /// not say.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn own() -> Option<Duration> {
+    None
+}
+
+/// Processor time used by the calling thread, user and system.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn thread() -> Option<Duration> {
+    let mut spec = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the system fills the valid timespec pointer.
+    if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut spec) } != 0 {
+        return None;
+    }
+    let secs = u64::try_from(spec.tv_sec).ok()?;
+    let nanos = u32::try_from(spec.tv_nsec)
+        .ok()
+        .filter(|n| *n < 1_000_000_000)?;
+    Some(Duration::new(secs, nanos))
+}
+
+/// No thread clock is available on other systems.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn thread() -> Option<Duration> {
     None
 }
 
