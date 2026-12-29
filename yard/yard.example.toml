@@ -347,7 +347,10 @@ role_resume_max_tokens = 40000
 # its name, or a prefix of it, is in that harness's models.
 # `yard supervise` starts and holds the harness itself, which yard can do
 # for "claude", "fiber", "grok" and "antigravity" only: a harness of any other
-# name fails the load.
+# name fails the load. A role that starts activations is refused when a
+# model of its lists is served by a tool that can't hold it (today, any but
+# claude), naming what is missing (docs/design/harness.md, "How config names
+# a tool, and what it refuses").
 # A host that must not run a harness lists it in its worker.toml
 # refuse_harness (deploy/INSTALL.md).
 # Optional: carries_env = false marks a harness whose jobs do not get the
@@ -641,22 +644,22 @@ standup_chair = "surveyor"
 sweep_minutes = 15
 # sweep_max_members = 10
 # The authority file, the owner's alone: carried whole before the charter in
-# every brief, and yard role charter apply never writes it. Required once a
-# role has a charter. Its cap counts in each role's sum within
+# every brief, and yard role charter apply never writes it. Required while a
+# role with activations on has a charter. Its cap counts in each role's sum within
 # brief_max_bytes.
 # authority = "authority.md"
 # authority_max_bytes = 6000
 # The owner's auto-mode rules, also the owner's alone: a JSON file with an
 # autoMode object (environment and allow lists). Every activation on Claude
 # is launched with --settings holding its autoMode and the authority file
-# whole as one more environment entry. Required, with authority, once a role
-# starts activations; config load fails when it is missing, not JSON or has
-# no autoMode object.
+# whole as one more environment entry. Required once a role that starts
+# activations can reach Claude Code; config load then fails when it is
+# missing, not JSON or has no autoMode object.
 # auto_mode_rules = "auto-mode.json"
 #
 # roles.d/coordinator.toml, every key optional:
-# Open commitments the role may have at most. Default 30.
-# commitments_cap = 30
+# Open commitments the role may have at most. Default 45.
+# commitments_cap = 45
 # Whether yardd starts the role's activations. Default true; a role with
 # false is a long session.
 # activations = true

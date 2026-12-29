@@ -47,7 +47,12 @@ pub(crate) struct Owners {
 impl Owners {
     /// The owner posts a session that starts fresh is given for `subject`.
     pub(crate) fn fresh(store: &Store, name: &str, subject: Subject) -> Result<Self, StoreError> {
-        Self::joining(store, name, posts_of(store, subject)?, BTreeSet::new())
+        let posts = if subject.kind == SubjectKind::Post {
+            fresh_post_thread(store, subject.id.unwrap_or_default())?
+        } else {
+            posts_of(store, subject)?
+        };
+        Self::joining(store, name, by_owner(store, posts)?, BTreeSet::new())
     }
 
     /// Give each of `posts` as a message of its own too: one a run on a
@@ -219,6 +224,19 @@ impl Owners {
 /// The owner's posts `subject` is about, oldest first.
 fn posts_of(store: &Store, subject: Subject) -> Result<Vec<Post>, StoreError> {
     by_owner(store, thread_posts(store, subject)?)
+}
+
+/// The post and later replies that a fresh run on it must see.
+pub(super) fn fresh_post_thread(store: &Store, id: i64) -> Result<Vec<Post>, StoreError> {
+    let post = store.post(id)?;
+    match store.topic(id) {
+        Ok(topic) => Ok(std::iter::once(topic.root)
+            .chain(topic.replies)
+            .filter(|p| p.id >= id)
+            .collect()),
+        Err(StoreError::NotInTopic(_)) => Ok(vec![post]),
+        Err(error) => Err(error),
+    }
 }
 
 /// The posts `subject` is about, by anyone, oldest first.

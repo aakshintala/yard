@@ -1,6 +1,7 @@
 //! Shared conversation controls: the post row's author layout and the message box's
 //! platform-specific shell. Screens supply their own text, actions and send state.
 
+use super::model_pick;
 use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{Kit, TextArea};
 
@@ -53,13 +54,27 @@ pub(crate) fn post(
                     .font(k.ty.ui_medium)
                     .color(k.c.text_base),
             )
-            .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint));
+            .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint))
+            .children(model_name(p, nav, k));
+        // At a large text size the model's name goes to a line of its own.
+        if p.model.is_some() {
+            head = head.flex_wrap();
+        }
         if let Some(extra) = extra {
             head = head.w_full().child(el().grow(1.0)).child(extra);
         }
         main = main.child(head);
     }
     out.child(main.child(said))
+}
+
+/// The model that wrote a role's post, after its time.
+pub(crate) fn model_name(p: &Post, nav: Option<&Nav>, k: &Kit) -> Option<El> {
+    model_pick::written_by(p, nav).map(|model| {
+        text(format!("· {model}"))
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+    })
 }
 
 /// Common field setup; each screen supplies its own draft and edit/send callbacks.
