@@ -72,6 +72,17 @@ fn a_saved_head_goes_to_its_branch_and_a_branch_past_it_is_refused() {
     assert_eq!(sandbox.remote_head("fix/out"), past.0);
 }
 
+/// A kept workflow save already on the branch needs no wip ref or push.
+#[test]
+fn a_kept_save_already_on_the_branch_needs_no_wip_ref() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, ".github/workflows/check.yml", "name: check\n");
+    let saved = sandbox.git.keep_refused_save(REPO, TICKET, &worktree).unwrap();
+    sandbox.run(&worktree.path, &["push", "origin", &format!("{}:refs/heads/fix/out", saved.0)]);
+    assert!(!sandbox.git.push_saved(REPO, TICKET, &saved, "fix/out").unwrap());
+}
+
 /// A dirty worktree's save is one commit on the head holding its files,
 /// untracked included and ignored left out; the worktree, its index and
 /// the branch do not move. A fresh worktree on another host starts at
