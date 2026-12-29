@@ -243,6 +243,9 @@ worker_token = "keys/lane-host.token"
 # min_avail_mem_pct = 10
 # max_mem_pressure = 40
 # max_cpu_pressure = 40
+# Free space on the lanes disk under which idle worktrees' build output is
+# cleared before a launch (repos.md section 5). Set, it also applies to a host
+# with a worker, in place of the worker's; unset, the worker's (default 30).
 # clear_below_gb = 30
 # Optional, for a host that runs inside yardd: each check's RUST_TEST_THREADS
 # and CARGO_BUILD_JOBS (docs/design/repos.md, Amendment 2026-12-12). Default

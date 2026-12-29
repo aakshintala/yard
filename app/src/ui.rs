@@ -96,6 +96,7 @@ pub(crate) mod attach;
 pub(crate) mod bar;
 pub(crate) mod card;
 pub(crate) mod cards;
+mod code;
 pub(crate) mod compose;
 mod destination_picker;
 mod dialog_surface;
@@ -127,6 +128,7 @@ mod pull;
 mod reports;
 pub(crate) mod rich;
 mod rounds;
+mod row_text;
 pub(crate) mod signin;
 pub(crate) mod split;
 mod system_fuel;
@@ -363,6 +365,8 @@ pub struct State {
     attached: Option<PathBuf>,
     /// A line over the window, and the clock when it goes.
     notice: Option<(String, f64)>,
+    /// The code blocks that show their check (`code`).
+    code_copied: Vec<code::Copied>,
     /// The built-in console host, while the moved-console notice offers it (`moved`).
     pub(crate) moved: Option<String>,
     /// This device's notifications: the permission and the address sent.
@@ -464,6 +468,7 @@ impl State {
             ended: crate::ended::dir(prefs.path()),
             attached: attach::dir(prefs.path()),
             notice: None,
+            code_copied: Vec::new(),
             moved,
             notify: notify::Status::default(),
             boxed: None,
@@ -737,6 +742,12 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if let Some(due) = st.due {
         tx.wake_at(due);
+    }
+    let shown = st.code_copied.len();
+    st.code_copied.retain(|c| now < c.until);
+    changed |= st.code_copied.len() != shown;
+    for c in &st.code_copied {
+        tx.wake_at(c.until);
     }
     match &st.notice {
         Some((_, until)) if now >= *until => {

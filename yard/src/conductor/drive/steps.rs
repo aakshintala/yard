@@ -177,7 +177,7 @@ impl Conductor<'_> {
                                 worktree,
                                 main,
                                 paths,
-                                Vec::new(),
+                                (Vec::new(), Vec::new()),
                             )?;
                             return Ok(());
                         }
@@ -942,7 +942,14 @@ impl Conductor<'_> {
                 return Ok(());
             }
             MergeMain::Conflict { main, paths } => {
-                self.start_merge_repair(ticket.id, step, worktree, main, paths, Vec::new())?;
+                self.start_merge_repair(
+                    ticket.id,
+                    step,
+                    worktree,
+                    main,
+                    paths,
+                    (Vec::new(), Vec::new()),
+                )?;
                 return Ok(());
             }
             // The ruling's merge of main found main already in the
@@ -1550,6 +1557,13 @@ impl Conductor<'_> {
             group_check::section(failure, check_only.is_some(), ticket.fixes_main)
         }) {
             Some(section) => format!("{brief}\n\n{section}"),
+            None => brief,
+        };
+        let brief = match failed_check {
+            Some(failure) => match self.host_failure_note(ticket.id, failure)? {
+                Some(note) => format!("{brief}\n\n{note}"),
+                None => brief,
+            },
             None => brief,
         };
         let round = facts.fixes + 1;

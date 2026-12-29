@@ -520,7 +520,7 @@ pub(super) fn chips(at: At, list: &[Reaction], k: &Kit) -> Option<El> {
 }
 
 /// What an action needs of a post: its console, words, writer's name, place and reactions.
-struct Said {
+pub(super) struct Said {
     origin: String,
     words: String,
     name: String,
@@ -808,8 +808,32 @@ fn with_words(
         Some((on, words)) if *on == at => Some(words.clone()),
         _ => None,
     };
-    if selected.is_some() || !s.cut {
-        let words = selected.unwrap_or_else(|| s.words.clone());
+    match selected {
+        Some(words) => act(st, s, words, tx),
+        None => read_whole(st, s, at, tx, act),
+    }
+}
+
+/// Hands `act` all of the post's words, whatever is selected.
+pub(super) fn whole_words(
+    st: &mut State,
+    at: At,
+    tx: &mut Tx,
+    act: impl FnOnce(&mut State, Said, String, &mut Tx) + Send + 'static,
+) {
+    let Some(s) = said(st, at) else { return };
+    read_whole(st, s, at, tx, act);
+}
+
+fn read_whole(
+    st: &mut State,
+    s: Said,
+    at: At,
+    tx: &mut Tx,
+    act: impl FnOnce(&mut State, Said, String, &mut Tx) + Send + 'static,
+) {
+    if !s.cut {
+        let words = s.words.clone();
         return act(st, s, words, tx);
     }
     let (origin, id, post) = (s.origin.clone(), at.thread, at.post);
@@ -841,7 +865,7 @@ fn copy_link(st: &mut State, at: At, tx: &mut Tx) {
     copy(st, format!("#{}", at.post), tx);
 }
 
-fn copy(st: &mut State, words: String, tx: &mut Tx) {
+pub(super) fn copy(st: &mut State, words: String, tx: &mut Tx) {
     #[cfg(test)]
     st.acts.copied.push(words.clone());
     let _ = st;
@@ -1302,6 +1326,7 @@ fn select_view(st: &State, at: At, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>)
                                     .wrap_anywhere(true)
                                     .selectable(true),
                                 &s.words,
+                                crate::ui::code::Doc::new(format!("select-{}", at.post)),
                                 k,
                             ),
                             k,

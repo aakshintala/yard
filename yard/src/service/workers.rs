@@ -266,7 +266,10 @@ impl Listener {
         // insertion, `yard host forget` waits: the stop list and the
         // forgotten-worktree scan are read after any forget that ran first,
         // and a forget that comes later sees this worker connected.
-        let registering = self.shared.workers.registering();
+        let registration = self.shared.workers.registering(&host);
+        let registering = registration
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.shared.workers.get(&host).is_some() {
             return refuse(format!("a worker for {host} is already connected"));
         }
@@ -522,7 +525,10 @@ impl Listener {
     /// Drop `connection` from the registry and note when the worker went,
     /// under the registration lock.
     fn lost(&self, host: &str, connection: &Arc<Connection>) {
-        let _registering = self.shared.workers.registering();
+        let registration = self.shared.workers.registering(host);
+        let _registering = registration
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.shared.workers.remove(connection) {
             let at = crate::ports::job_runner::remote::now_ms();
             self.keep_worker(|store| store.worker_gone(host, at));
@@ -554,13 +560,15 @@ impl Listener {
                 if connection.send(&ack).is_ok() {
                     self.shared.workers.ack(host);
                 }
-                // The host's guards and the builds waiting on memory or
-                // disk read this reading until the next.
-                if gauges.is_some() && !review {
-                    self.shared.slots(host).set_gauges(gauges);
-                }
                 if !review {
                     let config = self.config.get();
+                    // The host's guards and the builds waiting on memory or
+                    // disk read this reading until the next. yard.toml's
+                    // `clear_below_gb` for the host wins over the worker's.
+                    if let Some(gauges) = gauges {
+                        let gauges = crate::config::clear_below_applied(&config, host, gauges);
+                        self.shared.slots(host).set_gauges(Some(gauges));
+                    }
                     super::dead_holds::beat(&config, &self.shared, host, guards, log_store, named);
                 }
             }
@@ -925,16 +933,18 @@ impl Listener {
                                     })
                                     .map_err(|e| e.to_string())?;
                                 self.shared.workers.ack(host);
+                                let config = self.config.get();
                                 // As the main loop does: the worker's first
                                 // reading often comes now, and the host takes
                                 // no work until it is read.
-                                if gauges.is_some() {
-                                    self.shared.slots(host).set_gauges(gauges);
+                                if let Some(gauges) = gauges {
+                                    let gauges =
+                                        crate::config::clear_below_applied(&config, host, gauges);
+                                    self.shared.slots(host).set_gauges(Some(gauges));
                                 }
                                 // And its guards, so the hold of one that
                                 // ends meanwhile is freed at this heartbeat or
                                 // the next.
-                                let config = self.config.get();
                                 super::dead_holds::beat(
                                     &config,
                                     &self.shared,

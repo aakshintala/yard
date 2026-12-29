@@ -3,6 +3,24 @@
 use super::*;
 
 #[test]
+fn conflict_probe_fetches_main_without_changing_the_branch_or_worktree() {
+    let sandbox = Sandbox::new();
+    sandbox.push_to_main("base", "shared", "base\n");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "shared", "branch\n");
+    let head = sandbox.git.commit(&worktree, "branch").unwrap();
+    assert!(!sandbox.git.conflicts_with_main(&worktree, &head).unwrap());
+    sandbox.push_to_main("main", "shared", "main\n");
+    sandbox.write(&worktree.path, "uncommitted", "keep\n");
+    assert!(sandbox.git.conflicts_with_main(&worktree, &head).unwrap());
+    assert_eq!(sandbox.git.current_head(&worktree).unwrap(), head);
+    assert_eq!(
+        fs::read_to_string(worktree.path.join("uncommitted")).unwrap(),
+        "keep\n"
+    );
+}
+
+#[test]
 fn saved_dirty_worktree_merges_separate_main_edits() {
     let sandbox = Sandbox::new();
     sandbox.push_to_main("base", "shared", "top\nmiddle\nbottom\n");
