@@ -30,11 +30,12 @@ impl Store {
     /// `park.moved` records since `since`, counted per reason of the park
     /// they moved and per pair of roles, most moves first.
     pub(crate) fn park_moves(&self, since: Timestamp) -> Result<Vec<ParkMoves>, StoreError> {
-        let mut statement = self
-            .conn
-            .prepare("SELECT DISTINCT ticket_id FROM events WHERE name = ?1 AND at >= ?2")?;
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT ticket_id FROM events INDEXED BY events_park_moved
+                 WHERE name = 'park.moved' AND at >= ?1 ORDER BY ticket_id",
+        )?;
         let tickets: Vec<i64> = statement
-            .query_map(rusqlite::params![PARK_MOVED, since.0], |row| row.get(0))?
+            .query_map(rusqlite::params![since.0], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         let mut counts: Vec<ParkMoves> = Vec::new();
         for ticket in tickets {

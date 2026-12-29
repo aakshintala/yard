@@ -284,7 +284,7 @@ t-2632; the physical split follows its separately agreed plan.
 
 A projection removes a refold of one ticket; it does not make a scan of all
 tickets or jobs bounded. t-2434 (closed-ticket scheduling scans), t-2436
-(ended-job scans), t-2614 (activity name filtering), t-2615 (statistics scans)
+(ended-job scans), t-2614 (activity name filtering)
 and t-2616 (other history scans) keep their own scopes and cost exceptions.
 
 System lane/running/merging rows use these per-ticket summaries, but global
