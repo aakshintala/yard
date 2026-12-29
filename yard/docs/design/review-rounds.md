@@ -237,8 +237,8 @@ A ruling that changes what the ticket asks changes the ticket. Rulings left besi
 |---|---|
 | Answer each finding it was sent: closed, `open`, `preexisting`, held for surveyor (old records only), and change its cause (section 1c) | As given |
 | Add a P1 on a line the fix diff added or changed | `regression` |
-| After a CI fix: add a P1 on a line the CI fix or its repair added, changed or deleted | `regression` |
-| After a CI fix: add a change that gets CI to pass by weakening, skipping or deleting a test or check, or by hiding the failure instead of fixing its cause, on a line the CI fix or its repair added, changed or deleted, unless the ticket or a recorded decision asks for it. It blocks the merge | `regression` |
+| After a CI fix or check repair: add a P1 on a line the CI fix or repair added, changed or deleted | `regression` |
+| After a CI fix or check repair: add a change that gets the check or CI to pass by weakening, skipping or deleting a test or check, or by hiding the failure instead of fixing its cause, on a line the CI fix or repair added, changed or deleted, unless the ticket or a recorded decision asks for it. It blocks the merge | `regression` |
 | Name, in `elsewhere`, a defect on a line the ticket's branch adds or changes against its merge-base, outside the fix diff | `branch`: `yardd` adds it as an open, blocking finding on this ticket, files no ticket, and it goes to the next fix round under `round_limit` like any open finding. It counts as a review miss. On a red-main fix (section 1d) it is deferred as a follow-up ticket like any finding without `blocks_main` |
 
 | A scoped verify may not | Where it goes |

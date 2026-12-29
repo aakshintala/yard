@@ -741,7 +741,7 @@ fn a_ruling_on_a_claim_merge_conflict_park_owes_no_merge() {
 }
 
 #[test]
-fn a_check_repair_after_the_verify_is_reviewed_before_merge() {
+fn a_check_repair_after_the_verify_is_verified_before_merge() {
     let mut events = up_to_review(&[1]);
     events.extend(round(1));
     events.push(Event::Verified {
@@ -778,7 +778,7 @@ fn a_check_repair_after_the_verify_is_reviewed_before_merge() {
     });
     events.extend(shipped("r1"));
     let green = pr_read("r1", PrState::Open, &[CheckState::Passed]);
-    assert_eq!(at(&events, Some(&green)), Position::Run(Step::Review));
+    assert_eq!(at(&events, Some(&green)), Position::Run(Step::Verify));
 }
 
 /// A PR at `head` with its checks green that GitHub now says conflicts.

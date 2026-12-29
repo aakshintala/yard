@@ -1186,9 +1186,12 @@ impl Pipeline {
         if head.is_none() {
             return Step::Build;
         }
-        if facts.checked.as_ref() != head
-            && self.nodes.iter().any(|node| node.kind == NodeType::Check)
-        {
+        let unchecked = facts.checked.as_ref() != head
+            && self.nodes.iter().any(|node| node.kind == NodeType::Check);
+        // Respect a reviews-first graph even when carried findings send
+        // the walk here rather than along an edge.
+        let reviews_first = self.reviews_before(NodeType::Check);
+        if unchecked && !reviews_first {
             return Step::Check;
         }
         let published = || {
@@ -1214,7 +1217,11 @@ impl Pipeline {
                 None
             }
         };
-        let step = if self.reviews_before_publish() {
+        let step = if reviews_first && reviewed().is_some() {
+            reviewed()
+        } else if unchecked {
+            Some(Step::Check)
+        } else if self.reviews_before_publish() {
             reviewed().or_else(published)
         } else {
             published().or_else(reviewed)
@@ -1416,6 +1423,10 @@ impl Pipeline {
     /// Whether the walk can come to a `review` node before any `publish`
     /// node: the pipeline reviews a head before its first push.
     fn reviews_before_publish(&self) -> bool {
+        self.reviews_before(NodeType::Publish)
+    }
+
+    fn reviews_before(&self, stop: NodeType) -> bool {
         let mut seen: Vec<&str> = Vec::new();
         let mut queue: Vec<&Node> = self.nodes.first().into_iter().collect();
         while let Some(node) = queue.pop() {
@@ -1423,10 +1434,16 @@ impl Pipeline {
                 continue;
             }
             seen.push(&node.name);
-            match node.kind {
-                NodeType::Review(_) => return true,
-                NodeType::Publish => continue,
-                _ => {}
+            if node.kind == stop
+                || (stop == NodeType::Check
+                    && self
+                        .members(node)
+                        .any(|member| member.kind == NodeType::Check))
+            {
+                continue;
+            }
+            if matches!(node.kind, NodeType::Review(_)) {
+                return true;
             }
             queue.extend(self.members(node));
             queue.extend(node.edges.iter().filter_map(|(_, to)| self.node(to)));
