@@ -5,8 +5,8 @@
 //! here, one row at a time, and goes with the screen.
 
 use rune::{El, ScrollSpec, col, row, text};
-use std::collections::BTreeMap;
 use rune_kit::Kit;
+use std::collections::BTreeMap;
 
 use super::answers::{self, Cards};
 use super::setting::{self, Setting};
@@ -99,13 +99,20 @@ impl Section {
             row.refresh(Some(read));
             self.rows.insert(op.key.clone(), row);
         }
-        if self.open.as_ref().is_some_and(|key| !self.rows.contains_key(key)) {
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|key| !self.rows.contains_key(key))
+        {
             self.open = None;
         }
     }
 
     fn unsent(&self) -> bool {
-        self.open.as_ref().and_then(|key| self.rows.get(key)).is_some_and(Setting::unsent)
+        self.open
+            .as_ref()
+            .and_then(|key| self.rows.get(key))
+            .is_some_and(Setting::unsent)
     }
 
     pub(super) fn row(&mut self, key: &str) -> Option<&mut Setting> {
@@ -179,8 +186,13 @@ impl Section {
 
 pub(crate) fn open(st: &mut State, kind: Kind) {
     let (read, system) = settings::last(st);
-    let loaded = st.screens.iter().any(|(_, s)| matches!(s, Screen::Settings(p) if p.read.is_some()));
-    let names = super::home::nav(st).map(|nav| nav.display_names()).unwrap_or_default();
+    let loaded = st
+        .screens
+        .iter()
+        .any(|(_, s)| matches!(s, Screen::Settings(p) if p.read.is_some()));
+    let names = super::home::nav(st)
+        .map(|nav| nav.display_names())
+        .unwrap_or_default();
     let mut section = Section {
         kind,
         read,
@@ -198,10 +210,17 @@ pub(crate) fn open(st: &mut State, kind: Kind) {
 
 fn title(word: &str) -> String {
     let mut chars = word.chars();
-    chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
+    chars
+        .next()
+        .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
+        .unwrap_or_default()
 }
 
-fn display(value: &serde_json::Value, input: Option<&client::Input>, names: &BTreeMap<String, String>) -> String {
+fn display(
+    value: &serde_json::Value,
+    input: Option<&client::Input>,
+    names: &BTreeMap<String, String>,
+) -> String {
     use client::Input;
     let model_choices = match input {
         Some(Input::Models { choices, .. } | Input::Model { choices }) => Some(choices),
@@ -211,17 +230,31 @@ fn display(value: &serde_json::Value, input: Option<&client::Input>, names: &BTr
         match v {
             serde_json::Value::String(s) => {
                 if let Some(choices) = model_choices {
-                    choices.iter().find(|c| c.name == *s).map(|c| c.display.clone()).unwrap_or_else(|| s.clone())
+                    choices
+                        .iter()
+                        .find(|c| c.name == *s)
+                        .map(|c| c.display.clone())
+                        .unwrap_or_else(|| s.clone())
                 } else if matches!(input, Some(Input::Role { .. })) {
                     names.get(s).cloned().unwrap_or_else(|| s.clone())
-                } else { s.clone() }
+                } else {
+                    s.clone()
+                }
             }
             serde_json::Value::Null => "None".into(),
             _ => v.to_string(),
         }
     };
     if let Some(items) = value.as_array() {
-        return items.iter().map(one).collect::<Vec<_>>().join(if model_choices.is_some() { ", then " } else { ", " });
+        return items
+            .iter()
+            .map(one)
+            .collect::<Vec<_>>()
+            .join(if model_choices.is_some() {
+                ", then "
+            } else {
+                ", "
+            });
     }
     match input {
         Some(Input::Bytes { .. }) => value.as_u64().map(size).unwrap_or_else(|| one(value)),
@@ -240,7 +273,12 @@ fn tier(key: &str) -> Option<(&str, &str)> {
 /// The operating settings drawn as rows under `kind`. A tiered step has no row of its own: its
 /// tiers are rows under its name.
 pub(crate) fn rows(read: &Read, kind: Kind) -> impl Iterator<Item = &client::Operating> {
-    let tiered: Vec<&str> = read.operating.iter().filter_map(|o| tier(&o.key)).map(|(step, _)| step).collect();
+    let tiered: Vec<&str> = read
+        .operating
+        .iter()
+        .filter_map(|o| tier(&o.key))
+        .map(|(step, _)| step)
+        .collect();
     read.operating
         .iter()
         .filter(move |o| holds(kind, &o.key) && !tiered.contains(&o.key.as_str()))
@@ -256,10 +294,20 @@ fn operating(s: &Section, read: &Read, k: &Kit) -> El {
             }
         } else if let Some((step, tier)) = tier(&o.key) {
             (title(step.trim_start_matches("models.")), title(tier))
-        } else if let Some(role) = o.key.strip_prefix("roles.").and_then(|s| s.strip_suffix(".model")) {
-            ("Roles".to_owned(), s.names.get(role).cloned().unwrap_or_else(|| title(role)))
+        } else if let Some(role) = o
+            .key
+            .strip_prefix("roles.")
+            .and_then(|s| s.strip_suffix(".model"))
+        {
+            (
+                "Roles".to_owned(),
+                s.names.get(role).cloned().unwrap_or_else(|| title(role)),
+            )
         } else {
-            ("Steps".to_owned(), title(o.key.strip_prefix("models.").unwrap_or(&o.key)))
+            (
+                "Steps".to_owned(),
+                title(o.key.strip_prefix("models.").unwrap_or(&o.key)),
+            )
         };
         if let Some((_, items)) = groups.iter_mut().find(|(name, _)| *name == group) {
             items.push((label, o));
@@ -296,7 +344,10 @@ fn detail(s: &Section, o: &client::Operating, k: &Kit) -> Option<El> {
     if o.value == o.default && !o.is_set() {
         return None;
     }
-    let mut detail = format!("Default {}", display(&o.default, o.input.as_ref(), &s.names));
+    let mut detail = format!(
+        "Default {}",
+        display(&o.default, o.input.as_ref(), &s.names)
+    );
     if let Some(by) = &o.set_by {
         detail.push_str(&format!(". Set by {}", s.names.get(by).unwrap_or(by)));
         if let Some(why) = &o.why {
@@ -309,15 +360,35 @@ fn detail(s: &Section, o: &client::Operating, k: &Kit) -> Option<El> {
 /// The row of a setting changed in an editor of its own.
 fn opens(s: &Section, o: &client::Operating, label: String, k: &Kit) -> El {
     let held = o.clone();
-    let mut content = col().grow(1.0).min_w(0.0).gap(4.0)
+    let mut content = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(4.0)
         .child(text(label).font(k.ty.ui).color(k.c.text_base).wrap())
-        .child(text(display(&o.value, o.input.as_ref(), &s.names)).font(k.ty.small).color(k.c.text_muted).wrap());
+        .child(
+            text(display(&o.value, o.input.as_ref(), &s.names))
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap(),
+        );
     if let Some(line) = detail(s, o, k) {
         content = content.child(line);
     }
-    row().key(format!("setting-{}", o.key)).label(o.key.clone()).role("button")
-        .w_full().px(16.0).py(10.0).gap(8.0).center_y().child(content)
-        .child(super::icons::mark(&super::icons::OPENS, super::icons::GLYPH, k.c.text_faint))
+    row()
+        .key(format!("setting-{}", o.key))
+        .label(o.key.clone())
+        .role("button")
+        .w_full()
+        .px(16.0)
+        .py(10.0)
+        .gap(8.0)
+        .center_y()
+        .child(content)
+        .child(super::icons::mark(
+            &super::icons::OPENS,
+            super::icons::GLYPH,
+            k.c.text_faint,
+        ))
         .on_press(move |st: &mut State| {
             // Leaving the page drops what was not sent; a write in flight still lands.
             if let Screen::Section(s) = st.top_mut()
@@ -331,7 +402,14 @@ fn opens(s: &Section, o: &client::Operating, label: String, k: &Kit) -> El {
 
 /// The row of a setting changed where it is: its name, which opens it, and its control, under it
 /// when it does not fit beside. Opened, it draws what a change needs.
-fn inline(s: &Section, o: &client::Operating, held: &Setting, label: String, passed: bool, k: &Kit) -> El {
+fn inline(
+    s: &Section,
+    o: &client::Operating,
+    held: &Setting,
+    label: String,
+    passed: bool,
+    k: &Kit,
+) -> El {
     let key = o.key.clone();
     let mut name = col()
         .key(format!("setting-{}", o.key))
@@ -352,11 +430,26 @@ fn inline(s: &Section, o: &client::Operating, held: &Setting, label: String, pas
         name = name.child(line);
     }
     let control = col().w(232.0).child(setting::control(held, &s.names, k));
-    let top = row().w_full().flex_wrap().gap(8.0).center_y().child(name).child(control);
+    let top = row()
+        .w_full()
+        .flex_wrap()
+        .gap(8.0)
+        .center_y()
+        .child(name)
+        .child(control);
     let mut out = col().w_full().px(16.0).py(10.0).gap(8.0).child(top);
     if s.blocked.as_ref() == Some(&o.key) {
-        let words = format!("Set or cancel the change {} first", if passed { "above" } else { "below" });
-        out = out.child(text(words).font(k.ty.ui).color(k.c.danger.fg).wrap().key(format!("setting-blocked-{}", o.key)));
+        let words = format!(
+            "Set or cancel the change {} first",
+            if passed { "above" } else { "below" }
+        );
+        out = out.child(
+            text(words)
+                .font(k.ty.ui)
+                .color(k.c.danger.fg)
+                .wrap()
+                .key(format!("setting-blocked-{}", o.key)),
+        );
     }
     if s.open.as_ref() == Some(&o.key) {
         for part in setting::draft(held, k) {
@@ -364,7 +457,13 @@ fn inline(s: &Section, o: &client::Operating, held: &Setting, label: String, pas
         }
     }
     if let Some(line) = &held.line {
-        out = out.child(text(line.clone()).font(k.ty.small).color(k.c.text_muted).wrap().key(held.id("setting-line")));
+        out = out.child(
+            text(line.clone())
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap()
+                .key(held.id("setting-line")),
+        );
     }
     out
 }
@@ -384,9 +483,18 @@ fn files(read: &Read, k: &Kit) -> El {
         .map_or("no limit read".to_owned(), size);
     col()
         .w_full()
-        .child(note(format!("{} of {limit} used", size(read.files.used_bytes)), k).key("files-used"))
+        .child(
+            note(
+                format!("{} of {limit} used", size(read.files.used_bytes)),
+                k,
+            )
+            .key("files-used"),
+        )
         .child(note(format!("Kinds: {}", list("console.file_kinds")), k))
-        .child(note(format!("Scripts run on: {}", list("console.file_script_hosts")), k))
+        .child(note(
+            format!("Scripts run on: {}", list("console.file_script_hosts")),
+            k,
+        ))
         .child(note("Changed in the config file", k))
 }
 
@@ -394,7 +502,10 @@ fn files(read: &Read, k: &Kit) -> El {
 /// (console-api.md, Settings, The record).
 pub(super) fn nightly(b: &Backup) -> (String, bool) {
     match (b.nightly_ok, b.nightly_at) {
-        (Some(false), Some(at)) => (format!("Nightly push failed, last worked {}", super::when(at)), true),
+        (Some(false), Some(at)) => (
+            format!("Nightly push failed, last worked {}", super::when(at)),
+            true,
+        ),
         (Some(false), None) => ("Nightly push failed, none has worked".to_owned(), true),
         (Some(true), Some(at)) => (format!("Nightly push {}", super::when(at)), false),
         _ => ("No nightly push yet".to_owned(), false),
@@ -405,7 +516,9 @@ fn backups(system: &System, k: &Kit) -> El {
     let Some(b) = &system.backup else {
         return note("None yet", k);
     };
-    let last = b.last_at.map_or("No copy yet".to_owned(), |at| format!("Last copy {}", super::when(at)));
+    let last = b.last_at.map_or("No copy yet".to_owned(), |at| {
+        format!("Last copy {}", super::when(at))
+    });
     let (words, bad) = nightly(b);
     let mut push = note(words, k).key("backups-nightly");
     if bad {
@@ -450,31 +563,48 @@ mod nightly_tests {
     use crate::ui::when;
 
     fn backup(nightly_at: Option<i64>, nightly_ok: Option<bool>) -> Backup {
-        Backup { last_at: Some(1_796_220_000_000), target: "second disk".into(), nightly_at, nightly_ok }
+        Backup {
+            last_at: Some(1_796_220_000_000),
+            target: "second disk".into(),
+            nightly_at,
+            nightly_ok,
+        }
     }
 
     const AT: i64 = 1_796_180_400_000;
 
     #[test]
     fn a_push_that_worked_reads_its_time() {
-        assert_eq!(nightly(&backup(Some(AT), Some(true))), (format!("Nightly push {}", when(AT)), false));
+        assert_eq!(
+            nightly(&backup(Some(AT), Some(true))),
+            (format!("Nightly push {}", when(AT)), false)
+        );
     }
 
     #[test]
     fn a_failed_push_after_one_worked_is_bad_and_reads_when_one_last_worked() {
         assert_eq!(
             nightly(&backup(Some(AT), Some(false))),
-            (format!("Nightly push failed, last worked {}", when(AT)), true)
+            (
+                format!("Nightly push failed, last worked {}", when(AT)),
+                true
+            )
         );
     }
 
     #[test]
     fn a_failed_push_with_none_ever_worked_is_bad() {
-        assert_eq!(nightly(&backup(None, Some(false))), ("Nightly push failed, none has worked".into(), true));
+        assert_eq!(
+            nightly(&backup(None, Some(false))),
+            ("Nightly push failed, none has worked".into(), true)
+        );
     }
 
     #[test]
     fn no_push_yet_reads_so() {
-        assert_eq!(nightly(&backup(None, None)), ("No nightly push yet".into(), false));
+        assert_eq!(
+            nightly(&backup(None, None)),
+            ("No nightly push yet".into(), false)
+        );
     }
 }

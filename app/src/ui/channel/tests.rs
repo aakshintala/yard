@@ -20,7 +20,10 @@ fn returning_to_a_visited_channel_shows_kept_rows_immediately() {
         crate::ui::back(st);
         open_as(st, place, false);
         let c = find(st).expect("reopened channel");
-        assert!(matches!(c.read, Read::Ready) && !c.rows.is_empty(), "return should show kept rows without loading");
+        assert!(
+            matches!(c.read, Read::Ready) && !c.rows.is_empty(),
+            "return should show kept rows without loading"
+        );
     });
 }
 
@@ -1449,7 +1452,13 @@ fn lost_answer_after_bare_forward_checks_general() {
     let fake = Arc::new(Fake::console());
     let mut rt = eval_page(&fake);
     rt.update(|st, _| {
-        open_bare(st, Place::Channel(topics::Channel::Work("identities".into()), "Identities".into()));
+        open_bare(
+            st,
+            Place::Channel(
+                topics::Channel::Work("identities".into()),
+                "Identities".into(),
+            ),
+        );
         find(st).unwrap().draft.append("forwarded message");
     });
     until(&mut rt, ready);
@@ -1458,24 +1467,40 @@ fn lost_answer_after_bare_forward_checks_general() {
     stored["work"] = Value::Null;
     stored["subscribers"] = json!(["owner", "triage", "surveyor"]);
     let body = json!({"topics": [stored]}).to_string();
-    fake.after_write("POST /api/topics", "/api/topics?general=1&state=any&order=started", crate::fixtures::topics::page(&body, "general=1"));
+    fake.after_write(
+        "POST /api/topics",
+        "/api/topics?general=1&state=any&order=started",
+        crate::fixtures::topics::page(&body, "general=1"),
+    );
     crate::ui_tests::tap(&mut rt, "compose-send");
     until(&mut rt, settled);
     let posts = sent(&fake);
     assert_eq!(posts.len(), 1);
     assert!(posts[0]["work"].is_null());
-    assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()), "stored General post was not found; Send again is offered");
+    assert!(
+        !texts(&rt).contains(&"This may not have sent.".to_owned()),
+        "stored General post was not found; Send again is offered"
+    );
 }
 
 #[test]
 fn lost_answer_for_bare_single_role_checks_direct() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, MAC, "channel-general");
-    rt.update(|st, _| open_bare(st, Place::Channel(topics::Channel::General, "General".into())));
+    rt.update(|st, _| {
+        open_bare(
+            st,
+            Place::Channel(topics::Channel::General, "General".into()),
+        )
+    });
     until(&mut rt, ready);
     fake.lose_writes(true);
     let stored = started(501, "@surveyor hi", AFTER_THE_SEND);
-    fake.after_write("POST /api/topics", "/api/direct/surveyor", json!({"topics": [stored], "next_before": null}).to_string());
+    fake.after_write(
+        "POST /api/topics",
+        "/api/direct/surveyor",
+        json!({"topics": [stored], "next_before": null}).to_string(),
+    );
     crate::ui_tests::tap(&mut rt, "compose-text");
     rt.frame(1.0 / 60.0);
     pick_role(&mut rt, "sur", "surveyor");
@@ -1485,7 +1510,10 @@ fn lost_answer_for_bare_single_role_checks_direct() {
     let posts = sent(&fake);
     assert_eq!(posts.len(), 1);
     assert_eq!(posts[0]["to"], "surveyor");
-    assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()), "stored Direct post was not found; Send again is offered");
+    assert!(
+        !texts(&rt).contains(&"This may not have sent.".to_owned()),
+        "stored Direct post was not found; Send again is offered"
+    );
 }
 
 #[test]
@@ -1493,19 +1521,36 @@ fn lost_unaddressed_send_finds_triage_direct() {
     let fake = Arc::new(Fake::console());
     let mut rt = eval_page(&fake);
     rt.update(|st, _| {
-        open_bare(st, Place::Channel(topics::Channel::Work("identities".into()), "Identities".into()));
+        open_bare(
+            st,
+            Place::Channel(
+                topics::Channel::Work("identities".into()),
+                "Identities".into(),
+            ),
+        );
         find(st).unwrap().draft.append("unaddressed message");
     });
     until(&mut rt, ready);
     fake.lose_writes(true);
     let mut stored = started(502, "unaddressed message", AFTER_THE_SEND);
     stored["work"] = Value::Null;
-    fake.after_write("POST /api/topics", "/api/topics?general=1&state=any&order=started", json!({"topics": [], "next_before": null}).to_string());
-    fake.after_write("POST /api/topics", "/api/topics?state=any&order=started", json!({"topics": [stored], "next_before": null}).to_string());
+    fake.after_write(
+        "POST /api/topics",
+        "/api/topics?general=1&state=any&order=started",
+        json!({"topics": [], "next_before": null}).to_string(),
+    );
+    fake.after_write(
+        "POST /api/topics",
+        "/api/topics?state=any&order=started",
+        json!({"topics": [stored], "next_before": null}).to_string(),
+    );
     crate::ui_tests::tap(&mut rt, "compose-send");
     until(&mut rt, settled);
     assert_eq!(sent(&fake).len(), 1);
-    assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()), "stored triage Direct post was not found");
+    assert!(
+        !texts(&rt).contains(&"This may not have sent.".to_owned()),
+        "stored triage Direct post was not found"
+    );
 }
 
 #[test]
@@ -1513,17 +1558,34 @@ fn unaddressed_send_does_not_match_a_post_in_another_channel() {
     let fake = Arc::new(Fake::console());
     let mut rt = eval_page(&fake);
     rt.update(|st, _| {
-        open_bare(st, Place::Channel(topics::Channel::Work("identities".into()), "Identities".into()));
+        open_bare(
+            st,
+            Place::Channel(
+                topics::Channel::Work("identities".into()),
+                "Identities".into(),
+            ),
+        );
         find(st).unwrap().draft.append("unaddressed message");
     });
     until(&mut rt, ready);
     fake.lose_writes(true);
     let stored = started(502, "unaddressed message", AFTER_THE_SEND);
-    fake.after_write("POST /api/topics", "/api/topics?general=1&state=any&order=started", json!({"topics": [], "next_before": null}).to_string());
-    fake.after_write("POST /api/topics", "/api/topics?state=any&order=started", json!({"topics": [stored], "next_before": null}).to_string());
+    fake.after_write(
+        "POST /api/topics",
+        "/api/topics?general=1&state=any&order=started",
+        json!({"topics": [], "next_before": null}).to_string(),
+    );
+    fake.after_write(
+        "POST /api/topics",
+        "/api/topics?state=any&order=started",
+        json!({"topics": [stored], "next_before": null}).to_string(),
+    );
     crate::ui_tests::tap(&mut rt, "compose-send");
     until(&mut rt, settled);
-    assert!(texts(&rt).contains(&"This may not have sent.".to_owned()), "another channel's post must not clear the draft");
+    assert!(
+        texts(&rt).contains(&"This may not have sent.".to_owned()),
+        "another channel's post must not clear the draft"
+    );
 }
 
 #[test]
@@ -1551,7 +1613,10 @@ fn lost_answer_for_picked_channel_checks_the_destination() {
     assert_eq!(posts.len(), 1);
     assert_eq!(posts[0]["work"], "identities");
     assert_eq!(posts[0]["text"], "#identities hi");
-    assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()), "stored destination post was not found");
+    assert!(
+        !texts(&rt).contains(&"This may not have sent.".to_owned()),
+        "stored destination post was not found"
+    );
 }
 
 #[test]
@@ -1563,7 +1628,11 @@ fn lost_answer_for_general_checks_general() {
     stored["work"] = Value::Null;
     stored["subscribers"] = json!(["owner", "triage", "surveyor"]);
     let body = json!({"topics": [stored]}).to_string();
-    fake.after_write("POST /api/topics", "/api/topics?general=1&state=any&order=started", crate::fixtures::topics::page(&body, "general=1"));
+    fake.after_write(
+        "POST /api/topics",
+        "/api/topics?general=1&state=any&order=started",
+        crate::fixtures::topics::page(&body, "general=1"),
+    );
     crate::ui_tests::tap(&mut rt, "compose-text");
     rt.frame(1.0 / 60.0);
     typed(&mut rt, "#gen");
@@ -1597,7 +1666,11 @@ fn picked_destination_survives_a_changed_draft_and_restart() {
     let mut stored = started(500, "#identities hi", AFTER_THE_SEND);
     stored["work"] = "identities".into();
     let body = json!({ "topics": [stored] }).to_string();
-    fake.after_write("POST /api/topics", destination, crate::fixtures::topics::page(&body, "work=identities"));
+    fake.after_write(
+        "POST /api/topics",
+        destination,
+        crate::fixtures::topics::page(&body, "work=identities"),
+    );
     fake.hold_reads(destination);
     crate::ui_tests::tap(&mut rt, "compose-text");
     rt.frame(1.0 / 60.0);
@@ -1606,14 +1679,19 @@ fn picked_destination_survives_a_changed_draft_and_restart() {
     rt.frame(1.0 / 60.0);
     typed(&mut rt, "hi");
     crate::ui_tests::tap(&mut rt, "compose-send");
-    until(&mut rt, |st| crate::prefs::get::<Value>(&st.prefs, "unsure:draft:work:eval").is_some());
+    until(&mut rt, |st| {
+        crate::prefs::get::<Value>(&st.prefs, "unsure:draft:work:eval").is_some()
+    });
     crate::ui_tests::tap(&mut rt, "compose-text");
     press(&mut rt, Key::End);
     typed(&mut rt, " #eval");
     crate::ui_tests::tap(&mut rt, "choice-eval");
     rt.frame(1.0 / 60.0);
     let edited = channel(&mut rt, |c| c.draft.text().to_owned());
-    assert_eq!(channel(&mut rt, |c| c.draft.new_thread().work), Some("eval".into()));
+    assert_eq!(
+        channel(&mut rt, |c| c.draft.new_thread().work),
+        Some("eval".into())
+    );
     drop(rt);
     fake.release_reads();
     let mut rt = runtime(&fake, rune::prefs::Prefs::at(&file), PHONE);
@@ -1634,7 +1712,12 @@ fn older_uncertain_send_without_destination_recovers_on_the_open_page() {
     serve_eval(&fake, vec![started(500, "hi", AFTER_THE_SEND)]);
     let mut rt = opened(&fake, PHONE, "channel-eval");
     rt.update(|st, _| {
-        crate::prefs::set(&mut st.prefs, "unsure:draft:work:eval", &json!({"text":"hi", "since":1})).unwrap();
+        crate::prefs::set(
+            &mut st.prefs,
+            "unsure:draft:work:eval",
+            &json!({"text":"hi", "since":1}),
+        )
+        .unwrap();
     });
     crate::ui_tests::tap(&mut rt, "back");
     rt.frame(1.0 / 60.0);
@@ -1642,7 +1725,11 @@ fn older_uncertain_send_without_destination_recovers_on_the_open_page() {
     rt.frame(1.0 / 60.0);
     until(&mut rt, |st| ready(st) && settled(st));
     assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()));
-    assert!(read(&mut rt, |st| crate::prefs::get::<Value>(&st.prefs, "unsure:draft:work:eval").is_none()));
+    assert!(read(&mut rt, |st| crate::prefs::get::<Value>(
+        &st.prefs,
+        "unsure:draft:work:eval"
+    )
+    .is_none()));
 }
 
 #[test]
@@ -1846,8 +1933,16 @@ fn a_new_thread_with_a_pasted_image_uploads_it_on_send_then_starts_with_its_id()
 #[test]
 fn an_upload_refused_for_sign_in_retries_the_send_after_sign_in() {
     let fake = Arc::new(Fake::console());
-    fake.answer_auth("/auth/login/options", 200, r#"{"publicKey":{"challenge":"c-login","rpId":"yard.example.ts.net"}}"#);
-    fake.answer_auth("/auth/login", 200, r#"{"ok":true,"text":"Signed in","token":"tok-1","expires_at":1}"#);
+    fake.answer_auth(
+        "/auth/login/options",
+        200,
+        r#"{"publicKey":{"challenge":"c-login","rpId":"yard.example.ts.net"}}"#,
+    );
+    fake.answer_auth(
+        "/auth/login",
+        200,
+        r#"{"ok":true,"text":"Signed in","token":"tok-1","expires_at":1}"#,
+    );
     fake.answer_uploads(Some((401, r#"{"ok":false,"error":"sign_in"}"#)));
     let mut rt = opened(&fake, PHONE, "channel-identities");
     rt.update(|st, _| st.passkey = Arc::new(crate::fixtures::Passkeys::signing()));
@@ -1877,16 +1972,26 @@ fn renaming_a_channel_while_uploading_does_not_leave_the_composer_sending() {
     typed(&mut rt, "look");
     fake.hold_uploads();
     crate::ui_tests::tap(&mut rt, "compose-send");
-    until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.files.first().is_some_and(|a| matches!(a.up(), attach::Up::Going(n) if n > 0)))));
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.files.first().is_some_and(|a| matches!(a.up(), attach::Up::Going(n) if n > 0))))
+    });
     crate::ui_tests::tap(&mut rt, "channel-more");
     crate::ui_tests::tap(&mut rt, "channel-settings");
-    rt.update(|st, _| if let Screen::NewChannel(s) = st.top_mut() { s.name.text = "New identities".into(); });
+    rt.update(|st, _| {
+        if let Screen::NewChannel(s) = st.top_mut() {
+            s.name.text = "New identities".into();
+        }
+    });
     rt.frame(1.0 / 60.0);
     crate::ui_tests::tap(&mut rt, "channel-save");
-    until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if matches!(&c.place, Place::Channel(topics::Channel::Work(slug), name) if slug == "identities" && name == "New identities"))));
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if matches!(&c.place, Place::Channel(topics::Channel::Work(slug), name) if slug == "identities" && name == "New identities")))
+    });
     fake.release_uploads();
     until(&mut rt, |_| sent(&fake).len() == 1);
-    until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if matches!(&c.place, Place::Channel(topics::Channel::Work(slug), _) if slug == "identities") && !c.sending && c.draft.text().is_empty())));
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if matches!(&c.place, Place::Channel(topics::Channel::Work(slug), _) if slug == "identities") && !c.sending && c.draft.text().is_empty()))
+    });
 }
 
 #[test]
@@ -1900,14 +2005,22 @@ fn a_send_finishing_under_a_direct_page_leaves_its_channel_editable() {
     typed(&mut rt, "look");
     fake.hold_uploads();
     crate::ui_tests::tap(&mut rt, "compose-send");
-    until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.files.first().is_some_and(|a| matches!(a.up(), attach::Up::Going(n) if n > 0)))));
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.files.first().is_some_and(|a| matches!(a.up(), attach::Up::Going(n) if n > 0))))
+    });
     open_thread_10(&mut rt);
     rt.update(|st, _| super::super::sheet::open_from_thread(st, "flywheel"));
     rt.update(|st, _| super::open_over(st, Place::Role("flywheel".into())));
     fake.release_uploads();
     until(&mut rt, |_| sent(&fake).len() == 1);
-    for _ in 0..3 { rt.update(|st, _| super::super::back(st)); rt.frame(1.0 / 60.0); }
-    until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if !c.sending && c.draft.text().is_empty()));
+    for _ in 0..3 {
+        rt.update(|st, _| super::super::back(st));
+        rt.frame(1.0 / 60.0);
+    }
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Channel(c) if !c.sending && c.draft.text().is_empty()),
+    );
     crate::ui_tests::tap(&mut rt, "compose-text");
     typed(&mut rt, "again");
     assert!(has(&rt, "compose-send"));
@@ -2330,6 +2443,9 @@ fn an_older_page_lands_above_without_moving_what_is_on_screen() {
     }
     frames(&mut rt, 30);
     let after = top(&rt, "entry-6");
-    let (before, after) = (before.expect("thread 6 was on screen"), after.expect("still is"));
+    let (before, after) = (
+        before.expect("thread 6 was on screen"),
+        after.expect("still is"),
+    );
     assert!((after - before).abs() < 4.0, "{before} {after}");
 }
