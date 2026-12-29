@@ -649,6 +649,11 @@ impl Store {
         // that cannot get a lane (or whose worker is disconnected).
         let mut first = None;
         for waiter in queue.iter() {
+            // One that gave its lane up, or waits for one, never holds the
+            // turn: it keeps its place and takes it once it has a lane.
+            let off_lane = self
+                .open_wait(waiter.ticket)?
+                .is_some_and(|open| !open.holds_lane);
             let unstarted_check: bool = tx.query_row(
                 "SELECT EXISTS (SELECT 1 FROM jobs j JOIN runs r ON r.id = j.run_id
                  WHERE r.ticket_id = ?1 AND j.kind = 'check'
@@ -656,7 +661,10 @@ impl Store {
                 [waiter.ticket.0],
                 |row| row.get(0),
             )?;
-            if (!waiter.had_claim || self.is_claimed(waiter.ticket)?) && !unstarted_check {
+            if !off_lane
+                && (!waiter.had_claim || self.is_claimed(waiter.ticket)?)
+                && !unstarted_check
+            {
                 first = Some(waiter.ticket);
                 break;
             }
@@ -791,6 +799,49 @@ impl Store {
                 |row| row.get(0).map(TicketId),
             )
             .optional()?)
+    }
+
+    /// When a ticket of `repo` last merged.
+    /// Since when `repo` has had a ticket ready to merge: `now` when nothing
+    /// is kept, and then kept, across restarts, until it is forgotten.
+    pub(crate) fn merge_ready_since(
+        &self,
+        repo: &str,
+        now: Timestamp,
+    ) -> Result<Timestamp, StoreError> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO merge_ready (repo, since) VALUES (?1, ?2)",
+            params![repo, now.0],
+        )?;
+        Ok(Timestamp(self.conn.query_row(
+            "SELECT since FROM merge_ready WHERE repo = ?1",
+            [repo],
+            |row| row.get(0),
+        )?))
+    }
+
+    /// Forget each repo's readiness that `keep` refuses.
+    pub(crate) fn forget_merge_ready(&self, keep: impl Fn(&str) -> bool) -> Result<(), StoreError> {
+        let repos = self
+            .conn
+            .prepare("SELECT repo FROM merge_ready")?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        for repo in repos.iter().filter(|repo| !keep(repo)) {
+            self.conn
+                .execute("DELETE FROM merge_ready WHERE repo = ?1", [repo])?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn last_merge_at(&self, repo: &str) -> Result<Option<Timestamp>, StoreError> {
+        let at: Option<i64> = self.conn.query_row(
+            "SELECT MAX(e.at) FROM events e JOIN tickets t ON t.id = e.ticket_id
+             WHERE e.name = 'merge.done' AND t.repo = ?1",
+            params![repo],
+            |row| row.get(0),
+        )?;
+        Ok(at.map(Timestamp))
     }
 
     /// Give up `ticket`'s merge lock on `repo`. Does nothing when another

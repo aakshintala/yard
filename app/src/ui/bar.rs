@@ -2,7 +2,7 @@
 //! Home, Inbox, Recent, Tickets and Search, each an icon over its label and at least 44 points tall, in a
 //! panel with fully rounded ends set 12 points in from the sides, with a soft shadow. It is drawn
 //! under every screen the stack shows but the address field. The current tab has a tinted pill
-//! behind it, and Home carries the health dot while yard is paused or down. Settings is the gear
+//! behind it, and Home carries the health dot while yard is paused, stalled or down. Settings is the gear
 //! at the top right of home, New thread the round "+" on home, and System a row in home's "Yard"
 //! list. Every floating control is drawn as [`panel`].
 
@@ -227,7 +227,7 @@ fn glyph(key: &str, forms: &Forms, now: bool, k: &Kit) -> El {
     on
 }
 
-/// Home's icon, with the health dot at its top right while yard is paused or down.
+/// Home's icon, with the health dot at its top right while yard is paused, stalled or down.
 fn home_icon(health: Option<home::Health>, now: bool, k: &Kit) -> El {
     let icon = glyph("bar-home", &HOME_FORMS, now, k);
     let Some(h) = health else {

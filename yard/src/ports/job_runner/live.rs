@@ -258,8 +258,8 @@ pub struct Model {
     /// A limit inside the provider that applies to this model alone: the
     /// entry reads that limit's quota reading, not the provider's.
     pub quota_key: Option<String>,
-    /// The entry's `harness` key: a ticket marked `not-harness:` with it
-    /// skips the entry (move.md section 9).
+    /// The resolved serving harness for ticket-mark comparisons. Input may
+    /// carry an older entry label; the live runner resolves it before a pick.
     pub harness: Option<String>,
     /// As good as the entry before it: a pick may take either, by pace
     /// (models.md section 3).

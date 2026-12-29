@@ -248,6 +248,9 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
             receipt: Some(job), ..
         } => format!("Checked locally: passed before on the same files (check job {job})"),
         Event::Checked { .. } => "Checked locally".to_string(),
+        Event::CheckRerunPassed { .. } => {
+            "What failed passed when run again: no full check".to_string()
+        }
         Event::CheckFileSizeOnly { .. } => {
             "Local check failed on file size alone: yard raises the ceilings".to_string()
         }
@@ -501,6 +504,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         | Event::CheckWorktreeRemoved { .. }
         | Event::HostCheckLost { .. }
         | Event::HostCheckCompleted { .. }
+        | Event::HostCheckFailed { .. }
         | Event::BranchDeleted { .. }
         | Event::CheckCompared { .. }
         | Event::CheckMergeRepairGranted { .. }
@@ -508,6 +512,8 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }
         | Event::CheckStarted { .. }
+        | Event::CheckDirect { .. }
+        | Event::CheckToFix { .. }
         | Event::MemberParked { .. }
         | Event::CheckSuperseded { .. }
         | Event::CiFailedSeen { .. }

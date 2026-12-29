@@ -23,6 +23,8 @@ struct Fence {
     stopping: bool,
     /// Stops waiting for those starts.
     waiting: usize,
+    #[cfg(test)]
+    starting_waiters: usize,
 }
 
 /// A start's hold on its ticket's fence, released when dropped.
@@ -55,7 +57,16 @@ impl Starts {
     pub(super) fn start(&self, ticket: TicketId) -> Starting<'_> {
         let mut tickets = self.lock();
         while tickets.get(&ticket).is_some_and(|fence| fence.stopping) {
+            #[cfg(test)]
+            {
+                tickets.entry(ticket).or_default().starting_waiters += 1;
+                self.changed.notify_all();
+            }
             tickets = self.wait(tickets);
+            #[cfg(test)]
+            {
+                tickets.entry(ticket).or_default().starting_waiters -= 1;
+            }
         }
         tickets.entry(ticket).or_default().starting += 1;
         Starting {
@@ -109,6 +120,20 @@ impl Starts {
     pub(crate) fn until_a_stop_waits(&self, ticket: TicketId, or: impl Fn() -> bool) {
         let mut tickets = self.lock();
         while !or() && tickets.get(&ticket).is_none_or(|fence| fence.waiting == 0) {
+            tickets = self.wait(tickets);
+        }
+    }
+
+    /// Observe a job-end reader blocked by a Stop, or a broken reader
+    /// returning instead. No scheduler timing is used by the gate test.
+    #[cfg(test)]
+    pub(crate) fn until_a_start_waits(&self, ticket: TicketId, or: impl Fn() -> bool) {
+        let mut tickets = self.lock();
+        while !or()
+            && tickets
+                .get(&ticket)
+                .is_none_or(|fence| fence.starting_waiters == 0)
+        {
             tickets = self.wait(tickets);
         }
     }

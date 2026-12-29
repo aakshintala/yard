@@ -1127,3 +1127,40 @@ fn a_waiting_fix_or_merge_check_takes_a_kept_slot() {
         assert_eq!(gate.keep_slot(host, &build), Some(false));
     }
 }
+
+/// A check that ended gives its build slot back with no pass reading it, so
+/// an earlier ticket's check starts; the ended check's result is still read
+/// (t-2753).
+#[test]
+fn an_ended_unread_check_frees_its_build_slot() {
+    let jobs = Held::default();
+    let slots = BuildSlots::new(1);
+    let (store, _) = store();
+    let earlier = ticket(&store, "earlier", &[]).id;
+    let later = ticket(&store, "later", &[]).id;
+    for id in [earlier, later] {
+        store.claim(id, HOLDER, LEASE).unwrap();
+    }
+    let gate = gate(&jobs, &slots, &store, Duration::ZERO);
+    let check = |ticket| JobSpec {
+        ticket,
+        command: Some(CheckCommand::new("true")),
+        ..spec(JobKind::Check)
+    };
+    let unread = gate.start("later.check", &check(later)).unwrap();
+    let free = || {
+        slots
+            .free_ended_check(&jobs, "later.check", &unread)
+            .unwrap()
+    };
+
+    free();
+    assert!(slots.holds_build("later.check"), "it still runs");
+    assert!(gate.start("earlier.check", &check(earlier)).is_err());
+
+    jobs.end("later.check");
+    free();
+    gate.start("earlier.check", &check(earlier)).unwrap();
+    assert_eq!(gate.wait(&unread).unwrap(), JobState::Succeeded);
+    assert!(slots.holds_build("earlier.check"));
+}

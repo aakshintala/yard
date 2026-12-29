@@ -59,6 +59,9 @@ impl Runner {
                 JobGitCall::Worktree { repo, base } => {
                     serde_json::to_value(git.job_worktree(&repo, job, &base)?)
                 }
+                JobGitCall::Path { repo } => {
+                    serde_json::to_value(git.job_worktree_path(&repo, job)?)
+                }
                 JobGitCall::Push {
                     repo,
                     base,

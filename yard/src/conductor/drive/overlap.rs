@@ -39,6 +39,53 @@ pub(crate) fn overlap_open(rows: &[EventRow]) -> bool {
     open_overlap(rows).is_some()
 }
 
+/// Whether `ticket`'s overlap wait still stands: it is open and has no
+/// reason to end. The dispatcher asks this of a ticket that waits without a
+/// lane, so the one whose wait ended takes a lane again before its pass
+/// (worker.md section 6a).
+pub(crate) fn overlap_stands(
+    store: &Store,
+    ticket: TicketId,
+    wait: Duration,
+) -> Result<bool, StoreError> {
+    let Some(open) = open_overlap(&store.events(ticket)?) else {
+        return Ok(false);
+    };
+    let ahead: Vec<Event> = store
+        .events(open.behind)?
+        .iter()
+        .filter_map(crate::conductor::event_read::lenient_one)
+        .collect();
+    Ok(end_reason(store, &open, &Facts::fold(&ahead), wait)?.is_none())
+}
+
+/// Why `open` ends now, if it does: the ticket ahead, whose record is
+/// `facts`, merged, closed or parked, or `wait` passed. A ticket ahead whose
+/// CI failed and whose fix runs is not stalled: only the timeout ends the
+/// wait for it.
+fn end_reason(
+    store: &Store,
+    open: &OpenOverlap,
+    facts: &Facts,
+    wait: Duration,
+) -> Result<Option<OverlapDone>, StoreError> {
+    let ahead = store.ticket(open.behind)?;
+    if facts.merged {
+        return Ok(Some(OverlapDone::Merged));
+    }
+    if ahead.state == TicketState::Closed || facts.finished || facts.close_reason.is_some() {
+        return Ok(Some(OverlapDone::Closed));
+    }
+    if store.parked(open.behind)? {
+        return Ok(Some(OverlapDone::Parked));
+    }
+    let waited = u64::try_from(store.now().0 - open.since.0).unwrap_or(0);
+    if waited >= u64::try_from(wait.as_millis()).unwrap_or(u64::MAX) {
+        return Ok(Some(OverlapDone::Timeout));
+    }
+    Ok(None)
+}
+
 /// The wait a ticket behind `ahead` takes, at `step`.
 fn overlap_wait(step: Step, ahead: TicketId, files: &[String]) -> Halt {
     Halt::Wait(step, overlap_on(ahead, files))
@@ -141,27 +188,15 @@ impl Conductor<'_> {
         Ok(false)
     }
 
-    /// Why `open` ends now, if it does: the ticket ahead merged, closed or
-    /// parked, or the repo's `overlap_wait_minutes` passed. A ticket ahead
-    /// whose CI failed and whose fix runs is not stalled: only the timeout
-    /// ends the wait for it.
+    /// Why `open` ends now, if it does ([`end_reason`]).
     fn overlap_end(&self, open: &OpenOverlap) -> Result<Option<OverlapDone>, ConductorError> {
-        let ahead = self.store.ticket(open.behind)?;
         let facts = Facts::fold(&self.events(open.behind)?);
-        if facts.merged {
-            return Ok(Some(OverlapDone::Merged));
-        }
-        if ahead.state == TicketState::Closed || facts.finished || facts.close_reason.is_some() {
-            return Ok(Some(OverlapDone::Closed));
-        }
-        if self.store.parked(open.behind)? {
-            return Ok(Some(OverlapDone::Parked));
-        }
-        let waited = u64::try_from(self.store.now().0 - open.since.0).unwrap_or(0);
-        if waited >= u64::try_from(self.settings().overlap_wait().as_millis()).unwrap_or(u64::MAX) {
-            return Ok(Some(OverlapDone::Timeout));
-        }
-        Ok(None)
+        Ok(end_reason(
+            self.store,
+            open,
+            &facts,
+            self.settings().overlap_wait(),
+        )?)
     }
 
     /// The open ticket of the same repo ahead of `ticket` whose branch

@@ -161,6 +161,7 @@ pub(super) fn word(sys: &client::System, down: bool) -> &'static str {
     match () {
         _ if down => "down",
         _ if paused(sys) => "paused",
+        _ if sys.stalled.is_some() => "stalled",
         _ => "running",
     }
 }
@@ -464,6 +465,17 @@ fn status(s: &System, sys: &client::System, down: Option<i64>, now: i64, k: &Kit
                 who(l.paused_by.as_deref())
             ),
         )
+    } else if let Some(stall) = &sys.stalled {
+        let at = super::when(stall.since);
+        let says = match &stall.step {
+            None => {
+                format!("Yard has stopped starting work. Its last check for work finished {at}.")
+            }
+            Some(step) => format!(
+                "Yard's last full check for work finished {at}. The one running now is at: {step}."
+            ),
+        };
+        (Mark::Bad, says)
     } else {
         let t = trouble(sys, now);
         match t.as_slice() {

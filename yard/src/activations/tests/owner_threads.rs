@@ -12,6 +12,8 @@ const SONNET: &str = "claude-sonnet-t";
 const HAIKU: &str = "claude-haiku-t";
 const CORRECTION: &str = "hand-up --corrected --why";
 
+mod picks;
+
 fn setting(h: &mut Harness, start: &str) {
     let entry = |model: &str| format!("{{ model = \"{model}\", family = \"anthropic\" }}");
     let text = format!(

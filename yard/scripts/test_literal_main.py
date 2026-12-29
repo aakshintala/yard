@@ -21,7 +21,7 @@ class LiteralMainCheck(unittest.TestCase):
             (scripts / "hermetic.sh").write_text("#!/bin/sh\nexit 0\n")
             source = root / "yard/src/conductor/drive/steps.rs"
             source.parent.mkdir(parents=True)
-            source.write_text('let branch = start.payload["main"];\n')
+            source.write_text('let branch = "main";\n')
 
             def check():
                 return subprocess.run(
