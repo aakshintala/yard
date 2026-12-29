@@ -150,7 +150,7 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     out.push(("section", settings(&["settings-models"])));
     out.push((
         "setting",
-        settings(&["settings-limits", "setting-jobs.job_timeout_secs"]),
+        settings(&["settings-models", "setting-models.fix"]),
     ));
     out.push(("settings", settings(&[])));
     let mut rt = home_ready(size);

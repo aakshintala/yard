@@ -57,6 +57,20 @@ The app's own flags sit beside Rune's `--text-scale`; `app/src/flags.rs` reads t
 
 `scrolling` opens the listed channel with the most open threads, waits for its list to be laid out and its threads read, and glides it from its foot to its top and back every 5 seconds; a trip turns round only once every older page is read and the list is at its top. When that list is no taller than its view, it tries the next channel, longest first. When none is taller than its view, so no channel scrolls, it prints `yard-app: measuring scrolling: unavailable, no list scrolls` and exits 3 without measuring (D-763-2). The live step-4 run is t-826's (D-763-1).
 
+## How a channel draws its list
+
+A channel, a role's page and a Direct conversation build and lay out only the rows near the screen, however many are loaded (t-2224), through Rune's virtualised list, which takes rows of differing heights and stays at the foot. A row is a day line, a thread's entry or a message.
+
+- A jump (the unread pill's step, a link to a post, the place a page was left) names its row, built or not, and scrolls to it.
+- An older page lands above with what is on screen unmoved.
+- Only a row that is built and on screen is read: an entry after its second there, a Direct conversation's newest post once it is in view.
+- Tab and Shift-Tab go on from row to row through every loaded thread.
+- The accessibility tree holds the built rows and some beyond the screen. A VoiceOver swipe moves to the next of them, and Rune scrolls what VoiceOver focuses into view, which builds the rows after it; a page scroll builds them too. UNVERIFIED on a device: a test covers the swipe with those same requests, without VoiceOver itself.
+
+Rejected: a plain column of every loaded row, whose cost per redraw grew with each page read; a list of our own.
+
+The thread view does not use it: it draws only the last 100 posts at first.
+
 ## Thread and post controls
 
 What each control does is `console-api.md`'s: The thread's bar, A post's actions and Quoting a part of a post. This section says how the app reaches them on each platform. The swipe's tray is Rune's `SwipeRow`, the long press and right click its context menu, and the post's menu Rune's `Menu`. The app builds only the swipe's gesture, below, since Rune's commits only past a share of the row's width.
@@ -184,6 +198,7 @@ The menu bar is Rune's `native_menu`, with the standard items and these commands
   - A thread belongs to its own home: its channel, or the role's page or Direct conversation for a thread with no channel. Opening it by any route (a link to a thread or a post, a notification, search, a card's "Ask <role>", or Next thread that needs you) goes to its home with the thread open beside it, and that is the thread kept for that place. Going to the open thread's own home, such as by the place in its bar, keeps it open beside it. A result picked in search leaves the main column to the thread's home; Command-K then shows the panel again as it was, with its words and results.
   - A role's Direct page keeps its open sheet for the session in the same way (console-api.md, A role's sheet; D-1426-1). A sheet opened from a thread is not kept by a place. From 900 points the sheet is in the right pane, and a thread whose home is that page goes over it; closing the thread brings the sheet back. A thread that lives in a channel opens in that channel, and Back (Command-[) from there returns to the Direct page with the sheet open, on the same tab. Under 900 points nothing changes: a thread is pushed over the sheet and going back shows the sheet.
   - The one exception is Next and Previous thread (Option-Down, Option-Up), which walk the list on screen: they keep the current place and swap only the thread.
+  - A channel, a role's page and a Direct conversation also keep their content for the session, on the Mac, iPad and iPhone, within the budget below (t-2634): the loaded rows and messages, where to read older ones from, what is unread, and the scroll place. Opened again, the page draws them in its first frame, with no "Loading", and reads its newest page at once; a failed read leaves them and is tried again on the usual schedule, and a page not on screen reads nothing. Left at its foot, it opens at the newest; scrolled up, it stays at the same thread or message; a link to a post goes to the post. Older rows that the newest page no longer meets, more than a page having arrived, are dropped and read again by scrolling up, and if the reader's place went with them the page opens at its foot. What the server says is read wins over what was kept: after a return, the older pages are read again as far back as the oldest thread the server says is unread, since only a thread's own row says whether it is read. Content read in a session that has ended is neither kept nor joined to what the next one reads. Drafts, attached files and unsure sends come from where they are stored, never from the kept content. A page whose content was dropped opens as on a first visit.
   - On iPhone, screens stack and one shows at a time: another place shows with no thread over it, and Back from it goes to Home, not to the thread left. Kept threads and Back between places are the wide window's.
 - The app keeps running with its window closed, and shows the Needs you count on its Dock icon (`rune::taskbar::set_app_badge`): `nav.needs_you`, which counts each pending record once. While the window is closed the app reads nav on Home's interval, so the count stays current; it stops when the app quits.
 
@@ -285,6 +300,24 @@ Untested on a real Linux desktop: opening a file or picture, saving a picture, d
 
 **Today (t-2554).** The web app opens straight on Home with the invented garden-journal showcase in `app/showcase/`, without an address or sign-in screen or a connection to Yard. Its fixed epoch times shift together once at startup so the newest is two minutes before then. Console fixtures are test-only and are not included in the web build. An unavailable read is refused with 501 and "This isn't part of the demo."; writes, uploads and sign-in calls are refused with 501 and "This is a demo, so nothing is sent." Controls remain visible and typed text stays after a refusal. Settings do not persist across reloads. By default, `app/build-web.sh` makes the release bundle with Rune's `jspi` off. CI builds a quick bundle on pull requests; PRs changing the build script, app Cargo manifest or lockfile, or app workflow build the release bundle instead, as do pushes to main. Main also builds a quick bundle to warm its dependency cache. On a push to main, the release bundle that passed `web-test.mjs` is kept 30 days as the workflow artifact `yard-web` (t-2538); pull requests upload nothing. CI opens whichever bundle it selected in headless Chrome, waits for the showcase Home and checks that a console fixture sentence is absent (`app/web-test.mjs`). Release-only faults in other changes can therefore reach main. Safari, Firefox and a real GPU have not run this bundle.
 
+The planned web-only factory timeline, public-figure exporter, exact field
+allowlist, owner approvals and withdrawal rules are in [Showcase](showcase.md).
+The invented day remains the default; that design adds no connection to Yard
+and changes no native app behaviour.
+
+Measured on 2026-12-28 from main at `b618f37c`, in headless Chrome 158 on Linux,
+with no GPU (CPU drawing) and other work running on the machine:
+
+| What | Result |
+|---|---|
+| Download, gzip | 8.56 MB |
+| Start to a drawn Home, local server, 3 runs | 739 to 782 ms |
+| The same at an emulated 20 Mbit/s and 40 ms delay, 1 run | 4.5 s |
+| Memory of the page's process | about 270 MB, against 103 to 127 MB for a blank page |
+
+Not measured: a real GPU, Safari, a real phone, and scrolling a long list.
+These supplied measurements describe that bundle, not the planned timeline.
+
 The rest of this section is the trial. The unchanged app did not build for `wasm32-unknown-unknown`: `getrandom` 0.2 and 0.4 have no browser backend selected, and `aws-lc-sys`, which `ureq` brings in, is C that does not compile there. The app's own code was never reached.
 
 With the stubs below it builds and draws the sample data in headless Chromium 161 and Firefox 162. Both drew with Rune's CPU fallback by default. Chromium also drew with WebGPU on a software adapter (SwiftShader), only with the fallback forced off and flags for a software Vulkan. Firefox offered no adapter. Safari and every real GPU are untried.
@@ -326,7 +359,7 @@ Read in code only; neither was built or run. Android: Rune's host loads a `cdyli
 
 ## Budget
 
-A session-only store for channel and Direct page content has one shared 16 MiB budget on every device. It counts the heap of kept rows and messages, including their text and lists, but not pictures; the page on screen is not counted. It evicts the least recently visited whole page first, and trims the oldest rows of a page too large to fit, retaining a cursor from which older rows can be read without a gap. It can be cleared on sign-out, session end or an address change and writes nothing to disk. The store is independent of navigation until t-2634 connects it; this slice does not restore a page on screen.
+A session-only store for channel and Direct page content has one shared 16 MiB budget on every device. It counts the heap of kept rows and messages, including their text and lists, but not pictures; the page on screen is not counted. It evicts the least recently visited whole page first, and trims the oldest rows of a page too large to fit, retaining a cursor from which older rows can be read without a gap. It is cleared on sign-out, session end or an address change, and writes nothing to disk. The app has no sign-out control, so sign-out and session end are both a 401 `sign_in`; nothing left after one is kept until a sign-in. A page is put in the store as it leaves the screen and taken out as it is opened again ("A place keeps its thread").
 
 The Mac app's memory and idle CPU, measured as `app-footprint.md` says, stay within these. A screen or change that crosses a line is fixed, or the line is raised here with the reason, in the same PR. The numbers come from the first measurement (`app-footprint.md`, 2026-12-13): 121 MB at rest, three quarters of it the window's drawing surfaces.
 
@@ -350,6 +383,12 @@ At first launch the app shows one field: the console's address.
 - When a write to the app's settings fails (a full or read-only disk), a send still goes out and its read-back still works for this run: what the settings keep is held in memory until the app quits. A thread's reply box shows one line above it, "Could not save to this device: drafts are not kept if the app quits.", until a write succeeds (D-605-1).
 - The typed address: the field shows these lines and no others: "Type the console's address", "The address must start with https", "That is not an address", "Could not reach Yard at <origin>", "That address did not answer as Yard" and "Could not save the address".
 - On a later launch Home opens at once. When its read fails it shows "Try again" and "Change address". A kept address is replaced only by one that passes. "Change address" is also at the foot of Settings.
+
+## Writes during an update
+
+The app implements console-api.md's update-refusal rule (t-2412): it keeps the submitted request, leaves its send control busy, and shows the updating line over the window until the write finishes. More than one waiting write shares the line; finishing one does not hide it while another waits. The waiting work runs off the UI thread, so the app stays usable, and navigating away does not send another copy. A signed write asks for a fresh one-use challenge on each retry, since an update can outlast a challenge.
+
+Closing the app stops the retry. Reply and new-post drafts, attached files and question notes stay in the app's settings as before; submitted form values are kept there too until accepted. Relaunching restores the text as a draft, not an automatic send. A reply whose outcome is unknown still reads back before Send is offered. If an answer no longer fits when the update ends, its ordinary refusal shows, with no more automatic attempts. This adds no retry to the break-glass browser pages (D-2412-1).
 
 ## Sign-in
 
@@ -573,7 +612,7 @@ The Unread heading has "Mark all read" at its right, the words a channel uses, a
 - The rows go when the console takes the write, except one that has since had a later post. Needs you is unchanged.
 - A write that fails leaves the rows and shows the error under the heading. A second press while one is in flight sends nothing.
 
-The Unread row and Recent's row share one layout. From 900 points wide, on the Mac, a row has 18 points above and below its press row and 6 points between its lines; below 900 points it keeps 12 and 2. Recent's list is at most 1000 points wide and centred in its card, dividers and "Show older" included; its scroll area stays the full width. On Recent a read row's preview is `text_muted` at every width, and an unread row's stays `text_base`; the name is `text_base` on both.
+The Unread row and Recent's row share one layout. Recent also offers All and Unread filters while Inbox remains available. Its Unread filter combines the Inbox unread threads with unread or marked Needs you threads, once each in newest-post order; its count and "All read." empty state describe that combined list. Mark all read on either filter uses the Inbox write and leaves Needs you threads untouched. Pulling refreshes both Home's combined read and Recent, and Back keeps the filter and scroll position. From 900 points wide, on the Mac, a row has 18 points above and below its press row and 6 points between its lines; below 900 points it keeps 12 and 2. Recent's list is at most 1000 points wide and centred in its card, dividers and "Show older" included; its scroll area stays the full width. On Recent a read row's preview is `text_muted` at every width, and an unread row's stays `text_base`; the name is `text_base` on both.
 
 ## The ticket a thread is about
 
@@ -656,6 +695,8 @@ An iPhone app that ends with no system crash report leaves nothing to diagnose, 
 - The page uploads a file when it is picked; the app waits for Send. `yardd` drops an upload not put on a post within an hour, and a draft on the device can wait longer than that.
 
 ## The box on iPhone
+
+The app builds the author, time and content layout of conversation rows and the message field and platform box from shared conversation controls (`app/src/ui/conversation.rs`). The screen supplies the post content, its actions, draft and send handling; sharing the controls does not change how a thread keeps or sends a draft.
 
 The reply box and the new-thread box on iPhone take the whole width, so the text has room. Its controls are icons, and Photo and File sit in a + menu.
 
