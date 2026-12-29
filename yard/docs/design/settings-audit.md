@@ -434,7 +434,7 @@ Only 3 keys qualify, so all are listed, not ten. A key stays in group 2 whenever
 | `repos.<name>.merge_skip_repeat` | false | conductor/drive/merging.rs | 2 | A repo whose repeat reviews after conflict repairs find nothing; loosens a check. |
 | `repos.<name>.failure_group_hours` | 24 | dispatcher/upkeep.rs:28 | 2 | A repo whose failures recur at another pace; an operating setting. |
 | `repos.<name>.ci_test_jobs.[].parts` | none | config/repo.rs:1344 | 2 | A repo that splits a test job into parts. |
-| `repos.<name>.rerun_failed_checks` | true | conductor/drive/steps.rs:664 | 2 | A repo where reruns cost too much; a check. |
+| `repos.<name>.rerun_failed_checks` | true | conductor/drive/steps/check.rs:443 | 2 | A repo where reruns cost too much; a check. |
 | `repos.<name>.pull_requests.labels` | empty | conductor/drive/dispatch.rs:266 | 2 | Set earlier this month and since removed; a repo labels its PRs. |
 | `repos.<name>.pull_requests.draft_checks` | none | conductor/drive/ci_ended.rs:134 | 2 | Set earlier this month and since removed; a check. |
 | `repos.<name>.close_issue` | always | conductor/drive/close.rs:116 | 2 | A new project that keeps issues open until a person closes them. |

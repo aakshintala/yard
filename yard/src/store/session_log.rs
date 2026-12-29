@@ -371,6 +371,7 @@ impl Store {
     }
 
     /// The events of run `run`, in order.
+    #[cfg(test)]
     pub(crate) fn session_events(&self, run: i64) -> Result<Vec<SessionEvent>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT run, n, at, kind, text, meta FROM session_events WHERE run = ?1 ORDER BY n",
