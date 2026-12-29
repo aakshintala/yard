@@ -19,6 +19,25 @@ pub(crate) fn is_id(id: &str) -> bool {
     })
 }
 
+/// Sends an owner's comment to the ticket's repository role; the server creates its thread.
+pub(crate) fn comment(
+    fetch: &dyn Fetch,
+    origin: &str,
+    id: &str,
+    text: &str,
+) -> Result<(), WriteError> {
+    if !is_id(id) {
+        return Err(WriteError::Refused("Not a ticket id".into()));
+    }
+    super::picture::write(
+        fetch,
+        Method::Json,
+        &format!("{origin}/api/tickets/{id}/comments"),
+        serde_json::json!({"text": text}).to_string().as_bytes(),
+    )
+    .map(|_| ())
+}
+
 /// `GET <origin>/api/tickets/<id>`: the ticket, or `None` for an id the console does not hold
 /// (404), which the page draws as "No ticket t-<n>".
 pub(crate) fn get(fetch: &dyn Fetch, origin: &str, id: &str) -> Result<Option<Detail>, ReadError> {
@@ -85,12 +104,24 @@ pub(crate) struct Run {
     pub(crate) outcome: Option<String>,
 }
 
+/// The ticket's one comment thread, absent on older servers.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct Comments {
+    pub(crate) topic: Option<u64>,
+    pub(crate) to: Option<String>,
+    #[serde(default)]
+    pub(crate) count: usize,
+}
+
 /// The fields the page draws. Each is optional or defaulted, so a console older or newer than
 /// the app still gives a page.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub(crate) struct Detail {
     pub(crate) id: String,
     pub(crate) title: String,
+    /// The comment thread, absent when the server predates ticket comments.
+    #[serde(default)]
+    pub(crate) comments: Option<Comments>,
     /// One plain line on what it changes for the owner; null for a ticket filed before
     /// summaries (t-1180), which shows no summary line.
     #[serde(default)]
@@ -631,6 +662,57 @@ mod tests {
         assert_eq!(
             get(&fake, ORIGIN, "t-53").unwrap().expect("t-53").id,
             "t-53"
+        );
+    }
+
+    #[test]
+    fn comments_write_the_ticket_endpoint_and_return_the_consoles_refusal() {
+        let fake = Fake::console();
+        comment(&fake, ORIGIN, "t-1", "Hello").unwrap();
+        assert_eq!(fake.written()[0].1, "https://y/api/tickets/t-1/comments");
+        assert_eq!(fake.written()[0].2, br#"{"text":"Hello"}"#);
+        fake.answer_each(
+            "/api/tickets/t-1/comments",
+            &[(409, r#"{"ok":false,"error":"No role"}"#)],
+        );
+        assert_eq!(
+            comment(&fake, ORIGIN, "t-1", "Keep me"),
+            Err(WriteError::Refused("No role".into()))
+        );
+        assert!(comment(&fake, ORIGIN, "../x", "Hello").is_err());
+        assert_eq!(fake.written().len(), 2);
+    }
+
+    #[test]
+    fn ticket_comments_read_with_or_without_the_optional_field() {
+        let fake = Fake::console();
+        fake.serve("/api/tickets/t-1", r#"{"id":"t-1","title":"Old server"}"#);
+        assert_eq!(get(&fake, ORIGIN, "t-1").unwrap().unwrap().comments, None);
+        fake.serve(
+            "/api/tickets/t-1",
+            r#"{"id":"t-1","title":"Comments","comments":{"topic":17,"to":"chief","count":21}}"#,
+        );
+        let comments = get(&fake, ORIGIN, "t-1")
+            .unwrap()
+            .unwrap()
+            .comments
+            .unwrap();
+        assert_eq!(
+            (comments.topic, comments.to.as_deref(), comments.count),
+            (Some(17), Some("chief"), 21)
+        );
+        fake.serve(
+            "/api/tickets/t-1",
+            r#"{"id":"t-1","title":"No role","comments":{"topic":null,"to":null,"count":0}}"#,
+        );
+        let comments = get(&fake, ORIGIN, "t-1")
+            .unwrap()
+            .unwrap()
+            .comments
+            .unwrap();
+        assert_eq!(
+            (comments.topic, comments.to, comments.count),
+            (None, None, 0)
         );
     }
 

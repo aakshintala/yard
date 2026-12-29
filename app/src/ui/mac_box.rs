@@ -133,6 +133,7 @@ pub(crate) fn kept(prefs: &Prefs) -> bool {
 fn prefix(to: Target) -> &'static str {
     match to {
         Target::Reply(_) => "reply",
+        Target::Ticket(_) => "ticket-comment",
         Target::NewThread => "compose",
     }
 }
@@ -141,6 +142,7 @@ fn prefix(to: Target) -> &'static str {
 fn field_key(to: Target) -> &'static str {
     match to {
         Target::Reply(_) => "reply",
+        Target::Ticket(_) => "ticket-comment",
         Target::NewThread => "compose-text",
     }
 }
@@ -148,6 +150,7 @@ fn field_key(to: Target) -> &'static str {
 fn send_key(to: Target) -> &'static str {
     match to {
         Target::Reply(_) => "send",
+        Target::Ticket(_) => "ticket-comment-send",
         Target::NewThread => "compose-send",
     }
 }
@@ -156,6 +159,7 @@ fn send_key(to: Target) -> &'static str {
 fn edit(st: &mut State, to: Target) -> Option<&mut TextEdit> {
     match to {
         Target::Reply(id) => Some(thread::draft(st, id)),
+        Target::Ticket(at) => super::ticket::comments::edit(st, at),
         Target::NewThread => channel::draft(st),
     }
 }
@@ -164,6 +168,7 @@ fn edit(st: &mut State, to: Target) -> Option<&mut TextEdit> {
 fn changed(st: &mut State, to: Target) {
     match to {
         Target::Reply(id) => thread::keep_draft(st, id),
+        Target::Ticket(at) => super::ticket::comments::changed(st, at),
         Target::NewThread => channel::changed(st),
     }
 }
@@ -172,6 +177,7 @@ fn changed(st: &mut State, to: Target) {
 fn pasted(st: &mut State, to: Target) {
     match to {
         Target::Reply(id) => thread::mention::pasted(st, id),
+        Target::Ticket(at) => super::ticket::comments::changed(st, at),
         Target::NewThread => channel::pasted(st),
     }
 }
@@ -179,6 +185,7 @@ fn pasted(st: &mut State, to: Target) {
 fn send(st: &mut State, to: Target) {
     match to {
         Target::Reply(id) => thread::send(st, id),
+        Target::Ticket(at) => super::ticket::comments::send(st, at),
         Target::NewThread => channel::send(st),
     }
 }
@@ -208,7 +215,7 @@ pub(crate) fn area(field: TextArea, to: Target, lines: usize, device: &Device) -
         field = field.max_height(device.pane[1] * TALLEST - 16.0);
     }
     match to {
-        Target::Reply(_) => field
+        Target::Reply(_) | Target::Ticket(_) => field
             .on_key_preview(move |st: &mut State, ev: &KeyEvent, tx: &mut Tx| key(st, to, ev, tx)),
         Target::NewThread => field,
     }
@@ -274,7 +281,9 @@ pub(crate) fn view(parts: Parts, device: &Device, k: &Kit) -> El {
         .w_full()
         .flex_wrap()
         .items_end()
-        .child(attach::button(to, sending || !attach, k))
+        .children(
+            (!matches!(to, Target::Ticket(_))).then(|| attach::button(to, sending || !attach, k)),
+        )
         .child(
             glyph(&AA, "Show formatting")
                 .help("Show formatting")
@@ -535,7 +544,7 @@ fn remove(st: &mut State, tx: &mut Tx) {
 /// kept while the box has it, and the popover opens there; the field is its anchor before any.
 pub(crate) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     let Some((to, form)) = &st.link else {
-        if let Some(at) = ["reply", "compose-text"]
+        if let Some(at) = ["reply", "compose-text", "ticket-comment"]
             .into_iter()
             .find_map(|f| cx.caret(f))
         {

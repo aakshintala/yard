@@ -1607,7 +1607,7 @@ pub(crate) fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
                 Some(s) => standup::view(t, thread, s, shown, k, device.phone),
                 None => posts(t, shown, |_| true, &mut None, k, device.phone),
             };
-            content.child(drawn).children(newer(t, k))
+            content.child(drawn).children(newer(t, k)).children(conversation::activity(thread, (device.now)(), k))
         }
         Read::Loading => content.child(
             text("Loading")

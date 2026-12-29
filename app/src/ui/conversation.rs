@@ -62,6 +62,30 @@ pub(crate) fn post(
     out.child(main.child(said))
 }
 
+/// Quiet live work at the foot of either view of a thread.
+pub(crate) fn activity(thread: &crate::client::thread::Thread, now: i64, k: &Kit) -> Option<El> {
+    let lines: Vec<_> = thread
+        .activity
+        .iter()
+        .filter_map(|a| {
+            let state = match a.state.as_str() {
+                "working" => "is working",
+                "has_it" => "has it",
+                _ => return None,
+            };
+            let minutes = (now.saturating_sub(a.since).max(0) / 60_000) as u64;
+            Some(format!("{} {state}, {minutes} min", home::name(&a.role)))
+        })
+        .collect();
+    (!lines.is_empty()).then(|| {
+        text(lines.join(" · "))
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .wrap()
+            .key("thread-working")
+    })
+}
+
 /// Common field setup; each screen supplies its own draft and edit/send callbacks.
 pub(crate) fn field(edit: &TextEdit, placeholder: String, label: &str, k: &Kit) -> TextArea {
     TextArea::new(edit)

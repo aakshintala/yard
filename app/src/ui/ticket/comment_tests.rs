@@ -1,0 +1,223 @@
+//! Ticket comment journeys: words must not be lost or shown as sent on refusal, replies
+//! must stay current, and older or unconfigured consoles must not offer an unusable action.
+use std::sync::Arc;
+
+use rune::Runtime;
+use serde_json::{Value, json};
+
+use super::*;
+use super::tests::{opened, turn};
+use crate::fixtures::Fake;
+use crate::ui_tests::{MAC, PHONE, compare, has, read, texts, until};
+
+fn detail(topic: Option<u64>, count: usize) -> Value {
+    json!({"id":"t-1", "title":"Discuss the next step", "group":"done", "position":"closed",
+        "comments":{"topic":topic,"to":"design","count":count}})
+}
+
+fn posts(n: usize) -> String {
+    json!({"id":800,"title":"Comments","state":"open","mark":7,
+        "members":["owner","design"],
+        "posts": (0..n).map(|i| json!({"id":800+i,"at":1742200000000_i64+i as i64*60000,
+            "sender":if i%2==0 {"owner"} else {"design"},"kind":"post",
+            "text":if i==0 {"First comment".to_owned()} else {format!("Reply {i}")}})).collect::<Vec<_>>()
+    }).to_string()
+}
+
+fn fixture(n: usize) -> Arc<Fake> {
+    let f = Arc::new(Fake::console());
+    f.serve("/api/tickets/t-1", detail((n>0).then_some(800), n).to_string());
+    f.serve("/api/topics/800", posts(n));
+    f
+}
+
+fn ready(st: &State) -> bool {
+    matches!(st.top(), Screen::Ticket(t) if matches!(&t.read, Read::Ready(_)) && !t.comments.reading && !t.comments.sending)
+}
+
+fn open(f: &Arc<Fake>, size: (f32,f32)) -> Runtime<State> {
+    let mut rt = opened(f, size, "t-1");
+    until(&mut rt, ready);
+    rt
+}
+
+fn type_comment(rt: &mut Runtime<State>, words: &str) {
+    rt.update(|_, tx| tx.scroll_into_view("ticket-comment"));
+    for _ in 0..30 { rt.frame(1.0/60.0); }
+    crate::ui_tests::tap(rt, "ticket-comment");
+    rt.frame(1.0/60.0);
+    for c in words.chars() { crate::ui_tests::press(rt, rune::Key::Text(c.to_string())); }
+}
+
+fn draft(st: &State) -> String {
+    match st.top() { Screen::Ticket(t) => t.comments.draft.text.clone(), _ => panic!("not a ticket") }
+}
+
+fn send(rt: &mut Runtime<State>) {
+    crate::ui_tests::click(rt, "ticket-comment-send");
+    until(rt, ready);
+}
+
+#[test]
+fn empty_and_closed_tickets_offer_the_shared_box_but_old_servers_and_no_role_do_not() {
+    let f = fixture(0);
+    let mut rt = open(&f, MAC);
+    assert!(has(&rt, "ticket-comments-heading"));
+    assert!(has(&rt, "ticket-comment"));
+    assert!(!has(&rt, "post-800"));
+    assert!(!has(&rt, "attach"), "ticket comments do not carry files");
+    for metadata in [Value::Null, json!({"topic":null,"to":null,"count":0})] {
+        let mut d = detail(None, 0);
+        if metadata.is_null() { d.as_object_mut().unwrap().remove("comments"); }
+        else { d["comments"] = metadata; }
+        f.serve("/api/tickets/t-1", d.to_string());
+        rt.update(|st,_| { let at = *st.nav.top(); super::refresh(st,at); });
+        until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if matches!(&t.read, Read::Ready(d) if d.comments.as_ref().is_none_or(|c| c.to.is_none()))));
+        assert!(!has(&rt,"ticket-comments"));
+    }
+}
+
+#[test]
+fn comments_are_in_order_and_only_the_newest_twenty_show_with_a_route_to_the_rest() {
+    let f = fixture(23);
+    let mut rt = open(&f, MAC);
+    assert!(!has(&rt, "post-802"));
+    assert!(has(&rt, "post-803"));
+    assert!(has(&rt, "post-822"));
+    let drawn = texts(&rt);
+    let a = drawn.iter().position(|s| s == "Reply 3").unwrap();
+    let b = drawn.iter().position(|s| s == "Reply 22").unwrap();
+    assert!(a < b);
+    assert!(has(&rt,"ticket-comments-earlier"));
+    crate::ui_tests::click(&mut rt,"ticket-comments-earlier");
+    until(&mut rt, |st| matches!(st.top(),Screen::Thread(t) if t.id==800));
+}
+
+#[test]
+fn sending_reads_the_new_row_and_a_refusal_keeps_the_draft_across_tabs_and_navigation() {
+    let f = fixture(0);
+    f.after_write("POST /api/tickets/t-1/comments", "/api/tickets/t-1", detail(Some(800),1).to_string());
+    f.after_write("POST /api/tickets/t-1/comments", "/api/topics/800", posts(1));
+    let mut rt = open(&f,MAC);
+    type_comment(&mut rt,"First comment");
+    send(&mut rt);
+    until(&mut rt, |st| matches!(st.top(),Screen::Ticket(t) if t.comments.thread.is_some()));
+    assert!(has(&rt,"post-800"));
+    assert_eq!(read(&mut rt,draft),"");
+    let wrote: Vec<_> = f.written().into_iter().filter(|(_,p,_)| p.ends_with("/comments")).collect();
+    assert_eq!(wrote.len(),1);
+    assert_eq!(serde_json::from_slice::<Value>(&wrote[0].2).unwrap(),json!({"text":"First comment"}));
+    f.answer_each("/api/tickets/t-1/comments", &[(409,r#"{"ok":false,"error":"The role is unavailable"}"#)]);
+    type_comment(&mut rt,"Keep these words");
+    send(&mut rt);
+    assert!(texts(&rt).contains(&"Not sent: The role is unavailable".to_owned()));
+    turn(&mut rt,Tab::Decisions);
+    turn(&mut rt,Tab::Overview);
+    assert_eq!(read(&mut rt,draft),"Keep these words");
+    rt.update(|st,_| { crate::ui::back(st); super::open(st,"t-1".into()); });
+    until(&mut rt,ready);
+    assert_eq!(read(&mut rt,draft),"Keep these words");
+}
+
+#[test]
+fn replies_and_working_state_arrive_on_the_thread_schedule_without_manual_refresh() {
+    let f = fixture(1);
+    let mut rt = open(&f,MAC);
+    let mut reply: Value = serde_json::from_str(&posts(2)).unwrap();
+    reply["activity"] = json!([{"role":"design","state":"working","since":1742200000000_i64}]);
+    f.serve("/api/topics/800",reply.to_string());
+    for _ in 0..330 { rt.frame(1.0/60.0); }
+    until(&mut rt,|st| matches!(st.top(),Screen::Ticket(t) if t.comments.thread.as_ref().is_some_and(|t|t.posts.len()==2)));
+    assert!(has(&rt,"post-801"));
+    assert!(has(&rt,"thread-working"));
+    assert!(texts(&rt).iter().any(|s|s.contains("is working")));
+}
+
+#[test]
+fn heading_opens_the_thread_and_seen_receipts_wait_until_the_comments_are_visible() {
+    let f = fixture(2);
+    let mut d = detail(Some(800),2);
+    d["problem"] = ("A long ticket keeps comments below the viewport.\n\n".repeat(30)).into();
+    f.serve("/api/tickets/t-1",d.to_string());
+    let mut rt = open(&f,PHONE);
+    assert!(!f.written().iter().any(|(_,p,_)|p.ends_with("/seen")));
+    turn(&mut rt,Tab::Decisions);
+    for _ in 0..330 { rt.frame(1.0/60.0); }
+    assert!(!f.written().iter().any(|(_,p,_)|p.ends_with("/seen")));
+    turn(&mut rt,Tab::Overview);
+    rt.update(|_,tx|tx.scroll_into_view("post-801"));
+    for _ in 0..60 {rt.frame(1.0/60.0);}
+    until(&mut rt,|st| matches!(st.top(),Screen::Ticket(t) if t.comments.seen==801));
+    let seen: Vec<_> = f.written().into_iter().filter(|(_,p,_)|p.ends_with("/seen")).collect();
+    assert!(seen.iter().any(|(_,_,b)|serde_json::from_slice::<Value>(b).unwrap()["post"]==801));
+    assert_eq!(serde_json::from_slice::<Value>(&seen[0].2).unwrap()["mark"],7);
+    if seen.len()>1 { assert_eq!(serde_json::from_slice::<Value>(&seen.last().unwrap().2).unwrap()["mark"],0); }
+    crate::ui_tests::click(&mut rt,"ticket-comments-heading");
+    until(&mut rt,|st|matches!(st.top(),Screen::Thread(t) if t.id==800));
+}
+
+#[test]
+fn phone_keyboard_leaves_the_focused_box_and_send_visible() {
+    let f = fixture(2);
+    let mut rt = open(&f,PHONE);
+    type_comment(&mut rt,"A reply from the phone");
+    rt.set_keyboard_inset(312.0);
+    for _ in 0..60 { rt.frame(1.0/60.0); }
+    let [_,y,_,h] = crate::ui_tests::rect(&rt,"ticket-comment-send");
+    assert!(y >= 0.0 && y+h <= PHONE.1-312.0, "send is behind keyboard: {y} + {h}; main {:?}; area {:?}; box {:?}; focus {:?}", crate::ui_tests::rect(&rt,"ticket-main"), crate::ui_tests::rect(&rt,"ticket-area"), crate::ui_tests::rect(&rt,"phone-box"),read(&mut rt,|st|st.boxed));
+    assert!(!has(&rt,"attach-plus"));
+    assert_eq!(read(&mut rt,draft),"A reply from the phone");
+}
+
+#[test]
+fn an_inflight_send_is_not_repeated_and_settles_the_kept_draft_after_leaving() {
+    let f = fixture(0);
+    let mut rt = open(&f,MAC);
+    type_comment(&mut rt,"Send once");
+    f.hold_writes();
+    crate::ui_tests::click(&mut rt,"ticket-comment-send");
+    until(&mut rt,|st|matches!(st.top(),Screen::Ticket(t) if t.comments.sending));
+    crate::ui_tests::click(&mut rt,"ticket-comment-send");
+    rt.update(|st,_|crate::ui::back(st));
+    f.release_writes();
+    until(&mut rt,|st| crate::prefs::get::<String>(&st.prefs,&format!("draft:ticket:{}:t-1",crate::ui_tests::KEPT)).is_none());
+    let writes: Vec<_> = f.written().into_iter().filter(|(_,p,_)|p.ends_with("/comments")).collect();
+    assert_eq!(writes.len(),1);
+    rt.update(|st,_|super::open(st,"t-1".into()));
+    until(&mut rt,ready);
+    assert_eq!(read(&mut rt,draft),"");
+}
+
+#[test]
+fn reopening_a_ticket_during_send_cannot_send_it_twice_or_keep_an_already_sent_draft() {
+    let f = fixture(0);
+    let mut rt = open(&f,MAC);
+    type_comment(&mut rt,"Only once after reopening");
+    f.hold_writes();
+    crate::ui_tests::click(&mut rt,"ticket-comment-send");
+    until(&mut rt,|st|matches!(st.top(),Screen::Ticket(t) if t.comments.sending));
+    rt.update(|st,_| {crate::ui::back(st); super::open(st,"t-1".into());});
+    until(&mut rt,|st|matches!(st.top(),Screen::Ticket(t) if matches!(t.read,Read::Ready(_))));
+    assert!(read(&mut rt,|st|matches!(st.top(),Screen::Ticket(t) if t.comments.sending)));
+    crate::ui_tests::click(&mut rt,"ticket-comment-send");
+    f.release_writes();
+    until(&mut rt,ready);
+    assert_eq!(read(&mut rt,draft),"");
+    assert_eq!(f.written().iter().filter(|(_,p,_)|p.ends_with("/comments")).count(),1);
+}
+
+#[test]
+fn ticket_comments_draw_on_phone_and_mac_with_and_without_posts_light_and_dark() {
+    for (size,tag) in [(PHONE,"phone"),(MAC,"mac")] {
+        for (n,contents) in [(0,"empty"),(2,"replies")] {
+            for dark in [false,true] {
+                let f = fixture(n);
+                let mut rt = open(&f,size);
+                rt.set_system_dark(dark);
+                rt.frame(1.0/60.0);
+                let shade = if dark {"dark"} else {"light"};
+                compare(&mut rt,&format!("ticket-comments-{contents}-{tag}-{shade}"));
+            }
+        }
+    }
+}
