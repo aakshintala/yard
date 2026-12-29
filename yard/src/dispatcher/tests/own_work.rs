@@ -547,6 +547,32 @@ fn a_waiting_host_check_moves_an_ordinary_ticket() {
 }
 
 #[test]
+fn no_lane_wait_delay_and_a_slot_wait_do_not_keep_a_ticket_there() {
+    for review in [false, true] {
+        let mut rig = waiting_rig("own-moves-slot-wait");
+        rig.config.service.lane_wait_move_secs = 0;
+        let mut dispatcher = mover(&rig);
+        let plain = placed_beside(&rig, true, Some(Reason::LaneCap));
+        let key = rig.store.jobs(plain.id).unwrap()[0].key.clone();
+        if review {
+            let head = crate::types::CommitSha("abc".into());
+            rig.store.order_review(&key, &head).unwrap();
+        }
+        rig.store.record_slot_wait(plain.id, &key, "full").unwrap();
+        let held = crate::store::Held {
+            ticket: plain.id,
+            holder: &holder("mac"),
+            lease: Duration::from_secs(3600),
+        };
+        rig.store.begin_slot_wait(held).unwrap();
+        dispatcher.move_for_own_work().unwrap();
+        assert_eq!(why_moved(&rig, plain.id).as_deref(), Some("own_work"));
+        let wait = rig.store.slot_wait(plain.id).unwrap().unwrap();
+        assert_eq!(wait.since_ms.is_some(), review);
+    }
+}
+
+#[test]
 fn an_ordinary_ticket_stays() {
     for case in ["nothing waits", "no other host", "not saved", "urgent"] {
         let rig = waiting_rig("own-stays");

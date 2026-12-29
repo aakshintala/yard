@@ -42,7 +42,7 @@ impl Dispatcher {
     /// later tick moves it. One no other host takes now is left to go on.
     pub(super) fn move_for_own_work(&mut self) -> Result<(), StoreError> {
         self.shared.lock().yielding.clear();
-        if self.config.service.lane_wait_move_secs == 0 || self.shared.lock().paused {
+        if self.shared.lock().paused {
             return Ok(());
         }
         let mut plan: Option<Plan> = None;
@@ -185,7 +185,11 @@ impl Dispatcher {
     /// tickets" row moves: open, placed on `from`, a host that is up, with no
     /// host mark, no job running or pending, and not parked, held or blocked.
     fn may_move(&self, id: TicketId, from: &str) -> Result<bool, StoreError> {
-        Ok(self.stays_movable(id, from)?
+        // A lane-cap display row can hide a build-slot wait. Keep that
+        // wait on the timed-out job's host and in its saved worktree.
+        let slot_wait = self.store.slot_wait(id)?;
+        Ok(slot_wait.is_none_or(|wait| wait.since_ms.is_none())
+            && self.stays_movable(id, from)?
             && !self.shared.lock().running.contains(&id)
             && self.store.unfinished_jobs(id)?.is_empty())
     }
@@ -194,15 +198,6 @@ impl Dispatcher {
     fn stays_movable(&self, id: TicketId, from: &str) -> Result<bool, StoreError> {
         let ticket = self.store.ticket(id)?;
         if ticket.state != TicketState::Open || ticket.host_mark.is_some() {
-            return Ok(false);
-        }
-        // A lane-cap display row can hide a build-slot wait. Keep that
-        // wait on the timed-out job's host and in its saved worktree.
-        if self
-            .store
-            .slot_wait(id)?
-            .is_some_and(|wait| wait.since_ms.is_some())
-        {
             return Ok(false);
         }
         // Never because the host is down (worker.md section 5).

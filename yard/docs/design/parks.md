@@ -346,8 +346,8 @@ Moved for a host's own work (t-2908). Ordinary tickets already on a host with wo
 
 | Rule | Detail |
 |---|---|
-| When | A covered host has work of its own of at least the ticket's effective priority waiting for a lane, job slot or build slot (a host check's included). Work only running or ready does not move anyone. There is no wait: `service.lane_wait_move_secs` sets no delay here, though 0, which turns moves by `yardd` off, turns this off too, as does a launch pause |
-| Which tickets | An open ordinary ticket placed there, claimed or ready, with no host mark, not parked, held or blocked, and with no active build-slot wait of its own. An effective-urgent ticket and a red main's fix are not moved |
+| When | A covered host has work of its own of at least the ticket's effective priority waiting for a lane, job slot or build slot (a host check's included). Work only running or ready does not move anyone. There is no wait: `service.lane_wait_move_secs` sets no delay here, and 0, which turns the lane-wait move off, leaves this one on. A launch pause turns it off |
+| Which tickets | An open ordinary ticket placed there, claimed or ready, with no host mark, not parked, held or blocked. An active build-slot wait (section 1) does not keep it there: the move ends that wait, keeping its count, and the step runs on the new host. A review worker's slot wait stands, since the move does not change where the review runs. An effective-urgent ticket and a red main's fix are not moved |
 | When it moves | Before its next job or check. A running job or check is never stopped: the ticket's pass starts nothing after it, and a later tick moves the ticket |
 | Where it goes, saved work | As for a lane wait above: only to a host that would take it now, and only when no work would be given up. With no such host, or no save, it stays and carries on |
 | What is written | As for a lane wait, with `why: "own_work"` |

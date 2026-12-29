@@ -1161,3 +1161,6 @@ impl JobRunner for FreshJobs<'_> {
         self.fresh()?.resume_routed(key, from, spec, prompt, review)
     }
 }
+
+#[cfg(test)]
+mod tests;

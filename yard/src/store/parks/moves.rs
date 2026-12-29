@@ -338,6 +338,21 @@ impl Store {
         }
         self.conn
             .execute("DELETE FROM claims WHERE ticket_id = ?1", [ticket.0])?;
+        // A ticket leaving for a host's own work waits no longer for a slot
+        // on that host. A review's wait is on the review worker, so it stays.
+        if let Mover::LaneWait {
+            why: MoveWhy::OwnWork,
+            ..
+        } = mover
+            && let Some(wait) = self.slot_wait(ticket)?
+            && let Some(job) = self.jobs(ticket)?.iter().find(|job| job.key == wait.job)
+            && !self.job_to_review_worker(job.id)?
+        {
+            self.conn.execute(
+                "UPDATE slot_waits SET since_ms = NULL WHERE ticket = ?1",
+                [ticket.0],
+            )?;
+        }
         let mut payload = serde_json::json!({ "from": from, "to": to, "by": by, "saved": saved });
         if let Mover::LaneWait { why, .. } = mover {
             payload["why"] = serde_json::json!(match why {
