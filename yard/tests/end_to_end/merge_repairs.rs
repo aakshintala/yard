@@ -866,8 +866,8 @@ fn a_blocked_merge_repair_with_a_committed_merge_recovers_without_a_conflict_par
     let started = |kind| {
         if kind == JobKind::Fix {
             world.git.reset(&world.worktree(ticket), &sha("c1"))?;
+            world.git.resolve_merge_by_hand(sha("resolved"));
             world.git.set_parents("resolved", &["c1", "main1"]);
-            world.git.set_head(sha("resolved"));
             world.git.track_changes();
         }
         Ok(())
@@ -896,6 +896,7 @@ fn a_blocked_merge_repair_with_a_committed_merge_recovers_without_a_conflict_par
         "{report:?}: {:?}",
         world.record(ticket)
     );
+    assert_eq!(times(&world, ticket, "wait_ci.merged_main"), 1);
     assert_eq!(times(&world, ticket, "merge.repaired"), 1);
 }
 
@@ -1465,8 +1466,8 @@ fn a_stopped_merge_repair_with_a_committed_merge_recovers_without_a_conflict_par
         .git
         .reset(&world.worktree(ticket), &sha("c1"))
         .unwrap();
+    world.git.resolve_merge_by_hand(sha("resolved"));
     world.git.set_parents("resolved", &["c1", "main1"]);
-    world.git.set_head(sha("resolved"));
     world.git.set_merge_main(MergeMain::UpToDate);
     world.git.track_changes();
     let report = world.run(ticket);
@@ -1475,6 +1476,7 @@ fn a_stopped_merge_repair_with_a_committed_merge_recovers_without_a_conflict_par
         "{report:?}: {:?}",
         world.record(ticket)
     );
+    assert_eq!(times(&world, ticket, "wait_ci.merged_main"), 1);
     assert_eq!(times(&world, ticket, "merge.repaired"), 1);
 }
 
