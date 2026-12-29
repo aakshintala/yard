@@ -468,7 +468,7 @@ pub struct LaneUse {
     pub held_parked: Vec<TicketId>,
     /// The held tickets waiting on GitHub's checks without a lane, a pass
     /// that only reads GitHub running or not (worker.md section 6a).
-    pub released: Vec<TicketId>,
+    pub(crate) released: Vec<TicketId>,
 }
 
 /// How the lane cap counts `held` (the host's live claims) and `running`

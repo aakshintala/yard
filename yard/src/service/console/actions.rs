@@ -14,7 +14,7 @@ use crate::store::{OWNER, Store, StoreError, TicketState};
 use crate::types::TicketId;
 
 /// The paths under `/api/actions/` that are buttons.
-pub const ACTIONS: [&str; 5] = [
+pub(crate) const ACTIONS: [&str; 5] = [
     "pause",
     "resume",
     "stop-lane",
