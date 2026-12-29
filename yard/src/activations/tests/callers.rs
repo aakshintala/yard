@@ -25,7 +25,6 @@ fn run(h: &Harness, caller: &str, model: &str) -> Result<Helper, String> {
         model,
         "Read the diff.",
         None,
-        false,
     )
 }
 
@@ -48,20 +47,60 @@ fn finish(h: &Harness, helper: &Helper, tokens: u64, cost: f64) {
         .unwrap();
 }
 
+/// The chief's `--slot` job is a caller's, with a slot helper's token bound
+/// to no activation; its end revokes the token and its checkout is removed.
+/// The owner token, and a chief at its cap, get no checkout.
 #[test]
-fn caller_owned_helpers_refuse_slots() {
-    let h = with_chief(None);
-    for caller in [CHIEF, crate::store::OWNER] {
-        let error = run_caller_helper(
-            &h.store, &h.config, &h.jobs, caller, "model-a", "Read.", None, true,
-        )
-        .unwrap_err();
-        assert_eq!(
-            error,
-            "--slot needs an activation: the chief and an owner token run helpers without one"
-        );
-    }
-    assert!(h.jobs.started().is_empty());
+fn the_chief_alone_runs_a_slot_job_outside_an_activation() {
+    let h = with_chief(Some(50));
+    let made = std::cell::RefCell::new(Vec::new());
+    let ready = |checkout: TicketId| -> Result<(std::path::PathBuf, Box<dyn JobRunner>), String> {
+        made.borrow_mut().push(checkout);
+        Ok((
+            std::path::PathBuf::from("/tmp/checkout"),
+            Box::new(FakeJobRunner::new()),
+        ))
+    };
+    let place = SlotPlace {
+        outputs: None,
+        repo: "example/widgets".to_string(),
+        host: "box".to_string(),
+        ready: &ready,
+    };
+    let run = |caller: &str| {
+        run_caller_slot_helper(&h.store, &h.config, caller, &place, "model-a", "Walk.")
+    };
+    let error = run(crate::store::OWNER).unwrap_err();
+    assert!(error.contains("--slot needs an activation"), "{error}");
+
+    let helper = run(CHIEF).unwrap();
+    assert_eq!((helper.parent, helper.role.as_str()), (None, CHIEF));
+    assert_eq!(
+        h.store.job_caller(helper.id).unwrap().as_deref(),
+        Some(CHIEF)
+    );
+    let holder = format!("helper:{}", helper.key);
+    let tokens = h.store.tokens_of(&holder).unwrap();
+    assert_eq!(tokens[0].scope, serde_json::json!({ "job": helper.key }));
+    assert_eq!(tokens[0].activation_id, None);
+    // It lasts the normal job timeout, there being no activation's limit.
+    let end = h.store.now().0 + h.config.job_timeout().as_millis() as i64;
+    assert!(tokens[0].live(crate::types::Timestamp(end - 1)));
+    assert!(!tokens[0].live(crate::types::Timestamp(end)));
+
+    finish(&h, &helper, 60, 0.0);
+    assert!(!h.store.tokens_of(&holder).unwrap()[0].live(h.store.now()));
+    let removed = std::cell::RefCell::new(Vec::new());
+    let remove = |_: &str, _: &str, checkout: TicketId| -> Result<(), String> {
+        removed.borrow_mut().push(checkout);
+        Ok(())
+    };
+    assert!(sweep_slot_helpers(&h.store, &remove).is_empty());
+    assert_eq!(*removed.borrow(), vec![slot_checkout(helper.id)]);
+
+    let error = run(CHIEF).unwrap_err();
+    assert!(error.contains("60 of its 50 tokens"), "{error}");
+    assert_eq!(*made.borrow(), vec![slot_checkout(helper.id)]);
 }
 
 #[test]
