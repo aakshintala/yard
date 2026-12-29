@@ -40,6 +40,7 @@ mod jobs;
 mod measure;
 mod merge_generated;
 mod models;
+mod output_secrets;
 mod outputs;
 mod owner_messages;
 mod pace;

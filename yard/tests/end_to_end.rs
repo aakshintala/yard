@@ -14,6 +14,8 @@ mod already_on_main;
 mod branch_findings;
 #[path = "end_to_end/cache_suspect.rs"]
 mod cache_suspect;
+#[path = "end_to_end/cancelled_run.rs"]
+mod cancelled_run;
 #[path = "end_to_end/check_failures.rs"]
 mod check_failures;
 #[path = "end_to_end/check_repeat.rs"]
@@ -38,6 +40,8 @@ mod close_and_reruns;
 mod close_issue;
 #[path = "end_to_end/diagnose_hosts.rs"]
 mod diagnose_hosts;
+#[path = "end_to_end/direct_fix.rs"]
+mod direct_fix;
 #[path = "end_to_end/file_size_failures.rs"]
 mod file_size_failures;
 #[path = "end_to_end/fix_again.rs"]
@@ -69,6 +73,8 @@ mod job_retries;
 mod lost_hub_live;
 #[path = "end_to_end/merge_conflicts.rs"]
 mod merge_conflicts;
+#[path = "end_to_end/merge_diagnosis.rs"]
+mod merge_diagnosis;
 #[path = "end_to_end/merge_follow_ups.rs"]
 mod merge_follow_ups;
 #[path = "end_to_end/merge_generated.rs"]

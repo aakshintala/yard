@@ -74,9 +74,11 @@ pub enum EmptyPush {
 pub enum MergeMain {
     UpToDate,
     Merged(CommitSha),
-    /// The merge conflicts and is left in progress in the worktree, with
-    /// the conflicted `paths` holding markers. `main` is the main commit
-    /// being merged. [`Git::abort_merge`] drops it.
+    /// A merge left in progress. `main` is the commit being merged and
+    /// `paths` names the original conflicts for a new merge. When resuming
+    /// an open merge, paths are empty: its files may already hold unsaved
+    /// resolutions and must not be mechanically replaced. [`Git::abort_merge`]
+    /// drops the merge.
     Conflict {
         main: CommitSha,
         paths: Vec<String>,
@@ -551,7 +553,9 @@ pub trait Git {
         commit: &CommitSha,
     ) -> Result<bool, PortError>;
 
-    /// Merge main into the branch.
+    /// Merge main into the branch, or return an already-open merge without
+    /// changing its files or index. In that case its main may be older than
+    /// the freshly fetched main and its conflict paths are not reconstructed.
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError>;
 
     /// When the head is a merge of main and a migration the branch adds

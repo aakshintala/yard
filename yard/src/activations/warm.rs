@@ -100,21 +100,32 @@ fn send_due(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<(), 
         let Some(minutes) = role.keep_cache_warm_minutes else {
             continue;
         };
+        let members: Vec<&str> = config
+            .shared_charters
+            .values()
+            .find(|group| group.members.iter().any(|member| member == name))
+            .map(|group| group.members.iter().map(String::as_str).collect())
+            .unwrap_or_else(|| vec![name]);
         let since = ago(Duration::from_secs(minutes.saturating_mul(60)));
-        // By model: whether a session of it ran on the five-minute cache,
-        // and when one last made a model request.
+        // Each enabled member's window covers sessions of the whole group.
         let mut models: BTreeMap<String, (bool, Timestamp)> = BTreeMap::new();
-        for session in store.recent_role_sessions(name, since).map_err(failed)? {
-            let used = session.used_at;
-            let seen = models.entry(session.model).or_insert((false, used));
-            seen.0 |= session.prompt_cache.as_deref() == Some("5m");
-            seen.1 = seen.1.max(used);
+        for member in &members {
+            for session in store.recent_role_sessions(member, since).map_err(failed)? {
+                let used = session.used_at;
+                let seen = models.entry(session.model).or_insert((false, used));
+                seen.0 |= session.prompt_cache.as_deref() == Some("5m");
+                seen.1 = seen.1.max(used);
+            }
         }
         for (model, (five_minutes, used)) in models {
             if !five_minutes || used > quiet {
                 continue;
             }
-            if store.warmed_since(name, &model, quiet).map_err(failed)? {
+            let mut warmed = false;
+            for member in &members {
+                warmed |= store.warmed_since(member, &model, quiet).map_err(failed)?;
+            }
+            if warmed {
                 continue;
             }
             // A model the role no longer lists has no next session.
@@ -167,8 +178,14 @@ fn send(
         .map(|(id, name)| (id.as_str(), name.as_str()))
         .collect();
     let preamble = crate::briefs::activation_preamble(&config.jobs.briefs, &names)?;
-    let fixed = crate::brief::framed_fixed(store, name, role, &preamble, &authority, &charter)
-        .map_err(|error| error.to_string())?;
+    let fixed = if let Some((shared, _)) = config.shared_charter_parts(name, &charter)? {
+        crate::brief::framed_shared_fixed(
+            store, name, role, &preamble, &authority, &charter, &shared,
+        )
+    } else {
+        crate::brief::framed_fixed(store, name, role, &preamble, &authority, &charter)
+    }
+    .map_err(|error| error.to_string())?;
     let worktree = super::activation_dir(charter_path, name, &config.jobs.state);
     std::fs::create_dir_all(&worktree)
         .map_err(|error| format!("{}: {error}", worktree.display()))?;

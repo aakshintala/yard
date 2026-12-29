@@ -1,5 +1,6 @@
-//! Session-only bounded storage for channel and Direct page content. Navigation connects it in
-//! the next slice; it never stores drafts, files being composed, pictures, or writes to disk.
+//! Session-only bounded storage for the content of channel and Direct pages left
+//! (`channel/visit.rs`). It never stores drafts, files being composed or pictures, and writes
+//! nothing to disk.
 
 use std::collections::VecDeque;
 use std::mem::size_of;
@@ -25,8 +26,9 @@ pub(super) struct Page {
     pub standing: Option<u64>,
     pub unread_count: u32,
     pub unread_oldest: Option<u64>,
-    /// The id at the scroll position, or None for the foot.
-    pub scroll: Option<u64>,
+    /// The id at the top of a list scrolled up, and where its top was from the list's, or None
+    /// for the foot.
+    pub scroll: Option<(u64, f32)>,
     /// Legacy standing-topic messages were trimmed; reread that topic to recover them.
     pub messages_trimmed: bool,
 }
@@ -51,7 +53,7 @@ impl Page {
             };
             if remove_row {
                 let removed = self.rows.remove(0);
-                if self.scroll == Some(removed.id) {
+                if self.scroll.is_some_and(|(id, _)| id == removed.id) {
                     self.scroll = None;
                 }
                 // before is exclusive. With no surviving row, include the last removed root.
@@ -66,7 +68,7 @@ impl Page {
                     });
             } else {
                 let removed = self.messages.remove(0);
-                if self.scroll == Some(removed.id) {
+                if self.scroll.is_some_and(|(id, _)| id == removed.id) {
                     self.scroll = None;
                 }
                 self.messages_trimmed = true;
@@ -129,6 +131,7 @@ impl Cache {
         self.bytes = 0;
     }
 
+    #[cfg(test)]
     pub fn bytes(&self) -> usize {
         self.bytes
     }
@@ -283,7 +286,7 @@ mod tests {
             let budget = page(&[2, 3], "hello").bytes();
             let mut p = page(&[1, 2, 3], "hello");
             p.next_before = Some(1);
-            p.scroll = Some(1);
+            p.scroll = Some((1, 0.0));
             put(&mut c, key, p, budget);
             assert!(c.bytes() <= budget);
             let p = c.take(key).unwrap();
@@ -322,7 +325,7 @@ mod tests {
         let mut c = Cache::default();
         let p = Page {
             messages: vec![post(1, "old"), post(2, "new")],
-            scroll: Some(1),
+            scroll: Some((1, 0.0)),
             ..Page::default()
         };
         let budget = Page {

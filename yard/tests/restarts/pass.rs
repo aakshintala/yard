@@ -35,12 +35,17 @@ pub enum Held {
     Questions,
     Check,
     Fix,
+    /// Every job and the check, one at a time: each takes the gate's file as
+    /// it goes on, so the next waits for it again.
+    Each,
 }
 
 impl Held {
     pub fn kind(self) -> JobKind {
         match self {
             Held::Nothing | Held::Build => JobKind::Build,
+            // The first job it holds.
+            Held::Each => JobKind::Questions,
             Held::Questions => JobKind::Questions,
             Held::Check => JobKind::Check,
             Held::Fix => JobKind::Fix,
@@ -91,7 +96,13 @@ const BUILT: &str = r#"{"changed":"- widget.txt holds the widget.","check":"- `t
 /// and prints a harness result line. `gate` goes at the start of the branch
 /// of `held`.
 fn fake_claude(marks: &Path, held: Held, model: Model, gate: &str) -> String {
-    let at = |kind: Held| if kind == held { gate } else { "" };
+    let at = |kind: Held| {
+        if kind == held || held == Held::Each {
+            gate
+        } else {
+            ""
+        }
+    };
     let questions = match model.asks {
         true => {
             r#"{"questions":["Refuse a fourth item or drop the oldest?"],"description":"ok","estimate":100}"#
@@ -146,7 +157,7 @@ elif has '^# Fix review findings on'; then
   {fix}echo fixed >> widget.txt
   end done '{built}'
 elif has '^# Review'; then
-  {review}
+  {reviewing}{review}
 elif has '^# Questions on'; then
   {asking}end done '{questions}'
 elif has '^# Diagnose'; then
@@ -156,12 +167,13 @@ else
   end done '{built}'
   fi
 fi
-printf '%s\n' "{{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\"result\":\"Done.\"}}"
+printf '%s\n' "{{\"type\":\"result\",\"is_error\":false,\"model_usage_since_last_result\":{{\"model\":{{\"costUSD\":0.25}}}},\"session_id\":\"s-$$\",\"result\":\"Done.\"}}"
 "#,
         yard = env!("CARGO_BIN_EXE_yard"),
         fix = at(Held::Fix),
         asking = at(Held::Questions),
         build = at(Held::Build),
+        reviewing = at(Held::Each),
         built = BUILT,
     )
 }
@@ -242,7 +254,10 @@ impl Pass {
         let marks = root.join("marks");
         fs::create_dir_all(&marks).unwrap();
         let go = marks.join("go");
-        let gate = gate_lines(&go);
+        let gate = match held {
+            Held::Each => format!("{}rm -f {go:?}\n  ", gate_lines(&go)),
+            _ => gate_lines(&go),
+        };
         let claude = root.join("claude");
         fs::write(&claude, fake_claude(&marks, held, model, &gate)).unwrap();
         fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -253,7 +268,7 @@ impl Pass {
             fs::write(root.join(format!("keys/{app}.pem")), pem.as_bytes()).unwrap();
         }
         let check = match held {
-            Held::Check => format!("{gate}{CHECK}"),
+            Held::Check | Held::Each => format!("{gate}{CHECK}"),
             _ => CHECK.to_string(),
         };
         let repo = format!(

@@ -972,8 +972,19 @@ impl Conductor<'_> {
         let failures = check_repeat::check_failures(&result.output, &log);
         let branch_text = check_repeat::no_merge_fixes(&failures);
         let local_fix_first = self.local_fix_first(ticket, &result.output, &log);
-        let no_merge = local_fix_first
-            || branch_text
+        // A check started under `fix_before_full_check` whose failure is the
+        // branch's goes to the fix with main merged in and no full check
+        // first, whether or not a merge could mend it.
+        // `facts` predate a job this pass started, so its mark is read again.
+        // A group judges its own in `group_check_failed`.
+        let direct = !self.shape(ticket).pipeline.groups_check()
+            && !mains_failure(ticket, &result.output, branch_text)
+            && (facts.check_direct == Some(job)
+                || self.folded(ticket.id)?.check_direct == Some(job));
+        if direct {
+            self.append(ticket.id, &Event::CheckToFix { job })?;
+        }
+        let no_merge = (!direct && (local_fix_first || branch_text))
             || !check_repeat::repeated(facts, &commit, &failures).is_empty()
             || check_repeat::unnamed_too_often(facts, &failures);
         let named = check_repeat::is_named(&failures);
@@ -1228,4 +1239,23 @@ fn old_quarantine_lines(text: &str) -> Vec<(String, TicketId)> {
             Some((test.to_string(), ticket))
         })
         .collect()
+}
+
+/// Whether a failed check is main's to mend and not the fix's: the base hangs,
+/// or fails everything that did.
+pub(super) fn mains_failure(ticket: &Ticket, output: &JobOutput, branch_text: bool) -> bool {
+    let JobOutput::Check {
+        failed_on_base,
+        base_timed_out,
+        ..
+    } = output
+    else {
+        return false;
+    };
+    let suspects = suspects(output);
+    !ticket.fixes_main
+        && (*base_timed_out
+            || (!branch_text
+                && !suspects.is_empty()
+                && suspects.iter().all(|test| failed_on_base.contains(test))))
 }
