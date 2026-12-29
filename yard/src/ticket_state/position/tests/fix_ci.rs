@@ -3,7 +3,7 @@
 //! reason="ci_failed"}` (ci-throughput.md, section 3).
 
 use super::*;
-use crate::conductor::position::CiFixVerify;
+use crate::ticket_state::position::CiFixVerify;
 
 fn waiting_for_ci() -> Vec<Event> {
     // The default order reviews before it publishes: both reviews are in

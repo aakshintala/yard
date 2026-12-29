@@ -20,28 +20,9 @@ use serde_json::{Value, json};
 use super::{EventRow, Store, StoreError};
 use crate::types::{CommitSha, JobId, TicketId, Timestamp};
 
-/// A job's receipt was written: `{job, repo, head}`.
-pub const REVIEW_RECEIPT: &str = "review.receipt";
-/// A `started` from the review worker wrote no receipt: `{id, key, why}`.
-pub const REVIEW_RECEIPT_REFUSED: &str = "review.receipt_refused";
-/// A pass that read its events before `trust-on` reached the status post or
-/// the merge after it and did neither: `{ticket, about}`.
-pub const REVIEW_PASS_FENCED: &str = "review.pass_fenced";
-/// The newest `yard/review` on a head was posted under a lower counter than
-/// the store's, so the reviews and verifies recorded on it before this
-/// record do not count and are asked for again: `{commit, epoch}`.
-pub const REVIEW_ASKED_AGAIN: &str = "review.asked_again";
-
-/// Whether `name` is one of the notes receipts and the fence write.
-pub fn is_review_note(name: &str) -> bool {
-    [
-        REVIEW_RECEIPT,
-        REVIEW_RECEIPT_REFUSED,
-        REVIEW_PASS_FENCED,
-        REVIEW_ASKED_AGAIN,
-    ]
-    .contains(&name)
-}
+pub use crate::ticket_state::values::{
+    REVIEW_ASKED_AGAIN, REVIEW_PASS_FENCED, REVIEW_RECEIPT, REVIEW_RECEIPT_REFUSED, is_review_note,
+};
 
 /// Whether a job of the kind stored as `kind` is one the review worker runs:
 /// a review, a behaviour review or a verify.

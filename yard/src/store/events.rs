@@ -9,22 +9,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use rusqlite::params;
-use serde::Serialize;
 use serde_json::Value;
 
 use super::{Held, NewPost, Store, StoreError};
 use crate::memory::PASS_HISTORY_LIMIT_BYTES;
 use crate::types::{TicketId, Timestamp};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct EventRow {
-    /// The event's place in the record. Later events have higher numbers.
-    pub seq: i64,
-    pub ticket: TicketId,
-    pub name: String,
-    pub payload: Value,
-    pub at: Timestamp,
-}
+pub use crate::ticket_state::values::EventRow;
 
 /// The histories one dispatcher pass has loaded, each with its text's size.
 #[derive(Default)]

@@ -5,7 +5,7 @@ use super::super::pipeline::FIX_CI_NODE;
 use super::super::step::{ParkReason, Step};
 use super::facts::*;
 use crate::ports::job_runner::{Diagnosis, JobKind};
-use crate::store::{Cause, ReviewKind};
+use crate::ticket_state::values::{Cause, ReviewKind};
 use crate::types::{CommitSha, FindingId, Tier};
 
 impl Facts {
@@ -19,7 +19,8 @@ impl Facts {
             Some(&due.head) == self.head.as_ref()
                 && due.check.is_empty()
                 && !self.approvals.iter().any(|(role, head)| {
-                    (*role == due.role || role == crate::store::ADMIN) && *head == due.head
+                    (*role == due.role || role == crate::ticket_state::values::ADMIN)
+                        && *head == due.head
                 })
         })
     }
@@ -253,9 +254,9 @@ impl Facts {
                 // The review worker's receipts and the fence's notes are
                 // yardd's too.
                 Event::Other { name, .. }
-                    if crate::store::is_wip(name)
-                        || name == crate::store::BUILD_CLEARED
-                        || crate::store::is_review_note(name)
+                    if crate::ticket_state::values::is_wip(name)
+                        || name == crate::ticket_state::values::BUILD_CLEARED
+                        || crate::ticket_state::values::is_review_note(name)
                         || super::super::is_fix_first_note(name) => {}
                 Event::JobEnded { .. } => {}
                 // The notes around a merge call: the same merge sent again
@@ -300,9 +301,9 @@ impl Facts {
                     }
                 }
                 Event::Other { name, .. }
-                    if crate::store::is_wip(name)
-                        || name == crate::store::BUILD_CLEARED
-                        || crate::store::is_review_note(name)
+                    if crate::ticket_state::values::is_wip(name)
+                        || name == crate::ticket_state::values::BUILD_CLEARED
+                        || crate::ticket_state::values::is_review_note(name)
                         || super::super::is_fix_first_note(name) => {}
                 Event::JobEnded { .. }
                 | Event::Parked(_)
@@ -1483,7 +1484,7 @@ impl Facts {
                     ..
                 } => {
                     // A plain reason is no decision the repair answers.
-                    let ruling = &ruling.clone().filter(|r| crate::conductor::names_decision(r));
+                    let ruling = &ruling.clone().filter(|r| crate::ticket_state::names_decision(r));
                     facts.lost.clear();
                     facts.token_lost.clear();
                     facts.ci_fix = None;
@@ -1725,7 +1726,7 @@ impl Facts {
                 // check on that host is the proof (D-823-11). A mark naming
                 // another host leaves the refusal as it is.
                 Event::Other { name, payload } => {
-                    if name == crate::store::TICKET_MARKED {
+                    if name == crate::ticket_state::values::TICKET_MARKED {
                         let marked = payload.get("host").and_then(|host| host.as_str());
                         let diagnosed = match &facts.verdict {
                             Some(Diagnosis::Confirmed {

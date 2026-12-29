@@ -1,0 +1,19 @@
+//! Pure ticket event interpretation, shared by the store and conductor.
+//!
+//! Holds: typed events, shared values, full-history facts, supersede rules,
+//! pipeline/round selection and their independent expectations.
+//! No storage, service, dispatcher or conductor execution dependencies.
+//! Edit it for: interpreting the existing event record, not persisting state.
+
+pub mod event;
+pub mod evidence;
+pub mod measure;
+pub mod pipeline;
+pub mod position;
+pub mod rounds;
+pub mod step;
+pub mod supersede;
+pub mod values;
+
+pub use event::{CI_CANCELLED_FOR_FIX, CI_REQUEUED, Event, is_fix_first_note, names_decision};
+pub use position::{Facts, Shape, place};

@@ -16,20 +16,7 @@ use super::severity::{Marks, Severity};
 use super::{Decision, DecisionKind, EventRow, Held, NewTicket, Store, StoreError, parsed, text};
 use crate::types::{CommitSha, FindingId, JobId, ReviewId, TicketId};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReviewKind {
-    /// The Standards and Spec review.
-    #[default]
-    Code,
-    Behaviour,
-    /// The findings a scoped verify added: new defects the fix diff itself
-    /// introduced.
-    Verify,
-    /// The review of how a merge of main that git does not reproduce was
-    /// resolved (`merge.resolved`).
-    Merge,
-}
+pub use crate::ticket_state::values::ReviewKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -51,58 +38,10 @@ pub enum FindingState {
     Noted,
 }
 
-/// Why a finding exists. Stored in `findings.cause`; NULL there, from a
-/// finding recorded before the column, reads as [`Cause::Implementation`].
-/// A review may give only [`Cause::REVIEW`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Cause {
-    /// The change is wrong.
-    #[default]
-    Implementation,
-    /// A fix round broke it.
-    Regression,
-    /// A scoped verify saw it on a line the ticket's branch adds or changes
-    /// against its merge-base, outside the fix round's diff: a review miss,
-    /// kept on the ticket for its next fix round (t-1034).
-    Branch,
-    /// The ticket or a design document does not settle it.
-    SpecGap,
-    /// The code is right; a test is missing or would pass on broken code.
-    TestGap,
-    /// The host or a tool failed, not the change.
-    Environment,
-    /// The defect predates the change.
-    Older,
-    /// The reviewer is wrong; a role settled it.
-    Disputed,
-}
-
-impl Cause {
-    /// The causes a review may give a finding.
-    pub const REVIEW: [Cause; 3] = [Cause::Implementation, Cause::SpecGap, Cause::TestGap];
-    /// The causes a verify may change a finding's cause to in its `causes`.
-    /// It gives `older` by listing the finding in `preexisting`, and
-    /// `regression` to each finding it adds.
-    pub const VERIFY: [Cause; 4] = [
-        Cause::Implementation,
-        Cause::SpecGap,
-        Cause::TestGap,
-        Cause::Environment,
-    ];
-}
+pub use crate::ticket_state::values::{Cause, Causes};
 
 /// The event a deferred finding appends to its ticket's record.
 pub const FINDING_DEFERRED: &str = "finding.deferred";
-
-/// The causes a verify set, by finding id: what `verify.done` carries.
-pub type Causes = std::collections::BTreeMap<FindingId, Cause>;
-
-impl std::fmt::Display for Cause {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.serialize(f)
-    }
-}
 
 /// The findings a verify raised, on `commit` by `job`.
 #[derive(Debug, Clone, Copy)]
