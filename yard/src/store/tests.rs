@@ -84,6 +84,34 @@ pub(super) fn store_from_before(dir: &Path) -> std::path::PathBuf {
 }
 
 #[test]
+fn push_credential_migration_preserves_existing_registrations_with_foreign_keys_on() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    let index = MIGRATIONS
+        .iter()
+        .position(|(name, _)| *name == "202612281400_push_credential")
+        .unwrap();
+    let (previous, rest) = MIGRATIONS.split_at(index);
+    for (_, sql) in previous {
+        conn.execute_batch(sql).unwrap();
+    }
+    conn.execute_batch("INSERT INTO push_subscriptions (endpoint, p256dh, auth, label, bound_to, added_at) VALUES ('a', 'k', 'a', 'phone', 'origin', 1), ('b', 'k', 'a', 'laptop', 'origin', 2);").unwrap();
+    conn.execute_batch(rest[0].1).unwrap();
+    let rows: Vec<(String, Option<i64>)> = conn
+        .prepare("SELECT endpoint, credential FROM push_subscriptions ORDER BY endpoint")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(rows, vec![("a".into(), None), ("b".into(), None)]);
+    let enabled: i64 = conn
+        .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(enabled, 1);
+}
+
+#[test]
 fn a_fresh_store_records_every_migration_once() {
     let (store, _) = testing::store();
     assert_eq!(names(&store), known());
@@ -125,7 +153,7 @@ fn removing_keeper_preserves_channels_threads_shelves_tickets_and_events() {
          UPDATE works SET keeper = 'flywheel' WHERE slug = 'kiln';
          INSERT INTO shelf_items(work, kind, ref, title, by, at) VALUES ('kiln', 'link', 'https://example.com', 'Reference', 'owner', 1);
          INSERT INTO work_events(work, name, payload, at) SELECT id, 'work.edited', '{\"keeper\":{\"old\":null,\"new\":\"flywheel\"}}', 1 FROM works WHERE slug = 'kiln';
-         DELETE FROM migrations WHERE name = '202612281500_remove_channel_keeper';"
+         DELETE FROM migrations WHERE name = '202612290001_remove_channel_keeper';"
     ).unwrap();
     store.migrate().unwrap();
     assert_eq!(store.work("kiln").unwrap().id, work.id);

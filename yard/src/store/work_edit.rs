@@ -12,29 +12,29 @@ use super::{Store, StoreError};
 /// The event one change of a channel writes to `work_events`. Its payload is
 /// `{by}` and, for each field the change altered, `name` or `scope`:
 /// `{old, new}`. Historical events may also name `keeper`.
-pub const WORK_EDITED: &str = "work.edited";
+pub(crate) const WORK_EDITED: &str = "work.edited";
 
 /// The places that are no channel and show a name.
 const PLACES: [&str; 2] = ["General", "Inbox"];
 
 /// What to change of a channel. A `None` field stays as it is.
 #[derive(Debug, Clone, Default)]
-pub struct WorkEdit {
-    pub name: Option<String>,
-    pub scope: Option<String>,
+pub(crate) struct WorkEdit {
+    pub(crate) name: Option<String>,
+    pub(crate) scope: Option<String>,
 }
 
 /// What [`Store::edit_work`] left.
 #[derive(Debug, Clone)]
-pub struct Edited {
-    pub work: Work,
+pub(crate) struct Edited {
+    pub(crate) work: Work,
     /// Compatibility response: edits leave no tickets specially counted.
-    pub staying: u32,
+    pub(crate) staying: u32,
 }
 
 impl Edited {
     /// What the writer is told: how many tickets stay, when any do.
-    pub fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         format!("Channel {} saved", self.work.name)
     }
 }
@@ -42,8 +42,8 @@ impl Edited {
 /// A row of `work_events`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkEvent {
-    pub slug: String,
-    pub name: String,
+    pub(crate) slug: String,
+    pub(crate) name: String,
     pub payload: Value,
 }
 
@@ -83,7 +83,12 @@ impl Store {
     /// one [`WORK_EDITED`] event when anything changed, and posts nothing.
     /// Fails for another writer, General, a missing slug, invalid name or
     /// scope, or a name another place shows.
-    pub fn edit_work(&self, slug: &str, edit: &WorkEdit, by: &str) -> Result<Edited, StoreError> {
+    pub(crate) fn edit_work(
+        &self,
+        slug: &str,
+        edit: &WorkEdit,
+        by: &str,
+    ) -> Result<Edited, StoreError> {
         let owner = by == OWNER || by == super::ADMIN;
         if !owner && !self.is_role(by) {
             return Err(StoreError::Board(format!(

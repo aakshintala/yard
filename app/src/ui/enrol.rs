@@ -14,7 +14,7 @@ use crate::client::auth::{self, EnrolFailed};
 
 /// Where the sheet was opened from, and so where it goes back to.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum From {
+pub(crate) enum From {
     #[default]
     SignIn,
     Settings,
@@ -22,14 +22,14 @@ pub enum From {
 
 /// The sheet's state.
 #[derive(Default)]
-pub struct Enrol {
-    pub open: bool,
-    pub from: From,
+pub(crate) struct Enrol {
+    pub(crate) open: bool,
+    pub(crate) from: From,
     /// The code as typed. A failure leaves it as it is.
-    pub code: TextEdit,
+    pub(crate) code: TextEdit,
     /// The device's prompt is up, or `yardd` is asked.
-    pub busy: bool,
-    pub failed: Option<EnrolFailed>,
+    pub(crate) busy: bool,
+    pub(crate) failed: Option<EnrolFailed>,
     /// Counts the sheet's enrolments: Cancel ends the one in flight, and its answer, when it
     /// comes, belongs to a sheet that is gone.
     epoch: u64,
@@ -41,7 +41,7 @@ const ASK: &str =
     "On the yard host, run yard owner enroll --label <name>, then type the code it prints.";
 
 /// Opens the sheet, empty, over the screen `from` names.
-pub fn open(st: &mut State, from: From) {
+pub(crate) fn open(st: &mut State, from: From) {
     let e = &mut st.enrol;
     e.epoch += 1;
     e.live = Arc::new(AtomicBool::new(true));
@@ -53,7 +53,7 @@ pub fn open(st: &mut State, from: From) {
 }
 
 /// From the sign-in sheet's "Enrol with a code".
-pub fn from_sign_in(st: &mut State) {
+pub(crate) fn from_sign_in(st: &mut State) {
     open(st, From::SignIn);
 }
 
@@ -121,7 +121,7 @@ fn cancel(st: &mut State) {
 }
 
 /// The sheet, over whatever is drawn.
-pub fn sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
+pub(crate) fn sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
     let e = &st.enrol;
     let field = Field::new()
         .label("Code")

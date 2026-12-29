@@ -134,6 +134,17 @@ pub(super) fn work(
         );
     }
     let mut body = col().w_full().gap(2.0);
+    if sys.ready_any_lane > 0 {
+        body = body.child(
+            text(format!(
+                "{} ready and waiting for any lane.",
+                sys.ready_any_lane
+            ))
+            .font(k.ty.ui)
+            .color(k.c.text_muted)
+            .wrap(),
+        );
+    }
     let empty = |words: &str| {
         text(words.to_owned())
             .font(k.ty.ui)

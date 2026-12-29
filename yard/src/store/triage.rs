@@ -14,7 +14,7 @@ use crate::types::{TicketId, Timestamp};
 
 /// How long a triage note may stay unplaced and untagged before System
 /// shows it.
-pub const UNTRIAGED_AFTER_MS: i64 = 60 * 60 * 1000;
+pub(crate) const UNTRIAGED_AFTER_MS: i64 = 60 * 60 * 1000;
 
 /// Headlines listed per piece of work in the triage brief.
 const HEADLINES: i64 = 3;
@@ -38,42 +38,42 @@ fn placement_sql() -> String {
 /// A triage note's thread still unplaced and untagged an hour after it
 /// opened: one `trouble[]` entry on `GET /api/system`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Untriaged {
-    pub topic: i64,
+pub(crate) struct Untriaged {
+    pub(crate) topic: i64,
     /// When the note was written.
-    pub since: Timestamp,
+    pub(crate) since: Timestamp,
 }
 
 /// A current piece of work, as the triage brief lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkFacts {
-    pub work: Work,
+pub(crate) struct WorkFacts {
+    pub(crate) work: Work,
     /// The newest headlines in its threads, newest first, events left out.
-    pub headlines: Vec<String>,
+    pub(crate) headlines: Vec<String>,
     /// The tickets its threads name, by number.
-    pub tickets: Vec<TicketId>,
+    pub(crate) tickets: Vec<TicketId>,
 }
 
 /// What the triage brief lists beside the note.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TriageFacts {
+pub(crate) struct TriageFacts {
     /// Unhidden channels, in the order opened.
-    pub works: Vec<WorkFacts>,
+    pub(crate) works: Vec<WorkFacts>,
     /// The owner's other open threads, oldest first.
-    pub threads: Vec<Topic>,
+    pub(crate) threads: Vec<Topic>,
 }
 
 impl Store {
     /// Record that the note `post` came from the console with no role named,
     /// so its activation triages it. For the note's transaction.
-    pub fn mark_triage(&self, post: i64) -> Result<(), StoreError> {
+    pub(crate) fn mark_triage(&self, post: i64) -> Result<(), StoreError> {
         self.conn
             .execute("INSERT INTO triage_notes (post) VALUES (?1)", [post])?;
         Ok(())
     }
 
     /// Whether `post` is a note the owner started with no role named.
-    pub fn is_triage_note(&self, post: i64) -> Result<bool, StoreError> {
+    pub(crate) fn is_triage_note(&self, post: i64) -> Result<bool, StoreError> {
         Ok(self
             .conn
             .query_row("SELECT 1 FROM triage_notes WHERE post = ?1", [post], |_| {
@@ -85,7 +85,7 @@ impl Store {
 
     /// Whether the topic of root `root` is placed: it has a piece of work,
     /// or a placement `event` says it was put in General.
-    pub fn is_placed(&self, root: i64) -> Result<bool, StoreError> {
+    pub(crate) fn is_placed(&self, root: i64) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             &format!(
                 "SELECT r.work IS NOT NULL OR {} FROM posts r WHERE r.id = ?1",
@@ -98,7 +98,7 @@ impl Store {
 
     /// Each open triage note's thread that is unplaced, in which no post tags
     /// a role, and that opened an hour or more ago, oldest first.
-    pub fn untriaged(&self) -> Result<Vec<Untriaged>, StoreError> {
+    pub(crate) fn untriaged(&self) -> Result<Vec<Untriaged>, StoreError> {
         let before = self.now().0 - UNTRIAGED_AFTER_MS;
         let mut statement = self.conn.prepare(&format!(
             "SELECT r.id, r.at FROM triage_notes t JOIN posts r ON r.id = t.post
@@ -120,7 +120,7 @@ impl Store {
 
     /// What the triage brief lists: unhidden channels and the owner's other
     /// open threads.
-    pub fn triage_facts(&self, root: i64) -> Result<TriageFacts, StoreError> {
+    pub(crate) fn triage_facts(&self, root: i64) -> Result<TriageFacts, StoreError> {
         let mut facts = TriageFacts {
             works: Vec::new(),
             threads: Vec::new(),

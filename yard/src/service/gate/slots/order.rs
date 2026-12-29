@@ -95,9 +95,10 @@ impl BuildSlots {
     /// Take the stopped job's `key` out of the queue for good: a wait for it
     /// ends now with no slot, the place it kept is given up, so the builds
     /// behind it move up in their order, and a later ask for it is refused.
-    pub fn withdraw(&self, key: &str) {
+    pub(crate) fn withdraw(&self, key: &str) {
         let mut taken = self.lock();
         taken.withdrawn.insert(key.to_string());
+        taken.disk_waiting.remove(key);
         taken.places.remove(key);
         self.changed.notify_all();
     }

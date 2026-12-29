@@ -43,10 +43,10 @@ impl Conductor<'_> {
     /// Run each of the repo's host checks the pushed head's diff with main
     /// calls for, and that has no receipt for the head and its base, on
     /// its host. `Ok` once every one due has passed. A failure reads as a
-    /// failed local check: `check.failed` is recorded and the ticket is
-    /// marked for the check's host as a diagnosis marks it (t-823), so the
-    /// fix round runs where the failure reproduces; a host that cannot be
-    /// marked parks `ci_failed`. A host whose worker is not connected, or
+    /// failed local check: `check.failed` is recorded and the first fix runs
+    /// on the ticket's own host; if the same check fails again after it, the
+    /// ticket is marked for the check's host as a diagnosis marks it (t-823),
+    /// and one that cannot be marked parks `ci_failed`. A host whose worker is not connected, or
     /// was refused, is a wait on the host, as is a wait for its build slot
     /// (parks.md section 1, t-1471). A host lost while the check ran waits
     /// too, and parks `environment` the second time in a row on one head;
@@ -427,14 +427,70 @@ impl Conductor<'_> {
         }))
     }
 
+    /// Whether a build or fix job ended done after a failure of the host
+    /// check `name`, on a head other than `head`, recorded since the last unpark with a ruling: the one
+    /// fix made without the check's host has been tried.
+    fn fixed_since_failure(
+        &self,
+        ticket: TicketId,
+        name: &str,
+        head: &CommitSha,
+    ) -> Result<bool, Halt> {
+        let mut first = None;
+        for event in self.events(ticket)? {
+            match event {
+                Event::HostCheckFailed {
+                    job, commit, check, ..
+                } if check == name && commit != *head => {
+                    first.get_or_insert(job);
+                }
+                Event::Unparked {
+                    ruling: Some(_), ..
+                } => first = None,
+                _ => {}
+            }
+        }
+        let Some(first) = first else {
+            return Ok(false);
+        };
+        Ok(self.store.jobs(ticket)?.iter().any(|job| {
+            matches!(job.kind, JobKind::Build | JobKind::Fix)
+                && job.id > first
+                && job.state == Some(JobState::Succeeded)
+        }))
+    }
+
+    /// What the fix of `failure` is told when it is a host check's: the check,
+    /// its host, and that it may not reproduce here. `None` for any other
+    /// failed check, and on the check's host itself.
+    pub(super) fn host_failure_note(
+        &self,
+        ticket: TicketId,
+        failure: &CheckFailed,
+    ) -> Result<Option<String>, Halt> {
+        let events = self.events(ticket)?;
+        Ok(events.into_iter().find_map(|event| match event {
+            Event::HostCheckFailed {
+                job, check, host, ..
+            } if job == failure.job && host != self.host => Some(format!(
+                "## The failed check ran on another host\n\nIt is the host check `{check}`, run \
+                 on the host `{host}`, not the local check here, and the failure may not \
+                 reproduce on this host. Fix it from the output given with the failed check, and \
+                 do not spend your time trying to reproduce it."
+            )),
+            _ => None,
+        }))
+    }
+
     /// A host check that ended failed on `pushed`. One that did not run to
     /// a result parks `job_failed`. A failure reads as a failed local check:
-    /// `check.failed` is recorded with the ticket marked for the check's
-    /// host in one write, so the job that made the head runs again there,
-    /// where it reproduces, and the next pass takes the check's own local
-    /// run on that host as the proof. A host the ticket cannot be marked
-    /// for, or a head no job made, parks `ci_failed` with the last 20 lines
-    /// of the output.
+    /// `check.failed` is recorded, with `host_check.failed`. The first one of
+    /// this check sets no mark: the job that made the head fixes it on the
+    /// ticket's own host from the output. One after that fix, or of a ticket
+    /// already marked for the host, is recorded with the ticket marked for the
+    /// check's host in one write, so the fix runs there, where it reproduces.
+    /// A host the ticket cannot be marked for then parks `ci_failed` with the
+    /// last 20 lines of the output.
     fn host_check_failed(
         &self,
         ticket: &Ticket,
@@ -464,11 +520,14 @@ impl Conductor<'_> {
                 "" => "no exit recorded",
                 exit => exit,
             };
+            let refusal = super::checks::refusal_line(exit, &result.log)
+                .map(|line| format!("\n{line}"))
+                .unwrap_or_default();
             return Ok(Halt::Park(ParkReport {
                 step,
                 reason: ParkReason::JobFailed,
                 seen: format!(
-                    "the host check {name} on {host} did not run to a result on {short}: {exit}"
+                    "the host check {name} on {host} did not run to a result on {short}: {exit}{refusal}"
                 ),
                 logs: vec![result.log],
             }));
@@ -492,6 +551,19 @@ impl Conductor<'_> {
             running,
             log: result.log.clone(),
         };
+        let recorded = Event::HostCheckFailed {
+            job,
+            commit: pushed.clone(),
+            check: name.clone(),
+            host: host.clone(),
+        };
+        let marked = ticket.host_mark.as_deref() == Some(host.as_str());
+        if !marked && !self.fixed_since_failure(ticket.id, name, pushed)? {
+            let rows = [row(&failed)?, row(&recorded)?];
+            self.store.append_held_all(self.held(ticket.id), &rows)?;
+            return Ok(Halt::Superseded);
+        }
+        self.append(ticket.id, &recorded)?;
         let names = format!("the host check {name} failed on {host}");
         match self.mark_placed(ticket, host, &names, |refusal| {
             refusal.is_none().then(|| failed.clone())

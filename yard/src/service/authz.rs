@@ -19,10 +19,10 @@ use crate::types::TicketId;
 /// Why a request is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
-pub struct Refusal(pub String);
+pub(crate) struct Refusal(pub String);
 
 /// What the table needs from the store, read only for the rows that ask.
-pub trait Facts {
+pub(crate) trait Facts {
     /// The holder of the ticket's live claim.
     fn holder(&self, ticket: TicketId) -> Result<Option<String>, StoreError>;
     /// The reason of the park that is the ticket's last record.
@@ -145,7 +145,7 @@ fn who(actor: &Actor) -> Option<Who<'_>> {
 /// Whether `actor` may run `command`, by the table. `facts` is read only
 /// for the rows that depend on a claim or on the ticket's record; `config`
 /// gives each role its grants.
-pub fn authorize(
+pub(crate) fn authorize(
     actor: &Actor,
     command: &Command,
     facts: &dyn Facts,
@@ -1009,7 +1009,7 @@ pub fn authorize(
 /// none. Never `administration` or `statuses` write. `None` for an actor that
 /// gets none. Asked `read_only`, any actor that gets a token gets a lane's
 /// set, `contents` read, and `workflows` is refused.
-pub fn gh_token_permissions(
+pub(crate) fn gh_token_permissions(
     actor: &Actor,
     workflows: bool,
     read_only: bool,
@@ -1051,7 +1051,7 @@ fn holds_workflows(config: &Config, role: &str) -> bool {
 
 /// The holder of a claim `actor` takes with no `--holder`: a lane-host
 /// worker's is always `run@<host>` for its own host. Anyone else names one.
-pub fn claim_holder(actor: &Actor) -> Option<String> {
+pub(crate) fn claim_holder(actor: &Actor) -> Option<String> {
     match who(actor)? {
         Who::Worker(host) => Some(super::holder(host)),
         _ => None,
@@ -1060,7 +1060,7 @@ pub fn claim_holder(actor: &Actor) -> Option<String> {
 
 /// Whether `command` is `yard job end`: the one command a reviewer job's
 /// token permits, under every `enforce` value.
-pub fn ends_a_job(command: &Command) -> bool {
+pub(crate) fn ends_a_job(command: &Command) -> bool {
     matches!(
         command,
         Command::Job {
@@ -1071,31 +1071,31 @@ pub fn ends_a_job(command: &Command) -> bool {
 
 /// What a reviewer job's token is refused everything else with, after its
 /// name and "may not".
-pub const REVIEWER_ONLY: &str = "run anything but `yard job end` and `yard slot run`: a reviewer \
+pub(crate) const REVIEWER_ONLY: &str = "run anything but `yard job end` and `yard slot run`: a reviewer \
      job's token ends its own job and runs its builds only";
 
 /// Whether a reviewer job's token may send `command`: `job end`, or `slot
 /// run` and the take, claim and free it makes, each for its own job, which
 /// yardd checks (`docs/design/pipeline.md`, section 2).
-pub fn reviewer_may(command: &Command) -> bool {
+pub(crate) fn reviewer_may(command: &Command) -> bool {
     ends_a_job(command) || matches!(command, Command::Build(BuildCommand::Slot { .. }))
 }
 
 /// What a `--slot` helper job's token is refused everything else with,
 /// after its name and "may not".
-pub const HELPER_ONLY: &str = "write: a `--slot` helper job's token reads and runs its own \
+pub(crate) const HELPER_ONLY: &str = "write: a `--slot` helper job's token reads and runs its own \
      job's builds only, and its activation makes every write";
 
 /// What the owner token is refused everything else with, after its name and
 /// "may not".
-pub const OWNER_TOKEN_ONLY: &str = "run anything but `yard job run`, `job wait`, `job output` and `job kill` on \
+pub(crate) const OWNER_TOKEN_ONLY: &str = "run anything but `yard job run`, `job wait`, `job output` and `job kill` on \
      its own jobs, `token rotate` and a role's reads: the owner token holds no role authority";
 
 /// Whether the owner-held token may send `command`, under every `enforce`
 /// value (identities.md, section 1; D-1211-1): its own helper jobs, the
 /// rotate of itself, and the reads a role token has. Everything that
 /// writes, ticket and board alike, is a role's or the console's.
-pub fn owner_token_may(command: &Command) -> bool {
+pub(crate) fn owner_token_may(command: &Command) -> bool {
     use crate::cli::{LedgerCommand, PipelineCommand, SessionCommand};
     match command {
         Command::Job { command } => matches!(
@@ -1116,8 +1116,14 @@ pub fn owner_token_may(command: &Command) -> bool {
         ),
         Command::Pipeline { command } => !matches!(command, PipelineCommand::Check { .. }),
         Command::Events(_)
-        | Command::Status(StatusArgs { note: None, .. })
-        | Command::Card(_)
+        | Command::Status(StatusArgs {
+            note: None,
+            role: None,
+            ..
+        })
+        | Command::Card(crate::cli::CardArgs {
+            command: crate::cli::CardCommand::Check { .. },
+        })
         | Command::Waits(_)
         | Command::Stats { .. }
         | Command::Flake { .. }
@@ -1166,10 +1172,11 @@ pub fn owner_token_may(command: &Command) -> bool {
 
 /// What a job's or a worker's token is refused `yard work edit` with, after
 /// its name and "may not" (console-api.md, Channels).
-pub const CHANNEL_EDITORS: &str = "edit a channel: only the owner, or a role that opened it, may";
+pub(crate) const CHANNEL_EDITORS: &str =
+    "edit a channel: only the owner, or a role that opened it, may";
 
 /// Whether `command` is `yard work edit`.
-pub fn edits_a_channel(command: &Command) -> bool {
+pub(crate) fn edits_a_channel(command: &Command) -> bool {
     matches!(
         command,
         Command::Work {
@@ -1181,7 +1188,7 @@ pub fn edits_a_channel(command: &Command) -> bool {
 /// Whether `command` sets a ticket's priority: `ticket priority`, or
 /// `ticket new --priority`. A lane is refused it under every `enforce`
 /// value (`docs/design/order.md`, section 2).
-pub fn sets_priority(command: &Command) -> bool {
+pub(crate) fn sets_priority(command: &Command) -> bool {
     match command {
         Command::Ticket {
             command: TicketCommand::Priority(_),
@@ -1196,7 +1203,7 @@ pub fn sets_priority(command: &Command) -> bool {
 /// Whether `command` sets or clears a ticket's `fixes_main` mark: `ticket
 /// fixes-main`, or `ticket new --fixes-main`. A lane is refused it under
 /// every `enforce` value (`docs/design/order.md`, section 4).
-pub fn marks_fixes_main(command: &Command) -> bool {
+pub(crate) fn marks_fixes_main(command: &Command) -> bool {
     match command {
         Command::Ticket {
             command: TicketCommand::FixesMain(_),
@@ -1211,7 +1218,7 @@ pub fn marks_fixes_main(command: &Command) -> bool {
 /// Whether `command` files a ticket with a `host:` mark (`ticket new
 /// --host`). A lane is refused it under every `enforce` value, as it is
 /// `ticket mark` (`docs/design/identities.md`, section 3).
-pub fn sets_host_mark(command: &Command) -> bool {
+pub(crate) fn sets_host_mark(command: &Command) -> bool {
     matches!(
         command,
         Command::Ticket { command: TicketCommand::New(new) } if new.host.is_some()
@@ -1220,13 +1227,13 @@ pub fn sets_host_mark(command: &Command) -> bool {
 
 /// Whether `command` is a post to the lane: a note to the job doing a
 /// ticket's work (`docs/design/harness.md` section 2).
-pub fn notes_the_lane(command: &Command) -> bool {
+pub(crate) fn notes_the_lane(command: &Command) -> bool {
     matches!(command, Command::Post(PostArgs { to, ask, .. }) if to.iter().chain(ask).any(|to| to == crate::store::LANE))
 }
 
 /// Whether the design added `command`: its row holds under every `enforce`
 /// value. Every other command had a `warn` period.
-pub fn always_applied(command: &Command) -> bool {
+pub(crate) fn always_applied(command: &Command) -> bool {
     // `ticket new --host` is `ticket mark` at filing: its row holds under
     // every `enforce` value, for every caller the table refuses.
     if sets_host_mark(command) {

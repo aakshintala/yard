@@ -11,33 +11,33 @@ use super::picture::{self, WriteError, Written};
 use super::{Fetch, Method, NoAnswer, ReadError};
 
 /// At most this many files go on a post.
-pub const MOST: usize = 10;
+pub(crate) const MOST: usize = 10;
 
 /// A text file over this many bytes opens in the browser, not in the app: 1 MB, as
 /// `attach::size` counts it.
-pub const TEXT_MOST: u64 = 1_000_000;
+pub(crate) const TEXT_MOST: u64 = 1_000_000;
 
 /// A file on a post, as `posts[].files[]` lists it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct File {
-    pub id: u64,
-    pub name: String,
-    pub kind: String,
-    pub size: u64,
+pub(crate) struct File {
+    pub(crate) id: u64,
+    pub(crate) name: String,
+    pub(crate) kind: String,
+    pub(crate) size: u64,
     /// Only on an image.
     #[serde(default)]
-    pub width: Option<u32>,
+    pub(crate) width: Option<u32>,
     #[serde(default)]
-    pub height: Option<u32>,
+    pub(crate) height: Option<u32>,
     #[serde(default)]
-    pub removed: bool,
+    pub(crate) removed: bool,
     #[serde(default)]
-    pub missing: bool,
+    pub(crate) missing: bool,
 }
 
 impl File {
     /// Its width and height when it is an image drawn in the post.
-    pub fn image(&self) -> Option<(u32, u32)> {
+    pub(crate) fn image(&self) -> Option<(u32, u32)> {
         match (self.width, self.height) {
             (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
             _ => None,
@@ -45,18 +45,18 @@ impl File {
     }
 
     /// Whether the app opens it on a screen of its own (app.md, Files on a post in the app).
-    pub fn reads_in_app(&self) -> bool {
+    pub(crate) fn reads_in_app(&self) -> bool {
         matches!(self.kind.as_str(), "markdown" | "text" | "csv" | "json") && self.size <= TEXT_MOST
     }
 }
 
 /// The viewer's address for file `id`: a page from `yardd` the system's browser opens.
-pub fn viewer(origin: &str, id: u64) -> String {
+pub(crate) fn viewer(origin: &str, id: u64) -> String {
     format!("{origin}/files/{id}")
 }
 
 /// `GET <origin>/api/files/<id>`: the file's bytes, to a signed-in session.
-pub fn get(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<Vec<u8>, ReadError> {
+pub(crate) fn get(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<Vec<u8>, ReadError> {
     let answer = fetch
         .get_bytes(&format!("{origin}/api/files/{id}"))
         .map_err(|NoAnswer| ReadError::NoAnswer)?;
@@ -73,12 +73,12 @@ struct Text {
 
 /// `GET <origin>/api/files/<id>/text`: what a Markdown, plain text, CSV or JSON file says. It may
 /// be a megabyte, so it takes the slow limit.
-pub fn text(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<String, ReadError> {
+pub(crate) fn text(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<String, ReadError> {
     super::read_slow::<Text>(fetch, &format!("{origin}/api/files/{id}/text")).map(|t| t.text)
 }
 
 /// `name` as `X-Yard-File-Name` carries it: UTF-8, percent-encoded.
-pub fn encode(name: &str) -> String {
+pub(crate) fn encode(name: &str) -> String {
     name.bytes()
         .map(|b| match b {
             b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
@@ -105,7 +105,7 @@ struct Refused {
 /// `POST <origin>/api/files` with the file's bytes: the id it is stored under, to put on a
 /// post. `unnamed` says the owner gave it no name and `name` is the app's, as for a pasted image.
 /// `sent` is told how many bytes have gone so far.
-pub fn upload(
+pub(crate) fn upload(
     fetch: &dyn Fetch,
     origin: &str,
     name: &str,
@@ -138,7 +138,7 @@ pub fn upload(
 
 /// Why a file was not taken off its post.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RemoveError {
+pub(crate) enum RemoveError {
     /// The console answered 404: the file is already gone. Its reason, as the console gave it.
     Gone(String),
     /// Any other refusal, or no answer: the file stays.
@@ -148,7 +148,7 @@ pub enum RemoveError {
 /// `DELETE <origin>/api/files/<id>`: the owner removes the file from its post. The console
 /// answers `{"ok":true,"text":"<name> was removed"}`; the row stays, with `removed` set. A file
 /// removed elsewhere answers 404 `{"ok":false,"error":"missing","detail":"no file <id>"}`.
-pub fn remove(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<Written, RemoveError> {
+pub(crate) fn remove(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<Written, RemoveError> {
     let answer = fetch
         .send_with(
             Method::Delete,

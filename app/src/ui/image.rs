@@ -20,9 +20,9 @@
 //!
 //! The owner removes a file from a sent post from the post's menu (`remove.rs`).
 
-pub mod face;
-pub mod remove;
-pub mod thumb;
+pub(crate) mod face;
+pub(crate) mod remove;
+pub(crate) mod thumb;
 
 #[cfg(not(target_os = "linux"))]
 use super::icons::SHARE;
@@ -34,7 +34,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-pub mod share;
+pub(crate) mod share;
 
 use rune::{
     AppHandle, Color, Drag, El, Image as Picture, ImageCache, ImageError, ImageId, ImageLimits,
@@ -48,7 +48,7 @@ use super::{Device, Screen, State, attach, mark};
 use crate::client::files::{self, File};
 
 /// The tallest an image draws in a post.
-pub const TALL: f32 = 360.0;
+pub(crate) const TALL: f32 = 360.0;
 /// The longest side a tile in a post is decoded at: its width and [`TALL`] at three pixels to
 /// the point, which the screen shows no finer.
 const TILE_SIDE: u32 = 1200;
@@ -126,7 +126,7 @@ type Bytes = Arc<Mutex<Option<Arc<[u8]>>>>;
 
 /// Forgets every image, as a new state starts, and makes the cache that reads them, which wakes
 /// the window through `handle` as each lands. With no handle nothing is read.
-pub fn forget(handle: Option<&AppHandle<State>>) {
+pub(crate) fn forget(handle: Option<&AppHandle<State>>) {
     let cache = handle.map(|h| {
         let h = h.clone();
         // Each landing trims the tiles: an image still being read counts no bytes, so the budget
@@ -144,14 +144,14 @@ pub(super) fn with_cache<R>(f: impl FnOnce(&ImageCache) -> R) -> Option<R> {
 }
 
 /// Lets go of the full-size image, as its screen closes.
-pub fn drop_full() {
+pub(crate) fn drop_full() {
     FULL.with(|f| *f.borrow_mut() = None);
     face::drop_shown();
 }
 
 /// Lets go of the full-size image only when it is image `id` of `origin`: another image shown
 /// since, whose read is still in flight, keeps its handle.
-pub fn drop_full_of(origin: &str, id: u64) {
+pub(crate) fn drop_full_of(origin: &str, id: u64) {
     FULL.with(|f| {
         let mut f = f.borrow_mut();
         if matches!(&*f, Some((k, _, _)) if k.0 == origin && k.1 == id) {
@@ -218,36 +218,38 @@ fn pixels(origin: &str, id: u64) -> Option<rune::Pixels> {
 }
 
 /// Whether image `id` of `origin` is read and decoded for its post.
-pub fn loaded(origin: &str, id: u64) -> bool {
+#[cfg(test)]
+pub(crate) fn loaded(origin: &str, id: u64) -> bool {
     pixels(origin, id).is_some()
 }
 
 /// Whether image `id` of `origin` is read and decoded at full size.
-pub fn full_loaded(origin: &str, id: u64) -> bool {
+#[cfg(test)]
+pub(crate) fn full_loaded(origin: &str, id: u64) -> bool {
     full(origin, id).0.is_some()
 }
 
 /// Whether image `id` of `origin` is the full-size image held, read or not yet.
 #[cfg(test)]
-pub fn full_held(origin: &str, id: u64) -> bool {
+pub(crate) fn full_held(origin: &str, id: u64) -> bool {
     FULL.with(|f| matches!(&*f.borrow(), Some((k, _, _)) if k.0 == origin && k.1 == id))
 }
 
 /// Whether reading image `id` of `origin` at full size failed.
 #[cfg(test)]
-pub fn full_failed(origin: &str, id: u64) -> bool {
+pub(crate) fn full_failed(origin: &str, id: u64) -> bool {
     full(origin, id).1
 }
 
 /// Whether the tile of image `id` of `origin` has been asked for, read or not.
 #[cfg(test)]
-pub fn tile_asked(origin: &str, id: u64) -> bool {
+pub(crate) fn tile_asked(origin: &str, id: u64) -> bool {
     TILES.with(|t| t.borrow().get(&(origin.to_owned(), id)).is_some())
 }
 
 /// Whether reading the tile of image `id` of `origin` failed.
 #[cfg(test)]
-pub fn tile_failed(origin: &str, id: u64) -> bool {
+pub(crate) fn tile_failed(origin: &str, id: u64) -> bool {
     TILES.with(|t| {
         t.borrow()
             .get(&(origin.to_owned(), id))
@@ -257,7 +259,7 @@ pub fn tile_failed(origin: &str, id: u64) -> bool {
 
 /// How many tiles are held, and the bytes they have decoded.
 #[cfg(test)]
-pub fn held() -> (usize, usize) {
+pub(crate) fn held() -> (usize, usize) {
     TILES.with(|t| {
         let t = t.borrow();
         (
@@ -270,7 +272,7 @@ pub fn held() -> (usize, usize) {
 /// How many held tiles are still being read: each holds no bytes yet, and its landing queues a
 /// trim on a later update.
 #[cfg(test)]
-pub fn reading() -> usize {
+pub(crate) fn reading() -> usize {
     TILES.with(|t| {
         t.borrow()
             .held
@@ -282,7 +284,7 @@ pub fn reading() -> usize {
 
 /// The width and height the tile of image `id` of `origin` was decoded at.
 #[cfg(test)]
-pub fn tile_size(origin: &str, id: u64) -> Option<(u32, u32)> {
+pub(crate) fn tile_size(origin: &str, id: u64) -> Option<(u32, u32)> {
     TILES.with(|t| {
         let t = t.borrow();
         let image = t.get(&(origin.to_owned(), id))?;
@@ -292,7 +294,7 @@ pub fn tile_size(origin: &str, id: u64) -> Option<(u32, u32)> {
 
 /// The width and height the full-size image of `origin` and `id` was decoded at.
 #[cfg(test)]
-pub fn full_size(origin: &str, id: u64) -> Option<(u32, u32)> {
+pub(crate) fn full_size(origin: &str, id: u64) -> Option<(u32, u32)> {
     FULL.with(|f| {
         let f = f.borrow();
         let (k, image, _) = f.as_ref()?;
@@ -331,7 +333,7 @@ fn trim() {
 
 /// Reads and decodes image `id` of `origin` for its post, off the UI thread, once. A failed read
 /// is tried again when the image next nears the screen.
-pub fn want(st: &mut State, origin: &str, id: u64) {
+pub(crate) fn want(st: &mut State, origin: &str, id: u64) {
     let at = (origin.to_owned(), id);
     let failed = TILES.with(|t| {
         t.borrow()
@@ -351,7 +353,7 @@ pub fn want(st: &mut State, origin: &str, id: u64) {
 
 /// Reads and decodes image `id` of `origin` with every pixel it has, for its own screen. A
 /// failure is shown there, with Retry, which asks again.
-pub fn want_full(st: &mut State, origin: &str, id: u64) {
+pub(crate) fn want_full(st: &mut State, origin: &str, id: u64) {
     let at = (origin.to_owned(), id);
     // The one shown is held until the new one is asked for, so the same image is not read twice:
     // one read or being read for this image is kept as it is.
@@ -389,14 +391,14 @@ pub(super) fn full_bytes(origin: &str, id: u64) -> Option<Arc<[u8]>> {
 }
 
 /// An image at full size, on a screen of its own.
-pub struct Image {
-    pub origin: String,
-    pub id: u64,
-    pub name: String,
+pub(crate) struct Image {
+    pub(crate) origin: String,
+    pub(crate) id: u64,
+    pub(crate) name: String,
     /// The role's picture shown in place of a file; `id` is then 0.
-    pub face: Option<face::Face>,
+    pub(crate) face: Option<face::Face>,
     natural: [f32; 2],
-    pub zoom: StageZoom,
+    pub(crate) zoom: StageZoom,
     dismiss: Dismiss,
     /// When the fade that closes the viewer under Reduce Motion ends, on the frame clock.
     closing: Option<f64>,
@@ -561,7 +563,7 @@ fn drag(st: &mut State, d: &mut Drag, tx: &mut Tx, phone: bool, reduced: bool) {
 }
 
 /// Closes the viewer when its fade under Reduce Motion is over, and asks for a frame at the end.
-pub fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
+pub(crate) fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     let Some(img) = shown(st) else {
         return false;
     };
@@ -589,7 +591,7 @@ fn travel(d: &Drag, zoomed: bool) -> [f32; 2] {
 }
 
 /// Opens image `file` of `origin` at full size.
-pub fn open(st: &mut State, origin: String, file: &File) {
+pub(crate) fn open(st: &mut State, origin: String, file: &File) {
     let (w, h) = file.image().unwrap_or((1, 1));
     want_full(st, &origin, file.id);
     super::places::cover(st);
@@ -634,7 +636,7 @@ fn zoom(st: &mut State) -> &mut StageZoom {
         .unwrap_or(spare_zoom)
 }
 
-pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
     // Tall enough for Back at a large text size, which the kit grows with the text.
     let bar_h = BAR.max(k.text_size(24.0));
     let mut bar = row()
@@ -975,13 +977,13 @@ fn file_row(origin: &str, at: At, f: &File, k: &Kit) -> El {
 }
 
 /// Whether the post draws an image tile: its text then ends above a block that is not text.
-pub fn has_tile(list: &[File]) -> bool {
+pub(crate) fn has_tile(list: &[File]) -> bool {
     list.iter()
         .any(|f| f.image().is_some() && !f.removed && !f.missing)
 }
 
 /// The files on a post: its images in a wrapping row, then a row for each other file.
-pub fn on_post(origin: &str, at: At, list: &[File], k: &Kit) -> Option<El> {
+pub(crate) fn on_post(origin: &str, at: At, list: &[File], k: &Kit) -> Option<El> {
     if list.is_empty() {
         return None;
     }
