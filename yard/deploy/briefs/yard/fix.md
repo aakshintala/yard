@@ -44,6 +44,7 @@ Before you claim `fixed`, read the finding again and check the code at the line 
 
 - `environment` when the host or a tool stopped you and the change is not the cause (a command killed for memory, a full disk, a service that is down, a missing program). `details`: what failed, with the command and its last error line.
 - `denied` when a permission guard refused a command you need. Do not try another way to run it. Add `command` (the exact command), `cwd` (the directory it ran in) and `refused` (the refusal line, word for word).
+  Exception: a refused final format, lint or scan goes in `left_out` and the job ends as otherwise; a final lint refused in this job or an earlier one goes in `left_out` even when repairing a lint failure, because the local check runs it on the new head.
 - `flake`, only when this is a CI fix and its section below says when.
 - `other` for anything else, with `details` saying what stops you.
 
