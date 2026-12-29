@@ -163,32 +163,11 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
         "refs ticket state calls tickets::read, loading full ticket events"
     ),
     exception!(
-        "/api/rounds",
-        ClosedTickets,
-        Steps,
-        "t-2615",
-        "rounds statistics, including parks_since/unassisted/round_models, scan events by name/time"
-    ),
-    exception!(
-        "/api/rounds",
-        TicketEvents,
-        Steps,
-        "t-2615",
-        "rounds statistics, including parks_since/unassisted/round_models, scan events by name/time"
-    ),
-    exception!(
         "/api/reports",
         ClosedTickets,
         Steps,
         "t-2615",
         "report_figures reads filed dates, merge figures and parks_since across history"
-    ),
-    exception!(
-        "/api/reports",
-        TicketEvents,
-        Steps,
-        "t-2615",
-        "report_figures reads merge figures and parks_since across event history"
     ),
     exception!(
         "/api/reports",
@@ -199,31 +178,10 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
     ),
     exception!(
         "/api/roles/{name}/activations",
-        ClosedTickets,
-        Steps,
-        "t-2615",
-        "cost_days park-answer statistics scan unrelated unparked-event candidates"
-    ),
-    exception!(
-        "/api/roles/{name}/activations",
         EndedJobs,
         Steps,
         "t-2615",
         "cost_days standalone-helper aggregates scan non-helper jobs too"
-    ),
-    exception!(
-        "/api/system",
-        ClosedTickets,
-        Steps,
-        "t-2616",
-        "models queries in store/quota.rs scan events by name"
-    ),
-    exception!(
-        "/api/topics/{id}",
-        ClosedTickets,
-        Steps,
-        "t-2616",
-        "refs::of calls tickets_filed_from, joining tickets to activations"
     ),
 ];
 
