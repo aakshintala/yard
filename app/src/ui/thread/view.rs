@@ -310,8 +310,10 @@ pub(super) fn posts(
         }
         let grouped = !new_day
             && p.kind != "event"
+            // A post that names its model keeps its header.
+            && model_pick::written_by(p, t.nav.as_ref()).is_none()
             && last.is_some_and(|l| {
-                l.kind != "event" && l.sender == p.sender && p.at - l.at <= GROUP_MS
+                l.kind != "event" && l.sender == p.sender && l.model == p.model && p.at - l.at <= GROUP_MS
             });
         out = out.child(post(t, p, grouped, k, phone));
         last = Some(p);
@@ -402,6 +404,33 @@ fn top(thread: Option<&client::Thread>, k: &Kit, phone: bool) -> El {
     out
 }
 
+/// The reply box's model and effort picker, with the thread's picks. None while the box edits
+/// a post: the pick is the thread's, not the edit's.
+fn picker(t: &Thread, device: &Device, k: &Kit) -> Option<El> {
+    let Read::Ready(thread) = &t.read else {
+        return None;
+    };
+    if t.editing() {
+        return None;
+    }
+    let to = Target::Reply(t.id);
+    let picked = |pending: &Option<String>, kept: &Option<String>| {
+        pending.clone().or(kept.clone()).filter(|v| v != "auto")
+    };
+    model_pick::control(
+        to,
+        model_pick::offer_thread(thread, t.nav.as_ref()),
+        &Picked {
+            model: picked(&t.pending.model, &thread.model_pick),
+            effort: picked(&t.pending.effort, &thread.effort_pick),
+        },
+        device.picking == Some(to),
+        false,
+        device.phone,
+        k,
+    )
+}
+
 /// The reply box: two lines growing with its text, and Send. Return sends on a hardware keyboard and
 /// makes a new line on a touch one, where Send sends.
 fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
@@ -469,7 +498,8 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         false => !t.sending && !t.checking() && !empty,
     };
     if device.phone {
-        let parts = super::super::phone_box::reply(t, field, chips, ready);
+        let mut parts = super::super::phone_box::reply(t, field, chips, ready);
+        parts.picker = picker(t, device, k);
         return out.child(conversation::box_view(conversation::BoxParts::Phone(parts), device, k));
     }
     out = out.children(chips);
@@ -493,6 +523,7 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         send: button,
         sending: t.sending,
         attach: !editing,
+        picker: picker(t, device, k),
     };
     out.child(conversation::box_view(conversation::BoxParts::Mac(parts), device, k))
 }

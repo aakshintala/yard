@@ -120,6 +120,14 @@ pub(crate) struct CargoReport {
     pub(crate) repos: Vec<CargoRun>,
 }
 
+/// The reply to `tool`. `signed_in` is `None` when the tool has no way to
+/// ask, or its program is missing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolReport {
+    pub found: bool,
+    pub signed_in: Option<bool>,
+}
+
 /// `cargo --version` in one repo's clone: its exit status (`None` when it
 /// did not start or did not finish, with `output` saying why) and its
 /// output, stdout then stderr, trimmed.
@@ -490,6 +498,14 @@ pub enum Message {
     /// environment a check gets, so a repo's `rust-toolchain.toml` picks
     /// the toolchain. The reply carries a [`CargoReport`] (D-1067-1).
     Cargo { id: u64, repos: Vec<String> },
+    /// yardd's doctor, to a role's own runner: whether `harness`'s
+    /// `program` is on the runner's `path` and signed in, as the runner's
+    /// user. The reply carries a [`ToolReport`].
+    Tool {
+        id: u64,
+        harness: String,
+        program: String,
+    },
     /// Doctor asks the runner which build is running, not which is on disk.
     Build { id: u64 },
     /// Runner to the worker: a job ended. The worker sends yardd a
@@ -632,6 +648,7 @@ impl Message {
             | Message::Jobs { id }
             | Message::Repos { id }
             | Message::Cargo { id, .. }
+            | Message::Tool { id, .. }
             | Message::Build { id }
             | Message::ToolsTree { id, .. }
             | Message::Fail { id, .. }
@@ -668,6 +685,7 @@ impl Message {
             | Message::Jobs { id }
             | Message::Repos { id }
             | Message::Cargo { id, .. }
+            | Message::Tool { id, .. }
             | Message::Build { id }
             | Message::ToolsTree { id, .. }
             | Message::Fail { id, .. }

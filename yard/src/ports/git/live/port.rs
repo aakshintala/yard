@@ -101,6 +101,37 @@ impl LiveGit {
     }
 }
 
+impl LiveGit {
+    /// Whether `head` holds `commit` in its history, asked of `repo`'s clone:
+    /// no ticket or worktree is needed. A commit the clone lacks is fetched
+    /// by its own name.
+    pub(crate) fn clone_holds(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        head: &CommitSha,
+    ) -> Result<bool, PortError> {
+        for sha in [commit, head] {
+            if sha.0.is_empty() || !sha.0.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Ok(false);
+            }
+        }
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        {
+            // A fetch writes the shared clone: queue behind lanes.
+            let _clone = self.lock_clone(&relative)?;
+            for sha in [head, commit] {
+                let probe = format!("{}^{{commit}}", sha.0);
+                if self.run(&clone, &["cat-file", "-e", &probe])?.code != Some(0) {
+                    self.git(&clone, &["fetch", "--quiet", REMOTE, &sha.0])?;
+                }
+            }
+        }
+        self.contains(&clone, &commit.0, &head.0)
+    }
+}
+
 impl Git for LiveGit {
     fn park_bundle(
         &self,

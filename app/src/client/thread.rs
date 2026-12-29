@@ -241,6 +241,12 @@ pub(crate) struct Thread {
     /// On a stand-up's thread, what stands at its head (console-api.md, Stand-ups).
     #[serde(default)]
     pub(crate) standup: Option<Standup>,
+    /// The owner's model pick for the thread; `None` where the thread takes none.
+    #[serde(default)]
+    pub(crate) model_pick: Option<String>,
+    /// The owner's effort pick, likewise.
+    #[serde(default)]
+    pub(crate) effort_pick: Option<String>,
 }
 
 /// A role working on this thread or holding its newest owner post.
@@ -355,6 +361,9 @@ impl Thread {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub(crate) struct Post {
     pub(crate) id: u64,
+    /// The model that wrote a role's post, by its name; `None` where none is stored.
+    #[serde(default)]
+    pub(crate) model: Option<String>,
     /// Under a stand-up's row "What the roles wrote" (console-api.md, Stand-ups).
     #[serde(default)]
     pub(crate) folded: bool,

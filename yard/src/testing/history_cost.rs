@@ -206,13 +206,6 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
     ),
     exception!(
         "/api/roles/{name}/activations",
-        TicketEvents,
-        Steps,
-        "t-2615",
-        "cost_days park-answer statistics scan unrelated unparked-event candidates"
-    ),
-    exception!(
-        "/api/roles/{name}/activations",
         EndedJobs,
         Steps,
         "t-2615",
@@ -231,20 +224,6 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
         Steps,
         "t-2616",
         "refs::of calls tickets_filed_from, joining tickets to activations"
-    ),
-    exception!(
-        "/api/sessions/{run}/events",
-        SessionEvents,
-        Steps,
-        "t-2089",
-        "show_session_run loads the whole run before applying after"
-    ),
-    exception!(
-        "/api/sessions/{run}/events",
-        SessionEvents,
-        EventRows,
-        "t-2089",
-        "show_session_run loads the whole run before applying after"
     ),
 ];
 

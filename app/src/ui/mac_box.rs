@@ -199,6 +199,8 @@ pub(crate) struct Parts<'a> {
     pub(crate) sending: bool,
     /// Whether + is on: not while the box edits a post, whose files stay as they are.
     pub(crate) attach: bool,
+    /// The model and effort picker, just before Send.
+    pub(crate) picker: Option<El>,
 }
 
 /// The tallest the field grows, as a share of the window's height (app.md, The box on the Mac).
@@ -242,6 +244,7 @@ pub(crate) fn view(parts: Parts, device: &Device, k: &Kit) -> El {
         send,
         sending,
         attach,
+        picker,
     } = parts;
     let p = prefix(to);
     let mut out = col()
@@ -313,13 +316,20 @@ pub(crate) fn view(parts: Parts, device: &Device, k: &Kit) -> El {
                 .build(k)
                 .key(format!("{p}-at")),
         )
-        .child(el().grow(1.0))
-        // The glyphs' targets reach the padding, their glyphs `INSET` in; Send's square is
-        // filled, so it is held off the padding by as much.
+        // The picker and Send stay together at the right, on a line of their own when the box is
+        // too narrow for every control. The glyphs' targets reach the padding, their glyphs
+        // `INSET` in; Send's square is filled, so it is held off the padding by as much.
         .child(
-            el().pr(INSET - PAD)
-                .pb(INSET - PAD)
-                .child(send.radius(RADIUS - INSET)),
+            row()
+                .grow(1.0)
+                .justify_end()
+                .items_center()
+                .children(picker.map(|picker| el().pb(INSET - PAD).child(picker)))
+                .child(
+                    el().pr(INSET - PAD)
+                        .pb(INSET - PAD)
+                        .child(send.radius(RADIUS - INSET)),
+                ),
         );
     out.child(field).child(controls)
 }
