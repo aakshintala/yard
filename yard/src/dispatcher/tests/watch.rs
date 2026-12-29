@@ -9,6 +9,7 @@ use serde_json::json;
 use super::*;
 
 mod currency;
+mod merge_stall;
 
 /// A pass that takes its claim on the host it was placed on, as the
 /// conductor's does, then waits on another pass: a launched ticket keeps

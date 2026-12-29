@@ -107,7 +107,7 @@ pub(crate) struct Thread {
     /// clears an unread mark made before, and Mark read is offered only for a later one.
     opening_mark: u64,
     /// Mark unread was pressed on this screen, which is being left: it tells no read.
-    left: bool,
+    pub(super) left: bool,
     /// Where the posts' viewport was last laid out, and the content it was laid out with.
     scroll: Rc<Cell<(ScrollPos, u64)>>,
     pull_armed: bool,
@@ -285,6 +285,7 @@ pub(super) fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
     let open = st.nav.entries().to_vec();
     st.screens
         .iter_mut()
+        .rev()
         .filter(|(i, _)| open.contains(i))
         .find_map(|(_, s)| match s {
             Screen::Thread(t) if t.id == id => Some(t),
@@ -294,7 +295,11 @@ pub(super) fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
 
 /// [`find`] for the screen `uid` only.
 pub(super) fn find_uid(st: &mut State, id: u64, uid: u64) -> Option<&mut Thread> {
-    find(st, id).filter(|t| t.uid == uid)
+    let open = st.nav.entries().to_vec();
+    st.screens.iter_mut().filter(|(i, _)| open.contains(i)).find_map(|(_, s)| match s {
+        Screen::Thread(t) if t.id == id && t.uid == uid => Some(t),
+        _ => None,
+    })
 }
 
 /// Reconciles a kept screen with a reply that completed while it was off the stack.
@@ -972,14 +977,15 @@ fn mark_seen(st: &mut State, id: u64) {
     t.marking = Some(post);
     let work = move |fetch: &dyn crate::client::Fetch| client::seen(fetch, &origin, id, post, mark);
     let started = super::run(st, work, move |st, answer, _| {
-        let Some(t) = find_uid(st, id, uid) else {
-            return;
-        };
+        let open = find_uid(st, id, uid).is_some();
+        let t = if open { find_uid(st, id, uid) } else { super::places::kept_thread(st, id, uid) };
+        let Some(t) = t else { return };
         t.marking = None;
         if answer.is_ok() {
             t.marked = t.marked.max(post);
-            // The owner may have seen more while it was out.
-            mark_seen(st, id);
+            if open {
+                mark_seen(st, id);
+            }
         }
     });
     if !started && let Some(t) = find(st, id) {

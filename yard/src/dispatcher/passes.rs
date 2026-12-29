@@ -258,10 +258,12 @@ impl Dispatcher {
             let mut out: Vec<String> = Vec::new();
             let mut free = false;
             for entry in list {
-                let marked = entry
-                    .harness
-                    .as_ref()
-                    .is_some_and(|harness| ticket.not_harness.contains(harness));
+                let marked = self
+                    .config
+                    .harness_for(&entry.model)
+                    .is_some_and(|(harness, _)| {
+                        ticket.not_harness.iter().any(|mark| mark == harness)
+                    });
                 match (
                     marked,
                     quota.bar(&entry.provider(), entry.quota_key.as_deref()),
