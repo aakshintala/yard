@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use super::*;
+mod check_repair;
 mod ci_merge;
 mod diagnose;
 mod empty_surveyor;

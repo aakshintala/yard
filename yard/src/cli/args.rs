@@ -935,9 +935,17 @@ pub enum CommitmentCommand {
         /// UTC), in:<n>m, in:<n>h, in:<n>d (stored as at:...Z). With --repeat:
         /// ticket:*:new, ticket:*:closed, ticket:*:merged,
         /// ticket:*:parked[:<reason>], post:<kind> (not post:due),
-        /// every:<n>h or every:<n>d.
+        /// every:<n>h or every:<n>d. count:<n>, with --query, once or with
+        /// --repeat: waits for a number to reach n (registered and listed;
+        /// not checked yet).
         #[arg(long)]
         when: String,
+        /// For count:<n> only: one SELECT of one whole number (NULL is 0),
+        /// reading what `yard query` lets the role read, in at most 1
+        /// second. At most 10 open count: ones per role.
+        #[arg(long)]
+        #[serde(default)]
+        query: Option<String>,
         /// What to do when it fires, at most 400 bytes.
         #[arg(long)]
         then: String,
