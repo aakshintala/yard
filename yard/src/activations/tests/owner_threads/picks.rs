@@ -141,6 +141,67 @@ fn a_pick_changed_mid_run_makes_one_following_run_only_with_a_message() {
 }
 
 #[test]
+fn effort_and_combined_changes_mid_run_follow_once_only_when_messaged() {
+    for (model, effort, message, expected, resumed) in [
+        (None, "high", true, "claude-sonnet-t:high", true),
+        (Some("opus"), "high", true, "model-a:high", false),
+        (None, "high", false, "", false),
+    ] {
+        let mut h = threads();
+        role(&mut h).owner_threads = Some(toml::from_str(
+            "start = \"sonnet\"\nsonnet = { model = \"claude-sonnet-t\", effort = \"low\", family = \"anthropic\" }\n",
+        ).unwrap());
+        h.jobs.resumable();
+        let (root, first) = opened(&h);
+        if message {
+            h.store
+                .with_pick(model.map(str::to_string), Some(effort.into()), || {
+                    h.post(OWNER, ROLE, PostKind::Post, Some(root));
+                });
+            let [send] = h.store.pending_sends().unwrap().try_into().unwrap();
+            assert!(
+                crate::sends::as_sent(&h.config.jobs.briefs, &send.text)
+                    .contains("a following run takes this")
+            );
+            h.store.answer_send(send.id, harness::Sent::Sent).unwrap();
+        } else {
+            h.store.set_thread_pick(root, model, Some(effort)).unwrap();
+        }
+        settle(&h, first);
+        if message {
+            let [next] = h.tick().try_into().unwrap();
+            assert_eq!(h.row(next).model.as_deref(), Some(expected));
+            assert_eq!(h.row(next).resumed, resumed);
+            settle(&h, next);
+        }
+        assert!(h.tick().is_empty(), "{:?}", h.rows());
+    }
+}
+
+#[test]
+fn an_auto_model_effort_pick_survives_a_move_up() {
+    let mut h = threads();
+    role(&mut h).owner_threads = Some(toml::from_str(
+        "start = \"sonnet\"\nsonnet = { model = \"claude-sonnet-t\", effort = \"low\", family = \"anthropic\" }\n",
+    ).unwrap());
+    let root = h.store.with_pick(None, Some("high".into()), || {
+        h.post(OWNER, ROLE, PostKind::Post, None)
+    });
+    let first = started(&h, SONNET);
+    assert_eq!(h.row(first).model.as_deref(), Some("claude-sonnet-t:high"));
+    h.store.hand_up_activation(first, "A ruling.").unwrap();
+    end(&h, first);
+    let next = started(&h, NORMAL);
+    assert_eq!(h.row(next).model.as_deref(), Some("model-a:high"));
+    assert_eq!(
+        h.store.thread_pick(root).unwrap(),
+        ("auto".into(), "high".into())
+    );
+    assert_eq!(moves(&h).len(), 1);
+    settle(&h, next);
+}
+
+#[test]
 fn an_effort_change_keeps_the_conversation_and_a_model_change_does_not() {
     let mut h = threads();
     let entry = |model: &str| {
