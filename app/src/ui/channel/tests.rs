@@ -1445,6 +1445,28 @@ fn settled(st: &State) -> bool {
 }
 
 #[test]
+fn lost_answer_after_bare_forward_checks_general() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = eval_page(&fake);
+    rt.update(|st, _| {
+        open_bare(st, Place::Channel(topics::Channel::Work("identities".into()), "Identities".into()));
+        find(st).unwrap().draft.append("forwarded message");
+    });
+    until(&mut rt, ready);
+    fake.lose_writes(true);
+    let mut stored = started(500, "forwarded message", AFTER_THE_SEND);
+    stored["work"] = Value::Null;
+    let body = json!({"topics": [stored]}).to_string();
+    fake.after_write("POST /api/topics", "/api/topics?general=1&state=any&order=started", crate::fixtures::topics::page(&body, "general=1"));
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, settled);
+    let posts = sent(&fake);
+    assert_eq!(posts.len(), 1);
+    assert!(posts[0]["work"].is_null());
+    assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()), "stored General post was not found; Send again is offered");
+}
+
+#[test]
 fn lost_answer_for_picked_channel_checks_the_destination() {
     let fake = Arc::new(Fake::console());
     let mut rt = eval_page(&fake);
