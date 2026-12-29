@@ -2023,6 +2023,8 @@ The text decides, by its picks, in this order. `POST /api/topics` takes `work`, 
 | No channel and one tagged role | `to` is that role: a new thread, Direct with it |
 | General, or no channel, several tagged roles | The root is addressed to the first role named and the others are tagged, so each is subscribed and no other role gets it; the thread is in its channel and on no role's page. A role named twice counts once |
 
+The triage brief lists current channels, streams, roles and the triage instructions, finished channels from the last 30 days, and the owner's other open threads whose newest post by anyone is within 48 hours. The cutoff is fixed, not a setting. A line after the threads counts older open threads omitted and gives `yard search --kind post <words>` to search them; there is no line when none are omitted. If one-line entries still exceed the subject budget, the quietest threads are omitted first and included in that count, then the oldest finished channels are omitted with their own count. Current channels, streams, roles and instructions are never omitted; if these cannot fit the brief still fails. This replaces D-125-5's rule that no entry is omitted. No thread is changed, closed or hidden, and app lists and `yard read --open-topics` are unchanged.
+
 ### The Direct box
 
 A Direct thread is the owner and one role subscribed. A talk with several roles is a thread in a channel.
