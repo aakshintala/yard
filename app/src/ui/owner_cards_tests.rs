@@ -187,6 +187,35 @@ fn an_alert_card_carries_dismiss_in_its_header_and_sends_it_in_one_write() {
 }
 
 #[test]
+fn a_second_owner_post_a_minute_after_the_alert_shows_its_own_time_and_the_alert_keeps_dismiss() {
+    let fake = Arc::new(Fake::console());
+    let at = 1_796_209_800_000_i64;
+    serve(&fake, |t| {
+        t["posts"][0]["at"] = at.into();
+        t["posts"][0]["sender"] = "owner".into();
+        let mut second = t["posts"][0].clone();
+        second["id"] = 99.into();
+        second["sender"] = "owner".into();
+        second["kind"] = "reply".into();
+        second["at"] = (at + 60_000).into();
+        second["text"] = "A second owner post.".into();
+        second.as_object_mut().unwrap().remove("question");
+        t["posts"].as_array_mut().unwrap().push(second);
+    });
+    let rt = opened(&fake, TALL);
+    // The alert root keeps its Dismiss; the second post has a header of its own. Dismiss only
+    // ever sits on a thread's first post (`owner_cards::header`), so the second post has none.
+    assert!(has(&rt, "dismiss-60") && shows(&rt, "Dismiss"));
+    let name = crate::ui::home::name("owner");
+    assert_eq!(
+        texts(&rt).iter().filter(|t| **t == name).count(),
+        2,
+        "{:?}",
+        texts(&rt)
+    );
+}
+
+#[test]
 fn a_dismiss_the_console_refuses_says_so_in_the_header_until_the_next_tap() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, TALL);

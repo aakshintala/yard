@@ -5,14 +5,14 @@ thread-heading "Thread" 68 14 48 21 bg=#e0e0e0 ink=#202020
 thread-place "General" 124 14 48 20 bg=#e0e0e0 ink=#606060 label="General"
 thread-more "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 0 48 390 658 bg=#e0e0e0 ink=#202020
-thread-top "" 16 347 358 16 bg=#e0e0e0 ink=#e0e0e0
-- "Fri 2 Jan 1970" 159 378 73 12 bg=#e0e0e0 ink=#606060
-- "Reply" 39 418 29 12 bg=#e0e0e0 ink=#202020
-- "Flywheel" 54 406 56 20 bg=#e0e0e0 ink=#202020
-- "00:00" 116 410 31 12 bg=#e0e0e0 ink=#808080
-- "All is well." 54 428 320 22 bg=#e0e0e0 ink=#202020
-- "What the roles wrote · 2 posts" 28 463 185 20 bg=#e0e0e0 ink=#202020
-- "Reply" 39 511 29 12 bg=#e0e0e0 ink=#202020
+thread-top "" 16 353 358 16 bg=#e0e0e0 ink=#e0e0e0
+- "Fri 2 Jan 1970" 159 384 73 12 bg=#e0e0e0 ink=#606060
+- "Reply" 39 424 29 12 bg=#e0e0e0 ink=#202020
+- "Flywheel" 54 412 56 20 bg=#e0e0e0 ink=#202020
+- "00:00" 116 416 31 12 bg=#e0e0e0 ink=#808080
+- "All is well." 54 434 320 22 bg=#e0e0e0 ink=#202020
+- "What the roles wrote · 2 posts" 28 469 185 20 bg=#e0e0e0 ink=#202020
+- "Reply" 39 514 29 12 bg=#e0e0e0 ink=#202020
 - "Surveyor" 54 503 56 20 bg=#e0e0e0 ink=#202020
 - "00:00" 116 507 31 12 bg=#e0e0e0 ink=#808080
 - "The disk is full." 54 525 320 22 bg=#e0e0e0 ink=#202020

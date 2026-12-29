@@ -43,13 +43,14 @@ fn two_posts_by_one_role_a_minute_apart_each_show_their_name_and_time() {
         .collect();
     thread["posts"] = posts.into();
     fake.serve("/api/topics/10", thread.to_string());
-    let rt = opened(&fake, PHONE, 10);
+    let mut rt = opened(&fake, PHONE, 10);
     let name = crate::ui::home::name("surveyor");
     let names = texts(&rt).iter().filter(|t| **t == name).count();
     assert_eq!(names, 2, "each post shows its writer's name: {:?}", texts(&rt));
     for post in [at, at + 60_000] {
         assert!(texts(&rt).contains(&hm(post)), "each post shows its time: {:?}", texts(&rt));
     }
+    compare(&mut rt, "thread-two-posts");
 }
 
 /// Thread 10 with `posts` in place of its own, each `(id, sender, kind, text, at)`.
@@ -98,6 +99,33 @@ fn an_event_between_two_posts_by_one_writer_has_no_header_and_each_post_keeps_it
     assert_eq!(texts(&rt).iter().filter(|t| **t == name).count(), 2, "{:?}", texts(&rt));
     assert!(texts(&rt).contains(&"Something happened.".to_owned()), "{:?}", texts(&rt));
     assert!(!texts(&rt).contains(&hm(at + 60_000)), "an event shows no time: {:?}", texts(&rt));
+}
+
+/// The space from post `id`'s row top to its own writer's name: the padding above its header.
+/// The name is the nearest one at or below the row's top.
+fn header_space(rt: &Runtime<State>, name: &str, id: u64) -> f32 {
+    let row = rect(rt, &format!("post-{id}"));
+    let name_top = crate::ui_tests::on_screen(rt)
+        .into_iter()
+        .filter(|e| !e.exiting && e.text.as_deref() == Some(name) && e.rect[1] >= row[1] - 0.5)
+        .map(|e| e.rect[1])
+        .fold(f32::MAX, f32::min);
+    name_top - row[1]
+}
+
+#[test]
+fn a_post_after_an_event_at_the_start_of_a_day_keeps_the_first_post_space_and_later_posts_get_16() {
+    let at = 1_796_209_800_000_i64;
+    let name = crate::ui::home::name("surveyor");
+    // The event opens the day; the first ordinary post under the day line keeps 10 points.
+    let fake = thread_with(&[
+        (1, "yardd", "event", "Something happened.", at),
+        (2, "surveyor", "reply", "The first post after it.", at + 60_000),
+        (3, "surveyor", "reply", "A later post.", at + 120_000),
+    ]);
+    let rt = opened(&fake, PHONE, 10);
+    assert_eq!(header_space(&rt, &name, 2), 10.0, "{:?}", texts(&rt));
+    assert_eq!(header_space(&rt, &name, 3), 16.0, "{:?}", texts(&rt));
 }
 
 #[test]

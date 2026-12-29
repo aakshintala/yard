@@ -83,14 +83,14 @@ thread-more "" 902 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 - "Expand" 966 52 46 20 bg=#e0e0e0 ink=#202020
 thread-close "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Close"
 thread-posts "" 628 89 464 447 bg=#e0e0e0 ink=#202020
-thread-top "" 644 177 432 16 bg=#e0e0e0 ink=#e0e0e0
-- "Fri 2 Jan 1970" 824 208 73 12 bg=#e0e0e0 ink=#606060
-- "Reply" 667 248 29 12 bg=#e0e0e0 ink=#202020
-- "Flywheel" 682 236 56 20 bg=#e0e0e0 ink=#202020
-- "00:00" 744 240 31 12 bg=#e0e0e0 ink=#808080
-- "All is well." 682 258 394 22 bg=#e0e0e0 ink=#202020
-- "What the roles wrote · 2 posts" 656 293 185 20 bg=#e0e0e0 ink=#202020
-- "Reply" 667 341 29 12 bg=#e0e0e0 ink=#202020
+thread-top "" 644 183 432 16 bg=#e0e0e0 ink=#e0e0e0
+- "Fri 2 Jan 1970" 824 214 73 12 bg=#e0e0e0 ink=#606060
+- "Reply" 667 254 29 12 bg=#e0e0e0 ink=#202020
+- "Flywheel" 682 242 56 20 bg=#e0e0e0 ink=#202020
+- "00:00" 744 246 31 12 bg=#e0e0e0 ink=#808080
+- "All is well." 682 264 394 22 bg=#e0e0e0 ink=#202020
+- "What the roles wrote · 2 posts" 656 299 185 20 bg=#e0e0e0 ink=#202020
+- "Reply" 667 344 29 12 bg=#e0e0e0 ink=#202020
 - "Surveyor" 682 333 56 20 bg=#e0e0e0 ink=#202020
 - "00:00" 744 337 31 12 bg=#e0e0e0 ink=#808080
 - "The disk is full." 682 355 394 22 bg=#e0e0e0 ink=#202020

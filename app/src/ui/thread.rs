@@ -1776,8 +1776,15 @@ fn posts(
         Read::Ready(thread) => cards::folded(thread, shown),
         _ => HashSet::new(),
     };
+    // The day of the last post drawn with a header. An event has no header, so it does not make
+    // the next post's header the day's first: that post keeps the smaller space.
+    let mut headed: Option<i64> = None;
     for p in shown.iter().filter(|p| keep(p) && !folded.contains(&p.id)) {
         let new_day = above.replace(p.at).is_none_or(|at| day(at) != day(p.at));
+        let first = headed != Some(day(p.at));
+        if p.kind != "event" {
+            headed = Some(day(p.at));
+        }
         if new_day {
             out = out.child(
                 row()
@@ -1796,7 +1803,7 @@ fn posts(
                     .child(el().grow(1.0).h(1.0).fill(k.c.border_muted).a11y_hidden()),
             );
         }
-        out = out.child(post(t, p, new_day, k, phone));
+        out = out.child(post(t, p, first, k, phone));
     }
     out
 }
