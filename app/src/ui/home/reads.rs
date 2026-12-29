@@ -310,9 +310,8 @@ fn needs_landed(st: &mut State, got: Option<NeedsYou>) {
         home.early.needs = Some(got);
         return;
     };
-    match got {
-        Some(n) => lists.needs = Some(n),
-        None => {}
+    if let Some(n) = got {
+        lists.needs = Some(n);
     }
     super::super::recent::sync_inbox(st);
     land_needs(st);
