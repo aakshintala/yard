@@ -95,6 +95,41 @@ Two guards live in `delegate` or read what it sets. Yard carries both, so a job 
 
 A cost of copying: a fix made in `delegate` after a harness was copied does not reach the copy. Each harness's ticket compares the copy with `delegate`'s source of that day and lists what it took.
 
+### A job's environment
+
+A harness process starts from an empty environment and is given a named list
+(access-audit finding F12). `harness/src/env.rs` holds the lists, one per
+harness, and is the only place that does:
+
+| What | Names |
+| --- | --- |
+| System basics | `PATH`, `HOME`, `USER`, `SHELL`, `LANG`, `LC_*`, `TZ`, `TERM`, `TMPDIR`, `XDG_*` |
+| Set by yard | its `YARD_*` names (each one listed, no prefix), `DELEGATE_JOB_ID`, `DELEGATE_JOB_CHAIN`, `PYTHONDONTWRITEBYTECODE`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`, `GIT_ALLOW_PROTOCOL`, `GIT_TERMINAL_PROMPT`, `GIT_OPTIONAL_LOCKS`, and every name in `YARD_SET_ENV` |
+| Build settings | `RUSTC`, `RUSTFLAGS`, `RUSTDOCFLAGS`, `CC`, `CXX`, `SDKROOT`, `DEVELOPER_DIR`, `MACOSX_DEPLOYMENT_TARGET`; `CARGO_*`, `RUSTUP_*`, `RUSTC_*`, `RUST_*`, `SCCACHE_*`, `NEXTEST_*`, except a name holding `TOKEN`, `SECRET`, `PASSWORD` or `ACCESS_KEY` |
+| Proxy and certificates | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY` (and lower case), `SSL_CERT_FILE`, `SSL_CERT_DIR`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO` |
+| Claude Code sign-in | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR` |
+| Antigravity sign-in | `GEMINI_API_KEY` |
+| Grok Build sign-in | none: a file under `HOME`. `XAI_API_KEY` is never passed |
+
+`YARD_SET_ENV` is how the runner names what it set on the job's supervisor:
+git settings, the order's own variables, a repo's `check_env` entries and a
+tool's skills. The values a launch sets directly (`Spec::env`) always pass.
+`yard find` uses Claude Code's list, without `YARD_JOB` and
+`YARD_ACTIVATION`.
+
+Fiber is different: yard starts no process for a session, and the hub builds
+the session's environment and signs it in. Yard sends only the short list
+`FIBER_SESSION`, so there is no Fiber sign-in variable.
+
+The job's log names what was left out, never a value. `yard find` and the
+`--version` call start the same way and log nothing. Check jobs have their own rule and use
+none of this.
+
+**To add a name:** add it to the list in `harness/src/env.rs` it belongs to
+(`COMMON` for every process harness, a harness's `*_SIGN_IN` for one,
+`FIBER_SESSION` for Fiber) and to the table above. A name one repo's jobs need
+goes in that repo's `check_env` instead.
+
 ### What the layer gives the runner
 
 One interface for every harness. A harness is named in config and chosen by the model's entry.

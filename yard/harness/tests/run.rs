@@ -113,13 +113,23 @@ fn an_exited_harness_finishes_despite_a_noisy_descendant() {
 #[test]
 fn claude_does_not_inherit_unrelated_parent_environment() {
     const MARKER: &str = "YARD_TEST_PARENT_ONLY_2733";
+    // hermetic: set by this test for the child it starts
     if std::env::var_os(MARKER).is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "run::claude_does_not_inherit_unrelated_parent_environment", "--nocapture"])
+        let output = crate::hermetic::command(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "run::claude_does_not_inherit_unrelated_parent_environment",
+                "--nocapture",
+            ])
             .env(MARKER, "synthetic")
             .output()
             .unwrap();
-        assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         return;
     }
     let _serial = serial();
@@ -127,7 +137,8 @@ fn claude_does_not_inherit_unrelated_parent_environment() {
     std::fs::write(dir.join("1.stdout"), stream("clean-end")).unwrap();
     std::fs::write(dir.join("1.sh"), "printf '%s|%s' \"${YARD_TEST_PARENT_ONLY_2733:-}\" \"${ANTHROPIC_API_KEY:-}\" > \"$d/observed\"\n").unwrap();
     let mut s = spec(&dir);
-    s.env.push(("ANTHROPIC_API_KEY".into(), "synthetic-sign-in".into()));
+    s.env
+        .push(("ANTHROPIC_API_KEY".into(), "synthetic-sign-in".into()));
     harness::run(&s, &Handle::default(), &mut |_| {});
     let observed = std::fs::read_to_string(dir.join("observed")).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
@@ -588,4 +599,63 @@ fn an_activation_starts_stripped_with_its_fixed_part_in_the_system_prompt() {
     let argv = std::fs::read_to_string(dir.join("1.argv")).unwrap();
     assert!(!argv.contains("--disable-slash-commands"), "{argv}");
     assert!(!argv.contains("--append-system-prompt-file"), "{argv}");
+}
+
+#[test]
+fn each_process_harness_gets_its_sign_in_and_nothing_unlisted() {
+    let _guard = crate::serial();
+    const CHILD: &str = "YARD_TEST_ENV_CHILD";
+    const EXTRA: &str = "MADE_UP_EXTRA_2733";
+    // hermetic: set by this test for the child it starts
+    if std::env::var_os(CHILD).is_none() {
+        let out = crate::hermetic::command(std::env::current_exe().unwrap())
+            .args(["each_process_harness_gets_its_sign_in", "--nocapture"])
+            .env(CHILD, "1")
+            .env(EXTRA, "made-up-value")
+            .env("ANTHROPIC_API_KEY", "claude-sign-in")
+            .env("GEMINI_API_KEY", "agy-sign-in")
+            .env("XAI_API_KEY", "grok-api-key")
+            .env("CARGO_REGISTRY_TOKEN", "registry-token")
+            .env("YARD_SET_ENV", "SET_FOR_THIS_JOB")
+            .env("SET_FOR_THIS_JOB", "yes")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(log.contains(EXTRA), "{log}");
+        assert!(!log.contains("made-up-value"), "{log}");
+        return;
+    }
+    for (driver, sign_in) in [
+        (Driver::Claude, Some("ANTHROPIC_API_KEY=claude-sign-in")),
+        (Driver::Antigravity, Some("GEMINI_API_KEY=agy-sign-in")),
+        // Grok Build signs in from a file under HOME.
+        (Driver::Grok, None),
+    ] {
+        let dir = fake();
+        std::fs::write(
+            dir.join("fake-claude"),
+            "#!/bin/sh\nenv >> \"$(dirname \"$0\")/observed\"\ncat >/dev/null\n",
+        )
+        .unwrap();
+        let mut spec = spec(&dir);
+        spec.driver = driver;
+        harness::run(&spec, &Handle::default(), &mut |_| {});
+        let seen = std::fs::read_to_string(dir.join("observed")).unwrap();
+        let has = |line: &str| seen.lines().any(|seen| seen == line);
+        assert!(!seen.contains(EXTRA), "{driver:?}: unlisted name passed");
+        assert!(!seen.contains("CARGO_REGISTRY_TOKEN"), "{driver:?}");
+        assert!(!seen.contains("XAI_API_KEY"), "{driver:?}");
+        assert!(has("SET_FOR_THIS_JOB=yes"), "{driver:?}");
+        assert!(
+            seen.contains("\nHOME=") || seen.starts_with("HOME="),
+            "{driver:?}: no HOME"
+        );
+        for line in [
+            "ANTHROPIC_API_KEY=claude-sign-in",
+            "GEMINI_API_KEY=agy-sign-in",
+        ] {
+            assert_eq!(has(line), sign_in == Some(line), "{driver:?}: {line}");
+        }
+    }
 }

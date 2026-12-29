@@ -435,6 +435,15 @@ impl LiveJobRunner {
         }
         let skills = order.tools.as_ref().map_or(&[][..], |tools| &tools.skills);
         self.tools_env(&mut command, dir, skills);
+        // The harness starts from an empty environment: name what was set
+        // here, so it is passed on whatever it is called.
+        let set: Vec<_> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_some())
+            .filter_map(|(name, _)| name.to_str())
+            .collect();
+        let set = set.join(",");
+        command.env(harness::env::SET_BY_YARD, set);
         Ok(command)
     }
 

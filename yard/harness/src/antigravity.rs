@@ -309,8 +309,10 @@ pub(crate) fn attempt(
     clock: &dyn Clock,
     on: &mut dyn FnMut(&Event),
 ) -> Outcome {
+    let mut login = Command::new(&spec.program);
+    crate::env::log_dropped(&crate::env::clean(crate::Driver::Antigravity, &mut login));
     let login = handle.spawn(
-        Command::new(&spec.program)
+        login
             .args(["login", "--status"])
             .current_dir(&spec.cwd)
             .envs(spec.env.iter().map(|(k, v)| (k, v)))
@@ -372,8 +374,10 @@ pub(crate) fn attempt(
         };
     }
     let mut parser = Parser::new();
+    let mut command = Command::new(&spec.program);
+    crate::env::clean(crate::Driver::Antigravity, &mut command);
     let child = handle.spawn(
-        Command::new(&spec.program)
+        command
             .args(argv(
                 &spec.model,
                 spec.effort.as_deref(),

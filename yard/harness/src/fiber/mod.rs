@@ -194,27 +194,24 @@ fn socket_in(env: &[(String, String)]) -> Result<PathBuf, String> {
 /// The hub builds every session's environment itself and takes nothing else
 /// of the job's.
 fn session_env(spec: &Spec) -> Vec<String> {
-    [
-        "RUST_TEST_THREADS",
-        "TMPDIR",
-        "YARD_FIBER_SESSION",
-        "YARD_TOOLS",
-        "PATH",
-        "PYTHONDONTWRITEBYTECODE",
-        "YARD_URL",
-        "YARD_CONFIG",
-        "YARD_TOKEN_FILE",
-        "YARD_TOKEN",
-        "YARD_WORKTREE",
-        "YARD_SLOT_WAITS",
-    ]
-    .iter()
-    .filter_map(|name| spec.env.iter().rev().find(|(k, _)| k == name))
-    .map(|(k, v)| match k.as_str() {
-        "YARD_TOKEN" => format!("{k}="),
-        _ => format!("{k}={v}"),
-    })
-    .collect()
+    let mut left_out: Vec<String> = spec
+        .env
+        .iter()
+        .map(|(name, _)| name)
+        .filter(|name| !crate::env::FIBER_SESSION.contains(&name.as_str()))
+        .cloned()
+        .collect();
+    left_out.sort();
+    left_out.dedup();
+    crate::env::log_dropped(&left_out);
+    crate::env::FIBER_SESSION
+        .iter()
+        .filter_map(|name| spec.env.iter().rev().find(|(k, _)| k == name))
+        .map(|(k, v)| match k.as_str() {
+            "YARD_TOKEN" => format!("{k}="),
+            _ => format!("{k}={v}"),
+        })
+        .collect()
 }
 
 /// The steers of one attempt: each id with its text until the hub applies
