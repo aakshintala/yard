@@ -2010,6 +2010,36 @@ impl Git for LiveGit {
         self.delete_remote_ref(&clone, &relative, ticket, "closed", &closed_ref(ticket))
     }
 
+    fn check_saved(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        saved: &CommitSha,
+        branch: &str,
+    ) -> Result<(), PortError> {
+        let relative = repo_path(repo)?;
+        let own = self.located(&relative, ticket).branch;
+        if !self.keeps(repo, &own, saved)? {
+            return Ok(());
+        }
+        let reference = format!("refs/heads/{branch}");
+        let remote = self.git(
+            &self.clones.join(&relative),
+            &["ls-remote", "--heads", REMOTE, &reference],
+        )?;
+        if remote.split_whitespace().next() == Some(saved.0.as_str()) {
+            return Ok(());
+        }
+        // Read the clone, not a lane worktree (which may have been removed).
+        let worktree = Worktree {
+            path: self.clones.join(&relative),
+            branch: own,
+        };
+        let files =
+            self.workflow_files_at(&worktree, saved, Some(&format!("refs/heads/{branch}")))?;
+        super::super::saved_workflow_refusal(ticket, saved, branch, &files.files)
+    }
+
     fn push_saved(
         &self,
         repo: &str,
@@ -2017,15 +2047,13 @@ impl Git for LiveGit {
         saved: &CommitSha,
         branch: &str,
     ) -> Result<bool, PortError> {
+        self.check_saved(repo, ticket, saved, branch)?;
         let relative = repo_path(repo)?;
         let clone = self.clones.join(&relative);
         let _clone = self.lock_clone(&relative)?;
-        let wip = wip_ref(&self.located(&relative, ticket).branch);
-        // A clone does not bring the wip ref: fetch it by name.
-        self.git(
-            &clone,
-            &["fetch", "--quiet", REMOTE, &format!("+{wip}:{wip}")],
-        )?;
+        let own = self.located(&relative, ticket).branch;
+        let kept = self.keeps(repo, &own, saved)?;
+        let wip = wip_ref(&own);
         let reference = format!("refs/heads/{branch}");
         if !self
             .git(&clone, &["ls-remote", "--heads", REMOTE, &reference])?
@@ -2042,6 +2070,17 @@ impl Git for LiveGit {
                 ],
             )?;
             let tip = self.git(&clone, &["rev-parse", &format!("{tracking}^{{commit}}")])?;
+            // Only a remotely saved wip needs fetching. A kept save is
+            // already in this clone and its wip ref may be absent or stale.
+            if tip == saved.0 {
+                return Ok(false);
+            }
+            if !kept {
+                self.git(
+                    &clone,
+                    &["fetch", "--quiet", REMOTE, &format!("+{wip}:{wip}")],
+                )?;
+            }
             let saved_commit =
                 self.git(&clone, &["rev-parse", &format!("{}^{{commit}}", saved.0)])?;
             if tip == saved_commit {
@@ -2083,9 +2122,19 @@ impl Git for LiveGit {
                 self.git(&clone, &["push", "--quiet", &lease, REMOTE, &refspec])?;
                 return Ok(true);
             }
+        } else if !kept {
+            self.git(
+                &clone,
+                &["fetch", "--quiet", REMOTE, &format!("+{wip}:{wip}")],
+            )?;
         }
         // No `+`: a branch that moved on another path refuses the push.
-        let refspec = format!("{}:{reference}", saved.0);
+        let source = if kept {
+            kept_ref(&own)
+        } else {
+            saved.0.clone()
+        };
+        let refspec = format!("{source}:{reference}");
         self.git(&clone, &["push", "--quiet", REMOTE, &refspec])?;
         Ok(true)
     }
