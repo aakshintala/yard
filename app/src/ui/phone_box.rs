@@ -277,16 +277,9 @@ pub(crate) fn menu(st: &State, k: &Kit, layer: &mut Vec<El>) {
 
 /// A thread's reply box. `ready` is whether Send would send now. Send sends the reply only: a
 /// picked option is answered by its card's own Send answer.
-pub(crate) fn reply(
-    t: &Thread,
-    field: El,
-    chips: Option<El>,
-    ready: bool,
-    device: &Device,
-    k: &Kit,
-) -> El {
+pub(crate) fn reply(t: &Thread, field: El, chips: Option<El>, ready: bool) -> Parts {
     let editing = t.editing();
-    let parts = Parts {
+    Parts {
         to: Target::Reply(t.id),
         field,
         field_key: "reply",
@@ -300,8 +293,7 @@ pub(crate) fn reply(
         sending: t.sending,
         chips,
         editing,
-    };
-    view(parts, device, k)
+    }
 }
 
 /// The channel's new-thread box. A thread needs its first line, so files alone do not make
