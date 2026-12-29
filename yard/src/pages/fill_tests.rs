@@ -90,6 +90,29 @@ fn slow_and_overlarge_results_fail_alone() {
 }
 
 #[test]
+fn query_results_share_a_page_byte_budget() {
+    let (_dir, store) = disk();
+    let page = parse(br#"{"v":1,"title":"budget","queries":{"a":"SELECT printf('%0300000d',1) AS v","b":"SELECT printf('%0300000d',2) AS v","c":"SELECT 7 AS v","d":"SELECT printf('%0600000d',3) AS v"},"parts":[{"type":"stats","items":[{"label":"first","value":{"query":"a","column":"v"}}]},{"type":"stats","items":[{"label":"second","value":{"query":"b","column":"v"}}]},{"type":"stats","items":[{"label":"later","value":{"query":"c","column":"v"}}]},{"type":"stats","items":[{"label":"large","value":{"query":"d","column":"v"}}]}]}"#).unwrap();
+    let filled = fill(&page, &store);
+    assert_eq!(
+        filled["parts"][0]["items"][0]["value"]
+            .as_str()
+            .unwrap()
+            .len(),
+        300_000
+    );
+    for index in [1, 3] {
+        assert!(
+            filled["parts"][index]["error"]
+                .as_str()
+                .unwrap()
+                .contains("512 KiB")
+        );
+    }
+    assert_eq!(filled["parts"][2]["items"][0]["value"], 7);
+}
+
+#[test]
 fn line_chart_and_timeline_fill_from_columns() {
     let (_dir, store) = disk();
     let page = parse(br#"{"v":1,"title":"charts","queries":{"q":"SELECT 'Monday' AS label, 2 AS n, 'started' AS title"},"parts":[{"type":"line_chart","id":"line","from":{"query":"q","label":"label","series":[{"name":"Runs","column":"n"}]}},{"type":"timeline","from":{"query":"q","when":"label","title":"title"}}]}"#).unwrap();
