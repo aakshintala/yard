@@ -1230,7 +1230,10 @@ mod tests {
         fake.serve("/api/recent", page.to_string());
         let rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
         let width = rect(&rt, "recent-needs-you-14")[2];
-        assert!(width < 100.0, "needs you tag is {width} points wide, expected a compact label");
+        assert!(
+            width < 100.0,
+            "needs you tag is {width} points wide, expected a compact label"
+        );
     }
 
     #[test]
