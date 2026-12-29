@@ -69,6 +69,29 @@ impl Store {
         self.flake_ticket_where(test, Some(repo))
     }
 
+    /// Every ticket of `repo` filed for `test`, or titled as its flake.
+    pub(super) fn flake_tickets_in(
+        &self,
+        repo: &str,
+        test: &str,
+    ) -> Result<Vec<TicketId>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT t.id FROM events e
+             JOIN tickets t ON 't-' || t.id = json_extract(e.payload, '$.ticket')
+             WHERE e.name IN (?1, ?2) AND json_extract(e.payload, '$.test') = ?3
+               AND t.repo = ?4
+             UNION
+             SELECT id FROM tickets WHERE title = ?5 AND repo = ?4",
+        )?;
+        let title = format!("{FLAKY_TITLE}{test}");
+        let tickets = statement
+            .query_map(params![FILINGS[0], FILINGS[1], test, repo, title], |row| {
+                row.get(0).map(TicketId)
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(tickets)
+    }
+
     fn flake_ticket_where(
         &self,
         test: &str,

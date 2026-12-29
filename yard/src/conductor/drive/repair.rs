@@ -32,7 +32,8 @@ fn with_pending_diagnosis_test(brief: String, facts: &Facts) -> String {
          Run the required checks and tests, including this test when they select it. \
          If this test is the only failure apart from failures in code identical to main's, \
          commit the merge and end `done`, naming this test in `traps`. \
-         Any other failure still requires `blocked`. Do not change or weaken the test."
+         Any other failure still requires `blocked` unless it meets the unfinished-work exception in the merge brief. \
+         Do not change or weaken the test."
     )
 }
 
@@ -427,6 +428,19 @@ impl Conductor<'_> {
                     self.git.take_main(worktree, &generated_paths)?;
                 }
                 let brief = self.with_answered_park(ticket.id, facts, brief)?;
+                // The worktree is mid-merge, so git cannot tell the job what
+                // yard's check and review records say about the original head.
+                let checked = if facts.checked.as_ref() == Some(head) {
+                    "The pre-merge head passed yard's check."
+                } else {
+                    "The pre-merge head has not passed yard's check."
+                };
+                let reviewed = if facts.reviewed.is_empty() {
+                    "No reviews are recorded since the last review reset."
+                } else {
+                    "Reviews are recorded since the last review reset; do not use the unfinished-work exception."
+                };
+                let brief = format!("{brief}\n\n## The pre-merge branch\n\n{checked} {reviewed}");
                 let brief = with_pending_diagnosis_test(brief, facts);
                 let spec = JobSpec {
                     edit: false,
@@ -499,9 +513,10 @@ impl Conductor<'_> {
                 None => None,
             };
             Some(context.unwrap_or_else(|| "the repair job failed".to_string()))
-        } else if self.git.changed(worktree)? {
-            Some("the repair left uncommitted changes".to_string())
         } else {
+            // Read dirtiness now, but judge it only after validating the merge.
+            // Cleanup may remove unchanged yard-owned copies, never job edits.
+            let changed = self.git.changed(worktree)?;
             let mut commit = self.git.current_head(worktree)?;
             // A pass that stopped after yard's renumber commit and before
             // the record of it left that commit as the head: the job's own
@@ -523,6 +538,7 @@ impl Conductor<'_> {
                 _ => self.git.conflict_markers(worktree, &text)?,
             };
             match merged {
+                None if changed => Some("the repair left uncommitted changes".to_string()),
                 None => Some(format!(
                     "the repair made no merge commit: the head {commit} is not a merge commit \
                      of {head} and {main} or a later main, followed only by commits or \
@@ -532,6 +548,18 @@ impl Conductor<'_> {
                     "the repair left conflict markers in {}",
                     markers.join(", ")
                 )),
+                Some(_)
+                    if {
+                        if changed {
+                            self.git.set_aside_saved_copies(worktree)?;
+                            self.git.changed(worktree)?
+                        } else {
+                            false
+                        }
+                    } =>
+                {
+                    Some("the repair left uncommitted changes".to_string())
+                }
                 Some((merge, merged, multiple_merges)) => {
                     // Measured on the job's merge and its commits after it,
                     // before yard's renumber of the branch's migrations
