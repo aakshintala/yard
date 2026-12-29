@@ -209,12 +209,12 @@ impl Store {
             )?;
             let roles = &self.routing.alerts.host;
             let body = format!(
-                "Dispatch stopped: {node}:{model} on {host}. {count} {node} jobs in a row \
+                "Dispatch stopped: {node}:{model} on {shown}. {count} {node} jobs in a row \
                  failed there before any model turn, with the same error: {error}\n\n\
                  Tickets at that step wait (`dispatch_stopped`), hold no lane and may be \
                  placed on another host. Other steps and hosts run on. Fix the cause, then \
                  `yard host resume {host} {node}:{model}`.",
-                host = crate::config::shown_host(host)
+                shown = crate::config::shown_host(host)
             );
             let post = self.new_post(&NewPost {
                 sender: "yardd".to_string(),
@@ -444,6 +444,24 @@ mod tests {
         // What a stop shows is still the first line, cut short.
         assert_eq!(error_shown("\n first 12 line\nsecond"), "first # line");
         assert!(error_shown(&long("a")).len() <= ERROR_MAX);
+    }
+
+    /// The alert names the host as people see it; its command takes the key.
+    #[test]
+    fn a_stop_on_a_named_host_keeps_the_key_in_its_command() {
+        crate::config::name_for_test("stop-host", "roundhouse-7");
+        let (store, _) = store();
+        for n in 1..=2 {
+            store
+                .dispatch_failed("stop-host", "fix", "m", JobId(n), "error a", 2)
+                .unwrap();
+        }
+        let [alert] = alerts(&store).try_into().unwrap();
+        assert!(alert.contains("fix:m on roundhouse-7"), "{alert}");
+        assert!(
+            alert.contains("yard host resume stop-host fix:m"),
+            "{alert}"
+        );
     }
 
     /// A job is counted once, however often it is offered again.

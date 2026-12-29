@@ -10,17 +10,36 @@ use std::sync::RwLock;
 /// in hand (the store's posts, a refusal's `Display`).
 static NAMES: RwLock<BTreeMap<String, String>> = RwLock::new(BTreeMap::new());
 
-/// Take `hosts` as loaded: each one's name, or none.
-pub(super) fn load(hosts: &BTreeMap<String, super::Host>) {
+/// Take the names of `new`, the config now in force, in place of `old`'s: a
+/// host `new` no longer has loses its name. Only for a config that is in
+/// force: one that is merely parsed, as a refused reload's is, names nothing.
+pub(crate) fn publish(
+    old: Option<&BTreeMap<String, super::Host>>,
+    new: &BTreeMap<String, super::Host>,
+) {
     let mut names = NAMES
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    for (key, host) in hosts {
+    for key in old.into_iter().flat_map(BTreeMap::keys) {
+        if !new.contains_key(key) {
+            names.remove(key);
+        }
+    }
+    for (key, host) in new {
         match &host.display_name {
             Some(name) => names.insert(key.clone(), name.clone()),
             None => names.remove(key),
         };
     }
+}
+
+/// Name `key` for a test of text written where no config is in hand.
+#[cfg(test)]
+pub(crate) fn name_for_test(key: &str, name: &str) {
+    NAMES
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(key.to_string(), name.to_string());
 }
 
 /// A `host:<key>[:<limit>]` condition name with the host as people see it;

@@ -1241,6 +1241,7 @@ fn request_with_input(command: &Command, input: &mut dyn Read) -> Result<Request
 fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let config = Config::load(config_path(cli)?)?;
     set_command_zone(&config)?;
+    crate::config::publish_host_names(None, &config.hosts);
     let store = Store::open_configured(&config, Arc::new(SystemClock))?;
     let repo = live_repo(&cli.command, &store)?;
     // The ports read the config in force, as yardd's do: a `yard set` value

@@ -37,7 +37,9 @@ pub(crate) mod sweep;
 pub use console::*;
 pub use glob::Glob;
 pub use host_checks::HostCheck;
-pub(crate) use host_names::{shown_condition, shown_host};
+#[cfg(test)]
+pub(crate) use host_names::name_for_test;
+pub(crate) use host_names::{publish as publish_host_names, shown_condition, shown_host};
 pub use hosts::*;
 pub use limits::{DEFAULT_STUCK_MINUTES, Limits};
 pub use live::Live;

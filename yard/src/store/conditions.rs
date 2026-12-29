@@ -177,7 +177,8 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
         "host" => match what.rsplit_once(':') {
             Some((host, "harness")) => format!(
                 "{host} can run no harness entry of the step a ticket marked for it is at, \
-                 for {minutes} minutes; {tickets} tickets wait on it. Steps with no entry:"
+                 for {minutes} minutes; {tickets} tickets wait on it. Steps with no entry:",
+                host = crate::config::shown_host(host)
             ),
             Some((host, limit)) => format!(
                 "{host} has been past its {limit} floor for {minutes} minutes, \
@@ -186,7 +187,8 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
             ),
             None => format!(
                 "The worker for {what} has not been connected for {minutes} minutes; \
-                 {tickets} tickets wait on it."
+                 {tickets} tickets wait on it.",
+                what = crate::config::shown_host(what)
             ),
         },
         "merge-stall" => {
@@ -278,7 +280,10 @@ fn clearing_note(name: &str, minutes: i64) -> String {
                 "{host} is back within its {limit} floor: the wait",
                 host = crate::config::shown_host(host)
             ),
-            None => format!("The worker for {what} is connected again: its absence"),
+            None => format!(
+                "The worker for {what} is connected again: its absence",
+                what = crate::config::shown_host(what)
+            ),
         },
         "main" => format!("Main of {what} is green again: the red main"),
         "ci" => format!("The CI wait on {what}"),
@@ -1644,6 +1649,21 @@ mod tests {
         assert_eq!(note.body, "see [host]");
         // The clearing note names no host and closes the topic.
         assert!(store.condition_release("fit:review", a).unwrap());
+    }
+
+    #[test]
+    fn host_alerts_and_their_clearing_name_the_host_as_people_see_it() {
+        crate::config::name_for_test("alert-host", "roundhouse-8");
+        for name in ["host:alert-host", "host:alert-host:harness"] {
+            let alert = alert_body(name, 5, 1, None);
+            let cleared = clearing_note(name, 5);
+            // The `Wait <name>:` line keeps the condition's own name.
+            for text in [alert, cleared] {
+                let said = text.replace(name, "");
+                assert!(said.contains("roundhouse-8"), "{text}");
+                assert!(!said.contains("alert-host"), "{text}");
+            }
+        }
     }
 
     #[test]

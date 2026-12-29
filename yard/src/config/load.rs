@@ -1517,7 +1517,6 @@ impl Config {
             }
         }
         config.limits.check().map_err(serde::de::Error::custom)?;
-        super::host_names::load(&config.hosts);
         Ok(config)
     }
 
