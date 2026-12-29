@@ -611,6 +611,16 @@ pub enum Event {
         commit: CommitSha,
         tests: Vec<String>,
     },
+    /// A shared-failure history comparison failed on `commit`, or succeeded
+    /// after failures (`count` zero). `run` identifies the pass that recorded
+    /// it, so an intervening pass breaks the streak. Survives restarts until
+    /// unpark or success.
+    #[serde(rename = "ci.history_read")]
+    CiHistoryRead {
+        commit: CommitSha,
+        count: u32,
+        run: crate::types::RunId,
+    },
     /// The PR conflicted with main at the CI wait or the merge step, and
     /// merging main into the branch made `commit`, the new head.
     ///
@@ -1192,6 +1202,18 @@ pub enum Event {
     /// still counts.
     #[serde(rename = "host_check.completed")]
     HostCheckCompleted { step: Step, host: String },
+    /// The host check `check` on `host` failed on `commit`: written with the
+    /// `check.failed` of its job `job`, in one write. A first one sends the
+    /// fix to the ticket's own host; a later one of the same `check`, with a
+    /// build or fix job done in between, marks the ticket for `host`. An
+    /// unpark with a ruling starts the count again.
+    #[serde(rename = "host_check.failed")]
+    HostCheckFailed {
+        job: JobId,
+        commit: CommitSha,
+        check: String,
+        host: String,
+    },
     /// After merge or close, beside the worktree's removal: the ticket's
     /// worktrees on `host`, where one of the repo's `host_checks` ran for it,
     /// are gone, its `<ticket>-check` scratch checkout with them (repos.md

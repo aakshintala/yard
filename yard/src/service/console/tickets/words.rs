@@ -177,10 +177,12 @@ pub(crate) fn doing_of(
         Step::RerunCi => "rerunning failed CI jobs".to_string(),
         Step::MergeMain => "merging main into the branch".to_string(),
         Step::Review => "in review".to_string(),
-        Step::Fix => format!(
+        Step::Fix if !facts.open_findings.is_empty() => format!(
             "fixing {}",
             plural(facts.open_findings.len(), "review finding")
         ),
+        Step::Fix if facts.ci_failed_on(facts.head.as_ref()) => "fixing failed CI".to_string(),
+        Step::Fix => "fixing".to_string(),
         Step::Verify => format!("review round {}", facts.fixes),
         Step::Merge => "merging".to_string(),
         Step::AfterMerge => "closing".to_string(),
@@ -496,6 +498,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         | Event::CheckWorktreeRemoved { .. }
         | Event::HostCheckLost { .. }
         | Event::HostCheckCompleted { .. }
+        | Event::HostCheckFailed { .. }
         | Event::BranchDeleted { .. }
         | Event::CheckCompared { .. }
         | Event::CheckMergeRepairGranted { .. }
@@ -506,6 +509,85 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         | Event::MemberParked { .. }
         | Event::CheckSuperseded { .. }
         | Event::CiFailedSeen { .. }
+        | Event::CiHistoryRead { .. }
         | Event::Unknown => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::git::Worktree;
+    use crate::store::TicketKind;
+    use crate::types::CommitSha;
+
+    #[test]
+    fn fix_words_name_findings_or_fall_back_without_one() {
+        use crate::types::FindingId;
+
+        let shape = Shape::from(TicketKind::Task);
+        let mut facts = Facts::fold(&[
+            Event::Claimed {
+                holder: "lane".to_string(),
+                worktree: Worktree {
+                    path: "worktrees/t-1".into(),
+                    branch: "yard/t-1".to_string(),
+                },
+            },
+            Event::TicketPlaced {
+                after_job: None,
+                node: "fix".to_string(),
+                by: "coordinator".to_string(),
+                decision: "D-1-1".to_string(),
+            },
+        ]);
+        for (findings, expected) in [
+            (vec![FindingId(1), FindingId(2)], "fixing 2 review findings"),
+            (vec![FindingId(1)], "fixing 1 review finding"),
+            (vec![], "fixing"),
+        ] {
+            facts.open_findings = findings;
+            assert_eq!(doing_of(shape, &facts, &[]), expected);
+        }
+    }
+
+    #[test]
+    fn ci_repair_words_name_failed_ci() {
+        let head = CommitSha("c1".to_string());
+        let facts = Facts::fold(&[
+            Event::Claimed {
+                holder: "lane".to_string(),
+                worktree: Worktree {
+                    path: "worktrees/t-1".into(),
+                    branch: "yard/t-1".to_string(),
+                },
+            },
+            Event::TicketPlaced {
+                after_job: None,
+                node: "fix_ci".to_string(),
+                by: "coordinator".to_string(),
+                decision: "D-1-1".to_string(),
+            },
+            Event::Built {
+                job: crate::types::JobId(1),
+                commit: head.clone(),
+                node: None,
+            },
+            Event::CiFailed {
+                commit: head,
+                checks: vec!["check-1".to_string()],
+                rerun_failed: false,
+                new: vec![],
+                jobs: vec![],
+                build_failed: vec![],
+                tests: vec![],
+            },
+        ]);
+        let shape = Shape::from(TicketKind::Task);
+        assert_eq!(
+            place(shape, &facts, None).position,
+            Position::Run(Step::Fix)
+        );
+        assert_eq!(doing_of(shape, &facts, &[]), "fixing failed CI");
+    }
 }

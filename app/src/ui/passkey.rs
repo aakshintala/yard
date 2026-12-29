@@ -63,7 +63,7 @@ fn landed(screen: &mut Screen, answer: Result<String, WriteError>) {
     }
 }
 
-pub(crate) fn view(p: &Passkey, k: &Kit, back: bool, _device: &Device) -> El {
+pub(crate) fn view(p: &Passkey, k: &Kit, back: bool, device: &Device) -> El {
     let label = TextInput::new(&p.label).selection_color(crate::ui::theme::selection(k))
         .label("Name")
         .width(None)
@@ -109,9 +109,9 @@ pub(crate) fn view(p: &Passkey, k: &Kit, back: bool, _device: &Device) -> El {
         .w_full()
         .h_full()
         .child(settings::head("Passkey", back, k))
-        .child(body);
+        .child(super::settings::column(body, k, device));
     if let Some(l) = &p.line {
-        out = out.child(note(l.clone(), k).key("passkey-line"));
+        out = out.child(super::settings::column(note(l.clone(), k).w_full().key("passkey-line"), k, device));
     }
     out
 }

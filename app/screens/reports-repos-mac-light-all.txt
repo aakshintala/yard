@@ -44,7 +44,7 @@ system "" 300 36 792 676 bg=#e0e0e0 ink=#202020
 - "System" 316 52 61 21 bg=#e0e0e0 ink=#202020
 - "running" 385 52 47 20 bg=#e0e0e0 ink=#606060
 system-head "" 300 89 792 55 bg=#e0e0e0 ink=#202020
-- "Yard is running, with 6 things to watch." 338 97 738 21 bg=#e0e0e0 ink=#202020
+- "Yard is running, with 5 things to watch." 338 97 738 21 bg=#e0e0e0 ink=#202020
 - "yardd up 6 h 20 min" 335 127 104 12 bg=#e0e0e0 ink=#202020
 - "main green" 470 127 58 12 bg=#e0e0e0 ink=#202020
 - "backup 0 min ago" 559 127 93 12 bg=#e0e0e0 ink=#202020

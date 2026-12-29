@@ -37,11 +37,17 @@ pub(crate) struct System {
     pub(crate) version: Option<String>,
     #[serde(default)]
     pub(crate) launching: Option<Launching>,
+    /// Set while the dispatcher counts as stalled and yard is not paused.
+    #[serde(default)]
+    pub(crate) stalled: Option<Stalled>,
     /// Jobs running longer than `console.stuck_minutes`.
     #[serde(default)]
     pub(crate) stuck: u32,
     #[serde(default)]
     pub(crate) waiting: Vec<Waiting>,
+    /// Unplaced tickets ready for any lane, counted once across machines.
+    #[serde(default)]
+    pub(crate) ready_any_lane: usize,
     #[serde(default)]
     pub(crate) conditions: Vec<Condition>,
     #[serde(default)]
@@ -60,6 +66,16 @@ pub(crate) struct System {
     pub(crate) silent: Vec<Silent>,
     #[serde(default)]
     pub(crate) start_command: Option<String>,
+}
+
+/// No check for work has finished within yard's limit.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct Stalled {
+    /// When the last one finished, or `yardd` started.
+    pub(crate) since: i64,
+    /// The step of the one running now; none when none runs.
+    #[serde(default)]
+    pub(crate) step: Option<String>,
 }
 
 /// Whether yard starts new work, and who paused it.

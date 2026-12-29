@@ -705,6 +705,125 @@ fn a_merge_held_ticket_is_not_a_stall() {
     assert!(watched.open().contains(&format!("stall:{id}")));
 }
 
+/// A connected host with no job capacity must not stall its queued ticket.
+#[test]
+fn a_full_connected_host_does_not_stall_its_lane_wait() {
+    use crate::store::{Reason, Waiting};
+    let (mut watched, _dir) = Watched::new("watch-full-host-lane-wait");
+    let id = green(&mut watched);
+    let host = watched
+        .dispatcher
+        .config
+        .hosts
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    assert!(crate::dispatcher::hosts::connected(
+        &watched.dispatcher.config,
+        &watched.dispatcher.shared,
+        &host,
+    ));
+    watched.store.set_job_cap(&host, 1).unwrap();
+    let ask = crate::service::gate::JobAsk {
+        ticket: None,
+        repo: "other".to_string(),
+        fix: false,
+    };
+    watched
+        .dispatcher
+        .shared
+        .slots(&host)
+        .reserve_job("held", None, ask);
+    assert_eq!(watched.dispatcher.shared.slots(&host).jobs_in_use(), 1);
+    assert!(
+        !crate::dispatcher::hosts::running_jobs(
+            &watched.dispatcher.config,
+            &watched.dispatcher.shared,
+        )
+        .contains(&id)
+    );
+    watched
+        .store
+        .wait_set(id, &Waiting::new(Reason::LaneCap).on(host.clone()))
+        .unwrap();
+    let waits = watched.store.open_waits().unwrap();
+    assert!(waits.iter().any(|wait| wait.ticket == id
+        && wait.reason == "lane_cap"
+        && wait.host.as_deref() == Some(&host)));
+    watch_after(&mut watched, 46);
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+}
+
+/// t-2774: a lane wait on a host that is not connected is no lane wait of a
+/// full host, so the ticket stalls as before.
+#[test]
+fn a_lane_wait_on_a_disconnected_host_still_stalls() {
+    use crate::store::{Reason, Waiting};
+    let dir = TempDir::new("disp", "watch-disconnected-lane-wait");
+    let mut config = crate::config::testing::parse(
+        &crate::config::testing::team_alerts(&crate::config::testing::full("yard.db")),
+        dir.path(),
+    )
+    .unwrap();
+    let host = config.hosts.keys().next().unwrap().clone();
+    config.hosts.get_mut(&host).unwrap().worker_token = Some(std::path::PathBuf::from("token"));
+    let mut watched = Watched::with(config, "watch-disconnected-lane-wait");
+    let id = green(&mut watched);
+    assert!(!crate::dispatcher::hosts::connected(
+        &watched.dispatcher.config,
+        &watched.dispatcher.shared,
+        &host,
+    ));
+    watched
+        .store
+        .wait_set(id, &Waiting::new(Reason::LaneCap).on(host.clone()))
+        .unwrap();
+    watch_after(&mut watched, 46);
+    assert!(watched.open().contains(&format!("stall:{id}")));
+}
+
+/// t-2774: a lane wait on a full connected host is not a stall; once a lane
+/// frees, the window counts from then, so a ticket not picked up is stalled.
+#[test]
+fn a_lane_wait_stalls_once_a_freed_lane_has_been_idle_the_window() {
+    use crate::store::{Reason, Waiting};
+    let (mut watched, _dir) = Watched::new("watch-freed-lane-wait");
+    let id = green(&mut watched);
+    let host = watched
+        .dispatcher
+        .config
+        .hosts
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    watched.store.set_job_cap(&host, 1).unwrap();
+    let ask = crate::service::gate::JobAsk {
+        ticket: None,
+        repo: "other".to_string(),
+        fix: false,
+    };
+    watched
+        .dispatcher
+        .shared
+        .slots(&host)
+        .reserve_job("held", None, ask);
+    watched
+        .store
+        .wait_set(id, &Waiting::new(Reason::LaneCap).on(host.clone()))
+        .unwrap();
+    watch_after(&mut watched, 46);
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+    watched.dispatcher.shared.slots(&host).free_key("held");
+    // The pass that sees the lane free starts its window.
+    watch_after(&mut watched, 0);
+    watch_after(&mut watched, 44);
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+    watch_after(&mut watched, 2);
+    assert!(watched.open().contains(&format!("stall:{id}")));
+}
+
 /// t-1383: an overlap wait stays open while the ticket's stored wait is
 /// `lane_cap`, its host full: still no stall.
 #[test]
