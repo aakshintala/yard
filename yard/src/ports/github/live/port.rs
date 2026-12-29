@@ -1358,6 +1358,83 @@ impl GitHub for LiveGitHub {
             .collect()
     }
 
+    fn releases(&self, repo: &str) -> Result<Vec<super::super::Release>, PortError> {
+        #[derive(Deserialize)]
+        struct Listed {
+            tag_name: String,
+            draft: bool,
+            prerelease: bool,
+            published_at: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Tag {
+            name: String,
+            commit: Tagged,
+        }
+        #[derive(Deserialize)]
+        struct Tagged {
+            sha: String,
+        }
+        let listed = self.every_page(
+            repo,
+            "/repos/{owner}/{repo}/releases",
+            &format!("/repos/{repo}/releases"),
+            "list the releases",
+            |page: Vec<Listed>| page,
+        )?;
+        if listed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tags = self.every_page(
+            repo,
+            "/repos/{owner}/{repo}/tags",
+            &format!("/repos/{repo}/tags"),
+            "list the tags",
+            |page: Vec<Tag>| page,
+        )?;
+        let tags: std::collections::HashMap<String, String> = tags
+            .into_iter()
+            .map(|tag| (tag.name, tag.commit.sha))
+            .collect();
+        // A release whose tag was deleted holds no commit: it is left out.
+        let releases = listed.into_iter().filter(|release| !release.draft);
+        Ok(releases
+            .filter_map(|release| {
+                let at = release.published_at.as_deref();
+                Some(super::super::Release {
+                    published_at: at.and_then(crate::store::parse_stamp),
+                    sha: tags.get(&release.tag_name)?.clone(),
+                    tag: release.tag_name,
+                    prerelease: release.prerelease,
+                })
+            })
+            .collect())
+    }
+
+    fn commit_contains(&self, repo: &str, head: &str, commit: &str) -> Result<bool, PortError> {
+        #[derive(Deserialize)]
+        struct Compared {
+            status: String,
+        }
+        let what = format!("compare {commit} with {head}");
+        let compared: Compared = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/compare/{basehead}",
+                &format!(
+                    "/repos/{repo}/compare/{}...{}?per_page=1",
+                    path_part(commit),
+                    path_part(head)
+                ),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        Ok(matches!(compared.status.as_str(), "ahead" | "identical"))
+    }
+
     fn workflow_run(
         &self,
         repo: &str,

@@ -116,7 +116,7 @@ fn ticket_label_choices_are_backfilled_from_existing_repos_and_closed_tickets() 
     let conn = Connection::open_in_memory().unwrap();
     let index = MIGRATIONS
         .iter()
-        .position(|(name, _)| *name == "202612291305_ticket_edit_reads")
+        .position(|(name, _)| *name == "202612291306_ticket_edit_reads")
         .unwrap();
     assert_eq!(MIGRATIONS[index - 1].0, "202612291200_count_commitments");
     for (_, sql) in &MIGRATIONS[..index] {

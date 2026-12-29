@@ -269,6 +269,7 @@ fn a_two_hour_build_slot_wait_goes_on_over_the_lane_cap() {
         host.lanes = 2;
         host.builds = 1;
     });
+    queue_a_build(&rig, &rig.to.clone());
     rig.store
         .set_caps(
             &rig.from,
@@ -363,6 +364,7 @@ fn a_slot_wait_before_two_hours_and_one_at_capacity_wait_for_a_lane() {
     );
 
     let mut full = slot_wait_rig("old-slot-capacity", 1);
+    queue_a_build(&full, &full.to.clone());
     let id = start_slot_wait(&full);
     full.advance(7200);
     full.filler(&full.from);
@@ -377,6 +379,7 @@ fn a_slot_wait_before_two_hours_and_one_at_capacity_wait_for_a_lane() {
 #[test]
 fn a_repeated_slot_timeout_keeps_the_first_ask_age() {
     let mut rig = slot_wait_rig("old-slot-retry", 2);
+    queue_a_build(&rig, &rig.to.clone());
     let id = start_slot_wait(&rig);
     let slots = rig.shared.slots(&rig.from);
     slots.reserve("busy-a", None);
@@ -411,6 +414,7 @@ fn the_longest_slot_wait_gets_the_one_over_cap_place() {
         repo.share_milestones = vec!["app".to_string()];
         repo.share_percent = 25;
     });
+    queue_a_build(&rig, &rig.to.clone());
     let oldest = start_slot_wait_with_lease(&rig, Duration::from_secs(7200));
     rig.store
         .set_priority(oldest, crate::types::Priority::Low, "chief", None)
@@ -447,6 +451,7 @@ fn the_longest_slot_wait_gets_the_one_over_cap_place() {
 #[test]
 fn urgent_waiter_precedes_old_waiter_and_shares_its_one_over_cap_place() {
     let mut rig = slot_wait_rig("old-slot-urgent", 3);
+    queue_a_build(&rig, &rig.to.clone());
     let old = start_slot_wait(&rig);
     rig.advance(7200);
     rig.filler(&rig.from);
@@ -1558,4 +1563,196 @@ fn moves_stop_when_the_target_job_slots_are_taken() {
         .count();
     assert_eq!(moved, 1, "one job slot, one move");
     assert_eq!(rig.moves(first).len(), 1, "the one that waited longest");
+}
+
+/// One build waits behind the one slot of `host`.
+fn queue_a_build(rig: &Rig, host: &str) {
+    let slots = rig.shared.slots(host);
+    slots.set_cap(1);
+    slots.reserve("busy", None);
+    let need = crate::service::gate::Need {
+        ticket: Some(TicketId(99)),
+        ..Default::default()
+    };
+    assert!(slots.take("queued", Duration::ZERO, &need).is_err());
+}
+
+/// t-2804: two hours of slot wait move an unmarked ticket to the shorter
+/// queue with its age, and it does not move back inside two hours.
+#[test]
+fn a_two_hour_slot_wait_moves_once_in_two_hours() {
+    let mut rig = slot_wait_rig("slot-move", 1);
+    let id = start_slot_wait(&rig);
+    rig.advance(7200);
+    rig.tick();
+    let moves = rig.moves(id);
+    assert_eq!(moves.len(), 1, "{moves:?}");
+    assert_eq!(moves[0]["why"], "slot_wait");
+    assert_eq!(rig.ran_on(id), [rig.to.clone()]);
+    let age = |host: &str| rig.shared.slots(host).ticket_wait_age(id);
+    assert!(age(&rig.to).unwrap() >= Duration::from_secs(7200));
+    assert_eq!(age(&rig.from), None);
+    let since = rig.store.slot_wait(id).unwrap().unwrap().since_ms;
+    assert_eq!(since, Some(rig.store.now().0 - 7_200_000));
+
+    // Its new host's queue is now the longer one.
+    queue_a_build(&rig, &rig.to.clone());
+    rig.advance(7140);
+    rig.tick();
+    assert_eq!(rig.moves(id).len(), 1);
+    rig.advance(60);
+    rig.tick();
+    assert_eq!(rig.moves(id).len(), 2);
+}
+
+/// Queues rank by builds waiting per slot: 3 on 5 slots is shorter than 2
+/// on 1, though more builds wait there.
+#[test]
+fn a_slot_wait_moves_to_more_waiters_on_far_more_slots() {
+    let mut rig = slot_wait_rig_with("slot-per-slot", 1, |config| {
+        config.hosts.get_mut("fit-host").unwrap().builds = 5;
+    });
+    let id = start_slot_wait(&rig);
+    for (host, builds, waiters) in [(rig.from.clone(), 1, 90..91), (rig.to.clone(), 5, 92..95)] {
+        let caps = crate::store::Caps { lanes: 1, builds };
+        rig.store.set_caps(&host, caps).unwrap();
+        let slots = rig.shared.slots(&host);
+        slots.set_cap(1);
+        slots.reserve("busy", None);
+        for waiter in waiters {
+            let need = crate::service::gate::Need {
+                ticket: Some(TicketId(waiter)),
+                ..Default::default()
+            };
+            let key = format!("queued-{waiter}");
+            assert!(slots.take(&key, Duration::ZERO, &need).is_err());
+        }
+        // The queue divides by the host's build cap.
+        slots.set_cap(builds);
+    }
+    rig.advance(7200);
+    rig.tick();
+    assert_eq!(rig.moves(id).len(), 1);
+}
+
+/// A restart forgets the places; the next tick gives a moved ticket's back
+/// with the age it carried, before it asks again.
+#[test]
+fn a_moved_slot_wait_keeps_its_place_across_a_restart() {
+    let mut rig = slot_wait_rig("slot-move-restart", 1);
+    let id = start_slot_wait(&rig);
+    rig.advance(7200);
+    rig.tick();
+    assert_eq!(rig.moves(id).len(), 1);
+    rig.restart();
+    rig.shared.slots(&rig.to).set_clock(rig.clock.clone());
+    rig.advance(60);
+    rig.tick();
+    let age = rig.shared.slots(&rig.to).ticket_wait_age(id);
+    assert_eq!(age, Some(Duration::from_secs(7260)));
+}
+
+#[test]
+fn a_slot_wait_stays_when_marked_or_with_no_shorter_queue() {
+    let mut marked = slot_wait_rig("slot-marked", 1);
+    let id = start_slot_wait(&marked);
+    let from = marked.from.clone();
+    marked
+        .store
+        .set_host_mark(id, Some(&from), "surveyor")
+        .unwrap();
+    marked.advance(7200);
+    marked.tick();
+    assert!(marked.moves(id).is_empty());
+
+    let mut busy = slot_wait_rig("slot-no-better", 1);
+    let id = start_slot_wait(&busy);
+    queue_a_build(&busy, &busy.to.clone());
+    busy.advance(7200);
+    busy.tick();
+    assert!(busy.moves(id).is_empty());
+}
+
+#[test]
+fn an_unsaved_slot_wait_stays_and_says_so() {
+    let mut rig = slot_wait_rig("slot-no-save", 1);
+    let id = start_slot_wait(&rig);
+    let run = rig.store.start_run(id, &rig.from).unwrap();
+    let job = rig.store.new_job(run, id, JobKind::Build).unwrap();
+    rig.store
+        .finish_job(job.id, JobState::Succeeded, "log", None)
+        .unwrap();
+    rig.store.end_run(run, "done").unwrap();
+    // Its pass is not due again, and the row it left stays.
+    let due = rig.clock.monotonic() + Duration::from_secs(8000);
+    rig.shared.lock().not_before.insert(id, due);
+    rig.tick();
+    let waiting = crate::store::Waiting::new(crate::store::Reason::BuildSlot).on(&rig.from);
+    assert!(rig.store.wait_set(id, &waiting).unwrap());
+    rig.advance(7200);
+    rig.tick();
+    assert!(rig.moves(id).is_empty());
+    let open = rig.store.open_wait(id).unwrap().expect("still waiting");
+    assert_eq!(
+        open.detail.as_deref(),
+        Some("not moved: no save after the last job")
+    );
+}
+
+#[test]
+fn first_placement_prefers_the_shorter_build_queue() {
+    let mut rig = rig("place-queue", |_| {});
+    queue_a_build(&rig, &rig.from.clone());
+    let id = ticket(&rig.store, "new", &[]).id;
+    rig.tick();
+    assert_eq!(rig.ran_on(id), [rig.to.clone()]);
+}
+
+/// Waits the store holds count in a host's queue though yardd, restarted,
+/// remembers no place for them: neither a move nor a first placement takes
+/// that host for an empty one.
+#[test]
+fn stored_slot_waits_count_in_a_hosts_queue() {
+    let wait_on = |rig: &Rig, host: &str| {
+        let id = ticket(&rig.store, "waits there", &[]).id;
+        rig.store
+            .append_event(id, "placed", &json!({"host": host}))
+            .unwrap();
+        let who = holder(host);
+        let lease = Duration::from_secs(30000);
+        rig.store.claim(id, &who, lease).unwrap();
+        rig.store.record_slot_wait(id, "job", "full").unwrap();
+        let held = crate::store::Held {
+            ticket: id,
+            holder: &who,
+            lease,
+        };
+        rig.store.begin_slot_wait(held).unwrap();
+        rig.not_due(id);
+    };
+
+    // Lanes to spare on both, so that only the queues decide.
+    let mut moving = slot_wait_rig_with("slot-stored-move", 1, |config| {
+        config.hosts.get_mut("fit-host").unwrap().lanes = 5;
+    });
+    let id = start_slot_wait(&moving);
+    wait_on(&moving, &moving.to.clone());
+    wait_on(&moving, &moving.to.clone());
+    moving.restart();
+    moving
+        .shared
+        .slots(&moving.from)
+        .set_clock(moving.clock.clone());
+    moving.advance(7200);
+    moving.tick();
+    assert!(moving.moves(id).is_empty());
+
+    let mut placing = rig("place-stored-queue", |config| {
+        config.hosts.get_mut(&config.service.host).unwrap().lanes = 9;
+        config.hosts.get_mut("fit-host").unwrap().lanes = 2;
+    });
+    wait_on(&placing, &placing.from.clone());
+    let id = ticket(&placing.store, "new", &[]).id;
+    placing.tick();
+    assert_eq!(placing.ran_on(id), [placing.to.clone()]);
 }

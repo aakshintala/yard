@@ -309,7 +309,7 @@ A rewritten pushed head (t-798). A job that amends or rebases a commit already o
 | Someone else pushed | The remote head is not the one this ticket last pushed and not beside the head: the ticket parks `head_moved`, as today, and its `seen` names both commits |
 | A ticket already stranded | `yard unpark` with no ruling. The next push step rebuilds the head; no role runs git (t-233) |
 
-Moving a placed ticket. A lapsed claim never sends a lane elsewhere, so that two hosts cannot work one ticket. Two things move one: a role's mark, by the rules below, and `yardd` after a long wait for a lane, by the same rules (Moved after a lane wait, after this table):
+Moving a placed ticket. A lapsed claim never sends a lane elsewhere, so that two hosts cannot work one ticket. Two things move one: a role's mark, by the rules below, and `yardd` after a long wait for a lane or a build slot, by the same rules (Moved after a lane wait, after this table):
 
 | Rule | Detail |
 |---|---|
@@ -325,7 +325,7 @@ Moved after a lane wait. A placed ticket that parks gives up its lane (contracts
 
 | Rule | Detail |
 |---|---|
-| Which tickets | A placed ticket with no host mark and no job running or pending, that is not parked, held or blocked, and whose open `ticket_waits` row (worker.md section 6b) is `lane_cap` or `job_cap` with cause `placed`, on its placed host, open for at least `service.lane_wait_move_secs` (settings.md; default 1800, and 0 turns the move off). A host mark is a role's choice of host, so a marked ticket is never moved this way. A ticket with an active build-slot wait (`slot_waits.since_ms` set, section 1) is not moved either, even if lane admission has replaced its displayed wait with `lane_cap` or `job_cap`: its recovery stays on the timed-out job's host and in the same worktree |
+| Which tickets | A placed ticket with no host mark and no job running or pending, that is not parked, held or blocked, and whose open `ticket_waits` row (worker.md section 6b) is `lane_cap` or `job_cap` with cause `placed`, on its placed host, open for at least `service.lane_wait_move_secs` (settings.md; default 1800, and 0 turns the move off). A host mark is a role's choice of host, so a marked ticket is never moved this way. A ticket with an active build-slot wait (`slot_waits.since_ms` set, section 1) is not moved by this wait, even if lane admission has replaced its displayed wait with `lane_cap` or `job_cap`: it moves only by the build-slot rule below this table |
 | Where it goes | Another connected host that lists the ticket's repo (`capacity.repos`), takes the ticket by the claim rules of identities.md section 3 (so an `only_marked` host, which takes only tickets marked for it, is never a target), has a lane free once its own placed tickets that can run this tick have theirs, has a job slot free under its job cap (worker.md section 6a) after the moves this tick made to it, and is not refusing on memory, disk, CPU or tools (worker.md section 6b, `memory`, `disk`, `cpu`, `no_tools`). Of those, the one with the most free lanes, ties in config order, as worker.md section 6 places a ready ticket. With none, the ticket keeps waiting and the next tick looks again |
 | Saved work | Only a move that would go ahead without `--from-branch` by the Unsaved work row above: a `wip.saved` follows the last job's end, or no job of the ticket has ended. `yardd` never gives work up. A ticket it cannot move for this keeps waiting where it is, and its wait row's `detail` says `not moved: no save after the last job` |
 | What is written | `placement.moved` as for a mark, with `by: "yardd"` and `why: "lane_wait"`, in one transaction with the release of every claim on the ticket. No mark is set, so a later wait may move the ticket again |
@@ -334,6 +334,19 @@ Moved after a lane wait. A placed ticket that parks gives up its lane (contracts
 | What a move costs | The new host's first check of the ticket. A ticket's first passing check on a host took a median of 9.8 minutes on yardd's host against 4.9 for its later ones, and 7.7 against 4.3 on the Mac (Dec 10 to 14, from `check.started`, so slot queueing is left out). About 5 extra minutes, well under the default wait of 30 |
 | Moving back | Only by the same rule, after another full wait on the new host. Each move needs `service.lane_wait_move_secs` of waiting first, so a ticket cannot bounce between hosts faster than that |
 | Where it shows | The move's `placement.moved` event, which names both hosts unredacted: the ticket page lists it with the ticket's events, as `yard ticket show` does. `yardd` posts no line of it: a report goes to Activity, never a post (console-api.md, What `yardd` posts; t-697) |
+
+A long build-slot wait moves a ticket too (t-2804). The two-hour rule of section 1 (t-2716) only allows a lane over the cap on the ticket's own host and leaves the slot order alone, so a ticket behind one busy host's slots stayed there however free other hosts were (Dec 27 to 28: seven unmarked tickets waited overnight behind a one-slot host while two others had ten slots). So `yardd` moves it, whatever `service.lane_wait_move_secs` says:
+
+| Rule | Detail |
+|---|---|
+| Which tickets | An active build-slot wait two hours old or more, by the age and constant of t-2716 (section 1), and everything else in the Which tickets row above: no host mark, no job running or pending, not parked, held or blocked, its host up. A marked ticket never moves. A job that waits for the review worker's slot does not move its ticket. The longest wait goes first |
+| Where it goes | As above, and only to a host whose build-slot queue per slot is shorter than the one it leaves, the shortest first. The queue is the tickets that hold a place in the host's slot order, those the store has in an active build-slot wait there (a wait outlives the place across a restart; one for the review worker's slot is not the host's), and the builds waiting there with no ticket, each ticket counted once; the queue left counts the ticket itself. A host with no slot has the longest queue. With none shorter, it stays |
+| Saved work | As above: unsaved work stays, and the wait row says `not moved: no save after the last job` |
+| The wait's age | Kept: the new host's slot order ranks the ticket from its first unserved ask, even one older than the `yardd` process, and `slot_waits.since_ms` is set back by that age. A restart of `yardd` forgets the places in the slot order: each tick gives an active build-slot wait with none, moved or not, a place of the age `since_ms` gives. Any recorded move, by host mark too, ends the ticket's place on the host it left, so its wait counts in one host's queue only |
+| How often | Not within two hours of the ticket's last `placement.moved` |
+| What is written | `placement.moved` with `by: "yardd"` and `why: "slot_wait"`. The new and old hosts are handled as above |
+
+First placement counts the same queue: among the connected hosts that could take a ready unmarked ticket, one with a free lane comes first, then the shortest build-slot queue per slot, then the most free lanes, then config order.
 
 Rejected:
 - Raising the priority of a ticket whose pull request has been open more than some hours. The ticket already ranks first on its host. A higher priority would still wait for that host's lane.
