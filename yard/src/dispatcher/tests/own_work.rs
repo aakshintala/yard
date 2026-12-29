@@ -142,19 +142,39 @@ fn own_work_does_not_bar_urgent_work_red_main_fixes_or_existing_placement() {
 
 #[test]
 fn a_running_own_job_keeps_new_ordinary_work_off() {
-    let rig = mac_and_rh2("own-running");
+    let mut rig = waiting_rig("own-running");
+    rig.config.hosts.get_mut("mac").unwrap().lanes = 2;
+    rig.shared
+        .workers
+        .get("mac")
+        .unwrap()
+        .receive(Message::Capacity {
+            lanes: Some(2),
+            builds: Some(1),
+            jobs: None,
+            repos: vec![rig.repo.clone()],
+            only_marked: false,
+            refuse_harness: Vec::new(),
+            check_env: Vec::new(),
+            test_threads: None,
+            os: Some("mac".to_string()),
+            split: false,
+        });
     rig.fill("rh2");
     let plain = rig.ticket(&[]);
     let own = rig.ticket(&[LABEL]);
+    rig.store
+        .claim(own.id, &holder("mac"), Duration::from_secs(3600))
+        .unwrap();
+    rig.store
+        .wait_set(own.id, &Waiting::new(Reason::Merge).on("mac"))
+        .unwrap();
     let slots = rig.shared.slots("mac");
     slots.set_cap(2);
     let need = crate::service::gate::Need::of(&rig.config, &rig.repo, own.id);
     slots.take("own-job", Duration::ZERO, &need).unwrap();
     assert!(rig.place(&plain).is_err());
     slots.free_key("own-job");
-    rig.store
-        .append_event(own.id, "parked", &serde_json::json!({}))
-        .unwrap();
     assert_eq!(rig.place(&plain), Ok("mac".to_string()));
 }
 
