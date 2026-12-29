@@ -199,7 +199,7 @@ fn a_built_check_starts_its_tests_with_the_new_token() {
     let (runner, mut spec) = build_alone(
         &setup,
         "echo built > {archive}",
-        "echo \"token=${YARD_TOKEN-unset}\"",
+        "test \"$YARD_TOKEN\" = yard_lane_new && echo token=new",
     );
     spec.token = Some(LaneToken("yard_lane_gone".to_string()));
     let config = (*runner.config).clone();
@@ -223,7 +223,7 @@ fn a_built_check_starts_its_tests_with_the_new_token() {
         Some(JobState::Succeeded)
     );
     let log = fs::read_to_string(restarted.result(&job).unwrap().log).unwrap();
-    assert!(log.contains("token=yard_lane_new"), "{log}");
+    assert!(log.contains("token=new"), "{log}");
 }
 
 /// A restarted yardd asks for the test slot while the test job's rerun runs,

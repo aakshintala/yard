@@ -416,6 +416,20 @@ impl Store {
             .optional()?)
     }
 
+    /// Helper job `id` where it was started with `--slot`, running or ended.
+    pub(crate) fn slot_helper(&self, id: JobId) -> Result<Option<SlotHelper>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, key, slot_repo, slot_host FROM jobs
+                 WHERE id = ?1 AND kind = ?2
+                   AND slot_repo IS NOT NULL AND slot_host IS NOT NULL",
+                params![id.0, text(&JobKind::Helper)?],
+                slot_helper_from,
+            )
+            .optional()?)
+    }
+
     /// Every running helper job started with `--slot`, oldest first: the
     /// jobs whose runner is their host's, not the control host's.
     pub(crate) fn running_slot_helpers(&self) -> Result<Vec<SlotHelper>, StoreError> {
@@ -657,6 +671,7 @@ mod tests {
             .set_job_edit(
                 edit.id,
                 &crate::store::EditJob {
+                    preparing: false,
                     repo: "example/widgets".to_string(),
                     base: "main".to_string(),
                     gate: None,

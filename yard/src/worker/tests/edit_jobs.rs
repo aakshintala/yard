@@ -29,7 +29,6 @@ fn plain_helper_runs_in_a_directory_named_like_a_job_worktree() {
         "model-a",
         "Edit widgets.",
         Some(&cwd),
-        false,
     )
     .unwrap();
     wait_until("the helper to end", || {
@@ -155,6 +154,7 @@ fn edit_job_on_a_worker_backed_service_host_runs_and_finishes_through_remote_git
     let expected_path = &lane.worker.config.path;
     assert_ne!(&config.jobs.path, expected_path);
     let edit = crate::store::EditJob {
+        preparing: false,
         repo: REPO.into(),
         base: "main".into(),
         gate: Some(format!(
@@ -284,6 +284,7 @@ fn remote_finish_records_failed_timed_out_and_missing_worktree_gates() {
         }
         config.jobs.job_timeout_secs = 1;
         let edit = crate::store::EditJob {
+            preparing: false,
             repo: REPO.into(),
             base: "main".into(),
             gate: Some(command.into()),

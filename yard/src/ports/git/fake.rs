@@ -180,6 +180,8 @@ pub struct FakeGit {
     merges: RefCell<HashMap<CommitSha, Vec<CommitSha>>>,
     /// The paths whose content at the head holds conflict markers.
     markers: RefCell<Vec<String>>,
+    /// Committed marker paths, carried down first-parent history.
+    marker_commits: RefCell<HashMap<CommitSha, Vec<String>>>,
     /// Merges of main whose tree a role changed by hand: git's own merge of
     /// the parents gives another tree.
     by_hand: RefCell<Vec<CommitSha>>,
@@ -384,6 +386,7 @@ impl FakeGit {
             repair: Cell::new(FakeRepair::Merged),
             merges: RefCell::new(HashMap::new()),
             markers: RefCell::new(Vec::new()),
+            marker_commits: RefCell::new(HashMap::new()),
             by_hand: RefCell::new(Vec::new()),
             missing: RefCell::new(Vec::new()),
             scratched: RefCell::new(Vec::new()),
@@ -1145,11 +1148,14 @@ impl FakeGit {
             self.conflicted
                 .borrow_mut()
                 .insert(merge.clone(), paths.clone());
-            *self.head.borrow_mut() = Some(merge);
+            *self.head.borrow_mut() = Some(merge.clone());
             *self.merging.borrow_mut() = None;
             // A repaired merge of main brings main's workflow files too.
             self.workflow_behind.borrow_mut().clear();
             if repair == FakeRepair::Markers {
+                self.marker_commits
+                    .borrow_mut()
+                    .insert(merge, paths.clone());
                 *self.markers.borrow_mut() = paths;
             }
             return false;
@@ -1222,6 +1228,10 @@ impl Default for FakeGit {
 }
 
 impl Git for FakeGit {
+    fn job_worktree_path(&self, repo: &str, job: i64) -> Result<PathBuf, PortError> {
+        self.job_dir(repo, job)
+    }
+
     fn job_worktree(&self, repo: &str, job: i64, _base: &str) -> Result<Worktree, PortError> {
         self.fake_job_worktree(repo, job)
     }
@@ -1360,16 +1370,27 @@ impl Git for FakeGit {
         Ok(Some(worktree))
     }
 
-    /// Clean, with no tree: a fake has none.
+    /// A fake merge reports the conflicts of a finished merge with the same
+    /// parents, without changing the worktree.
     fn merge_tree(
         &self,
         _worktree: &Worktree,
-        _ours: &CommitSha,
-        _theirs: &CommitSha,
+        ours: &CommitSha,
+        theirs: &CommitSha,
     ) -> Result<MergeTree, PortError> {
+        let merges = self.merges.borrow();
+        let conflicted = self.conflicted.borrow();
+        let paths = merges
+            .iter()
+            .find_map(|(commit, parents)| {
+                (parents.as_slice() == [ours.clone(), theirs.clone()])
+                    .then(|| conflicted.get(commit).cloned())
+                    .flatten()
+            })
+            .unwrap_or_default();
         Ok(MergeTree {
             tree: String::new(),
-            conflicted: Vec::new(),
+            conflicted: paths,
         })
     }
 
@@ -1913,6 +1934,12 @@ impl Git for FakeGit {
         if let Some((git, real)) = self.real_merge.borrow().as_ref() {
             git.merge_main(real)?;
         }
+        if let Some((_, main, _)) = self.merging.borrow().as_ref() {
+            return Ok(MergeMain::Conflict {
+                main: main.clone(),
+                paths: Vec::new(),
+            });
+        }
         if self.merge_main_after.get() > 0 {
             self.merge_main_after.set(self.merge_main_after.get() - 1);
             return Ok(MergeMain::UpToDate);
@@ -2008,7 +2035,23 @@ impl Git for FakeGit {
 
     fn reset(&self, _worktree: &Worktree, to: &CommitSha) -> Result<(), PortError> {
         *self.merging.borrow_mut() = None;
-        self.markers.borrow_mut().clear();
+        let mut commit = Some(to.clone());
+        let saved = self.marker_commits.borrow();
+        let parents = self.parents.borrow();
+        let merges = self.merges.borrow();
+        let mut markers = Vec::new();
+        while let Some(sha) = commit {
+            if let Some(paths) = saved.get(&sha) {
+                markers = paths.clone();
+                break;
+            }
+            commit = parents.get(&sha).cloned().or_else(|| {
+                merges
+                    .get(&sha)
+                    .and_then(|parents| parents.first().cloned())
+            });
+        }
+        *self.markers.borrow_mut() = markers;
         self.uncommitted.borrow_mut().clear();
         *self.head.borrow_mut() = Some(to.clone());
         Ok(())

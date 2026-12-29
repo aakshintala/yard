@@ -389,7 +389,7 @@ fn a_base_run_gets_the_lane_token_of_its_check_in_its_environment_only() {
         let mut config = setup.config();
         config.check = setup.script(
             "check.sh",
-            "echo \"token=${YARD_TOKEN-unset}\"\n\
+            "case ${YARD_TOKEN-unset} in yard_lane_base) echo token=base;; unset) echo token=unset;; *) echo token=wrong;; esac\n\
              echo 'test widgets::a ... FAILED'\n\
              exit 101\n",
         );
@@ -408,11 +408,14 @@ fn a_base_run_gets_the_lane_token_of_its_check_in_its_environment_only() {
             runner.wait_for(&job, wait::bound()).unwrap(),
             Some(JobState::Failed)
         );
-        let want = format!("token={}", token.unwrap_or("unset"));
+        let want = match token {
+            Some(_) => "token=base",
+            None => "token=unset",
+        };
         for dir in [key.to_string(), base_key(key)] {
             let log =
                 fs::read_to_string(setup.root.join("state").join(dir).join("stdout")).unwrap();
-            assert!(log.contains(&want), "{log}");
+            assert!(log.contains(want), "{log}");
         }
         let order = fs::read_to_string(setup.root.join("state").join(key).join(ORDER)).unwrap();
         assert!(!order.contains("yard_lane_base"), "{order}");
@@ -435,7 +438,7 @@ fn a_restarted_runner_reruns_a_check_only_once_it_has_a_new_token() {
         let mut config = setup.config();
         config.check = setup.script(
             "check.sh",
-            "echo \"token=${YARD_TOKEN-unset}\"\n\
+            "case ${YARD_TOKEN-unset} in yard_lane_gone) echo token=original;; yard_lane_new) echo token=new;; unset) echo token=unset;; *) echo token=wrong;; esac\n\
              echo 'test widgets::a ... FAILED'\n\
              exit 101\n",
         );
@@ -485,7 +488,7 @@ fn a_restarted_runner_reruns_a_check_only_once_it_has_a_new_token() {
             assert!(!lost(&restarted));
         }
         let want = match token {
-            Some(_) => "token=yard_lane_new",
+            Some(_) => "token=new",
             None => "token=unset",
         };
         for dir in [&rerun, &base] {
@@ -672,14 +675,17 @@ fn a_wait_on_a_check_whose_token_a_restart_lost_is_not_an_error() {
 fn a_check_gets_its_lane_token_in_its_environment_only() {
     let setup = Setup::new("lane-token-check");
     let mut config = setup.config();
-    config.check = "printf 'token=%s' \"$YARD_TOKEN\"".to_string();
+    config.check = setup.script(
+        "check.sh",
+        "test \"$YARD_TOKEN\" = yard_lane_check && printf 'token=present'",
+    );
     let runner = LiveJobRunner::new(config);
     let mut spec = setup.spec(JobKind::Check);
     spec.token = Some(LaneToken("yard_lane_check".to_string()));
     let job = runner.start("t-3-check-1-1", &spec).unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
-    assert!(log.contains("token=yard_lane_check"), "{log}");
+    assert!(log.contains("token=present"), "{log}");
     let order = fs::read_to_string(setup.root.join("state/t-3-check-1-1").join(ORDER)).unwrap();
     assert!(!order.contains("yard_lane_check"), "{order}");
 }

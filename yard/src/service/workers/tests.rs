@@ -8,6 +8,7 @@ use crate::config::Config;
 use crate::testing::wait::{self, wait_until};
 use crate::worker::protocol::{BUILD, VERSION};
 
+mod clear_below;
 mod dead_holds;
 mod drops;
 mod review_run_hold;
