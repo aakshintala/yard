@@ -225,6 +225,23 @@ fn a_ticket_with_neither_heading_shows_its_text_before_done_when() {
 }
 
 #[test]
+fn headless_ticket_heading_does_not_replace_handoff_on_merge() {
+    let world = World::new("headless-handoff-heading");
+    let ticket = world.ticket("A widget fails.\n\n## What changed\n\nTicket prose.\n", None);
+    world.build_says(ticket, CHANGED, CHECK);
+    world.code_host.open_with(CheckState::Pending);
+    world.run(ticket);
+    assert!(world.body().contains(CHANGED), "{}", world.body());
+
+    let passed = FakeCodeHost::snapshot(&CommitSha("c1".to_string()), CheckState::Passed);
+    world.code_host.set_pr(PR, passed).unwrap();
+    world.run(ticket);
+
+    let squashed = world.code_host.squashes()[0].1.message.clone();
+    assert!(squashed.contains(CHANGED), "{squashed}");
+}
+
+#[test]
 fn a_fix_with_blocks_replaces_the_builds_at_its_push_with_no_decision() {
     let world = World::new("fixblocks");
     let ticket = world.ticket(TICKET, None);
