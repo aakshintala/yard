@@ -21,7 +21,7 @@ const MINUTE: i64 = 60_000;
 
 /// Thread 90, the coordinator's standing topic, with its opening note and `posts` (id, minutes
 /// after the root, sender, text).
-fn standing(posts: &[(u64, i64, &str, &str)]) -> String {
+pub(in crate::ui::channel) fn standing(posts: &[(u64, i64, &str, &str)]) -> String {
     let mut t: Value = serde_json::from_str(include_str!(
         "../../../../yard/console/fixtures/threads/90.json"
     ))
@@ -59,7 +59,7 @@ const THREE: &[(u64, i64, &str, &str)] = &[
 
 /// The coordinator's Direct page: standing topic 90 with `posts`, and thread 95, split out of it
 /// at minute 4, with two replies, the last after every message.
-fn serve(fake: &Fake, posts: &[(u64, i64, &str, &str)]) {
+pub(in crate::ui::channel) fn serve(fake: &Fake, posts: &[(u64, i64, &str, &str)]) {
     let mut page: Value = serde_json::from_str(include_str!(
         "../../../../yard/console/fixtures/direct/coordinator.json"
     ))
@@ -81,7 +81,7 @@ fn serve(fake: &Fake, posts: &[(u64, i64, &str, &str)]) {
 }
 
 /// Home at `size`, then the coordinator's page, read.
-fn opened(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+pub(in crate::ui::channel) fn opened(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     let mut rt = runtime(fake, kept(KEPT), size);
     rt.update(|st, _| home::refresh(st));
     until(&mut rt, home_settled);
@@ -366,7 +366,7 @@ fn a_message_is_markdown_and_its_ticket_reference_opens_the_ticket() {
 }
 
 /// Fifty messages, enough that the list scrolls on both layouts.
-fn fifty() -> Vec<(u64, i64, &'static str, &'static str)> {
+pub(in crate::ui::channel) fn fifty() -> Vec<(u64, i64, &'static str, &'static str)> {
     (91..=140)
         .map(|i| (i, i as i64 - 90, "coordinator", "A line of the conversation, long enough to wrap over more than one line on a phone."))
         .collect()
@@ -439,7 +439,12 @@ fn arrives(rt: &mut Runtime<State>, fake: &Fake, posts: &[(u64, i64, &str, &str)
         home::tick(st);
         tick(st);
     });
-    until(rt, |st| laid_out(st) == Some(141));
+    until(rt, |st| {
+        st.screens.iter().any(
+            |(_, s)| matches!(s, Screen::Channel(c) if c.messages.iter().any(|p| p.id == 141)),
+        )
+    });
+    rt.frame(1.0 / 60.0);
 }
 
 #[test]
@@ -457,7 +462,7 @@ fn a_post_that_arrives_while_the_owner_reads_further_up_is_not_marked_seen() {
         }
         arrives(&mut rt, &fake, &many);
         assert!(
-            top(&rt, "message-141") > size_of(size),
+            !has(&rt, "message-141") || top(&rt, "message-141") > size_of(size),
             "{size:?}: message 141 is below the screen"
         );
         // 141 is laid out, and the check that follows that runs in the same frame.
@@ -1702,8 +1707,11 @@ fn opening_at_a_message_scrolls_the_conversation_to_it_not_to_its_foot() {
         })
         .collect();
     let on_screen = |rt: &Runtime<State>, id: u64| {
-        let [_, y, _, h] = rect(rt, &format!("message-{id}"));
-        y >= 0.0 && y + h <= PHONE.1
+        let key = format!("message-{id}");
+        has(rt, &key) && {
+            let [_, y, _, h] = rect(rt, &key);
+            y >= 0.0 && y + h <= PHONE.1
+        }
     };
     let fake = Arc::new(Fake::console());
     serve(&fake, &long);

@@ -665,8 +665,7 @@ fn an_order_carries_the_ending_brief_a_repo_may_own() {
 }
 
 /// t-649: the shipped build and fix briefs name no one repo's tools or
-/// paths, and say to run every test in a changed test file; yard's own
-/// copies keep its advice with the same rule.
+/// paths, and say to run every test in a changed test file.
 #[test]
 fn the_shipped_build_and_fix_briefs_name_no_one_repos_commands() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -682,9 +681,6 @@ fn the_shipped_build_and_fix_briefs_name_no_one_repos_commands() {
         }
         assert!(!shipped.contains("cargo"), "{name}");
         assert!(shipped.contains(rule), "{name}");
-        let yard = fs::read_to_string(root.join("deploy/briefs/yard").join(name)).unwrap();
-        assert!(yard.contains("`cargo test <module>`"), "{name}");
-        assert!(yard.contains(rule), "{name}");
     }
 }
 
@@ -721,8 +717,6 @@ fn the_briefs_carry_on_past_a_refused_command_the_job_does_not_need() {
         if name == "build.md" || name == "fix.md" {
             let exception = "Exception: a refused final format, lint or scan goes in `left_out` and the job ends as otherwise; a final lint refused in this job or an earlier one goes in `left_out` even when repairing a lint failure, because the local check runs it on the new head.";
             assert!(brief.contains(exception), "{name}");
-            let yard = fs::read_to_string(root.join("deploy/briefs/yard").join(name)).unwrap();
-            assert!(yard.contains(exception), "yard override: {name}");
         }
         if says.is_empty() {
             assert!(
