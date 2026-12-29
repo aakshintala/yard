@@ -105,6 +105,7 @@ pub fn pass(
         .filter(|_| !never_ran)
     {
         let slots = shared.slots(host);
+        slots.clear_restored_disk_wait(id);
         if keeps_wait {
             slots.end_pass(id);
         } else {

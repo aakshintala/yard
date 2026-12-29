@@ -227,7 +227,10 @@ fn a_ticket_with_neither_heading_shows_its_text_before_done_when() {
 #[test]
 fn headless_ticket_heading_does_not_replace_handoff_on_merge() {
     let world = World::new("headless-handoff-heading");
-    let ticket = world.ticket("A widget fails.\n\n## What changed\n\nTicket prose.\n", None);
+    let ticket = world.ticket(
+        "A widget fails.\n\n## What changed\n\nTicket prose.\n",
+        None,
+    );
     world.build_says(ticket, CHANGED, CHECK);
     world.code_host.open_with(CheckState::Pending);
     world.run(ticket);
