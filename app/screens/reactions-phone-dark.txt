@@ -5,16 +5,16 @@ thread-heading "Thread" 68 14 48 21 bg=#000000 ink=#e0e0e0
 thread-place "Coordinator" 124 14 73 20 bg=#000000 ink=#e0e0e0 label="Coordinator"
 thread-more "" 330 2 44 44 bg=#000000 ink=#e0e0e0 label="Thread actions"
 thread-posts "" 0 48 390 658 bg=#000000 ink=#e0e0e0
-thread-top "" 16 92 358 16 bg=#000000 ink=#000000
-- "Wed 2 Dec 2026" 151 120 88 12 bg=#000000 ink=#e0e0e0
-- "Reply" 39 366 29 12 bg=#404040 ink=#000000
-mark-owner "" 16 148 28 28 bg=#404040 ink=#e0e0e0
-- "Y" 26 156 8 12 bg=#404040 ink=#e0e0e0
-- "You" 54 148 24 20 bg=#000000 ink=#e0e0e0
-- "12:20" 84 152 28 12 bg=#000000 ink=#c0c0c0
-- "How long until the Touch ID prompt is gone?" 54 170 320 22 bg=#000000 ink=#e0e0e0
-- "+1 1" 66 584 23 20 bg=#202020 ink=#e0e0e0
-- "Reply" 39 645 29 12 bg=#000000 ink=#e0e0e0
+thread-top "" 16 86 358 16 bg=#000000 ink=#000000
+- "Wed 2 Dec 2026" 151 114 88 12 bg=#000000 ink=#e0e0e0
+- "Reply" 39 360 29 12 bg=#404040 ink=#000000
+mark-owner "" 16 142 28 28 bg=#404040 ink=#e0e0e0
+- "Y" 26 150 8 12 bg=#404040 ink=#e0e0e0
+- "You" 54 142 24 20 bg=#000000 ink=#e0e0e0
+- "12:20" 84 146 28 12 bg=#000000 ink=#c0c0c0
+- "How long until the Touch ID prompt is gone?" 54 164 320 22 bg=#000000 ink=#e0e0e0
+- "+1 1" 66 578 23 20 bg=#202020 ink=#e0e0e0
+- "Reply" 39 642 29 12 bg=#000000 ink=#e0e0e0
 - "Coordinator" 54 618 74 20 bg=#000000 ink=#e0e0e0
 - "12:23" 134 622 28 12 bg=#000000 ink=#c0c0c0
 - "About two hours." 54 640 320 22 bg=#000000 ink=#e0e0e0

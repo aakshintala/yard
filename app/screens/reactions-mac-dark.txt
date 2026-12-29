@@ -82,16 +82,16 @@ mark-owner "" 887 50 24 24 bg=#404040 ink=#e0e0e0
 - "Expand" 966 52 46 20 bg=#000000 ink=#e0e0e0
 thread-close "" 1032 40 44 44 bg=#000000 ink=#e0e0e0 label="Close"
 thread-posts "" 628 89 464 447 bg=#000000 ink=#e0e0e0
-thread-top "" 644 -79 432 16 empty
-- "Wed 2 Dec 2026" 816 -51 88 12 empty
-- "Reply" 667 196 29 12 bg=#404040 ink=#000000
-mark-owner "" 644 -23 28 28 bg=#000000 ink=#000000
-- "Y" 654 -15 8 12 empty
-- "You" 682 -23 24 20 empty
-- "12:20" 712 -19 28 12 empty
-- "How long until the Touch ID prompt is gone?" 682 -1 394 22 cut by the top
-- "+1 1" 694 414 23 20 bg=#202020 ink=#e0e0e0
-- "Reply" 667 475 29 12 bg=#000000 ink=#e0e0e0
+thread-top "" 644 -85 432 16 empty
+- "Wed 2 Dec 2026" 816 -57 88 12 empty
+- "Reply" 667 190 29 12 bg=#404040 ink=#000000
+mark-owner "" 644 -29 28 28 empty
+- "Y" 654 -21 8 12 empty
+- "You" 682 -29 24 20 empty
+- "12:20" 712 -25 28 12 empty
+- "How long until the Touch ID prompt is gone?" 682 -7 394 22 cut by the top
+- "+1 1" 694 408 23 20 bg=#202020 ink=#e0e0e0
+- "Reply" 667 472 29 12 bg=#000000 ink=#e0e0e0
 - "Coordinator" 682 448 74 20 bg=#000000 ink=#e0e0e0
 - "12:23" 762 452 28 12 bg=#000000 ink=#c0c0c0
 - "About two hours." 682 470 394 22 bg=#000000 ink=#e0e0e0

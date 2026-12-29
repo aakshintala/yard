@@ -1358,9 +1358,26 @@ fn a_direct_threads_first_message_keeps_reply_and_answers_it() {
     // At the Mac's 800 points, inside the card's 52-point header, the first message's actions
     // still show and its Reply answers it.
     let mut rt = opened(&fake, WIDE, 90);
+    // The list sticks to the bottom on open; a user scrolls up to the first message first.
+    let [x, y, w, h] = rect(&rt, "thread-posts");
+    rt.wheel(x + w / 2.0, y + h / 2.0, 100_000.0);
+    frames(&mut rt, 30);
     hover(&mut rt, "acts-90");
     assert!(has(&rt, "acts-90-reply"), "{:?}", keys(&rt));
-    crate::ui_tests::tap(&mut rt, "acts-90-reply");
+    // A press as a user makes it, with no settle first: `tap` settles, and a settle pins a
+    // stick-to-bottom list back to its foot, which a user's scroll-up never does.
+    let reply = crate::ui_tests::element(&rt, "acts-90-reply").expect("acts-90-reply is on screen");
+    let [rx, ry, rw, rh] = reply.visible;
+    assert!(
+        rw > 0.0 && rh > 0.0,
+        "acts-90-reply is clipped away: {:?}",
+        reply.rect
+    );
+    let (cx, cy) = (rx + rw / 2.0, ry + rh / 2.0);
+    rt.pointer_move(cx, cy);
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    rt.frame(1.0 / 60.0);
     frames(&mut rt, 2);
     assert_eq!(quoting(&mut rt), Some(90));
     let mut rt = opened(&fake, PHONE, 90);

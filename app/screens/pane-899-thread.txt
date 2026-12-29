@@ -5,18 +5,18 @@ thread-heading "Thread" 68 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#identities" 124 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
 thread-more "" 839 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 0 76 899 482 bg=#e0e0e0 ink=#202020
-thread-top "" 16 333 867 16 bg=#e0e0e0 ink=#e0e0e0
-- "Wed 2 Dec 2026" 406 361 88 12 bg=#e0e0e0 ink=#606060
-mark-owner "" 16 389 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 26 397 8 12 bg=#e0e0e0 ink=#202020
-- "You" 54 389 24 20 bg=#e0e0e0 ink=#202020
-- "11:50" 84 393 26 12 bg=#e0e0e0 ink=#808080
-- "If I answer in two places, which counts?\u{a0}\u{e000}" 54 411 829 22 bg=#e0e0e0 ink=#202020
-- "Reply" 39 456 29 12 bg=#e0e0e0 ink=#202020
-- "Coordinator" 54 445 74 20 bg=#e0e0e0 ink=#202020
-- "12:00" 134 449 28 12 bg=#e0e0e0 ink=#808080
-- "Merged." 54 467 829 22 bg=#e0e0e0 ink=#202020
-- "Reply" 39 513 29 12 bg=#e0e0e0 ink=#202020
+thread-top "" 16 321 867 16 bg=#e0e0e0 ink=#e0e0e0
+- "Wed 2 Dec 2026" 406 349 88 12 bg=#e0e0e0 ink=#606060
+mark-owner "" 16 377 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 385 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 377 24 20 bg=#e0e0e0 ink=#202020
+- "11:50" 84 381 26 12 bg=#e0e0e0 ink=#808080
+- "If I answer in two places, which counts?\u{a0}\u{e000}" 54 399 829 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 447 29 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 54 439 74 20 bg=#e0e0e0 ink=#202020
+- "12:00" 134 443 28 12 bg=#e0e0e0 ink=#808080
+- "Merged." 54 461 829 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 510 29 12 bg=#e0e0e0 ink=#202020
 mark-owner "" 16 502 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 510 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 502 24 20 bg=#e0e0e0 ink=#202020

@@ -79,15 +79,16 @@ mark-owner "" 987 50 24 24 bg=#a0a0a0 ink=#202020
 - "Expand" 1066 52 46 20 bg=#c0c0c0 ink=#202020
 thread-close "" 1132 40 44 44 bg=#c0c0c0 ink=#202020 label="Close"
 thread-posts "" 632 89 560 527 bg=#c0c0c0 ink=#202020
-thread-top "" 648 34 528 16 bg=#c0c0c0 ink=#a0a0a0
-- "Wed 2 Dec 2026" 868 62 88 12 bg=#c0c0c0 ink=#c0c0c0
-mark-owner "" 648 90 28 28 bg=#a0a0a0 ink=#202020
-- "Y" 658 98 8 12 bg=#a0a0a0 ink=#202020
-- "You" 686 90 24 20 bg=#c0c0c0 ink=#202020
-- "12:20" 716 94 28 12 bg=#c0c0c0 ink=#606060
-- "How long until the Touch ID prompt is gone?" 686 112 490 22 bg=#c0c0c0 ink=#202020
-- "+1 1" 698 526 23 20 bg=#c0c0c0 ink=#202020
-- "Reply" 671 571 29 12 bg=#c0c0c0 ink=#202020
+thread-top "" 648 28 528 16 bg=#c0c0c0 ink=#a0a0a0
+- "Wed 2 Dec 2026" 868 56 88 12 bg=#c0c0c0 ink=#c0c0c0
+- "Reply" 671 302 29 12 bg=#e0e0e0 ink=#a0a0a0
+mark-owner "" 648 84 28 28 bg=#a0a0a0 ink=#202020
+- "Y" 658 92 8 12 bg=#a0a0a0 ink=#202020
+- "You" 686 84 24 20 bg=#c0c0c0 ink=#202020
+- "12:20" 716 88 28 12 bg=#c0c0c0 ink=#606060
+- "How long until the Touch ID prompt is gone?" 686 106 490 22 bg=#c0c0c0 ink=#202020
+- "+1 1" 698 520 23 20 bg=#c0c0c0 ink=#202020
+- "Reply" 671 568 29 12 bg=#c0c0c0 ink=#202020
 - "Coordinator" 686 560 74 20 bg=#c0c0c0 ink=#202020
 - "12:23" 766 564 28 12 bg=#c0c0c0 ink=#606060
 - "Rollout and Numbers." 686 582 490 22 bg=#c0c0c0 ink=#202020

@@ -83,20 +83,20 @@ thread-more "" 1002 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 - "Expand" 1066 52 46 20 bg=#e0e0e0 ink=#202020
 thread-close "" 1132 40 44 44 bg=#e0e0e0 ink=#202020 label="Close"
 thread-posts "" 632 89 560 527 bg=#e0e0e0 ink=#202020
-thread-top "" 648 201 528 16 bg=#e0e0e0 ink=#e0e0e0
-- "Wed 2 Dec 2026" 868 229 88 12 bg=#e0e0e0 ink=#606060
-mark-owner "" 648 257 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 658 265 8 12 bg=#e0e0e0 ink=#202020
-- "You" 686 257 24 20 bg=#e0e0e0 ink=#202020
-- "11:10" 716 261 24 12 bg=#e0e0e0 ink=#808080
-- "Root\u{a0}\u{e000}" 686 279 490 22 bg=#e0e0e0 ink=#202020
-- "Reply" 671 448 29 12 bg=#e0e0e0 ink=#202020
+thread-top "" 648 195 528 16 bg=#e0e0e0 ink=#e0e0e0
+- "Wed 2 Dec 2026" 868 223 88 12 bg=#e0e0e0 ink=#606060
+mark-owner "" 648 251 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 658 259 8 12 bg=#e0e0e0 ink=#202020
+- "You" 686 251 24 20 bg=#e0e0e0 ink=#202020
+- "11:10" 716 255 24 12 bg=#e0e0e0 ink=#808080
+- "Root\u{a0}\u{e000}" 686 273 490 22 bg=#e0e0e0 ink=#202020
+- "Reply" 671 445 29 12 bg=#e0e0e0 ink=#202020
 - "Design" 686 313 43 20 bg=#e0e0e0 ink=#202020
 - "11:11" 735 317 21 12 bg=#e0e0e0 ink=#808080
 - "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word" 686 335 490 269 bg=#e0e0e0 ink=#202020
-- "+1" 967 293 14 20 bg=#e0e0e0 ink=#202020
-- "👍" 1007 293 9 20 bg=#e0e0e0 ink=#202020
-- "👀" 1041 293 9 20 bg=#e0e0e0 ink=#202020
+- "+1" 967 287 14 20 bg=#e0e0e0 ink=#202020
+- "👍" 1007 287 9 20 bg=#e0e0e0 ink=#202020
+- "👀" 1041 287 9 20 bg=#e0e0e0 ink=#202020
 reply "" 650 675 524 51 bg=#e0e0e0 ink=#808080
 send "" 1118 726 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 quote-702 "" 686 344 62 24 bg=#e0e0e0 ink=#202020 label="Quote"
