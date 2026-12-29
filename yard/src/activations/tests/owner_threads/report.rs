@@ -78,6 +78,87 @@ fn old_direct_runs_split_by_thread_and_sum_to_the_roles_total() {
         report.cost_usd + report.not_tied.cost_usd,
         day.cost_usd.unwrap(),
     );
+
+    // The session starts fresh and is given one message again, to another
+    // run: what the old runs were given does not change.
+    h.store
+        .record_post_deliveries(session, &[(first, 1)], true)
+        .unwrap();
+    h.store.record_owner_messages(session, other, &[]).unwrap();
+    h.store
+        .record_post_deliveries(session, &[(second, 1)], false)
+        .unwrap();
+    let again = self::report(&h, 7);
+    assert_eq!(by_root(&again), [(first, 2, 3.0), (second, 2, 4.0)]);
+}
+
+#[test]
+fn a_span_takes_threads_by_first_post_and_all_their_runs() {
+    let h = harness("");
+    h.jobs.hold(true);
+    let next_day = || h.clock.advance(std::time::Duration::from_secs(86_400));
+    // A new day can start the role's other runs too: take the post's.
+    let woken = |post: i64| {
+        let mut ran = h.tick().into_iter();
+        ran.find(|&id| h.row(id).subject().unwrap().id == Some(post))
+            .unwrap()
+    };
+    let before = h.post(OWNER, ROLE, PostKind::Post, None);
+    cost(&h, woken(before), 16.0);
+    next_day();
+    let day = today(&h);
+    let inside = h.post(OWNER, ROLE, PostKind::Post, None);
+    cost(&h, woken(inside), 1.0);
+    next_day();
+    // A later run, given a message of the next day's thread and of this one.
+    let after = h.post(OWNER, ROLE, PostKind::Post, None);
+    let shared = woken(after);
+    let session = h.row(shared).session_id.unwrap();
+    h.store
+        .record_post_deliveries(session, &[(inside, 1)], false)
+        .unwrap();
+    h.store
+        .record_owner_messages(session, shared, &[inside])
+        .unwrap();
+    cost(&h, shared, 4.0);
+
+    let report = h.store.thread_costs(ROLE, &day, &day).unwrap();
+    assert_eq!(by_root(&report), [(inside, 2, 3.0)]);
+    assert_eq!((report.later_runs, report.rows[0].later_runs), (1, 1));
+    assert!(before < inside);
+
+    // A thread whose run is queued or running is one all the same.
+    let waiting = h.post(OWNER, ROLE, PostKind::Post, None);
+    let report = h.store.thread_costs(ROLE, &today(&h), &today(&h)).unwrap();
+    assert_eq!(by_root(&report), [(after, 1, 2.0), (waiting, 0, 0.0)]);
+    h.tick();
+    let report = h.store.thread_costs(ROLE, &today(&h), &today(&h)).unwrap();
+    assert_eq!(by_root(&report), [(after, 1, 2.0), (waiting, 0, 0.0)]);
+}
+
+#[test]
+fn a_held_message_a_failed_run_never_took_is_not_charged_for_it() {
+    let h = harness("");
+    h.jobs.hold(true);
+    let first = h.post(OWNER, ROLE, PostKind::Post, None);
+    let [run] = h.tick().try_into().unwrap();
+    let held = h.post(OWNER, ROLE, PostKind::Post, None);
+    let job = h.row(run).job_key();
+    let item = format!("P-{held}");
+    let send = h
+        .store
+        .queue_send(&job, None, Some(run), &item, "post", "More.")
+        .unwrap()
+        .unwrap();
+    h.store.answer_send(send, harness::Sent::Held).unwrap();
+    let exit = Exit::Job { succeeded: false };
+    h.store
+        .end_activation(run, exit, &Ended::default())
+        .unwrap();
+
+    let report = report(&h, 1);
+    let runs: Vec<(i64, usize)> = report.rows.iter().map(|r| (r.root, r.runs)).collect();
+    assert_eq!(runs, [(first, 1), (held, 0)]);
 }
 
 #[test]

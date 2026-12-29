@@ -34,7 +34,7 @@ pub(super) fn thread_cost_lines(report: &ThreadCosts) -> String {
         .iter()
         .map(|(pick, count)| format!("{pick} {count}"))
         .collect();
-    [
+    let mut lines = vec![
         format!(
             "{} owner threads, first post {} to {}",
             report.role, report.from, report.to
@@ -60,6 +60,48 @@ pub(super) fn thread_cost_lines(report: &ThreadCosts) -> String {
             "not tied to a thread: {} runs, ${:.2}",
             report.not_tied.runs, report.not_tied.cost_usd
         ),
-    ]
-    .join("\n")
+    ];
+    lines.extend(report.rows.iter().map(|row| {
+        let moved = row
+            .moved
+            .as_ref()
+            .map(|reason| format!(", moved up: {reason}"));
+        let pick = row.pick.as_ref().map(|pick| format!(", pick {pick}"));
+        format!(
+            "thread P-{} {}: ${:.2}, {} runs{}{}",
+            row.root,
+            row.day,
+            row.cost_usd,
+            row.runs,
+            moved.unwrap_or_default(),
+            pick.unwrap_or_default()
+        )
+    }));
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::ThreadRow;
+
+    #[test]
+    fn each_thread_is_printed_with_its_own_cost() {
+        let report = ThreadCosts {
+            rows: vec![ThreadRow {
+                root: 812,
+                day: "2026-12-01".into(),
+                runs: 2,
+                cost_usd: 3.5,
+                moved: Some("asked".into()),
+                ..ThreadRow::default()
+            }],
+            ..ThreadCosts::default()
+        };
+        let text = thread_cost_lines(&report);
+        assert_eq!(
+            text.lines().last(),
+            Some("thread P-812 2026-12-01: $3.50, 2 runs, moved up: asked")
+        );
+    }
 }

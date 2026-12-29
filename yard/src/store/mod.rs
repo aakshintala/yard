@@ -195,6 +195,8 @@ mod hand_verdicts;
 mod thread_costs;
 mod thread_moves;
 mod thread_picks;
+#[cfg(test)]
+pub(crate) use thread_costs::ThreadRow;
 pub(crate) use thread_costs::{MOVE_REASONS, ThreadCosts};
 #[cfg(test)]
 pub(crate) use thread_moves::ThreadMove;

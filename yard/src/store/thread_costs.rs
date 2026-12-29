@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::params;
 use serde::Serialize;
 
-use super::{Store, StoreError, Subject, SubjectKind, Wake};
+use super::{OWNER, Store, StoreError, Subject, SubjectKind, Wake};
 
 /// The reasons a `thread_moved` record gives.
 pub(crate) const MOVE_REASONS: [&str; 5] = [
@@ -154,6 +154,19 @@ impl Store {
             report.later_runs += usize::from(later);
             report.cost_missing += usize::from(counted && run.missing);
         }
+        // A thread is counted from its first post, ended run or not.
+        for (root, cheaper) in self.threads_without_an_ended_run(role)? {
+            if let std::collections::btree_map::Entry::Vacant(entry) = threads.entry(root) {
+                let day = self.date_of(self.post(root)?.at);
+                let inside = day.as_str() >= from && day.as_str() <= to;
+                entry.insert(inside.then(|| ThreadRow {
+                    root,
+                    day,
+                    started_cheaper: cheaper,
+                    ..ThreadRow::default()
+                }));
+            }
+        }
         for mut row in threads.into_values().flatten() {
             row.moved = self.thread_move_reason(role, row.root)?;
             let (model, effort) = self.thread_pick(row.root)?;
@@ -180,6 +193,35 @@ impl Store {
             report.moved_share = Some(report.moved as f64 / n as f64);
         }
         Ok(report)
+    }
+
+    /// The owner threads opened to `role`, or with a run of it still queued
+    /// or running, each with whether such a run started on a cheaper model.
+    fn threads_without_an_ended_run(&self, role: &str) -> Result<Vec<(i64, bool)>, StoreError> {
+        let mut posts: Vec<(i64, bool)> = Vec::new();
+        let mut statement = self.conn.prepare(
+            "SELECT id, coalesce(wake_model, 0) = 1 FROM activations
+             WHERE role = ?1 AND state != 'ended' ORDER BY id",
+        )?;
+        let open = statement
+            .query_map([role], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<(i64, bool)>, _>>()?;
+        for (id, cheaper) in open {
+            let given = self.posts_given_to_run(id)?;
+            posts.extend(given.into_iter().map(|post| (post, cheaper)));
+        }
+        let mut statement = self
+            .conn
+            .prepare("SELECT id FROM posts WHERE addressee = ?1 AND sender = ?2")?;
+        let opened = statement.query_map(params![role, OWNER], |row| row.get(0))?;
+        for post in opened {
+            posts.push((post?, false));
+        }
+        let mut roots = Vec::new();
+        for (post, cheaper) in posts {
+            roots.extend(self.owner_thread_root(post)?.map(|root| (root, cheaper)));
+        }
+        Ok(roots)
     }
 
     /// `role`'s runs that ended on `from` or later, oldest first, then the
@@ -272,9 +314,15 @@ impl Store {
             _ => {}
         }
         let mut statement = self.conn.prepare_cached(
-            "SELECT CAST(substr(item, 3) AS INTEGER) FROM sends
-             WHERE activation = ?1 AND state IN ('sent', 'held') AND item LIKE 'P-%'
-             UNION SELECT post FROM session_posts WHERE given_in = ?1
+            // A `held` message is answered before the further turn that
+            // gives it: a run that did not end cleanly, or one on a cheaper
+            // model handing it over, never took it.
+            "SELECT CAST(substr(s.item, 3) AS INTEGER) FROM sends s
+             JOIN activations a ON a.id = s.activation
+             WHERE s.activation = ?1 AND s.item LIKE 'P-%'
+               AND (s.state = 'sent' OR (s.state = 'held' AND s.hand_over = 0
+                    AND a.end_reason IN ('settled', 'waiting', 'unsettled')))
+             UNION SELECT post FROM run_posts WHERE activation = ?1
              UNION SELECT item FROM role_batch_members WHERE batch = ?2 AND kind = 'post'",
         )?;
         let given = statement.query_map(params![id, batch], |row| row.get::<_, i64>(0))?;
