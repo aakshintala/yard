@@ -59,6 +59,14 @@ fn every_model_sessions_order_carries_the_foreground_rule() {
     let section = section(&setup, true);
     assert!(section.contains("in the foreground"), "{section}");
     assert!(
+        section.contains("Reviewer, behaviour and verify jobs also cannot run `yard ticket new`; author-side jobs may file a plain follow-up ticket."),
+        "{section}"
+    );
+    assert!(
+        !section.contains("cannot run `yard query` or `yard ticket new`"),
+        "{section}"
+    );
+    assert!(
         section.contains("never end a turn waiting on a background task or monitor"),
         "{section}"
     );
