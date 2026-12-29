@@ -98,7 +98,7 @@ this is a migration inventory by consumer, not a count of text matches (many
 | `store/slots.rs`, `sends.rs` | Event calls found in embedded test fixtures, not production history consumers | Keep test/reference access; do not invent a production migration |
 | `worker/runner.rs` | Worker job event stream, not a ticket fold | Existing bounded worker stream, unchanged |
 | `store/events.rs` including `append_held_at_start` | Atomic start preconditions and event persistence | Pass state snapshot, not `&[EventRow]`, to start callback; private replay/append machinery |
-| Ticket detail timeline in `service/console/tickets.rs`, CLI event display, `export.rs` | History itself | Explicit sequence-cursor pages; streaming full export is allowed |
+| Ticket detail timeline in `service/console/tickets/detail.rs`, CLI event display, `export.rs` | History itself | Explicit sequence-cursor pages; streaming full export is allowed |
 | `import.rs`, repair/rebuild tooling and fold-equivalence tests | History itself for reconstruction | Private validated replay/stream API, never a state-reader escape hatch |
 
 During implementation, classify every remaining production call of

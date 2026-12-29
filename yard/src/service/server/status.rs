@@ -70,6 +70,7 @@ pub(super) fn record_gh_token(
         ticket: None,
         actor: Some(actor.name()),
         outcome: Some(outcome.to_string()),
+        caller: None,
     })?;
     Ok(())
 }
@@ -288,6 +289,26 @@ fn serving(
     (serves, json!(none), line)
 }
 
+fn open_pr_status(
+    config: &Config,
+    store: &Store,
+    shared: &Shared,
+) -> Result<Vec<(String, dispatcher::OpenPrs, String)>, StoreError> {
+    let effective = crate::settings::in_force(config, store)?;
+    config
+        .repos
+        .keys()
+        .map(|repo| {
+            let prs = dispatcher::open_prs(store, &effective, shared, repo)?;
+            Ok((
+                repo.clone(),
+                prs,
+                format!("open PRs: {} of {}", prs.open, prs.limit),
+            ))
+        })
+        .collect()
+}
+
 /// The `yard status` payload and its text: launching, red mains, running
 /// tickets, per-host `lane_cap_waiting` (open waits for a lane on that host,
 /// also shown as `waiting for a lane` in text), `parked` (the ids this host holds that are stopped; the text
@@ -304,7 +325,10 @@ fn serving(
 /// `path`, `ticket`, `since`; a `quarantine names closed <ticket>: <path>`
 /// line under its repo, t-1228), and `long_tick` (`{running_secs, step}` of a
 /// dispatcher tick that has run [`dispatcher::LONG_TICK_MINUTES`] or more,
-/// else null; the text line `dispatcher: this tick has run <age>, now <step>`).
+/// else null; the text line `dispatcher: this tick has run <age>, now <step>`;
+/// with no tick running and none finished within the limit, and yard not
+/// paused, the text line `dispatcher: stopped: no tick has finished since
+/// <time>`).
 /// `GET /api/status` returns the same payload.
 pub(crate) fn status(
     config: &Config,
@@ -354,6 +378,10 @@ pub(crate) fn status(
     let lane_cap = dispatcher::caps(&store, config, shared, &config.service.host)?.lanes;
     let state = shared.lock().clone();
     let long_tick = shared.tick.long(clock.monotonic());
+    let stopped = shared
+        .tick
+        .stalled(clock.monotonic(), config.service.tick_secs)
+        .filter(|stall| stall.step.is_none() && !state.paused);
     // Worked out at each ask from the config and key file as they now stand,
     // as each send does, so a chmod or a reload shows at once.
     let push_off = crate::push::apns::off_or_key_refused(config);
@@ -586,17 +614,9 @@ pub(crate) fn status(
             (repo.clone(), value, line)
         })
         .collect();
-    // Each repo's open ticket PRs against its lane count (order.md section
-    // 3, Open pull requests limit new starts).
-    let mut open_prs = Vec::new();
-    for repo in config.repos.keys() {
-        let prs = dispatcher::open_prs(&store, config, shared, repo)?;
-        open_prs.push((
-            repo.clone(),
-            prs,
-            format!("open PRs: {} of {}", prs.open, prs.limit),
-        ));
-    }
+    // Each repo's open ticket PRs against the effective limit (order.md
+    // section 3). A live setting applies at its next use, including status.
+    let open_prs = open_pr_status(config, &store, shared)?;
     // A red main whose repo sets `red_main_holds_merges = false` is red and
     // holds nothing (order.md, Amendment 2026-12-12).
     let (red_held, red_not_held): (Vec<String>, Vec<String>) =
@@ -761,6 +781,12 @@ pub(crate) fn status(
             "\ndispatcher: this tick has run {}, now {}",
             age(minutes),
             tick.step
+        );
+    }
+    if let Some(stall) = stopped {
+        text += &format!(
+            "\ndispatcher: stopped: no tick has finished since {}",
+            crate::store::shown_at(stall.since)
         );
     }
     text += &format!("\nred main, merges held: {}", list(red_held));

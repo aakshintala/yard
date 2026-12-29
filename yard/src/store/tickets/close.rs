@@ -104,7 +104,7 @@ impl Store {
     ) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT DISTINCT t.id FROM events c INDEXED BY events_close
-             JOIN tickets t ON t.id = c.ticket_id
+             CROSS JOIN tickets t ON t.id = c.ticket_id
              WHERE c.name IN ('after_merge.done', 'close.requested')
                AND c.name = 'after_merge.done' AND c.at >= ?1 AND c.at < ?2
                AND t.state = 'closed'
