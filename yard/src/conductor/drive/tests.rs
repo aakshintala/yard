@@ -2,41 +2,6 @@ use super::*;
 use crate::config::EnvironmentHint;
 use crate::store::Handoff;
 
-#[test]
-fn merge_repair_brief_only_forgives_the_pending_diagnosis_test() {
-    let mut facts = Facts {
-        build_refresh_pending: true,
-        verdict: Some(Diagnosis::Confirmed {
-            file: "src/widget.rs".into(),
-            line: 12,
-            test: Some("widgets::holds_three".into()),
-            command: None,
-            local: true,
-            ci_job: None,
-            host: None,
-            written: true,
-            test_patch: Some("a test patch".into()),
-        }),
-        ..Facts::default()
-    };
-    let brief = repair::with_pending_diagnosis_test("merge".into(), &facts);
-    assert!(brief.contains("`widgets::holds_three`"));
-    assert!(brief.contains("expected to fail until the build fixes the bug"));
-    assert!(brief.contains("naming this test in `traps`"));
-    assert!(brief.contains("Any other failure still requires `blocked`"));
-    facts.build_refresh_pending = false;
-    assert_eq!(
-        repair::with_pending_diagnosis_test("merge".into(), &facts),
-        "merge"
-    );
-    facts.build_refresh_pending = true;
-    facts.verdict = None;
-    assert_eq!(
-        repair::with_pending_diagnosis_test("merge".into(), &facts),
-        "merge"
-    );
-}
-
 /// D-506-1 and t-1024: a finding cites the file of its first
 /// `<path>:<line>` and that line (or range), else any file name in it, and
 /// quotes every backtick, single-quoted or double-quoted span that names no

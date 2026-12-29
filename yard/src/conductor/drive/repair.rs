@@ -12,8 +12,8 @@ pub(super) struct FinishedFailure {
 }
 
 /// Tell a pre-build merge repair about the test committed by diagnosis.
-pub(super) fn with_pending_diagnosis_test(brief: String, facts: &Facts) -> String {
-    if !facts.build_refresh_pending {
+fn with_pending_diagnosis_test(brief: String, facts: &Facts) -> String {
+    if !facts.build_refresh_pending || facts.diagnosis_built {
         return brief;
     }
     let Some(Diagnosis::Confirmed {
