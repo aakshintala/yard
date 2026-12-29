@@ -809,22 +809,6 @@ impl Conductor<'_> {
                 .pr_body(&ticket.repo, pr)
         {
             let template = self.started().pr_template();
-            // Headless ticket prose precedes the handoff and can itself
-            // contain a heading named like a handoff section. Exclude the
-            // exact prose yard wrote before looking for hand edits.
-            let body = if !describe::has_heading(&ticket.body, "Problem")
-                && !describe::has_heading(&ticket.body, "After this")
-            {
-                let prose =
-                    describe::unlink_closing(describe::before_done_when(&ticket.body).trim());
-                if prose.is_empty() {
-                    body
-                } else {
-                    body.replacen(&prose, "", 1)
-                }
-            } else {
-                body
-            };
             let last = self.store.pr_written(ticket.id)?;
             // A PR written before yardd kept what it wrote: a section that
             // is no handoff's was edited.
@@ -833,7 +817,7 @@ impl Conductor<'_> {
                 None => self.store.author_handoffs(ticket.id)?,
             };
             let kept = |name: &str, new: &str, last: Option<&String>| {
-                let section = template.section_in(&body, name)?;
+                let section = template.handoff_in(&body, name)?;
                 let stands = match last {
                     Some(last) => new == last,
                     None => !earlier.iter().any(|handoff| {
