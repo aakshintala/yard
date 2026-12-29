@@ -44,6 +44,8 @@ pub enum HeldBy {
     /// A merge held while the repo's newest counting release run is red, or
     /// not read yet since `yardd` started (order.md, Amendment 2026-12-09).
     ReleaseRed,
+    /// A job's launch held while launching is paused globally.
+    Paused,
     /// A job's launch held while launching is paused for its repo alone;
     /// the repo's name.
     RepoPaused(String),

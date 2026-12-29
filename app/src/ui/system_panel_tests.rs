@@ -307,6 +307,17 @@ fn needs_attention_shows_only_when_there_is_any() {
     let (_, rt) = panel(&quiet, WIDE);
     assert!(!has(&rt, "panel-attention") && !says(&rt, "Needs attention"));
     assert!(says(&rt, "running") && says(&rt, "Not known"));
+    let body = edited(&fuel(), |v| {
+        v["hosts"][0]["lanes_busy"] = v["hosts"][0]["lanes"].clone();
+        v["hosts"][0]["waiting"]["lanes"] = 72.into();
+        v["conditions"] = json!(
+            ["yardd:cpu", "yardd:memory", "github", "unknown:new"]
+                .map(|name| json!({"name": name, "role": "surveyor", "tickets": [], "since": NOW}))
+        );
+    });
+    let (_, rt) = panel(&body, WIDE);
+    assert!(!has(&rt, "panel-attention") && !says(&rt, "Needs attention"));
+    assert!(says(&rt, "runs out Fri afternoon"));
     let (_, rt) = panel(PAUSED, WIDE);
     assert!(says(&rt, "paused"));
 }

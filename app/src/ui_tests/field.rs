@@ -122,10 +122,17 @@ fn home_that_cannot_read_offers_try_again_and_change_address() {
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
     assert!(texts(&rt).contains(&format!("Could not reach Yard at {KEPT}")));
+    assert!(has(&rt, "try-again") && has(&rt, "change-address"));
     compare(&mut rt, "home-failed-phone");
 
-    fake.come_back();
+    // Hold the button's nav answer until after the tap, so a timed retry cannot make the failed
+    // view disappear before it and Loading proves the press started a read.
+    until(&mut rt, home_settled);
+    fake.hold_reads("/api/nav");
     tap(&mut rt, "try-again");
+    assert!(has(&rt, "home-loading"), "the button starts a read");
+    fake.come_back();
+    fake.release_reads();
     until(&mut rt, home_settled);
     assert!(has(&rt, "channel-general"));
 }

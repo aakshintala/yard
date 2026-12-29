@@ -1,11 +1,13 @@
 //! Links in a post (app.md, Links in a post): each reference in a post's body becomes a link
 //! that opens where the thing lives, outside code spans, code blocks and a link's own text and
-//! target. `#<n>` opens the thread holding post `<n>`; `PR #<n>`, `issue #<n>` and
+//! target. `#<n>` and `P-<n>` open the thread holding post `<n>`; `PR #<n>`, `issue #<n>` and
 //! `<owner>/<repo>#<n>` open GitHub; `t-<n>` and `D-<t>-<n>` open the ticket's page; `#<slug>`
 //! and `@<role>` open a channel or Direct the app knows of, and are text otherwise. [`drawn`]
 //! is the Markdown a post's text draws in, which the ticket page's text shares.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use rune::Tx;
 use rune_kit::Markdown;
@@ -28,7 +30,7 @@ const ROLE: &str = "yard-role:";
 /// What the app has loaded that a reference may name (D-810-1, point 3): the channels, hidden
 /// ones included, the roles, and the `<owner>/<name>` repo a bare `PR #<n>` goes to.
 #[derive(Default)]
-pub struct Known {
+pub(crate) struct Known {
     channels: HashSet<String>,
     roles: HashSet<String>,
     /// The roles with a display name, which a mention is drawn with.
@@ -39,7 +41,11 @@ pub struct Known {
 impl Known {
     /// The channels and roles in `nav`, and the repo a bare `PR #<n>` goes to: the thread's ticket's,
     /// else the post's, the first written `<owner>/<name>`.
-    pub fn of(nav: Option<&Nav>, ticket_repo: Option<&str>, post_repo: Option<&str>) -> Known {
+    pub(crate) fn of(
+        nav: Option<&Nav>,
+        ticket_repo: Option<&str>,
+        post_repo: Option<&str>,
+    ) -> Known {
         let mut known = Known {
             repo: ticket_repo
                 .into_iter()
@@ -61,7 +67,7 @@ impl Known {
 
 /// Where a link [`link`] wrote goes.
 #[derive(Debug, PartialEq)]
-pub enum Target<'a> {
+pub(crate) enum Target<'a> {
     Ticket(&'a str),
     Post(u64),
     /// The ticket, and the decision on it.
@@ -72,7 +78,7 @@ pub enum Target<'a> {
 
 impl Target<'_> {
     /// The target of a link [`link`] wrote, or `None` for any other link.
-    pub fn of(url: &str) -> Option<Target<'_>> {
+    pub(crate) fn of(url: &str) -> Option<Target<'_>> {
         if let Some(id) = url.strip_prefix(TICKET) {
             return Some(Target::Ticket(id));
         }
@@ -92,7 +98,7 @@ impl Target<'_> {
 
 /// Text written in Markdown, already [`link`]ed, as a post draws it: the same dialect, code
 /// highlight and links, a press on a link going to [`press`].
-pub fn drawn(shown: &str) -> Markdown {
+pub(crate) fn drawn(shown: &str) -> Markdown {
     Markdown::new(shown)
         .scroll_wide(true)
         .html_as_text(true)
@@ -103,16 +109,39 @@ pub fn drawn(shown: &str) -> Markdown {
         .link_pill(pill)
 }
 
+/// The source of code block `index` of `text`, counted among its diffs or among its other
+/// blocks, as [`drawn`] parses them. Nothing built here is shown.
+pub fn block_source(text: &str, diff: bool, index: usize) -> Option<String> {
+    let found = Rc::new(RefCell::new(None));
+    let (code, patch) = (Rc::clone(&found), Rc::clone(&found));
+    Markdown::new(text)
+        .html_as_text(true)
+        .code_frame(move |card, f| {
+            if !diff && f.index == index {
+                code.replace(Some(f.source.to_owned()));
+            }
+            card
+        })
+        .diff_frame(move |card, f| {
+            if diff && f.index == index {
+                patch.replace(Some(f.source.to_owned()));
+            }
+            card
+        })
+        .build(&super::theme::kit(false));
+    found.take()
+}
+
 /// A role's link in a post draws as the pill the reply box shows for it (D-938-3), and stays a
 /// link to the role.
-pub fn pill(url: &str) -> Option<(rune::PillStyle, Option<rune::Pixels>)> {
+pub(crate) fn pill(url: &str) -> Option<(rune::PillStyle, Option<rune::Pixels>)> {
     url.starts_with(ROLE)
         .then(|| (rune::PillStyle::new(), None))
 }
 
 /// A press on a link in a post: a reference opens its thing in the app; a web link opens in the
 /// system browser, anything else refused there.
-pub fn press(st: &mut State, url: &str, tx: &mut Tx) {
+pub(crate) fn press(st: &mut State, url: &str, tx: &mut Tx) {
     match Target::of(url) {
         Some(Target::Ticket(id)) => super::ticket::open(st, id.to_owned()),
         Some(Target::Post(n)) => super::no_post::open(st, n, tx),
@@ -146,7 +175,7 @@ fn place(st: &mut State, slug: &str) -> Place {
 
 /// `body` with each reference outside code and links written as a Markdown link to where it
 /// goes. Code spans and links are read across the lines of a paragraph, as Markdown reads them.
-pub fn link(body: &str, known: &Known) -> String {
+pub(crate) fn link(body: &str, known: &Known) -> String {
     let refs = labels(body);
     in_prose(body, |p| {
         inline(p, &refs, |p, i| {
@@ -586,6 +615,18 @@ fn reference(p: &str, i: usize, known: &Known) -> Option<(usize, Option<String>)
                 .contains(role)
                 .then(|| (n + 1, Some(format!("{ROLE}{role}"))))
         }
+        b'P' if word_start(p, i) && !p[..i].ends_with('/') && p[i..].starts_with("P-") => {
+            // `P-<n>` is the form yard's own output writes a post's number in: digits only, not
+            // `P-12-3`, and a number too large for a post id stays text, as `#<n>` does.
+            let n = number(p, i + 2)?;
+            if p.as_bytes().get(i + 2 + n) == Some(&b'-') {
+                return None;
+            }
+            let post = &p[i + 2..i + 2 + n];
+            post.parse::<u64>()
+                .ok()
+                .and_then(|_| linked(n + 2, format!("{POST}{post}")))
+        }
         b't' if word_start(p, i) && !p[..i].ends_with('/') => {
             let n = ticket_at(p, i)?;
             linked(n, format!("{TICKET}{}", &p[i..i + n]))
@@ -960,6 +1001,11 @@ mod tests {
     }
 
     #[test]
+    fn p_prefixed_post_number_links_to_the_post() {
+        assert_eq!(l("see P-4469."), "see [P-4469](yard-post:4469).");
+    }
+
+    #[test]
     fn a_post_number_links_to_the_post() {
         assert_eq!(l("see #4469."), "see [#4469](yard-post:4469).");
         assert_eq!(l("(#7)"), "([#7](yard-post:7))");
@@ -1047,7 +1093,14 @@ mod tests {
             "xD-38-1",
             "D-38-1a",
             "D-x-1",
-            "P-4485",
+            "p-12",
+            "P-",
+            "P-12a",
+            "xP-12",
+            "logs/P-12",
+            "src/P-12",
+            "P-12-3",
+            "P-99999999999999999999",
         ] {
             assert_eq!(l(s), s, "{s}");
         }
@@ -1087,7 +1140,9 @@ mod tests {
         let k = known(Some("acme/yard"));
         for s in [
             "run `yard show #4469` now",
-            "`PR #3` `D-38-1` `#eval` `@design` `acme/yard#3`",
+            "`PR #3` `D-38-1` `#eval` `@design` `acme/yard#3` `P-4469`",
+            "```\nP-4469\n```",
+            "[P-4469](https://example.com)",
             "```\n#4469 @design\n```",
             "    #4469 indented",
             "[#4469 and @design](https://example.com)",

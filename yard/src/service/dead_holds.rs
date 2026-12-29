@@ -10,9 +10,9 @@ use std::sync::Arc;
 /// The guards a worker named in its last listing on one connection, and when
 /// that listing reached yardd, on the store's clock.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Heard {
-    pub keys: Vec<String>,
-    pub at_ms: i64,
+pub(crate) struct Heard {
+    pub(crate) keys: Vec<String>,
+    pub(crate) at_ms: i64,
 }
 
 /// Take a heartbeat's `guards`: free `host`'s holds whose guard is gone, and
@@ -27,7 +27,7 @@ pub struct Heard {
 /// still remembered. A sweep that fails (the store will not open, or a hold
 /// will not drop) keeps what was named before as well as this list, so the
 /// next heartbeat judges the same evidence again.
-pub fn beat(
+pub(crate) fn beat(
     config: &crate::config::Config,
     shared: &Shared,
     host: &str,
@@ -95,7 +95,7 @@ const LISTING_TRANSIT_MS: i64 = 5_000;
 /// listing, so the guard is gone, as after a worker's restart, and nothing
 /// else frees a hold on a host yardd does not run. Drops it from the store
 /// and from the host's slots in memory. Returns how many were freed.
-pub fn drop_dead_holds(
+pub(crate) fn drop_dead_holds(
     store: &Store,
     shared: &Shared,
     config: &crate::config::Config,

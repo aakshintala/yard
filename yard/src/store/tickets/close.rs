@@ -68,7 +68,10 @@ impl Store {
     /// from the close, not from the save, which can come days earlier, and
     /// from the latest close: a ticket reopened and closed again has the
     /// whole time again for the work it saved the second time.
-    pub fn closed_saves_before(&self, before: Timestamp) -> Result<Vec<TicketId>, StoreError> {
+    pub(crate) fn closed_saves_before(
+        &self,
+        before: Timestamp,
+    ) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT tickets.id FROM tickets
              WHERE tickets.state = ?1
@@ -101,7 +104,7 @@ impl Store {
     ) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT DISTINCT t.id FROM events c INDEXED BY events_close
-             JOIN tickets t ON t.id = c.ticket_id
+             CROSS JOIN tickets t ON t.id = c.ticket_id
              WHERE c.name IN ('after_merge.done', 'close.requested')
                AND c.name = 'after_merge.done' AND c.at >= ?1 AND c.at < ?2
                AND t.state = 'closed'
@@ -150,7 +153,7 @@ impl Store {
     /// the PR and the branch stay. Each question to the owner still waiting
     /// on the ticket is withdrawn in the same transaction. Returns the
     /// tickets this unblocks.
-    pub fn close_returned(
+    pub(crate) fn close_returned(
         &self,
         id: TicketId,
         claim: &Claim,
@@ -207,7 +210,7 @@ impl Store {
     /// writes, with no note owed on the issue: nothing of the repo is touched,
     /// so the worktree, branch, PR and issue stay as they are. The caller ends
     /// the ticket's unfinished jobs first. Returns the tickets this unblocks.
-    pub fn close_without_repo(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
+    pub(crate) fn close_without_repo(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
         let tx = self.transaction()?;
         let reason = self
             .events(id)?
@@ -282,7 +285,7 @@ impl Store {
     /// ticket still waiting is withdrawn with in the same transaction
     /// ([`Store::withdraw_questions`]); a merged ticket gives none, so its
     /// post-merge checks stay (console-api.md, Kinds, `question`).
-    pub fn finish_ticket(
+    pub(crate) fn finish_ticket(
         &self,
         held: Held<'_>,
         withdrawn: Option<&str>,

@@ -39,10 +39,10 @@ thread_local! {
 }
 
 /// This device's passkey, asked for on the UI thread.
-pub struct Device(Mutex<OnMain>);
+pub(crate) struct Device(Mutex<OnMain>);
 
 impl Device {
-    pub fn new<S: 'static>(handle: AppHandle<S>) -> Device {
+    pub(crate) fn new<S: 'static>(handle: AppHandle<S>) -> Device {
         Device(Mutex::new(Box::new(move |f| {
             handle.update(move |_, _| f())
         })))

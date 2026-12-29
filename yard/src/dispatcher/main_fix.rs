@@ -12,7 +12,7 @@ use crate::store::{MainFix, NewTicket, StoreError, TicketState};
 use crate::types::{CommitSha, Tier};
 
 /// How many of main's newest commits are read back for the last green run.
-pub const GREEN_LOOKBACK: usize = 30;
+pub(crate) const GREEN_LOOKBACK: usize = 30;
 
 /// The lines of a failed job's log a fix ticket quotes before cleanup.
 const OUTPUT_LINES: usize = 40;
@@ -21,23 +21,23 @@ const OUTPUT_LINES: usize = 40;
 const OUTPUT_BYTES: usize = 4_000;
 
 /// Whether a red run of main, named by its key, was filed or noted already.
-pub type Filed<'a> = dyn Fn(&str) -> bool + 'a;
+pub(crate) type Filed<'a> = dyn Fn(&str) -> bool + 'a;
 
 /// What a red run of main's head shows, read once for each run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MainRun {
-    pub head: CommitSha,
+    pub(crate) head: CommitSha,
     /// The run's identity: the head and the Actions run and attempt of each
     /// failed check, so a rerun of the head is a new run.
-    pub key: String,
+    pub(crate) key: String,
     /// The failed checks on the head.
-    pub failed: Vec<Check>,
+    pub(crate) failed: Vec<Check>,
     /// The failed jobs' logs on the head.
-    pub logs: Vec<FailedLog>,
+    pub(crate) logs: Vec<FailedLog>,
     /// The commits since the last green run, newest first, the head first,
     /// and that green commit; `None` when no green commit was found in
     /// [`GREEN_LOOKBACK`] commits or they could not be read.
-    pub range: Option<(Vec<CommitSha>, CommitSha)>,
+    pub(crate) range: Option<(Vec<CommitSha>, CommitSha)>,
 }
 
 /// The key of a red run: `head#run.attempt,...` over its failed checks'
@@ -62,7 +62,7 @@ fn run_key(head: &CommitSha, failed: &[Check]) -> String {
 /// the head cannot be named or `filed` says this run was filed already, so a
 /// tick while main stays red at one run costs a few calls. `counted` are the
 /// checks that decide main's colour, which also decide the last green run.
-pub fn read_main_run(
+pub(crate) fn read_main_run(
     github: &dyn GitHub,
     repo: &str,
     counted: &[String],
@@ -85,7 +85,7 @@ pub fn read_main_run(
 /// failed checks. Those checks and the colour were read on this exact SHA,
 /// so resolving main again would add requests and could mix two heads.
 /// Logs and the range are fetched only for a run not already filed.
-pub fn read_main_run_at(
+pub(crate) fn read_main_run_at(
     github: &dyn GitHub,
     repo: &str,
     counted: &[String],

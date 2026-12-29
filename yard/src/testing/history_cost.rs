@@ -93,13 +93,6 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
         "`Store::events` loads one ticket's whole history each tick"
     ),
     exception!(
-        TICK,
-        EndedJobs,
-        Steps,
-        "t-2436",
-        "five statements each scan every job"
-    ),
-    exception!(
         "/api/system",
         TicketEvents,
         Steps,
@@ -168,62 +161,6 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
         EventRows,
         "t-2613",
         "refs ticket state calls tickets::read, loading full ticket events"
-    ),
-    exception!(
-        "/api/activity",
-        ClosedTickets,
-        Steps,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity",
-        ClosedTickets,
-        EventRows,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity",
-        TicketEvents,
-        Steps,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity",
-        TicketEvents,
-        EventRows,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity?all=1",
-        ClosedTickets,
-        Steps,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity?all=1",
-        ClosedTickets,
-        EventRows,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity?all=1",
-        TicketEvents,
-        Steps,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity?all=1",
-        TicketEvents,
-        EventRows,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
     ),
     exception!(
         "/api/rounds",
@@ -294,13 +231,6 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
         Steps,
         "t-2616",
         "refs::of calls tickets_filed_from, joining tickets to activations"
-    ),
-    exception!(
-        "/api/status",
-        EndedJobs,
-        Steps,
-        "t-2616",
-        "jobs_without_cost/jobs_at_zero scan historical jobs"
     ),
     exception!(
         "/api/sessions/{run}/events",

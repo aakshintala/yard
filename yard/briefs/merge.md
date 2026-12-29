@@ -2,7 +2,7 @@
 
 Merging main into this branch conflicts. The merge is in progress in this worktree; the commit of main and the conflicted files are under "The conflict" below. Do not delegate further.
 
-Resolve each conflict so both sides' behaviour stays: keep what each adds. Remove every conflict marker. Run the repo's formatter, and any script test sure to compile nothing, directly; then clippy and the conflicted files' other tests through `yard slot run --`. A failure in code identical to main's is main's, not yours: name it in `traps` and finish. Then commit the merge with `git commit --no-edit`. Change nothing else. Never push, rebase, abort the merge or reset.
+Resolve each conflict so both sides' behaviour stays: keep what each adds. Remove every conflict marker. Run the repo's formatter, and any script test that compiles nothing, directly; then clippy and the conflicted files' other tests through `yard slot run --`. A failure in code identical to main's is main's, not yours: name it in `traps` and finish. Then commit the merge with `git commit --no-edit`. Change nothing else. Never push, rebase, abort the merge or reset.
 
 <!-- t-507: remove this paragraph when the harness raises its own open-file limit. -->
 On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && yard slot run -- <test command>`. A failure that says 'too many open files' is the host's limit, not the change: raise the limit and run it again before reporting it.
@@ -14,6 +14,8 @@ The ticket ends with its amendments, which override its text.
 ## How to end
 
 End the job with `yard job end <outcome> --form <file>`, where the file holds a JSON object. yard checks the form and says which field is wrong; fix the form and run it again until it says `recorded`. Then stop: your last message is not read. Name no host, user name, token or path outside the repo in any field.
+
+The entire JSON form, including field names and punctuation, must be at most 16,384 bytes. Keep it concise without dropping required evidence.
 
 `done`, when the merge is committed, the check (fmt and clippy) and the tests for the files the conflict touched pass, or fail only in code identical to main's, named in `traps`. The form may be `{}`, or give `traps` (what misled you, for the next job) and `state` (anything left half done).
 

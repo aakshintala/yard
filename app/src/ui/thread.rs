@@ -37,9 +37,9 @@ pub(crate) mod tick;
 mod unsure;
 
 pub(super) use post_link::fade;
-pub use post_link::open_at;
+pub(crate) use post_link::open_at;
 
-pub use finder::Find;
+pub(crate) use finder::Find;
 pub(super) use finder::open as find_in;
 use unsure::{Check, Unsure, draft_key, notes_key, unsure_key};
 
@@ -52,7 +52,7 @@ use crate::client::picture::WriteError;
 use crate::client::thread::{self as client, Post};
 
 /// Posts shown at once, and revealed per reach of the top (D-299-1).
-pub const WINDOW: usize = 100;
+pub(crate) const WINDOW: usize = 100;
 /// Posts by one writer this close together show the mark and name once (Amendment (7)).
 const GROUP_MS: i64 = 5 * 60 * 1000;
 /// A body longer than this shows its first part and "Show more" (Amendment (2)).
@@ -60,17 +60,17 @@ const LONG: usize = 2000;
 /// How far above the bottom the view must stand to count as reading back.
 const AWAY: f32 = 80.0;
 /// Seconds between reads of a thread that is open (console-api.md, Refresh).
-pub const EVERY: f64 = 5.0;
+pub(crate) const EVERY: f64 = 5.0;
 
-pub struct Thread {
-    pub origin: String,
-    pub id: u64,
+pub(crate) struct Thread {
+    pub(crate) origin: String,
+    pub(crate) id: u64,
     /// Tells this screen from another of the same thread, opened before or after it: an answer
     /// to a request of another one changes nothing.
     uid: u64,
     /// The title the row that opened it gave, until the read lands.
     pub(super) title: String,
-    pub read: Read,
+    pub(crate) read: Read,
     /// The marks, pictures and roles of `@`: Home's nav when the thread opened, and each nav
     /// Home reads after ([`nav_landed`]), so a thread opened before Home's nav landed still gets
     /// one (t-1155).
@@ -84,19 +84,19 @@ pub struct Thread {
     /// old match holds [`WINDOW`] posts from it, so it never draws every post since. "Newer
     /// posts" and "Newest" go on.
     last: Option<u64>,
-    pub draft: TextEdit,
+    pub(crate) draft: TextEdit,
     /// The draft's text as the last change left it, which typed Markdown is read against.
     before: String,
     /// The files attached to the draft.
-    pub files: Vec<Attached>,
-    pub sending: bool,
+    pub(crate) files: Vec<Attached>,
+    pub(crate) sending: bool,
     /// Why the last reply, or Move (`bar/moving.rs`), was not done.
     error: Option<String>,
     /// A reply that got no answer, until a read says whether it went through.
     unsure: Option<Unsure>,
     /// Bumped by each read of this thread; an older answer changes nothing.
     seq: u64,
-    pub reading: bool,
+    pub(crate) reading: bool,
     /// Another screen has been drawn over it since it was last on top: it reads nothing while
     /// covered, and reads once when it is on top again ([`uncover`]).
     covered: bool,
@@ -161,7 +161,7 @@ pub struct Thread {
     pub(super) owner: super::owner_cards::Owner,
 }
 
-pub enum Read {
+pub(crate) enum Read {
     Loading,
     Ready(Box<client::Thread>),
     Failed,
@@ -179,13 +179,14 @@ impl Thread {
 
     /// Why the last reply was not sent.
     #[cfg(test)]
-    pub fn error(&self) -> Option<&str> {
+    pub(crate) fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 
     /// Nothing is out for this thread: its read, and the tell of what the owner has seen. A
     /// read that lands starts the tell in the same step, so there is no gap between them.
-    pub fn idle(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn idle(&self) -> bool {
         !self.reading && self.marking.is_none()
     }
 
@@ -296,14 +297,29 @@ pub(super) fn find_uid(st: &mut State, id: u64, uid: u64) -> Option<&mut Thread>
     find(st, id).filter(|t| t.uid == uid)
 }
 
+/// Reconciles a kept screen with a reply that completed while it was off the stack.
+pub(super) fn reconcile_kept_send(st: &State, t: &mut Thread) {
+    if !t.sending || t.unsure.is_none() || st.going.contains_key(&(t.origin.clone(), t.id)) {
+        return;
+    }
+    let key = draft_key(&t.origin, t.id);
+    let kept = crate::prefs::get::<String>(&st.prefs, &key).unwrap_or_default();
+    t.draft = mac_box::restore(st, &key, &kept, st.device.phone);
+    t.before = t.draft.text.clone();
+    t.picked = mention::Picks::kept(st, &key, &t.draft.text);
+    t.files = attach::restored(st, &key);
+    t.unsure = crate::prefs::get::<Unsure>(&st.prefs, &unsure_key(&t.origin, t.id));
+    t.sending = false;
+}
+
 /// Opens thread `id` of the console at `origin`, named `title` until its read lands, with the
 /// draft it was left with.
-pub fn open(st: &mut State, origin: String, id: u64, title: String) {
+pub(crate) fn open(st: &mut State, origin: String, id: u64, title: String) {
     open_with(st, origin, id, title, None, None);
 }
 
 /// Opens thread `id` from search: at the first post that holds `words`, with them marked.
-pub fn open_found(st: &mut State, origin: String, id: u64, title: String, words: &str) {
+pub(crate) fn open_found(st: &mut State, origin: String, id: u64, title: String, words: &str) {
     open_with(st, origin, id, title, Some(Find::new(words)), None);
 }
 
@@ -540,7 +556,7 @@ pub(super) fn pulled(st: &mut State) -> bool {
 }
 
 /// Reads the thread again. What is drawn stays until the answer lands.
-pub fn refresh(st: &mut State, id: u64) {
+pub(crate) fn refresh(st: &mut State, id: u64) {
     let Some(t) = find(st, id) else {
         return;
     };
@@ -993,7 +1009,7 @@ fn newest(st: &mut State, id: u64, tx: &mut Tx) {
 ///
 /// The send is kept, by thread, before the request goes out (D-475-1): whichever screen of the
 /// thread is open when the answer comes, or none, the answer settles it.
-pub fn send(st: &mut State, id: u64) {
+pub(crate) fn send(st: &mut State, id: u64) {
     if edit::active(st, id) {
         return edit::save(st, id, false);
     }
@@ -1013,7 +1029,7 @@ enum Sending {
 
 /// The question card's Send answer: the option picked on it, the card's own note, and the
 /// files attached in the box; the box's draft stays (t-1166). Nothing goes with no option picked.
-pub fn send_answer(st: &mut State, id: u64, tx: &mut Tx) {
+pub(crate) fn send_answer(st: &mut State, id: u64, tx: &mut Tx) {
     if edit::blocked(st, id, tx) {
         return;
     }
@@ -1022,7 +1038,7 @@ pub fn send_answer(st: &mut State, id: u64, tx: &mut Tx) {
 
 /// A card's Close with note: the card's own note and the files attached in the box, choosing
 /// nothing; the box's draft stays, as for [`send_answer`].
-pub fn send_close(st: &mut State, id: u64, post: u64, tx: &mut Tx) {
+pub(crate) fn send_close(st: &mut State, id: u64, post: u64, tx: &mut Tx) {
     if edit::blocked(st, id, tx) {
         return;
     }
@@ -1528,7 +1544,7 @@ fn unfold(
 }
 
 /// The words of a query, as search splits them: punctuation separates words.
-pub fn words(query: &str) -> Vec<&str> {
+pub(crate) fn words(query: &str) -> Vec<&str> {
     query
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -1576,30 +1592,22 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
     };
     let known = links::Known::of(t.nav.as_ref(), ticket_repo, p.repo.as_deref());
     let shown = links::link(shown, &known);
-    let ticked = (tick::carries(p) && !image::has_tile(&p.files))
-        .then(|| tick::after_last_word(&shown))
-        .flatten();
-    let (shown, ticked) = match ticked {
-        Some((s, mark)) => (s, Some(mark)),
-        None => (shown, None),
+    let doc = super::code::Doc::new(format!("post-{}", p.id));
+    let doc = match cut(&p.text) {
+        Some(_) if !open => doc.cut_from(&p.text),
+        _ => doc,
     };
-    let mut markdown = links::drawn(&shown).highlights(marks(t, p, &shown));
-    if let Some(mark) = ticked {
-        let keep = !super::tables::fitted(&shown);
-        markdown = tick::hook(markdown, t, p, k, mark, keep);
-    }
-    let build = if ticked.is_some() {
-        super::tables::build_hooked
-    } else {
-        super::tables::build
-    };
-    let markdown = crate::ui::theme::select_tree(build(markdown, &shown, k), k);
+    let tick = tick::Tick::of(tick::On::Thread(t.id), p);
+    let (markdown, ticked) =
+        tick::drawn(shown, tick.as_ref(), image::has_tile(&p.files), doc, k, |shown| {
+            links::drawn(shown).highlights(marks(t, p, shown))
+        });
     let mut out = col().w_full().min_w(0.0).gap(4.0).child(
         el().key(format!("body-{}", p.id))
             .w_full()
             .min_w(0.0)
             .on_selection_change(post_actions::selected(at(t, p)))
-            .child(markdown),
+            .child(crate::ui::theme::select_tree(markdown, k)),
     );
     if cut(&p.text).is_some() {
         out = out.child(
@@ -1651,13 +1659,13 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
             );
         }
     }
-    (out, ticked.is_some())
+    (out, ticked)
 }
 
 /// The tick on a folded question card, in place of the plain check: the owner's answer's tick,
 /// the same bare check as under a post (`tick.rs`).
 pub(super) fn tick_mark(t: &Thread, p: &Post, k: &Kit) -> El {
-    tick::glyph(t, p, k)
+    tick::Tick::new(tick::On::Thread(t.id), p.id, &p.picked_up, p.picked_up_by_all).glyph(k)
 }
 
 /// One post: the writer's mark, name and time over the text, or the text alone when it follows
@@ -1684,7 +1692,7 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
         true => out.child(side),
         false => {
             let nav = t.nav.as_ref();
-            let picture = nav.and_then(|n| n.picture(&p.sender));
+            let picture = nav.and_then(|n| n.drawn(&p.sender));
             let drawn = mark::view(
                 nav.and_then(|n| n.mark(&p.sender)),
                 picture,
@@ -1726,8 +1734,8 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
     if let Some(files) = image::on_post(&t.origin, at, &p.files, k) {
         said = said.child(files);
     }
-    if tick::carries(p) && !ticked {
-        said = said.child(tick::own_line(t, p, k));
+    if let Some(tick) = tick::Tick::of(tick::On::Thread(t.id), p).filter(|_| !ticked) {
+        said = said.child(tick.own_line(k));
     }
     if let Some(chips) = post_actions::chips(at, &p.reactions, k) {
         said = said.child(chips);
@@ -1743,7 +1751,7 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
 }
 
 /// Post `p` of thread `t`, for its actions.
-fn at(t: &Thread, p: &Post) -> post_actions::At {
+pub(super) fn at(t: &Thread, p: &Post) -> post_actions::At {
     post_actions::At {
         thread: t.id,
         post: p.id,
@@ -1984,7 +1992,7 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
     out.child(mac_box::view(parts, device, k))
 }
 
-pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
     let id = t.id;
     let ready = match &t.read {
         Read::Ready(thread) => Some(&**thread),

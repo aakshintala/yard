@@ -16,13 +16,16 @@ use super::posts::OWNER;
 use super::{ActivationState, Store, StoreError};
 
 /// The longest `--why` taken, in bytes after trimming.
-pub const PASS_WHY_MAX_BYTES: usize = 200;
+pub(crate) const PASS_WHY_MAX_BYTES: usize = 200;
 
 /// A pass: the post read, and why the role has nothing to add.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Pass {
-    pub post: i64,
-    pub why: String,
+pub(crate) struct Pass {
+    pub(crate) post: i64,
+    pub(crate) why: String,
+    /// A thread the caller may leave, if it is not its own.
+    #[serde(skip)]
+    pub(crate) unsubscribe: Option<i64>,
 }
 
 impl Store {
@@ -33,7 +36,7 @@ impl Store {
     /// addressed to the role by name, or wrote in the role's standing
     /// topic: those need a reply (D-1142-1, 2). A second pass
     /// replaces the first.
-    pub fn pass_post(&self, post: i64, why: &str) -> Result<Pass, StoreError> {
+    pub(crate) fn pass_post(&self, post: i64, why: &str) -> Result<Pass, StoreError> {
         let refuse = |text: String| Err(StoreError::Activation(text));
         let why = why.trim();
         if why.is_empty() || why.contains('\n') || why.len() > PASS_WHY_MAX_BYTES {
@@ -100,6 +103,17 @@ impl Store {
         if let Some(open) = self.held_open(&row, subject)? {
             return refuse(open);
         }
+        let passed = self.post(post)?;
+        let root_id = passed.topic.unwrap_or(passed.id);
+        let root = self.post(root_id)?;
+        let owner_addressed: bool = direct.as_ref() == Some(&row.role)
+            || self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM posts p WHERE (p.id = ?1 OR p.topic = ?1)
+                 AND p.sender = 'owner' AND (p.addressee = ?2 OR ?2 IN (SELECT value FROM json_each(p.tags))))",
+                rusqlite::params![root_id, row.role],
+                |row| row.get(0),
+            )?;
+        let unsubscribe = (root.sender != row.role && !owner_addressed).then_some(root_id);
         self.write_declaration(id, super::EndReason::Settled, None, why, Some(post))?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -107,6 +121,7 @@ impl Store {
         Ok(Pass {
             post,
             why: why.to_string(),
+            unsubscribe,
         })
     }
 }
