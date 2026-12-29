@@ -66,6 +66,7 @@ fn ten_live_jobs_need_only_one_process_look() {
             }
         }
     }
+    let yard = crate::testing::yard_binary();
     let mut children = Children(Vec::new());
     let mut locks = Vec::new();
     for _ in 0..10 {
@@ -86,6 +87,10 @@ fn ten_live_jobs_need_only_one_process_look() {
             "worker::tests::lost_jobs::ten_live_jobs_need_only_one_process_look",
         ])
         .env(CHILD, "1")
+        .env(
+            crate::testing::YARD_TEST_BINARY,
+            crate::testing::handed(yard),
+        )
         .env(
             "YARD_BATCH_LOOK_LOCKS",
             serde_json::to_string(&locks).unwrap(),
