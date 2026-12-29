@@ -692,7 +692,13 @@ fn iphone_form_card_controls_have_44_point_targets() {
     card["fields"] = json!([{"key": "day", "type": "date", "label": "Day"}]);
     serve(&fake, 10, with_card(card));
     let rt = opened(&fake, PHONE, 10);
-    let keys = ["button-18-go", "button-18-skip", "close-with-18", "date-18-day", "date-18-day-picker"];
+    let keys = [
+        "button-18-go",
+        "button-18-skip",
+        "close-with-18",
+        "date-18-day",
+        "date-18-day-picker",
+    ];
     let sizes: Vec<_> = keys.iter().map(|key| (*key, rect(&rt, key))).collect();
     assert!(sizes.iter().all(|(_, r)| r[3] >= 44.0), "{sizes:?}");
 }
