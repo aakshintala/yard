@@ -225,4 +225,7 @@ fn without_a_named_host_the_freest_is_picked_and_a_tie_goes_by_name() {
     // None free and as many builds on each: it still starts, by name.
     take("b");
     assert_eq!(picked(), "a");
+    // None free: the fewest builds waiting or running wins over the name.
+    server.shared.slots("a").reserve("t-2-build", None);
+    assert_eq!(picked(), "b");
 }

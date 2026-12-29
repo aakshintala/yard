@@ -79,6 +79,14 @@ fn the_chief_alone_runs_a_slot_job_outside_an_activation() {
         h.store.job_caller(helper.id).unwrap().as_deref(),
         Some(CHIEF)
     );
+    // `yard job show` names its host, while it runs and after it ends.
+    let shown = |state: &str| {
+        let out = crate::service::tools::show(&h.store, helper.id).unwrap();
+        assert_eq!(out.value["host"], "box");
+        let line = format!("job {} (Helper) on box: {state}", helper.id.0);
+        assert_eq!(out.text, line);
+    };
+    shown("running");
     let holder = format!("helper:{}", helper.key);
     let tokens = h.store.tokens_of(&holder).unwrap();
     assert_eq!(tokens[0].scope, serde_json::json!({ "job": helper.key }));
@@ -89,6 +97,7 @@ fn the_chief_alone_runs_a_slot_job_outside_an_activation() {
     assert!(!tokens[0].live(crate::types::Timestamp(end)));
 
     finish(&h, &helper, 60, 0.0);
+    shown("succeeded");
     assert!(!h.store.tokens_of(&holder).unwrap()[0].live(h.store.now()));
     let removed = std::cell::RefCell::new(Vec::new());
     let remove = |_: &str, _: &str, checkout: TicketId| -> Result<(), String> {
