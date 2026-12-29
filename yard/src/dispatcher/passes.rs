@@ -347,6 +347,15 @@ pub(crate) fn write_wait(
         if standing(store, id)? == Standing::Released {
             return Ok(());
         }
+        // One whose merge hold or overlap ended still waits to merge while
+        // admission refuses it a lane.
+        if row.is_some_and(|row| !row.holds_lane)
+            && store.open_wait(id)?.is_some_and(|open| {
+                !open.holds_lane && open.cause.as_deref() == Some(waits::HOLD_OVER)
+            })
+        {
+            return Ok(());
+        }
         match row {
             Some(waiting) => store.wait_set(id, waiting)?,
             None => store.wait_end(id)?,

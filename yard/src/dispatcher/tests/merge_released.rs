@@ -61,9 +61,9 @@ fn a_held_or_overlapping_ticket_frees_its_lane_and_resumes_before_new_work() {
         // ticket that has not started.
         let new = ticket(&rig.store, "new", &[]).id;
         if overlap {
-            let ended = json!({"reason": "timeout"});
+            // The ticket ahead merges; nothing ends the waiter's record.
             rig.store
-                .append_event(id, "merge.overlap_done", &ended)
+                .append_event(ahead, "merge.done", &json!({"pr": 1, "commit": "c1"}))
                 .unwrap();
         } else {
             rig.store.set_merge_hold(id, false, "admin", None).unwrap();
@@ -74,6 +74,15 @@ fn a_held_or_overlapping_ticket_frees_its_lane_and_resumes_before_new_work() {
         for _ in 0..2 {
             assert!(!take_lane_back(&rig.store, &rig.config, &rig.shared, id).unwrap());
             assert_eq!(lanes(&rig), (vec![ahead, next], vec![id]));
+        }
+        // Ticks that find every lane taken leave it waiting to merge, over a
+        // restart too.
+        for _ in 0..2 {
+            rig.advance(120);
+            rig.tick();
+            assert_eq!(lanes(&rig), (vec![ahead, next], vec![id]), "{overlap}");
+            rig.store.start_yardd_run().unwrap();
+            rig.shared = Arc::new(Shared::new(1));
         }
         rig.free(ahead);
         rig.script(id, vec![job_cap(); 9]);
