@@ -442,6 +442,18 @@ impl Store {
         )?)
     }
 
+    /// The `seq` of the latest event by which `ticket` left the merge step
+    /// without stopping, 0 for none.
+    pub(crate) fn last_merge_leave(&self, ticket: TicketId) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE ticket_id = ?1
+             AND name IN ('push.done', 'merge.done', 'merge.repair_started',
+                          'merge.overlap_wait', 'check.failed', 'worktree.moved')",
+            [ticket.0],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The tickets whose last worktree has not been removed, by id: one was
     /// made (`placed`, `claim.done` or `worktree.rerooted`) and no
     /// `after_merge.worktree_removed` has come since. Read from the partial

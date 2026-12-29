@@ -16,11 +16,16 @@ use serde::Serialize;
 
 use super::{Store, StoreError, TicketState};
 use crate::ports::job_runner::JobKind;
-use crate::types::{LockWatch, TicketId, Timestamp};
+use crate::types::{CommitSha, LockWatch, TicketId, Timestamp};
 
 /// Process-local turn order, shared by every connection to the same store.
 #[derive(Default)]
-pub(super) struct MergeWaiters(HashMap<String, VecDeque<MergeWaiter>>);
+pub(super) struct MergeWaiters {
+    queues: HashMap<String, VecDeque<MergeWaiter>>,
+    /// Each repo's main as a merge check last read it, and the last event
+    /// when it was first seen to have moved, 0 before any move.
+    mains: HashMap<String, (CommitSha, i64)>,
+}
 
 struct MergeWaiter {
     ticket: TicketId,
@@ -593,7 +598,8 @@ impl Store {
             .merge_waiters
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let queue = waiters.0.entry(repo.to_string()).or_default();
+        let moved = waiters.mains.get(repo).map_or(0, |main| main.1);
+        let queue = waiters.queues.entry(repo.to_string()).or_default();
         // Retain order while dropping tickets which have left this merge visit.
         let mut kept = VecDeque::new();
         while let Some(mut waiter) = queue.pop_front() {
@@ -603,12 +609,9 @@ impl Store {
             }
         }
         *queue = kept;
-        // The live lock is this ticket's under another holder: the pass which
-        // took it is lost or in its merge call, and if that ends with no
-        // merge, the tickets which waited go first.
-        if live == Some(ticket.0) {
-            queue.retain(|waiter| waiter.ticket != ticket);
-        } else if let Some(waiter) = queue.iter_mut().find(|waiter| waiter.ticket == ticket) {
+        // A live lock of this ticket under another holder keeps its lease, and
+        // the ticket keeps its place should that end with no merge.
+        if let Some(waiter) = queue.iter_mut().find(|waiter| waiter.ticket == ticket) {
             waiter.away = false;
         }
         if let Some(other) = live {
@@ -668,7 +671,7 @@ impl Store {
         // again, and so is one whose reserved check waits for a build slot.
         // Once main moves, that check is stale and its ticket can act: it
         // takes the turn to start a new one.
-        let merged = self.last_merge(repo)?;
+        let merged = self.last_merge(repo)?.max(moved);
         let mut first = None;
         for waiter in &*queue {
             if waiter.had_claim && !self.is_claimed(waiter.ticket)? {
@@ -721,6 +724,29 @@ impl Store {
             }),
         }
         Ok(None)
+    }
+
+    /// Note `repo`'s main as a merge check just read it; whether it moved
+    /// since the last read, by a yard merge or not. A move makes every check
+    /// reserved before it stale.
+    pub(crate) fn note_main_head(&self, repo: &str, head: &CommitSha) -> Result<bool, StoreError> {
+        let seq = self
+            .conn
+            .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |row| {
+                row.get(0)
+            })?;
+        let mut waiters = self
+            .merge_waiters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let last = waiters.mains.get(repo);
+        if last.is_some_and(|last| &last.0 == head) {
+            return Ok(false);
+        }
+        let moved = last.is_some();
+        let at = if moved { seq } else { 0 };
+        waiters.mains.insert(repo.to_string(), (head.clone(), at));
+        Ok(moved)
     }
 
     /// The event number of `repo`'s last merge, 0 before the first.
@@ -1311,18 +1337,13 @@ mod tests {
             store.take_merge_lock(repo, second, "run@c", LEASE).unwrap(),
             Some(first)
         );
-        // Once the lease ends, the other ticket that waited gets its turn
-        // before the former holder's new pass.
+        // Once the lease ends with no merge, the former holder's new pass is
+        // still ahead of the ticket which waited: it never left the merge step.
         clock.advance(LEASE + Duration::from_secs(1));
         assert_eq!(
-            store.take_merge_lock(repo, first, "run@b", LEASE).unwrap(),
-            Some(second)
-        );
-        assert_eq!(
             store.take_merge_lock(repo, second, "run@c", LEASE).unwrap(),
-            None
+            Some(first)
         );
-        store.release_merge_lock(repo, second, "run@c").unwrap();
         assert_eq!(
             store.take_merge_lock(repo, first, "run@b", LEASE).unwrap(),
             None

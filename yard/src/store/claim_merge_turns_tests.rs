@@ -291,3 +291,36 @@ fn a_ticket_keeps_its_turn_through_discarded_checks() {
             .unwrap();
     }
 }
+
+/// Main also moves outside yard's merges, as by a push by hand: a check
+/// reserved before the move is stale then too.
+#[test]
+fn a_main_moved_with_no_yard_merge_gives_the_longest_waiter_its_turn() {
+    let lease = Duration::from_secs(60);
+    let (store, _) = store();
+    let repo = "example/widgets";
+    let [first, later] = ["first", "later"].map(|title| ticket(&store, title, &[]).id);
+    store.claim(first, "f", lease).unwrap();
+    store.claim(later, "l", lease).unwrap();
+    let run = store.start_run(first, "test-host").unwrap();
+    let take = |id, lane: &str| store.take_merge_lock(repo, id, lane, lease).unwrap();
+    let release = |id, lane: &str| store.release_merge_lock(repo, id, lane).unwrap();
+    let main = |head: &str| {
+        let head = crate::types::CommitSha(head.to_string());
+        store.note_main_head(repo, &head).unwrap()
+    };
+    assert_eq!(take(first, "f"), None);
+    assert!(!main("m1"));
+    let job = store.new_job(run, first, JobKind::Check).unwrap();
+    store
+        .append_event(first, "job.started", &serde_json::json!({"job": job.id.0}))
+        .unwrap();
+    release(first, "f");
+    assert_eq!(take(later, "l"), None);
+    assert!(!main("m1"));
+    release(later, "l");
+    assert_eq!(take(later, "l"), None);
+    assert!(main("m2"));
+    release(later, "l");
+    assert_eq!(take(later, "l"), Some(first));
+}

@@ -119,7 +119,8 @@ fn a_temporary_merge_check_is_collected_without_remerging_unless_the_base_moved(
     }
 }
 
-/// A full build slot on one host must not hold another host's merge turn.
+/// A full build slot on one host must not hold another host's merge turn,
+/// until main moves, with no yard merge too: the longest waiter is then first.
 #[test]
 fn a_merge_check_waiting_for_a_build_slot_yields_to_another_host() {
     use yard::conductor::OtherHosts;
@@ -190,7 +191,7 @@ fn a_merge_check_waiting_for_a_build_slot_yields_to_another_host() {
         }
     }
 
-    for host_check in [false, true] {
+    for (host_check, moved) in [(false, false), (true, false), (false, true)] {
         let world = World::new();
         let blocker = world.ticket(TicketKind::Task, &[]);
         let first = world.ticket(TicketKind::Task, &[]);
@@ -251,6 +252,9 @@ fn a_merge_check_waiting_for_a_build_slot_yields_to_another_host() {
         } else {
             conductor.jobs = &nonblocking;
         }
+        if moved {
+            world.code_host.queue_base_heads(&["m1"]);
+        }
         let outcome = conductor.run(first).unwrap().outcome;
         assert!(nonblocking.asked.get());
         assert!(
@@ -272,6 +276,12 @@ fn a_merge_check_waiting_for_a_build_slot_yields_to_another_host() {
         checkout(&world, second);
         let mut other = merge_checked(&world);
         other.host = "other-host".to_string();
+        if moved {
+            world.code_host.queue_base_heads(&["m2"]);
+            let outcome = other.run(second).unwrap().outcome;
+            assert!(waits_on_merge_lock(&outcome, &repo, first), "{outcome:?}");
+            continue;
+        }
         assert_eq!(other.run(second).unwrap().outcome, Outcome::Done);
         assert_eq!(slots.in_use(), 1);
         slots.free_key("another-build");
