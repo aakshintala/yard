@@ -446,9 +446,16 @@ fn the_merge_brief_runs_the_check_and_the_touched_files_tests() {
     ));
     assert!(!brief.contains("until it passes"));
     assert!(!brief.contains("committed and the check passes."));
-    assert!(brief.contains(
-        "the check (fmt and clippy) and the tests for the files the conflict touched pass, or fail only in code identical to main's, named in `traps`."
-    ));
+    assert!(brief.contains("this branch has not yet passed its check"));
+    assert!(brief.contains("no reviews are recorded"));
+    assert!(brief.contains("The pre-merge branch"));
+    assert!(brief.contains("a build or fix still has its unfinished work to do"));
+    assert!(brief.contains("not a failure caused by your conflict resolution"));
+    assert!(brief.contains("if you cannot establish that, do not treat it as unfinished work"));
+    assert!(brief.contains("Name each such failure and its evidence in `state`"));
+    assert!(brief.contains("This exception does not apply to a reviewed branch"));
+    assert!(brief.contains("No check, review or test before the final merge is skipped"));
+    assert!(brief.contains("fail only in the unchecked branch's own unfinished work as described above, named with evidence in `state`"));
 }
 
 /// t-2517: the rule for when a command takes a build slot is stated once, in

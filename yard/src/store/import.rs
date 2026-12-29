@@ -175,6 +175,7 @@ impl Store {
         let id = self
             .new_ticket_moved_by(Some(&imported.filed_by), &new, &imported.moved)?
             .id;
+        self.carry_host_labels(id, &imported.moved.labels)?;
         for hold in &holds {
             let (kind, issue, until) = match hold {
                 Hold::Date { until } => ("date", 0, Some(until.0)),
