@@ -91,6 +91,7 @@ mod main_fix;
 mod main_read;
 mod moves;
 mod own_samples;
+mod own_work;
 mod passes;
 mod progress;
 #[cfg(test)]
@@ -181,11 +182,7 @@ pub(crate) const PLACED: &str = "placed";
 /// follows the last job's end. A parked ticket stays parked, and its topic gets
 /// "Moved from <from> to <to> by <by>". Like `park.moved`, an annotation.
 pub(crate) const PLACEMENT_MOVED: &str = "placement.moved";
-/// Appended by admission: `{host}` when an urgent ticket back from a
-/// build-slot wait took a lane on `host` over the cap, `{host: null}` when it
-/// next takes a lane without going over. The latest one says whose lane is
-/// the one over a host's cap, across a restart (order.md section 4).
-pub(crate) const LANE_OVER_CAP: &str = "lane.over_cap";
+pub(crate) use crate::ticket_state::values::LANE_OVER_CAP;
 /// The brake needs this many merged tickets before a median means anything.
 pub(crate) const MIN_MERGED: usize = 3;
 

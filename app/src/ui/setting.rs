@@ -1058,11 +1058,11 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = settings(&fake);
         click(&mut rt, "settings-models");
-        assert!(has(&rt, "setting-group-models.review"));
+        assert!(has(&rt, "Review"));
         assert!(!has(&rt, "setting-models.review"), "the step has no row of its own");
         for tier in ["small", "normal", "deep"] {
             assert!(has(&rt, &format!("setting-models.review.{tier}")));
         }
-        assert!(!has(&rt, "setting-group-models.fix"), "an untiered step is one row");
+        assert!(has(&rt, "setting-models.fix"), "an untiered step is one row");
     }
 }

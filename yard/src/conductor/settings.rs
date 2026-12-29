@@ -141,6 +141,11 @@ impl<'a> Settings<'a> {
         self.repo().map(Repo::merge_measure).unwrap_or_default()
     }
 
+    /// The repo's `merge_skip_repeat`.
+    pub(crate) fn merge_skip_repeat(&self) -> bool {
+        self.repo().is_some_and(|repo| repo.merge_skip_repeat)
+    }
+
     /// The limit messages a failed job is matched against, and how long a
     /// provider that refused one stays out.
     pub(crate) fn quota(&self) -> Quota {
