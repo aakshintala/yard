@@ -154,11 +154,16 @@ fn mark(st: &mut State) {
     }
     c.marking = true;
     let (place, origin) = (c.place.clone(), c.origin.clone());
+    let version = st.last.recent_unread_version(&origin, id);
+    let from = origin.clone();
     let started = crate::ui::run(
         st,
-        move |fetch| thread::seen(fetch, &origin, id, post, 0),
+        move |fetch| thread::seen(fetch, &from, id, post, 0),
         move |st, answer, _| {
             let ok = answer.is_ok();
+            if ok && st.last.recent_unread_version(&origin, id) == version {
+                crate::ui::recent::written(st, &origin, id, Some((post, false)));
+            }
             if let Some(c) = find(st).filter(|c| c.place == place) {
                 c.marking = false;
                 if ok {

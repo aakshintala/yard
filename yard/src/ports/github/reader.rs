@@ -1,6 +1,6 @@
-//! Which part of yard is reading a pull request, so the request record can
+//! Which part of yard is making GitHub requests, so the request record can
 //! name it (`docs/design/order.md`, "Steady GitHub request budget"). Held per
-//! thread: a read is made on the thread that asked for it.
+//! thread: a request is made on the thread that asked for it.
 
 use std::cell::Cell;
 
@@ -8,7 +8,7 @@ thread_local! {
     static READER: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
 
-/// Names the thread's pull request reads until dropped.
+/// Names the thread's GitHub requests until dropped.
 #[must_use]
 pub struct Reading(Option<&'static str>);
 

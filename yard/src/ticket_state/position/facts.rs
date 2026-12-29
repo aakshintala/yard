@@ -68,6 +68,8 @@ pub struct Facts {
     /// The last diagnosis's verdict; `None` for a record from before
     /// verdicts, which reads as a confirmed cause.
     pub(crate) verdict: Option<Diagnosis>,
+    /// A build has completed since the most recent diagnosis.
+    pub(crate) diagnosis_built: bool,
     /// An `unparked` with a ruling came after the last diagnosis: a role
     /// gave the cause, and the build goes on with it.
     pub(crate) cause_ruled: bool,
@@ -514,6 +516,9 @@ pub struct Facts {
     /// The commit a `fix_ci` job's suspected flake had its failed jobs
     /// rerun on: a failure that stands there again is the rerun's.
     pub(crate) flake_rerun: Option<CommitSha>,
+    /// A flake rerun found no failed Actions runs; a live failure on this
+    /// commit must park rather than return to another flake round.
+    pub(crate) flake_no_runs: Option<CommitSha>,
     /// The commit a `fix_ci` job suspected a flake on whose rerun GitHub
     /// has not yet taken: the next pass asks again, with no new fix job.
     pub(crate) flake_owed: Option<CommitSha>,
