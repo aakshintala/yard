@@ -1,6 +1,6 @@
 //! The facts a ticket's event record folds into.
 
-use super::super::event::Event;
+use super::super::event::{Event, MainRedSnapshot};
 use super::super::evidence::Note as EvidenceNote;
 use super::super::measure::Full;
 use super::super::step::{ParkReason, ParkReport, Step};
@@ -128,6 +128,7 @@ pub struct Facts {
     /// The tests and main's checks that wait is for (`check.main_red`).
     pub main_red_tests: Vec<String>,
     pub main_red_checks: Vec<String>,
+    pub(crate) main_red_snapshot: Option<MainRedSnapshot>,
     /// The commits a check was lost on in a row: one entry per loss, cleared by
     /// an `unparked`, a new head and any check result that is not a loss.
     pub(crate) lost: Vec<CommitSha>,

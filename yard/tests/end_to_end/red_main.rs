@@ -1610,8 +1610,74 @@ fn an_unholding_repo_does_not_repeat_a_check_when_finished_logs_name_other_tests
     }
 
     let outcome = drive_unholding(&world, ticket);
-    assert!(matches!(outcome, Outcome::Wait { on: Wait::MainRed(_), .. }), "{outcome:?}; events: {:?}", world.record(ticket));
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Wait {
+                on: Wait::MainRed(_),
+                ..
+            }
+        ),
+        "{outcome:?}; events: {:?}",
+        world.record(ticket)
+    );
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
+}
+
+#[test]
+fn an_unholding_repo_releases_an_unmatched_wait_when_main_gets_a_new_tip() {
+    let world = unfinished_main_after_a_failed_run();
+    world.code_host.set_main_red("m-head", &[]);
+    world.code_host.set_base(BaseCi::Pending);
+    fail_on_main(&world, 9, "ci", "widgets::other");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.jobs.script(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&["widgets::on_main"], &["widgets::on_main"]),
+    );
+    assert!(matches!(
+        drive_unholding(&world, ticket),
+        Outcome::Wait {
+            on: Wait::MainRed(_),
+            ..
+        }
+    ));
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
+
+    world.code_host.set_main_red("m-new", &[]);
+    world.code_host.set_base(BaseCi::Pending);
+    assert_eq!(drive_unholding(&world, ticket), Outcome::Done);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+}
+
+#[test]
+fn an_unholding_repo_releases_an_unmatched_wait_after_a_new_finished_result() {
+    let world = unfinished_main_after_a_failed_run();
+    fail_on_main(&world, 9, "ci", "widgets::other");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.jobs.script(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&["widgets::on_main"], &["widgets::on_main"]),
+    );
+    assert!(matches!(
+        drive_unholding(&world, ticket),
+        Outcome::Wait {
+            on: Wait::MainRed(_),
+            ..
+        }
+    ));
+    world.code_host.set_finished_main("m-later", &["ci"]);
+    world.code_host.add_failed_log_in(
+        &sha("m-later"),
+        "app",
+        9,
+        "ci",
+        "test widgets::other ... FAILED",
+    );
+    assert_eq!(drive_unholding(&world, ticket), Outcome::Done);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
 }
 
 #[test]

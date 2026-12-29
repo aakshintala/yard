@@ -2,9 +2,11 @@
 
 use super::*;
 use crate::ports::github::main_state_cache::{self, BaseReading};
+use crate::ticket_state::event::MainRedSnapshot;
 use std::sync::atomic::Ordering;
 
 /// One counted check a finished run of main failed.
+#[derive(Clone)]
 pub(super) struct FinishedFailure {
     pub(super) commit: CommitSha,
     check: String,
@@ -807,6 +809,27 @@ impl Conductor<'_> {
         Ok(Some(failures))
     }
 
+    /// The finished failures and main head at the start of a wait. Old
+    /// events without a snapshot continue to use the previous wait rule.
+    fn main_red_snapshot(&self, ticket: &Ticket) -> Result<Option<MainRedSnapshot>, PortError> {
+        let Some(runs) = self.finished_red(ticket)? else {
+            return Ok(None);
+        };
+        let head = self.main_state(ticket)?.head;
+        let mut runs: Vec<_> = runs
+            .into_iter()
+            .map(|run| {
+                let mut attempts: Vec<_> =
+                    run.failed.iter().filter_map(|check| check.run).collect();
+                attempts.sort_by_key(|at| (at.run, at.attempt));
+                attempts.dedup();
+                (run.commit, run.run, attempts)
+            })
+            .collect();
+        runs.sort_by(|a, b| a.0.0.cmp(&b.0.0).then(a.1.cmp(&b.1)));
+        Ok(Some(MainRedSnapshot { head, runs }))
+    }
+
     /// The `check.main_red` of a check on `commit` that failed `tests`.
     pub(super) fn check_main_red(
         &self,
@@ -837,6 +860,7 @@ impl Conductor<'_> {
             what,
             tests,
             checks,
+            snapshot: self.main_red_snapshot(ticket)?,
         })
     }
 
@@ -856,12 +880,21 @@ impl Conductor<'_> {
                 None => running.then(|| "the checks still running on main".to_string()),
             });
         };
+        let original = failures.clone();
         let (tests, checks) = (&facts.main_red_tests, &facts.main_red_checks);
         failures.retain(|f| {
             f.tests.iter().any(|test| tests.contains(test))
                 || ((checks.is_empty() || checks.contains(&f.check))
                     && (tests.is_empty() || f.tests.is_empty()))
         });
+        if failures.is_empty()
+            && !original.is_empty()
+            && facts.main_red_snapshot.is_some()
+            && self.main_state(ticket)?.ci != BaseCi::Green
+            && self.main_red_snapshot(ticket)? == facts.main_red_snapshot
+        {
+            failures = original;
+        }
         let Some(first) = failures.first() else {
             return Ok(None);
         };
