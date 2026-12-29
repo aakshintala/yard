@@ -13,7 +13,7 @@ use super::{SlotHold, Store, StoreError};
 use crate::ports::job_runner::BuildMeasure;
 
 /// The window the figures cover.
-pub const BUILD_DAYS: i64 = 7;
+pub(crate) const BUILD_DAYS: i64 = 7;
 
 /// How long a freed build is kept: past the window, so a ticket that merged
 /// in it still counts the checks it ran before it.
@@ -54,14 +54,14 @@ pub struct Pair<T> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RepoHostBuilds {
     pub repo: String,
-    pub host: String,
+    pub(crate) host: String,
     /// Checks per ticket merged in the window: mean and 90th percentile.
-    pub checks_per_ticket: Option<Pair<f64>>,
+    pub(crate) checks_per_ticket: Option<Pair<f64>>,
     /// A check's own run, and its base run: median and 90th percentile, ms.
-    pub check_ms: Option<Pair<i64>>,
-    pub base_ms: Option<Pair<i64>>,
+    pub(crate) check_ms: Option<Pair<i64>>,
+    pub(crate) base_ms: Option<Pair<i64>>,
     /// The slot time its builds held within the window, ms.
-    pub held_ms: i64,
+    pub(crate) held_ms: i64,
     /// The part of `held_ms` that counts toward the share: each stretch
     /// between two changes of the host's cap counts at most what the cap
     /// allowed that stretch (all the host's repos together), ms.
@@ -70,17 +70,17 @@ pub struct RepoHostBuilds {
     /// long it was in effect, summed, ms. Zero when no cap is known.
     pub open_ms: i64,
     /// How long a check waited for its slot: median and 90th percentile, ms.
-    pub wait_ms: Option<Pair<i64>>,
+    pub(crate) wait_ms: Option<Pair<i64>>,
     /// Peak memory of a build: median and most, MB. A build that ended
     /// before its first sample is left out.
     pub peak_mem_mb: Option<Pair<i64>>,
     /// Builds jobs ran through `yard slot run`, and the slot time they held
     /// within the window, ms.
     pub job_builds: u32,
-    pub job_slot_ms: i64,
+    pub(crate) job_slot_ms: i64,
     /// Local passes that looked like a stale cache in the window
     /// ([`cache::CACHE_SUSPECT`]), counted against the host that passed.
-    pub cache_suspect: u32,
+    pub(crate) cache_suspect: u32,
     /// The build output model jobs left in the repo's lane worktrees on the
     /// host, as each job's end measured it: median and most, MB. `None`
     /// with no job measured.
@@ -88,8 +88,8 @@ pub struct RepoHostBuilds {
     /// What the test slots of split checks held (ci-throughput.md section 7,
     /// measure 7): the peak memory of a test job and the size of its
     /// checkout, MB, each median and most. `None` with no split check run.
-    pub test_peak_mem_mb: Option<Pair<i64>>,
-    pub test_disk_mb: Option<Pair<i64>>,
+    pub(crate) test_peak_mem_mb: Option<Pair<i64>>,
+    pub(crate) test_disk_mb: Option<Pair<i64>>,
 }
 
 impl RepoHostBuilds {
@@ -187,7 +187,7 @@ impl Store {
     }
 
     /// The latest build under `key` waited `waited_ms` for its slot.
-    pub fn note_build_wait(&self, key: &str, waited_ms: i64) -> Result<(), StoreError> {
+    pub(crate) fn note_build_wait(&self, key: &str, waited_ms: i64) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE builds SET waited_ms = ?2
              WHERE id = (SELECT MAX(id) FROM builds WHERE key = ?1)",
@@ -198,7 +198,11 @@ impl Store {
 
     /// Keep what the latest build under `key` measured; a field not measured
     /// leaves what is kept.
-    pub fn note_build_measure(&self, key: &str, measure: &BuildMeasure) -> Result<(), StoreError> {
+    pub(crate) fn note_build_measure(
+        &self,
+        key: &str,
+        measure: &BuildMeasure,
+    ) -> Result<(), StoreError> {
         if *measure == BuildMeasure::default() {
             return Ok(());
         }

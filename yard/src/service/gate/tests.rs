@@ -202,6 +202,35 @@ fn run(
 }
 
 #[test]
+fn a_job_end_waits_for_the_stop_record_before_reading_it() {
+    let starts = Starts::default();
+    let id = crate::types::TicketId(1);
+    let stop = starts.stop(id);
+    let returned = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let jobs = Held::default();
+            let slots = BuildSlots::new(1);
+            let (store, _) = store();
+            let mut gate = gate(&jobs, &slots, &store, FOREVER);
+            gate.starts = &starts;
+            gate.await_stop(id);
+            returned.store(true, Ordering::SeqCst);
+            starts.wake();
+        });
+        starts.until_a_start_waits(id, || returned.load(Ordering::SeqCst));
+        let premature = returned.load(Ordering::SeqCst);
+        drop(stop);
+        reader.join().unwrap();
+        assert!(
+            !premature,
+            "job end read the stop record before Stop returned"
+        );
+        assert!(returned.load(Ordering::SeqCst));
+    });
+}
+
+#[test]
 fn a_build_over_the_cap_waits_for_a_slot_and_a_review_does_not() {
     let jobs = Arc::new(Held::default());
     let slots = Arc::new(BuildSlots::new(1));
@@ -1231,6 +1260,71 @@ fn a_host_past_a_guard_starts_no_build_and_notes_the_ticket() {
 mod jobs;
 mod order;
 mod test_slots;
+
+/// A global pause lets a running build finish but holds its next job, even
+/// when the repo is paused too; resuming each pause releases only its hold.
+#[test]
+fn a_global_pause_between_two_jobs_holds_the_second_until_resume() {
+    let jobs = Held::default();
+    let slots = BuildSlots::new(9);
+    let (store, _) = store();
+    let ticket = ticket(&store, "t", &[]).id;
+    store.claim(ticket, HOLDER, LEASE).unwrap();
+    let repo_paused = std::cell::Cell::new(true);
+    let ask = || repo_paused.get().then(|| "acme/widgets".to_string());
+    let gated = Gated {
+        paused: &ask,
+        ..gate(&jobs, &slots, &store, FOREVER)
+    };
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    repo_paused.set(false);
+    let build = store.new_job(run, ticket, JobKind::Build).unwrap();
+    gated
+        .start(
+            &build.key,
+            &JobSpec {
+                ticket,
+                ..spec(JobKind::Build)
+            },
+        )
+        .unwrap();
+    store
+        .set_pause(&crate::store::Pause {
+            by: "owner".into(),
+            reason: None,
+            since: crate::types::Timestamp(0),
+        })
+        .unwrap();
+    repo_paused.set(true);
+    let check = store.new_job(run, ticket, JobKind::Check).unwrap();
+    let second = JobSpec {
+        ticket,
+        ..spec(JobKind::Check)
+    };
+    match gated.start(&check.key, &second) {
+        Err(PortError::RateLimited {
+            held_by, message, ..
+        }) => {
+            assert_eq!(held_by, HeldBy::Paused);
+            assert!(message.contains("`yard resume`"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(jobs.running.load(Ordering::SeqCst), 1);
+    store.clear_pause().unwrap();
+    assert!(matches!(
+        gated.start(&check.key, &second),
+        Err(PortError::RateLimited {
+            held_by: HeldBy::RepoPaused(_),
+            ..
+        })
+    ));
+    repo_paused.set(false);
+    gated
+        .start(&check.key, &second)
+        .expect("resume lets the check start");
+    assert_eq!(jobs.running.load(Ordering::SeqCst), 2);
+}
 
 /// A repo paused while its build runs (settings.md, "A pause for one repo"):
 /// the build finishes, its check does not launch until the resume.

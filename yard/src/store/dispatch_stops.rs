@@ -21,7 +21,7 @@ const ERROR_MAX: usize = 300;
 /// One stop in force, or one ended by a resume.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DispatchStop {
-    pub id: i64,
+    pub(crate) id: i64,
     pub host: String,
     /// The pipeline node: `review`, `build`, ...
     pub node: String,
@@ -30,10 +30,10 @@ pub struct DispatchStop {
     /// The error, ids and numbers stripped.
     pub error: String,
     /// The failures in a row that made the stop.
-    pub count: u32,
-    pub at: Timestamp,
+    pub(crate) count: u32,
+    pub(crate) at: Timestamp,
     /// The alert post that told the role.
-    pub alert: Option<i64>,
+    pub(crate) alert: Option<i64>,
 }
 
 impl DispatchStop {
@@ -43,12 +43,12 @@ impl DispatchStop {
     }
 
     /// Why a pick passes the entry over.
-    pub fn why(&self) -> String {
+    pub(crate) fn why(&self) -> String {
         stopped_why(&self.host, &self.error)
     }
 
     /// The line `yard status` prints.
-    pub fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         format!(
             "dispatch stopped: {} on {} since {}, {} instant failures: {}",
             self.step(),
@@ -61,10 +61,10 @@ impl DispatchStop {
 }
 
 /// What a pick says of an entry stopped on `host`, before the error.
-pub const STOPPED: &str = "dispatch stopped on ";
+pub(crate) const STOPPED: &str = "dispatch stopped on ";
 
 /// Why a pick passes over an entry stopped on `host` for `error`.
-pub fn stopped_why(host: &str, error: &str) -> String {
+pub(crate) fn stopped_why(host: &str, error: &str) -> String {
     format!("{STOPPED}{host} after repeated instant failures: {error}")
 }
 
@@ -73,7 +73,7 @@ pub fn stopped_why(host: &str, error: &str) -> String {
 /// holding a digit), whose letters would otherwise tell two ids apart. The
 /// text is kept whole, its lines joined by one space.
 /// Two failures are the same error when this is equal.
-pub fn error_key(text: &str) -> String {
+pub(crate) fn error_key(text: &str) -> String {
     let mut key = String::new();
     for word in text.split_whitespace() {
         if !key.is_empty() {
@@ -244,7 +244,12 @@ impl Store {
 
     /// A job of `node` on `model` on `host` succeeded, or failed after a
     /// model turn: the run of instant failures ends.
-    pub fn dispatch_went_on(&self, host: &str, node: &str, model: &str) -> Result<(), StoreError> {
+    pub(crate) fn dispatch_went_on(
+        &self,
+        host: &str,
+        node: &str,
+        model: &str,
+    ) -> Result<(), StoreError> {
         self.conn.execute(
             "DELETE FROM dispatch_streaks WHERE host = ?1 AND node = ?2 AND model = ?3",
             params![host, node, model],
@@ -354,7 +359,8 @@ impl Store {
     }
 
     /// Every dispatch event, oldest first, as `(name, payload)`.
-    pub fn dispatch_events(&self) -> Result<Vec<(String, Value)>, StoreError> {
+    #[cfg(test)]
+    pub(crate) fn dispatch_events(&self) -> Result<Vec<(String, Value)>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT name, payload FROM dispatch_events ORDER BY seq")?;

@@ -1,4 +1,5 @@
-//! Pictures (console-api.md, Amendment 2026-12-05 (6)): `GET /api/pictures/{name}?v=<hash>`, and
+//! Pictures (console-api.md, Amendment 2026-12-05 (6)): `GET /api/pictures/{name}?v=<hash>`, with
+//! `small=1` for a role's close-up, and
 //! the owner's own set by `POST /api/picture` and cleared by `DELETE /api/picture`.
 
 use serde::Deserialize;
@@ -7,7 +8,7 @@ use super::{Fetch, Method, NoAnswer, ReadError};
 
 /// Whether `hash` is a content hash as `yardd` gives it: hex, so it is safe as a file name and
 /// in an address.
-pub fn is_hash(hash: &str) -> bool {
+pub(crate) fn is_hash(hash: &str) -> bool {
     (1..=128).contains(&hash.len()) && hash.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -22,9 +23,17 @@ fn segment(name: &str) -> String {
         .collect()
 }
 
-/// `GET <origin>/api/pictures/<name>?v=<hash>`: the picture's bytes.
-pub fn get(fetch: &dyn Fetch, origin: &str, name: &str, hash: &str) -> Result<Vec<u8>, ReadError> {
-    let url = format!("{origin}/api/pictures/{}?v={hash}", segment(name));
+/// `GET <origin>/api/pictures/<name>?v=<hash>`: the picture's bytes, or with `small` its
+/// close-up's.
+pub(crate) fn get(
+    fetch: &dyn Fetch,
+    origin: &str,
+    name: &str,
+    hash: &str,
+    small: bool,
+) -> Result<Vec<u8>, ReadError> {
+    let which = if small { "small=1&" } else { "" };
+    let url = format!("{origin}/api/pictures/{}?{which}v={hash}", segment(name));
     let answer = fetch
         .get_bytes(&url)
         .map_err(|NoAnswer| ReadError::NoAnswer)?;
@@ -36,7 +45,7 @@ pub fn get(fetch: &dyn Fetch, origin: &str, name: &str, hash: &str) -> Result<Ve
 
 /// Why a write was not done.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WriteError {
+pub(crate) enum WriteError {
     /// Nothing answered.
     NoAnswer,
     /// The console asks the owner to sign in first.
@@ -47,7 +56,7 @@ pub enum WriteError {
 
 impl WriteError {
     /// The line the owner reads.
-    pub fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         match self {
             WriteError::NoAnswer => "Not sent: Yard did not answer".into(),
             WriteError::SignIn => "Not sent: sign in to Yard first".into(),
@@ -72,9 +81,9 @@ struct Reply {
 
 /// What a write did: the console's own words, and the owner's picture's hash after it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Written {
-    pub text: String,
-    pub picture: Option<String>,
+pub(crate) struct Written {
+    pub(crate) text: String,
+    pub(crate) picture: Option<String>,
 }
 
 /// A write and its answer, read as every console write answers: `ok` and `text`, or `error`.
@@ -131,12 +140,12 @@ pub(crate) fn read_reply(answer: super::Answer) -> Result<Written, WriteError> {
 }
 
 /// `POST <origin>/api/picture` with the picture's bytes.
-pub fn set(fetch: &dyn Fetch, origin: &str, bytes: &[u8]) -> Result<Written, WriteError> {
+pub(crate) fn set(fetch: &dyn Fetch, origin: &str, bytes: &[u8]) -> Result<Written, WriteError> {
     write(fetch, Method::Post, &format!("{origin}/api/picture"), bytes)
 }
 
 /// `DELETE <origin>/api/picture`.
-pub fn clear(fetch: &dyn Fetch, origin: &str) -> Result<Written, WriteError> {
+pub(crate) fn clear(fetch: &dyn Fetch, origin: &str) -> Result<Written, WriteError> {
     write(fetch, Method::Delete, &format!("{origin}/api/picture"), &[])
 }
 
@@ -152,18 +161,21 @@ mod tests {
     fn a_picture_is_asked_for_by_name_and_hash() {
         let fake = Fake::console();
         fake.picture("surveyor", HASH, b"bytes");
-        assert_eq!(get(&fake, ORIGIN, "surveyor", HASH).unwrap(), b"bytes");
+        assert_eq!(
+            get(&fake, ORIGIN, "surveyor", HASH, false).unwrap(),
+            b"bytes"
+        );
         assert_eq!(
             fake.asked(),
             [format!("{ORIGIN}/api/pictures/surveyor?v={HASH}")]
         );
         assert_eq!(
-            get(&fake, ORIGIN, "flywheel", HASH),
+            get(&fake, ORIGIN, "flywheel", HASH, false),
             Err(ReadError::NotYard),
             "a name with no picture is 404"
         );
         assert_eq!(
-            get(&Fake::silent(), ORIGIN, "surveyor", HASH),
+            get(&Fake::silent(), ORIGIN, "surveyor", HASH, false),
             Err(ReadError::NoAnswer)
         );
     }

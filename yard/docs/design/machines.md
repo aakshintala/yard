@@ -1,6 +1,8 @@
 # Design: how yard uses a rented machine
 
-Status: design. Nothing here is built. Written against `cae4c95de964`. The two services were checked by reading their public documentation on 2026-12-24; nothing was run on either, and no account was opened.
+Status: design. Nothing here is built. Written against `cae4c95de964`. The services were checked against their public documentation on 2026-12-24. A boat.dev trial ran on 2026-12-24 and ended early on 2026-12-25, when rented machines were dropped.
+
+Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The rented machines design is not planned.
 
 Someone with only a laptop can rent a machine from a service such as boat.dev and have yard use it as a lane host. This document says what yard asks of such a service, how a rented machine joins, sleeps, wakes and leaves, and what it may cost.
 
@@ -308,6 +310,27 @@ Commands, for the chief of staff and admin only, and refused over the network as
 
 There is no `wake`: a ticket wakes a machine, and nothing else needs one.
 
+## 5a. Check machines set up by script
+
+Two scripts in `yard/deploy/` prepare a machine for Fiber's check (`setup-check-machine.sh`, `prepare-check.sh`). They are not rental adapters: they run on any Linux machine the repo's role can reach as root, rented or not, and they do not rent, sleep, wake or delete anything. Their steps are in INSTALL.md, section 14.
+
+Setup, run once as root with the repo's public address and the commit of the older Fiber binary:
+
+- It runs steps in order and prints one line per step with its exit code. A step whose result is already in place prints `already done` and is skipped; the first failing step stops the script with its exit code.
+- Pins: shellcheck 0.11.0 and cargo-nextest 0.9.152, each with the sha256 of the archive it downloads; the rustup installer is pinned to 1.29.4, with the publisher's sha256 for that version. Each sha256 is checked before the file runs or is unpacked.
+- All of the repo's code runs as `lane`, a user with no admin rights. The older Fiber binary is built as `lane` in a temporary worktree of its commit, with its own target directory, then copied to `/opt/yard-check/fiber`, owned by root. The worktree and that target directory are removed, and the commit is written beside the binary last, so a run whose removal fails builds again.
+- The last line of a successful run is a version marker, so yard can tell a machine set up by an older script. A failed run prints none.
+
+Preparing one check, run as `lane` before each check:
+
+- It checks the saved commit against the sha asked for, from the `refs/yard/wip/` ref on origin, before it deletes anything.
+- It ends every `lane` process, makes the checkout afresh, and empties `lane`'s temp directory and the rest of its home. It keeps only the build directory, cargo's and rustup's downloads and tools.
+- The checkout is detached and clean, and `refs/remotes/origin/main` is set to the base sha given. The workspace's own crates are cleaned from the build directory with `cargo clean -p`; dependencies stay.
+- The kept trees (the build directory, cargo's and rustup's downloads and tools) are writable by `lane`. Code from an earlier ticket can change them, and a later check trusts them. Only the older Fiber binary is root-owned.
+- Free space is checked against the amount the check needs. When short after that cleaning, it removes the build directory, then cargo's downloads if still short. It prints what it removed and the space left. If still short, it exits 75.
+
+The check-machine table's setting names the setup script: a copy of `setup-check-machine.sh` beside `yard.toml`. That setting is t-2689's and is not built yet; until it is, the setup script is run by hand. No setting names `prepare-check.sh`: how yard sends and runs it is t-2685's. Both scripts are run by hand until then.
+
 ## 6. Paper check
 
 Read and not run, 2026-12-24. "Not documented" means the public pages do not say.
@@ -360,6 +383,20 @@ Before any code, by hand, once the owner has an account. Questions 1, 2 and 9 co
 9. Does `GET /limits` give the scoped key `overagePrices.vmHourDollars`, on the plan the person bought and before any overage, and is it the pricing page's figure? Does a `small` machine run for an hour report a multiplier of 0.5, 1800 seconds and half the `default` dollars? How late is the cost figure, and are start charges in it?
 10. Which plan is needed for a deadline over 2 hours, and which key scopes do the calls of section 1 need, `cost` included?
 11. Is the disk still there on day 13, and does a short wake restart the 14 days?
+
+Trial findings (2026-12-24 to 2026-12-25):
+
+1. Yes: a real network interface, and plain TCP worked.
+2. Yes after 71 minutes stopped, with no key, the same device and address; 10 days was not tested.
+3. Only the one allowed test port answered; blocked ports tried on three devices stayed blocked. A blocked port may say “no route” or time out where a closed one says “refused”.
+4. Yes for users, homes, file modes, a worktree, a small build cache and an enabled unit.
+5. A secret sent as standard input showed nowhere, with recording on or off; the text of a command is kept when recording is on.
+6. A stop took 23 seconds with little data and 14 minutes 15 seconds with 30 GB; starts took 10 to 18 seconds. The first full read of 250,000 small files (3.9 GB) took 191 seconds.
+7. A second start answers 200 with the same id; a second delete answers 202 with the same operation.
+8. Yes: work ends at the deadline with a command running and a connection open. “Stopped” showed 3 minutes 6 seconds later, once the 30 GB disk was saved; that time was not billed.
+9. The price reads as 0.036 on the trial plan. A `small` machine up for 3609 seconds was billed 1801 seconds, $0.01801. The figure is live and did not change over the next 19 hours.
+10. Not tested.
+11. Not tested.
 
 ## 7. The tickets
 
@@ -417,4 +454,5 @@ Adding another service later is ticket 11 again, plus its row in section 6. Its 
 | identities.md, "Commands by identity" and worker tokens | The new commands, and the token `yardd` issues itself, in tickets 5 and 8 |
 | contracts.md | The two ports and the config tables, in tickets 2 and 3 |
 | INSTALL.md section 9 | A rented host is set up by yard, in ticket 8 |
+| INSTALL.md section 14 | The check-machine scripts and how to run them (section 5a here) |
 | console-api.md, hosts | The asleep state, cost and limit, in ticket 12 |

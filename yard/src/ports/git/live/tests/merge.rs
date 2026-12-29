@@ -15,7 +15,28 @@ fn merge_main_resumes_an_open_merge_with_staged_resolution() {
     sandbox.write(&worktree.path, "shared", "resolved work\n");
     sandbox.run(&worktree.path, &["add", "shared"]);
     let resumed = sandbox.git.merge_main(&worktree);
-    assert!(matches!(resumed, Ok(MergeMain::Conflict { .. })), "{resumed:?}");
+    assert!(
+        matches!(resumed, Ok(MergeMain::Conflict { .. })),
+        "{resumed:?}"
+    );
+}
+
+#[test]
+fn conflict_probe_fetches_main_without_changing_the_branch_or_worktree() {
+    let sandbox = Sandbox::new();
+    sandbox.push_to_main("base", "shared", "base\n");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "shared", "branch\n");
+    let head = sandbox.git.commit(&worktree, "branch").unwrap();
+    assert!(!sandbox.git.conflicts_with_main(&worktree, &head).unwrap());
+    sandbox.push_to_main("main", "shared", "main\n");
+    sandbox.write(&worktree.path, "uncommitted", "keep\n");
+    assert!(sandbox.git.conflicts_with_main(&worktree, &head).unwrap());
+    assert_eq!(sandbox.git.current_head(&worktree).unwrap(), head);
+    assert_eq!(
+        fs::read_to_string(worktree.path.join("uncommitted")).unwrap(),
+        "keep\n"
+    );
 }
 
 #[test]

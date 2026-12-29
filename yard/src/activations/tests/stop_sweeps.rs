@@ -7,6 +7,7 @@ use super::role_sweeps::{
 use super::*;
 use crate::ports::clock::Clock;
 use crate::ports::job_runner::{JobKind, JobState};
+use crate::store::Declare;
 use crate::types::{Priority, Timestamp};
 
 fn stopped(h: &Harness, name: &str, reason: &str) -> (TicketId, i64) {
@@ -145,6 +146,44 @@ fn a_failed_run_returns_a_stop_and_a_second_clean_one_ends_the_returns() {
     unpark(&h, t);
     h.park_saying(t, "round_limit");
     assert_eq!(later(&h, 15).len(), 1);
+}
+
+#[test]
+fn a_takers_note_handles_only_the_current_stop_for_the_sweep() {
+    let h = shared("", 10);
+    h.jobs.hold(true);
+    let t = ticket(&h.store, "one", &[]).id;
+    h.store.note(t, ROLE, "Earlier guidance", None).unwrap();
+    h.park_saying(t, "job_failed");
+    let [id] = boundary(&h).try_into().unwrap();
+    let declare = || {
+        h.store
+            .declare_activation_end(id, &Declare::Settled, "looked")
+    };
+    let refused = declare().unwrap_err().to_string();
+    assert!(refused.contains(&t.to_string()), "{refused}");
+    assert!(refused.contains("yard note"), "{refused}");
+    h.store.note(t, "surveyor", "Another role", None).unwrap();
+    assert!(declare().is_err());
+    h.store.note(t, ROLE, "Leave this stopped", None).unwrap();
+    declare().unwrap();
+    end(&h, id, true);
+    assert!(h.store.parked(t).unwrap());
+    for next in later(&h, 15) {
+        if h.row(next).subject.starts_with("due:S-") {
+            let held = h.store.current_sweep_items(batch(&h, next)).unwrap();
+            assert!(!held.iter().any(|item| item.name() == t.to_string()));
+        }
+    }
+
+    unpark(&h, t);
+    h.park_saying(t, "job_failed");
+    let [next] = later(&h, 15).try_into().unwrap();
+    assert!(
+        h.store
+            .declare_activation_end(next, &Declare::Settled, "looked")
+            .is_err()
+    );
 }
 
 #[test]

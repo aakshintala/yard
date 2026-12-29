@@ -100,8 +100,6 @@ pub struct FakeJobRunner {
     resumed_specs: RefCell<Vec<JobSpec>>,
     usage: RefCell<Usage>,
     tokens: std::cell::Cell<Option<u64>>,
-    /// What the jobs report once a stop is confirmed, when set.
-    tokens_after_stop: std::cell::Cell<Option<Option<u64>>>,
     confirmed: std::cell::Cell<Option<u32>>,
     /// How many more asks of the hub say it does not answer.
     hub_down: std::cell::Cell<u32>,
@@ -155,14 +153,16 @@ impl FakeJobRunner {
 
     /// Say that the check under `handle` is in its test half, in test slot
     /// `slot`, as one found running after a restart.
-    pub fn test_half(&self, handle: &str, slot: u32) {
+    #[cfg(test)]
+    pub(crate) fn test_half(&self, handle: &str, slot: u32) {
         self.test_halves
             .borrow_mut()
             .insert(handle.to_string(), slot);
     }
 
     /// Say that the check under `handle` built alone and waits for tests.
-    pub fn awaits_tests(&self, handle: &str) {
+    #[cfg(test)]
+    pub(crate) fn awaits_tests(&self, handle: &str) {
         self.awaiting_tests.borrow_mut().insert(handle.to_string());
     }
 
@@ -214,7 +214,6 @@ impl FakeJobRunner {
             resumed_specs: RefCell::new(Vec::new()),
             usage: RefCell::new(Usage::default()),
             tokens: std::cell::Cell::new(Some(100)),
-            tokens_after_stop: std::cell::Cell::new(None),
             confirmed: std::cell::Cell::new(None),
             hub_down: std::cell::Cell::new(0),
             hub_bounds: RefCell::default(),
@@ -233,12 +232,6 @@ impl FakeJobRunner {
     /// for a job that reports no usage. 100 until set.
     pub fn use_tokens(&self, tokens: Option<u64>) {
         self.tokens.set(tokens);
-    }
-
-    /// Say what every job reports once a stop of it succeeds, as a job
-    /// that took one more turn before its supervisor wrote its record does.
-    pub fn use_tokens_after_stop(&self, tokens: Option<u64>) {
-        self.tokens_after_stop.set(Some(tokens));
     }
 
     /// Say what the job `handle` runs with, as its host would read it.
@@ -261,12 +254,14 @@ impl FakeJobRunner {
         self.slow_waits.set(waits);
     }
 
-    pub fn hold(&self, held: bool) {
+    #[cfg(test)]
+    pub(crate) fn hold(&self, held: bool) {
         self.held.set(held);
     }
 
     /// Hold the job `handle` running, or let it end, apart from the others.
-    pub fn hold_job(&self, handle: &str, held: bool) {
+    #[cfg(test)]
+    pub(crate) fn hold_job(&self, handle: &str, held: bool) {
         let mut jobs = self.held_jobs.borrow_mut();
         match held {
             true => jobs.insert(handle.to_string()),
@@ -276,7 +271,8 @@ impl FakeJobRunner {
 
     /// Hold each job started from now on to the `timeout_ms` of its spec by
     /// `clock`, as the live supervisor does: one held past it has failed.
-    pub fn hold_to_limits(&self, clock: std::sync::Arc<dyn crate::ports::clock::Clock>) {
+    #[cfg(test)]
+    pub(crate) fn hold_to_limits(&self, clock: std::sync::Arc<dyn crate::ports::clock::Clock>) {
         *self.limits.borrow_mut() = Some(clock);
     }
 
@@ -312,13 +308,15 @@ impl FakeJobRunner {
     /// Say how many compactions every job's transcript shows a later turn
     /// after, running or ended, from now on; `None`, the default, for a
     /// runner that cannot tell.
-    pub fn use_compactions_confirmed(&self, count: Option<u32>) {
+    #[cfg(test)]
+    pub(crate) fn use_compactions_confirmed(&self, count: Option<u32>) {
         self.confirmed.set(count);
     }
 
     /// Say how many compactions every job's transcript shows that no turn
     /// followed: counted once the job has ended, not while it runs.
-    pub fn use_compactions_pending(&self, count: u32) {
+    #[cfg(test)]
+    pub(crate) fn use_compactions_pending(&self, count: u32) {
         self.pending.set(count);
     }
 
@@ -489,7 +487,8 @@ impl FakeJobRunner {
     }
 
     /// Say whether the host of a new job cannot be reached.
-    pub fn unreachable(&self, gone: bool) {
+    #[cfg(test)]
+    pub(crate) fn unreachable(&self, gone: bool) {
         self.unreachable.set(gone);
     }
 
@@ -509,7 +508,8 @@ impl FakeJobRunner {
     }
 
     /// Say that the job `handle` was last run by its harness at `at`.
-    pub fn finish_at(&self, handle: &str, at: crate::types::Timestamp) {
+    #[cfg(test)]
+    pub(crate) fn finish_at(&self, handle: &str, at: crate::types::Timestamp) {
         self.finished.borrow_mut().insert(handle.to_string(), at);
     }
 
@@ -530,7 +530,7 @@ impl FakeJobRunner {
     }
 
     /// The harness session the job `handle` ran in.
-    pub fn session_of(&self, handle: &str) -> Option<String> {
+    pub(crate) fn session_of(&self, handle: &str) -> Option<String> {
         self.sessions.borrow().get(handle).cloned()
     }
 
@@ -552,7 +552,8 @@ impl FakeJobRunner {
 
     /// Run `hook` at each `resume`, before the job launches, so a test can
     /// see what the store held when the resumed process could first run.
-    pub fn on_resume(&self, hook: impl Fn() + Send + 'static) {
+    #[cfg(test)]
+    pub(crate) fn on_resume(&self, hook: impl Fn() + Send + 'static) {
         *self.on_resume.borrow_mut() = Some(Box::new(hook));
     }
 
@@ -950,9 +951,6 @@ impl JobRunner for FakeJobRunner {
             });
         }
         self.stopped.borrow_mut().push(key.to_string());
-        if let Some(tokens) = self.tokens_after_stop.get() {
-            self.tokens.set(tokens);
-        }
         Ok(())
     }
 

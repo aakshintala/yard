@@ -706,7 +706,10 @@ fn select_two(rt: &mut Runtime<State>) {
 
 #[test]
 fn select_dismisses_the_chosen_rows_in_one_write() {
-    for (size, name) in [(PHONE, "needs-select"), (WIDE, "needs-select-mac")] {
+    // The Mac window is tall enough that no row runs on under Select's bar. A row there is
+    // drawn with the bar's button in its pixels, whose most common shade differs with the host.
+    let tall = (WIDE.0, 1100.0);
+    for (size, name) in [(PHONE, "needs-select"), (tall, "needs-select-mac")] {
         let fake = Arc::new(Fake::console());
         let mut rt = needs(&fake, size);
         click(&mut rt, "needs-select");
@@ -1827,4 +1830,38 @@ fn inbox_and_needs_you_rows_read_with_the_display_name() {
     for part in ["Theodolite in ", "Lantern in ", "Night Owl"] {
         assert!(seen.iter().any(|t| t.contains(part)), "{part}: {seen:?}");
     }
+}
+
+/// An Inbox row whose newest post is the root, with the given root text, and the height of its
+/// preview.
+fn root_preview(root: &str) -> (Vec<String>, f32) {
+    let fake = Arc::new(Fake::console());
+    fake.serve(
+        "/api/inbox",
+        json!({"unread": [
+            {"id": 601, "title": "Root", "place": "General", "last_id": 601,
+             "root_text": root, "last_at": 1796219000000i64,
+             "last": {"by": "surveyor", "line": "Short"}}
+        ]})
+        .to_string(),
+    );
+    let rt = needs(&fake, PHONE);
+    (texts(&rt), rect(&rt, "unread-latest-601")[3])
+}
+
+#[test]
+fn a_markdown_root_reads_as_running_text_in_its_row() {
+    let (shown, _) = root_preview("**Bold start.** More\n\nSecond paragraph");
+    assert!(
+        shown.contains(&"Bold start. More Second paragraph".to_owned()),
+        "{shown:?}"
+    );
+    assert!(!shown.iter().any(|t| t.contains("**")), "{shown:?}");
+}
+
+#[test]
+fn a_one_line_root_then_a_blank_line_and_a_paragraph_is_no_taller_than_one_paragraph() {
+    let (_, split) = root_preview("One line.\n\nSecond paragraph");
+    let (_, joined) = root_preview("One line. Second paragraph");
+    assert!(split <= joined, "split {split} pt, joined {joined} pt");
 }

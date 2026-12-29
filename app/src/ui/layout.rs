@@ -4,7 +4,7 @@ use super::*;
 
 /// Opens the About sheet: from the app's menu on the Mac, from the version at the foot of
 /// Settings, and from Home's warning.
-pub fn open_about(st: &mut State) {
+pub(crate) fn open_about(st: &mut State) {
     st.about = true;
 }
 
@@ -55,7 +55,7 @@ fn controls_band(st: &State, cx: &Cx<State>) -> f32 {
     chrome.top.max(chrome.height).max(lights)
 }
 
-pub fn view(st: &State, cx: &mut Cx<State>) -> El {
+pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
     display_names::set(home::nav_now(st));
     mark::set_retired(home::nav_now(st));
     post_actions::show(st);
@@ -77,7 +77,6 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     let width = cx.window_size().0 - left - right;
     st.width.set(width);
     thread::menu::window(width);
-    tables::window(width);
     let height = cx.window_size().1 - top - bottom.max(cx.keyboard_inset());
     let device = Device {
         pane: [width, height],

@@ -130,14 +130,14 @@ fn opening_warnings(ticket: &Ticket, body: &str) -> Vec<String> {
 }
 
 /// A title `yard ticket create` or `yard ticket edit --title` takes: at most
-/// `[tickets] title_max` characters (descriptions.md, section 7). `yard
+/// 80 characters (descriptions.md, section 6). `yard
 /// import` does not ask: an issue's title is GitHub's.
-pub(super) fn title_fits(title: &str, config: &Config) -> Result<(), CliError> {
-    let max = config.tickets.title_max;
+pub(super) fn title_fits(title: &str) -> Result<(), CliError> {
+    let max = crate::config::DEFAULT_TITLE_MAX;
     let length = title.chars().count();
     match length > max {
         true => Err(CliError::Usage(format!(
-            "the title is {length} characters, over the limit of {max} ([tickets] title_max)"
+            "the title is {length} characters, over the limit of {max}"
         ))),
         false => Ok(()),
     }
@@ -174,7 +174,7 @@ pub(super) fn ticket_command(
                 return Err(CliError::NeedsService("ticket new --host"));
             }
             no_blank_label(&new.labels)?;
-            title_fits(&new.title, config)?;
+            title_fits(&new.title)?;
             if let Some(reason) = crate::store::bad_summary(&new.summary) {
                 return Err(CliError::Usage(reason));
             }
@@ -510,7 +510,7 @@ pub(super) fn ticket_command(
         }) => {
             no_blank_label(labels)?;
             if let Some(title) = title {
-                title_fits(title, config)?;
+                title_fits(title)?;
             }
             if let Some(reason) = summary.as_deref().and_then(crate::store::bad_summary) {
                 return Err(CliError::Usage(reason));
@@ -702,6 +702,7 @@ pub(super) fn run_pass(
         kinds: crate::dispatcher::host_kinds(env.config, None),
     };
     let conductor = Conductor {
+        told_main_red: Default::default(),
         fresh: None,
         hosts: Some(&hosts),
         others: None,
@@ -779,6 +780,9 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
             format!("no tools version is installed on {host} yet: run `yard tools deploy <sha>`")
         }
         Wait::PassRunning => "another pass over the ticket is running on this host".to_string(),
+        Wait::CiHistoryRead => {
+            "the CI failure's git history could not be read; retrying".to_string()
+        }
         Wait::Rerun => "CI was asked to rerun the failed jobs".to_string(),
         Wait::FailedRunNotDone => "a failed run still has jobs running".to_string(),
         Wait::NoModel(why) => why.clone(),
@@ -1053,7 +1057,8 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
         .iter()
         .map(Event::from_row)
         .collect::<Result<Vec<_>, _>>()?;
-    let effective = conductor::Facts::fold(&events).tier(ticket.tier);
+    let facts = conductor::Facts::fold(&events);
+    let effective = facts.tier(ticket.tier);
     // Where a close saved the unmerged work, until yardd deletes the ref.
     let mut saved = None;
     // The builds that quit with no edit, and where each moved (models.md
@@ -1147,6 +1152,18 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
             };
         }
     }
+    // The running members of its group (console-api.md, "Running members"),
+    // when no park holds it.
+    let place = conductor::place(store.shape(&ticket), &facts, None).position;
+    if let conductor::Position::Run(step) = place
+        && store.is_claimed(id)?
+        && store.open_park(id)?.is_none()
+        && let Some(members) =
+            conductor::members_at(store.shape(&ticket), &facts, step, &store.started_jobs(id)?)
+        && !members.is_empty()
+    {
+        text += &format!("\nrunning: {members}");
+    }
     // Why it waits now (worker.md section 6b).
     let waiting = store.shown_wait(id)?;
     if let Some(waiting) = &waiting {
@@ -1159,6 +1176,25 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
                 text += &format!(": {detail}");
             }
         }
+    }
+    // When the ticket's build-slot wait began (worker.md section 6b): it
+    // holds across a change of reason, and is none for a parked, held or
+    // closed ticket.
+    let slot_wait = match store.slot_wait(id)?.and_then(|wait| wait.since_ms) {
+        Some(since)
+            if holds.is_empty()
+                && store.open_park(id)?.is_none()
+                && ticket.state != crate::store::TicketState::Closed =>
+        {
+            Some(since)
+        }
+        _ => None,
+    };
+    if let Some(since) = slot_wait {
+        text += &format!(
+            "\nbuild-slot wait since {}; the reason above can change without losing its place",
+            crate::store::shown_at(Timestamp(since))
+        );
     }
     let jobs = store.jobs(id)?;
     let spent = Spent::of(&jobs);
@@ -1225,6 +1261,7 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     value["priority_effective"] = json!(priority.level);
     value["priority_from"] = json!(priority.from);
     value["waiting"] = waiting.map_or(Value::Null, |waiting| waiting.json());
+    value["slot_wait_since"] = json!(slot_wait);
     // Left out when there is none, so the record reads as it did.
     if !on_author.is_empty() {
         value["author_family_jobs"] = on_author

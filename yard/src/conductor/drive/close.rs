@@ -1,6 +1,7 @@
 //! After a merge or a close: saving the worktree and stopping jobs; a failed job.
 
 use super::*;
+use crate::ports::github::reader::reading;
 
 impl Conductor<'_> {
     /// Finish a merged ticket, or one asked to close with no merge, in
@@ -49,6 +50,7 @@ impl Conductor<'_> {
         // a PR merged by hand makes the ticket merged, not abandoned. With no
         // close request and no `merge.done`, the PR read merged: by hand, or
         // by a pass that died before it recorded the merge.
+        let _reading = reading("conductor::after_merge");
         let mut seen = match pr {
             Some(pr) if !facts.merged => Some(github.fetch_pr(&ticket.repo, pr)?),
             _ => None,
@@ -162,6 +164,11 @@ impl Conductor<'_> {
             (None, None) => format!("yard/{}", ticket.id),
         };
         self.git.delete_parked(&ticket.repo, &branch, None)?;
+        // A kept save is under the ticket's own branch, an imported ticket's too.
+        if ticket.branch.is_some() {
+            let own = format!("yard/{}", ticket.id);
+            self.git.delete_parked(&ticket.repo, &own, None)?;
+        }
         self.git
             .delete_parked(&ticket.repo, &closed_parked(ticket.id), None)?;
         // Closing, the event and the release are one transaction: a closed
@@ -451,7 +458,7 @@ impl Conductor<'_> {
         spec: &JobSpec,
         on: Option<&CommitSha>,
     ) -> Result<(JobId, JobResult), Halt> {
-        match self.job_read(step, run, spec, on, None)? {
+        match self.job_read(step, run, spec, on, None, None)? {
             Some(done) => Ok(done),
             None => Err(Halt::Error(ConductorError::Missing("a job to run"))),
         }
@@ -467,10 +474,11 @@ impl Conductor<'_> {
         spec: &JobSpec,
         on: Option<&CommitSha>,
         read: Option<u32>,
+        member: Option<&Member>,
     ) -> Result<Option<(JobId, JobResult)>, Halt> {
         loop {
             let Some((job, state, result, retried)) =
-                self.run_job_read(step, run, spec, on, true, read)?
+                self.run_job_read(step, run, spec, on, true, read, member)?
             else {
                 return Ok(None);
             };
