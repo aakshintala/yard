@@ -7,6 +7,7 @@ use rune::{El, ScrollPos, ScrollSpec, col, el, row, text};
 use rune_kit::{Button, Kit, Spinner};
 
 use super::{Device, Screen, State, card, home, needs};
+use crate::client::inbox::Unread;
 use crate::client::{
     nav::Nav,
     recent::{self, RecentError},
@@ -25,6 +26,11 @@ pub struct Recent {
     offset: Rc<Cell<f32>>,
     armed: bool,
     visible: bool,
+    filter_unread: bool,
+    unread: Option<Vec<Unread>>,
+    unread_needs: Vec<Unread>,
+    unread_pending: bool,
+    pub(super) dismiss: needs::Dismissing,
 }
 
 fn find(st: &mut State, uid: u64) -> Option<&mut Recent> {
@@ -60,9 +66,49 @@ pub fn open(st: &mut State) {
             offset: Rc::default(),
             armed: true,
             visible: true,
+            filter_unread: false,
+            unread: None,
+            unread_needs: Vec::new(),
+            unread_pending: true,
+            dismiss: needs::Dismissing::default(),
         }),
     );
+    sync_inbox(st);
+    needs::sync(st);
     load(st, uid, None);
+}
+
+/// Mirror Home's combined Inbox read independently of the Recent endpoint.
+pub(super) fn sync_inbox(st: &mut State) {
+    let snapshot = st.screens.iter().find_map(|(_, s)| match s {
+        Screen::Home(h) => Some((match &h.read {
+            home::Read::Ready(l) => Some((l.unread.clone(), l.unread_needs.clone())),
+            _ => None,
+        }, h.unread_pending)),
+        _ => None,
+    });
+    let Some((lists, pending)) = snapshot else { return };
+    for (_, screen) in &mut st.screens {
+        if let Screen::Recent(r) = screen {
+            r.unread_pending = pending;
+            if let Some((unread, needs)) = &lists {
+                r.unread = unread.clone();
+                r.unread_needs = needs.clone().unwrap_or_default();
+            }
+        }
+    }
+}
+
+fn unread_rows(r: &Recent) -> Vec<(Unread, bool)> {
+    let mut rows = Vec::new();
+    for (u, needs) in r.unread_needs.iter().map(|u| (u, true))
+        .chain(r.unread.iter().flatten().map(|u| (u, false))) {
+        if !rows.iter().any(|(row, _): &(Unread, bool)| row.id == u.id) {
+            rows.push((u.clone(), needs));
+        }
+    }
+    rows.sort_by(|a, b| (b.0.last_at, b.0.last_id).cmp(&(a.0.last_at, a.0.last_id)));
+    rows
 }
 
 fn load(st: &mut State, uid: u64, before: Option<u64>) {
@@ -204,12 +250,16 @@ pub(super) fn pulled(st: &mut State) -> bool {
         st.last.keep_recent(&origin, &page);
     }
     if pull {
+        home::pull_inbox_read(st);
         load_as(st, uid, None, true);
     }
     pull || changed
 }
 
 pub(super) fn rows(r: &Recent) -> Vec<(u64, String)> {
+    if r.filter_unread {
+        return unread_rows(r).into_iter().map(|(u, _)| (u.id, u.title)).collect();
+    }
     r.page
         .as_ref()
         .map(|p| {
@@ -226,10 +276,21 @@ pub fn view(r: &Recent, k: &Kit, back: bool, device: &Device) -> El {
     if back {
         header = header.child(super::icons::back(k));
     }
-    header = header.child(card::words(
-        card::title("Recent", device, k).key("recent-title"),
-        card::quiet("Latest activity first", device, k),
-    ));
+    header = header.child(card::title("Recent", device, k).key("recent-title"));
+    let count = r.unread.as_ref().map(|_| unread_rows(r).len()).unwrap_or(0);
+    let mut filters = row().w_full().flex_wrap().center_y().px(16.0).gap(8.0);
+    for (unread, name) in [(false, "All"), (true, "Unread")] {
+        let on = r.filter_unread == unread;
+        let label = if unread && count > 0 { format!("Unread {count}") } else { name.to_owned() };
+        let uid = r.uid;
+        filters = filters.child(row().key(if unread { "recent-filter-unread" } else { "recent-filter-all" })
+            .min_h(44.0).px(12.0).radius(16.0).center_y()
+            .fill(if on { k.c.bg_deep } else { k.c.bg_base })
+            .role("tab").label(label.clone()).a11y_selected(on)
+            .on_press(move |st: &mut State| { if let Some(r) = find(st, uid) { r.filter_unread = unread; r.offset.set(0.0); } })
+            .child(text(label).font(if on { k.ty.small_medium } else { k.ty.small }).color(k.c.text_base)));
+    }
+    filters = filters.child(el().grow(1.0)).child(needs::recent_control(r.unread.as_deref().and_then(needs::read_through), &r.dismiss, k));
     // At most 1000 points wide and centred in the card, as Inbox's list; the scroll area below
     // stays the card's full width.
     let wide = device.pane[0] >= super::WIDE;
@@ -246,7 +307,23 @@ pub fn view(r: &Recent, k: &Kit, back: bool, device: &Device) -> El {
                 .key("recent-pull-spinner"),
         )
     }));
-    match &r.page {
+    if r.filter_unread {
+        if r.unread.is_none() {
+            let message = if r.unread_pending { "Loading" } else { "Unread could not be read." };
+            list = list.child(text(message).font(k.ty.ui).color(k.c.text_muted).px(16.0).py(12.0));
+        } else {
+            let rows = unread_rows(r);
+            if rows.is_empty() {
+                list = list.child(text("All read.").font(k.ty.ui).color(k.c.text_muted).px(16.0).py(12.0));
+            }
+            for (i, (u, needs_you)) in rows.iter().enumerate() {
+                if i > 0 {
+                    list = list.child(el().pl(62.0).pr(16.0).child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden()));
+                }
+                list = list.child(needs::latest_entry(u, r.nav.as_ref(), k, true, *needs_you, true, wide));
+            }
+        }
+    } else { match &r.page {
         None => {
             let message = match r.error {
                 None => "Loading",
@@ -311,10 +388,10 @@ pub fn view(r: &Recent, k: &Kit, back: bool, device: &Device) -> El {
                 );
             }
         }
-    }
+    }}
     let offset = Rc::clone(&r.offset);
     let list = col()
-        .key("recent-list")
+        .key(if r.filter_unread { "recent-unread-list" } else { "recent-list" })
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -327,6 +404,7 @@ pub fn view(r: &Recent, k: &Kit, back: bool, device: &Device) -> El {
         .w_full()
         .h_full()
         .child(header)
+        .child(filters)
         .children(card::on(device).then(|| card::rule(device, k)))
         .child(card::follow(list, device))
 }
@@ -366,6 +444,60 @@ mod tests {
             |st| matches!(st.top(), Screen::Recent(r) if !r.busy),
         );
         rt
+    }
+
+    #[test]
+    fn unread_filter_combines_needs_without_counting_parks_twice() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/inbox", r##"{"mark":0,"unread":[{"id":14,"title":"Other","last_at":10,"last_id":14,"last":{"by":"design","line":"Other"}}],"needs":[{"id":11,"title":"Need","kind":"question","unread":true,"last_at":20,"last_id":11,"last":"Need","last_from":"design"},{"kind":"park","title":"Park","unread":true},{"id":14,"title":"Other","unread":true,"last_at":10,"last_id":14,"last":"Other","last_from":"design"}]}"##);
+        let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+        click(&mut rt, "recent-filter-unread");
+        assert!(has(&rt, "unread-11") && has(&rt, "unread-14"));
+        assert!(texts(&rt).contains(&"Unread 2".to_owned()));
+        fake.fail_reads("/api/inbox", Some(500));
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        assert!(has(&rt, "unread-11") && has(&rt, "unread-14"), "a later failure keeps the rows");
+        assert_eq!(match rt.state.top() { Screen::Recent(r) => rows(r), _ => unreachable!() }.iter().map(|r| r.0).collect::<Vec<_>>(), [11, 14]);
+        click(&mut rt, "unread-11");
+        until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 11));
+        rt.update(|st, _| super::super::back(st));
+        until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+        assert!(has(&rt, "unread-11"));
+    }
+
+    #[test]
+    fn unread_empty_and_failed_reads_are_distinct() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/inbox", r#"{"needs":[],"unread":[]}"#);
+        let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+        click(&mut rt, "recent-filter-unread");
+        assert!(texts(&rt).contains(&"All read.".to_owned()));
+        assert!(!has(&rt, "recent-mark-all-read"));
+        assert!(texts(&rt).contains(&"Unread".to_owned()));
+
+        let fake = Arc::new(Fake::console());
+        fake.fail_reads("/api/inbox", Some(500));
+        let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+        click(&mut rt, "recent-filter-unread");
+        assert!(texts(&rt).contains(&"Unread could not be read.".to_owned()));
+    }
+
+    #[test]
+    fn unread_mark_all_uses_inbox_write_and_leaves_needs_you() {
+        let fake = Arc::new(Fake::console());
+        let needs = r#"{"needs":[{"id":11,"title":"Need","unread":true,"last_at":20,"last_id":11,"last":"Need","last_from":"design"}],"unread":[]}"#;
+        fake.serve("/api/inbox", r#"{"needs":[{"id":11,"title":"Need","unread":true,"last_at":20,"last_id":11,"last":"Need","last_from":"design"}],"unread":[{"id":14,"title":"Other","last_at":10,"last_id":14,"last":{"by":"design","line":"Other"}}]}"#);
+        fake.answer_writes(200, r#"{"ok":true,"marked":1}"#);
+        fake.after_write("POST /api/seen?in=inbox", "/api/inbox", needs);
+        let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+        click(&mut rt, "recent-filter-unread");
+        click(&mut rt, "recent-mark-all-read");
+        until(&mut rt, |st| matches!(st.top(), Screen::Recent(r) if unread_rows(r).len() == 1));
+        assert!(has(&rt, "unread-11"));
+        assert!(!has(&rt, "unread-14"));
+        assert_eq!(fake.written().iter().filter(|(_, url, _)| url.contains("/api/seen?in=inbox")).count(), 1);
+        assert!(texts(&rt).contains(&"Unread 1".to_owned()));
     }
 
     #[test]
@@ -416,6 +548,8 @@ mod tests {
                 assert!(rect(&rt, "needs-you")[1] < rect(&rt, "recent")[1]);
             }
             compare(&mut rt, &format!("recent-{width}-{mode}"));
+            click(&mut rt, "recent-filter-unread");
+            compare(&mut rt, &format!("recent-unread-{width}-{mode}"));
         }
     }
 
@@ -606,6 +740,7 @@ mod tests {
     fn pull_replaces_busy_read_and_discards_its_late_answer() {
         let fake = Arc::new(Fake::console());
         let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+        let inbox_reads = fake.asked().iter().filter(|url| url.ends_with("/api/inbox")).count();
         fake.hold_reads("/api/recent");
         rt.update(|st, _| {
             tick(st);
@@ -622,6 +757,7 @@ mod tests {
             assert!(pulled(st));
         });
         until(&mut rt, |_| fake.blocked() >= 2);
+        until(&mut rt, |_| fake.asked().iter().filter(|url| url.ends_with("/api/inbox")).count() > inbox_reads);
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "recent-pull-spinner"));
         assert!(
