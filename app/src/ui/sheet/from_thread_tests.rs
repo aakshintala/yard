@@ -223,11 +223,7 @@ fn reopening_a_thread_from_its_covered_sheet_loads() {
     open_thread(&mut rt, 10);
     follow(&mut rt, FLYWHEEL);
     rt.update(|st, _| crate::ui::places::route(st, 10, |st| thread::open(st, KEPT.into(), 10, "Opened again".into())));
-    for _ in 0..700 {
-        rt.frame(1.0 / 60.0);
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
-    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, thread::Read::Ready(_)))), "reopened thread remains loading");
+    until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, thread::Read::Ready(_))));
 }
 
 #[test]
