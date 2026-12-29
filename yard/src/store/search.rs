@@ -440,6 +440,9 @@ impl Store {
         let Some(role) = self.lookup_reader(kind)? else {
             return Ok(());
         };
+        if self.unconfirmed_deploy()?.is_some() {
+            return Ok(());
+        }
         let activation = self.activation.as_ref().map(|(id, _)| *id);
         self.conn.execute(
             "INSERT INTO lookups (role, activation, kind, rows, at) VALUES (?1, ?2, ?3, ?4, ?5)",

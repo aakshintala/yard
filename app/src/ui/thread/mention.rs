@@ -65,8 +65,7 @@ impl Picks {
         }
         self.held.retain(|(at, name)| {
             // A name the matcher settles, a word of a display name included, is a name here too.
-            let named =
-                display_names::is_named(name.strip_prefix('@').unwrap_or(name), ids, names);
+            let named = display_names::is_named(name.strip_prefix('@').unwrap_or(name), ids, names);
             let end = at + name.len();
             text.get(*at..end)
                 .is_some_and(|s| s.eq_ignore_ascii_case(name))
@@ -86,7 +85,9 @@ impl Picks {
 
 /// Once a read identifies Direct, turn earlier picks of other roles back into text.
 pub(super) fn direct_read(t: &mut Thread, role: &str) {
-    let marks: Vec<_> = t.draft.pills()
+    let marks: Vec<_> = t
+        .draft
+        .pills()
         .filter(|(_, id)| *id != role)
         .map(|(range, id)| (range, id.to_owned()))
         .collect();
@@ -121,7 +122,10 @@ pub(super) fn offered(t: &Thread, roles: Vec<String>) -> Vec<String> {
 }
 
 fn names(t: &Thread) -> Display {
-    t.nav.as_ref().map(|n| n.display_names()).unwrap_or_default()
+    t.nav
+        .as_ref()
+        .map(|n| n.display_names())
+        .unwrap_or_default()
 }
 
 /// What is typed after the list's `@`, up to the caret; `None` once the caret has left the name.
@@ -168,7 +172,10 @@ pub(super) fn follow(t: &mut Thread, before: &str) {
     let pasted = edit.text.chars().count().abs_diff(before.chars().count()) > 1;
     let at = edit.focus;
     t.mention = match (t.mention, typed) {
-        (None, true) => Some(Mention { at: at - 1, marked: Mark::default() }),
+        (None, true) => Some(Mention {
+            at: at - 1,
+            marked: Mark::default(),
+        }),
         (Some(m), _) if !pasted && query(t, &m).is_some() => Some(m),
         // The caret has left the name: a role whose name is whole there is picked.
         (Some(m), _) if !pasted => {
@@ -193,7 +200,8 @@ fn settle(t: &mut Thread, at: usize) {
     if t.editing.is_none()
         && let Typed::Role(m) = display_names::typed(word, &roles, &names, true, true)
     {
-        t.picked.add(&t.draft, at, &text[at..at + 1 + m.len], &roles, &names);
+        t.picked
+            .add(&t.draft, at, &text[at..at + 1 + m.len], &roles, &names);
     }
 }
 
@@ -352,9 +360,7 @@ pub(in crate::ui) fn key(st: &mut State, id: u64, ev: &KeyEvent) -> bool {
         return false;
     }
     let q = query(t, &m).unwrap_or_default().to_owned();
-    let rows = query(t, &m)
-        .map(|q| choices(t, q))
-        .unwrap_or_default();
+    let rows = query(t, &m).map(|q| choices(t, q)).unwrap_or_default();
     let n = rows.len();
     let all = rows.iter().position(|r| r == ALL);
     match ev.key {

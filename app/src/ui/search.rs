@@ -200,7 +200,9 @@ impl Search {
     /// Makes `change` to the rows and keeps the selection on the row it stood on; a row that
     /// went leaves it at the same place in the list.
     fn keeping(&mut self, change: impl FnOnce(&mut Search)) {
-        let at = self.sel.and_then(|i| Some((i, self.rows().get(i)?.clone())));
+        let at = self
+            .sel
+            .and_then(|i| Some((i, self.rows().get(i)?.clone())));
         change(self);
         if let Some((i, key)) = at {
             let rows = self.rows();
@@ -246,9 +248,11 @@ impl Search {
                 if let Some(nav) = nav {
                     // Every channel, hidden ones too, then every role's page.
                     out.extend(nav.works.iter().map(|w| (w.slug.clone(), w.name.clone())));
-                    out.extend(Search::roles(nav).into_iter().map(|r| {
-                        (format!("role:{r}"), format!("{}'s page", home::name(r)))
-                    }));
+                    out.extend(
+                        Search::roles(nav)
+                            .into_iter()
+                            .map(|r| (format!("role:{r}"), format!("{}'s page", home::name(r)))),
+                    );
                 }
             }
             Chip::From => {
@@ -296,7 +300,10 @@ fn shown(st: &State) -> Option<&Search> {
 /// main column, whether or not a thread or a role's sheet is open over it in the rail. `None` on Home and the
 /// screens that are not a place.
 fn here(st: &State) -> Option<(String, String)> {
-    let Screen::Channel(c) = st.open().filter(|s| !matches!(s, Screen::Thread(_) | Screen::Sheet(_))).last()?
+    let Screen::Channel(c) = st
+        .open()
+        .filter(|s| !matches!(s, Screen::Thread(_) | Screen::Sheet(_)))
+        .last()?
     else {
         return None;
     };
@@ -453,12 +460,18 @@ fn ask(st: &mut State) {
     }
     s.read = Read::Loading;
     let (uid, seq, origin) = (s.uid, s.seq, s.origin.clone());
-    let work = move |fetch: &dyn crate::client::Fetch| super::session::found(fetch, &origin, &query);
+    let work =
+        move |fetch: &dyn crate::client::Fetch| super::session::found(fetch, &origin, &query);
     let started = super::run(st, work, move |st, answer, _| {
         landed(st, (uid, seq), false, answer)
     });
     if !started {
-        landed(st, (uid, seq), false, Err(Failed::Read(ReadError::NoAnswer)));
+        landed(
+            st,
+            (uid, seq),
+            false,
+            Err(Failed::Read(ReadError::NoAnswer)),
+        );
     }
 }
 
@@ -475,10 +488,9 @@ fn more(st: &mut State) {
     }
     s.more = true;
     let (uid, seq, origin, query) = (s.uid, s.seq, s.origin.clone(), s.asked.clone());
-    let work =
-        move |fetch: &dyn crate::client::Fetch| {
-            search::get(fetch, &origin, &query, Some(&before)).map(|p| (p, Vec::new(), Sessions::Ok))
-        };
+    let work = move |fetch: &dyn crate::client::Fetch| {
+        search::get(fetch, &origin, &query, Some(&before)).map(|p| (p, Vec::new(), Sessions::Ok))
+    };
     let started = super::run(st, work, move |st, answer, _| {
         landed(st, (uid, seq), true, answer)
     });
@@ -490,7 +502,12 @@ fn more(st: &mut State) {
 
 /// An answer: dropped unless it answers the last ask of this Search screen. A next page is
 /// added to the list.
-fn landed(st: &mut State, (uid, seq): (u64, u64), next: bool, answer: Result<(Page, Vec<Found>, Sessions), Failed>) {
+fn landed(
+    st: &mut State,
+    (uid, seq): (u64, u64),
+    next: bool,
+    answer: Result<(Page, Vec<Found>, Sessions), Failed>,
+) {
     #[cfg(test)]
     {
         st.landed += 1;
@@ -862,7 +879,10 @@ fn field(s: &Search, k: &Kit) -> El {
 fn chips(s: &Search, k: &Kit) -> El {
     let mut out = row().w_full().px(16.0).pb(8.0).gap(8.0).flex_wrap();
     let posts = narrows_posts(s.kind.as_ref().map(|(v, _)| v.as_str()));
-    for chip in [Chip::Kind, Chip::In, Chip::From].into_iter().filter(|c| posts || *c == Chip::Kind) {
+    for chip in [Chip::Kind, Chip::In, Chip::From]
+        .into_iter()
+        .filter(|c| posts || *c == Chip::Kind)
+    {
         let set = s.label(chip);
         let shown = match set {
             Some(l) => format!("{}: {l}", chip.title()),
@@ -940,11 +960,7 @@ fn found(s: &Search, k: &Kit, grouped: bool) -> Vec<El> {
     let mut rows = Vec::new();
     match s.read {
         Read::Idle => {}
-        Read::TooLong => rows.push(note(
-            "Search is limited to 200 bytes",
-            "search-too-long",
-            k,
-        )),
+        Read::TooLong => rows.push(note("Search is limited to 200 bytes", "search-too-long", k)),
         Read::Loading => rows.push(note("Loading", "search-loading", k)),
         Read::SignIn => rows.push(super::session::search_sign_in(k, retry)),
         Read::Failed => rows.push(
@@ -1422,7 +1438,11 @@ mod tests {
         typed(&mut rt, &"a".repeat(200));
         typed(&mut rt, "b");
         rt.frame(1.0 / 60.0);
-        assert_eq!(field_text(&mut rt), "a".repeat(200), "a key past the limit adds nothing");
+        assert_eq!(
+            field_text(&mut rt),
+            "a".repeat(200),
+            "a key past the limit adds nothing"
+        );
         // A paste of 201 bytes lands in the field.
         let paste = |rt: &mut Runtime<State>, text: String| {
             rt.update(move |st, _| {
@@ -1476,7 +1496,11 @@ mod tests {
         open(&mut rt, "bar-search");
         search(&mut rt, "box");
         assert!(has(&rt, "search-too-long"));
-        assert!(texts(&rt).iter().any(|t| t == "Search is limited to 200 bytes"));
+        assert!(
+            texts(&rt)
+                .iter()
+                .any(|t| t == "Search is limited to 200 bytes")
+        );
         assert!(!has(&rt, "search-error") && !has(&rt, "search-try-again"));
         rt.frame(1.0);
         assert_eq!(*refuse.1.lock().unwrap(), 1, "it is not asked again");
@@ -1696,7 +1720,9 @@ mod tests {
         crate::ui_tests::tap(&mut rt, "result-30");
         until(&mut rt, thread_ready);
         // A picked result goes to its thread's home, the thread beside it (D-1004-1).
-        until(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Channel(_))));
+        until(&mut rt, |st| {
+            st.open().any(|s| matches!(s, Screen::Channel(_)))
+        });
         rt.frame(1.0 / 60.0);
         assert_eq!(find_count(&mut rt), "1 of 4");
         assert!(
@@ -1734,7 +1760,13 @@ mod tests {
     #[test]
     fn a_title_only_hit_opens_at_the_newest_posts_and_says_it_matched_the_title() {
         let fake = Arc::new(Fake::console());
-        found(&fake, "merge queue", "Moving the merge queue", json!([]), None);
+        found(
+            &fake,
+            "merge queue",
+            "Moving the merge queue",
+            json!([]),
+            None,
+        );
         // The search answers with thread 30 as a hit on its title alone: no post matches.
         let mut all: Value = serde_json::from_str(crate::fixtures::search::SEARCH).unwrap();
         let mut hit = all["results"][0].clone();
@@ -1746,13 +1778,19 @@ mod tests {
         let mut rt = home(&fake, PHONE);
         open(&mut rt, "bar-search");
         search(&mut rt, "merge queue");
-        assert_eq!(ids(&mut rt), ["30"], "the title-only hit stays in the results");
+        assert_eq!(
+            ids(&mut rt),
+            ["30"],
+            "the title-only hit stays in the results"
+        );
         crate::ui_tests::tap(&mut rt, "result-30");
         until(&mut rt, thread_ready);
         rt.frame(1.0 / 60.0);
         assert_eq!(find_count(&mut rt), "Matched the title");
         assert!(
-            !texts(&rt).iter().any(|t| t.contains("Moving the merge queue")),
+            !texts(&rt)
+                .iter()
+                .any(|t| t.contains("Moving the merge queue")),
             "the thread draws no title (D-734-1)"
         );
         assert!(!has(&rt, "mark-30-0"), "no post is marked");
@@ -1771,7 +1809,13 @@ mod tests {
     fn a_title_that_holds_only_some_of_the_words_is_not_a_title_hit() {
         let fake = Arc::new(Fake::console());
         // "merge" is in the title, "tests" would be in a post, and no post holds both.
-        found(&fake, "merge tests", "Moving the merge queue", json!([]), None);
+        found(
+            &fake,
+            "merge tests",
+            "Moving the merge queue",
+            json!([]),
+            None,
+        );
         let mut rt = home(&fake, PHONE);
         open_found(&mut rt, "merge tests");
         rt.frame(1.0 / 60.0);
@@ -1832,7 +1876,10 @@ mod tests {
 
     /// Two pages for "box" searched with `scope` (`&in=<place>`, or none for everywhere).
     fn two_pages_in(fake: &Fake, scope: &str) {
-        fake.serve(&format!("/api/search?q=box{scope}"), page(100, 20, Some("c1")));
+        fake.serve(
+            &format!("/api/search?q=box{scope}"),
+            page(100, 20, Some("c1")),
+        );
         fake.serve(
             &format!("/api/search?q=box{scope}&before=c1"),
             page(200, 3, None),
@@ -1905,7 +1952,11 @@ mod tests {
         search(&mut rt, "box");
         assert!(rt.accessibility_action("result-118", rune::rune_a11y::Action::Focus, None));
         rt.frame(1.0 / 60.0);
-        assert_eq!(searches(&fake).len(), 1, "a row before the last does not ask");
+        assert_eq!(
+            searches(&fake).len(),
+            1,
+            "a row before the last does not ask"
+        );
         assert!(rt.accessibility_action("result-119", rune::rune_a11y::Action::Focus, None));
         until(&mut rt, |st| result_count(st) == 23);
         assert_eq!(searches(&fake), ["q=box", "q=box&before=c1"]);
@@ -1956,7 +2007,11 @@ mod tests {
         press(&mut rt, Key::Up);
         assert_eq!(row(&mut rt), Some(0));
         press(&mut rt, Key::Up);
-        assert_eq!(row(&mut rt), None, "Up from the first row goes back to the field");
+        assert_eq!(
+            row(&mut rt),
+            None,
+            "Up from the first row goes back to the field"
+        );
         for _ in 0..5 {
             press(&mut rt, Key::Down);
         }
@@ -1965,8 +2020,14 @@ mod tests {
         press(&mut rt, Key::Up);
         press(&mut rt, Key::Enter);
         until(&mut rt, thread_ready);
-        assert!(has(&rt, "rail"), "Return opens the row's thread in the rail");
-        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 30)));
+        assert!(
+            has(&rt, "rail"),
+            "Return opens the row's thread in the rail"
+        );
+        assert!(read(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Thread(t) if t.id == 30)
+        ));
     }
 
     #[test]
@@ -2010,7 +2071,10 @@ mod tests {
         search(&mut rt, "box");
         crate::ui_tests::tap(&mut rt, "result-t-56");
         rt.frame(1.0 / 60.0);
-        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-56")));
+        assert!(read(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-56")
+        ));
     }
 
     #[test]
@@ -2026,7 +2090,10 @@ mod tests {
         held.opened.notify_all();
         until(&mut rt, |st| st.landed == landed + 1);
         assert!(
-            read(&mut rt, |st| !matches!(shown(st).unwrap().read, Read::Ready)),
+            read(&mut rt, |st| !matches!(
+                shown(st).unwrap().read,
+                Read::Ready
+            )),
             "the answer to the older words is not drawn under the new ones"
         );
         rt.frame(QUIET);
@@ -2071,7 +2138,10 @@ mod tests {
         rt.frame(1.0 / 60.0);
         let shown = texts(&rt);
         for name in ["General", "Flaky tests", "Surveyor's page"] {
-            assert!(shown.iter().any(|t| t == name), "In lists {name}: {shown:?}");
+            assert!(
+                shown.iter().any(|t| t == name),
+                "In lists {name}: {shown:?}"
+            );
         }
     }
 
@@ -2148,19 +2218,34 @@ mod tests {
             crate::ui_tests::tap(&mut rt, chip);
             rt.frame(1.0 / 60.0);
             let shown = texts(&rt);
-            let name = if chip == "chip-in" { "Scout's page" } else { "Scout" };
+            let name = if chip == "chip-in" {
+                "Scout's page"
+            } else {
+                "Scout"
+            };
             assert_eq!(
                 shown.iter().filter(|t| *t == name).count(),
                 1,
                 "{chip} lists {name} once: {shown:?}"
             );
-            let design = if chip == "chip-in" { "Design's page" } else { "Design" };
+            let design = if chip == "chip-in" {
+                "Design's page"
+            } else {
+                "Design"
+            };
             assert_eq!(
                 shown.iter().filter(|t| *t == design).count(),
                 1,
                 "a role with a Direct row is listed once"
             );
-            crate::ui_tests::tap(&mut rt, if chip == "chip-in" { "pick-in-0" } else { "pick-from-0" });
+            crate::ui_tests::tap(
+                &mut rt,
+                if chip == "chip-in" {
+                    "pick-in-0"
+                } else {
+                    "pick-from-0"
+                },
+            );
             rt.frame(1.0 / 60.0);
         }
     }
@@ -2216,7 +2301,10 @@ mod tests {
     #[test]
     fn command_k_shows_search_when_the_rail_would_cover_it() {
         let mut rt = rail_over_search(1000.0);
-        assert!(!read(&mut rt, |st| drawn(st).is_some()), "the rail covers search");
+        assert!(
+            !read(&mut rt, |st| drawn(st).is_some()),
+            "the rail covers search"
+        );
         cmd(&mut rt, Key::Text("k".into()));
         assert!(
             read(&mut rt, |st| matches!(st.top(), Screen::Search(_))),
@@ -2237,7 +2325,10 @@ mod tests {
         assert_eq!(row(&mut rt), Some(0), "Down and Up move through the rows");
         press(&mut rt, Key::Down);
         press(&mut rt, Key::Enter);
-        until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 50));
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Thread(t) if t.id == 50),
+        );
         // The thread went to its channel: show the panel beside it again.
         cmd(&mut rt, Key::Text("k".into()));
         assert!(has(&rt, "search"), "the panel is beside the thread");
@@ -2290,10 +2381,12 @@ mod tests {
         assert!(posts(&rt) <= 2 * thread::WINDOW);
         crate::ui_tests::tap(&mut rt, "newest-posts");
         rt.frame(1.0 / 60.0);
-        assert!(has(&rt, &format!("post-{}", 1000 + n - 1)), "Newest goes to the newest post");
+        assert!(
+            has(&rt, &format!("post-{}", 1000 + n - 1)),
+            "Newest goes to the newest post"
+        );
         assert!(!has(&rt, "newer-posts"));
     }
-
 
     /// The ink of the last word of the text `whole`: the columns after its last gap.
     fn last_word_ink(rt: &mut Runtime<State>, whole: &str) -> u32 {
@@ -2316,11 +2409,19 @@ mod tests {
         let rows = y as u32..(y + rh) as u32;
         let paper = light(x as u32, y as u32);
         let ink: Vec<u32> = (x as u32..(x + rw) as u32)
-            .map(|px| rows.clone().map(|py| paper.saturating_sub(light(px, py))).sum())
+            .map(|px| {
+                rows.clone()
+                    .map(|py| paper.saturating_sub(light(px, py)))
+                    .sum()
+            })
             .collect();
         let end = ink.iter().rposition(|&c| c > 0).expect("drawn");
-        let gap = (0..end - 2).rev().find(|&i| ink[i..i + 3].iter().all(|&c| c == 0));
-        ink[gap.expect("a gap before the last word")..=end].iter().sum()
+        let gap = (0..end - 2)
+            .rev()
+            .find(|&i| ink[i..i + 3].iter().all(|&c| c == 0));
+        ink[gap.expect("a gap before the last word")..=end]
+            .iter()
+            .sum()
     }
 
     #[test]

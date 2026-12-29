@@ -125,7 +125,11 @@ fn the_tab_shows_each_standing_report_with_its_age_above_the_week() {
                 .collect::<Vec<_>>()
         })
         .collect();
-    assert_eq!(marks, ["Watch", "Watch"], "yard's is at risk, Fiber's is old");
+    assert_eq!(
+        marks,
+        ["Watch", "Watch"],
+        "yard's is at risk, Fiber's is old"
+    );
     compare(&mut rt, "reports-phone");
 }
 
@@ -145,7 +149,10 @@ fn a_standing_report_opens_pushed_on_iphone_whole() {
     open(&mut rt, "reports-example-yard");
     assert!(read(&mut rt, |st| matches!(st.top(), Screen::Report(_))));
     assert!(!has(&rt, "reports-list"), "pushed over the tab");
-    assert_eq!(said(&rt, "report-byline"), "Written by Flywheel, 2 Dec 11:40");
+    assert_eq!(
+        said(&rt, "report-byline"),
+        "Written by Flywheel, 2 Dec 11:40"
+    );
     for words in [
         "Where yard stands",
         "At risk",
@@ -290,14 +297,20 @@ fn each_range_reads_its_own_days_and_the_choice_is_not_kept() {
     let mut rt = list(&fake, PHONE);
     range(&mut rt, "range-30d");
     assert!(
-        texts(&rt).iter().any(|t| t.contains(" in the last 30 days; ")),
+        texts(&rt)
+            .iter()
+            .any(|t| t.contains(" in the last 30 days; ")),
         "{:?}",
         texts(&rt)
     );
     assert!(has(&rt, "flow-day-29") && !has(&rt, "flow-day-30"));
     assert!(said(&rt, "chart-flow-box").starts_with("30 days: "));
     range(&mut rt, "range-90d");
-    assert!(texts(&rt).iter().any(|t| t.contains(" in the last 90 days; ")));
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|t| t.contains(" in the last 90 days; "))
+    );
     assert!(has(&rt, "flow-day-89"));
     // Another tab and back: the week opens on this week.
     crate::ui::system_tests::tab(&mut rt, "overview");
@@ -322,14 +335,23 @@ fn on_the_mac_a_day_hovered_shows_its_numbers() {
     rt.pointer_move(x, y);
     rt.frame(1.0 / 60.0);
     assert_eq!(said(&rt, "chart-flow-box"), "Thu 26 Nov: 2 merged, 7 filed");
-    assert_eq!(said(&rt, "chart-parks-box"), "This week: 496 parks: builder questions 159, failed jobs 124, conflicts with main 89, stuck findings 87, other 37");
+    assert_eq!(
+        said(&rt, "chart-parks-box"),
+        "This week: 496 parks: builder questions 159, failed jobs 124, conflicts with main 89, stuck findings 87, other 37"
+    );
     let (x, y) = centre(&rt, "flow-day-2");
     rt.pointer_move(x, y);
     rt.frame(1.0 / 60.0);
-    assert_eq!(said(&rt, "chart-flow-box"), "Sat 28 Nov: 63 merged, 126 filed");
+    assert_eq!(
+        said(&rt, "chart-flow-box"),
+        "Sat 28 Nov: 63 merged, 126 filed"
+    );
     rt.pointer_move(2.0, 2.0);
     rt.frame(1.0 / 60.0);
-    assert_eq!(said(&rt, "chart-flow-box"), "This week: 211 merged, 403 filed");
+    assert_eq!(
+        said(&rt, "chart-flow-box"),
+        "This week: 211 merged, 403 filed"
+    );
 }
 
 #[test]
@@ -340,10 +362,16 @@ fn on_iphone_a_day_held_shows_its_numbers_until_lifted() {
     let (x, y) = centre(&rt, "flow-day-2");
     rt.pointer_down(x, y);
     rt.frame(0.6);
-    assert_eq!(said(&rt, "chart-flow-box"), "Sat 28 Nov: 63 merged, 126 filed");
+    assert_eq!(
+        said(&rt, "chart-flow-box"),
+        "Sat 28 Nov: 63 merged, 126 filed"
+    );
     rt.pointer_up(x, y);
     rt.frame(1.0 / 60.0);
-    assert_eq!(said(&rt, "chart-flow-box"), "This week: 211 merged, 403 filed");
+    assert_eq!(
+        said(&rt, "chart-flow-box"),
+        "This week: 211 merged, 403 filed"
+    );
 }
 
 #[test]
@@ -359,9 +387,7 @@ fn on_a_wide_mac_a_standing_report_opens_beside_the_tab() {
     // Another report takes the open one's place.
     open(&mut rt, "reports-example-fiber");
     let reports = read(&mut rt, |st| {
-        st.open()
-            .filter(|s| matches!(s, Screen::Report(_)))
-            .count()
+        st.open().filter(|s| matches!(s, Screen::Report(_))).count()
     });
     assert_eq!(reports, 1);
     assert!(shows(&rt, "On track"));
@@ -374,7 +400,10 @@ fn on_a_mac_too_narrow_for_both_the_report_covers_the_list() {
     open(&mut rt, "reports-example-yard");
     let main = rect(&rt, "main");
     let report = rect(&rt, "report");
-    assert!((report[0] - main[0]).abs() < 1.0, "{report:?} over {main:?}");
+    assert!(
+        (report[0] - main[0]).abs() < 1.0,
+        "{report:?} over {main:?}"
+    );
 }
 
 #[test]
@@ -448,26 +477,51 @@ fn a_read_that_lands_late_does_not_overwrite_a_newer_week() {
 fn a_failed_week_recovers_on_the_schedule() {
     for selected in [false, true] {
         let fake = Arc::new(Fake::console());
-        let path = if selected { "/api/reports?range=30d" } else { "/api/reports?range=week" };
+        let path = if selected {
+            "/api/reports?range=30d"
+        } else {
+            "/api/reports?range=week"
+        };
         fake.fail_reads(path, Some(503));
         let mut rt = list(&fake, PHONE);
         if selected {
             range(&mut rt, "range-30d");
         }
         assert!(shows(&rt, "Could not read it"));
-        let before = fake.asked().iter().filter(|url| url.ends_with(path)).count();
+        let before = fake
+            .asked()
+            .iter()
+            .filter(|url| url.ends_with(path))
+            .count();
         fake.fail_reads(path, None);
         rt.frame(5.0);
-        assert_eq!(fake.asked().iter().filter(|url| url.ends_with(path)).count(), before, "a failure does not cause a rapid retry");
+        assert_eq!(
+            fake.asked()
+                .iter()
+                .filter(|url| url.ends_with(path))
+                .count(),
+            before,
+            "a failure does not cause a rapid retry"
+        );
         rt.frame(6.0);
-        until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::System(s) if s.reports.as_ref().is_some_and(|r| matches!(r.week.read, Read::Ready(_))))));
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| matches!(s, Screen::System(s) if s.reports.as_ref().is_some_and(|r| matches!(r.week.read, Read::Ready(_)))))
+        });
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "week-sentences"), "{:?}", texts(&rt));
         rt.update(|st, _| super::super::sheet::open(st, "flywheel"));
         until(&mut rt, |st| matches!(st.top(), Screen::Sheet(_)));
-        let before = fake.asked().iter().filter(|url| url.ends_with(path)).count();
+        let before = fake
+            .asked()
+            .iter()
+            .filter(|url| url.ends_with(path))
+            .count();
         rt.frame(11.0);
-        let after = fake.asked().iter().filter(|url| url.ends_with(path)).count();
+        let after = fake
+            .asked()
+            .iter()
+            .filter(|url| url.ends_with(path))
+            .count();
         assert_eq!(after, before, "a covered report must not refresh");
     }
 }
@@ -480,7 +534,11 @@ fn a_failed_standing_report_recovers_on_the_schedule() {
     fake.fail_reads(path, Some(503));
     open(&mut rt, "reports-example-yard");
     assert!(shows(&rt, "Could not read it"), "{:?}", texts(&rt));
-    let before = fake.asked().iter().filter(|url| url.ends_with(path)).count();
+    let before = fake
+        .asked()
+        .iter()
+        .filter(|url| url.ends_with(path))
+        .count();
     assert_eq!(before, 1, "the initial report request failed");
     fake.fail_reads(path, None);
     rt.frame(11.0);
@@ -488,9 +546,19 @@ fn a_failed_standing_report_recovers_on_the_schedule() {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    let after = fake.asked().iter().filter(|url| url.ends_with(path)).count();
-    assert!(after > before, "the visible failed report was not retried: {before} before, {after} after");
-    until(&mut rt, |st| matches!(st.top(), Screen::Report(r) if matches!(r.standing.read, Read::Ready(_))));
+    let after = fake
+        .asked()
+        .iter()
+        .filter(|url| url.ends_with(path))
+        .count();
+    assert!(
+        after > before,
+        "the visible failed report was not retried: {before} before, {after} after"
+    );
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Report(r) if matches!(r.standing.read, Read::Ready(_))),
+    );
     rt.frame(1.0 / 60.0);
     assert!(shows(&rt, "At risk"), "{:?}", texts(&rt));
 }
@@ -526,9 +594,15 @@ fn choosing_another_place_closes_the_open_report() {
         for _ in 0..40 {
             rt.frame(1.0 / 60.0);
         }
-        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Channel(_))), "{size:?}");
         assert!(
-            read(&mut rt, |st| !st.screens.iter().any(|(_, s)| matches!(s, Screen::Report(_)))),
+            read(&mut rt, |st| matches!(st.top(), Screen::Channel(_))),
+            "{size:?}"
+        );
+        assert!(
+            read(&mut rt, |st| !st
+                .screens
+                .iter()
+                .any(|(_, s)| matches!(s, Screen::Report(_)))),
             "{size:?}: no report is left on the stack"
         );
         assert!(!has(&rt, "rail"), "{size:?}");
@@ -540,7 +614,12 @@ fn values_of(rt: &Runtime<State>, chart: &str) -> Vec<(usize, usize, String)> {
     let mut out: Vec<_> = crate::ui_tests::on_screen(rt)
         .into_iter()
         .filter_map(|e| {
-            let rest = e.key.as_deref()?.strip_prefix(chart)?.strip_prefix("-value-")?.to_owned();
+            let rest = e
+                .key
+                .as_deref()?
+                .strip_prefix(chart)?
+                .strip_prefix("-value-")?
+                .to_owned();
             let (d, j) = rest.split_once('-')?;
             Some((d.parse().ok()?, j.parse().ok()?, e.text?))
         })
@@ -569,7 +648,10 @@ fn thirty_and_ninety_days_label_the_highest_bar_and_the_latest_day_only() {
         let mut rt = list(&fake, PHONE);
         self::range(&mut rt, range);
         for (chart, want) in [("flow", flow), ("parks", parks), ("spend", spend)] {
-            let want: Vec<_> = want.into_iter().map(|(d, j, t)| (d, j, t.to_owned())).collect();
+            let want: Vec<_> = want
+                .into_iter()
+                .map(|(d, j, t)| (d, j, t.to_owned()))
+                .collect();
             assert_eq!(values_of(&rt, chart), want, "{chart} at {range}");
         }
     }
@@ -624,10 +706,16 @@ fn assert_over_own_bars(
         // Centred on its own bar, unless that would pass the chart's edge: then flush with it.
         let off = (label[0] + label[2] / 2.0 - bar).abs();
         let flush = (label[0] - left).abs() <= 1.0 || (label[0] + label[2] - right).abs() <= 1.0;
-        assert!(off <= 2.0 || flush, "{chart} day {d} series {j} {at}: label {label:?} off its bar {bar} by {off}");
+        assert!(
+            off <= 2.0 || flush,
+            "{chart} day {d} series {j} {at}: label {label:?} off its bar {bar} by {off}"
+        );
         if above {
             // On a line of its own over the bars, not squeezed inside the narrow bar.
-            assert!(label[1] + label[3] <= day[1] + 1.0, "{chart} day {d} {at}: {label:?} in the bars {day:?}");
+            assert!(
+                label[1] + label[3] <= day[1] + 1.0,
+                "{chart} day {d} {at}: {label:?} in the bars {day:?}"
+            );
         } else {
             // On its day's bars as the 560-point card lays it out: the label's foot sits on the
             // top of the bars, which are the day's unkeyed boxes below the one that holds label
@@ -644,7 +732,9 @@ fn assert_over_own_bars(
                 .collect();
             tops.sort_by(f32::total_cmp);
             tops.dedup_by(|a, b| (*a - *b).abs() <= 0.5);
-            let bars = *tops.get(1).unwrap_or_else(|| panic!("{chart} day {d} {at}: no bars in {day:?}"));
+            let bars = *tops
+                .get(1)
+                .unwrap_or_else(|| panic!("{chart} day {d} {at}: no bars in {day:?}"));
             let foot = label[1] + label[3];
             assert!(
                 (foot - bars).abs() <= 1.0,
@@ -692,7 +782,10 @@ fn the_latest_days_value_sits_over_its_bar_at_text_sizes_1_and_1_5() {
                     rt.frame(1.0 / 60.0);
                 }
                 let at = format!("at {range}, {size:?}, text {scale}");
-                assert!(values_of(&rt, "flow").iter().any(|(d, _, _)| *d == n - 1), "{at}");
+                assert!(
+                    values_of(&rt, "flow").iter().any(|(d, _, _)| *d == n - 1),
+                    "{at}"
+                );
                 assert_over_own_bars(&rt, "flow", n, 2, true, &at);
                 assert_over_own_bars(&rt, "parks", n, 1, true, &at);
                 assert_over_own_bars(&rt, "spend", n, 1, true, &at);
@@ -738,7 +831,13 @@ fn this_weeks_values_sit_over_their_bars_in_a_pane_wider_than_the_body() {
 /// The texts of the card `card` drawn between its top and `rule` at `size`.
 fn header_texts(rt: &Runtime<State>, card: &str, rule: &str, size: f32) -> Vec<String> {
     // 17 is the title; 0 is the quiet line, which is smaller and not the controls' 10.
-    let is = |s: f32| if size == 0.0 { (11.0..17.0).contains(&s) } else { s == size };
+    let is = |s: f32| {
+        if size == 0.0 {
+            (11.0..17.0).contains(&s)
+        } else {
+            s == size
+        }
+    };
     let find = |key: &str| {
         rt.elements()
             .into_iter()
@@ -747,7 +846,11 @@ fn header_texts(rt: &Runtime<State>, card: &str, rule: &str, size: f32) -> Vec<S
             .rect
     };
     let (card, rule) = (find(card), find(rule));
-    assert_eq!(rule[1] - card[1], crate::ui::card::HEAD, "the header is 52 tall");
+    assert_eq!(
+        rule[1] - card[1],
+        crate::ui::card::HEAD,
+        "the header is 52 tall"
+    );
     rt.elements()
         .into_iter()
         .filter(|e| !e.exiting && e.rect[1] >= card[1] && e.rect[1] < rule[1])

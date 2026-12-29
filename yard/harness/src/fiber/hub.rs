@@ -1690,6 +1690,13 @@ fn drive_turn(
     };
     rest.session_id = Some(session_id.clone());
     lock(&shared.out).session_id = Some(session_id.clone());
+    // Give the supervisor the id before sending the prompt: recovery needs
+    // it even if the supervisor dies before the first turn event.
+    let (reported, wait) = std::sync::mpsc::channel();
+    (rest.on)(Event::Session(session_id.clone(), reported));
+    if wait.recv().is_err() {
+        return rest.crash(crash_text("session report was dropped".to_string()));
+    }
     // subscribe at full, unless the run is stopping (R2, R14 F1/A).
     let sub_id = new_command_id();
     if !lock(&shared.out).send_checked(&subscribe_command(&sub_id, &session_id)) {
