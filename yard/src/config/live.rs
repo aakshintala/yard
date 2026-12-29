@@ -31,7 +31,7 @@ struct Loaded {
 impl Live {
     /// `config` in force, with the file's keys as [`Config::load_with_file`]
     /// read them.
-    pub fn loaded(config: Config, file: toml::Table) -> Live {
+    pub(crate) fn loaded(config: Config, file: toml::Table) -> Live {
         Live(Arc::new(RwLock::new(Loaded {
             config: Arc::new(config),
             file,
@@ -49,7 +49,7 @@ impl Live {
     }
 
     /// The file's keys the config in force was read from.
-    pub fn file(&self) -> toml::Table {
+    pub(crate) fn file(&self) -> toml::Table {
         self.0
             .read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -85,7 +85,7 @@ impl From<&Live> for Live {
 /// in file order of the key path (`waits.alert_after_minutes`,
 /// `repos."o/r".check`). A table is walked to its leaves; an array, of
 /// values or of tables, is one key. Values are never part of the answer.
-pub fn changed_keys(old: &toml::Table, new: &toml::Table) -> Vec<String> {
+pub(crate) fn changed_keys(old: &toml::Table, new: &toml::Table) -> Vec<String> {
     let mut changed = Vec::new();
     walk(&mut changed, "", old, new);
     changed

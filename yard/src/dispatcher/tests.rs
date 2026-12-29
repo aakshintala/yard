@@ -9,6 +9,7 @@ mod check_sweep;
 mod ci_released;
 mod cpu;
 mod deploy;
+mod ended_checks;
 mod error_counts;
 mod fix_first;
 mod gone_close;
@@ -39,6 +40,7 @@ mod share;
 mod stops;
 mod test_slots;
 mod tick_timing;
+mod urgent_slots;
 mod wait_rows;
 mod wakes;
 mod watch;
@@ -83,6 +85,7 @@ fn github_low_allowance_tick_routes_to_configured_roles() {
             ticket: None,
             actor: None,
             outcome: None,
+            caller: None,
         })
         .unwrap();
     dispatcher.tick().unwrap();
@@ -499,6 +502,7 @@ fn the_daily_delete_removes_github_calls_past_their_days() {
         ticket: None,
         actor: None,
         outcome: None,
+        caller: None,
     };
     let routes = |store: &Store| -> Vec<String> {
         let all = store.github_calls(Timestamp(0)).unwrap();

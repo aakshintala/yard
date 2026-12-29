@@ -103,7 +103,7 @@ impl Store {
 
     /// The role whose old conversation, now moved into threads, had root
     /// `topic`, if it was one.
-    pub fn moved_role(&self, topic: i64) -> Result<Option<String>, StoreError> {
+    pub(crate) fn moved_role(&self, topic: i64) -> Result<Option<String>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -115,7 +115,7 @@ impl Store {
     }
 
     /// Whether post `id` is in a thread that is Direct with `role`.
-    pub fn in_direct_with(&self, id: i64, role: &str) -> Result<bool, StoreError> {
+    pub(crate) fn in_direct_with(&self, id: i64, role: &str) -> Result<bool, StoreError> {
         let root = match self.post(id) {
             Ok(post) => post.topic.unwrap_or(post.id),
             Err(StoreError::NoPost(_)) => return Ok(false),
@@ -126,7 +126,7 @@ impl Store {
 
     /// Whether `role` has or had one Direct conversation with the owner: how
     /// a retired role is known by its name.
-    pub fn had_conversation(&self, role: &str) -> Result<bool, StoreError> {
+    pub(crate) fn had_conversation(&self, role: &str) -> Result<bool, StoreError> {
         Ok(self.moved_at(role)?.is_some())
     }
 

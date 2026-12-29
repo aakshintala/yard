@@ -13,12 +13,12 @@ use std::time::Duration;
 /// the fault t-1748 is to fix, whose target is a small share of a core: an
 /// alert before that fix is correct. The yard role revisits the number after
 /// it.
-pub const CPU_LIMIT_PERCENT: u64 = 50;
+pub(crate) const CPU_LIMIT_PERCENT: u64 = 50;
 
 /// The processor time this process has used, user and system, or `None` where
 /// the system does not say.
 #[cfg(target_os = "linux")]
-pub fn own() -> Option<Duration> {
+pub(crate) fn own() -> Option<Duration> {
     let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
     // SAFETY: `sysconf` takes one integer and only reads.
     let per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
@@ -34,7 +34,7 @@ pub fn own() -> Option<Duration> {
 /// The processor time this process has used, user and system, or `None` where
 /// the system does not say.
 #[cfg(target_os = "macos")]
-pub fn own() -> Option<Duration> {
+pub(crate) fn own() -> Option<Duration> {
     // SAFETY: the struct is plain integers, for which zero is a value.
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     // SAFETY: `usage` is a `rusage`, which the call fills.
@@ -54,7 +54,31 @@ pub fn own() -> Option<Duration> {
 /// The processor time this process has used, or `None` where the system does
 /// not say.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn own() -> Option<Duration> {
+pub(crate) fn own() -> Option<Duration> {
+    None
+}
+
+/// Processor time used by the calling thread, user and system.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn thread() -> Option<Duration> {
+    let mut spec = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the system fills the valid timespec pointer.
+    if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut spec) } != 0 {
+        return None;
+    }
+    let secs = u64::try_from(spec.tv_sec).ok()?;
+    let nanos = u32::try_from(spec.tv_nsec)
+        .ok()
+        .filter(|n| *n < 1_000_000_000)?;
+    Some(Duration::new(secs, nanos))
+}
+
+/// No thread clock is available on other systems.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn thread() -> Option<Duration> {
     None
 }
 

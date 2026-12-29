@@ -107,24 +107,24 @@ fn span(ms: i64) -> String {
 
 /// A ticket that stopped or failed one way twice or more.
 pub(super) struct Repeat {
-    pub ticket: TicketId,
+    pub(crate) ticket: TicketId,
     title: String,
     /// The event's name, or ``parked `<reason>` ``.
     way: String,
     times: i64,
     /// The seq of the newest.
-    pub newest: i64,
+    pub(crate) newest: i64,
     /// Whether the way is a stop, not a failure.
-    pub stop: bool,
+    pub(crate) stop: bool,
     /// The owner's marks on the stop ([`Store::park_marks`]).
-    pub marks: String,
+    pub(crate) marks: String,
     /// Why, for the newest few, newest first.
-    pub reasons: Vec<Reason>,
+    pub(crate) reasons: Vec<Reason>,
 }
 
 impl Repeat {
     /// The ticket, its title, the way and how often.
-    pub fn says(&self) -> String {
+    pub(crate) fn says(&self) -> String {
         format!(
             "{} {}: {} {} times",
             self.ticket,

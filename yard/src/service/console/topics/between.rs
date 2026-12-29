@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 
-use super::{Query, Thread, thread_summary_with};
+use super::{Query, Thread, topic_rows};
 use crate::store::{BetweenFilter, Store, StoreError};
 
 /// The page below `before`, a post id, as `{topics, next_before}`.
@@ -14,7 +14,7 @@ use crate::store::{BetweenFilter, Store, StoreError};
 /// The other filters of the query combine with it, as they do for any read of
 /// this endpoint, and apply before the page is cut. `state` and `all` do not
 /// apply: these threads never close and the owner is not in them.
-pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, StoreError> {
+pub(crate) fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, StoreError> {
     let keep = |thread: &Thread| {
         query
             .work
@@ -50,11 +50,8 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
         }
         Ok(kept)
     })?;
+    threads.truncate(page.threads.len());
     let jobs = store.running_activations()?;
-    let topics = threads
-        .iter()
-        .take(page.threads.len())
-        .map(|thread| thread_summary_with(store, roles, thread, Some(&jobs)))
-        .collect::<Result<Vec<_>, _>>()?;
+    let topics = topic_rows(store, roles, &threads, Some(&jobs))?;
     Ok(json!({ "topics": topics, "next_before": page.next_before }))
 }

@@ -229,7 +229,8 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 /// the harness facts under `/yard`. Of these, the cache counts and the cost
 /// are optional: a record without them, or with one that is malformed,
 /// leaves that field unknown.
-pub const RECORD_FIELDS: [&str; 8] = [
+#[cfg(test)]
+pub(crate) const RECORD_FIELDS: [&str; 8] = [
     STATUS,
     TEXT,
     INPUT_TOKENS,
@@ -257,8 +258,8 @@ pub struct Model {
     /// A limit inside the provider that applies to this model alone: the
     /// entry reads that limit's quota reading, not the provider's.
     pub quota_key: Option<String>,
-    /// The entry's `harness` key: a ticket marked `not-harness:` with it
-    /// skips the entry (move.md section 9).
+    /// The resolved serving harness for ticket-mark comparisons. Input may
+    /// carry an older entry label; the live runner resolves it before a pick.
     pub harness: Option<String>,
     /// As good as the entry before it: a pick may take either, by pace
     /// (models.md section 3).
@@ -402,7 +403,7 @@ pub struct LiveConfig {
 /// makes the `yard` it runs refuse every write. It never holds `YARD_TOKEN`.
 /// A job a caller ran outside any activation (t-1211) comes as id 0 and
 /// gets the mark alone.
-pub fn helper_env(activation: i64) -> Vec<(String, String)> {
+pub(crate) fn helper_env(activation: i64) -> Vec<(String, String)> {
     let mut env = Vec::new();
     if activation != 0 {
         env.push(("YARD_ACTIVATION".to_string(), activation.to_string()));
@@ -413,12 +414,12 @@ pub fn helper_env(activation: i64) -> Vec<(String, String)> {
 
 /// The mark in a helper's order that it was started with `--slot`: it holds
 /// a token for its own job's builds and runs with its key (t-1224).
-pub const SLOT_HELPER: &str = "YARD_SLOT_HELPER";
+pub(crate) const SLOT_HELPER: &str = "YARD_SLOT_HELPER";
 
 /// Default git settings for a `--slot` helper: ordinary pushes to `origin`
 /// are redirected, but a job can change or clear these settings. The
 /// credential boundary, not this configuration, prevents GitHub writes.
-pub const NO_PUSH: [(&str, &str); 7] = [
+pub(crate) const NO_PUSH: [(&str, &str); 7] = [
     ("GIT_CONFIG_COUNT", "3"),
     (
         "GIT_CONFIG_KEY_0",
@@ -434,7 +435,7 @@ pub const NO_PUSH: [(&str, &str); 7] = [
 ];
 
 /// Whether `order` is a helper's started with `--slot`.
-pub fn slot_helper(order: &Order) -> bool {
+pub(crate) fn slot_helper(order: &Order) -> bool {
     order.kind == JobKind::Helper && order.env.iter().any(|(name, _)| name == SLOT_HELPER)
 }
 
@@ -456,7 +457,7 @@ fn helper_env_of(order: &Order) -> Vec<(String, String)> {
 /// The `YARD_URL` of a job in a role's own account: `yardd`'s local socket,
 /// even where the config it reads sets `[client] url`. Its token is refused
 /// over the network (`docs/design/identities.md`, section 3).
-pub const SOCKET_URL: &str = "socket";
+pub(crate) const SOCKET_URL: &str = "socket";
 
 pub(crate) fn reach_at(command: &mut Command, url: &str) {
     command.env("YARD_URL", url).env_remove("YARD_CONFIG");
@@ -495,28 +496,28 @@ impl Harnesses {
 
 /// The harness a model job runs in, as its order carries it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HarnessOrder {
+pub(crate) struct HarnessOrder {
     /// Its `[harness.<name>]`.
-    pub name: String,
-    pub program: String,
+    pub(crate) name: String,
+    pub(crate) program: String,
     /// The model, without its effort.
-    pub model: String,
+    pub(crate) model: String,
     /// The entry's effort, which the harness is started with.
     #[serde(default)]
-    pub effort: Option<String>,
-    pub idle_secs: u64,
-    pub tool_idle_secs: u64,
+    pub(crate) effort: Option<String>,
+    pub(crate) idle_secs: u64,
+    pub(crate) tool_idle_secs: u64,
     /// `[session_log]`'s removals and cuts, which the supervisor applies to
     /// the events it writes. The defaults in older orders.
     #[serde(default)]
-    pub session_log: crate::session_log::LogRules,
+    pub(crate) session_log: crate::session_log::LogRules,
     /// Whether the harness gives its session the job's environment
     /// (`[harness.<name>] carries_env`). When it does not, the supervisor
     /// puts the lane's token in a file in the job dir and tells the session
     /// in its prompt how to end the job (`docs/design/harness.md`,
     /// section 1). Older orders: yes.
     #[serde(default = "carries")]
-    pub carries_env: bool,
+    pub(crate) carries_env: bool,
 }
 
 fn carries() -> bool {
@@ -547,97 +548,97 @@ pub struct Order {
     pub check_log: Option<String>,
     /// Resolved bounded helper output limits; absent unless opted in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outputs: Option<OutputLimits>,
-    pub kind: JobKind,
+    pub(crate) outputs: Option<OutputLimits>,
+    pub(crate) kind: JobKind,
     /// Whether this is an edit job, absent on orders from older senders.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub edit: bool,
+    pub(crate) edit: bool,
     /// The job's ticket. `None` (`null`) for a job with no ticket, such as
     /// an activation, whose key starts `t-0-`: `TicketId` refuses `t-0`.
     #[serde(default)]
-    pub ticket: Option<TicketId>,
+    pub(crate) ticket: Option<TicketId>,
     pub worktree: PathBuf,
     /// The ids of the findings the job is sent.
-    pub findings: Vec<i64>,
+    pub(crate) findings: Vec<i64>,
     /// A model job's filled brief.
     #[serde(default)]
-    pub prompt: Option<String>,
+    pub(crate) prompt: Option<String>,
     /// A model job's `--model` argument, effort included.
     #[serde(default)]
-    pub model: Option<String>,
+    pub(crate) model: Option<String>,
     /// A check's settings.
     #[serde(default)]
-    pub check: Option<CheckOrder>,
+    pub(crate) check: Option<CheckOrder>,
     /// How long a model job may run, counted from when its supervisor took
     /// the job dir, before it is cancelled and fails. `None`: no limit.
     #[serde(default)]
-    pub job_timeout_ms: Option<u64>,
+    pub(crate) job_timeout_ms: Option<u64>,
     /// The key of an ended model job on this host whose harness session
     /// this job resumes with `prompt`, instead of starting a new session.
     #[serde(default)]
-    pub resume: Option<String>,
+    pub(crate) resume: Option<String>,
     /// Variables set in a model job's environment: `YARD_ACTIVATION` for
     /// an activation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub env: Vec<(String, String)>,
+    pub(crate) env: Vec<(String, String)>,
     /// For a model job but an activation: the `check_env` entries that name
     /// `RUST_TEST_THREADS`, the repo's then the host's. Any one keeps the
     /// host's `test_threads` off the job, which gets what the entries give it
     /// instead, as a check would (worker.md section 6c).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub thread_env: Vec<String>,
+    pub(crate) thread_env: Vec<String>,
     /// How long the order stays valid, in seconds, counted by the worker
     /// from the moment its `launch` arrived: one not started by then starts
     /// nothing (`docs/design/worker.md` section 5). `None`, in older orders:
     /// no limit.
     #[serde(default)]
-    pub start_within_secs: Option<u64>,
-    /// The lane token the job runs with: put in its environment as
+    pub(crate) start_within_secs: Option<u64>,
+    /// The lane or role token the job runs with: put in its environment as
     /// `YARD_TOKEN` and never written to the job dir.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub token: Option<LaneToken>,
+    pub(crate) token: Option<LaneToken>,
     /// The tools version the job runs with, as its host's runner chose it:
     /// the job dir gets a [`TOOLS_LINK`] to it, and the job's `PATH`,
     /// `YARD_TOOLS` and skills variables read through that link
     /// (`docs/design/worker.md`, section 9). `None`: the job is unpinned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tools: Option<OrderTools>,
+    pub(crate) tools: Option<OrderTools>,
     /// Whether `yardd` has `[tools]` set: the host's runner pins a new job
     /// to a tools version only then. Absent: no, the job starts unpinned
     /// whatever the host keeps (`docs/design/worker.md`, section 9).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub pin_tools: bool,
+    pub(crate) pin_tools: bool,
     /// For a review, behaviour or verify job sent to the review worker
     /// (identities.md ticket 6): what its runner fetches into a checkout of
     /// its own, which the job then runs in. `None` for every other job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub review: Option<ReviewOrder>,
+    pub(crate) review: Option<ReviewOrder>,
     /// A model job's harness. A model job whose order names none does not
     /// start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub harness: Option<HarnessOrder>,
+    pub(crate) harness: Option<HarnessOrder>,
     /// For a job of a lane's author session: what the supervisor gives the
     /// session again when the harness compacts it (`docs/design/pipeline.md`,
     /// section 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub restore: Option<String>,
+    pub(crate) restore: Option<String>,
     /// The context size the harness compacts the session at, where the
     /// harness takes one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub compact_window_tokens: Option<u64>,
+    pub(crate) compact_window_tokens: Option<u64>,
     /// The days the harness keeps the lane session's file, `[jobs]
     /// session_keep_days`, for a job of a lane's author session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_keep_days: Option<u64>,
+    pub(crate) session_keep_days: Option<u64>,
     /// The build slot a check holds, from 1: it runs in that slot's
     /// checkout with `check_env` filled for it (repos.md section 3). `None`
     /// for every other job, and for a check started with no slot, which
     /// runs in the lane's worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub slot: Option<u32>,
+    pub(crate) slot: Option<u32>,
     /// The commit a check checks: its slot's checkout is checked out there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub head: Option<crate::types::CommitSha>,
+    pub(crate) head: Option<crate::types::CommitSha>,
     /// A build or fix job's repo `format` command: its supervisor runs it
     /// with `/bin/sh -c` in the worktree once the model's session ends, and
     /// before yard commits the job's change, so the change is committed
@@ -647,18 +648,18 @@ pub struct Order {
     /// job's log ([`FORMAT_NOTE`]) and fails nothing. `None` for every other
     /// job, for a merge repair, and for a repo with no `format`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub format: Option<String>,
+    pub(crate) format: Option<String>,
     /// A model job's `ending.md` brief, unfilled: what a session that does
     /// not get the job's environment is told so it can end its job, filled
     /// in by its supervisor with the job's key, token file and address.
     /// `None` for a job that runs no model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ending: Option<String>,
+    pub(crate) ending: Option<String>,
     /// A model job's `every-job.md` brief: the supervisor ends the prompt
     /// with it on every harness, after `ending`, whatever the prompt is
     /// (a resume's included). `None` for a job that runs no model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub every_job: Option<String>,
+    pub(crate) every_job: Option<String>,
     /// An activation's fixed part, framed (`docs/design/roles.md`, section
     /// 6, "The cached block"): on Claude Code the supervisor appends it to
     /// the system prompt, where it is cached across sessions; on another
@@ -666,11 +667,11 @@ pub struct Order {
     /// keeps the system prompt its session started with, and for every
     /// other job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub system: Option<String>,
+    pub(crate) system: Option<String>,
     /// A cache warm-up ([`super::ActivationJob::warm_up`]): no every-job
     /// brief, and the session takes one turn and is not kept.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub warm_up: bool,
+    pub(crate) warm_up: bool,
     /// An activation's Claude Code settings, JSON: the owner's auto-mode
     /// rules and the authority file ([`super::ActivationJob::auto_mode_settings`]).
     /// On Claude Code the supervisor writes them to `settings.json` in the
@@ -679,19 +680,19 @@ pub struct Order {
     /// Claude Code takes once (`docs/design/harness.md`, "An activation's
     /// launch"). `None` for every other job: a lane or a job never ratifies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_mode_settings: Option<String>,
+    pub(crate) auto_mode_settings: Option<String>,
     /// Claude Code tool names for an activation; absent keeps defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role_tools: Option<Vec<String>>,
+    pub(crate) role_tools: Option<Vec<String>>,
     /// An activation's owner messages
     /// ([`super::ActivationJob::owner_messages`]), given after the prompt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub owner_messages: Vec<String>,
+    pub(crate) owner_messages: Vec<String>,
     /// The most input plus output tokens a model job may use: a builtin
     /// job's supervisor stops it once its turns reach this. `None`: no
     /// limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub token_limit: Option<u64>,
+    pub(crate) token_limit: Option<u64>,
     /// Whether the job's runner measures the build output left in
     /// `worktree` when the job ends, and reports it as
     /// [`super::Usage::worktree_build_mb`] (repos.md section 6,
@@ -699,38 +700,38 @@ pub struct Order {
     /// `job_build_dir` is `slot` or `slot_copy`: its builds belong in a
     /// slot, so output in the worktree is left behind. Absent: no.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub measure_build: bool,
+    pub(crate) measure_build: bool,
     /// The harness session `resume` continues, for a runner that never ran
     /// that job: the first session on a subject after its role was given an
     /// account, whose saved conversation was copied to the account's home
     /// (roles.md section 7). The runner's own record of the job, where it
     /// has one, goes first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resume_session: Option<String>,
+    pub(crate) resume_session: Option<String>,
     /// The session's policy files, where `yardd` keeps them and the role
     /// reads them. `None`: the supervisor writes its own from `system` and
     /// `auto_mode_settings`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub policy: Option<PolicyFiles>,
+    pub(crate) policy: Option<PolicyFiles>,
 }
 
 /// Files a session starts with that its role may read but not change, in a
 /// folder `yardd` owns (roles.md section 7).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PolicyFiles {
+pub(crate) struct PolicyFiles {
     /// Claude Code's `--settings` file: the role's hooks, permission mode
     /// rules and retention.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub settings: Option<PathBuf>,
+    pub(crate) settings: Option<PathBuf>,
     /// The fixed part of the brief, the charter and authority file in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub system: Option<PathBuf>,
+    pub(crate) system: Option<PathBuf>,
 }
 
 impl Order {
     /// The ticket part of the job's key: `t-<n>`, or `t-0` for a job with
     /// no ticket.
-    pub fn key_ticket(&self) -> String {
+    pub(crate) fn key_ticket(&self) -> String {
         self.ticket.unwrap_or(TicketId(0)).to_string()
     }
 }
@@ -738,27 +739,27 @@ impl Order {
 /// The tools a job is pinned to: the version's dir, and the variables each
 /// harness on the host reads its skills dir from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OrderTools {
-    pub dir: PathBuf,
+pub(crate) struct OrderTools {
+    pub(crate) dir: PathBuf,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub skills: Vec<String>,
+    pub(crate) skills: Vec<String>,
 }
 
 /// The link in a pinned job's dir to its tools version. A `yard job retool`
 /// replaces it whole.
-pub const TOOLS_LINK: &str = "tools";
+pub(crate) const TOOLS_LINK: &str = "tools";
 
 /// What a check's base run's key adds to the check's.
-pub const BASE_SUFFIX: &str = "-base";
+pub(crate) const BASE_SUFFIX: &str = "-base";
 
 /// The suffix of a failed check's rerun's job dir: `<check key>-rerun`.
-pub const RERUN_SUFFIX: &str = "-rerun";
+pub(crate) const RERUN_SUFFIX: &str = "-rerun";
 
 /// Whether `log`, a check result's log, is its rerun's and not its own: the
 /// runner's `<check key>-rerun/stdout`, or yardd's copy of a worker's,
 /// `<check key>/rerun/stdout`. The result's failed tests are then the
 /// rerun's, and its flaky ones are not failed in that log (t-1386).
-pub fn is_rerun_log(log: &str) -> bool {
+pub(crate) fn is_rerun_log(log: &str) -> bool {
     let dir = Path::new(log).parent().and_then(Path::file_name);
     dir.and_then(|name| name.to_str())
         .is_some_and(|name| name == "rerun" || name.ends_with(RERUN_SUFFIX))
@@ -809,67 +810,67 @@ pub struct ReviewOrder {
 }
 
 /// How long an order `yardd` sends stays valid.
-pub const START_WITHIN_SECS: u64 = 60;
+pub(crate) const START_WITHIN_SECS: u64 = 60;
 
 /// The repo's check settings a check job runs with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CheckOrder {
-    pub check: String,
-    pub check_tests: Option<String>,
-    pub base_branch: String,
-    pub check_timeout_ms: u64,
-    pub check_env: Vec<String>,
+pub(crate) struct CheckOrder {
+    pub(crate) check: String,
+    pub(crate) check_tests: Option<String>,
+    pub(crate) base_branch: String,
+    pub(crate) check_timeout_ms: u64,
+    pub(crate) check_env: Vec<String>,
     /// The base run's timeout. Absent, in older orders: the check's.
     #[serde(default)]
-    pub base_timeout_ms: Option<u64>,
+    pub(crate) base_timeout_ms: Option<u64>,
     /// The repo's `failed_test_pattern`. Absent: the libtest line.
     #[serde(default)]
-    pub failed_test_pattern: Option<TestPatterns>,
+    pub(crate) failed_test_pattern: Option<TestPatterns>,
     /// The repo's `passed_test_pattern`. Absent: libtest's `... ok` line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub passed_test_pattern: Option<TestPatterns>,
+    pub(crate) passed_test_pattern: Option<TestPatterns>,
     /// The repo's `cache_max_gb`: a slot directory over it is removed
     /// before the next build in it. Absent: no cap.
     #[serde(default)]
-    pub cache_max_gb: Option<u64>,
+    pub(crate) cache_max_gb: Option<u64>,
     /// The repo's `running_test_pattern`. Absent: libtest's line.
     #[serde(default)]
-    pub running_test_pattern: Option<String>,
+    pub(crate) running_test_pattern: Option<String>,
     /// The repo's `test_report`. Absent: the log is read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub test_report: Option<String>,
+    pub(crate) test_report: Option<String>,
     /// The host's build cap in effect as the check started: the check gets
     /// `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` of the host's cores over
     /// it unless its `check_env` names them. Absent: neither is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub builds: Option<u32>,
+    pub(crate) builds: Option<u32>,
     /// The host's `build_threads` as the check was ordered: set, the check
     /// gets it as `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` in place of the
     /// division by `builds`, unless its `check_env` names them (repos.md,
     /// Amendment 2026-12-12). Absent: the division stands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub build_threads: Option<u32>,
+    pub(crate) build_threads: Option<u32>,
     /// The repo's `check_build` and `check_test`, when it splits its check:
     /// `check` is then the two as one line, and the check runs them one
     /// after the other, each under `check_timeout_ms` (`split.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub split: Option<super::CheckSplit>,
+    pub(crate) split: Option<super::CheckSplit>,
     /// The half of a split check this job runs, when the gate gave its test
     /// a test slot of its own (ci-throughput.md section 5). Absent: the
     /// whole check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub phase: Option<super::CheckPhase>,
+    pub(crate) phase: Option<super::CheckPhase>,
     /// [`JobSpec::failed_first`], passed as `YARD_FAILED_FIRST`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub failed_first: Vec<String>,
+    pub(crate) failed_first: Vec<String>,
     /// [`JobSpec::compare_base`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub compare_base: bool,
+    pub(crate) compare_base: bool,
 }
 
 impl LiveConfig {
     /// This config with a check's repo settings in place of its own.
-    pub fn with_check(mut self, check: &CheckOrder) -> LiveConfig {
+    pub(crate) fn with_check(mut self, check: &CheckOrder) -> LiveConfig {
         self.check = check.check.clone();
         self.check_split = check.split.clone();
         self.check_tests = check.check_tests.clone();
@@ -892,7 +893,7 @@ impl LiveConfig {
 pub const CHECK_LOG: &str = "check.log";
 
 /// The name of the order file in a job dir.
-pub const ORDER: &str = "order.json";
+pub(crate) const ORDER: &str = "order.json";
 
 /// An empty file in the job dir of a job launched with a lane token.
 const TOKENED: &str = "tokened";
@@ -1031,10 +1032,12 @@ static SETUPS: LazyLock<Mutex<HashMap<PathBuf, Arc<Setup>>>> =
 /// only this file says the check's version is still wanted. It is on disk,
 /// so a runner that restarts in that window still keeps the version and
 /// waits on the check again.
-pub const BASE_WAIT: &str = "base-wait";
+pub(crate) const BASE_WAIT: &str = "base-wait";
 
+#[derive(Clone)]
 pub struct LiveJobRunner {
-    config: LiveConfig,
+    config: Arc<LiveConfig>,
+    test_threads: u32,
     /// Adds and removes the base run's worktrees under the clone's lock.
     git: LiveGit,
     /// The lane token each launched check was given, by key, so its base run
@@ -1066,13 +1069,14 @@ pub struct LiveJobRunner {
 }
 
 /// Lane tokens in memory, by job key.
-pub type Tokens = Arc<Mutex<HashMap<String, LaneToken>>>;
+pub(crate) type Tokens = Arc<Mutex<HashMap<String, LaneToken>>>;
 /// The job dirs of the base runs this process started, in memory only: one
 /// under way that is not here was started before a restart.
-pub type BaseRuns = Arc<Mutex<HashSet<PathBuf>>>;
+pub(crate) type BaseRuns = Arc<Mutex<HashSet<PathBuf>>>;
 /// Output policy and identities are never persisted in job-writable state.
 /// A present `None` records a helper that did not opt in.
-pub type OutputRoots = Arc<Mutex<HashMap<PathBuf, Option<((u64, u64), super::OutputLimits)>>>>;
+pub(crate) type OutputRoots =
+    Arc<Mutex<HashMap<PathBuf, Option<((u64, u64), super::OutputLimits)>>>>;
 static LOCAL_OUTPUT_ROOTS: LazyLock<OutputRoots> = LazyLock::new(OutputRoots::default);
 
 fn failed(message: String) -> PortError {
@@ -1325,11 +1329,12 @@ mod cgroup;
 mod job_end;
 mod job_runner;
 mod launch;
-pub mod outputs;
-pub use outputs::OutputLimits;
+pub(crate) mod outputs;
+pub(crate) use outputs::OutputLimits;
 mod pick;
 mod process;
 mod record;
+pub(crate) use record::job_log;
 mod runner;
 mod test_phase;
 mod worktree_build;
@@ -1338,9 +1343,9 @@ pub(in crate::ports::job_runner) use self::cgroup::CheckCgroup;
 pub(in crate::ports::job_runner) use self::job_end::{
     FIBER_MARK, Reaper, end_fiber, end_started, leads_session, mark_started, record_fiber_mark,
 };
-pub use self::pick::*;
+pub(crate) use self::pick::*;
 pub use self::process::*;
-pub use self::record::*;
+pub(crate) use self::record::*;
 
 #[cfg(test)]
 mod machine_sccache;

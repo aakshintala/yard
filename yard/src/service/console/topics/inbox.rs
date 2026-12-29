@@ -17,7 +17,7 @@ use crate::store::{OWNER, Store, StoreError};
 /// is passed on as that fill gives it. `unread` is every other thread that
 /// is unread (followed with an unread post, or marked), the latest post first, each with
 /// `place` and `last: {by, line}`.
-pub fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
+pub(crate) fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
     // Before the threads: a mark made while they are read is left unseen.
     let mark = store.last_unread_mark()?;
     // Build each live thread once for both parts of the inbox.
@@ -83,7 +83,7 @@ fn listed(thread: &Thread, owed: &BTreeSet<i64>) -> bool {
 /// clears every reaction up to now (D-1521-1), and every unread mark up to `view`, the `mark`
 /// of the read (every mark when `None`). Returns the threads whose row moved or whose reaction
 /// or unread mark cleared, so a repeat returns 0.
-pub fn mark(store: &Store, through: i64, view: Option<i64>) -> Result<usize, StoreError> {
+pub(crate) fn mark(store: &Store, through: i64, view: Option<i64>) -> Result<usize, StoreError> {
     store.joined(|| {
         let all = live_threads(store)?;
         let jobs = store.running_activations()?;

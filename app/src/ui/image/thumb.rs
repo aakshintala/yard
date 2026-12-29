@@ -12,14 +12,14 @@ use crate::ui::icons::{RETRY, mark};
 use crate::ui::post_actions::At;
 
 /// A thumbnail's side.
-pub const SIDE: f32 = 72.0;
+pub(crate) const SIDE: f32 = 72.0;
 /// The space between thumbnails.
 const GAP: f32 = 8.0;
 /// The Retry icon's size, the same at every text size.
 const ICON: f32 = 24.0;
 
 /// The files of an entry: see the module's header.
-pub fn on_entry(origin: &str, at: At, list: &[File], k: &Kit) -> Option<El> {
+pub(crate) fn on_entry(origin: &str, at: At, list: &[File], k: &Kit) -> Option<El> {
     if list.is_empty() {
         return None;
     }
@@ -35,14 +35,22 @@ pub fn on_entry(origin: &str, at: At, list: &[File], k: &Kit) -> Option<El> {
         pictures = pictures.child(if f.removed || f.missing {
             // The sentence, as wide as its words need and at most the row's width. A file's name
             // may have nowhere to break.
-            file_row(origin, at, f, k).wrap_anywhere().min_w(0.0).shrink()
+            file_row(origin, at, f, k)
+                .wrap_anywhere()
+                .min_w(0.0)
+                .shrink()
         } else {
             square(origin, at, f, k)
         });
         drawn = true;
     }
     Some(match (drawn, others) {
-        (true, true) => col().w_full().min_w(0.0).gap(6.0).child(pictures).child(rows),
+        (true, true) => col()
+            .w_full()
+            .min_w(0.0)
+            .gap(6.0)
+            .child(pictures)
+            .child(rows),
         (true, false) => pictures,
         _ => rows,
     })

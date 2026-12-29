@@ -10,42 +10,42 @@ use super::{Fetch, Method, ReadError, auth};
 use crate::platform::Passkey;
 
 /// `GET <origin>/api/settings`.
-pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<Settings, ReadError> {
+pub(crate) fn get(fetch: &dyn Fetch, origin: &str) -> Result<Settings, ReadError> {
     super::read(fetch, &format!("{origin}/api/settings"))
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Settings {
-    pub operating: Vec<Operating>,
+pub(crate) struct Settings {
+    pub(crate) operating: Vec<Operating>,
     #[serde(default)]
-    pub kept: Vec<Kept>,
-    pub files: Files,
+    pub(crate) kept: Vec<Kept>,
+    pub(crate) files: Files,
 }
 
 /// An operating setting: the value in force, the file's, its bound as words, and who set it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Operating {
-    pub key: String,
-    pub value: Value,
-    pub default: Value,
+pub(crate) struct Operating {
+    pub(crate) key: String,
+    pub(crate) value: Value,
+    pub(crate) default: Value,
     /// Shown as it is given; never parsed (D-326-1).
     #[serde(default)]
-    pub bound: Option<String>,
+    pub(crate) bound: Option<String>,
     /// How the value is edited; none from a `yardd` older than the field.
     #[serde(default)]
-    pub input: Option<Input>,
+    pub(crate) input: Option<Input>,
     #[serde(default)]
-    pub set_by: Option<String>,
+    pub(crate) set_by: Option<String>,
     #[serde(default)]
-    pub why: Option<String>,
+    pub(crate) why: Option<String>,
     #[serde(default)]
-    pub at: Option<i64>,
+    pub(crate) at: Option<i64>,
 }
 
 /// How an operating setting's value is edited (console-api.md, `GET /api/settings`).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
-pub enum Input {
+pub(crate) enum Input {
     /// A whole number of `unit` (`count`, `seconds`, `minutes`, `days` or `percent`).
     Int {
         min: i64,
@@ -87,7 +87,7 @@ pub enum Input {
 /// holds. Each list is the families of its models, in order.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "as", rename_all = "lowercase")]
-pub enum Family {
+pub(crate) enum Family {
     /// The key is a build or fix list: `authors` are the families of the author lists it leaves
     /// as they are, `reviews` the families of every review, behaviour and verify list.
     Author {
@@ -101,7 +101,7 @@ pub enum Family {
 
 impl Family {
     /// Whether a list of `families` may stand under this rule.
-    pub fn allows(&self, families: &[String]) -> bool {
+    pub(crate) fn allows(&self, families: &[String]) -> bool {
         let outside = |list: &[String], held: &[String]| list.iter().any(|f| !held.contains(f));
         match self {
             Family::Author { authors, reviews } => {
@@ -115,36 +115,36 @@ impl Family {
 
 /// A model of the pool: its name, as `yard set` takes it, and the name shown.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Choice {
-    pub name: String,
-    pub display: String,
+pub(crate) struct Choice {
+    pub(crate) name: String,
+    pub(crate) display: String,
     #[serde(default)]
-    pub family: Option<String>,
+    pub(crate) family: Option<String>,
 }
 
 impl Operating {
     /// Set by `yard set`, not the file's value.
-    pub fn is_set(&self) -> bool {
+    pub(crate) fn is_set(&self) -> bool {
         self.set_by.is_some()
     }
 }
 
 /// A kept setting the console shows: changed only in the config file.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Kept {
-    pub key: String,
-    pub value: Value,
+pub(crate) struct Kept {
+    pub(crate) key: String,
+    pub(crate) value: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Files {
-    pub used_bytes: u64,
+pub(crate) struct Files {
+    pub(crate) used_bytes: u64,
 }
 
 impl Settings {
     /// The value of `key`, whether the console lists it as an operating setting (the file size,
     /// total and kinds are) or as a kept one.
-    pub fn kept(&self, key: &str) -> Option<&Value> {
+    pub(crate) fn kept(&self, key: &str) -> Option<&Value> {
         let operating = self
             .operating
             .iter()
@@ -156,7 +156,7 @@ impl Settings {
 
 /// `value` as `yard set` takes it: TOML, which a number, a string and a list of strings share
 /// with JSON.
-pub fn typed(value: &Value) -> String {
+pub(crate) fn typed(value: &Value) -> String {
     value.to_string()
 }
 
@@ -173,7 +173,7 @@ fn post(fetch: &dyn Fetch, origin: &str, path: &str, body: Value) -> Result<Stri
 }
 
 /// `POST /api/settings`: `value` as the typed JSON the console takes, a number, a name or a list.
-pub fn set(
+pub(crate) fn set(
     fetch: &dyn Fetch,
     origin: &str,
     key: &str,
@@ -189,7 +189,12 @@ pub fn set(
 }
 
 /// `POST /api/settings` with `clear`: back to the file's value.
-pub fn clear(fetch: &dyn Fetch, origin: &str, key: &str, why: &str) -> Result<String, WriteError> {
+pub(crate) fn clear(
+    fetch: &dyn Fetch,
+    origin: &str,
+    key: &str,
+    why: &str,
+) -> Result<String, WriteError> {
     post(
         fetch,
         origin,
@@ -199,7 +204,12 @@ pub fn clear(fetch: &dyn Fetch, origin: &str, key: &str, why: &str) -> Result<St
 }
 
 /// `POST /api/passkeys/{id}` with a new label.
-pub fn rename(fetch: &dyn Fetch, origin: &str, id: i64, label: &str) -> Result<String, WriteError> {
+pub(crate) fn rename(
+    fetch: &dyn Fetch,
+    origin: &str,
+    id: i64,
+    label: &str,
+) -> Result<String, WriteError> {
     post(
         fetch,
         origin,
@@ -209,7 +219,7 @@ pub fn rename(fetch: &dyn Fetch, origin: &str, id: i64, label: &str) -> Result<S
 }
 
 /// `POST /api/passkeys/{id}` with `remove`.
-pub fn remove(fetch: &dyn Fetch, origin: &str, id: i64) -> Result<String, WriteError> {
+pub(crate) fn remove(fetch: &dyn Fetch, origin: &str, id: i64) -> Result<String, WriteError> {
     post(
         fetch,
         origin,
@@ -220,15 +230,15 @@ pub fn remove(fetch: &dyn Fetch, origin: &str, id: i64) -> Result<String, WriteE
 
 /// One of the stopping controls, with what it is pressed for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Stop {
+pub(crate) enum Stop {
     RestartRole(String),
-    StopLane { ticket: String, why: String },
+    Lane { ticket: String, why: String },
     RestartWorkers,
 }
 
 /// `POST /api/actions/<action>`, a one-use write: each press asks for its own challenge, and for
 /// the device's passkey over it when `yardd` has `signed_writes` on ([`auth::signed`]).
-pub fn stop(
+pub(crate) fn stop(
     fetch: &dyn Fetch,
     passkey: &dyn Passkey,
     origin: &str,
@@ -236,7 +246,7 @@ pub fn stop(
 ) -> Result<String, WriteError> {
     let (action, body) = match stop {
         Stop::RestartRole(role) => ("restart-role", json!({"role": role})),
-        Stop::StopLane { ticket, why } => ("stop-lane", json!({"ticket": ticket, "why": why})),
+        Stop::Lane { ticket, why } => ("stop-lane", json!({"ticket": ticket, "why": why})),
         Stop::RestartWorkers => ("restart-workers", json!({})),
     };
     auth::signed(
@@ -476,7 +486,7 @@ mod tests {
                 json!({"role": "design"})
             )
         );
-        let lane = Stop::StopLane {
+        let lane = Stop::Lane {
             ticket: "t-41".into(),
             why: "wrong plan".into(),
         };

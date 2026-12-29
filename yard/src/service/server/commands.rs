@@ -528,6 +528,15 @@ impl Server {
         // Checked in the transaction that stores it, so two asks at once
         // cannot each pass against the old holds.
         let asked = store.joined(|| {
+            // A drain's zero holds until the deploy ends (worker.md, 9a).
+            let opens = builds.is_some_and(|n| n > 0) || jobs.is_some_and(|n| n > 0);
+            if opens
+                && let Some(deploy) = store.deploy()?
+                && deploy.step >= crate::store::DeployStep::Drain
+                && deploy.caps.contains_key(on)
+            {
+                return Err(CliError::Deploying(super::deploying_text(&deploy.name())));
+            }
             let set = store.caps(on)?.unwrap_or(crate::store::Caps {
                 lanes: configured.lanes,
                 builds: configured.builds,
@@ -1380,8 +1389,8 @@ impl Server {
     }
 
     /// `yard ticket mark <id> not-harness:<name>`, or with `clear` its
-    /// removal (move.md section 9). A name no model list entry carries as
-    /// its `harness` is refused on a set, so a typo cannot hold a ticket.
+    /// removal (move.md section 9). A name no configured model resolves to
+    /// is refused on a set, so a typo cannot hold a ticket.
     pub(super) fn mark_not_harness(
         &self,
         id: TicketId,
@@ -1394,7 +1403,7 @@ impl Server {
                 "not-harness: is not a mark: give not-harness:<name>".to_string(),
             ));
         }
-        if !clear && !self.config.get().models.carries_harness(harness) {
+        if !clear && !self.config.get().carries_harness(harness) {
             return Err(CliError::Service(format!(
                 "{id} not marked: no model list entry has harness {harness}"
             )));
@@ -1537,7 +1546,12 @@ impl Server {
     }
 
     pub(super) fn status_history(&self) -> Result<Output, CliError> {
-        let (value, text) = super::status_history::status_history(&self.config.get(), &self.clock)?;
+        let (mut value, mut text) =
+            super::status_history::status_history(&self.config.get(), &self.clock)?;
+        let (requests, request_text) = self.shared.requests.snapshot();
+        value["requests"] = requests;
+        text.push('\n');
+        text.push_str(&request_text);
         Ok(Output {
             value,
             text,

@@ -18,7 +18,7 @@ fn whole_role(query: &Query) -> Option<&str> {
 }
 
 /// `GET /api/topics`.
-pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, StoreError> {
+pub(crate) fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, StoreError> {
     if query.between {
         return between::list(store, roles, query);
     }
@@ -142,10 +142,7 @@ fn list_snapshot(store: &Store, roles: &[&str], query: &Query) -> Result<Value, 
         None
     };
     let jobs = store.running_activations()?;
-    let topics = listed
-        .iter()
-        .map(|thread| thread_summary_with(store, roles, thread, Some(&jobs)))
-        .collect::<Result<Vec<_>, _>>()?;
+    let topics = topic_rows(store, roles, &listed, Some(&jobs))?;
     let mut value = json!({"topics": topics, "next_before": next_before});
     if has_unread {
         value["unread"] = unread.json();
