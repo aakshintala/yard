@@ -770,6 +770,8 @@ The ticket stays parked and visible in status and parked lists, and a note is no
 wait for the status note's preparation run (The status note, below). A session is
 never resumed or restarted. After a compaction the part is put back whole.
 
+A role may instead handle an open role-post member with `yard topic pass <post> --why <line>` when it has nothing to add. The pass records the reason for that role and post, not an end declaration; other members and other recipients remain open. A passed post is not handed up or returned to a later sweep. The command refuses non-members, alerts, reminders, stopped tickets and owner posts; they retain their own handling. Reactions and replies to another post do not handle the member.
+
 **What a run leaves.** A run that ends other than clean returns every open member
 to the next boundary. A stopped ticket handled by its taker's note is no longer
 open for the sweep, so a clean run need not return it or hand it to the normal
@@ -795,7 +797,7 @@ is a plain hand-up.
 
 **The record.** `role_batches` keeps each part's role, boundary, number, whether
 it is for `model`, its member count at launch and how it ended;
-`role_batch_members` its members and which of them a run was launched with; `fire_waits` the matches
+`role_batch_members` its members, their pass reasons for role posts, and which of them a run was launched with; `fire_waits` the matches
 waiting, `post_waits` the asks waiting per recipient, and `stop_waits` the stopped tickets waiting. The cost of a
 part is the sum of its runs' `activations.cost_usd`, and `yard activation show`
 prints it with the member count. A run's tokens count in equal shares to the
@@ -900,6 +902,8 @@ The session ends when its process exits. The preamble tells it to stop once the 
 An alert `yardd` sent a role is delivered only by that role's reply naming the alert post with `--reply-to`; a ticket post or action does not answer it. A reply marks delivery, not resolution: a condition alert stays open until `yardd` sees its cause end, and a role-resolved alert stays open until the role resolves it explicitly with `yard resolve`. The owner's time limit runs until resolution. Alert sweeps above govern batches and unanswered alerts.
 
 A successful pass on a thread that the role did not start and the owner has never addressed to it also prints `yard topic unsubscribe <root>` as a way to leave it when it is not the role's to follow. It never suggests leaving a thread the owner addressed to the role, including its Direct thread.
+
+For a role-post member of a shared sweep, the same command handles only that member rather than declaring the run settled (The shared sweep, above).
 
 A role woken on a post it has nothing to add to, such as a thread another role owns, ends settled without posting by recording a pass: `yard topic pass <post> --why <one line>`, from its activation's token (D-1142-1). The post is the activation's `post` subject, or for a `topic` subject a post by another writer since the role last posted in that topic (the posts that woke it); a pass on any other post is refused. A pass is refused, with that reason, whichever of those posts it names, when one of them is a post the owner addressed to the role by name (`--to <role>`) or wrote in a Direct thread with the role (section 10): those need a reply. A pass is an alias of `yard activation end --settled --why` that checks those rules: it writes the same declaration (one store path, so `declared`, `declared_why` and `declared_at` hold it, and `pass_post` the post), the last declaration of either command stands, and `yard activation show` and `list` print it as a declared end with the post; it is drawn as no row on the topic, so the owner's threads carry no "nothing to add" lines. A clean exit with a pass ends `settled` as any declared end does, before the rows above are read; an exit that fails still ends `failed`.
 
