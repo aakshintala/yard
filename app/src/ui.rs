@@ -119,6 +119,9 @@ mod nav;
 mod new_thread;
 mod notify;
 mod owner_cards;
+// Nothing reachable draws a page yet.
+#[cfg_attr(not(test), allow(dead_code))]
+mod page;
 mod page_cache;
 mod pause;
 mod phone_box;

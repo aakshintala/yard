@@ -1,6 +1,6 @@
 # Pages: charts, tables and screens a role describes
 
-Status: approved 2026-12-26; step 1 in build. Nothing here is in the app. It replaces the version of 25 December, in which pages were scripts.
+Status: approved 2026-12-26; step 1 in build. Nothing here can be reached in the app. It replaces the version of 25 December, in which pages were scripts.
 
 A **page** is one JSON file of parts and figures. It holds no code and no formulas. The app draws it with Rune's own parts, and the app does the searching, sorting, filtering, folding and layout. A page can sit in a message, or have its own place in the app and show live figures. The first live page is the spend dashboard.
 
@@ -96,6 +96,12 @@ A configured role. A lane may not: it reads text from repositories, and what it 
 - One setting turns all pages off and leaves the text.
 
 A role gets a short guide, `briefs/pages.md`, with worked examples.
+
+## What the app checks and draws so far
+
+The app checks a filled page by the rules under "Version 1 format and validation", repeated in `app/src/client/page.rs` because the app shares no crate with `yardd`. Unlike `yard page check`, it takes what filling adds: `filled_at`, `errors`, a part's `error` in place of its figures, and empty charts and timelines. A page that was never filled is taken too, and each part that waits for a query says so.
+
+Heading, text, note, Markdown, code, fold, diff, big numbers, timeline and both charts draw in the app's theme. Bars lie flat under 500 points wide, numbers wrap onto more rows and a diff wraps its lines. A table or diagram shows that it is not drawn yet, and a link opens nothing until the app can show its address and ask. No screen shows a page yet.
 
 ## What the tests showed
 
