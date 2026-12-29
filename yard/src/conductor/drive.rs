@@ -965,7 +965,7 @@ impl Conductor<'_> {
                         .and_then(|moved| match moved {
                             true => Ok(true),
                             false => self
-                                .host_checks(ticket, run, &facts, Step::WaitCi)
+                                .host_checks(ticket, run, &facts, Step::WaitCi, pr.as_ref())
                                 .map(|()| false),
                         }) {
                         Ok(true) => continue,
