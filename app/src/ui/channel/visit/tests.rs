@@ -97,6 +97,7 @@ fn a_reader_scrolled_up_returns_to_the_same_thread_with_the_older_pages() {
         let (key, y) = read_at(&rt);
         leave(&mut rt);
         let reads = asked(&fake, EVAL);
+        rt.update(|st, _| st.due = Some(f64::INFINITY));
         assert_eq!(back_to_eval(&mut rt), (true, 35), "{size:?}");
         fresh(&mut rt);
         assert_eq!(asked(&fake, EVAL), reads + 1, "{size:?}: read at once");
@@ -245,6 +246,8 @@ fn a_failed_refresh_keeps_the_rows_and_retries_and_a_left_page_is_not_read() {
     rt.frame(10.1);
     assert_eq!(asked(&fake, EVAL), reads, "not on screen");
     fake.fail_reads(EVAL, Some(500));
+    // The schedule is held, so a tick that falls due as the page returns adds no read.
+    rt.update(|st, _| st.due = Some(f64::INFINITY));
     assert_eq!(back_to_eval(&mut rt), (true, 35));
     fresh(&mut rt);
     assert_eq!(channel(&mut rt, |c| c.rows.len()), 35);
