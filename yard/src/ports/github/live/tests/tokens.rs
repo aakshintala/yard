@@ -217,7 +217,7 @@ fn text_holding_an_installation_token_the_adapter_holds_is_redacted_before_it_is
         .unwrap();
 
     let sent: Value = serde_json::from_str(&stub.sent()[3].body).unwrap();
-    assert_eq!(sent["body"], "the job saw [redacted].");
+    assert_eq!(sent["body"], "the job saw [secret removed].");
 }
 
 #[test]
@@ -267,13 +267,16 @@ fn a_renewed_token_and_a_dropped_one_are_held_until_their_hour_and_slack_pass() 
     code_host.set_pr_body(REPO, PrNumber(7), "first").unwrap();
     h.clock.advance(minutes(50));
     code_host.set_pr_body(REPO, PrNumber(7), "renewed").unwrap();
-    assert_eq!(cleaned(), "[redacted] [redacted] later-shape-3");
+    assert_eq!(cleaned(), "[secret removed] [secret removed] later-shape-3");
     code_host.set_pr_body(REPO, PrNumber(7), "dropped").unwrap();
-    assert_eq!(cleaned(), "[redacted] [redacted] [redacted]");
+    assert_eq!(
+        cleaned(),
+        "[secret removed] [secret removed] [secret removed]"
+    );
 
     // The first was made 70 minutes ago, the second 20.
     h.clock.advance(minutes(20));
-    assert_eq!(cleaned(), "later-shape-1 [redacted] [redacted]");
+    assert_eq!(cleaned(), "later-shape-1 [secret removed] [secret removed]");
     h.clock.advance(minutes(50));
-    assert_eq!(cleaned(), "later-shape-1 later-shape-2 [redacted]");
+    assert_eq!(cleaned(), "later-shape-1 later-shape-2 [secret removed]");
 }

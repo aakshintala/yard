@@ -100,6 +100,8 @@ use migrate::{back_up_before_migrating, copy_name};
 mod model_pins;
 pub(crate) mod pace;
 pub(crate) use merge_holds::{MergeHold, MergeStop, TICKET_MERGE_HOLD};
+// Compatibility path; production runner records now use values directly.
+#[allow(unused_imports)]
 pub(crate) use model_pins::ModelPin;
 mod fuel;
 #[cfg(test)]
@@ -432,6 +434,8 @@ pub struct Store {
     /// Each repo's `split_lines`: what a questions job's `estimate` is held
     /// against at `yard job end` (pipeline.md, "Splitting a big ticket").
     split_lines: std::collections::BTreeMap<String, u32>,
+    /// File config used to resolve operating split limits at each use.
+    split_config: Option<Arc<crate::config::Config>>,
     /// The pipelines config loaded and each repo's choice among them: what
     /// an unpark of a park past `max_round` reads the limit now in force
     /// from. Empty in a store opened without config.
@@ -603,6 +607,7 @@ impl Store {
             config.role_names().into_iter().map(String::from).collect(),
         )?;
         store.share = share;
+        store.split_config = Some(Arc::new(config.clone()));
         // Who gets each alert, as `yard set` left it
         // (`docs/design/settings.md`).
         let routing = match store.settings()?.iter().any(|row| row.ignored.is_none()) {
@@ -724,6 +729,7 @@ impl Store {
             hints: Default::default(),
             forms: Default::default(),
             split_lines: Default::default(),
+            split_config: None,
             pipelines: None,
             redactor: None,
             held: None,

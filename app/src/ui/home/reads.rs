@@ -175,6 +175,7 @@ pub(in crate::ui) fn tick_nav(st: &mut State) -> bool {
 /// that must answer, and gives the tickets count; Needs you keeps what it showed when its read
 /// fails.
 fn reread(st: &mut State) {
+    st.last.start_recent_inbox();
     let (next, clock) = (st.attempt + 1, st.clock);
     let Some(home) = find(st) else {
         return;
@@ -328,6 +329,7 @@ fn needs_landed(st: &mut State, got: Option<NeedsYou>) {
 
 /// Inbox's Unread read of this pass landed.
 fn unread_landed(st: &mut State, got: Option<inbox::Inbox>) {
+    if got.is_some() { st.last.finish_recent_inbox(); }
     let Some(home) = find(st) else { return };
     home.unread_pending = false;
     finish_pull(home);
