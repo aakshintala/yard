@@ -39,6 +39,9 @@ pub(crate) const QUERY_ROWS: usize = 500;
 /// The longest a query may run.
 pub(crate) const QUERY_TIME: Duration = Duration::from_secs(5);
 
+/// How long a `count:` commitment's query may run.
+const COUNT_TIME: Duration = Duration::from_secs(1);
+
 /// The tables `yard query` reads, as section 10 lists them. A table the
 /// store does not have yet is left out of `--schema` and refused as unknown.
 pub(crate) const QUERY_TABLES: &[&str] = &[
@@ -510,6 +513,31 @@ impl Store {
         Ok(hits)
     }
 
+    fn query_path(&self) -> Result<String, StoreError> {
+        self.conn
+            .path()
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| StoreError::Lookup("the store is not a file: no query runs".into()))
+    }
+
+    /// The number a `count:` commitment's `sql` returns, read as `role`'s
+    /// `yard query` would read it, whoever the caller is, in at most
+    /// [`COUNT_TIME`]. It must be one row of one whole number; NULL is 0.
+    pub(super) fn count_as(&self, role: &str, sql: &str) -> Result<i64, StoreError> {
+        let result = run_timed(self.query_path()?, Some(role.to_string()), sql, COUNT_TIME)?;
+        let number = match (result.rows.as_slice(), result.columns.len(), result.more) {
+            ([row], 1, false) => match &row[0] {
+                serde_json::Value::Null => Some(0),
+                value => value.as_i64(),
+            },
+            _ => None,
+        };
+        number.ok_or_else(|| {
+            StoreError::Count("--query must return one row with one whole number".to_string())
+        })
+    }
+
     /// The tables `yard query` reads that the store has, with their
     /// columns. A role sees `journal` as the view it reads it through.
     pub(crate) fn query_schema(&self) -> Result<Vec<QueryTable>, StoreError> {
@@ -536,24 +564,29 @@ impl Store {
     /// counted, as one that returned no rows.
     fn query_within(&self, sql: &str, time: Duration) -> Result<QueryRows, StoreError> {
         let reader = self.lookup_reader("query")?;
-        let path = self
-            .conn
-            .path()
-            .filter(|path| !path.is_empty())
-            .ok_or_else(|| StoreError::Lookup("the store is not a file: no query runs".into()))?
-            .to_string();
-        let (send, receive) = std::sync::mpsc::channel();
-        let (own_reader, own_sql) = (reader.clone(), sql.to_string());
-        std::thread::spawn(move || {
-            let _ = send.send(run_query(&path, own_reader, &own_sql, time));
-        });
-        let result = match receive.recv_timeout(time) {
-            Ok(result) => result,
-            Err(_) => Err(StoreError::Lookup(stopped(time))),
-        };
+        let path = self.query_path()?;
+        let result = run_timed(path, reader.clone(), sql, time);
         let counted = result.as_ref().map_or(0, |rows| rows.rows.len());
         self.record_lookup("query", counted)?;
         result
+    }
+}
+
+/// [`run_query`] on a thread of its own, waited for at most `time`.
+fn run_timed(
+    path: String,
+    reader: Option<String>,
+    sql: &str,
+    time: Duration,
+) -> Result<QueryRows, StoreError> {
+    let (send, receive) = std::sync::mpsc::channel();
+    let sql = sql.to_string();
+    std::thread::spawn(move || {
+        let _ = send.send(run_query(&path, reader, &sql, time));
+    });
+    match receive.recv_timeout(time) {
+        Ok(result) => result,
+        Err(_) => Err(StoreError::Lookup(stopped(time))),
     }
 }
 
