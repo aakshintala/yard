@@ -63,7 +63,7 @@ Example: t-59 (normal) is ready. t-132 (urgent) waits on t-140 (normal), which i
 
 What the order does not touch:
 
-- A running ticket is never stopped or held for another. Once a ticket holds a claim it keeps its lane (but while it waits for a build slot or on GitHub's checks, next), its place at a build slot, its model entries and its turn to merge, whatever starts after it.
+- A running ticket is never stopped or held for another. Once a ticket holds a claim it keeps its lane (but while it waits for a build slot, at its merge on a merge hold or an overlapping ticket (worker.md section 6a), or on GitHub's checks, next), its place at a build slot, its model entries and its turn to merge, whatever starts after it.
 - A ticket whose job ended because it could get no build slot gives up its lane until a slot is its to use (parks.md section 1). An `urgent` one, or one with an active slot wait at least two hours old, then goes on over the cap if need be (section 4). A red main's fix goes first, then urgent work, then eligible long waiters by their first unserved slot ask; the build-slot order itself is unchanged.
 - A ticket waiting on GitHub's checks with no job running gives up its lane, up to the host's `ci_released` (worker.md section 6a), so new work can start meanwhile. When its checks end it goes on at once, over the cap if need be, and no new work starts on the host until the lanes in use are back under the cap: it is ahead of every ready ticket.
 - One exception, for a ticket that is not running (ci-throughput.md section 6). When a red main's fix cannot start because no host that can run it has a free lane, yardd parks one ticket on such a host with reason `evicted` to free a lane: a ticket in `wait_ci` with no job running that holds a lane, the last of them in this order, never another `fixes_main` ticket. It keeps its claim, takes no lane while parked, and is unparked when a lane frees on that host or when the fix merges or closes. The park records `ticket.evicted` {`by`, `for`}. A running ticket is never evicted.
@@ -120,6 +120,22 @@ A parked ticket gives up its lane and keeps its pull request open, so the lane c
 - A held ticket waits with `open_prs` (worker.md section 6b), its `detail` the count and the limit. It keeps its place in the order.
 - `yard status` shows `open PRs: <n> of <limit>` for each repo.
 
+### Work in progress limits new starts
+
+The open pull request limit does not see a ticket that is being written or checked and has no pull request yet. The optional `started_limit` (settings.md), one for the whole of yard and not per repo, bounds all of them: the most tickets in progress at once. It is at least 1; unset, there is no limit. A live change takes effect at the next tick.
+
+A ticket is in progress when it is open, its first job has started, and it has not merged or closed, on any host, with or without a lane or a pull request. A parked ticket is not; one that comes back counts again at once. No unstarted ticket starts while the count is at or over the limit. A ticket let into a pass counts from that moment, so free lanes in one tick never pass the limit; if its pass ends with no job started, its place is free again. Which ticket starts next follows the order and the milestone shares above, and a start must pass the open pull request limit too.
+
+Each repo has a minimum: what the hosts' lane reserves for it add up to (`[hosts.<name>] reserve`, or `yard caps --reserve`). While a repo has a ticket ready to start and is in fewer places than its minimum, another repo's unstarted ticket does not take the places it is still owed. With nothing ready, its places are free. Two points keep this simple:
+
+- When the free places are too few for every repo under its minimum, they go to the repo furthest below its own: a repo is kept off them only by what another ready repo is short beyond its own shortfall (a repo at or over its minimum is short nothing). Repos equally short take them in the order. So the repo furthest below is never held this way, and minimums that add up to more than the limit stall nothing.
+- Which repos have a ticket ready is read once a tick, so a repo whose last ready ticket has just started keeps its owed places until the next tick.
+
+- Started tickets are never held, and lowering the limit stops nothing running.
+- An effective-`urgent` ticket, and a `fixes_main` ticket while its repo's main is red, start anyway, and count. A red release run lifts no limit.
+- A held ticket keeps its place in the order and waits with `started_limit` (worker.md section 6b), its `detail` the count, the limit and any places owed to other repos.
+- `yard status` shows one total and the limit, with the count per repo.
+
 ## 4. The ticket that fixes a red main
 
 `yard ticket new --fixes-main` and `yard ticket fixes-main <ticket> [--clear] --by <role>` mark a ticket as the fix for its repo's red main. Any role or the owner may set it, with `--why` required; a lane may not.
@@ -171,12 +187,20 @@ the live calm hour after deployment; the lane does not read allowance counts.
 
 The t-2396 follow-up found that forecast omitted per-ticket verdict reads of main's run lists. For the local two-PR fixture with two cancelled newer commits, the newest commit's list was requested five times before and once after the change. If that exact workload repeats once per minute with one page per list, this one commit saves 240 list requests per hour; an older cancelled commit, once warm, is listed six rather than 60 times per hour. This is not a production-hour measurement: caller-level counts, the number of waiting PRs, pagination and the distribution of cancelled commits are unknown. The merge and main-colour reads still need current checks, statuses and unfinished-run conclusions; those routes save zero from this change. The verdict still lists each PR head's runs and main's commit history, and those requests are not included in the saving. A calm-hour total and the amount above or below 1,487 remain unmeasured until a role reads `yard status` after deployment.
 
-Reads of one pull request are counted by the part of yard that made them
-(t-2742): the request record keeps a caller for a `GET` of `pulls/{n}`, and
-`yard status` and the low-allowance alert count each caller apart. A caller
-written as `module::function` is the function that wanted the read; a bare
-name such as `fetch_pr` is a read no function has named. A pass that waits on
-checks reads its pull request once: what keeps the `ci:<repo>` conditions
+GitHub requests keep the part of yard that asked when a caller is named
+(t-2855); requests with no named caller remain unnamed. The context follows
+nested requests and retries across routes, including token acquisition. A bare
+name such as `fetch_pr` is an adapter operation; `module::function` names the
+higher-level caller. `yard status` retains route counts and shows last-hour
+callers and tickets across apps and routes, with non-304 answers, 304s and
+unanswered requests separately. Non-304 answers are a conservative proxy for
+charges, not a reconstruction of the allowance. Token handouts are excluded.
+Roles can inspect the safe `github_call_log` view with `yard query --schema`
+and `yard query "SELECT * FROM github_call_log ORDER BY at DESC LIMIT 100"`.
+The view exposes request metadata and route templates, never tokens or bodies;
+it excludes token handout rows and denies direct reads of the underlying table.
+
+A pass that waits on checks reads its pull request once: what keeps the `ci:<repo>` conditions
 reuses the pass's own read, where it read the pull request and its checks a
 second time. Every pass still reads before it decides a merge, so a waiting
 ticket is still read once every `wait_secs`.
@@ -220,7 +244,7 @@ SELECT (at / 3600000) * 3600000 AS hour_ms,
        sum(status = 304) AS unchanged_304,
        sum(status IS NOT NULL AND status <> 304) AS charged_reads,
        sum(status IS NULL) AS no_answer
-FROM github_calls
+FROM github_call_log
 WHERE at >= (unixepoch('now') - 86400) * 1000
   AND method = 'GET' AND installation_token = 1
 GROUP BY hour_ms ORDER BY hour_ms;
@@ -394,7 +418,7 @@ Config load fails on a table with a blank `workflow` or one holding `:`, an empt
 
 ### Waits at merge
 
-A ticket that reaches its merge waits there, keeping its lane, while any of these applies; when several do, it shows the first as its reason:
+A ticket that reaches its merge waits there while any of these applies; when several do, it shows the first as its reason. It keeps its lane, except on a merge hold (worker.md section 6a, A ticket held at its merge):
 
 1. A merge hold (move.md, section 3, Merge holds). It always wins: a `fixes_main` ticket with one does not merge through a red main or a red release run.
 2. A red main, which a `fixes_main` ticket passes as above.

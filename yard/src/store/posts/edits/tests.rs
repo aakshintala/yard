@@ -234,7 +234,7 @@ fn edits_redact_and_identical_redacted_text_is_no_change() {
     let post = store
         .new_post(&new("surveyor", PostKind::Post, "original test-secret"))
         .unwrap();
-    assert_eq!(post.body, "original [redacted]");
+    assert_eq!(post.body, "original [secret removed]");
     assert_eq!(
         code(store.edit_post(post.id, 1, "surveyor", "original test-secret")),
         "no_change"
@@ -242,10 +242,10 @@ fn edits_redact_and_identical_redacted_text_is_no_change() {
     let changed = store
         .edit_post(post.id, 1, "surveyor", "changed test-secret")
         .unwrap();
-    assert_eq!(changed.body, "changed [redacted]");
+    assert_eq!(changed.body, "changed [secret removed]");
     assert_eq!(
         store.post_history(post.id).unwrap()[0].text,
-        "original [redacted]"
+        "original [secret removed]"
     );
     let owner = store
         .new_post(&new("owner", PostKind::Post, "text"))

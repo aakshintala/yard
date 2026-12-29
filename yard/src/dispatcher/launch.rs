@@ -12,6 +12,7 @@ impl Dispatcher {
             apply_caps(&self.store, &self.config, &self.shared, host)?;
         }
         apply_review_job_cap(&self.shared);
+        end_merge_waits(&self.store, &self.config, &self.shared)?;
         // Before placement: a moved ticket is placed on its new host and
         // starts there this tick.
         self.move_waited()?;

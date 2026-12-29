@@ -87,6 +87,13 @@ pub enum Refusal {
         open: usize,
         limit: u32,
     },
+    /// Work in progress is at `started_limit`, or its free places are owed to
+    /// other repos' minimums (order.md section 3).
+    StartedLimit {
+        count: usize,
+        limit: u32,
+        owed: usize,
+    },
     Unread(String),
     Guard {
         host: String,
@@ -154,6 +161,13 @@ impl fmt::Display for Refusal {
             Refusal::OpenPrs { repo, open, limit } => {
                 write!(f, "open ticket PRs of {repo}: {open} of {limit}")
             }
+            Refusal::StartedLimit { count, limit, owed } => {
+                write!(f, "work in progress: {count} of {limit}")?;
+                match owed {
+                    0 => Ok(()),
+                    owed => write!(f, ", {owed} held for other repos' ready tickets"),
+                }
+            }
             Refusal::Unread(host) => {
                 write!(f, "{host} has sent no reading of its disks and memory yet")
             }
@@ -191,6 +205,7 @@ impl Refusal {
             Refusal::LaneCap { .. } | Refusal::Reserved { .. } => Some(Reason::LaneCap),
             Refusal::RepoLanes { .. } => Some(Reason::RepoLanes),
             Refusal::OpenPrs { .. } => Some(Reason::OpenPrs),
+            Refusal::StartedLimit { .. } => Some(Reason::StartedLimit),
             Refusal::Guard { limit, .. } => Some(limit_reason(*limit)),
             Refusal::Sweep { .. } => Some(Reason::Sweep),
             Refusal::Spend { .. } => Some(Reason::Spend),
@@ -209,7 +224,8 @@ impl Refusal {
             | Refusal::RunMarked(_)
             | Refusal::Held(_)
             | Refusal::Blocked { .. }
-            | Refusal::OpenPrs { .. } => None,
+            | Refusal::OpenPrs { .. }
+            | Refusal::StartedLimit { .. } => None,
             Refusal::NotInHosts { host, .. }
             | Refusal::Unregistered(host)
             | Refusal::Disconnected(host)
@@ -577,6 +593,19 @@ impl LaneKey {
 /// (conductor-holes.md section 4): it gives its lane up.
 pub(crate) const OVERLAP: &str = "overlap";
 
+/// The cause of a merge wait on a merge hold (move.md section 3).
+const MERGE_HOLD: &str = "merge_hold";
+
+/// The cause of a merge wait that gave its lane up and whose hold or overlap
+/// has since ended: the ticket waits for a lane (worker.md section 6a).
+pub(super) const HOLD_OVER: &str = "hold_over";
+
+/// Whether a merge wait with this `reason` and `cause` gives its lane up
+/// while its hold or overlap stands (worker.md section 6a).
+pub(super) fn off_lane_at_merge(reason: &str, cause: Option<&str>) -> bool {
+    reason == Reason::Merge.name() && matches!(cause, Some(MERGE_HOLD | OVERLAP))
+}
+
 /// Whether a row's `reason` is a wait on GitHub's checks, the one a ticket
 /// may give its lane up for (worker.md section 6a).
 pub(super) fn on_checks(reason: &str) -> bool {
@@ -601,7 +630,7 @@ pub(crate) fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Wai
         }
         Wait::MergeRefused(why) => Waiting::new(Reason::Merge).detail(why.clone()),
         Wait::MergeHeld(why) => Waiting::new(Reason::Merge)
-            .cause("merge_hold")
+            .cause(MERGE_HOLD)
             .detail(why.clone()),
         Wait::SecondReview(why) => Waiting::new(Reason::Merge)
             .cause("second_review")
@@ -656,6 +685,7 @@ pub(crate) fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Wai
             .on(host.clone())
             .cause("full"),
         Wait::NoTools(on_host) => Waiting::new(Reason::NoTools).on(on_host.clone()),
+        Wait::Lane => Waiting::new(Reason::Merge).cause(HOLD_OVER).holding(false),
         Wait::PassRunning | Wait::Fenced => Waiting::new(Reason::Pass),
         Wait::NoModel(why) => Waiting::new(Reason::NoModel).detail(why.clone()),
         Wait::Quota(kind, out) => Waiting::new(Reason::NoModel)

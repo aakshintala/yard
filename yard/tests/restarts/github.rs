@@ -61,6 +61,8 @@ pub struct State {
     release: Option<(String, PathBuf, String)>,
     /// Every request, as `<METHOD> <path> -> <status>`.
     seen: Vec<String>,
+    /// Whether the service is temporarily unavailable.
+    offline: bool,
 }
 
 /// One request: its method, its path without the query, the query's pairs,
@@ -100,6 +102,7 @@ impl GitHub {
             ci_running: false,
             release: None,
             seen: Vec::new(),
+            offline: false,
         }));
         let serving = state.clone();
         std::thread::spawn(move || {
@@ -115,6 +118,11 @@ impl GitHub {
         self.state
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// Change whether GitHub answers requests.
+    pub fn set_offline(&self, offline: bool) {
+        self.state().offline = offline;
     }
 
     /// Every request so far, as `<METHOD> <path> -> <status>`.
@@ -301,7 +309,11 @@ fn answer(stream: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
     }
     let (status, reply) = {
         let mut state = state.lock().unwrap_or_else(|poison| poison.into_inner());
-        let (status, reply) = route(&mut state, &request);
+        let (status, reply) = if state.offline {
+            (503, json!({"message": "Service unavailable"}))
+        } else {
+            route(&mut state, &request)
+        };
         state.seen.push(format!("{method} {target} -> {status}"));
         (status, reply)
     };

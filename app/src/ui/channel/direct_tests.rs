@@ -439,7 +439,12 @@ fn arrives(rt: &mut Runtime<State>, fake: &Fake, posts: &[(u64, i64, &str, &str)
         home::tick(st);
         tick(st);
     });
-    until(rt, |st| laid_out(st) == Some(141));
+    until(rt, |st| {
+        st.screens.iter().any(
+            |(_, s)| matches!(s, Screen::Channel(c) if c.messages.iter().any(|p| p.id == 141)),
+        )
+    });
+    rt.frame(1.0 / 60.0);
 }
 
 #[test]
@@ -457,7 +462,7 @@ fn a_post_that_arrives_while_the_owner_reads_further_up_is_not_marked_seen() {
         }
         arrives(&mut rt, &fake, &many);
         assert!(
-            top(&rt, "message-141") > size_of(size),
+            !has(&rt, "message-141") || top(&rt, "message-141") > size_of(size),
             "{size:?}: message 141 is below the screen"
         );
         // 141 is laid out, and the check that follows that runs in the same frame.
@@ -1702,8 +1707,11 @@ fn opening_at_a_message_scrolls_the_conversation_to_it_not_to_its_foot() {
         })
         .collect();
     let on_screen = |rt: &Runtime<State>, id: u64| {
-        let [_, y, _, h] = rect(rt, &format!("message-{id}"));
-        y >= 0.0 && y + h <= PHONE.1
+        let key = format!("message-{id}");
+        has(rt, &key) && {
+            let [_, y, _, h] = rect(rt, &key);
+            y >= 0.0 && y + h <= PHONE.1
+        }
     };
     let fake = Arc::new(Fake::console());
     serve(&fake, &long);

@@ -22,13 +22,14 @@ use crate::client::nav::Nav;
 use crate::client::thread::Post;
 use crate::client::topics::{self, Page, Row};
 use crate::client::works::Change;
-use entry::{day, day_line, entry, hm};
+use entry::{day, hm};
 
 pub(in crate::ui) use unread::{dwell, nav_landed, seek};
 
 pub(super) mod direct;
 mod entry;
 mod head;
+mod rows;
 mod send;
 mod unread;
 pub(super) mod visit;
@@ -163,6 +164,9 @@ pub(crate) struct Channel {
     /// (console-api.md, "Text cut short"). `None` keeps the rows at the foot.
     blank: Option<f32>,
     rects: HashMap<u64, [f32; 4]>,
+    /// The threads and messages on screen, as the list last reported them: only their places
+    /// above are current.
+    near: Vec<u64>,
     /// Where the foot of each entry with no reply is: its last line, or "Show more" when its
     /// root is cut.
     feet: HashMap<u64, [f32; 4]>,
@@ -261,6 +265,7 @@ impl Channel {
             start: 0.0,
             blank: None,
             rects: HashMap::new(),
+            near: Vec::new(),
             feet: HashMap::new(),
             whole: HashMap::new(),
             dwell: HashMap::new(),
@@ -438,8 +443,9 @@ pub(super) fn list_reach(st: &mut State) -> Option<([f32; 2], bool)> {
 /// Where the list of a channel was scrolled when an image or a text file covered it.
 pub(super) struct Covered {
     key: String,
-    y: f32,
-    /// The cover has closed: the list is scrolled to `y` once it is laid out again.
+    /// The thread or message at the top, and where its top was from the list's.
+    at: (u64, f32),
+    /// The cover has closed: the list is put back there once it is laid out again.
     closed: bool,
 }
 
@@ -447,9 +453,12 @@ pub(super) struct Covered {
 pub(super) fn covered(st: &mut State) -> Option<Covered> {
     let c = find(st)?;
     let [y, max] = c.reach.get()?;
-    (y < max - 0.5).then(|| Covered {
+    if y >= max - 0.5 {
+        return None;
+    }
+    Some(Covered {
         key: c.place.key(),
-        y,
+        at: visit::top(c)?,
         closed: false,
     })
 }
@@ -469,7 +478,10 @@ pub(super) fn uncovered(st: &mut State, list: Covered, tx: &mut Tx) -> (Option<C
     if c.reach.get().is_none() {
         return (Some(list), false);
     }
-    tx.scroll_to_instant("channel-list", 0.0, list.y);
+    let (id, dy) = list.at;
+    if let Some(key) = rows::key(c, id) {
+        tx.scroll_to_anchor(rune::ScrollAnchor::new(key, f64::from(-dy)));
+    }
     (None, true)
 }
 
@@ -498,6 +510,14 @@ fn open_as(st: &mut State, place: Place, bare: bool) {
     super::open_place(st, Screen::Channel(c));
     visit::again(st);
     load(st, None);
+}
+
+/// Opens a Direct conversation over Recent on a narrow window, at its message if given.
+pub(super) fn open_over_at(st: &mut State, place: Place, post: Option<u64>) {
+    open_over(st, place);
+    if let Some(c) = find(st) {
+        c.goto = post;
+    }
 }
 
 /// Opens `place` over the screens there, on a narrow window: Back returns to the one on top.
@@ -996,7 +1016,6 @@ fn pick(st: &mut State, named: Named) {
 }
 
 fn list(c: &Channel, k: &Kit, device: &Device) -> El {
-    let nav = c.nav.as_ref();
     // Chat is at most 860 points wide, centred in the column (console-api.md, "The Mac's shell, from 900px").
     let mut rows = col()
         .w_full()
@@ -1086,38 +1105,7 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
                     .key("channel-empty"),
             )
         }
-        Read::Ready => {
-            let mut last = None;
-            for item in direct::merged(&c.rows, &c.messages) {
-                let d = day(item.at());
-                if last.as_ref() != Some(&d) {
-                    rows = rows.child(day_line(d.clone(), k));
-                    last = Some(d);
-                }
-                rows = rows.child(match item {
-                    direct::Item::Thread(r) => {
-                        let thumbs = matches!(c.place, Place::Channel(..));
-                        entry(
-                            r,
-                            c.whole.get(&r.id),
-                            &c.origin,
-                            nav,
-                            k,
-                            device.phone,
-                            thumbs,
-                            &c.ticks,
-                        )
-                    }
-                    direct::Item::Message(p) => {
-                        let newest = c.messages.last().is_some_and(|n| n.id == p.id);
-                        let fold = c.threads.iter().find(|t| t.root == p.id);
-                        // Messages are read only from a standing topic, so it is set.
-                        let standing = c.standing.unwrap_or_default();
-                        direct::message(p, fold, standing, newest, c, k, device.phone)
-                    }
-                });
-            }
-        }
+        Read::Ready => rows = rows.child(rows::stack(c, day, k, device)),
     }
     let (reach, last) = (Rc::clone(&c.reach), Rc::clone(&c.last));
     card::follow(

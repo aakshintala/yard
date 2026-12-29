@@ -68,6 +68,7 @@ fn hub(
     worktree: PathBuf,
     slots: Arc<crate::service::gate::BuildSlots>,
     turn: Turn,
+    prior: Option<(Vec<String>, String)>,
 ) -> mpsc::Receiver<Seen> {
     fs::create_dir_all(home.join("run")).unwrap();
     let session_log = home.join("sessions").join(format!("{SESSION}.jsonl"));
@@ -77,7 +78,10 @@ fn hub(
         let (conn, _) = listener.accept().unwrap();
         let mut out = conn.try_clone().unwrap();
         let mut seq = 0u64;
-        let mut env: Vec<String> = Vec::new();
+        let mut env: Vec<String> = prior
+            .as_ref()
+            .map(|(env, _)| env.clone())
+            .unwrap_or_default();
         let mut send = |out: &mut std::os::unix::net::UnixStream, mut line: Value| {
             if line["kind"] != "command_accepted" {
                 seq += 1;
@@ -98,6 +102,14 @@ fn hub(
                     env = serde_json::from_value(cmd["args"]["env"].clone()).unwrap_or_default();
                     send(&mut out, accept(json!({"session_id": SESSION})));
                 }
+                "subscribe" if prior.is_some() => {
+                    send(&mut out, accept(json!({"last_seq": 1})));
+                    send(
+                        &mut out,
+                        json!({"kind":"session_started", "session_id":SESSION,
+                        "schema_version":1, "payload":{"supervised":true}}),
+                    );
+                }
                 "subscribe" | "model" => send(&mut out, accept(json!({}))),
                 "prompt" => {
                     send(&mut out, accept(Value::Null));
@@ -109,9 +121,20 @@ fn hub(
                         .ok()
                         .map(|meta| meta.permissions().mode() & 0o777);
                     let ending = match turn {
-                        Turn::Builds => build_command(&prompt)
-                            .zip(ending_command(&prompt))
-                            .map(|(build, end)| format!("{build}\n{end}")),
+                        Turn::Builds => build_command(&prompt).zip(ending_command(&prompt)).map(
+                            |(build, end)| {
+                                let refused = prior
+                                    .as_ref()
+                                    .map(|(_, key)| {
+                                        let line = build
+                                            .replace(" -- ", &format!(" --job '{key}' -- "))
+                                            .replace(BUILD, "true");
+                                        format!("{line} && echo UNEXPECTED_SUCCESS\n")
+                                    })
+                                    .unwrap_or_default();
+                                format!("{refused}{build}\n{end}")
+                            },
+                        ),
                         _ => ending_command(&prompt),
                     };
                     let mut held = std::collections::BTreeMap::new();
@@ -328,6 +351,7 @@ fn fiber_review(
         worktree,
         world.shared.slots(&world.config.service.host),
         turn,
+        None,
     );
     // The supervisor's environment, as the runner sets it for a lane job.
     let mut supervisor = crate::testing::command(crate::testing::yard_binary());
@@ -504,6 +528,96 @@ fn a_fiber_job_builds_in_a_slot_with_the_command_its_prompt_gives() {
     for (path, text) in every_file(&dir) {
         assert!(!text.contains(LANE), "{}", path.display());
     }
+}
+
+/// A resumed Fiber session retains its first environment while the conversation
+/// path follows the current job. An ended key must not acquire a slot.
+#[test]
+fn a_resumed_fiber_job_builds_with_the_same_command_and_refuses_an_ended_key() {
+    let (world, first, first_dir, first_id) = fiber_review("fiber-resume", false, Turn::Ends);
+    let first_key = first_dir.file_name().unwrap().to_str().unwrap().to_string();
+    let ticket = TicketId(1);
+    let run = world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|job| job.id == first_id)
+        .unwrap()
+        .run;
+    world
+        .store
+        .finish_job(
+            first_id,
+            crate::ports::job_runner::JobState::Succeeded,
+            "log",
+            None,
+        )
+        .unwrap();
+    let second = world.store.new_job(run, ticket, JobKind::Review).unwrap();
+    let token = "yard_lane_secondtokenforthefiberhub";
+    world
+        .store
+        .issue_job_token(ticket, "run@lane-host", &actor::hash(token), &second.key)
+        .unwrap();
+    let dir = world.dir.join("jobs").join(&second.key);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("kind"), "review").unwrap();
+    fs::write(dir.join("findings"), "[]").unwrap();
+    fs::write(dir.join("prompt.md"), "# Review t-1\n\nReview it.\n").unwrap();
+    let mut order: Value =
+        serde_json::from_str(&fs::read_to_string(first_dir.join("order.json")).unwrap()).unwrap();
+    order["resume"] = json!(first_key);
+    order["resume_session"] = json!(SESSION);
+    fs::write(dir.join("order.json"), order.to_string()).unwrap();
+    let worktree = world
+        .config
+        .worktrees
+        .join("example/widgets")
+        .join(ticket.to_string());
+    let home = PathBuf::from("/tmp").join(format!("yfe-{}-resume-second", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let seen = hub(
+        &home,
+        dir.join(crate::ports::job_runner::builtin::TOKEN_FILE),
+        worktree,
+        world.shared.slots(&world.config.service.host),
+        Turn::Builds,
+        Some((first.env.clone(), first_key.clone())),
+    );
+    let mut supervisor = crate::testing::command(crate::testing::yard_binary());
+    supervisor
+        .args(["supervise", "--dir"])
+        .arg(&dir)
+        .arg("--builtin")
+        .env("FIBER_HOME", &home)
+        .env("YARD_TOKEN", token)
+        .env("YARD_JOB", &second.key);
+    crate::ports::job_runner::live::reach_at(&mut supervisor, &world.config.job_api_url().unwrap());
+    let mut supervisor = supervisor.spawn().unwrap();
+    let seen = seen.recv_timeout(Duration::from_secs(30));
+    let status = supervisor.wait().unwrap();
+    let _ = fs::remove_dir_all(&home);
+    assert!(
+        status.success(),
+        "{}",
+        fs::read_to_string(dir.join("stderr")).unwrap_or_default()
+    );
+    let seen = seen.unwrap();
+    assert_eq!(build_command(&first.prompt), build_command(&seen.prompt));
+    let ran = seen.ran.unwrap();
+    assert!(
+        ran.contains(&format!("{first_key} is not a running job")),
+        "{ran}"
+    );
+    assert!(!ran.contains("UNEXPECTED_SUCCESS"), "{ran}");
+    assert!(ran.contains("built-in-a-slot"), "{ran}");
+    assert!(
+        seen.held.len() == 1 && seen.held.values().all(|key| key.starts_with(&second.key)),
+        "{:?}\n{ran}",
+        seen.held
+    );
+    assert!(ran.lines().any(|line| line == "recorded"), "{ran}");
 }
 
 #[test]
