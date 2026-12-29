@@ -24,15 +24,31 @@ system-tab-fuel "" 228 179 54 32 bg=#000000 ink=#e0e0e0 label="Fuel 2"
 system-tab-reports "" 286 179 60 32 bg=#000000 ink=#e0e0e0 label="Reports"
 - "Reports" 296 189 40 12 bg=#000000 ink=#e0e0e0
 system-list "" 0 219 390 559 bg=#000000 ink=#e0e0e0
-system-panel "" 0 219 390 173 bg=#000000 ink=#e0e0e0 label="Work"
+system-panel "" 0 219 390 358 bg=#000000 ink=#e0e0e0 label="Work"
 - "Work" 16 239 35 21 bg=#000000 ink=#e0e0e0
 - "0 running, 0 parked, 0 waiting" 59 244 315 12 bg=#000000 ink=#e0e0e0
 - "Running 0" 28 270 63 20 bg=#202020 ink=#e0e0e0
 - "Parked 0" 117 270 55 20 bg=#000000 ink=#e0e0e0
 - "Waiting 0" 198 270 58 20 bg=#000000 ink=#e0e0e0
 - "Nothing is running." 16 300 358 20 bg=#000000 ink=#e0e0e0
-rounds-fold "" 16 336 358 32 bg=#000000 ink=#e0e0e0 label="Rounds and waits"
-- "Rounds and waits" 16 342 118 21 bg=#000000 ink=#e0e0e0
+- "Phases" 16 336 49 21 bg=#000000 ink=#e0e0e0
+- "1 stopped" 73 341 301 12 bg=#000000 ink=#e0e0e0
+- "Lane or next job" 16 365 99 20 bg=#000000 ink=#e0e0e0
+- "3" 125 365 7 20 bg=#000000 ink=#e0e0e0
+- "3 waiting, median 10 min, longest 30 min" 142 365 211 20 bg=#000000 ink=#e0e0e0
+- "Writing and fixing" 16 389 108 20 bg=#000000 ink=#e0e0e0
+- "0" 134 389 7 20 bg=#000000 ink=#e0e0e0
+- "Review" 16 413 44 20 bg=#000000 ink=#e0e0e0
+- "0" 70 413 7 20 bg=#000000 ink=#e0e0e0
+- "Checks" 16 437 46 20 bg=#000000 ink=#e0e0e0
+- "0" 72 437 7 20 bg=#000000 ink=#e0e0e0
+- "GitHub tests" 16 461 76 20 bg=#000000 ink=#e0e0e0
+- "1" 102 461 5 20 bg=#000000 ink=#e0e0e0
+- "1 waiting, median 8 min, longest 8 min" 116 461 197 20 bg=#000000 ink=#e0e0e0
+- "Waiting to merge" 16 485 104 20 bg=#000000 ink=#e0e0e0
+- "0" 130 485 7 20 bg=#000000 ink=#e0e0e0
+rounds-fold "" 16 521 358 32 bg=#000000 ink=#e0e0e0 label="Rounds and waits"
+- "Rounds and waits" 16 527 118 21 bg=#000000 ink=#e0e0e0
 home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
 bar-home "" 16 786 72 44 bg=#002020 ink=#80c0e0 label="Home"
 - "Home" 36 813 31 12 bg=#002020 ink=#80c0e0

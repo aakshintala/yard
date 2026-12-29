@@ -7,7 +7,7 @@ use super::*;
 use crate::conductor::{Event, ParkReason, ParkReport, Step};
 use crate::ports::git::Worktree;
 use crate::ports::job_runner::JobKind;
-use crate::store::ReviewKind;
+use crate::store::{Reason, ReviewKind, Waiting};
 use crate::types::{JobId, PrNumber, ReviewId};
 
 fn ticket(world: &World, title: &str, blocked_by: &[TicketId]) -> TicketId {
@@ -87,6 +87,107 @@ fn parked(world: &World, title: &str, to: &str) -> TicketId {
         .move_park(id, to, "flywheel", Some("yours"), || Ok(()))
         .unwrap();
     id
+}
+
+/// t-2911: the started, unmerged tickets of every repo, by phase.
+#[test]
+fn api_system_counts_the_started_tickets_of_every_repo_by_phase() {
+    let world = world("system-phases", Duration::from_secs(5));
+    world.store.start_yardd_run().unwrap();
+    world.store.yardd_ticked().unwrap();
+    let filed = |repo: &str| {
+        let mut new = crate::store::testing::new_ticket(repo, &[]);
+        new.repo = repo.to_string();
+        world.store.new_ticket(&new).unwrap().id
+    };
+    let (one, two) = ("example/widgets", "example/gadgets");
+    // Claimed, with nothing done since but the events given.
+    let started = |repo: &str, events: &[Event]| {
+        let id = filed(repo);
+        world.store.claim(id, &holder("lane-host"), LEASE).unwrap();
+        let claimed = Event::Claimed {
+            holder: holder("lane-host"),
+            worktree: Worktree {
+                path: "wt".into(),
+                branch: "lane".to_string(),
+            },
+        };
+        append(&world, id, &[claimed]);
+        append(&world, id, events);
+        id
+    };
+    let built = [
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+            node: None,
+        },
+        Event::Built {
+            job: JobId(2),
+            commit: sha("a"),
+            node: None,
+        },
+    ];
+    let wait = |id, reason| {
+        world.store.wait_set(id, &Waiting::new(reason)).unwrap();
+    };
+
+    let empty = |phase: &str| {
+        json!({"phase": phase, "tickets": 0, "waiting": 0, "median_ms": null,
+               "longest_ms": null})
+    };
+    let phases = ["lane", "writing", "review", "checks", "github", "merge"];
+    // A ticket nothing has claimed is not started.
+    filed(one);
+    let value = json_of(&world, "/api/system");
+    assert_eq!(value["phases"], json!(phases.map(empty)));
+    assert_eq!(value["stopped"], 0);
+
+    // For a lane: the longest, a shorter one, and one asking its questions.
+    wait(started(one, &[]), Reason::LaneCap);
+    world.clock.advance(Duration::from_secs(60));
+    wait(started(two, &built), Reason::Outranked);
+    started(two, &[]);
+    // Checks, in the build slot queue.
+    wait(started(one, &built), Reason::BuildSlot);
+    let github = filed(two);
+    pushed(&world, github);
+    wait(github, Reason::Ci);
+    let review = filed(one);
+    pushed(&world, review);
+    append(&world, review, &[Event::CiPassed { commit: sha("a") }]);
+    let merge = filed(two);
+    reviewed(&world, merge);
+    wait(merge, Reason::MergeLock);
+    // Stopped: in no phase.
+    for repo in [one, two] {
+        let id = started(repo, &[]);
+        let payload = json!({"step": "build", "reason": "ci_failed", "seen": "red", "logs": []});
+        world.store.append_event(id, "parked", &payload).unwrap();
+    }
+    world.clock.advance(Duration::from_secs(30));
+
+    let value = json_of(&world, "/api/system");
+    let row = |phase: &str, tickets: u32, waiting: u32, median: i64, longest: i64| {
+        json!({"phase": phase, "tickets": tickets, "waiting": waiting, "median_ms": median,
+               "longest_ms": longest})
+    };
+    assert_eq!(
+        value["phases"],
+        json!([
+            row("lane", 2, 2, 90_000, 90_000),
+            json!({"phase": "writing", "tickets": 1, "waiting": 0, "median_ms": null,
+                   "longest_ms": null}),
+            json!({"phase": "review", "tickets": 1, "waiting": 0, "median_ms": null,
+                   "longest_ms": null}),
+            row("checks", 1, 1, 30_000, 30_000),
+            row("github", 1, 1, 30_000, 30_000),
+            row("merge", 1, 1, 30_000, 30_000),
+        ])
+    );
+    assert_eq!(value["stopped"], 2);
 }
 
 #[test]

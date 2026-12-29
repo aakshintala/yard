@@ -65,12 +65,28 @@ system-tab-fuel "" 544 155 54 32 bg=#e0e0e0 ink=#202020 label="Fuel 2"
 system-tab-reports "" 602 155 60 32 bg=#e0e0e0 ink=#202020 label="Reports"
 - "Reports" 612 165 40 12 bg=#e0e0e0 ink=#202020
 system-list "" 300 195 892 597 bg=#e0e0e0 ink=#202020
-system-panel "" 300 195 892 144 bg=#e0e0e0 ink=#202020 label="Work"
+system-panel "" 300 195 892 329 bg=#e0e0e0 ink=#202020 label="Work"
 - "Work" 332 217 35 21 bg=#e0e0e0 ink=#202020
 - "0 running, 0 parked, 0 waiting" 375 221 524 12 bg=#e0e0e0 ink=#606060
 - "Running 0" 919 217 63 20 bg=#e0e0e0 ink=#202020
 - "Parked 0" 1008 217 55 20 bg=#e0e0e0 ink=#202020
 - "Waiting 0" 1090 217 58 20 bg=#e0e0e0 ink=#202020
 - "Nothing is running." 332 247 828 20 bg=#e0e0e0 ink=#606060
-rounds-fold "" 332 283 828 32 bg=#e0e0e0 ink=#202020 label="Rounds and waits"
-- "Rounds and waits" 332 289 118 21 bg=#e0e0e0 ink=#202020
+- "Phases" 332 283 49 21 bg=#e0e0e0 ink=#202020
+- "1 stopped" 389 288 771 12 bg=#e0e0e0 ink=#606060
+- "Lane or next job" 332 312 99 20 bg=#e0e0e0 ink=#202020
+- "3" 441 312 7 20 bg=#e0e0e0 ink=#202020
+- "3 waiting, median 10 min, longest 30 min" 458 312 211 20 bg=#e0e0e0 ink=#606060
+- "Writing and fixing" 332 336 108 20 bg=#e0e0e0 ink=#202020
+- "0" 450 336 7 20 bg=#e0e0e0 ink=#202020
+- "Review" 332 360 44 20 bg=#e0e0e0 ink=#202020
+- "0" 386 360 7 20 bg=#e0e0e0 ink=#202020
+- "Checks" 332 384 46 20 bg=#e0e0e0 ink=#202020
+- "0" 388 384 7 20 bg=#e0e0e0 ink=#202020
+- "GitHub tests" 332 408 76 20 bg=#e0e0e0 ink=#202020
+- "1" 418 408 5 20 bg=#e0e0e0 ink=#202020
+- "1 waiting, median 8 min, longest 8 min" 432 408 197 20 bg=#e0e0e0 ink=#606060
+- "Waiting to merge" 332 432 104 20 bg=#e0e0e0 ink=#202020
+- "0" 446 432 7 20 bg=#e0e0e0 ink=#202020
+rounds-fold "" 332 468 828 32 bg=#e0e0e0 ink=#202020 label="Rounds and waits"
+- "Rounds and waits" 332 474 118 21 bg=#e0e0e0 ink=#202020

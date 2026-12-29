@@ -45,6 +45,13 @@ pub(crate) struct System {
     pub(crate) stuck: u32,
     #[serde(default)]
     pub(crate) waiting: Vec<Waiting>,
+    /// The started, unmerged tickets of every repo that are not stopped, by phase; empty from
+    /// a server that does not count them.
+    #[serde(default)]
+    pub(crate) phases: Vec<Phase>,
+    /// The started tickets that are parked or stopped.
+    #[serde(default)]
+    pub(crate) stopped: usize,
     /// Unplaced tickets ready for any lane, counted once across machines.
     #[serde(default)]
     pub(crate) ready_any_lane: usize,
@@ -127,6 +134,18 @@ pub(crate) struct Why {
     pub(crate) host: Option<String>,
     #[serde(default)]
     pub(crate) detail: Option<String>,
+}
+
+/// One phase's tickets now, and how long its waiting ones have waited.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct Phase {
+    pub(crate) phase: String,
+    pub(crate) tickets: usize,
+    pub(crate) waiting: usize,
+    #[serde(default)]
+    pub(crate) median_ms: Option<i64>,
+    #[serde(default)]
+    pub(crate) longest_ms: Option<i64>,
 }
 
 /// An open condition: a red main, a host away or past a guard, and the like.

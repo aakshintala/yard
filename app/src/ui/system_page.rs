@@ -13,7 +13,7 @@ use super::system_fuel::fuel;
 use super::system_glance::at_a_glance;
 use super::system_machines::machines;
 use super::system_tabs::Tab;
-use super::system_work::work;
+use super::system_work::{phases, work};
 use super::{Device, State, home};
 use crate::client::system::{self as client, Host};
 
@@ -829,10 +829,12 @@ pub(super) fn body(
             }
             out
         }
-        Tab::Work => vec![
-            work(s, sys, now, down, at, k),
-            super::rounds::fold(s, device, k),
-        ],
+        Tab::Work => {
+            let mut out = vec![work(s, sys, now, down, at, k)];
+            out.extend(phases(sys, down, k));
+            out.push(super::rounds::fold(s, device, k));
+            out
+        }
         Tab::Machines => vec![machines(s, sys, width, down, at, k)],
         Tab::Fuel => vec![fuel(sys, now, width, down, at, k)],
         Tab::Reports => s
