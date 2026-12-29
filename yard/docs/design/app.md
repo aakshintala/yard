@@ -641,6 +641,8 @@ An iPhone app that ends with no system crash report leaves nothing to diagnose, 
 
 ## The box on iPhone
 
+The app builds the author, time and content layout of conversation rows and the message field and platform box from shared conversation controls (`app/src/ui/conversation.rs`). The screen supplies the post content, its actions, draft and send handling; sharing the controls does not change how a thread keeps or sends a draft.
+
 The reply box and the new-thread box on iPhone take the whole width, so the text has room. Its controls are icons, and Photo and File sit in a + menu.
 
 | State | What shows |

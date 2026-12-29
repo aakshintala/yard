@@ -98,6 +98,7 @@ pub(crate) mod bar;
 pub(crate) mod card;
 pub(crate) mod cards;
 pub(crate) mod compose;
+mod conversation;
 mod destination_picker;
 mod dialog_surface;
 mod display_names;
