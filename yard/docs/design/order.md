@@ -63,7 +63,7 @@ Example: t-59 (normal) is ready. t-132 (urgent) waits on t-140 (normal), which i
 
 What the order does not touch:
 
-- A running ticket is never stopped or held for another. Once a ticket holds a claim it keeps its lane (but while it waits for a build slot or on GitHub's checks, next), its place at a build slot, its model entries and its turn to merge, whatever starts after it.
+- A running ticket is never stopped or held for another. Once a ticket holds a claim it keeps its lane (but while it waits for a build slot, at its merge on a merge hold or an overlapping ticket (worker.md section 6a), or on GitHub's checks, next), its place at a build slot, its model entries and its turn to merge, whatever starts after it.
 - A ticket whose job ended because it could get no build slot gives up its lane until a slot is its to use (parks.md section 1). An `urgent` one, or one with an active slot wait at least two hours old, then goes on over the cap if need be (section 4). A red main's fix goes first, then urgent work, then eligible long waiters by their first unserved slot ask; the build-slot order itself is unchanged.
 - A ticket waiting on GitHub's checks with no job running gives up its lane, up to the host's `ci_released` (worker.md section 6a), so new work can start meanwhile. When its checks end it goes on at once, over the cap if need be, and no new work starts on the host until the lanes in use are back under the cap: it is ahead of every ready ticket.
 - One exception, for a ticket that is not running (ci-throughput.md section 6). When a red main's fix cannot start because no host that can run it has a free lane, yardd parks one ticket on such a host with reason `evicted` to free a lane: a ticket in `wait_ci` with no job running that holds a lane, the last of them in this order, never another `fixes_main` ticket. It keeps its claim, takes no lane while parked, and is unparked when a lane frees on that host or when the fix merges or closes. The park records `ticket.evicted` {`by`, `for`}. A running ticket is never evicted.
@@ -88,6 +88,12 @@ A host that takes unmarked work (`only_marked = false`) serves its marked ticket
 - No slot is kept free for marked work. While a marked ticket waits for a slot on H that it fits, H starts no new unmarked work of its level or below needing that kind of slot, so the next one that frees goes to the marked ticket. Running work is never stopped.
 - With no marked ticket waiting, unmarked work fills H as before.
 - A ticket passed over for this waits `outranked` with key `marked` for a lane or job slot, and a build waits `build_slot` with cause `marked` (worker.md section 6b).
+
+### Ordinary work on a host with work of its own
+
+On a host named by any repo's `host_checks`, or whose kind any repo's `host_for_label` names, an ordinary ticket is one neither marked for that host nor labelled for its kind. While the host has work of its own of at least the ordinary ticket's effective priority, do not place the ordinary ticket there or move it there after a lane, job or build-slot wait. An effective-urgent ticket and a red main's fix are exempt. A ticket already placed there is unchanged.
+
+Work of its own means a ticket marked or labelled for it that is ready, waiting for a lane, job slot or build slot there, or running a job or check there; or a host check running there or waiting for a build slot there. A parked, held, blocked, CI-waiting or merge-waiting ticket does not count. A ticket kept off the host with no other host free says so in its wait detail. With no such work, ordinary tickets use its lanes and build slots as before; no build slot is kept empty by this rule. Other hosts are unchanged.
 
 ### A share of lanes for some milestones
 
@@ -386,7 +392,7 @@ Config load fails on a table with a blank `workflow` or one holding `:`, an empt
 
 ### Waits at merge
 
-A ticket that reaches its merge waits there, keeping its lane, while any of these applies; when several do, it shows the first as its reason:
+A ticket that reaches its merge waits there while any of these applies; when several do, it shows the first as its reason. It keeps its lane, except on a merge hold (worker.md section 6a, A ticket held at its merge):
 
 1. A merge hold (move.md, section 3, Merge holds). It always wins: a `fixes_main` ticket with one does not merge through a red main or a red release run.
 2. A red main, which a `fixes_main` ticket passes as above.
