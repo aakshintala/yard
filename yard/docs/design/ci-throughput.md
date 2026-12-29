@@ -214,6 +214,8 @@ How well the changed modules' tests catch, two ways. Against the 26 PRs from 12-
 
 The full suite stays in CI: it takes 7 to 14 minutes on a lane host, which the hosts' slots cannot carry for every check. Module-plus-dependents selection was measured and rejected: yard's modules form one cycle, so it selects the whole suite.
 
+The repo's `merge_check` runs the migration-version check and quick source scans on the merged tree, not a compile recheck. PRs have run the full Linux suite since 14 December; the recheck caught compile clashes in two tickets ever, last on 16 December. A clash only visible when changes compile together is found by main's run and fixed forward (t-2900).
+
 Source scans written as tests (the hermetic lint, `this_tree_passes`, the migration-version check) read the source tree, not the code's behaviour. As scripts they run in seconds without a build, before the build starts, locally and in CI and in `merge_check`; their test bodies move to the scripts unchanged in what they refuse.
 
 The check's receipt is keyed by the head and the base it was diffed against, since the tests chosen depend on both.
