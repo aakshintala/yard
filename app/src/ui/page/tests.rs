@@ -2,10 +2,13 @@
 
 use std::path::Path;
 
-use rune::{App, AppSpec, ElementInfo, Env, Runtime, ScrollSpec, col};
+use rune::{
+    App, AppSpec, ElementInfo, Env, GesturePhase, Key, KeyEvent, MagnifyEvent, Mods, Runtime,
+    ScrollSpec, col,
+};
 
 use super::PageView;
-use crate::client::page::check;
+use crate::client::page::{Part, check};
 use crate::ui_tests::{MAC, PHONE};
 
 /// Every basic part as filling leaves it, two of them with their query's error.
@@ -54,7 +57,8 @@ fn drawn(page: &str, size: (f32, f32), dark: bool) -> Runtime<Shown> {
                 .h_full()
                 .scroll(ScrollSpec::default())
                 .key("scroll");
-            rune_kit::root(scroll.child(body), Vec::new())
+            let full = PageView::full_screen(s, |s| &s.page, |s| &mut s.page, &k, cx.window_size());
+            rune_kit::root(scroll.child(body), full.into_iter().collect::<Vec<_>>())
         },
     );
     let app = App::new(spec).init(move || Shown {
@@ -132,7 +136,7 @@ fn every_part_draws_at_both_sizes_and_themes_with_errors_in_their_places() {
                 "missing column n",
                 "Started",
                 "By the owner",
-                "Tables aren't drawn yet",
+                "Runs",
                 // Markdown, code and both sides of the diff.
                 "Bold",
                 "fn a_very_long_line",
@@ -243,4 +247,235 @@ fn invalid_pages_are_refused_with_their_reason() {
         );
         assert_eq!(check(filled.as_bytes()).unwrap_err(), reason);
     }
+}
+
+fn keyed(rt: &Runtime<Shown>, key: &str) -> Option<ElementInfo> {
+    let of = |e: &ElementInfo| e.key.as_deref() == Some(key);
+    rt.elements().into_iter().find(of)
+}
+
+fn tap(rt: &mut Runtime<Shown>, key: &str) {
+    let [x, y, w, h] = keyed(rt, key).unwrap_or_else(|| panic!("no {key}")).rect;
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    settle(rt);
+}
+
+fn type_into(rt: &mut Runtime<Shown>, key: &str, typed: &str) {
+    tap(rt, key);
+    for c in typed.chars() {
+        rt.key(KeyEvent {
+            key: Key::Text(c.to_string()),
+            mods: Mods::default(),
+        });
+    }
+    settle(rt);
+}
+
+/// Turns the wheel over `key`, `dx` points right and `dy` down.
+fn scroll(rt: &mut Runtime<Shown>, key: &str, dx: f32, dy: f32) {
+    let [x, y, w, h] = keyed(rt, key).unwrap().rect;
+    rt.wheel_xy(x + w / 2.0, y + h / 2.0, -dx, -dy);
+    settle(rt);
+}
+
+/// How many of a table's rows are built.
+fn built_rows(rt: &Runtime<Shown>) -> usize {
+    let row = |e: &ElementInfo| {
+        e.key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("page.0.row."))
+    };
+    rt.elements().into_iter().filter(row).count()
+}
+
+fn has(rt: &Runtime<Shown>, text: &str) -> bool {
+    texts(rt).lines().any(|l| l == text)
+}
+
+fn top(rt: &Runtime<Shown>, text: &str) -> [f32; 4] {
+    let of = |e: &ElementInfo| e.text.as_deref() == Some(text);
+    let found = rt.elements().into_iter().find(of);
+    found.unwrap_or_else(|| panic!("no {text}")).rect
+}
+
+/// 2,000 rows, `run-i` of value `i + extra`, the even ones grok's and the odd ones opus's.
+fn runs(extra: f64) -> serde_json::Value {
+    let rows: Vec<_> = (0..2000)
+        .map(|i| {
+            let model = ["grok", "opus"][i % 2];
+            serde_json::json!([format!("run-{i}"), model, i as f64 + extra])
+        })
+        .collect();
+    serde_json::json!({"type": "table", "id": "runs", "columns": [
+        {"id": "run", "title": "Run"},
+        {"id": "model", "title": "Model"},
+        {"id": "n", "title": "Spent", "kind": "number"},
+    ], "search": true, "filters": ["model"], "sort": true, "group": "model",
+    "totals": ["n"], "rows": rows})
+}
+
+fn page_of(part: serde_json::Value) -> String {
+    serde_json::json!({"v": 1, "title": "T", "filled_at": 1, "parts": [part]}).to_string()
+}
+
+#[test]
+fn a_large_table_searches_filters_sorts_groups_and_totals_drawing_only_rows_in_view() {
+    let mut rt = drawn(&page_of(runs(0.0)), PHONE, false);
+    assert!(has(&rt, "run-0") && has(&rt, "grok"));
+    assert!((1..60).contains(&built_rows(&rt)), "{}", built_rows(&rt));
+    scroll(&mut rt, "page.0.scroll", 0.0, 1.0e6);
+    scroll(&mut rt, "page.0.scroll", 0.0, 1.0e6);
+    assert!(has(&rt, "1999000") && has(&rt, "Total"), "{}", texts(&rt));
+    assert!(has(&rt, "run-1999") && !has(&rt, "run-0"));
+    scroll(&mut rt, "page.0.scroll", 0.0, -1.0e6);
+    scroll(&mut rt, "page.0.scroll", 0.0, -1.0e6);
+
+    // Wider than a phone, so it scrolls sideways in its box.
+    let before = top(&rt, "run-0")[0];
+    scroll(&mut rt, "page.0.scroll", 40.0, 0.0);
+    assert!(top(&rt, "run-0")[0] < before);
+    scroll(&mut rt, "page.0.scroll", -40.0, 0.0);
+
+    type_into(&mut rt, "page.0.search", "RUN-199");
+    assert_eq!(built_rows(&rt), 11);
+    assert!(has(&rt, "20144"), "{}", texts(&rt));
+    tap(&mut rt, "page.0.filter.model");
+    tap(&mut rt, "page.0.choice.model=opus");
+    assert_eq!(built_rows(&rt), 6);
+    assert!(has(&rt, "10174") && !has(&rt, "grok"), "{}", texts(&rt));
+
+    assert!(top(&rt, "run-199")[1] < top(&rt, "run-1999")[1]);
+    // Ascending, then descending.
+    for _ in 0..2 {
+        rt.click_by_role("columnheader", "Spent");
+        settle(&mut rt);
+    }
+    assert!(top(&rt, "run-199")[1] > top(&rt, "run-1999")[1]);
+}
+
+#[test]
+fn new_figures_keep_the_search_filter_sort_fold_and_scroll() {
+    let folded = |extra| {
+        page_of(serde_json::json!(
+            {"type": "fold", "id": "f", "title": "All runs", "parts": [runs(extra)]}
+        ))
+    };
+    let mut rt = drawn(&folded(0.0), PHONE, false);
+    rt.click_by_role("button", "All runs");
+    settle(&mut rt);
+    type_into(&mut rt, "page.0.0.search", "run-1");
+    tap(&mut rt, "page.0.0.filter.model");
+    tap(&mut rt, "page.0.0.choice.model=opus");
+    for _ in 0..2 {
+        rt.click_by_role("columnheader", "Spent");
+        settle(&mut rt);
+    }
+    scroll(&mut rt, "page.0.0.scroll", 0.0, 600.0);
+    let rows = |rt: &Runtime<Shown>| {
+        let row = |e: ElementInfo| {
+            let key = e.key.filter(|k| k.starts_with("page.0.0.row."))?;
+            Some((key, e.rect[1]))
+        };
+        rt.elements()
+            .into_iter()
+            .filter_map(row)
+            .collect::<Vec<_>>()
+    };
+    let before = rows(&rt);
+    assert!(!before.is_empty());
+
+    let next = check(folded(10000.0).as_bytes()).unwrap();
+    rt.update(|s, _| s.page.update(next));
+    settle(&mut rt);
+    assert_eq!(rows(&rt), before);
+    assert!(has(&rt, "Model: opus"), "{}", texts(&rt));
+    let row: usize = before[2].0.rsplit('.').next().unwrap().parse().unwrap();
+    assert!(has(&rt, &(row + 10000).to_string()), "{}", texts(&rt));
+}
+
+/// Titles Mermaid could read as its own syntax.
+const AWKWARD: [&str; 10] = [
+    r#"say "hi""#,
+    "[a] (b) {c}",
+    "a --> b; c",
+    "end",
+    "subgraph x",
+    "%% no comment",
+    "Prüfung läuft",
+    "مراجعة الشيفرة",
+    r"C:\new",
+    "#35; &amp; <br>",
+];
+
+#[test]
+fn a_diagram_draws_awkward_labels_as_written() {
+    let nodes: Vec<_> = AWKWARD
+        .iter()
+        .enumerate()
+        .map(|(i, t)| serde_json::json!({"id": format!("b{i}"), "title": t}))
+        .collect();
+    let mut edges: Vec<_> = (1..AWKWARD.len())
+        .map(|i| serde_json::json!({"from": format!("b{}", i - 1), "to": format!("b{i}")}))
+        .collect();
+    edges[0]["label"] = r#"to "\n" --> end"#.into();
+    let page = page_of(serde_json::json!(
+        {"type": "graph", "id": "g", "nodes": nodes, "edges": edges}
+    ));
+    for size in [PHONE, MAC] {
+        let rt = drawn(&page, size, false);
+        assert_eq!(overflowing(&rt), Vec::<String>::new());
+        // Mermaid wraps and drops a zero-width space in its own way.
+        let squeeze = |t: &str| {
+            t.chars()
+                .filter(|c| !c.is_whitespace() && *c != '\u{200b}')
+                .collect::<String>()
+        };
+        let seen = squeeze(&texts(&rt));
+        for label in AWKWARD.iter().chain([&r#"to "\n" --> end"#]) {
+            assert!(seen.contains(&squeeze(label)), "no {label:?} in {seen}");
+        }
+    }
+}
+
+#[test]
+fn a_diagram_opens_full_screen_zooms_and_closes_and_reads_as_text() {
+    let page = r#"{"v":1,"title":"T","filled_at":1,"parts":[
+{"type":"table","id":"t","columns":[{"id":"n","title":"N"}],"error":"no such column"},
+{"type":"graph","id":"g","nodes":[{"id":"a","title":"Build","subtitle":"job"},{"id":"b","title":"Merge"}],"edges":[{"from":"a","to":"b","label":"then"}]},
+{"type":"text","text":"After both"}]}"#;
+    let mut rt = drawn(page, PHONE, false);
+    for seen in ["no such column", "Build", "then", "Merge", "After both"] {
+        assert!(texts(&rt).contains(seen), "no {seen} in {}", texts(&rt));
+    }
+    rt.click_by_role("button", "Open the diagram full screen");
+    settle(&mut rt);
+    let height = |rt: &Runtime<Shown>| {
+        let of = |e: &ElementInfo| e.text.as_deref() == Some("Merge");
+        rt.elements().into_iter().rfind(of).unwrap().rect[3]
+    };
+    let before = height(&rt);
+    let [x, y, w, h] = keyed(&rt, "diagram.canvas").unwrap().rect;
+    for (delta, phase) in [
+        (0.0, GesturePhase::Began),
+        (0.5, GesturePhase::Moved),
+        (0.0, GesturePhase::Ended),
+    ] {
+        let pinch = MagnifyEvent::new(delta).at(x + w / 2.0, y + h / 2.0);
+        rt.magnify_event(pinch.phase(phase));
+    }
+    settle(&mut rt);
+    assert!(height(&rt) > before);
+    tap(&mut rt, "diagram.close");
+    assert!(keyed(&rt, "diagram.canvas").is_none());
+
+    let checked = check(page.as_bytes()).unwrap();
+    let Part::Graph { nodes, edges, .. } = &checked.parts[1] else {
+        unreachable!()
+    };
+    assert_eq!(
+        super::graph::as_text(nodes, edges),
+        "Build (job)\nMerge\nBuild → Merge: then"
+    );
 }

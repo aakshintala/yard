@@ -101,7 +101,13 @@ A role gets a short guide, `briefs/pages.md`, with worked examples.
 
 The app checks a filled page by the rules under "Version 1 format and validation", repeated in `app/src/client/page.rs` because the app shares no crate with `yardd`. Unlike `yard page check`, it takes what filling adds: `filled_at`, `errors`, a part's `error` in place of its figures, and empty charts and timelines. A page that was never filled is taken too, and each part that waits for a query says so. A filled page that still holds a query or `from` where a figure belongs is refused.
 
-Heading, text, note, Markdown, code, fold, diff, big numbers, timeline and both charts draw in the app's theme. Rune's charts hold figures as 32-bit numbers, too coarse for a time, so a chart writes each figure from the page's own number; one whose figures read differently but are the same in 32 bits shows an error instead. Bars lie flat under 500 points wide, numbers wrap onto more rows and a diff wraps its lines. A table or diagram shows that it is not drawn yet, and a link opens nothing until the app can show its address and ask. No screen shows a page yet.
+Heading, text, note, Markdown, code, fold, diff, big numbers, timeline and both charts draw in the app's theme. Rune's charts hold figures as 32-bit numbers, too coarse for a time, so a chart writes each figure from the page's own number; one whose figures read differently but are the same in 32 bits shows an error instead. Bars lie flat under 500 points wide, numbers wrap onto more rows and a diff wraps its lines. A link opens nothing until the app can show its address and ask. No screen shows a page yet.
+
+A table draws only the rows in view, in a box of at most 420 points that scrolls both ways under its header. Search matches any cell as it is shown, without case. Each filter is a fold under the search field that holds its column to one value. A header press sorts, with empty cells last. Groups come in the order of their first row, and totals sum the rows that pass the search and filters.
+
+A diagram is Mermaid text the app builds, drawn with `rune-mermaid`. An error takes its place if the boxes or links drawn differ in number from the page's. A press opens it over the whole window, in a layer the screen showing the page adds, where it zooms. The web build leaves the renderer out and shows the boxes and links as lines of text.
+
+New figures for an open page keep search text, filters, sort, open folds and scroll position.
 
 ## What the tests showed
 
