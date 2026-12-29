@@ -1553,7 +1553,13 @@ impl Conductor<'_> {
             None => brief,
         };
         let brief = match failed_check {
-            Some(failure) => self.with_rerun_first(facts, failure, brief)?,
+            Some(failure) => {
+                let brief = self.with_rerun_first(facts, failure, brief)?;
+                match self.host_failure_note(ticket.id, failure)? {
+                    Some(note) => format!("{brief}\n\n{note}"),
+                    None => brief,
+                }
+            }
             None => brief,
         };
         let round = facts.fixes + 1;

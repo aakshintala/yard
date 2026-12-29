@@ -8,7 +8,7 @@ mod adopt;
 mod describe;
 mod drive;
 mod event;
-pub mod event_read;
+pub(crate) mod event_read;
 mod evidence;
 mod fix_quotes;
 mod hand_verdict;
@@ -20,7 +20,7 @@ mod position;
 pub mod review_gate;
 pub(crate) mod rounds;
 pub mod settings;
-pub mod split;
+pub(crate) mod split;
 mod step;
 mod supersede;
 mod verdict;
@@ -44,12 +44,13 @@ pub use event::{
 };
 pub use hand_verdict::{HandVerdict, hand_verdicts};
 pub use measure::{Full, Measured, measure};
-pub use pipeline::Pipeline;
+pub(crate) use pipeline::Pipeline;
 pub use position::{Derived, Facts, MergeRepair, Position, Shape, members_at, place, position};
 pub use rounds::{ALERT_AT, Limit, Rounds, STOP_AT};
 pub use step::{Outcome, ParkReason, ParkReport, Step, Wait};
-pub use supersede::LastReview;
-pub use verdict::{
+pub(crate) use verdict::{
     identity as test_identity, is_stale_quarantine, is_target as is_main_fix_target, names_no_test,
 };
-pub use workflow_edit::{WorkflowChange, WorkflowEdits, refused_for_workflows, workflow_edits};
+pub(crate) use workflow_edit::{
+    WorkflowChange, WorkflowEdits, WorkflowRisk, refused_for_workflows, workflow_edits,
+};

@@ -10,7 +10,7 @@
 pub const INSTRUCTION: &str = include_str!("status_instruction.txt");
 
 /// The statuses a final `STATUS:` line may give.
-pub const STATUSES: [&str; 5] = [
+pub(crate) const STATUSES: [&str; 5] = [
     "DONE",
     "DONE_WITH_CONCERNS",
     "BLOCKED",

@@ -627,6 +627,16 @@ pub enum Event {
         commit: CommitSha,
         tests: Vec<String>,
     },
+    /// A shared-failure history comparison failed on `commit`, or succeeded
+    /// after failures (`count` zero). `run` identifies the pass that recorded
+    /// it, so an intervening pass breaks the streak. Survives restarts until
+    /// unpark or success.
+    #[serde(rename = "ci.history_read")]
+    CiHistoryRead {
+        commit: CommitSha,
+        count: u32,
+        run: crate::types::RunId,
+    },
     /// The PR conflicted with main at the CI wait or the merge step, and
     /// merging main into the branch made `commit`, the new head.
     ///
@@ -1208,6 +1218,18 @@ pub enum Event {
     /// still counts.
     #[serde(rename = "host_check.completed")]
     HostCheckCompleted { step: Step, host: String },
+    /// The host check `check` on `host` failed on `commit`: written with the
+    /// `check.failed` of its job `job`, in one write. A first one sends the
+    /// fix to the ticket's own host; a later one of the same `check`, with a
+    /// build or fix job done in between, marks the ticket for `host`. An
+    /// unpark with a ruling starts the count again.
+    #[serde(rename = "host_check.failed")]
+    HostCheckFailed {
+        job: JobId,
+        commit: CommitSha,
+        check: String,
+        host: String,
+    },
     /// After merge or close, beside the worktree's removal: the ticket's
     /// worktrees on `host`, where one of the repo's `host_checks` ran for it,
     /// are gone, its `<ticket>-check` scratch checkout with them (repos.md
@@ -1632,16 +1654,16 @@ pub enum Event {
 /// provider it draws on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listed {
-    pub model: String,
-    pub provider: String,
+    pub(crate) model: String,
+    pub(crate) provider: String,
 }
 
 /// An entry a pick compared with its equals: the entry as `<model>[:<effort>]`
 /// and its subscription's pace in hundredths, so 110 is 1.1.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Paced {
-    pub model: String,
-    pub pace_pct: i64,
+    pub(crate) model: String,
+    pub(crate) pace_pct: i64,
 }
 
 /// Why an overlap wait ended (`merge.overlap_done`).
@@ -1659,7 +1681,7 @@ pub enum OverlapDone {
 }
 
 impl OverlapDone {
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             OverlapDone::Merged => "merged",
             OverlapDone::Closed => "closed",
@@ -1672,16 +1694,16 @@ impl OverlapDone {
 /// An entry a pick passed over, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Skipped {
-    pub model: String,
-    pub why: String,
+    pub(crate) model: String,
+    pub(crate) why: String,
 }
 
 /// The node an event is of and the outcome it records, as stored beside its
 /// payload (`docs/design/pipeline.md`, "How the position is derived").
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Mark {
-    pub node: String,
-    pub outcome: &'static str,
+pub(crate) struct Mark {
+    pub(crate) node: String,
+    pub(crate) outcome: &'static str,
 }
 
 /// The default pipeline's `review` node that runs `kind`: the code review
@@ -1709,7 +1731,7 @@ pub fn names_decision(ruling: &str) -> bool {
 impl Event {
     /// The default pipeline's `job` node this event is the result of, by
     /// its brief; `None` for an event no job node writes.
-    pub fn default_job_node(&self) -> Option<&'static str> {
+    pub(crate) fn default_job_node(&self) -> Option<&'static str> {
         match self {
             Event::QuestionsAsked { .. } => Some("questions"),
             Event::Diagnosed { .. } => Some("diagnose"),
@@ -1725,7 +1747,7 @@ impl Event {
     /// The default pipeline's node this event is of, and the outcome its
     /// name implies; `None` for an event no node writes as its result. A
     /// stored event with no `node` reads as this.
-    pub fn mark(&self) -> Option<Mark> {
+    pub(crate) fn mark(&self) -> Option<Mark> {
         let mark = |node: &str, outcome| {
             Some(Mark {
                 node: node.to_string(),

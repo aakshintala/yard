@@ -74,7 +74,7 @@ pub enum EntryCommand {
 impl EntryCommand {
     /// The `by` the command's record carries, for `set_by` and the check
     /// against the caller's token.
-    pub fn by_mut(&mut self) -> Option<&mut Option<String>> {
+    pub(crate) fn by_mut(&mut self) -> Option<&mut Option<String>> {
         match self {
             Self::Set { by, .. } | Self::End { by, .. } => Some(by),
             Self::Show { .. } | Self::List { .. } | Self::History { .. } => None,
@@ -82,7 +82,7 @@ impl EntryCommand {
     }
 
     /// The name the command claims with `--by`.
-    pub fn claimed(&self) -> Option<&str> {
+    pub(crate) fn claimed(&self) -> Option<&str> {
         match self {
             Self::Set { by, .. } | Self::End { by, .. } => by.as_deref(),
             Self::Show { .. } | Self::List { .. } | Self::History { .. } => None,
@@ -90,7 +90,7 @@ impl EntryCommand {
     }
 
     /// Whether the command only reads.
-    pub fn reads(&self) -> bool {
+    pub(crate) fn reads(&self) -> bool {
         matches!(
             self,
             Self::Show { .. } | Self::List { .. } | Self::History { .. }
@@ -98,7 +98,7 @@ impl EntryCommand {
     }
 
     /// The scope a write names, for the authorization's write rule.
-    pub fn written_scope(&self) -> Option<&str> {
+    pub(crate) fn written_scope(&self) -> Option<&str> {
         match self {
             Self::Set { scope, .. } | Self::End { scope, .. } => Some(scope),
             Self::Show { .. } | Self::List { .. } | Self::History { .. } => None,
@@ -130,7 +130,7 @@ pub(crate) fn known_scope(text: &str, config: &Config) -> Result<EntryScope, Cli
 }
 
 /// The role the config names for `scope`'s repo, when it is a repo.
-pub fn repo_role<'a>(scope: &EntryScope, config: &'a Config) -> Option<&'a str> {
+pub(crate) fn repo_role<'a>(scope: &EntryScope, config: &'a Config) -> Option<&'a str> {
     match scope {
         EntryScope::Repo(repo) => config.repo_role(repo),
         _ => None,

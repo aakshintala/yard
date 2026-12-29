@@ -24,7 +24,7 @@ use crate::client::works::Change;
 use crate::profile;
 
 pub(super) mod reads;
-pub use reads::{EVERY, refresh};
+pub(crate) use reads::{EVERY, refresh};
 pub(super) use reads::{
     foreground, inbox_pulled, pull_inbox_read, pull_read, pulled, tick, tick_nav, title_moved,
 };
@@ -32,12 +32,11 @@ mod rows;
 #[cfg(test)]
 use reads::{OUT_LIMIT, TRIES, backoff, begin_pull};
 use rows::count;
-pub use rows::owed_row;
 pub(super) use rows::{heading, list_row, owed_entry, owed_parts, press_row, with_thread_menu};
 
-pub struct Home {
-    pub origin: String,
-    pub read: Read,
+pub(crate) struct Home {
+    pub(crate) origin: String,
+    pub(crate) read: Read,
     /// The attempt of the read started last, until its answer lands.
     reading: Option<u64>,
     /// The frame clock when that read started, to give it up after
@@ -97,7 +96,7 @@ struct Early {
 
 // Home holds one; its size does not matter.
 #[allow(clippy::large_enum_variant)]
-pub enum Read {
+pub(crate) enum Read {
     Loading,
     Ready(Lists),
     Failed,
@@ -106,14 +105,14 @@ pub enum Read {
 /// What Home draws. A Needs you read that fails, or a nav with no tickets count, keeps the last
 /// one that landed; with none yet, Needs you is drawn as unread with its error, and Tickets with
 /// no count.
-pub struct Lists {
-    pub nav: Nav,
-    pub needs: Option<NeedsYou>,
+pub(crate) struct Lists {
+    pub(crate) nav: Nav,
+    pub(crate) needs: Option<NeedsYou>,
     /// The open tickets, nav's `open_tickets` (console-api.md, "GET /api/nav"); the last count
     /// stays when a nav gives none.
-    pub tickets: Option<u32>,
+    pub(crate) tickets: Option<u32>,
     /// Inbox's Unread: every other unread thread; the last list stays when a read fails.
-    pub unread: Option<Vec<Unread>>,
+    pub(crate) unread: Option<Vec<Unread>>,
 }
 
 impl Home {
@@ -145,12 +144,12 @@ impl Home {
         }
     }
 
-    pub fn loading(origin: String) -> Home {
+    pub(crate) fn loading(origin: String) -> Home {
         Home::new(origin, Read::Loading)
     }
 
     /// Home with the nav the field read, before the other lists are read.
-    pub fn ready(origin: String, nav: Nav) -> Home {
+    pub(crate) fn ready(origin: String, nav: Nav) -> Home {
         let lists = Lists {
             tickets: nav.open_tickets,
             nav,
@@ -297,12 +296,12 @@ pub(super) fn set_owner_picture(st: &mut State, hash: Option<String>) {
 }
 
 /// A role's name as the page writes it: its display name, else its id capitalised.
-pub fn name(role: &str) -> String {
+pub(crate) fn name(role: &str) -> String {
     super::display_names::shown(role).unwrap_or_else(|| id_name(role))
 }
 
 /// [`name`] with no display name: for text that is stored, which a later name must not be left in.
-pub fn id_name(role: &str) -> String {
+pub(crate) fn id_name(role: &str) -> String {
     match role {
         "owner" => "You".into(),
         "yardd" => "Yard".into(),
@@ -358,7 +357,7 @@ fn trouble(t: &crate::client::system::Trouble) -> String {
 
 /// The header's status line: the first trouble line, else lanes busy and each repo's main.
 #[cfg(test)]
-pub fn status(s: &crate::client::system::System) -> String {
+pub(crate) fn status(s: &crate::client::system::System) -> String {
     if let Some(t) = s.trouble.first() {
         return trouble(t);
     }
@@ -894,14 +893,14 @@ fn list(home: &Home, body: El, least: f32, k: &Kit) -> El {
 /// Yard paused or not answering: what the health dot shows beside Home's tab and the System row
 /// (console-api.md, "The health dot"). Nothing is shown while yard runs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Health {
+pub(crate) enum Health {
     Paused,
     Down,
 }
 
 impl Health {
     /// The colour of the dot and the word, wherever they are drawn.
-    pub fn colour(self, k: &Kit) -> rune::Color {
+    pub(crate) fn colour(self, k: &Kit) -> rune::Color {
         match self {
             Health::Paused => k.c.warning.fg,
             Health::Down => k.c.danger.fg,
@@ -916,7 +915,7 @@ impl Health {
         }
     }
 
-    pub fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Health::Paused => "paused",
             Health::Down => "down",
@@ -1007,7 +1006,7 @@ fn warning(device: &Device, k: &Kit) -> Option<El> {
 /// Home under 900 points: the large "Yard" with the health dot, the "System at a glance" glyph
 /// and the Settings gear, then Channels, Direct and the "Yard" list, and the floating "+". The bar under it is
 /// [`super::bar`]'s.
-pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
+pub(crate) fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
     let health = health_of(home);
     // The foot keeps the last row clear of the bar and of the "+" floating over the list.
     let foot = super::bar::CLEAR + 16.0 + new_thread_side(k) + 8.0;
@@ -1090,7 +1089,7 @@ fn search_capsule(k: &Kit) -> El {
 /// Home from 900 points: the left column (console-api.md, "The left column"). "Yard" and the
 /// health dot, the search capsule, Inbox with its count, Channels, Direct, the "Yard" rows, and
 /// the Settings gear and the "System at a glance" glyph at the foot. Inbox opens Needs you until Inbox is built.
-pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
+pub(crate) fn column(home: &Home, k: &Kit, device: &Device) -> El {
     let health = health_of(home);
     let body = match (not_ready(home, k), &home.read) {
         (None, Read::Ready(lists)) => {

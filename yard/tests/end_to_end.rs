@@ -372,7 +372,7 @@ mod workflow_edit {
         // job's new block, the scope in words, and the diff.
         assert!(
             body.title
-                .ends_with(&format!("{ticket}: a workflow's permissions change")),
+                .ends_with(&format!("{ticket}: a job could write to issues")),
             "{}",
             body.title
         );
@@ -383,7 +383,7 @@ mod workflow_edit {
         );
         assert!(file.contains("- issues is added with write"), "{file}");
         assert!(file.contains("- contents is removed"), "{file}");
-        assert_eq!(body.context[1], "Widens: issues.");
+        assert!(body.context[1].contains("job test gains issues: write"));
         assert!(body.options.iter().all(|option| !option.recommended));
         assert_eq!(body.diffs[0].path, PATH);
         assert!(body.diffs[0].text.contains("+      issues: write\n"));

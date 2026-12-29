@@ -5,11 +5,12 @@
 use crate::types::{IssueNumber, TicketId};
 
 /// The placeholders a subject template may hold.
-pub const PLACEHOLDERS: [&str; 3] = ["id", "title", "issue"];
+pub(crate) const PLACEHOLDERS: [&str; 3] = ["id", "title", "issue"];
 
 /// The default `pr_title`: the ticket's title, as yard wrote it before the
 /// key.
-pub const DEFAULT_PR_TITLE: &str = "{title}";
+#[cfg(test)]
+pub(crate) const DEFAULT_PR_TITLE: &str = "{title}";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Piece {
@@ -71,7 +72,7 @@ pub struct Subjects {
 impl Subjects {
     /// The repo's keys, or the defaults for a repo the config does not
     /// name.
-    pub fn of(repo: Option<&crate::config::Repo>) -> Subjects {
+    pub(crate) fn of(repo: Option<&crate::config::Repo>) -> Subjects {
         Subjects {
             pr_title: repo
                 .and_then(|repo| repo.pr_title.clone())
@@ -84,7 +85,7 @@ impl Subjects {
 /// What a template needs that the ticket does not have: `{issue}` on a
 /// ticket with no linked issue.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NoIssue;
+pub(crate) struct NoIssue;
 
 impl Subject {
     pub fn parse(text: &str) -> Result<Subject, String> {
@@ -131,7 +132,7 @@ impl Subject {
     /// characters (see [`one_line`]). `{issue}` is the bare number; a
     /// template holding it on a ticket with no issue is [`NoIssue`], never
     /// an empty expansion.
-    pub fn render(
+    pub(crate) fn render(
         &self,
         id: TicketId,
         title: &str,
@@ -156,7 +157,7 @@ impl Subject {
 /// before the word that would pass `max - 1` and ended with `…`, a first
 /// word that alone passes `max - 1` cut inside. Empty for text with no
 /// words.
-pub fn one_line(text: &str, max: usize) -> String {
+pub(crate) fn one_line(text: &str, max: usize) -> String {
     let words: Vec<&str> = text.split_whitespace().collect();
     let whole = words.join(" ");
     if whole.chars().count() <= max {

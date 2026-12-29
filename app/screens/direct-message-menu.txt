@@ -16,7 +16,8 @@ mark-owner "" 16 411 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 419 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 411 24 20 bg=#e0e0e0 ink=#202020
 - "12:22" 86 415 28 12 bg=#e0e0e0 ink=#e0e0e0
-- "Thanks. Tell me when it starts." 54 435 320 22 bg=#e0e0e0 ink=#202020
+- "Thanks. Tell me when it starts.\u{a0}\u{e000}" 54 435 320 22 bg=#e0e0e0 ink=#202020
+tick-92 "" 259 444 8 8 bg=#c0c0c0 ink=#404040 label="Sent"
 mark-owner "" 64 466 16 16 bg=#e0e0e0 ink=#202020
 - "Y" 68 468 8 12 bg=#e0e0e0 ink=#202020
 - "2 replies" 86 468 45 12 bg=#e0e0e0 ink=#202020

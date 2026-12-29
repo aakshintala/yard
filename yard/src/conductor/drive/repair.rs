@@ -35,6 +35,7 @@ impl Conductor<'_> {
         // A placement at `build` names the build job, even when a fix made
         // the head (t-912).
         let placed_build = facts.placed.as_deref() == Some("build") && !facts.placed_repaired;
+        let host_note = self.host_failure_note(ticket.id, failure)?;
         let kind = match (facts.head_job, &facts.answering) {
             (Some(JobKind::Fix), Some(_)) if placed_build => JobKind::Build,
             (Some(kind), _) => kind,
@@ -42,6 +43,9 @@ impl Conductor<'_> {
             // A repair placed on a head a clean merge of main made: no job
             // made it, and the placement's decision is the ruling (t-1037).
             (None, None) if failure.job == JobId(0) => JobKind::Fix,
+            // A host check's first failure on such a head: there is no
+            // earlier job to send back, and it is still fixed here.
+            (None, None) if host_note.is_some() => JobKind::Fix,
             // Its failure recorded, with no ruling yet (the park after it
             // was not recorded): park on it, so a ruling can start the fix.
             (None, None) => {
@@ -113,6 +117,10 @@ impl Conductor<'_> {
         };
         let brief = self.with_answered_park(ticket.id, facts, brief)?;
         let brief = self.with_rerun_first(facts, failure, brief)?;
+        let brief = match host_note {
+            Some(note) => format!("{brief}\n\n{note}"),
+            None => brief,
+        };
         let brief = format!("{brief}{}", self.known_flakes_note(&failure.tests)?);
         let spec = JobSpec {
             edit: false,
@@ -508,12 +516,7 @@ impl Conductor<'_> {
                         // dies before the event repeats it.
                         if let Some(pr) = facts.pr {
                             let note = merge_note(&repairs);
-                            let body = self.pr_body(ticket, Some(&note))?;
-                            self.code_host.for_ticket(ticket.id).set_pr_body(
-                                &ticket.repo,
-                                pr,
-                                &body,
-                            )?;
+                            self.write_pr_body(ticket, pr, Some(&note))?;
                         }
                         let event = Event::MergeRepaired {
                             job,

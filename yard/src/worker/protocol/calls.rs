@@ -12,16 +12,16 @@ use crate::types::CommitSha;
 pub struct CallError {
     /// `failed`, `head_moved`, `rate_limited`, `not_mergeable`, `claim_lost`, `branch_missing`,
     /// `merge_blocked`, `workflow_refused`, `unknown` or `no_tools`.
-    pub kind: String,
+    pub(crate) kind: String,
     /// The error's message without its port, which the receiving side adds.
-    pub message: String,
+    pub(crate) message: String,
     /// How long a `rate_limited` caller should wait.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wait_secs: Option<u64>,
+    pub(crate) wait_secs: Option<u64>,
 }
 
 impl CallError {
-    pub fn from_port(error: &PortError) -> CallError {
+    pub(crate) fn from_port(error: &PortError) -> CallError {
         let (kind, message, wait_secs) = match error {
             PortError::HeadMoved { message, .. } => ("head_moved", message.clone(), None),
             PortError::NotMergeable { message, .. } => ("not_mergeable", message.clone(), None),
@@ -49,7 +49,7 @@ impl CallError {
         }
     }
 
-    pub fn into_port(self, port: &'static str) -> PortError {
+    pub(crate) fn into_port(self, port: &'static str) -> PortError {
         let message = self.message;
         match self.kind.as_str() {
             "head_moved" => PortError::HeadMoved { port, message },
@@ -218,6 +218,10 @@ pub enum GitCall {
     },
     SaveWip {
         worktree: Worktree,
+    },
+    ConflictsWithMain {
+        worktree: Worktree,
+        commit: CommitSha,
     },
     MergeMain {
         worktree: Worktree,
@@ -475,7 +479,7 @@ pub enum GitCall {
 
 impl GitCall {
     /// The worktree the call works in, for the calls that take one.
-    pub fn worktree(&self) -> Option<&Worktree> {
+    pub(crate) fn worktree(&self) -> Option<&Worktree> {
         match self {
             GitCall::Changed { worktree }
             | GitCall::Commit { worktree, .. }
@@ -483,6 +487,7 @@ impl GitCall {
             | GitCall::CurrentHead { worktree }
             | GitCall::Push { worktree, .. }
             | GitCall::SaveWip { worktree }
+            | GitCall::ConflictsWithMain { worktree, .. }
             | GitCall::MergeMain { worktree }
             | GitCall::AbortMerge { worktree }
             | GitCall::TakeMain { worktree, .. }
@@ -546,7 +551,7 @@ impl GitCall {
 
     /// Whether the call writes to the remote: the worker makes these from
     /// its own repository, never the runner.
-    pub fn writes(&self) -> bool {
+    pub(crate) fn writes(&self) -> bool {
         matches!(
             self,
             GitCall::Push { .. }
@@ -560,7 +565,7 @@ impl GitCall {
     /// Whether the call makes the ticket's worktree, or readies one: one the ticket takes
     /// once it is placed on a host again after its worktree there was
     /// removed.
-    pub fn makes_worktree(&self) -> bool {
+    pub(crate) fn makes_worktree(&self) -> bool {
         matches!(
             self,
             GitCall::Worktree { .. }
@@ -574,7 +579,7 @@ impl GitCall {
     /// Whether the call makes a scratch checkout of a commit, which is not
     /// the ticket's worktree: a removal tombstone of the ticket on the host
     /// does not refuse it, and it clears none.
-    pub fn scratch(&self) -> bool {
+    pub(crate) fn scratch(&self) -> bool {
         matches!(self, GitCall::ScratchCheckout { .. })
     }
 
@@ -585,7 +590,7 @@ impl GitCall {
     /// retries. A close that died after the worktree went but before it
     /// recorded that retries the save, which finds no worktree and does
     /// nothing; it never makes one.
-    pub fn cleanup(&self) -> bool {
+    pub(crate) fn cleanup(&self) -> bool {
         matches!(
             self,
             GitCall::RemoveWorktree { .. }

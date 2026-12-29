@@ -9,13 +9,13 @@ use super::Thread;
 use crate::store::{OWNER, Post, PostKind, StandupState, Topic};
 
 /// The line of an open stand-up with no summary.
-pub const WAITING: &str = "The roles are reading each other's reports. A summary follows.";
+pub(crate) const WAITING: &str = "The roles are reading each other's reports. A summary follows.";
 /// The line of a stand-up closed without one.
-pub const NO_SUMMARY: &str = "This stand-up ended without a summary.";
+pub(crate) const NO_SUMMARY: &str = "This stand-up ended without a summary.";
 
 /// Whether `post` is under the folded row: not the owner's, not for the
 /// owner and not written after the summary.
-pub fn folded(state: StandupState, topic: &Topic, post: &Post) -> bool {
+pub(crate) fn folded(state: StandupState, topic: &Topic, post: &Post) -> bool {
     post.sender != OWNER
         && !state.for_owner(topic, post)
         && state.summary.is_none_or(|summary| post.id < summary)
@@ -24,7 +24,7 @@ pub fn folded(state: StandupState, topic: &Topic, post: &Post) -> bool {
 /// The stand-up's line in a list: the newest post for the owner since the
 /// summary, the summary included; with no summary, since the open or, once
 /// closed, since the close. With none, the post is `None`.
-pub fn line(state: StandupState, topic: &Topic) -> (Option<&Post>, String) {
+pub(crate) fn line(state: StandupState, topic: &Topic) -> (Option<&Post>, String) {
     let floor = state.summary.unwrap_or_else(|| {
         let closing = topic.settled_by.as_ref().filter(|_| state.closed);
         closing.map_or(0, |post| post.id)
@@ -45,7 +45,7 @@ pub fn line(state: StandupState, topic: &Topic) -> (Option<&Post>, String) {
 /// The post a stand-up's entry takes its text from, and that text's first
 /// line or the fixed line: the summary, whatever follows it, and until there
 /// is one what [`line`] gives.
-pub fn text(state: StandupState, topic: &Topic) -> (Option<&Post>, String) {
+pub(crate) fn text(state: StandupState, topic: &Topic) -> (Option<&Post>, String) {
     let summary = std::iter::once(&topic.root)
         .chain(&topic.replies)
         .find(|post| state.summary == Some(post.id));
