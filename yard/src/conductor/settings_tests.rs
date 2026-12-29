@@ -55,6 +55,7 @@ pub(crate) struct Read {
     pub(crate) limits: crate::config::Limits,
     flake: FlakePolicy,
     file_flake_tickets: bool,
+    merge_skip_repeat: bool,
     ci_verdict: Option<CiVerdictGate>,
 }
 
@@ -97,6 +98,7 @@ pub(crate) fn read(config: &Config, repo: &str) -> Read {
         limits: read.limits(),
         flake: read.flake(),
         file_flake_tickets: read.file_flake_tickets(),
+        merge_skip_repeat: read.merge_skip_repeat(),
         ci_verdict: read.ci_verdict(),
     }
 }
@@ -162,6 +164,7 @@ fn a_repo_with_no_settings_reads_each_fallback() {
             limits: config.limits,
             flake: FlakePolicy::PassOnRerun,
             file_flake_tickets: true,
+            merge_skip_repeat: false,
             ci_verdict: None,
         }
     );
@@ -221,6 +224,7 @@ pub(crate) fn every_key_text() -> String {
          merge_always_full = [\"schema/*\"]\n\
          flake = \"fail\"\n\
          file_flake_tickets = false\n\
+         merge_skip_repeat = true\n\
          ci_verdict = \"strict\"\n\
          ci_test_jobs = [{ job = \"test (linux)\", artifact = \"yard-junit-linux\" }]\n\
          rerun_failed_checks = false\n\
@@ -388,6 +392,7 @@ fn a_repo_with_every_key_set_reads_each_as_set() {
             limits: config.limits,
             flake: FlakePolicy::Fail,
             file_flake_tickets: false,
+            merge_skip_repeat: true,
             ci_verdict: Some(CiVerdictGate {
                 mode: CiVerdict::Strict,
                 test_jobs: vec![TestJob {

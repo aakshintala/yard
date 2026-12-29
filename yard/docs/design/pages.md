@@ -66,6 +66,10 @@ A page names its queries, and a part says which query and columns fill it. A que
 
 The tests used figures written into the file. Filling parts from queries has not been tried yet, so step 1 tries it first.
 
+## Filling a checked page
+
+`yard page fill <file> [--out <path>]` checks first, then evaluates named queries with the caller's query rights and views. It returns filled JSON without storing the page, with `filled_at` in epoch milliseconds and an `errors` map for failed queries. Each part fed by a failed query, missing column, missing stat row, wrong type or excessive figure count carries an error instead of its figures; other parts still fill. Empty charts, tables and timelines are valid, and NULL is an empty table cell but an error in a chart. The command succeeds even when individual parts fail. A query has one second and 500 rows; exceeding 500 rows fails it. All results together are limited to 512 KiB. The short `briefs/pages.md` guide ships with yard but is not added to role briefs.
+
 ## HTML with live figures
 
 Today `yardd` shows a role's HTML in a sealed frame that can fetch nothing except code, styles and fonts from a few listed hosts. That stays. For live figures the page around the frame, which is `yardd`'s own, fetches the named queries and hands the results in.

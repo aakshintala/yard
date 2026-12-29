@@ -111,22 +111,40 @@ fn a_failed_format_is_one_line_in_the_jobs_log_and_fails_nothing() {
     let setup = Setup::new("format-failed");
     let lane = format_lane(&setup, "");
     let mut live = setup.config();
-    live.format = Some("echo 'error: expected item' >&2; exit 1".to_string());
+    live.format = Some(setup.script(
+        "failing-format.sh",
+        "echo 'error: expected item formatter-env-secret formatter-token-secret' >&2; exit 1",
+    ));
     let runner = LiveJobRunner::new(live);
     let spec = JobSpec {
         worktree: lane.clone(),
+        token: Some(LaneToken("formatter-token-secret".to_string())),
         ..setup.spec(JobKind::Build)
     };
-    let job = runner.start("t-3-build-1-1", &spec).unwrap();
+    let mut order = runner.prepare(&spec).unwrap();
+    order.env.push((
+        "EXAMPLE_PASSWORD".to_string(),
+        "formatter-env-secret".to_string(),
+    ));
+    let job = runner.launch("t-3-build-1-1", &order).unwrap();
     let state = runner.wait(&job).unwrap();
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
     assert_eq!(state, JobState::Succeeded, "{log}");
     let last = log.trim_end().lines().next_back().unwrap();
     assert!(
         last.starts_with("yard: the repo's format command")
-            && last.ends_with("exit 1: error: expected item"),
+            && last.ends_with("exit 1: error: expected item [secret removed] [secret removed]"),
         "{log}"
     );
+    for file in ["format", "stderr", "text"] {
+        let saved = fs::read_to_string(setup.job_dir("t-3-build-1-1").join(file)).unwrap();
+        assert!(!saved.contains("formatter-env-secret"), "{file}: {saved}");
+        assert!(!saved.contains("formatter-token-secret"), "{file}: {saved}");
+        assert!(
+            saved.contains("error: expected item [secret removed] [secret removed]"),
+            "{file}: {saved}"
+        );
+    }
     assert_eq!(
         fs::read_to_string(lane.join("lib.rs")).unwrap(),
         "pub fn   widget()   -> u8 { 3 }\n"

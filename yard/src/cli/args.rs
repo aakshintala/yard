@@ -189,6 +189,12 @@ pub struct CardArgs {
 pub enum PageCommand {
     /// Validate a page and print its text form without running queries.
     Check { file: PathBuf },
+    /// Fill a checked page with current figures, without storing it.
+    Fill {
+        file: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -613,9 +619,9 @@ pub enum SlotCommand {
     /// gone.
     Run {
         /// The job it runs for, by the key it was started under. Default:
-        /// `YARD_JOB`.
+        /// `YARD_JOB`, then the Fiber session's job file.
         #[arg(long, env = "YARD_JOB")]
-        job: String,
+        job: Option<String>,
         /// Give up, exit 75 and say to run it again, past this many seconds
         /// waiting before the command starts; 0: no cap (repos.md section 3).
         #[arg(long, env = "CARGO_SLOT_MAX_WAIT", default_value_t = super::slot_run::MAX_WAIT_SECS)]

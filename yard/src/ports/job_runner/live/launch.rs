@@ -273,7 +273,13 @@ impl LiveJobRunner {
             .as_ref()
             .map(|_| self.config.session_keep_days);
         if let Some(failure) = &spec.repair {
-            let output = check_output(&self.config.state, &failure.log);
+            let redactor = super::super::output::Redactor::new(
+                self.output_secrets()
+                    .into_iter()
+                    .chain(spec.token.iter().map(|t| t.0.clone())),
+            )
+            .map_err(|error| failed(error.to_string()))?;
+            let output = check_output(&self.config.state, &failure.log, &redactor);
             let repair = briefs.read(REPAIR_BRIEF).map_err(failed)?;
             let (rules, details) = split_static(repair.trim_end(), REPAIR_FAILURE);
             // A placed repair on an unchecked head with no failed check on
@@ -286,7 +292,7 @@ impl LiveJobRunner {
                     if job_log(&self.config.state, &named.log).is_err() {
                         named.log.clear();
                     }
-                    repair_section(details, &named, &output)
+                    redactor.text(&repair_section(details, &named, &output))
                 }
             };
             // A repair that resumes the session that wrote the code is
