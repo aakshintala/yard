@@ -8,12 +8,7 @@
 
 use std::time::Duration;
 
-/// The percent of one core `yardd` is held to. On 2026-12-24 `yardd` used 58%
-/// to 92% of one core per 10 minutes on the box, from 19:20Z to 20:40Z, with
-/// the fault t-1748 is to fix, whose target is a small share of a core: an
-/// alert before that fix is correct. The yard role revisits the number after
-/// it.
-pub(crate) const CPU_LIMIT_PERCENT: u64 = 50;
+pub(crate) use crate::values::constants::CPU_LIMIT_PERCENT;
 
 /// The processor time this process has used, user and system, or `None` where
 /// the system does not say.

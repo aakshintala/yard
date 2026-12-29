@@ -2,6 +2,22 @@
 
 What the stage 1 modules promise each other. `spec.md` says why; this page says what must not break, and each module's `//!` header says what it holds and what it may be edited for. Change a contract in its own PR, not inside a feature.
 
+## Shared values below storage
+
+`src/values/` owns shared identities, clocks (including the fake), passive
+runner/git/GitHub records, port errors, reference names, role and permission
+vocabulary, job-key parsing, limits and shared protocol constants. These
+modules depend only on each other and external libraries, including in tests;
+they do not import storage, config, adapters or orchestration. Existing paths
+under `types`, `ports`, `config`, `worker`, `dispatcher` and the other former
+owners re-export the same definitions, not copies. Stored and wire shapes,
+error text, reference names and clock behaviour do not change.
+
+Runner request assembly and port traits remain upstairs. Event payloads and
+their remaining closure, redaction and the live token cache are separate slices
+of the store split; this move does not change token handling or enforcement.
+See [store-crate.md](design/store-crate.md).
+
 ## Rental port
 
 The check-machine `Rental` port, its fake and boat.dev adapter live in `src/ports/rental/` (machines.md, Check machines). It exposes service facts and bounded operations without dispatching a check. A label lookup precedes each create; callers serialize creates for a label and must resolve multiple matches. `NoAnswer` on a changing call does not imply failure. Unknown machine and command states are never guessed. Deadlines passed to the port are absolute Unix seconds. Rental keys are read for each request and must not appear in logs or errors.
@@ -277,6 +293,8 @@ Every connection `yardd` drops or refuses, and every request it refuses, leaves 
 Not drops, and not logged here: a request answered as asked, the deploy helper's `{"build":true}` on the Unix socket (answered `{"build":"<12 hex>"}`, to any caller that can open the socket, with no token: `docs/design/worker.md`, section 9a), a 404 or other refusal of a route's own, and a worker that closes its own connection (logged as that).
 
 ## Config
+
+- `[rentals.<name>]` and `[check_machines]` configure opt-in check machines as in machines.md, Check-machine settings. Loading checks references, limits and credential file names but never reads a rental key; these settings do not dispatch checks.
 
 - `[github]` (`docs/design/setup.md` section 8): may be left out while `[repos]` is empty; a repo with no `[github]` fails config load. With none, no App key is loaded and nothing calls GitHub (no poll, and no wait condition, alert or repeated log line about it); `yard gh-token`, and `yard deploy` when it would read yard's own repo, exit non-zero saying `GitHub is not connected`; `yard doctor` and `yard check-perms` print `GitHub: not connected yet` as a note and still pass. A configured `key_credential` whose content, trimmed, is `not-connected` (what `yardd.service` sets for a key file that is not there) is a missing key: `yardd` exits at start naming the credential and `/etc/yard/credentials`. One that holds no PEM RSA private key stops it too, saying what is wrong and never quoting the file, and a reload refuses it.
 - `[roles] standup_chair` and `standup_wait_minutes` (default 30, at least 1) sit in `[roles]` beside the roles' tables (`docs/design/roles.md`, section 4). A chair named that has no `[roles.<name>]` table fails config load. Unset, the chair is the one role with a table; with two or more, config load fails naming the key and the roles; with none, there is no chair.
