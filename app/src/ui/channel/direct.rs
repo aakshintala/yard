@@ -323,14 +323,7 @@ fn at_of(p: &Post, standing: u64) -> At {
 }
 
 /// A message with no thread; `marked` when it holds the owner's unread mark.
-fn alone(
-    p: &Post,
-    marked: bool,
-    standing: u64,
-    c: &Channel,
-    k: &Kit,
-    phone: bool,
-) -> El {
+fn alone(p: &Post, marked: bool, standing: u64, c: &Channel, k: &Kit, phone: bool) -> El {
     let (origin, nav) = (c.origin.as_str(), c.nav.as_ref());
     let tick = Tick::of(On::Channel, p);
     let image = crate::ui::image::has_tile(&p.files);

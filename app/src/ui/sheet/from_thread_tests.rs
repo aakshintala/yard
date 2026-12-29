@@ -6,9 +6,7 @@ use std::sync::Arc;
 use rune::{Key, Runtime};
 use serde_json::json;
 
-use super::tests::{
-    back, direct_page, open_from_name, press, standing_list, talked, thread_read,
-};
+use super::tests::{back, direct_page, open_from_name, press, standing_list, talked, thread_read};
 use super::*;
 use crate::fixtures::Fake;
 use crate::ui::{channel, thread};
@@ -59,7 +57,14 @@ fn open_thread(rt: &mut Runtime<State>, id: u64) {
 /// Opens the list of subscribers, or the ⋯ that holds them under 900 points.
 fn list(rt: &mut Runtime<State>) {
     let wide = has(rt, "thread-subscribers");
-    tap(rt, if wide { "thread-subscribers" } else { "thread-more" });
+    tap(
+        rt,
+        if wide {
+            "thread-subscribers"
+        } else {
+            "thread-more"
+        },
+    );
     frames(rt);
 }
 
@@ -90,7 +95,12 @@ fn thread_on_top(rt: &mut Runtime<State>) -> Option<u64> {
 
 /// How many sheets the app holds, on the stack or off it.
 fn held(rt: &mut Runtime<State>) -> usize {
-    read(rt, |st| st.screens.iter().filter(|(_, s)| matches!(s, Screen::Sheet(_))).count())
+    read(rt, |st| {
+        st.screens
+            .iter()
+            .filter(|(_, s)| matches!(s, Screen::Sheet(_)))
+            .count()
+    })
 }
 
 /// The place in the main column, or on top of the stack under 900 points.
@@ -155,9 +165,16 @@ fn from_900_points_the_sheet_takes_the_threads_place_and_each_way_out_shows_the_
         for way in ["close", "escape", "back"] {
             follow(&mut rt, FLYWHEEL);
             assert_eq!(on_top(&mut rt).as_deref(), Some("flywheel"), "{size:?}");
-            assert!(!has(&rt, "thread-posts"), "the sheet is in the thread's place");
+            assert!(
+                !has(&rt, "thread-posts"),
+                "the sheet is in the thread's place"
+            );
             let list = rect(&rt, "sheet-list");
-            assert_eq!((list[0], list[2]), (bar[0], bar[2]), "{size:?}: the thread's width");
+            assert_eq!(
+                (list[0], list[2]),
+                (bar[0], bar[2]),
+                "{size:?}: the thread's width"
+            );
             assert!(texts(&rt).iter().any(|t| t == "About"));
             assert_eq!(main_place(&mut rt), main, "the main column stays");
             assert_eq!(has(&rt, "channel-list"), rows);
@@ -210,7 +227,10 @@ fn an_expanded_threads_sheet_is_as_wide_as_it_and_closing_it_shows_the_thread_ex
     follow(&mut rt, FLYWHEEL);
     let list = rect(&rt, "sheet-list");
     assert_eq!((list[0], list[2]), (wide[0], wide[2]));
-    assert!(read(&mut rt, crate::ui::rail_covers), "the channel is still covered");
+    assert!(
+        read(&mut rt, crate::ui::rail_covers),
+        "the channel is still covered"
+    );
     press(&mut rt, "sheet-close");
     frames(&mut rt);
     assert_eq!(rect(&rt, "thread-bar"), wide);
@@ -222,8 +242,15 @@ fn reopening_a_thread_from_its_covered_sheet_loads() {
     let mut rt = at(&fake, PHONE, "channel-general");
     open_thread(&mut rt, 10);
     follow(&mut rt, FLYWHEEL);
-    rt.update(|st, _| crate::ui::places::route(st, 10, |st| thread::open(st, KEPT.into(), 10, "Opened again".into())));
-    until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, thread::Read::Ready(_))));
+    rt.update(|st, _| {
+        crate::ui::places::route(st, 10, |st| {
+            thread::open(st, KEPT.into(), 10, "Opened again".into())
+        })
+    });
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, thread::Read::Ready(_))),
+    );
 }
 
 #[test]
@@ -264,7 +291,11 @@ fn a_sheet_already_open_under_the_thread_is_shown_on_top_and_is_the_only_one() {
         back(&mut rt);
         assert_eq!(thread_on_top(&mut rt), Some(10), "{size:?}");
         back(&mut rt);
-        assert_eq!(on_top(&mut rt).as_deref(), Some("flywheel"), "the page's own sheet is there");
+        assert_eq!(
+            on_top(&mut rt).as_deref(),
+            Some("flywheel"),
+            "the page's own sheet is there"
+        );
         assert_eq!(held(&mut rt), 1);
         back(&mut rt);
         assert_eq!(on_top(&mut rt), None);
@@ -284,7 +315,11 @@ fn moving_to_another_place_closes_the_sheet_and_the_place_comes_back_with_its_th
     go(&mut rt, "channel-general");
     until(&mut rt, thread_read(10));
     frames(&mut rt);
-    assert_eq!(thread_on_top(&mut rt), Some(10), "its thread, not the sheet");
+    assert_eq!(
+        thread_on_top(&mut rt),
+        Some(10),
+        "its thread, not the sheet"
+    );
     assert_eq!((draft(&mut rt), held(&mut rt)), ("half a".into(), 0));
     assert_eq!(posts(&mut rt), was, "scrolled where it was");
 
@@ -347,7 +382,10 @@ fn from_900_points_the_conversations_row_changes_nothing_beside_its_direct_page(
     // Where the thread covers the page, the page is not on screen: the row shows it.
     let mut rt = direct_page(&fake, COVERED);
     open_thread(&mut rt, 10);
-    assert!(read(&mut rt, crate::ui::rail_covers), "the thread covers the page");
+    assert!(
+        read(&mut rt, crate::ui::rail_covers),
+        "the thread covers the page"
+    );
     follow(&mut rt, FLYWHEEL);
     press(&mut rt, "sheet-tab-threads");
     press(&mut rt, "sheet-thread-90");
