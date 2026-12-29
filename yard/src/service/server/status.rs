@@ -1,7 +1,7 @@
 //! `yard gh-token`, `yard settings` and `yard status`.
 
 mod github;
-use github::github_status;
+use github::{github_status, insert_github_status};
 
 use std::sync::Arc;
 
@@ -639,10 +639,7 @@ pub(crate) fn status(
     let (github_usage, github_text) = github_status(&store)?;
     let outage = store.outage()?;
 
-    let value = json!({
-        "github": github_usage["apps"],
-        "github_callers": github_usage["callers"],
-        "github_tickets": github_usage["tickets"],
+    let mut value = json!({
         "host": config.service.host,
         "paused": state.paused,
         "pause_reason": state.pause_reason,
@@ -730,6 +727,7 @@ pub(crate) fn status(
             "step": tick.step,
         })),
     });
+    insert_github_status(&mut value, github_usage);
     let mut text = match (state.paused, &state.pause_reason) {
         (true, Some(reason)) => format!("launching: paused: {reason}"),
         (true, None) => "launching: paused".to_string(),

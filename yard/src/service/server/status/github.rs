@@ -2,6 +2,13 @@
 use crate::store::{Store, StoreError};
 use serde_json::{Value, json};
 
+/// Add the GitHub fields outside the large status JSON construction.
+pub(super) fn insert_github_status(status: &mut Value, mut github: Value) {
+    status["github"] = github["apps"].take();
+    status["github_callers"] = github["callers"].take();
+    status["github_tickets"] = github["tickets"].take();
+}
+
 pub(super) fn github_status(store: &Store) -> Result<(Value, String), StoreError> {
     let allowances = store.github_allowances()?;
     let counts = store.github_route_counts()?;
