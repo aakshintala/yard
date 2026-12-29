@@ -660,6 +660,20 @@ pub(crate) fn show(
     job: crate::types::JobId,
 ) -> Result<crate::cli::Output, crate::cli::CliError> {
     use crate::cli::CliError;
+    // A `--slot` helper has a host but no run or ticket.
+    if let Some(placed) = store.slot_helper(job)? {
+        let state = store.helper(job)?.state;
+        let word = state.map_or("running".to_string(), |s| format!("{s:?}").to_lowercase());
+        return Ok(output(
+            serde_json::json!({
+                "job": job.0,
+                "host": placed.host,
+                "kind": crate::ports::job_runner::JobKind::Helper,
+                "state": state,
+            }),
+            format!("job {} (Helper) on {}: {word}", job.0, placed.host),
+        ));
+    }
     let (job, ticket, host) = store
         .job_placed(job)?
         .ok_or_else(|| CliError::Service(format!("no job {}", job.0)))?;

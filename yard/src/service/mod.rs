@@ -310,6 +310,11 @@ pub struct State {
     /// launch, before it admits. Memory only.
     #[serde(skip)]
     pub(crate) lane_wanted: BTreeSet<(String, String)>,
+    /// The repos with a ticket ready to start, which `started_limit` keeps
+    /// their minimum places for (order.md section 3). Set with `lane_wanted`.
+    /// Memory only.
+    #[serde(skip)]
+    pub(crate) place_wanted: BTreeSet<String>,
     /// The `NoModel` wait each ticket's last pass ended in, so it is told to
     /// the operator once, not on every pass.
     #[serde(skip)]
@@ -881,6 +886,14 @@ pub trait Lanes: Send + Sync {
         _poll: bool,
         _shared: &Shared,
     ) -> Result<(), ConductorError> {
+        Ok(())
+    }
+
+    /// Free the build slot of each check that has ended with no pass of its
+    /// ticket running to read it (contracts.md, the merge step). Lanes that
+    /// start no job of their own have none. Called by the dispatcher's tick,
+    /// so no pass starts meanwhile.
+    fn free_ended_checks(&self, _shared: &Shared) -> Result<(), ServiceError> {
         Ok(())
     }
 

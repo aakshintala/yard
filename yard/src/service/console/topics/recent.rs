@@ -15,11 +15,12 @@ pub(crate) fn recent(
 ) -> Result<Value, StoreError> {
     store.reading(|| {
         let keys = store.recent_threads(before, PAGE + 1)?;
+        let jobs = store.running_activations()?;
         let next_before = (keys.len() > PAGE).then(|| keys[PAGE - 1].1);
         let mut topics = Vec::new();
         for (root, _) in keys.into_iter().take(PAGE) {
             let thread = Thread::read(store, store.topic(root)?)?;
-            topics.push(inbox::unread_row(store, roles, &thread)?);
+            topics.push(inbox::unread_row(store, roles, &thread, &jobs)?);
         }
         Ok(json!({"topics": topics, "next_before": next_before}))
     })

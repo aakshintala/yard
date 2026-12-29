@@ -81,6 +81,50 @@ fn a_drain_does_not_wait_for_a_running_check() {
     assert_eq!(waits, keys[..1]);
 }
 
+#[test]
+fn fallback_install_remains_back_after_worker_reregisters() {
+    use crate::ports::job_runner::remote::Connection;
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+
+    let rig = rig("fallback-reregister");
+    let text = crate::config::testing::full("yard.db");
+    let mut config = crate::config::Config::parse(&text, &rig._dir).unwrap();
+    let host = config.hosts.keys().next().unwrap().clone();
+    config.hosts.get_mut(&host).unwrap().worker_token = Some(PathBuf::from("token"));
+    config.service.host = "own-host".to_string();
+    let mut deploy = rig.store.deploy().unwrap().unwrap();
+    deploy
+        .caps
+        .insert(host.clone(), *deploy.caps.values().next().unwrap());
+    let shared = crate::service::Shared::new(1);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let _peer = listener.accept().unwrap();
+    assert!(
+        shared
+            .workers
+            .insert(Arc::new(Connection::new(&host, stream)))
+    );
+    let request = deploy.request_id();
+    let answer: crate::update_helper::Answer =
+        serde_json::from_str(&line(&request, "install", "installed", OWN)).unwrap();
+    shared.helpers.registered_install(&host, answer);
+    assert!(super::run::not_back(&config, &shared, &deploy).is_empty());
+    let fallback: crate::update_helper::Answer = serde_json::from_str(&line(
+        &format!("{request}-install"),
+        "install",
+        "installed",
+        OWN,
+    ))
+    .unwrap();
+    shared.helpers.registered_install(&host, fallback);
+    assert!(
+        super::run::not_back(&config, &shared, &deploy).is_empty(),
+        "a reconnected worker with a successful fallback must still count as back"
+    );
+}
+
 /// A result of `action` for request `id`, in the updater's own form.
 fn line(id: &str, action: &str, outcome: &str, running: &str) -> String {
     serde_json::json!({

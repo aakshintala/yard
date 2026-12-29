@@ -66,6 +66,7 @@ fn ten_live_jobs_need_only_one_process_look() {
             }
         }
     }
+    let yard = crate::testing::yard_binary();
     let mut children = Children(Vec::new());
     let mut locks = Vec::new();
     for _ in 0..10 {
@@ -80,12 +81,23 @@ fn ten_live_jobs_need_only_one_process_look() {
             crate::ports::job_runner::live::process_start(pid).unwrap()
         ));
     }
-    let result = crate::testing::command(std::env::current_exe().unwrap())
+    // jobs() never launches yard; hand the child an existing placeholder so
+    // worker_config does not start a cargo build in the nested test process.
+    let executable = std::env::current_exe().unwrap();
+    let result = crate::testing::command(&executable)
         .args([
             "--exact",
             "worker::tests::lost_jobs::ten_live_jobs_need_only_one_process_look",
         ])
+        .env(
+            crate::testing::YARD_TEST_BINARY,
+            crate::testing::handed(&executable),
+        )
         .env(CHILD, "1")
+        .env(
+            crate::testing::YARD_TEST_BINARY,
+            crate::testing::handed(yard),
+        )
         .env(
             "YARD_BATCH_LOOK_LOCKS",
             serde_json::to_string(&locks).unwrap(),
@@ -96,14 +108,16 @@ fn ten_live_jobs_need_only_one_process_look() {
         .unwrap();
     assert!(
         result.status.success(),
-        "{}",
+        "child status: {}\nstdout:\n{}\nstderr:\n{}",
+        result.status,
+        String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
     );
     let looks = fs::read_to_string(count)
         .unwrap_or_default()
         .lines()
         .count();
-    assert!(looks <= 1, "ten live jobs started {looks} ps processes");
+    assert_eq!(looks, 1, "ten live jobs need one ps process");
 }
 
 /// An idle look must not reread logs or start a process per job. The same
@@ -179,12 +193,18 @@ fn idle_jobs_have_one_process_look_and_read_no_log_bytes() {
         "{pid} {}",
         crate::ports::job_runner::live::process_start(pid).unwrap()
     );
-    let output = crate::testing::command(std::env::current_exe().unwrap())
+    // As above, this child lists jobs but never launches the yard binary.
+    let executable = std::env::current_exe().unwrap();
+    let output = crate::testing::command(&executable)
         .args([
             "--exact",
             "worker::tests::lost_jobs::idle_jobs_have_one_process_look_and_read_no_log_bytes",
             "--nocapture",
         ])
+        .env(
+            crate::testing::YARD_TEST_BINARY,
+            crate::testing::handed(&executable),
+        )
         .env(CHILD, "1")
         .env("YARD_BATCH_LOOK_LOCK", lock)
         .env("YARD_BATCH_LOOK_COUNT", count)

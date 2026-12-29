@@ -1106,6 +1106,10 @@ impl BuildSlots {
             (Some((_, ledger)), Some(ticket)) => ledger.stops(ticket),
             _ => None,
         };
+        let left_merge = match (&self.ledger.get(), need.ticket) {
+            (Some((_, ledger)), Some(ticket)) if need.first => ledger.left_merge(ticket),
+            _ => None,
+        };
         let mut taken = self.lock();
         if taken.withdrawn.contains(key) {
             return Err(HeldBack::Stopped);
@@ -1121,7 +1125,7 @@ impl BuildSlots {
         taken.queued += 1;
         taken.refresh_started.get_or_insert_with(Instant::now);
         let now = taken.monotonic();
-        taken.arrive(key, &need, stops, now);
+        taken.arrive(key, &need, stops, left_merge, now);
         taken.waiting.insert(key.to_string(), need.clone());
         if need.fix {
             taken.fixes.insert(key.to_string(), need.clone());
@@ -1241,7 +1245,7 @@ impl BuildSlots {
                     match self.keep(key, number, &need) {
                         Ok(()) => {
                             let began = taken.turn(key).unwrap_or(now);
-                            taken.served(key, now);
+                            taken.served(key, need.first, now);
                             self.waited(key, now.saturating_sub(began));
                             break Ok(number);
                         }
@@ -1466,6 +1470,37 @@ impl BuildSlots {
 
     /// Free the build slot `key` holds and leave its job slot, for a start
     /// that failed after taking both: the job slot's own rule decides it.
+    /// Whether `key` holds a build slot.
+    pub(in crate::service) fn holds_build(&self, key: &str) -> bool {
+        self.lock().keys.contains_key(key)
+    }
+
+    /// Free the build slot of the check under `key` once `jobs` has seen it
+    /// end, with no pass waiting on it: its result stays unread, for the
+    /// ticket's next pass. The wait is the runner's own, so a failed check's
+    /// rerun and base run come first, under the same slot.
+    pub(in crate::service) fn free_ended_check(
+        &self,
+        jobs: &dyn JobRunner,
+        key: &str,
+        handle: &JobHandle,
+    ) -> Result<(), PortError> {
+        let Some(state) = jobs.wait_for(handle, Duration::ZERO)? else {
+            return Ok(());
+        };
+        // One that lost its lane token has not ended: a pass gives it a new
+        // one and it goes on, in this slot.
+        if state == JobState::Failed && jobs.needs_token(handle) {
+            return Ok(());
+        }
+        self.free_build(key);
+        // A split check whose build passed still has its tests to start.
+        if !(state == JobState::Succeeded && jobs.awaits_test(handle)) {
+            self.end_split(handle);
+        }
+        Ok(())
+    }
+
     pub(super) fn free_build(&self, key: &str) {
         let mut taken = self.lock();
         if let Some(number) = taken.numbers.remove(key) {

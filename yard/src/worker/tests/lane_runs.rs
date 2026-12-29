@@ -123,7 +123,7 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
     fs::set_permissions(&hook, mode).unwrap();
     let script = dir.join("check.sh");
-    let text = "echo \"token=$YARD_TOKEN\"\necho 'test widgets::a ... FAILED'\nexit 101\n";
+    let text = "if [ \"$YARD_TOKEN\" = yard_lane_w ]; then echo token=present; else echo token=wrong; fi\necho 'test widgets::a ... FAILED'\nexit 101\n";
     fs::write(&script, text).unwrap();
     let command = format!("sh {script:?}");
     let mut order = check_order(&worktree);
@@ -164,7 +164,8 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
     wait_until("the base run to end", || base.join("exit").exists());
     for run in [key.to_string(), format!("{key}-base")] {
         let log = fs::read_to_string(worker.config.state.join(run).join("stdout")).unwrap();
-        assert!(log.contains("token=yard_lane_w"), "{log}");
+        assert!(log.contains("token=present"), "{log}");
+        assert!(!log.contains("yard_lane_w"), "{log}");
         let order = fs::read_to_string(worker.config.state.join(key).join("order.json")).unwrap();
         assert!(!order.contains("yard_lane_w"), "{order}");
     }
