@@ -69,7 +69,17 @@ fn build_refresh_conflict_is_repaired_before_the_build() {
         },
     );
 
-    world.run(ticket);
+    // The repair reports a branch-owned unfinished test, but commits the merge
+    // successfully so the build can finish it. The brief test covers when a
+    // real repair is allowed to make that report.
+    world.jobs.script_text(
+        JobKind::Fix,
+        JobState::Succeeded,
+        JobOutput::None,
+        "unfinished branch test widget_holds_three failed before the merge",
+    );
+    let report = world.run(ticket);
+    assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
     let events = world.store.events(ticket).unwrap();
     let repair = events
         .iter()
