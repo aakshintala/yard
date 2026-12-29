@@ -1,6 +1,8 @@
 //! One entry of a channel's list: the thread's starter, its root, the line of replies, and the
 //! foot the dwell watches (t-833), with the day line and the times they use.
 
+use std::collections::HashSet;
+
 use rune::{Cursor, El, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, TextRole};
 
@@ -10,6 +12,7 @@ use crate::client::nav::Nav;
 use crate::client::thread::Post;
 use crate::client::topics::Row;
 use crate::ui::post_actions::At;
+use crate::ui::thread::tick::{On, Tick};
 use crate::ui::{Fit as _, State, about};
 
 /// "2 Dec", the day of `at` in the device's zone.
@@ -163,8 +166,9 @@ pub(super) fn entry(
     k: &Kit,
     phone: bool,
     thumbs: bool,
+    open: &HashSet<u64>,
 ) -> El {
-    entry_with(r, whole, origin, nav, k, phone, thumbs, None)
+    entry_with(r, whole, origin, nav, k, phone, thumbs, open, None)
 }
 
 /// "Show more" on a cut root reads the thread and draws its whole root, with "Show less" at its
@@ -240,7 +244,7 @@ fn cut_for_drawing(src: &str) -> String {
     format!("{}…", src[..end].trim_end())
 }
 
-/// [`entry`] with the root drawn as `root` when given. Otherwise both the supplied excerpt and
+/// [`entry`] with the root drawn as `root` when given, with whether its tick is in it. Otherwise both the supplied excerpt and
 /// the loaded root use the thread's Markdown renderer; only the drawn excerpt is shortened.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn entry_with(
@@ -251,7 +255,8 @@ pub(super) fn entry_with(
     k: &Kit,
     phone: bool,
     thumbs: bool,
-    root: Option<El>,
+    open: &HashSet<u64>,
+    root: Option<(El, bool)>,
 ) -> El {
     let from = r.text_sender().to_owned();
     let mut head = row().gap(8.0).center_y().child(
@@ -292,25 +297,41 @@ pub(super) fn entry_with(
         root: false,
         direct: false,
     };
+    // The owner's root carries its tick; a stand-up's entry has none, and neither does one a
+    // server gave no pick-ups for.
+    let tick = r
+        .root_picked_up
+        .as_deref()
+        .filter(|_| r.from.as_deref() == Some("owner") && r.standup.is_none())
+        .map(|picked| Tick::new(On::Channel, r.id, picked, r.root_picked_up_by_all));
+    let image = crate::ui::image::has_tile(&r.root_files);
     let draw = match thumbs {
         true => crate::ui::image::thumb::on_entry,
         false => crate::ui::image::on_post,
     };
     let files = draw(origin, at, &r.root_files, k);
     let opened = whole.and_then(Option::as_ref);
-    let root = root.unwrap_or_else(|| match opened {
+    let (root, ticked) = root.unwrap_or_else(|| match opened {
         // The whole root is the post as the thread draws it: Markdown, with its links.
-        Some(p) => super::direct::markdown(p, at, nav, k),
+        Some(p) => super::direct::markdown(p, tick.as_ref(), image, at, nav, k),
         None => {
             let excerpt = if r.root_more {
                 cut_for_drawing(&r.root_text)
             } else {
                 r.root_text.clone()
             };
-            super::direct::markdown_text(&excerpt, None, at, nav, k)
+            // A cut excerpt's tick follows its "…", above any image.
+            let below = image && !r.root_more;
+            super::direct::markdown_text(&excerpt, None, tick.as_ref(), below, at, r.root_more, nav, k)
         }
     });
-    let root_is_foot = alone && !r.root_more && !r.root_edited && files.is_none();
+    // A tick with no word to follow is the entry's lowest part, under its files; after a cut
+    // text's "…" it stands right under that text, above "Show more" and the files.
+    let own = tick.as_ref().filter(|_| !ticked);
+    let cut = r.root_more && opened.is_none();
+    let (after_cut, own) = if cut { (own, None) } else { (None, own) };
+    let lone = alone && own.is_none();
+    let root_is_foot = lone && !r.root_more && !r.root_edited && files.is_none();
     let mut body = col()
         .grow(1.0)
         .min_w(0.0)
@@ -323,11 +344,12 @@ pub(super) fn entry_with(
                     about::link(format!("about-{}", r.id), ticket, words, false, k, phone)
                 }),
         )
-        .child(if root_is_foot { foot(root) } else { root });
+        .child(if root_is_foot { foot(root) } else { root })
+        .children(after_cut.map(|tick| tick.own_line(k)));
     if r.root_edited {
         let mark = crate::ui::thread::history::mark(r.id, r.id, k, phone);
         // Under the text, so it is the foot of an entry that draws nothing lower.
-        let lowest = alone && !r.root_more && files.is_none();
+        let lowest = lone && !r.root_more && files.is_none();
         body = body.child(if lowest { foot(mark) } else { mark });
     }
     if r.root_more {
@@ -341,14 +363,18 @@ pub(super) fn entry_with(
         .build(k)
         .key(format!("more-{}", r.id))
         .expanded(opened.is_some());
-        body = body.child(row().child(if alone { foot(more) } else { more }));
+        body = body.child(row().child(if lone { foot(more) } else { more }));
     }
     if let Some(files) = files {
-        body = body.child(if alone && !r.root_more {
+        body = body.child(if lone && !r.root_more {
             foot(files)
         } else {
             files
         });
+    }
+    if let Some(tick) = own {
+        let line = tick.own_line(k);
+        body = body.child(if alone { foot(line) } else { line });
     }
     let at = At {
         thread: r.id,
@@ -360,6 +386,7 @@ pub(super) fn entry_with(
     if let Some(chips) = crate::ui::post_actions::chips(at, &r.reactions, k) {
         body = body.child(chips);
     }
+    body = body.children(tick.and_then(|t| t.said(open, k)));
     if let Some(line) = replies(r, nav, k, phone) {
         body = body.child(line);
     }
@@ -442,6 +469,238 @@ mod tests {
         thread["posts"][0]["text"] = whole.into();
         fake.serve("/api/topics/500", thread.to_string());
         opened(&fake, PHONE, "channel-eval")
+    }
+
+    #[test]
+    fn owners_channel_root_shows_sent_tick() {
+        let fake = Arc::new(Fake::console());
+        let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+            .unwrap()["topics"][0].clone();
+        row["id"] = 500.into();
+        row["from"] = "owner".into();
+        row["root_text"] = "A short owner post".into();
+        row["root_more"] = false.into();
+        row["root_files"] = json!([]);
+        row["root_picked_up"] = json!([]);
+        row["root_picked_up_by_all"] = false.into();
+        let body = json!({ "topics": [row] }).to_string();
+        fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        let rt = opened(&fake, PHONE, "channel-eval");
+        assert!(element(&rt, "entry-500").is_some(), "the owner post is displayed");
+        assert!(crate::ui_tests::on_screen(&rt).iter().any(|e|
+            e.accessible_name.as_deref() == Some("Sent")),
+            "the displayed owner root must carry a tick labelled Sent");
+    }
+
+    type Change<'a> = &'a dyn Fn(&mut Value);
+
+    /// The eval channel's read of these rows: each the fixture's first row, as an owner's short
+    /// post with no pick-up, then changed by its function.
+    fn serve_rows(fake: &Fake, rows: &[(u64, Change)]) {
+        let rows: Vec<Value> = rows
+            .iter()
+            .map(|(id, change)| {
+                let mut row: Value =
+                    serde_json::from_str::<Value>(crate::fixtures::topics::THREADS).unwrap()
+                        ["topics"][0]
+                        .clone();
+                row["id"] = (*id).into();
+                row["from"] = "owner".into();
+                row["root_text"] = "A short owner post".into();
+                row["root_more"] = false.into();
+                row["root_files"] = json!([]);
+                row["root_picked_up"] = json!([]);
+                row["root_picked_up_by_all"] = false.into();
+                change(&mut row);
+                row
+            })
+            .collect();
+        let body = json!({ "topics": rows }).to_string();
+        fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+    }
+
+    fn picked(row: &mut Value) {
+        row["root_picked_up"] = json!([{"role": "design", "at": OPENED}]);
+        row["root_picked_up_by_all"] = true.into();
+    }
+
+    fn label_of(rt: &Runtime<State>, key: &str) -> Option<String> {
+        crate::ui_tests::on_screen(rt)
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .and_then(|e| e.label)
+    }
+
+    /// The colour the drawing gives the tick's ink.
+    fn ink(rt: &mut Runtime<State>, key: &str) -> String {
+        let drawing = crate::ui_tests::drawing(rt);
+        let at = format!("{key} ");
+        let line = drawing.lines().find(|l| l.starts_with(&at)).unwrap_or_default();
+        let ink = line.split_whitespace().find(|w| w.starts_with("ink="));
+        ink.unwrap_or_else(|| panic!("no ink for {key} in {drawing}"))
+            .to_owned()
+    }
+
+    /// Whether the tick `key` stands inside the text of `body`, or below it.
+    fn inside(rt: &Runtime<State>, key: &str, body: &str) -> bool {
+        let tick = element(rt, key).unwrap().rect;
+        let body = element(rt, body).unwrap().rect;
+        tick[1] + tick[3] <= body[1] + body[3] + 0.5
+    }
+
+    #[test]
+    fn a_channel_entry_of_the_owners_shows_grey_then_blue_and_no_other_entry_has_a_tick() {
+        let fake = Arc::new(Fake::console());
+        serve_rows(
+            &fake,
+            &[
+                (801, &|_| {}),
+                (802, &picked),
+                (803, &|row| row["from"] = "flywheel".into()),
+                // A server without the fields.
+                (804, &|row| {
+                    let row = row.as_object_mut().unwrap();
+                    row.remove("root_picked_up");
+                    row.remove("root_picked_up_by_all");
+                }),
+                (805, &|row| row["standup"] = json!({"post": 806})),
+            ],
+        );
+        let mut rt = opened(&fake, MAC, "channel-eval");
+        assert_eq!(label_of(&rt, "tick-801").as_deref(), Some("Sent"));
+        assert_eq!(
+            label_of(&rt, "tick-802"),
+            Some(format!("Picked up by Design, {}", super::hm(OPENED)))
+        );
+        assert!(inside(&rt, "tick-801", "body-801"));
+        assert_ne!(ink(&mut rt, "tick-801"), ink(&mut rt, "tick-802"));
+        for id in [803, 804, 805] {
+            assert!(element(&rt, &format!("entry-{id}")).is_some(), "{id}");
+            assert!(element(&rt, &format!("tick-{id}")).is_none(), "{id}");
+        }
+    }
+
+    #[test]
+    fn an_entrys_tick_follows_a_code_block_and_an_image_on_a_line_of_its_own() {
+        let image: Value = serde_json::from_str::<Value>(include_str!(
+            "../../../../yard/console/fixtures/direct/coordinator.json"
+        ))
+        .unwrap()["topics"][0]["root_files"]
+            .clone();
+        let fake = Arc::new(Fake::console());
+        serve_rows(
+            &fake,
+            &[
+                (801, &|row| {
+                    row["root_text"] = "Run this:\n\n```\ncargo test\n```".into()
+                }),
+                (802, &|row| row["root_files"] = image.clone()),
+                // Cut inside a code block.
+                (803, &|row| {
+                    row["root_text"] = "Run this:\n\n```\ncargo test".into();
+                    row["root_more"] = true.into();
+                    row["root_files"] = image.clone();
+                }),
+            ],
+        );
+        let rt = opened(&fake, MAC, "channel-eval");
+        assert!(!inside(&rt, "tick-801", "body-801"));
+        assert!(!inside(&rt, "tick-802", "body-802"));
+        let file = format!("file-{}", image[0]["id"]);
+        let file = element(&rt, &file).unwrap().rect;
+        assert!(element(&rt, "tick-802").unwrap().rect[1] >= file[1] + file[3]);
+        // The cut text's tick stands under its block, above "Show more" and the image.
+        assert!(!inside(&rt, "tick-803", "body-803"));
+        let tick = element(&rt, "tick-803").unwrap().rect;
+        let more = element(&rt, "more-803").unwrap().rect;
+        assert!(tick[1] + tick[3] <= more[1] + 0.5, "{tick:?} {more:?}");
+    }
+
+    #[test]
+    fn a_cut_entrys_tick_follows_the_cut_text_and_then_the_whole_text() {
+        let image: Value = serde_json::from_str::<Value>(include_str!(
+            "../../../../yard/console/fixtures/direct/coordinator.json"
+        ))
+        .unwrap()["topics"][0]["root_files"]
+            .clone();
+        for files in [Value::Null, image] {
+            let fake = Arc::new(Fake::console());
+            serve_rows(
+                &fake,
+                &[(801, &|row| {
+                    row["root_text"] = "The start".into();
+                    row["root_more"] = true.into();
+                    if !files.is_null() {
+                        row["root_files"] = files.clone();
+                    }
+                })],
+            );
+            let mut thread: Value =
+                serde_json::from_str(crate::fixtures::thread::THREADS[0].1).unwrap();
+            thread["id"] = 801.into();
+            thread["posts"][0]["id"] = 801.into();
+            thread["posts"][0]["text"] = "The start\n\nand a second paragraph".into();
+            fake.serve("/api/topics/801", thread.to_string());
+            let mut rt = opened(&fake, PHONE, "channel-eval");
+            assert!(texts(&rt).iter().any(|w| w.starts_with("The…")), "{:?}", texts(&rt));
+            assert!(inside(&rt, "tick-801", "body-801"));
+            // How far down its body the tick stands.
+            let down = |rt: &Runtime<State>| {
+                element(rt, "tick-801").unwrap().rect[1] - element(rt, "body-801").unwrap().rect[1]
+            };
+            let cut = down(&rt);
+            rt.click("more-801");
+            until(&mut rt, |st| {
+                st.screens.iter().any(|(_, s)| {
+                    matches!(s, Screen::Channel(c) if c.whole.get(&801).is_some_and(Option::is_some))
+                })
+            });
+            rt.frame(1.0 / 60.0);
+            if files.is_null() {
+                // The tick ends the second paragraph.
+                assert!(inside(&rt, "tick-801", "body-801"));
+                assert!(down(&rt) > cut);
+            } else {
+                // The whole text ends above the image, and the tick follows the image.
+                assert!(!inside(&rt, "tick-801", "body-801"));
+                let file = format!("file-{}", files[0]["id"]);
+                let file = element(&rt, &file).unwrap().rect;
+                assert!(element(&rt, "tick-801").unwrap().rect[1] >= file[1] + file[3]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_list_refresh_turns_an_entrys_tick_blue_and_a_long_press_shows_its_words() {
+        use rune::TouchPhase;
+        let fake = Arc::new(Fake::console());
+        serve_rows(&fake, &[(801, &|_| {})]);
+        let mut rt = opened(&fake, PHONE, "channel-eval");
+        let grey = ink(&mut rt, "tick-801");
+        serve_rows(&fake, &[(801, &picked)]);
+        rt.update(|st, _| {
+            crate::ui::channel::tick(st);
+        });
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| {
+                matches!(s, Screen::Channel(c)
+                    if c.rows.iter().any(|r| r.root_picked_up_by_all))
+            })
+        });
+        rt.frame(1.0 / 60.0);
+        assert_ne!(ink(&mut rt, "tick-801"), grey);
+        let [x, y, w, h] = element(&rt, "tick-801").unwrap().rect;
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        rt.touch(1, TouchPhase::Started, x, y, 0.0);
+        for _ in 0..45 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.touch(1, TouchPhase::Ended, x, y, 0.75);
+        rt.frame(1.0 / 60.0);
+        let words = texts(&rt);
+        let said = format!("Picked up by Design, {}", super::hm(OPENED));
+        assert!(words.contains(&said), "{words:?}");
+        assert!(!words.contains(&"Copy text".to_owned()), "{words:?}");
     }
 
     #[test]

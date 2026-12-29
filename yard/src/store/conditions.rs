@@ -162,6 +162,7 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
         "churn" => "goes round without moving on".to_string(),
         "build-blockage" => "build slots held for two hours".to_string(),
         "idle" => "lanes free while tickets wait".to_string(),
+        "merge-stall" => "no merge for 30 minutes".to_string(),
         "yardd" => format!("yardd is over its {} limit", yardd_figure(what)),
         _ => format!("open {minutes} minutes"),
     };
@@ -187,6 +188,9 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
                  {tickets} tickets wait on it."
             ),
         },
+        "merge-stall" => {
+            format!("{what} has a ticket ready to merge and has merged nothing for 30 minutes.")
+        }
         "main" => format!(
             "Main of {what} has been red for {minutes} minutes; {tickets} tickets wait on it."
         ),
@@ -276,6 +280,7 @@ fn clearing_note(name: &str, minutes: i64) -> String {
         "fit" => format!("A host fits the {what} step again: the wait"),
         "stall" => format!("{what} has an event again, or is stopped or closed: the stall"),
         "churn" => format!("{what} moved on: the churn"),
+        "merge-stall" => format!("{what} merged, or has nothing ready to merge: the merge stall"),
         "yardd" => format!(
             "yardd's {} use is within its limit again: the breach",
             yardd_figure(what)

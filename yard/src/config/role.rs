@@ -513,7 +513,7 @@ impl Role {
     }
 
     /// Why the role's budgets or charter do not hold, if they do not.
-    pub(super) fn check(&self, name: &str) -> Result<(), String> {
+    pub(super) fn check(&self, name: &str, role_part: bool) -> Result<(), String> {
         if self.effort_set {
             return Err(format!(
                 "[roles.{name}] effort is no longer a role key: put it on the entries of \
@@ -676,7 +676,13 @@ impl Role {
             ));
         }
         if let Some(path) = &self.charter {
-            let size = authority::charter_size(name, path)?;
+            let size = if role_part {
+                std::fs::read_to_string(path)
+                    .map_err(|error| format!("[roles.{name}] charter {}: {error}", path.display()))?
+                    .len() as u64
+            } else {
+                authority::charter_size(name, path)?
+            };
             if size + CHARTER_WRAP_BYTES as u64 > self.charter_max_bytes as u64 {
                 return Err(format!(
                     "[roles.{name}] charter {} is {size} bytes, and with the \

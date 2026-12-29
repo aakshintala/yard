@@ -534,7 +534,7 @@ pub struct Workers {
     started: i64,
     /// Held by a registration from the check that no worker is connected to
     /// its connection's insertion, and by `yard host forget` throughout.
-    registration: Mutex<()>,
+    registration: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Whether `[tools]` is set: a host that keeps tools launches nothing
     /// until it holds a version.
     pinning: AtomicBool,
@@ -584,7 +584,7 @@ impl Default for Workers {
             connected: Condvar::new(),
             acked: Mutex::default(),
             started: now_ms(),
-            registration: Mutex::new(()),
+            registration: Mutex::default(),
             addrs: Mutex::default(),
             up: Mutex::default(),
             sent: Mutex::default(),
@@ -745,10 +745,12 @@ impl Workers {
     /// whichever takes it first finishes before the other starts, so a forget
     /// never acts on a host whose worker is registering, and a registration
     /// never reads a host's tickets half-forgotten.
-    pub(crate) fn registering(&self) -> MutexGuard<'_, ()> {
-        self.registration
+    pub(crate) fn registering(&self, host: &str) -> Arc<Mutex<()>> {
+        let mut locks = self
+            .registration
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner);
+        locks.entry(host.to_owned()).or_default().clone()
     }
 
     /// When this run of yardd started, in ms since the epoch.
@@ -1081,6 +1083,10 @@ impl<R: JobRunner> ReviewRouter<'_, R> {
 }
 
 impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
+    fn await_stop(&self, ticket: crate::types::TicketId) {
+        self.lanes.await_stop(ticket);
+    }
+
     /// Whether a model job ends through `yard job end` is the lane runner's
     /// to say: the conductor's no-result retry for a build depends on it,
     /// and the trait's default would turn it off for every pass.

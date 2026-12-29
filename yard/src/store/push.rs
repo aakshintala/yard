@@ -1,6 +1,7 @@
 //! The devices notifications go to and the owner's switches
 //! (docs/design/console-api.md, Amendment 2026-12-05 (9)). The key pair that
 //! signs the sends is a file ([`crate::push::PushKey`]), never a row.
+//! Also holds the sender's durable progress and per-device delivery obligations.
 
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -92,6 +93,26 @@ fn device(row: &rusqlite::Row<'_>) -> rusqlite::Result<PushDevice> {
 }
 
 impl Store {
+    /// The last committed notification cursor and outstanding deliveries.
+    pub(crate) fn push_delivery(&self) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT state FROM push_delivery WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    }
+
+    /// Commit progress and all device obligations together, before sending.
+    pub(crate) fn save_push_delivery(&self, state: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO push_delivery (id, state) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET state = excluded.state",
+            [state],
+        )?;
+        Ok(())
+    }
+
     /// Store a device made under `bound_to`, or relabel and rekey the one
     /// with this endpoint. Returns its id.
     #[cfg(test)]
@@ -146,6 +167,36 @@ impl Store {
         )?;
         self.audit_push(by, PUSH_SUBSCRIBED, json!({ "device": id, "label": label }))?;
         Ok(id)
+    }
+
+    /// Associate a registration with the passkey of its latest session.
+    /// The caller holds the same transaction as the subscription write.
+    pub fn bind_push_device(&self, id: i64, credential: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE push_subscriptions SET credential = ?2 WHERE id = ?1",
+            params![id, credential],
+        )?;
+        Ok(())
+    }
+
+    /// End registrations of a revoked passkey and legacy registrations whose
+    /// passkey is unknown, recording the normal removal event for each.
+    pub(super) fn remove_push_devices_for_credential(
+        &self,
+        credential: i64,
+        by: &str,
+    ) -> Result<(), StoreError> {
+        let ids = {
+            let mut statement = self.conn.prepare(
+                "SELECT id FROM push_subscriptions WHERE credential = ?1 OR credential IS NULL ORDER BY id",
+            )?;
+            let rows = statement.query_map([credential], |row| row.get::<_, i64>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for id in ids {
+            self.remove_push_device(id, by, "passkey revoked")?;
+        }
+        Ok(())
     }
 
     /// Remove device `id`; false when no device has it.

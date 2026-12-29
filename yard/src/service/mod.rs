@@ -31,6 +31,7 @@ pub mod owner;
 pub(crate) mod pass;
 pub mod quick_check;
 pub(crate) mod reload;
+mod requests;
 pub(crate) mod roles_d;
 pub mod server;
 pub(crate) mod slot;
@@ -125,6 +126,7 @@ pub struct Shared {
     pub(crate) sizes: slot::SlotSizes,
     /// `yard wait` requests being answered now.
     pub waits: AtomicUsize,
+    requests: requests::Requests,
     /// The console's heavy reads being answered now.
     heavy: console::heavy::Reads,
     /// What the console answers at once, counted.
@@ -501,6 +503,7 @@ impl Shared {
             workers: Arc::new(Workers::default()),
             sizes: slot::SlotSizes::default(),
             waits: AtomicUsize::new(0),
+            requests: requests::Requests::default(),
             heavy: console::heavy::Reads::default(),
             places: console::places::Places::default(),
             tokens: TokenCache::default(),
@@ -878,6 +881,14 @@ pub trait Lanes: Send + Sync {
         _poll: bool,
         _shared: &Shared,
     ) -> Result<(), ConductorError> {
+        Ok(())
+    }
+
+    /// Free the build slot of each check that has ended with no pass of its
+    /// ticket running to read it (contracts.md, the merge step). Lanes that
+    /// start no job of their own have none. Called by the dispatcher's tick,
+    /// so no pass starts meanwhile.
+    fn free_ended_checks(&self, _shared: &Shared) -> Result<(), ServiceError> {
         Ok(())
     }
 
