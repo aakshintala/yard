@@ -5,20 +5,20 @@
 //! screen, at its own place in time (D-998-1). A thread split out of it stays an entry with its
 //! fold, at its root's `at` (D-844-1).
 
-use rune::{El, Tx, col, el, row, text};
+use rune::{El, col, el, row, text};
 use rune_kit::markdown::MissingImage;
 use rune_kit::{Kit, Markdown};
 
 use super::entry::{entry_with, marked_sign};
-use super::{Channel, find, hm, home, keep, mark_of};
+use super::{Channel, find, hm, home, mark_of};
 use crate::client::nav::Nav;
 use crate::client::thread::{self, Post};
 use crate::client::topics::{DmThread, Page, Row};
 use crate::client::{Fetch, ReadError};
 use crate::ui::about;
-use crate::ui::attach::Target;
 use crate::ui::post_actions::{self, At};
-use crate::ui::{Fit as _, Screen, State, links};
+use crate::ui::thread::tick::{self, On, Tick};
+use crate::ui::{Fit as _, State, links};
 
 /// What a read of the standing topic found: its top-level posts after the root.
 pub(super) struct Standing {
@@ -40,12 +40,20 @@ pub(super) fn read(fetch: &dyn Fetch, origin: &str, page: &Page) -> Option<Stand
     Some(Standing { posts })
 }
 
-/// The message `id` was laid out at `rect`.
-fn laid(st: &mut State, id: u64, rect: [f32; 4]) {
+/// The message `id` was laid out at `rect`; `newest` when it is the conversation's last.
+fn laid(st: &mut State, id: u64, rect: [f32; 4], newest: bool, entry: bool) {
     if let Some(c) = find(st) {
-        c.foot = Some((id, rect));
+        // A message with a thread is placed by its entry.
+        if !entry {
+            c.rects.insert(id, rect);
+        }
+        if newest {
+            c.foot = Some((id, rect));
+        }
     }
-    check(st);
+    if newest {
+        check(st);
+    }
 }
 
 /// Whether the conversation's newest message, as last laid out, has its foot within the list's
@@ -61,7 +69,13 @@ pub(crate) fn check(st: &mut State) {
     let Some(c) = find(st) else {
         return;
     };
-    if at_foot(c) && c.messages.last().map(|p| p.id) == c.foot.map(|(id, _)| id) {
+    // A kept page is drawn once before it is put where it was left.
+    let newest = c.messages.last().map(|p| p.id);
+    if c.restore.is_none()
+        && at_foot(c)
+        && newest == c.foot.map(|(id, _)| id)
+        && newest.is_some_and(|id| c.near.contains(&id))
+    {
         mark(st);
     }
 }
@@ -140,11 +154,16 @@ fn mark(st: &mut State) {
     }
     c.marking = true;
     let (place, origin) = (c.place.clone(), c.origin.clone());
+    let version = st.last.recent_unread_version(&origin, id);
+    let from = origin.clone();
     let started = crate::ui::run(
         st,
-        move |fetch| thread::seen(fetch, &origin, id, post, 0),
+        move |fetch| thread::seen(fetch, &from, id, post, 0),
         move |st, answer, _| {
             let ok = answer.is_ok();
+            if ok && st.last.recent_unread_version(&origin, id) == version {
+                crate::ui::recent::written(st, &origin, id, Some((post, false)));
+            }
             if let Some(c) = find(st).filter(|c| c.place == place) {
                 c.marking = false;
                 if ok {
@@ -234,6 +253,8 @@ fn as_row(p: &Post, t: &DmThread) -> Row {
         standup: None,
         ticket: p.ticket.clone(),
         ticket_title: p.ticket_title.clone(),
+        root_picked_up: Some(p.picked_up.clone()),
+        root_picked_up_by_all: p.picked_up_by_all,
     }
 }
 
@@ -255,14 +276,10 @@ pub(super) fn message(
     let out = match fold {
         Some(t) => {
             // The entry keeps the message's Markdown and links, as the message alone has them.
-            let at = At {
-                thread: standing,
-                post: p.id,
-                entry: false,
-                root: false,
-                direct: true,
-            };
-            let root = markdown(p, at, nav, k);
+            let at = at_of(p, standing);
+            let tick = Tick::of(On::Channel, p);
+            let image = crate::ui::image::has_tile(&p.files);
+            let root = markdown(p, tick.as_ref(), image, at, nav, k);
             el().w_full().child(entry_with(
                 &as_row(p, t),
                 None,
@@ -271,23 +288,36 @@ pub(super) fn message(
                 k,
                 phone,
                 false,
+                &c.ticks,
                 Some(root),
             ))
         }
         None => {
             let marked = c.unread_marks.contains(&p.id);
-            alone(p, marked, standing, origin, nav, k, phone)
+            alone(p, marked, standing, c, k, phone)
         }
     };
-    if !newest {
+    let entry = fold.is_some();
+    if entry && !newest {
         return out;
     }
-    // Nothing drawn depends on the tell, so a scroll commits no new view for it.
+    // Nothing drawn depends on where it is or on the tell, so a scroll commits no new view.
     let id = p.id;
     out.on_layout_tx(move |st: &mut State, rect, tx| {
-        laid(st, id, rect);
+        laid(st, id, rect, newest, entry);
         tx.live_only();
     })
+}
+
+/// Where message `p` of standing topic `standing` stands.
+fn at_of(p: &Post, standing: u64) -> At {
+    At {
+        thread: standing,
+        post: p.id,
+        entry: false,
+        root: false,
+        direct: true,
+    }
 }
 
 /// A message with no thread; `marked` when it holds the owner's unread mark.
@@ -295,18 +325,15 @@ fn alone(
     p: &Post,
     marked: bool,
     standing: u64,
-    origin: &str,
-    nav: Option<&Nav>,
+    c: &Channel,
     k: &Kit,
     phone: bool,
 ) -> El {
-    let at = At {
-        thread: standing,
-        post: p.id,
-        entry: false,
-        root: false,
-        direct: true,
-    };
+    let (origin, nav) = (c.origin.as_str(), c.nav.as_ref());
+    let tick = Tick::of(On::Channel, p);
+    let image = crate::ui::image::has_tile(&p.files);
+    let (said, ticked) = markdown(p, tick.as_ref(), image, at_of(p, standing), nav, k);
+    let at = at_of(p, standing);
     let head = row()
         .gap(8.0)
         .center_y()
@@ -329,21 +356,24 @@ fn alone(
                     about::link(format!("about-{}", p.id), ticket, words, false, k, phone)
                 }),
         )
-        .child(markdown(p, at, nav, k));
+        .child(said);
     if p.edited {
         body = body.child(crate::ui::thread::history::mark(p.id, p.id, k, phone));
     }
     if let Some(files) = crate::ui::image::on_post(origin, at, &p.files, k) {
         body = body.child(files);
     }
+    if let Some(tick) = tick.as_ref().filter(|_| !ticked) {
+        body = body.child(tick.own_line(k));
+    }
     if let Some(chips) = post_actions::chips(at, &p.reactions, k) {
         body = body.child(chips);
     }
+    body = body.children(tick.and_then(|t| t.said(&c.ticks, k)));
     if marked {
         body = body.child(marked_sign(p.id, k));
     }
-    let id = p.id;
-    let mut out = row()
+    let out = row()
         .key(format!("message-{}", p.id))
         .w_full()
         .px(16.0)
@@ -356,74 +386,60 @@ fn alone(
             28.0,
         ))
         .child(body);
-    if marked {
-        // Where the new-replies button steps to.
-        out = out.on_layout(move |st: &mut State, rect: [f32; 4]| {
-            if let Some(c) = find(st) {
-                c.rects.insert(id, rect);
-            }
-        });
-    }
     let label = format!("{}, {}", home::name(&p.sender), hm(p.at));
     post_actions::wrap(at, label, out, k)
 }
 
-/// Quote on selected text of a message: `quote` goes after what the role's box holds, with an
-/// empty line between and the caret after it, and the box takes focus. The box replies in the
-/// standing topic and carries no `reply_to`.
-pub(in crate::ui) fn add_quote(st: &mut State, quote: &str, tx: &mut Tx) {
-    let Some(c) = find(st) else {
-        return;
-    };
-    let text = c.draft.text();
-    let tail = text.len() - text.trim_end_matches('\n').len();
-    if !text.is_empty() {
-        let gap = "\n".repeat(2usize.saturating_sub(tail));
-        c.draft.append(&gap);
-    }
-    c.draft.append(quote);
-    keep(st);
-    // On the iPhone the box is a line standing for the field until it is the focused one.
-    if st.device.phone && matches!(st.top(), Screen::Channel(_)) {
-        st.boxed = Some(Target::NewThread);
-    }
-    tx.focus("compose-text", true);
-}
-
-/// A post's text as the thread draws it: Markdown, with each reference a link to its thing.
-pub(super) fn markdown(p: &Post, at: At, nav: Option<&Nav>, k: &Kit) -> El {
-    markdown_text(&p.text, p.repo.as_deref(), at, nav, k)
-}
-
-/// Draw the text of a post, including a channel's locally shortened root.
-pub(super) fn markdown_text(
-    body: &str,
-    repo: Option<&str>,
+/// A post's text as the thread draws it: Markdown, with each reference a link to its thing, and
+/// `tick` after its last word; and whether the tick went there ([`tick::drawn`]).
+pub(super) fn markdown(
+    p: &Post,
+    tick: Option<&Tick>,
+    image: bool,
     at: At,
     nav: Option<&Nav>,
     k: &Kit,
-) -> El {
+) -> (El, bool) {
+    markdown_text(&p.text, p.repo.as_deref(), tick, image, at, false, nav, k)
+}
+
+/// Draw the text of a post, including a channel's locally shortened root.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn markdown_text(
+    body: &str,
+    repo: Option<&str>,
+    tick: Option<&Tick>,
+    image: bool,
+    at: At,
+    cut: bool,
+    nav: Option<&Nav>,
+    k: &Kit,
+) -> (El, bool) {
     let shown = links::link(body, &links::Known::of(nav, None, repo));
-    el().key(format!("body-{}", at.post))
+    let doc = crate::ui::code::Doc::new(format!(
+        "at-{}-{}-{}-{}",
+        at.thread, at.post, at.entry, at.direct
+    ));
+    let doc = if cut { doc.cut_post(at) } else { doc };
+    let (drawn, ticked) = tick::drawn(shown, tick, image, doc, k, |shown| {
+        Markdown::new(shown)
+            .scroll_wide(true)
+            .html_as_text(true)
+            .wrap_anywhere(true)
+            .missing_image(MissingImage::AltText)
+            .selectable(!post_actions::phone() || at.entry)
+            .on_link_tx(links::press)
+    });
+    let drawn = crate::ui::theme::select_tree(drawn, k);
+    let out = el()
+        .key(format!("body-{}", at.post))
         .w_full()
         .min_w(0.0)
         .on_selection_change(post_actions::selected(at))
-        .child(crate::ui::theme::select_tree(
-            crate::ui::tables::build(
-                Markdown::new(&shown)
-                    .scroll_wide(true)
-                    .html_as_text(true)
-                    .wrap_anywhere(true)
-                    .missing_image(MissingImage::AltText)
-                    .selectable(!post_actions::phone())
-                    .on_link_tx(links::press),
-                &shown,
-                k,
-            ),
-            k,
-        ))
+        .child(drawn);
+    (out, ticked)
 }
 
 #[cfg(test)]
 #[path = "direct_tests.rs"]
-mod tests;
+pub(in crate::ui::channel) mod tests;

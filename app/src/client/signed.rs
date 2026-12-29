@@ -6,7 +6,7 @@
 use serde_json::Value;
 
 use super::auth;
-use super::picture::{WriteError, Written, read_reply, write_with};
+use super::picture::{WriteError, Written, read_reply};
 use super::{Answer, Fetch, Method, NoAnswer};
 use crate::platform::Passkey;
 
@@ -31,15 +31,35 @@ pub(crate) fn write(
     path: &str,
     body: &[u8],
 ) -> Result<Written, WriteError> {
-    let (name, value) =
-        auth::one_use(fetch, passkey, origin, path, &String::from_utf8_lossy(body))?;
-    write_with(
-        fetch,
-        Method::Json,
-        &format!("{origin}{path}"),
-        body,
-        &[(name, &value)],
-    )
+    write_answer(fetch, passkey, origin, path, body).and_then(read_reply)
+}
+
+/// Send a signed write with fresh challenges after explicit update refusals, leaving
+/// endpoint-specific replies (such as a request to confirm) for the caller to interpret.
+pub(super) fn write_answer(
+    fetch: &dyn Fetch,
+    passkey: &dyn Passkey,
+    origin: &str,
+    path: &str,
+    body: &[u8],
+) -> Result<Answer, WriteError> {
+    let mut attempt = 0;
+    loop {
+        let (name, value) =
+            auth::one_use(fetch, passkey, origin, path, &String::from_utf8_lossy(body))?;
+        let answer = fetch
+            .send_with(
+                Method::Json,
+                &format!("{origin}{path}"),
+                body,
+                &[(name, &value)],
+            )
+            .map_err(|NoAnswer| WriteError::NoAnswer)?;
+        if !super::updating::refused(&answer) || !fetch.wait_updating(attempt) {
+            return Ok(answer);
+        }
+        attempt = attempt.saturating_add(1);
+    }
 }
 
 /// As [`write`] for a write that is signed only sometimes (an answer, when its question holds a

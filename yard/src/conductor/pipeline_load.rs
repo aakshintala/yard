@@ -434,7 +434,14 @@ fn pipeline(
 fn keys_of(kind: &str) -> &'static [&'static str] {
     match kind {
         "job" => &[
-            "type", "brief", "models", "form", "session", "limit", "when",
+            "type",
+            "brief",
+            "models",
+            "form",
+            "session",
+            "limit",
+            "when",
+            "compact_window_tokens",
         ],
         "review" => &["type", "kind", "brief", "limit", "when"],
         "command" => &["type", "run", "timeout_secs", "receipt", "session", "limit"],
@@ -555,6 +562,20 @@ fn node(
         }
     };
     let mut node = Node::new(name, kind, &[]);
+    if let Some(value) = table.remove("compact_window_tokens") {
+        match value {
+            toml::Value::Integer(window)
+                if matches!(kind, NodeType::Job(_))
+                    && window >= crate::config::MIN_COMPACT_WINDOW_TOKENS as i64 =>
+            {
+                node.compact_window_tokens = window as u64;
+            }
+            _ => faults.push(format!(
+                "{at} compact_window_tokens: a job node needs a whole number of at least {}",
+                crate::config::MIN_COMPACT_WINDOW_TOKENS
+            )),
+        }
+    }
     node.models = text(&mut table, "models", faults);
     if let Some(list) = &node.models
         && models_step(list).is_none()
@@ -1460,6 +1481,18 @@ type = "merge"
             faults.iter().any(|fault| fault.contains(part)),
             "no refusal holds {part:?}: {faults:#?}"
         );
+    }
+
+    #[test]
+    fn compaction_window_rejects_bad_values_with_the_key() {
+        for value in ["99999", "-1", "\"large\""] {
+            let text = DEFAULT.replacen(
+                "[pipeline.p.fix]\ntype = \"job\"",
+                &format!("[pipeline.p.fix]\ntype = \"job\"\ncompact_window_tokens = {value}"),
+                1,
+            );
+            has(&refused(&text), "compact_window_tokens");
+        }
     }
 
     #[test]

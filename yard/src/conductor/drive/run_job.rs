@@ -21,7 +21,7 @@ impl Conductor<'_> {
     /// The ticket's facts, boxed and folded apart from `run_job`, whose
     /// frame they would grow past the stack limit.
     #[inline(never)]
-    fn folded(&self, ticket: TicketId) -> Result<Box<Facts>, ConductorError> {
+    pub(super) fn folded(&self, ticket: TicketId) -> Result<Box<Facts>, ConductorError> {
         Ok(Box::new(Facts::fold(&self.events(ticket)?)))
     }
 
@@ -183,7 +183,7 @@ impl Conductor<'_> {
             return self.ended_job(step, &running, on, retry, state).map(Some);
         }
         let node = member.map(|member| member.node.as_str());
-        let Some(running) = self.start_job(step, run, spec, on, read, node)? else {
+        let Some(running) = self.start_job(step, run, spec, on, read, node, None)? else {
             return Ok(None);
         };
         if let Some(member) = member {
@@ -194,11 +194,28 @@ impl Conductor<'_> {
         self.ended_job(step, &running, on, retry, state).map(Some)
     }
 
+    /// Run a host check with its identity recorded before the runner starts it.
+    pub(super) fn run_host_check_job(
+        &self,
+        step: Step,
+        run: RunId,
+        spec: &JobSpec,
+        on: &CommitSha,
+        identity: &str,
+    ) -> Result<(JobId, JobState, JobResult, bool), Halt> {
+        let running = self
+            .start_job(step, run, spec, Some(on), None, None, Some(identity))?
+            .ok_or(Halt::Error(ConductorError::Missing("a job to run")))?;
+        let state = self.wait_for_job(step, &running, Some(on))?;
+        self.ended_job(step, &running, Some(on), false, state)
+    }
+
     /// Reserve and start `spec`'s job, or take up the one a dead pass left:
     /// the first half of [`Self::run_job_read`]. A job of `member`, a group's
     /// node, asks for a build slot without waiting for one, and two review
     /// nodes of one kind each have their own job.
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     fn start_job(
         &self,
         step: Step,
@@ -207,8 +224,9 @@ impl Conductor<'_> {
         on: Option<&CommitSha>,
         read: Option<u32>,
         member: Option<&str>,
+        host_check: Option<&str>,
     ) -> Result<Option<Box<Running>>, Halt> {
-        let now = member.is_some();
+        let now = member.is_some() || (step == Step::Merge && spec.kind == JobKind::Check);
         let turn = self.continue_slot_wait(step, spec, now)?;
         let kind = spec.kind;
         let node = member.filter(|_| matches!(kind, JobKind::Review | JobKind::Behaviour));
@@ -333,6 +351,9 @@ impl Conductor<'_> {
                     _ => break (job, left_behind),
                 }
             };
+            if let Some(identity) = host_check {
+                self.store.set_job_producer(job.id, identity)?;
+            }
             // The host the job runs on: a host check keeps its lane's run,
             // and a close stops the job where it runs (t-1221).
             self.store.set_job_host(job.id, &self.host)?;
@@ -429,6 +450,17 @@ impl Conductor<'_> {
                     // section 3), so a restart keeps it on that slot.
                     if let Some(slot) = self.jobs.slot(&job.key) {
                         let (name, payload) = Event::CheckStarted { job: job.id, slot }
+                            .to_row()
+                            .map_err(StoreError::Json)?;
+                        self.store
+                            .append_held(self.held(spec.ticket), &name, &payload)?;
+                    }
+                    // The rule the check started under judges its failure.
+                    if step == Step::Check
+                        && spec.kind == JobKind::Check
+                        && self.settings().fix_before_full_check()
+                    {
+                        let (name, payload) = Event::CheckDirect { job: job.id }
                             .to_row()
                             .map_err(StoreError::Json)?;
                         self.store
@@ -609,6 +641,7 @@ impl Conductor<'_> {
         self.lost_if_recorded(step, spec, job, handle, unfinished, &result)?;
         // A job `yard job stop` stopped parks, with no retry or check repair,
         // also when it ended well before the stop reached it.
+        self.jobs.await_stop(spec.ticket);
         let stopped = self.stopped_jobs(spec.ticket)?;
         let stopped = stopped.into_iter().find(|(stopped, _)| *stopped == job);
         // A build or fix that succeeded is saved once the conductor has
@@ -1432,6 +1465,7 @@ impl Conductor<'_> {
         spec: &JobSpec,
         job: &Job,
     ) -> Result<Option<Halt>, Halt> {
+        self.jobs.await_stop(spec.ticket);
         let stopped = self.stopped_jobs(spec.ticket)?;
         let Some((_, by)) = stopped.into_iter().find(|(id, _)| *id == job.id) else {
             return Ok(None);

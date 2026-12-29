@@ -258,8 +258,8 @@ pub struct Model {
     /// A limit inside the provider that applies to this model alone: the
     /// entry reads that limit's quota reading, not the provider's.
     pub quota_key: Option<String>,
-    /// The entry's `harness` key: a ticket marked `not-harness:` with it
-    /// skips the entry (move.md section 9).
+    /// The resolved serving harness for ticket-mark comparisons. Input may
+    /// carry an older entry label; the live runner resolves it before a pick.
     pub harness: Option<String>,
     /// As good as the entry before it: a pick may take either, by pace
     /// (models.md section 3).
@@ -593,7 +593,7 @@ pub struct Order {
     /// no limit.
     #[serde(default)]
     pub(crate) start_within_secs: Option<u64>,
-    /// The lane token the job runs with: put in its environment as
+    /// The lane or role token the job runs with: put in its environment as
     /// `YARD_TOKEN` and never written to the job dir.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) token: Option<LaneToken>,

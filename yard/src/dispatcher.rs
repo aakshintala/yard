@@ -47,7 +47,7 @@ use serde_json::json;
 use crate::conductor::pipeline::NodeType;
 use crate::conductor::{
     ConductorError, Event, Facts, Outcome, ParkReason, ParkReport, Position, Report, Shape, Step,
-    Wait, place,
+    Wait, overlap_stands, place,
 };
 use crate::config::Config;
 use crate::gauges::Limit;
@@ -56,8 +56,8 @@ use crate::ports::github::{BaseCi, main_counted};
 use crate::ports::job_runner::JobKind;
 use crate::service::{Lanes, ServiceError, Shared, State, holder};
 use crate::store::{
-    BrakeSpend, Caps, EventRow, Reason, RepoSpends, Store, StoreError, Ticket, TicketKind,
-    TicketState, Waiting,
+    BrakeSpend, Caps, EventRow, OpenWait, Reason, RepoSpends, Store, StoreError, Ticket,
+    TicketKind, TicketState, Waiting,
 };
 use crate::types::{TicketId, Timestamp};
 
@@ -75,6 +75,7 @@ mod admits;
 mod backup;
 mod ci_ends;
 mod main_waits;
+mod merge_stall;
 mod run_waits;
 pub(crate) use backup::BackupRuns;
 pub(crate) use backup::{Made as BackupMade, now as backup_now};
@@ -90,6 +91,7 @@ mod main_fix;
 mod main_read;
 mod moves;
 mod own_samples;
+mod own_work;
 mod passes;
 mod progress;
 #[cfg(test)]
@@ -101,10 +103,12 @@ mod quarantine_read;
 mod reserve;
 mod serving;
 mod share;
+mod wip;
 pub(crate) use share::{Queue, Share, Shares};
 mod upkeep;
 mod urgent;
 mod watch;
+use admits::waits_at_merge;
 pub use admits::{
     HOST_LOST, LaneUse, admission, admit, forgotten, host_lanes, parked, placed, saved_given_up,
     stopped, takes_lane, unrooted_move,
@@ -126,7 +130,7 @@ pub(crate) use kinds::{KindRule, host_kind, kind_rule};
 pub(crate) use main_fix::{Filed, GREEN_LOOKBACK, MainRun, read_main_run, read_main_run_at};
 pub use passes::{Medians, brake, brake_noting, note_stop, park_here, park_stopped, pass};
 pub(crate) use passes::{admitted_row, take_lane_back, write_wait};
-use passes::{cut_name, stands_down, stop_jobs, sweep_conflict};
+use passes::{cut_name, end_merge_waits, stands_down, stop_jobs, sweep_conflict};
 #[cfg(test)]
 use passes::{median, no_model_notice};
 use reserve::held_from;
@@ -180,11 +184,7 @@ pub(crate) const PLACED: &str = "placed";
 /// follows the last job's end. A parked ticket stays parked, and its topic gets
 /// "Moved from <from> to <to> by <by>". Like `park.moved`, an annotation.
 pub(crate) const PLACEMENT_MOVED: &str = "placement.moved";
-/// Appended by admission: `{host}` when an urgent ticket back from a
-/// build-slot wait took a lane on `host` over the cap, `{host: null}` when it
-/// next takes a lane without going over. The latest one says whose lane is
-/// the one over a host's cap, across a restart (order.md section 4).
-pub(crate) const LANE_OVER_CAP: &str = "lane.over_cap";
+pub(crate) use crate::ticket_state::values::LANE_OVER_CAP;
 /// The brake needs this many merged tickets before a median means anything.
 pub(crate) const MIN_MERGED: usize = 3;
 
@@ -317,6 +317,7 @@ impl Dispatcher {
         store.start_yardd_run()?;
         store.refresh_round_alerts()?;
         let started_at = clock.now().0;
+        shared.tick.mark_ended(clock.as_ref());
         let mut dispatcher = Dispatcher {
             live,
             config: crate::settings::in_force(&file, &store)?,
@@ -622,6 +623,11 @@ impl Dispatcher {
             // here, so a restart's holds go at the first tick (t-848).
             self.shared.slots(host).sweep_holds();
         }
+        // A check that ended gives its build slot back though no pass of its
+        // ticket reads it yet (t-2753).
+        if let Err(error) = self.lanes.free_ended_checks(&self.shared) {
+            eprintln!("yardd: freeing the slots of ended checks: {error}");
+        }
         // A build directory set aside at a deadline goes once its survivors
         // have (D-848-1).
         for dir in crate::ports::job_runner::slots::sweep_set_aside(&self.config.worktrees) {
@@ -721,6 +727,10 @@ impl Dispatcher {
             .alert_stale_parks(parks.stale_hours, parks.absent_minutes)
         {
             eprintln!("yardd: sending the owner the parks nobody acts on: {error}");
+        }
+        progress.step("pruning stale live roots");
+        if let Err(error) = self.store.prune_live_roots() {
+            eprintln!("yardd: pruning stale live roots: {error}");
         }
         progress.step("deleting old records");
         self.delete_old_saves(now);

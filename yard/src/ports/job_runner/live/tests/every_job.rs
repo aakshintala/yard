@@ -85,14 +85,18 @@ fn every_model_sessions_order_carries_the_foreground_rule() {
 #[test]
 fn a_cache_warm_up_gets_no_section_and_no_token() {
     let setup = Setup::new("every-job-warm-up");
-    let mut spec = activation(&setup);
-    spec.activation.as_mut().unwrap().warm_up = true;
-    let order = runner(&setup, true).prepare(&spec).unwrap();
-    assert!(order.warm_up);
-    assert_eq!(order.every_job, None);
-    let names: Vec<&str> = order.env.iter().map(|(name, _)| name.as_str()).collect();
-    assert!(!names.contains(&"YARD_TOKEN"), "{names:?}");
-    assert!(!names.contains(&"YARD_ACTIVATION"), "{names:?}");
+    for token in [None, Some(LaneToken("warm-up-lane-token".to_string()))] {
+        let mut spec = activation(&setup);
+        spec.activation.as_mut().unwrap().warm_up = true;
+        spec.token = token;
+        let order = runner(&setup, true).prepare(&spec).unwrap();
+        assert!(order.warm_up);
+        assert_eq!(order.every_job, None);
+        assert!(order.token.is_none());
+        let names: Vec<&str> = order.env.iter().map(|(name, _)| name.as_str()).collect();
+        assert!(!names.contains(&"YARD_TOKEN"), "{names:?}");
+        assert!(!names.contains(&"YARD_ACTIVATION"), "{names:?}");
+    }
 }
 
 /// What the harness is sent as its prompt: the stand-in keeps its first
@@ -199,7 +203,10 @@ fn a_repo_may_own_the_section_and_a_check_gets_none() {
     // The repo's file replaces `every-job.md`, never the CPU rule.
     let sent = order.every_job.unwrap();
     assert!(sent.starts_with("OWN RULE\n\n"), "{sent}");
-    assert!(!sent.contains("in the foreground"), "{sent}");
+    assert!(
+        !sent.contains("never end a turn waiting on a background task or monitor"),
+        "{sent}"
+    );
     assert!(sent.contains("Never load its CPU on purpose"), "{sent}");
     assert!(sent.contains("nobody else's work is in them"), "{sent}");
     assert!(sent.ends_with("\n"), "{sent}");
@@ -298,4 +305,19 @@ fn the_section_forbids_loading_the_hosts_cpu() {
         assert!(sent.contains("in the foreground"), "{sent}");
         assert!(sent.replace('\n', " ").contains("no busy loop"), "{sent}");
     }
+    // A diagnose job must not stop work merely because the slot wait timed out.
+    let mut config = setup.harnessed(&[]);
+    let model = config.models[&(JobKind::Build, Tier::Normal)].clone();
+    config
+        .models
+        .insert((JobKind::Diagnose, Tier::Normal), model);
+    let sent = LiveJobRunner::new(config)
+        .prepare(&setup.spec(JobKind::Diagnose))
+        .unwrap()
+        .every_job
+        .unwrap();
+    assert!(
+        sent.contains("`no build slot within ...` is never a reason to stop or report blocked: run the same command again, in the foreground, as often as it takes."),
+        "{sent}"
+    );
 }

@@ -75,14 +75,7 @@ pub(crate) fn run_caller_helper(
     model: &str,
     prompt: &str,
     cwd: Option<&Path>,
-    slot: bool,
 ) -> Result<Helper, String> {
-    if slot {
-        return Err(
-            "--slot needs an activation: the chief and an owner token run helpers without one"
-                .to_string(),
-        );
-    }
     admit_caller(store, config, caller, model, prompt)?;
     let helper = store
         .new_caller_helper(caller, model)
@@ -100,6 +93,39 @@ pub(crate) fn run_caller_helper(
         worktree,
         caller_timeout_ms(config),
     )
+}
+
+/// Refuse `yard job run --slot` to the owner token outside an activation:
+/// of the callers, only the chief has it.
+pub(crate) fn may_take_slot(caller: &str) -> Result<(), String> {
+    match caller {
+        OWNER_IDENTITY => Err(
+            "--slot needs an activation or the chief's token: the owner \
+             token runs helpers without it"
+                .to_string(),
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// [`run_slot_helper`] for the chief outside any activation: a caller's job,
+/// admitted as [`run_caller_helper`]'s is before any worktree is made, placed
+/// and given a token as an activation's `--slot` helper is, bound to none.
+pub(crate) fn run_caller_slot_helper(
+    store: &Store,
+    config: &Config,
+    caller: &str,
+    place: &SlotPlace<'_>,
+    model: &str,
+    prompt: &str,
+) -> Result<Helper, String> {
+    may_take_slot(caller)?;
+    admit_caller(store, config, caller, model, prompt)?;
+    let helper = store
+        .new_caller_helper(caller, model)
+        .map_err(|error| error.to_string())?;
+    let start = Start::Placed(place);
+    start_recorded(store, config, start, model, prompt, &helper)
 }
 
 /// A caller's job and a kept helper run until the normal job timeout
@@ -268,19 +294,21 @@ fn start_recorded(
     prompt: &str,
     helper: &Helper,
 ) -> Result<Helper, String> {
-    let row = store
-        .activation(helper.parent.ok_or("a helper of an activation names it")?)
-        .map_err(|error| error.to_string())?;
-    let role = config.role(&row.role);
-    // What is left of the activation's own time, and at least a minute:
-    // the engine stops the helper when the activation ends in any case.
-    let limit_ms = role.activation_max_minutes as i64 * 60_000;
-    let left = row
-        .started_at
-        .map_or(limit_ms, |started| started.0 + limit_ms - store.now().0);
-    let timeout_ms = match helper.keep {
-        true => caller_timeout_ms(config),
-        false => u64::try_from(left.max(60_000)).unwrap_or(60_000),
+    // What is left of the activation's own time, and at least a minute: the
+    // engine stops the helper when the activation ends in any case. A kept
+    // helper and a caller's job have the normal job timeout.
+    let timeout_ms = match helper.parent.filter(|_| !helper.keep) {
+        None => caller_timeout_ms(config),
+        Some(parent) => {
+            let row = store
+                .activation(parent)
+                .map_err(|error| error.to_string())?;
+            let limit_ms = config.role(&row.role).activation_max_minutes as i64 * 60_000;
+            let left = row
+                .started_at
+                .map_or(limit_ms, |started| started.0 + limit_ms - store.now().0);
+            u64::try_from(left.max(60_000)).unwrap_or(60_000)
+        }
     };
     let failed = |reason: String| -> String {
         let reason = format!("failed: it could not start: {reason}");
@@ -299,7 +327,7 @@ fn start_recorded(
         Start::Here { cwd, .. } => {
             let worktree = match cwd {
                 Some(cwd) => cwd.to_path_buf(),
-                None => own_dir(config, &row.role),
+                None => own_dir(config, &helper.role),
             };
             (worktree, None, None)
         }
@@ -576,13 +604,25 @@ fn poll_helper(
                 if age < HELPER_START_GRACE.as_millis() as i64 {
                     return Ok(helper.clone());
                 }
+                let mut reason =
+                    "failed: its start was interrupted, no job was ever started".to_string();
+                if let (Some(edit), _) = store
+                    .job_edit(helper.id)
+                    .map_err(|error| error.to_string())?
+                    && edit.preparing
+                {
+                    reason.push_str(&format!(
+                        "; its folder {}, if made, is left as it is",
+                        edit.worktree
+                    ));
+                }
                 return store
                     .finish_helper(
                         helper.id,
                         JobState::Failed,
                         "",
                         (None, &Default::default()),
-                        Some("failed: its start was interrupted, no job was ever started"),
+                        Some(&reason),
                     )
                     .map_err(|error| error.to_string());
             }

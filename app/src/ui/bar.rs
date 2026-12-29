@@ -2,7 +2,7 @@
 //! Home, Inbox, Recent, Tickets and Search, each an icon over its label and at least 44 points tall, in a
 //! panel with fully rounded ends set 12 points in from the sides, with a soft shadow. It is drawn
 //! under every screen the stack shows but the address field. The current tab has a tinted pill
-//! behind it, and Home carries the health dot while yard is paused or down. Settings is the gear
+//! behind it, and Home carries the health dot while yard is paused, stalled or down. Settings is the gear
 //! at the top right of home, New thread the round "+" on home, and System a row in home's "Yard"
 //! list. Every floating control is drawn as [`panel`].
 
@@ -25,9 +25,10 @@ pub(crate) const CLEAR: f32 = TAB + 8.0 + 4.0 + 10.0;
 /// Reserve room for labels that wrap at large text sizes in a five-tab bar.
 pub(super) fn clear(k: &Kit, width: f32) -> f32 {
     let available = ((width - 32.0) / 5.0).max(1.0);
-    let label_width = 7.0 * k.ty.small.size * 0.65;
+    let size = super::text_size::held(k.ty.small, k).size;
+    let label_width = 7.0 * size * 0.65;
     let lines = (label_width / available).ceil().max(1.0);
-    let tab_height = (ICON + lines * k.ty.small.size * 1.4).max(TAB);
+    let tab_height = (ICON + lines * size * 1.4).max(TAB);
     (tab_height + 8.0 + 4.0 + 10.0).max(CLEAR)
 }
 
@@ -190,7 +191,7 @@ fn tab(
         .child(icon)
         .child(
             text(shown.to_owned())
-                .font(k.ty.small)
+                .font(super::text_size::held(k.ty.small, k))
                 .color(ink(now, k))
                 .max_w_full()
                 .wrap_anywhere(),
@@ -226,7 +227,7 @@ fn glyph(key: &str, forms: &Forms, now: bool, k: &Kit) -> El {
     on
 }
 
-/// Home's icon, with the health dot at its top right while yard is paused or down.
+/// Home's icon, with the health dot at its top right while yard is paused, stalled or down.
 fn home_icon(health: Option<home::Health>, now: bool, k: &Kit) -> El {
     let icon = glyph("bar-home", &HOME_FORMS, now, k);
     let Some(h) = health else {

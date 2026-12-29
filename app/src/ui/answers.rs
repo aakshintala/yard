@@ -500,6 +500,7 @@ pub(super) fn card(c: &Cards, a: &Recorded, at: At, inert: bool, k: &Kit) -> El 
                 crate::platform::open_url(st, tx, url);
             }),
         &a.text,
+        crate::ui::code::Doc::new(format!("answer-{}-{}", a.decision, a.recorded_at)),
         k,
     );
     let said = crate::ui::theme::select_tree(said, k);

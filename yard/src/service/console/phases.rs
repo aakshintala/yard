@@ -333,7 +333,8 @@ fn failed(event: &Event) -> Option<Option<JobId>> {
         Event::CheckFailed { job, .. }
         | Event::CommandFailed { job, .. }
         | Event::CheckFileSizeOnly { job, .. } => Some(Some(*job)),
-        Event::RerunRequested { .. }
+        Event::CiFailed { .. }
+        | Event::RerunRequested { .. }
         | Event::MergeCheckFailed { .. }
         | Event::MergeRefused { .. } => Some(None),
         _ => None,

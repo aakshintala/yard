@@ -46,7 +46,17 @@ pub(crate) use sweep::Sweep;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct SharedCharter {
+    pub members: Vec<String>,
+    pub charter: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
+    /// Optional global work-in-progress limit; reporting only until admission is built.
+    #[serde(default)]
+    pub(crate) started_limit: Option<u32>,
     /// The store's database file.
     pub database: PathBuf,
     /// How long a conductor's claim lasts without renewal. It is renewed at
@@ -156,6 +166,9 @@ pub struct Config {
     /// other name is one.
     #[serde(default)]
     pub(crate) roles: Option<BTreeMap<String, Role>>,
+    /// Groups of roles whose activation system prompt shares a charter.
+    #[serde(default)]
+    pub(crate) shared_charters: BTreeMap<String, SharedCharter>,
     /// The names of `[roles]` in the order the file gives them: the order
     /// a park looks for a grant holder in (`docs/design/parks.md`, section 2).
     #[serde(skip)]

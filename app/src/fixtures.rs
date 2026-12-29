@@ -1,10 +1,5 @@
-//! The console's own fixtures, one file per read under `src/fixtures/`. Compiled for tests, with
-//! the fake console that serves them (`fixtures/fake.rs`), and for the web build, which answers
-//! its reads from them (`src/sample.rs`); no Mac, iPhone or Linux binary holds one.
+//! The console's own fixtures and fake console, compiled only for tests.
 //! `reads!` lists the reads served.
-
-// The web build serves the reads and names none of their bodies.
-#![cfg_attr(not(test), allow(dead_code))]
 
 #[cfg(test)]
 mod fake;

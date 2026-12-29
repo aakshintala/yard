@@ -37,11 +37,17 @@ pub(crate) struct System {
     pub(crate) version: Option<String>,
     #[serde(default)]
     pub(crate) launching: Option<Launching>,
+    /// Set while the dispatcher counts as stalled and yard is not paused.
+    #[serde(default)]
+    pub(crate) stalled: Option<Stalled>,
     /// Jobs running longer than `console.stuck_minutes`.
     #[serde(default)]
     pub(crate) stuck: u32,
     #[serde(default)]
     pub(crate) waiting: Vec<Waiting>,
+    /// Unplaced tickets ready for any lane, counted once across machines.
+    #[serde(default)]
+    pub(crate) ready_any_lane: usize,
     #[serde(default)]
     pub(crate) conditions: Vec<Condition>,
     #[serde(default)]
@@ -60,6 +66,16 @@ pub(crate) struct System {
     pub(crate) silent: Vec<Silent>,
     #[serde(default)]
     pub(crate) start_command: Option<String>,
+}
+
+/// No check for work has finished within yard's limit.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct Stalled {
+    /// When the last one finished, or `yardd` started.
+    pub(crate) since: i64,
+    /// The step of the one running now; none when none runs.
+    #[serde(default)]
+    pub(crate) step: Option<String>,
 }
 
 /// Whether yard starts new work, and who paused it.
@@ -263,16 +279,7 @@ pub(crate) fn resume(
     } else {
         b"{}"
     };
-    let (name, value) =
-        super::auth::one_use(fetch, passkey, origin, path, &String::from_utf8_lossy(body))?;
-    let answer = fetch
-        .send_with(
-            Method::Json,
-            &format!("{origin}{path}"),
-            body,
-            &[(name, &value)],
-        )
-        .map_err(|super::NoAnswer| WriteError::NoAnswer)?;
+    let answer = signed::write_answer(fetch, passkey, origin, path, body)?;
     if answer.status == 409 {
         let v: serde_json::Value = serde_json::from_str(&answer.body).unwrap_or_default();
         if v["error"] == "confirm" {
@@ -388,6 +395,9 @@ pub(crate) struct Recorded {
 pub(crate) struct Host {
     pub(crate) lanes: u32,
     pub(crate) lanes_busy: u32,
+    /// Tickets waiting to merge without a lane.
+    #[serde(default)]
+    pub(crate) lanes_at_merge: u32,
     #[serde(default)]
     pub(crate) name: String,
     #[serde(default)]
