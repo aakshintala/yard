@@ -74,6 +74,7 @@ pub(crate) use wake::Wake;
 mod admits;
 mod backup;
 mod ci_ends;
+mod count_checks;
 mod main_waits;
 mod merge_stall;
 mod run_waits;
@@ -228,6 +229,8 @@ pub struct Dispatcher {
     backup_write: Option<backup::TestWrite>,
     /// The hourly backup, while one runs on its own thread (t-1092).
     backup: Option<backup::Running>,
+    /// The `count:` commitments' checks, one at a time off the tick.
+    counts: count_checks::Checks,
     /// When the next backup is due, on the clock's monotonic reading: now
     /// when none was tried, `backup_secs` after one written,
     /// `backup_retry_secs` after one that failed.
@@ -333,6 +336,7 @@ impl Dispatcher {
             #[cfg(test)]
             backup_write: None,
             backup: None,
+            counts: count_checks::Checks::default(),
             next_backup: None,
             last_span_delete: None,
             last_output_delete: None,
@@ -640,6 +644,9 @@ impl Dispatcher {
         progress.step("firing what is due by time");
         if let Err(error) = self.store.fire_due() {
             eprintln!("yardd: firing timed commitments: {error}");
+        }
+        if let Err(error) = self.counts.tick(&self.store, now) {
+            eprintln!("yardd: checking count commitments: {error}");
         }
         let hosts: Vec<String> = self.config.hosts.keys().cloned().collect();
         if let Err(error) = self.store.settle_untils(&hosts) {

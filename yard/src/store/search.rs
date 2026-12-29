@@ -17,6 +17,7 @@
 //! section 10).
 
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -524,21 +525,14 @@ impl Store {
             .ok_or_else(|| StoreError::Lookup("the store is not a file: no query runs".into()))
     }
 
-    /// The number a `count:` commitment's `sql` returns, read as `role`'s
-    /// `yard query` would read it, whoever the caller is, in at most
-    /// [`COUNT_TIME`]. It must be one row of one whole number; NULL is 0.
+    /// [`count_at`] on this store's file.
     pub(super) fn count_as(&self, role: &str, sql: &str) -> Result<i64, StoreError> {
-        let result = run_timed(self.query_path()?, Some(role.to_string()), sql, COUNT_TIME)?;
-        let number = match (result.rows.as_slice(), result.columns.len(), result.more) {
-            ([row], 1, false) => match &row[0] {
-                serde_json::Value::Null if !result.non_finite => Some(0),
-                value => value.as_i64(),
-            },
-            _ => None,
-        };
-        number.ok_or_else(|| {
-            StoreError::Count("--query must return one row with one whole number".to_string())
-        })
+        count_at(Path::new(&self.query_path()?), role, sql)
+    }
+
+    /// The store's file, for a count check to open.
+    pub(crate) fn count_path(&self) -> Result<PathBuf, StoreError> {
+        self.query_path().map(PathBuf::from)
     }
 
     /// The tables `yard query` reads that the store has, with their
@@ -573,6 +567,27 @@ impl Store {
         self.record_lookup("query", counted)?;
         result
     }
+}
+
+/// The number a `count:` commitment's `sql` returns from the store at
+/// `path`, read as `role`'s `yard query` would read it, whoever the caller
+/// is, in at most [`COUNT_TIME`]. It must be one row of one whole number;
+/// NULL is 0. A statement past the time is abandoned on its thread, so a
+/// caller that goes on checking runs this in a process it then ends
+/// (`yard count-check`).
+pub fn count_at(path: &Path, role: &str, sql: &str) -> Result<i64, StoreError> {
+    let path = path.to_string_lossy().into_owned();
+    let result = run_timed(path, Some(role.to_string()), sql, COUNT_TIME)?;
+    let number = match (result.rows.as_slice(), result.columns.len(), result.more) {
+        ([row], 1, false) => match &row[0] {
+            serde_json::Value::Null if !result.non_finite => Some(0),
+            value => value.as_i64(),
+        },
+        _ => None,
+    };
+    number.ok_or_else(|| {
+        StoreError::Count("--query must return one row with one whole number".to_string())
+    })
 }
 
 /// [`run_query`] on a thread of its own, waited for at most `time`.

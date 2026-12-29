@@ -31,6 +31,32 @@ fn write_binary_output(out: &mut impl Write, value: &serde_json::Value) -> std::
     out.write_all(&bytes)
 }
 
+/// Prints the number on stdout, or why there is none on stderr.
+fn count_check(args: &[std::ffi::OsString]) -> ExitCode {
+    let mut sql = String::new();
+    let result = match args {
+        [database, role] => std::io::Read::read_to_string(&mut std::io::stdin(), &mut sql)
+            .map_err(|error| error.to_string())
+            .and_then(|_| {
+                yard::store::count_at(database.as_ref(), &role.to_string_lossy(), &sql)
+                    .map_err(|error| error.to_string())
+            }),
+        _ => Err("usage: yard count-check <database> <role>".to_string()),
+    };
+    match result {
+        Ok(count) => {
+            let _ = writeln!(std::io::stdout(), "{count}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            // Short of a pipe's buffer, so the caller can read it after the exit.
+            let end = error.floor_char_boundary(4_000);
+            let _ = writeln!(std::io::stderr(), "{}", &error[..end]);
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// Prints the result on stdout, as text or with `--json` as one JSON value,
 /// and exits with the command's code. An error goes to stderr, as
 /// `{"error": ...}` with `--json`, and exits with its code, 1 for most.
@@ -45,6 +71,11 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|arg| arg == "slot-guard") {
         let code = yard::cli::slot_run::guard_main(&args[1..]);
         return ExitCode::from(u8::try_from(code).unwrap_or(1));
+    }
+    // One `count:` commitment's check, in a process of its own: its end stops
+    // a query that ran past its second. The SQL is read from stdin.
+    if args.first().is_some_and(|arg| arg == "count-check") {
+        return count_check(&args[1..]);
     }
     // The worker that serves yardd's job calls on a lane host.
     if args.first().is_some_and(|arg| arg == "worker") {
