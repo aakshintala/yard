@@ -24,33 +24,47 @@ fn thread_10_draws_markdown_day_lines_and_ticks_at_390_1200_and_1000() {
 
 #[test]
 fn two_posts_by_one_role_a_minute_apart_each_show_their_name_and_time() {
-    let fake = Arc::new(Fake::console());
-    let mut thread: serde_json::Value =
-        serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
-    let first = thread["posts"][0].clone();
     let at = 1_796_209_800_000_i64;
-    let posts: Vec<_> = [(1_u64, at), (2, at + 60_000)]
-        .into_iter()
-        .map(|(id, at)| {
-            let mut post = first.clone();
-            post["id"] = id.into();
-            post["sender"] = "surveyor".into();
-            post["kind"] = "reply".into();
-            post["at"] = at.into();
-            post["text"] = format!("Post {id}, the first paragraph.\n\nA second paragraph.").into();
-            post
-        })
-        .collect();
-    thread["posts"] = posts.into();
-    fake.serve("/api/topics/10", thread.to_string());
-    let mut rt = opened(&fake, PHONE, 10);
     let name = crate::ui::home::name("surveyor");
-    let names = texts(&rt).iter().filter(|t| **t == name).count();
-    assert_eq!(names, 2, "each post shows its writer's name: {:?}", texts(&rt));
-    for post in [at, at + 60_000] {
-        assert!(texts(&rt).contains(&hm(post)), "each post shows its time: {:?}", texts(&rt));
+    // The phone and the Mac, each in light and dark: the example the PR shows on all four.
+    for (size, on) in [(PHONE, "phone"), (MAC, "mac")] {
+        for dark in [false, true] {
+            let shade = if dark { "dark" } else { "light" };
+            let fake = Arc::new(Fake::console());
+            let mut thread: serde_json::Value =
+                serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
+            let first = thread["posts"][0].clone();
+            let posts: Vec<_> = [(1_u64, at), (2, at + 60_000)]
+                .into_iter()
+                .map(|(id, at)| {
+                    let mut post = first.clone();
+                    post["id"] = id.into();
+                    post["sender"] = "surveyor".into();
+                    post["kind"] = "reply".into();
+                    post["at"] = at.into();
+                    post["text"] = format!("Post {id}, the first paragraph.\n\nA second paragraph.").into();
+                    post
+                })
+                .collect();
+            thread["posts"] = posts.into();
+            fake.serve("/api/topics/10", thread.to_string());
+            let mut rt = opened(&fake, size, 10);
+            rt.set_system_dark(dark);
+            rt.frame(1.0 / 60.0);
+            // Counted in the post column: on the Mac the rail lists the writer too.
+            let column = rect(&rt, "thread-posts");
+            let names = crate::ui_tests::on_screen(&rt)
+                .into_iter()
+                .filter(|e| !e.exiting && e.text.as_deref() == Some(name.as_str()))
+                .filter(|e| e.rect[0] >= column[0] && e.rect[0] < column[0] + column[2])
+                .count();
+            assert_eq!(names, 2, "{on} {shade}: each post shows its writer's name: {:?}", texts(&rt));
+            for post in [at, at + 60_000] {
+                assert!(texts(&rt).contains(&hm(post)), "{on} {shade}: each post shows its time: {:?}", texts(&rt));
+            }
+            compare(&mut rt, &format!("thread-two-posts-{on}-{shade}"));
+        }
     }
-    compare(&mut rt, "thread-two-posts");
 }
 
 /// Thread 10 with `posts` in place of its own, each `(id, sender, kind, text, at)`.
