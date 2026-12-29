@@ -26,11 +26,12 @@ land. No fallback host or additional account access is granted.
 - Before calling the runner, the engine records `role_routes`: job key, host,
   generation, account, runner identity (the local socket) and a content revision
   of that account mapping. Routes and queued placement snapshots cannot be
-  updated. Subsequent engine calls refuse a changed account/runner or a saved
+  updated. New launches refuse a changed account/runner or a saved
   nonlocal host rather than redirecting the job. Queued work whose saved host
   is not the current service host stays queued until that host is local again;
-  it does not fail or retry. Already-bound local routes remain observable when
-  the service host default changes, provided account and runner still match.
+  it does not fail or retry, or reserve local parallel, ticket or session slots.
+  Already-running jobs remain observable through their saved runner mark even
+  when the service host, account or runner configuration changes.
   Route account/socket fields
   are internal, never public labels. Existing local shared-account roles remain
   supported. Remote mapping, relay, moves and lifecycle routing are later work.
