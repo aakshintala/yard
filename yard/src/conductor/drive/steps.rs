@@ -1606,7 +1606,7 @@ impl Conductor<'_> {
         }
         let diff = match base == &commit {
             _ if ci_alone && findings.is_empty() => format!(
-                "`git diff {base}..{commit}`: the CI fix and any repair of it. The section \
+                "`git diff {base}..{commit}`: the check repair or CI fix and any repair of it. The section \
                  about it below says what `new` takes."
             ),
             true => format!(
@@ -1618,7 +1618,7 @@ impl Conductor<'_> {
                  only a new P1 on a line this diff added or changed. When no finding \
                  was sent, the section \"No finding was sent\" below says what else \
                  `new` takes. Where a section about a CI fix is below, it says what \
-                 else `new` takes on that fix's lines, deleted ones included."
+                 else `new` takes on a check repair or CI fix's lines, deleted ones included."
             ),
         };
         // The fix's claims, from its form.

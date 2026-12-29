@@ -520,8 +520,8 @@ pub struct Facts {
     pub(crate) flake_asked_runs: Vec<RunAttempt>,
 }
 
-/// The CI fixes no review has read: `fix_ci` jobs that changed a head the
-/// reviews had read (t-1774).
+/// The check repairs and CI fixes no review has read: jobs that changed
+/// a head at least one review had read (t-1774, t-2764).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CiFixVerify {
     /// The head before the first of them: their lines, and any repair of
