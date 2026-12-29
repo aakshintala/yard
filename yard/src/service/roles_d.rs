@@ -1387,6 +1387,102 @@ mod tests {
         crate::service::reload::reload(&live, &store, &Shared::new(1), "admin").unwrap();
         assert!(!live.get().role_names().contains(&"scout"));
         refused_for_scout(&request, ticket);
+        // The owner's exemption still applies after a reload.
+        request
+            .move_park(
+                ticket,
+                crate::store::OWNER,
+                "admin",
+                Some("to the owner"),
+                || Ok(()),
+            )
+            .unwrap();
+
+        // A yardd-requested close can finish after the same reload, and a
+        // genuine save failure must park for a person or role, not yardd.
+        let request = self::store(&live);
+        let closing = crate::store::testing::ticket(&request, "split parent", &[]).id;
+        request
+            .request_close(
+                closing,
+                "close.requested",
+                &serde_json::json!({"by": "yardd", "reason": "split"}),
+            )
+            .unwrap();
+        let code_host = crate::ports::github::fake::FakeCodeHost::new();
+        let git = crate::ports::git::fake::FakeGit::new();
+        let jobs = FakeJobRunner::new();
+        let dir = TempDir::new("roles-d", "close-reload");
+        let conductor = crate::conductor::Conductor {
+            store: &request,
+            code_host: &code_host,
+            jobs: &jobs,
+            git: &git,
+            holder: "lane-a".into(),
+            host: "test-host".into(),
+            passes: dir.join("passes"),
+            repo: "example/widgets".into(),
+            config: Arc::new(crate::conductor::settings::testing::config_leased(
+                "example/widgets",
+                std::time::Duration::from_secs(600),
+            )),
+            fresh: None,
+            hosts: None,
+            others: None,
+            retake: None,
+            told_main_red: Default::default(),
+        };
+        assert!(matches!(
+            conductor.run(closing).unwrap().outcome,
+            crate::conductor::Outcome::Done
+        ));
+        assert_eq!(
+            request.ticket(closing).unwrap().state,
+            crate::store::TicketState::Closed
+        );
+        assert!(
+            request
+                .events(closing)
+                .unwrap()
+                .iter()
+                .all(|row| row.name != "parked")
+        );
+
+        let failing = crate::store::testing::ticket(&request, "save failure", &[]).id;
+        use crate::ports::git::Git;
+        git.worktree("example/widgets", failing).unwrap();
+        request
+            .request_close(
+                failing,
+                "close.requested",
+                &serde_json::json!({"by": "yardd", "reason": "split"}),
+            )
+            .unwrap();
+        git.fail_next_save();
+        assert!(matches!(
+            conductor.run(failing).unwrap().outcome,
+            crate::conductor::Outcome::Park(_)
+        ));
+        let rows = request.events(failing).unwrap();
+        let park = rows.iter().find(|row| row.name == "parked").unwrap();
+        assert_eq!(park.payload["reason"], "job_failed");
+        assert_ne!(park.payload["for"], "yardd");
+        assert!(git.has_worktree(failing));
+        request
+            .request_close(
+                failing,
+                "close.requested",
+                &serde_json::json!({"by": "yardd", "reason": "split"}),
+            )
+            .unwrap();
+        assert!(matches!(
+            conductor.run(failing).unwrap().outcome,
+            crate::conductor::Outcome::Done
+        ));
+        assert_eq!(
+            request.ticket(failing).unwrap().state,
+            crate::store::TicketState::Closed
+        );
     }
 
     /// A role `yard role remove` took away and an admin put back by hand,

@@ -41,7 +41,7 @@ enum Source {
     /// A file on `yardd`'s host, and whether it is only the log's end.
     Local(PathBuf, bool),
     /// The job file `name` on the worker that ran the job.
-    Worker(Arc<Connection>, String, String),
+    Worker(Arc<Connection>, String, String, Option<PathBuf>),
 }
 
 /// What is read of a job: its log's source and whether it still runs.
@@ -89,7 +89,22 @@ pub(crate) fn log(
                 notes: Vec::new(),
             })
         }
-        None => print(config, &found, job),
+        None => match print(config, &found, job) {
+            Ok(output) => Ok(output),
+            Err(error) => match &found.source {
+                Source::Worker(_, _, _, Some(copy)) => print(
+                    config,
+                    &Found {
+                        source: Source::Local(copy.clone(), true),
+                        running: found.running,
+                        host: found.host.clone(),
+                        repo: found.repo.clone(),
+                    },
+                    job,
+                ),
+                _ => Err(error),
+            },
+        },
     }
 }
 
@@ -119,17 +134,19 @@ fn find(
     let recorded = record.log.as_deref().filter(|_| !running);
     let source = if !config.remote(&host) {
         let path = recorded
-            .map(PathBuf::from)
-            .or_else(|| job_file(&config.jobs.state, &record.key, "stdout"))
-            .ok_or_else(cleaned)?;
-        match job_log(&config.jobs.state, &path.to_string_lossy()) {
-            Ok(path) => Source::Local(path, false),
-            Err(_) if running => {
+            .and_then(|path| job_log(&config.jobs.state, path).ok())
+            .or_else(|| {
+                job_file(&config.jobs.state, &record.key, "stdout")
+                    .and_then(|path| job_log(&config.jobs.state, &path.to_string_lossy()).ok())
+            });
+        match path {
+            Some(path) => Source::Local(path, false),
+            None if running => {
                 return Err(refuse(format!(
                     "job {job} is still running and has no output yet"
                 )));
             }
-            Err(_) => return Err(cleaned()),
+            None => return Err(cleaned()),
         }
     } else {
         let copy = recorded.and_then(|log| job_log(&config.jobs.state, log).ok());
@@ -143,7 +160,7 @@ fn find(
             .map_or_else(|| "stdout".to_string(), |name| name.display().to_string());
         match (copy, workers.get(&host)) {
             (Some(copy), _) if !cut => Source::Local(copy, false),
-            (_, Some(worker)) => Source::Worker(worker, record.key.clone(), name),
+            (copy, Some(worker)) => Source::Worker(worker, record.key.clone(), name, copy),
             (Some(copy), None) => Source::Local(copy, true),
             (None, None) if running => {
                 return Err(refuse(format!(
@@ -200,7 +217,7 @@ fn read(found: &Found, job: i64, offset: u64) -> Result<(Vec<u8>, bool), CliErro
             let eof = (data.len() as u64) < CHUNK;
             Ok((data, eof))
         }
-        Source::Worker(worker, key, name) => {
+        Source::Worker(worker, key, name, _) => {
             let host = &found.host;
             let unread = |error: PortError| match error {
                 PortError::HostDown { .. } => refuse(format!(
@@ -287,7 +304,7 @@ fn print(config: &Config, found: &Found, job: i64) -> Result<Output, CliError> {
     }
     if let Source::Local(_, true) = found.source {
         head.push_str(&format!(
-            "host {} is not connected: only the end of the log was searched\n",
+            "only the end of job {job}'s log on host {} was searched\n",
             found.host
         ));
     }

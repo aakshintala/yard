@@ -7,6 +7,7 @@ mod bad_events;
 mod builds;
 mod check_sweep;
 mod ci_released;
+mod count_checks;
 mod cpu;
 mod deploy;
 mod ended_checks;

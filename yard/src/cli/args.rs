@@ -948,8 +948,8 @@ pub enum CommitmentCommand {
         /// ticket:*:new, ticket:*:closed, ticket:*:merged,
         /// ticket:*:parked[:<reason>], post:<kind> (not post:due),
         /// every:<n>h or every:<n>d. count:<n>, with --query, once or with
-        /// --repeat: waits for a number to reach n (registered and listed;
-        /// not checked yet).
+        /// --repeat: waits for a number to reach n, checked at each
+        /// sweep boundary.
         #[arg(long)]
         when: String,
         /// For count:<n> only: one SELECT of one whole number (NULL is 0),
