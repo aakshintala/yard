@@ -1192,7 +1192,7 @@ fn a_parked_claimed_ticket_can_be_held_only_after_its_job_ends() {
         comment: None,
     };
     store
-        .hold_with_external(id, &[Hold::Sighting], std::slice::from_ref(&external))
+        .hold_with_external(id, &[Hold::Sighting], std::slice::from_ref(&external), None)
         .unwrap();
     assert!(store.external_holdable(id).is_ok());
     assert_eq!(store.external_holds(id).unwrap().len(), 1);
