@@ -389,21 +389,28 @@ pub(super) fn markdown(
     nav: Option<&Nav>,
     k: &Kit,
 ) -> (El, bool) {
-    markdown_text(&p.text, p.repo.as_deref(), tick, image, at, nav, k)
+    markdown_text(&p.text, p.repo.as_deref(), tick, image, at, false, nav, k)
 }
 
 /// Draw the text of a post, including a channel's locally shortened root.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn markdown_text(
     body: &str,
     repo: Option<&str>,
     tick: Option<&Tick>,
     image: bool,
     at: At,
+    cut: bool,
     nav: Option<&Nav>,
     k: &Kit,
 ) -> (El, bool) {
     let shown = links::link(body, &links::Known::of(nav, None, repo));
-    let (drawn, ticked) = tick::drawn(shown, tick, image, k, |shown| {
+    let doc = crate::ui::code::Doc::new(format!(
+        "at-{}-{}-{}-{}",
+        at.thread, at.post, at.entry, at.direct
+    ));
+    let doc = if cut { doc.cut_post(at) } else { doc };
+    let (drawn, ticked) = tick::drawn(shown, tick, image, doc, k, |shown| {
         Markdown::new(shown)
             .scroll_wide(true)
             .html_as_text(true)

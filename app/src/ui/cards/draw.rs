@@ -40,6 +40,7 @@ fn md(words: &str, key: String, k: &Kit) -> El {
             }),
         words,
         style,
+        crate::ui::code::Doc::new(key.clone()),
         k,
     );
     let m = crate::ui::theme::select_tree(m, k);
