@@ -8,6 +8,9 @@
 pub mod event;
 pub mod evidence;
 pub mod measure;
+// Prepared for the stored-state slice; only the vector adapter is live yet.
+#[allow(dead_code)]
+pub mod members;
 pub mod pipeline;
 pub mod position;
 pub mod rounds;
