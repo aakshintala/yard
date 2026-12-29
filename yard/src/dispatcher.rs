@@ -532,6 +532,10 @@ impl Dispatcher {
                 crate::memory::PASS_HISTORY_LIMIT_BYTES / (1024 * 1024)
             ));
         }
+        // Histories and the tick's other temporary allocations are gone.
+        // Worker-only traffic must give them back too, without waiting for
+        // a large console request to happen to trim the allocator.
+        crate::memory::trim_after_work();
         launched
     }
 
