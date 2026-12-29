@@ -25,6 +25,7 @@
 #   app-live             the app's live tests against yardd (src/live_tests.rs)
 #   console              yard/console/check.sh
 #   eval                 the eval unit tests
+#   deploy               the deploy and setup Python tests
 # A script yard/scripts/<name>.sh maps to its test tests/<name>_script.rs, with
 # `-` read as `_`; local-check.sh is tested with this script.
 # A path it cannot map prints `all`. With CHECK_SCOPE=all it prints `all`
@@ -56,7 +57,7 @@ map_yard() {
       choose build-script ;;
   esac
   case "$path" in
-    yard/src/service/* | yard/src/types.rs | yard/src/types/*)
+    yard/src/service/* | yard/src/types.rs | yard/src/types/* | yard/src/values/ids.rs)
       choose app-live ;;
   esac
   case "$path" in
@@ -103,6 +104,8 @@ map_yard() {
       choose "test console_contract" ;;
     yard/eval/*)
       choose eval ;;
+    yard/deploy/*)
+      choose deploy ;;
     yard/scripts/local-check.sh)
       choose "test check_select_script" ;;
     yard/scripts/*.sh)

@@ -216,3 +216,50 @@ fn with_flake_fail_a_replayed_check_does_not_sight_its_test_twice() {
     assert_eq!(sightings(&world, ticket).len(), 1, "{record:?}");
     assert!(!record.contains(&"flake.filed".to_string()), "{record:?}");
 }
+
+fn gated(repo: &mut Repo) {
+    repo.gate_jobs = vec!["CI/CI".to_string(), "CI/Gate".to_string()];
+}
+
+/// A gate and the summary that fails with it, the gate's log naming a test,
+/// are no sighting; a job not listed that names no test still is one.
+#[test]
+fn a_listed_gate_is_never_sighted_and_an_unlisted_job_still_files() {
+    let world = World::new();
+    let failed = ["job:CI/CI", "job:CI/Gate", "gate::output", "job:CI/Lint"];
+    for (pr, commit) in [(1, "c1"), (2, "c2")] {
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        world.code_host.set_failed_tests(&sha(commit), &failed);
+        world
+            .code_host
+            .add_job_failure(&sha(commit), "CI/Gate", &["gate::output"], false);
+        rerun_then(&world, ticket, pr, commit, CheckState::Passed);
+        assert_eq!(world.run_with(ticket, gated), done());
+        let seen = sightings(&world, ticket);
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(seen[0]["test"], "job:CI/Lint");
+    }
+    assert_eq!(flake_tickets(&world), ["Flaky test: job:CI/Lint"]);
+}
+
+/// A cancelled run's failed job is neither a failure, under `flake =
+/// "fail"` too, nor a sighting.
+#[test]
+fn a_cancelled_runs_job_that_passes_its_rerun_neither_fails_nor_files() {
+    let world = World::new();
+    for (pr, commit, recorded, reread) in [
+        (1, "c1", "job:CI/CI", "widgets::cancelled"),
+        (2, "c2", "widgets::cancelled", "job:CI/CI"),
+    ] {
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        world.code_host.set_failed_tests(&sha(commit), &[recorded]);
+        // The failed attempt's log can give a different name later.
+        world
+            .code_host
+            .add_job_failure(&sha(commit), "CI/CI", &[reread], true);
+        rerun_then(&world, ticket, pr, commit, CheckState::Passed);
+        assert_eq!(world.run_with(ticket, fail), done());
+        assert_eq!(sightings(&world, ticket).len(), 0);
+    }
+    assert_eq!(flake_tickets(&world), Vec::<String>::new());
+}

@@ -6,12 +6,12 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::picture::{WriteError, read_reply};
-use super::{Fetch, Method, NoAnswer, ReadError, auth, signed};
+use super::{Fetch, Method, NoAnswer, ReadError, signed};
 use crate::platform::Passkey as Signer;
 
 /// Whether `id` is a ticket id, `t-<digits>` with the number a positive `i64`, as the store
 /// numbers them: anything else is never put in a path.
-pub fn is_id(id: &str) -> bool {
+pub(crate) fn is_id(id: &str) -> bool {
     id.strip_prefix("t-").is_some_and(|n| {
         (1..=19).contains(&n.len())
             && n.bytes().all(|b| b.is_ascii_digit())
@@ -19,9 +19,28 @@ pub fn is_id(id: &str) -> bool {
     })
 }
 
+/// Sends an owner's comment to the ticket's repository role; the server creates its thread.
+pub(crate) fn comment(
+    fetch: &dyn Fetch,
+    origin: &str,
+    id: &str,
+    text: &str,
+) -> Result<(), WriteError> {
+    if !is_id(id) {
+        return Err(WriteError::Refused("Not a ticket id".into()));
+    }
+    super::picture::write(
+        fetch,
+        Method::Json,
+        &format!("{origin}/api/tickets/{id}/comments"),
+        serde_json::json!({"text": text}).to_string().as_bytes(),
+    )
+    .map(|_| ())
+}
+
 /// `GET <origin>/api/tickets/<id>`: the ticket, or `None` for an id the console does not hold
 /// (404), which the page draws as "No ticket t-<n>".
-pub fn get(fetch: &dyn Fetch, origin: &str, id: &str) -> Result<Option<Detail>, ReadError> {
+pub(crate) fn get(fetch: &dyn Fetch, origin: &str, id: &str) -> Result<Option<Detail>, ReadError> {
     if !is_id(id) {
         return Ok(None);
     }
@@ -39,7 +58,7 @@ pub fn get(fetch: &dyn Fetch, origin: &str, id: &str) -> Result<Option<Detail>, 
 
 /// `GET <origin>/api/tickets/<id>/sessions`: its runs, newest first. The read wants the owner's
 /// session, so it goes with the token (`Fetch::get_session`).
-pub fn sessions(fetch: &dyn Fetch, origin: &str, id: &str) -> Result<Vec<Run>, ReadError> {
+pub(crate) fn sessions(fetch: &dyn Fetch, origin: &str, id: &str) -> Result<Vec<Run>, ReadError> {
     if !is_id(id) {
         return Ok(Vec::new());
     }
@@ -61,148 +80,160 @@ struct Sessions {
 
 /// One run of the Sessions card.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Run {
-    pub id: i64,
+pub(crate) struct Run {
+    pub(crate) id: i64,
     #[serde(default)]
-    pub kind: String,
+    pub(crate) kind: String,
     /// `author` or `review`; null for a run that is not a ticket's job.
     #[serde(default)]
-    pub side: Option<String>,
+    pub(crate) side: Option<String>,
     #[serde(default)]
-    pub model: Option<String>,
+    pub(crate) model: Option<String>,
     #[serde(default)]
-    pub started_at: Option<i64>,
+    pub(crate) started_at: Option<i64>,
     #[serde(default)]
-    pub ended_at: Option<i64>,
+    pub(crate) ended_at: Option<i64>,
     /// The machine it ran on, by the name yard gives it.
     #[serde(default)]
-    pub host: Option<String>,
+    pub(crate) host: Option<String>,
     /// What its job cost; none until one is recorded. Zero is a cost.
     #[serde(default)]
-    pub cost_usd: Option<f64>,
+    pub(crate) cost_usd: Option<f64>,
     /// How its job ended: `done`, `failed` or `stopped`; none while it runs.
     #[serde(default)]
-    pub outcome: Option<String>,
+    pub(crate) outcome: Option<String>,
+}
+
+/// The ticket's one comment thread, absent on older servers.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct Comments {
+    pub(crate) topic: Option<u64>,
+    pub(crate) to: Option<String>,
+    #[serde(default)]
+    pub(crate) count: usize,
 }
 
 /// The fields the page draws. Each is optional or defaulted, so a console older or newer than
 /// the app still gives a page.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Detail {
-    pub id: String,
-    pub title: String,
+pub(crate) struct Detail {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    /// The comment thread, absent when the server predates ticket comments.
+    #[serde(default)]
+    pub(crate) comments: Option<Comments>,
     /// One plain line on what it changes for the owner; null for a ticket filed before
     /// summaries (t-1180), which shows no summary line.
     #[serde(default)]
-    pub summary: Option<String>,
+    pub(crate) summary: Option<String>,
     /// Whether the owner will notice the change.
     #[serde(default)]
-    pub visible: bool,
+    pub(crate) visible: bool,
     /// `flight`, `parked`, `ready`, `done`, or null for a blocked, unclaimed ticket.
     #[serde(default)]
-    pub group: Option<String>,
+    pub(crate) group: Option<String>,
     #[serde(default)]
-    pub position: Option<String>,
+    pub(crate) position: Option<String>,
     #[serde(default)]
-    pub labels: Vec<String>,
+    pub(crate) labels: Vec<String>,
     #[serde(default)]
-    pub milestone: Option<Value>,
+    pub(crate) milestone: Option<Value>,
     #[serde(default)]
-    pub host: Option<String>,
+    pub(crate) host: Option<String>,
     #[serde(default)]
-    pub pr: Option<u64>,
+    pub(crate) pr: Option<u64>,
     #[serde(default)]
-    pub pr_url: Option<String>,
+    pub(crate) pr_url: Option<String>,
     #[serde(default)]
-    pub issue: Option<u64>,
+    pub(crate) issue: Option<u64>,
     #[serde(default)]
-    pub issue_url: Option<String>,
+    pub(crate) issue_url: Option<String>,
     #[serde(default)]
-    pub problem: Option<String>,
+    pub(crate) problem: Option<String>,
     #[serde(default)]
-    pub after: Option<String>,
+    pub(crate) after: Option<String>,
     #[serde(default)]
-    pub intro: Option<String>,
+    pub(crate) intro: Option<String>,
     /// The body's other `## ` sections, in its order.
     #[serde(default)]
-    pub sections: Vec<Section>,
+    pub(crate) sections: Vec<Section>,
     /// Who filed it; null when nobody was recorded.
     #[serde(default)]
-    pub filed_by: Option<String>,
+    pub(crate) filed_by: Option<String>,
     /// Its own level: `urgent`, `normal` or `low`.
     #[serde(default)]
-    pub priority: Option<String>,
+    pub(crate) priority: Option<String>,
     /// The level it runs at, its own or one it inherits.
     #[serde(default)]
-    pub priority_effective: Option<String>,
+    pub(crate) priority_effective: Option<String>,
     #[serde(default)]
-    pub priority_why: Option<String>,
+    pub(crate) priority_why: Option<String>,
     /// The ticket whose level it inherits.
     #[serde(default)]
-    pub priority_from: Option<String>,
+    pub(crate) priority_from: Option<String>,
     #[serde(default)]
-    pub fixes_main: bool,
+    pub(crate) fixes_main: bool,
     #[serde(default)]
-    pub review: Option<Review>,
+    pub(crate) review: Option<Review>,
     #[serde(default)]
-    pub rounds: u32,
+    pub(crate) rounds: u32,
     #[serde(default)]
-    pub findings: Vec<Finding>,
+    pub(crate) findings: Vec<Finding>,
     #[serde(default)]
-    pub note: Option<String>,
+    pub(crate) note: Option<String>,
     #[serde(default)]
-    pub done_when: Vec<String>,
+    pub(crate) done_when: Vec<String>,
     /// Whether the body has a Done when heading, with a list under it or not.
     #[serde(default)]
-    pub has_done_when: bool,
+    pub(crate) has_done_when: bool,
     #[serde(default)]
-    pub steps: Vec<Step>,
+    pub(crate) steps: Vec<Step>,
     #[serde(default)]
-    pub park: Option<Park>,
+    pub(crate) park: Option<Park>,
     #[serde(default)]
-    pub question: Option<i64>,
+    pub(crate) question: Option<i64>,
     #[serde(default)]
-    pub decisions: Vec<Decision>,
+    pub(crate) decisions: Vec<Decision>,
     #[serde(default)]
-    pub spend: Option<Spend>,
+    pub(crate) spend: Option<Spend>,
     /// How many of its jobs ran and ended with no session run to list: its checks, and
     /// model jobs from before yard kept sessions.
     #[serde(default)]
-    pub jobs_without_session: u32,
+    pub(crate) jobs_without_session: u32,
     /// How many of those are checks. None from a service that does not say.
     #[serde(default)]
-    pub checks_without_session: Option<u32>,
+    pub(crate) checks_without_session: Option<u32>,
     #[serde(default)]
-    pub waiting: Option<Waiting>,
+    pub(crate) waiting: Option<Waiting>,
     #[serde(default)]
-    pub threads: Vec<Thread>,
+    pub(crate) threads: Vec<Thread>,
     #[serde(default)]
-    pub phases: Vec<Phase>,
+    pub(crate) phases: Vec<Phase>,
     /// The tickets this one waits on, open first.
     #[serde(default)]
-    pub blocked_by: Vec<Edge>,
+    pub(crate) blocked_by: Vec<Edge>,
     /// The tickets that wait on this one, open first.
     #[serde(default)]
-    pub blocks: Vec<Edge>,
+    pub(crate) blocks: Vec<Edge>,
     #[serde(default)]
-    pub closed_at: Option<i64>,
+    pub(crate) closed_at: Option<i64>,
     #[serde(default)]
-    pub filed: Option<i64>,
+    pub(crate) filed: Option<i64>,
     /// The shelves it is on (console-api.md, `shelves[]`).
     #[serde(default)]
-    pub shelves: Vec<super::shelf::Shelved>,
+    pub(crate) shelves: Vec<super::shelf::Shelved>,
 }
 
 /// A section of the ticket's text under a heading of its own.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Section {
-    pub title: String,
-    pub text: String,
+pub(crate) struct Section {
+    pub(crate) title: String,
+    pub(crate) text: String,
 }
 
 /// Why a ticket is urgent, as its Priority row says it (D-1500-1).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Urgent {
+pub(crate) enum Urgent {
     /// Its own level, with the recorded reason, if any.
     Own(Option<String>),
     /// Its mark as the fix for main.
@@ -216,7 +247,7 @@ pub enum Urgent {
 impl Detail {
     /// Why it is urgent, when it is: the first that applies of its own level, its fix-for-main
     /// mark and the level it inherits, as the list's "urgent" chip has it.
-    pub fn urgent(&self) -> Option<Urgent> {
+    pub(crate) fn urgent(&self) -> Option<Urgent> {
         if self.priority_effective.as_deref() != Some("urgent") {
             return None;
         }
@@ -239,7 +270,7 @@ impl Detail {
     }
 
     /// The milestone's name: the console gives a string, or an object with a `title`.
-    pub fn milestone(&self) -> Option<String> {
+    pub(crate) fn milestone(&self) -> Option<String> {
         match self.milestone.as_ref()? {
             Value::String(s) if !s.is_empty() => Some(s.clone()),
             Value::Object(o) => o
@@ -252,7 +283,7 @@ impl Detail {
     }
 
     /// When it was filed: the field, else the first phase or step that has a time.
-    pub fn filed_at(&self) -> Option<i64> {
+    pub(crate) fn filed_at(&self) -> Option<i64> {
         self.filed
             .or_else(|| self.phases.first().and_then(|p| p.from))
             .or_else(|| self.steps.iter().find_map(|s| s.at))
@@ -261,65 +292,65 @@ impl Detail {
 
 /// One dependency edge of the Blocks section (D-327-4).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Edge {
-    pub ticket: String,
+pub(crate) struct Edge {
+    pub(crate) ticket: String,
     #[serde(default)]
-    pub title: String,
+    pub(crate) title: String,
     /// The ticket's state word as `tickets[]` gives it; null for a blocked, unclaimed ticket.
     #[serde(default)]
-    pub state: Option<String>,
+    pub(crate) state: Option<String>,
 }
 
 impl Edge {
     /// Whether the ticket is still open: not done.
-    pub fn is_open(&self) -> bool {
+    pub(crate) fn is_open(&self) -> bool {
         self.state.as_deref() != Some("done")
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Review {
+pub(crate) struct Review {
     #[serde(default)]
-    pub tier_words: String,
+    pub(crate) tier_words: String,
     #[serde(default)]
-    pub reviewers: Vec<String>,
+    pub(crate) reviewers: Vec<String>,
     #[serde(default)]
-    pub round: u32,
+    pub(crate) round: u32,
     #[serde(default)]
-    pub findings_open: u32,
+    pub(crate) findings_open: u32,
     #[serde(default)]
-    pub findings_closed: u32,
+    pub(crate) findings_closed: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Finding {
-    pub id: i64,
+pub(crate) struct Finding {
+    pub(crate) id: i64,
     #[serde(default)]
-    pub state: String,
+    pub(crate) state: String,
     #[serde(default)]
-    pub text: String,
+    pub(crate) text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Step {
+pub(crate) struct Step {
     #[serde(default)]
-    pub at: Option<i64>,
-    pub text: String,
+    pub(crate) at: Option<i64>,
+    pub(crate) text: String,
     /// `done`, `now`, `bad` or `todo`.
-    pub state: String,
+    pub(crate) state: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Park {
+pub(crate) struct Park {
     #[serde(default)]
-    pub step: String,
+    pub(crate) step: String,
     #[serde(default)]
-    pub reason: String,
+    pub(crate) reason: String,
     #[serde(default)]
-    pub seen: String,
+    pub(crate) seen: String,
     /// Who has it, in words: the owner, a role, or a lane agent.
     #[serde(default)]
-    pub who: Option<String>,
+    pub(crate) who: Option<String>,
     /// The role's shared sweep, absent once the stop starts or no longer waits.
     #[serde(default)]
     pub sweep_wait: Option<SweepWait>,
@@ -332,118 +363,118 @@ pub struct SweepWait {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Decision {
-    pub id: String,
-    pub text: String,
+pub(crate) struct Decision {
+    pub(crate) id: String,
+    pub(crate) text: String,
     #[serde(default)]
-    pub kind: String,
+    pub(crate) kind: String,
     #[serde(default)]
-    pub decided_by: Option<String>,
+    pub(crate) decided_by: Option<String>,
     #[serde(default)]
-    pub ratified_by: Option<String>,
+    pub(crate) ratified_by: Option<String>,
     #[serde(default)]
-    pub replaced_by: Option<String>,
+    pub(crate) replaced_by: Option<String>,
     /// When it was given.
     #[serde(default)]
-    pub at: Option<i64>,
+    pub(crate) at: Option<i64>,
     /// The words asked, where yard stored them.
     #[serde(default)]
-    pub asked: Option<String>,
+    pub(crate) asked: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Spend {
+pub(crate) struct Spend {
     #[serde(default)]
-    pub jobs: u32,
+    pub(crate) jobs: u32,
     #[serde(default)]
-    pub cost_usd: f64,
+    pub(crate) cost_usd: f64,
     #[serde(default)]
-    pub cost_jobs: u32,
+    pub(crate) cost_jobs: u32,
     /// How many jobs ended with no cost given. None from a console older than the field.
     #[serde(default)]
-    pub no_cost_jobs: Option<u32>,
+    pub(crate) no_cost_jobs: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Waiting {
+pub(crate) struct Waiting {
     #[serde(default)]
-    pub reason: String,
+    pub(crate) reason: String,
     #[serde(default)]
-    pub host: Option<String>,
+    pub(crate) host: Option<String>,
     #[serde(default)]
-    pub cause: Option<String>,
+    pub(crate) cause: Option<String>,
 }
 
 /// A thread about the ticket.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Thread {
+pub(crate) struct Thread {
     #[serde(default)]
-    pub place: String,
-    pub title: String,
-    pub topic: i64,
+    pub(crate) place: String,
+    pub(crate) title: String,
+    pub(crate) topic: i64,
 }
 
 /// A phase of Activity: Filed, Build, Review round 1, Fix, …, Merged.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Phase {
-    pub name: String,
+pub(crate) struct Phase {
+    pub(crate) name: String,
     /// `done`, `now`, `parked` or `merged`.
     #[serde(default)]
-    pub state: String,
+    pub(crate) state: String,
     #[serde(default)]
-    pub from: Option<i64>,
+    pub(crate) from: Option<i64>,
     #[serde(default)]
-    pub to: Option<i64>,
+    pub(crate) to: Option<i64>,
     #[serde(default)]
-    pub outcome: Option<String>,
+    pub(crate) outcome: Option<String>,
     #[serde(default)]
-    pub steps: Vec<Entry>,
+    pub(crate) steps: Vec<Entry>,
 }
 
 /// A step of a phase: an activity entry (`GET /api/activity`) with `stands_out`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Entry {
+pub(crate) struct Entry {
     #[serde(default)]
-    pub at: Option<i64>,
+    pub(crate) at: Option<i64>,
     #[serde(default)]
-    pub source: String,
+    pub(crate) source: String,
     #[serde(default)]
-    pub kind: String,
+    pub(crate) kind: String,
     #[serde(default)]
-    pub text: Option<String>,
+    pub(crate) text: Option<String>,
     /// A role's post: its action.
     #[serde(default)]
-    pub post: Option<Value>,
+    pub(crate) post: Option<Value>,
     #[serde(default)]
-    pub stands_out: Option<Value>,
+    pub(crate) stands_out: Option<Value>,
     /// A failure's run: the session whose log the step links to.
     #[serde(default)]
-    pub run: Option<i64>,
+    pub(crate) run: Option<i64>,
     /// A review finding's card.
     #[serde(default)]
-    pub finding: Option<Card>,
+    pub(crate) finding: Option<Card>,
     /// A role's action: why it acted.
     #[serde(default)]
-    pub reason: Option<String>,
+    pub(crate) reason: Option<String>,
 }
 
 /// A review finding as a step shows it: its severity, its file, its text and how it was
 /// resolved.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Card {
+pub(crate) struct Card {
     #[serde(default)]
-    pub severity: Option<String>,
+    pub(crate) severity: Option<String>,
     #[serde(default)]
-    pub file: Option<String>,
+    pub(crate) file: Option<String>,
     #[serde(default)]
-    pub text: String,
+    pub(crate) text: String,
     #[serde(default)]
-    pub resolution: Option<String>,
+    pub(crate) resolution: Option<String>,
 }
 
 /// Which of the four steps that stand out a step is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stand {
+pub(crate) enum Stand {
     Failure,
     Park,
     Finding,
@@ -453,7 +484,7 @@ pub enum Stand {
 impl Entry {
     /// What a step that stands out is: a role's action (it has a post), a review finding, a
     /// park, else a failure. `None` for a routine step.
-    pub fn stand(&self) -> Option<Stand> {
+    pub(crate) fn stand(&self) -> Option<Stand> {
         if !self.stands_out() {
             return None;
         }
@@ -474,7 +505,7 @@ impl Entry {
 
     /// Whether it is one of the four steps that stand out: a failure, a park, a finding or a
     /// role's action.
-    pub fn stands_out(&self) -> bool {
+    pub(crate) fn stands_out(&self) -> bool {
         match &self.stands_out {
             Some(Value::Bool(b)) => *b,
             Some(Value::String(s)) => !s.is_empty(),
@@ -483,18 +514,13 @@ impl Entry {
         }
     }
 
-    /// Whether the step is a role's action, drawn with the role's mark.
-    pub fn is_action(&self) -> bool {
-        self.stand() == Some(Stand::Action)
-    }
-
     /// Whether the step is running now.
-    pub fn running(&self) -> bool {
+    pub(crate) fn running(&self) -> bool {
         self.kind == "running"
     }
 
     /// The step's line: the entry's text, else its post's.
-    pub fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         self.text
             .clone()
             .or_else(|| {
@@ -511,7 +537,7 @@ impl Entry {
 impl Phase {
     /// A phase starts open when it is current, or holds a failure, a finding, a park or a
     /// running step. A role's action stands out but does not open its phase.
-    pub fn starts_open(&self) -> bool {
+    pub(crate) fn starts_open(&self) -> bool {
         matches!(self.state.as_str(), "now" | "parked")
             || self.steps.iter().any(|s| {
                 s.running()
@@ -525,7 +551,7 @@ impl Phase {
 
 /// What an unpark did.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Unparked {
+pub(crate) enum Unparked {
     /// The ticket goes on, with the console's words.
     Done(String),
     /// Blockers are still open: the console names them and asks to confirm.
@@ -535,7 +561,7 @@ pub enum Unparked {
 /// `POST <origin>/api/tickets/<id>/unpark`, signed: `{}` or `{"note"}`, with `"confirm": true`
 /// once the owner has confirmed past the open blockers. The 409 `confirm` answer consumes the
 /// challenge, so the confirmed write asks for a new one.
-pub fn unpark(
+pub(crate) fn unpark(
     fetch: &dyn Fetch,
     passkey: &dyn Signer,
     origin: &str,
@@ -555,15 +581,7 @@ pub fn unpark(
     }
     let body = Value::Object(body).to_string();
     let path = format!("/api/tickets/{id}/unpark");
-    let (name, value) = auth::one_use(fetch, passkey, origin, &path, &body)?;
-    let answer = fetch
-        .send_with(
-            Method::Json,
-            &format!("{origin}{path}"),
-            body.as_bytes(),
-            &[(name, &value)],
-        )
-        .map_err(|NoAnswer| WriteError::NoAnswer)?;
+    let answer = signed::write_answer(fetch, passkey, origin, &path, body.as_bytes())?;
     if answer.status == 409
         && let Ok(v) = serde_json::from_str::<Value>(&answer.body)
         && v["error"] == "confirm"
@@ -582,7 +600,7 @@ pub fn unpark(
 }
 
 /// `POST <origin>/api/tickets/<id>/park-move`, signed: hand the park to role `to`, with `why`.
-pub fn park_move(
+pub(crate) fn park_move(
     fetch: &dyn Fetch,
     passkey: &dyn Signer,
     origin: &str,
@@ -636,6 +654,57 @@ mod tests {
         assert_eq!(
             get(&fake, ORIGIN, "t-53").unwrap().expect("t-53").id,
             "t-53"
+        );
+    }
+
+    #[test]
+    fn comments_write_the_ticket_endpoint_and_return_the_consoles_refusal() {
+        let fake = Fake::console();
+        comment(&fake, ORIGIN, "t-1", "Hello").unwrap();
+        assert_eq!(fake.written()[0].1, "https://y/api/tickets/t-1/comments");
+        assert_eq!(fake.written()[0].2, br#"{"text":"Hello"}"#);
+        fake.answer_each(
+            "/api/tickets/t-1/comments",
+            &[(409, r#"{"ok":false,"error":"No role"}"#)],
+        );
+        assert_eq!(
+            comment(&fake, ORIGIN, "t-1", "Keep me"),
+            Err(WriteError::Refused("No role".into()))
+        );
+        assert!(comment(&fake, ORIGIN, "../x", "Hello").is_err());
+        assert_eq!(fake.written().len(), 2);
+    }
+
+    #[test]
+    fn ticket_comments_read_with_or_without_the_optional_field() {
+        let fake = Fake::console();
+        fake.serve("/api/tickets/t-1", r#"{"id":"t-1","title":"Old server"}"#);
+        assert_eq!(get(&fake, ORIGIN, "t-1").unwrap().unwrap().comments, None);
+        fake.serve(
+            "/api/tickets/t-1",
+            r#"{"id":"t-1","title":"Comments","comments":{"topic":17,"to":"chief","count":21}}"#,
+        );
+        let comments = get(&fake, ORIGIN, "t-1")
+            .unwrap()
+            .unwrap()
+            .comments
+            .unwrap();
+        assert_eq!(
+            (comments.topic, comments.to.as_deref(), comments.count),
+            (Some(17), Some("chief"), 21)
+        );
+        fake.serve(
+            "/api/tickets/t-1",
+            r#"{"id":"t-1","title":"No role","comments":{"topic":null,"to":null,"count":0}}"#,
+        );
+        let comments = get(&fake, ORIGIN, "t-1")
+            .unwrap()
+            .unwrap()
+            .comments
+            .unwrap();
+        assert_eq!(
+            (comments.topic, comments.to, comments.count),
+            (None, None, 0)
         );
     }
 

@@ -19,6 +19,11 @@ use yard::ports::job_runner::{JobKind, JobRunner};
 use yard::store::{NewTicket, Store, TicketKind};
 use yard::types::{PrNumber, TicketId, Tier, Timestamp};
 
+// This shared fixture is also compiled by the end-to-end tests.
+#[allow(clippy::duplicate_mod)]
+#[path = "../end_to_end/publish_first.rs"]
+mod pipeline_fixture;
+
 use crate::hermetic;
 
 pub(crate) const REPO: &str = "example/widgets";
@@ -145,22 +150,25 @@ impl World {
                 let repo = config.repos.get_mut(REPO).expect("the helper names REPO");
                 repo.receipt_days = 0;
                 if let Some(window) = self.fix_window {
-                    let mut pipeline =
-                        yard::conductor::pipeline::Pipeline::default_pipeline().clone();
-                    pipeline
-                        .nodes
-                        .iter_mut()
-                        .find(|node| node.name == "fix")
-                        .unwrap()
-                        .compact_window_tokens = window;
-                    config
-                        .pipelines
-                        .pipelines
-                        .insert("default".to_string(), Box::leak(Box::new(pipeline)));
+                    let text = pipeline_fixture::PUBLISH_FIRST
+                        .replace("pipeline.publish_first", "pipeline.default")
+                        .replace("session = \"fresh\"", "session = \"continue\"")
+                        .replace("pass = \"publish\"", "pass = \"code_review\"")
+                        .replace("approved = \"merge\"", "approved = \"publish\"")
+                        .replace(
+                            "pass = \"code_review\"\n\n[pipeline.default.code_review]",
+                            "pass = \"merge\"\n\n[pipeline.default.code_review]",
+                        )
+                        .replace(
+                            "brief = \"fix\"",
+                            &format!("brief = \"fix\"\ncompact_window_tokens = {window}"),
+                        );
+                    config.pipelines = yard::conductor::pipeline_load::load(&text).unwrap();
                 }
                 config
             }),
             retake: None,
+            told_main_red: Default::default(),
         };
         conductor.run(ticket).map_err(|halt| format!("{halt:?}"))
     }

@@ -9,6 +9,7 @@
 //! once, a `wait` or `run` in progress among them; one over the cap gets an
 //! error answer and is closed.
 
+use crate::ports::github::reader::reading;
 use std::io::{BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
@@ -40,13 +41,14 @@ mod backup;
 mod checks;
 mod client;
 mod commands;
+mod deploy_gate;
 mod failure;
 mod status;
 mod status_history;
 
 pub use client::{ask, ask_url, ask_url_within, ask_within, park_bundle};
 pub use failure::{Failure, FailureCode};
-pub use status::{gh_token, settings, status};
+pub(crate) use status::{gh_token, settings, status};
 
 pub(super) use checks::deploying_text;
 use checks::{
@@ -58,7 +60,7 @@ use status::record_gh_token;
 
 /// How a Unix-socket peer is named in the drop log before its token is read
 /// (`docs/contracts.md`, "Dropped connections").
-pub const UNIX: &str = "unix";
+pub(crate) const UNIX: &str = "unix";
 
 /// The address part of a network peer's `ip:port`.
 pub(super) fn from_ip(from: &str) -> &str {
@@ -111,6 +113,10 @@ pub enum Response {
 /// (`docs/design/worker.md`, section 9a). A helper is never updated with
 /// `yardd`, so neither line may change.
 const BUILD_QUERY: &str = r#"{"build":true}"#;
+
+pub(super) fn command_words_for_metrics(command: &crate::cli::Command) -> String {
+    checks::command_words(command)
+}
 
 pub struct Server {
     pub config: crate::config::Live,
@@ -265,6 +271,9 @@ impl Server {
         peer: u32,
         gone: &mut dyn FnMut() -> bool,
     ) -> (Response, Option<String>, Option<JobId>) {
+        if let Some(refusal) = self.deploy_refusal(&request.command) {
+            return (refusal, None, None);
+        }
         if let Some(released) = self.release(request, request.token.as_deref()) {
             return (released, None, None);
         }
@@ -291,12 +300,32 @@ impl Server {
         from: &str,
         gone: &mut dyn FnMut() -> bool,
     ) -> (bool, Response, Option<JobId>) {
-        if let Some(released) = self.release(request, Some(bearer)) {
+        self.answer_bearer_measured(request, bearer, from, gone, &mut || {})
+    }
+
+    pub(super) fn answer_bearer_measured(
+        &self,
+        request: &Request,
+        bearer: &str,
+        from: &str,
+        gone: &mut dyn FnMut() -> bool,
+        accepted: &mut dyn FnMut(),
+    ) -> (bool, Response, Option<JobId>) {
+        let refusal = self.deploy_refusal(&request.command);
+        if refusal.is_none()
+            && let Some(released) = self.release(request, Some(bearer))
+        {
+            accepted();
             return (true, released, None);
         }
         let caller = self.authenticating(bearer, || {
-            Store::open_configured(&self.config.get(), self.clock.clone())
-                .and_then(|store| actor::resolve_bearer(&store, bearer, from))
+            if refusal.is_some() {
+                Store::open_read_only(&self.config.get().database, self.clock.clone())
+                    .and_then(|store| actor::resolve_bearer_unmarked(&store, bearer))
+            } else {
+                Store::open_configured(&self.config.get(), self.clock.clone())
+                    .and_then(|store| actor::resolve_bearer(&store, bearer, from))
+            }
         });
         let caller = match caller {
             Ok(Some(caller)) => caller,
@@ -307,6 +336,10 @@ impl Server {
             }
             Err(error) => return (true, Response::Error(error.to_string().into()), None),
         };
+        accepted();
+        if let Some(refusal) = refusal {
+            return (true, refusal, None);
+        }
         let word = command_word(&request.command);
         eprintln!(
             "yardd: {word} from {} over the network",
@@ -316,6 +349,23 @@ impl Server {
         let response = self.respond_as(request, Ok(caller), Some(from), gone);
         let read_job = waited.filter(|_| matches!(response, Response::Ok(_)));
         (true, response, read_job)
+    }
+
+    /// Refuse before authentication can mark a token used, or a slot's
+    /// release can write. A refused command leaves no store record.
+    fn deploy_refusal(&self, command: &Command) -> Option<Response> {
+        if !needs_confirmed(command) {
+            return None;
+        }
+        let result = Store::open_read_only(&self.config.get().database, self.clock.clone())
+            .and_then(|store| store.unconfirmed_deploy());
+        match result {
+            Ok(None) => None,
+            Ok(Some(deploy)) => Some(Response::Error(Failure::from(&CliError::Deploying(
+                deploying_text(&deploy),
+            )))),
+            Err(error) => Some(Response::Error(error.to_string().into())),
+        }
     }
 
     /// `from` is the network peer's address; `None` for the socket.
@@ -358,6 +408,13 @@ impl Server {
                     .drops
                     .note(&peer, &format!("refused {word}: {refusal}"));
             };
+            if needs_confirmed(&request.command) {
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                if let Some(deploy) = store.unconfirmed_deploy()? {
+                    deploying = true;
+                    return Err(CliError::Deploying(deploying_text(&deploy)));
+                }
+            }
             refuse_reserved(&request.command).inspect_err(refused)?;
             if let Err(refusal) = self.admit(&request.command, &request.stdin, &caller) {
                 refused(&refusal);
@@ -367,13 +424,6 @@ impl Server {
                     let _ = record_gh_token(&self.config.get(), &caller.actor, repo, "refused");
                 }
                 return Err(refusal);
-            }
-            if needs_confirmed(&request.command) {
-                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
-                if let Some(deploy) = store.unconfirmed_deploy()? {
-                    deploying = true;
-                    return Err(CliError::Deploying(deploying_text(&deploy)));
-                }
             }
             // The record names the actor, never a name the caller typed.
             let mut request = request.clone();
@@ -418,11 +468,14 @@ impl Server {
                 if let Some(activation) = activation.filter(|_| !deploying) {
                     let recorded = Store::open_configured(&self.config.get(), self.clock.clone())
                         .and_then(|store| {
-                            store.record_refusal(
-                                activation,
-                                &command_words(&request.command),
-                                &error,
-                            )
+                            if store.unconfirmed_deploy()?.is_none() {
+                                store.record_refusal(
+                                    activation,
+                                    &command_words(&request.command),
+                                    &error,
+                                )?;
+                            }
+                            Ok(())
                         });
                     if let Err(failed) = recorded {
                         eprintln!("yardd: recording A-{activation}'s refusal: {failed}");
@@ -703,11 +756,18 @@ impl Server {
             let config = self.config.get();
             let store = Store::open_configured(&config, self.clock.clone())?;
             crate::conductor::check_ci_ended_add(&store, &config, when, |repo, pr| {
+                let _reading = reading("service::check_ci_ended");
                 Ok::<_, CliError>(self.lanes.ticket_pr_snapshot(repo, pr)?)
             })?;
             crate::conductor::check_main_green_add(&config, when, |repo, shas, counted| {
                 Ok::<_, CliError>(self.lanes.main_since(repo, shas, counted)?)
             })?;
+            // A hold refuses a run wait itself, without reading GitHub.
+            if matches!(request.command, Command::Commitment { .. }) {
+                crate::conductor::check_run_ended_add(&config, when, |repo, run| {
+                    Ok::<_, CliError>(self.lanes.workflow_run(repo, run)?)
+                })?;
+            }
         }
         match &request.command {
             Command::Token { command } => {
@@ -836,6 +896,7 @@ impl Server {
                         keep,
                         edit,
                         repo,
+                        host,
                         base,
                         gate,
                         ..
@@ -844,6 +905,11 @@ impl Server {
                 if *output && !*slot {
                     return Err(CliError::Usage(
                         "yard job run --output needs --slot".to_string(),
+                    ));
+                }
+                if host.is_some() && !*slot {
+                    return Err(CliError::Usage(
+                        "yard job run --host needs --slot".to_string(),
                     ));
                 }
                 if *keep && *edit {
@@ -955,6 +1021,20 @@ impl Server {
                     to.as_deref(),
                     why,
                     named(by)?,
+                )
+            }
+            Command::Job {
+                command: JobCommand::Log { job, offset, .. },
+            } => {
+                let config = self.config.get();
+                let store = Store::open_configured(&config, self.clock.clone())?;
+                super::job_log::log(
+                    &config,
+                    &store,
+                    &self.shared.workers,
+                    &caller.actor,
+                    *job,
+                    *offset,
                 )
             }
             Command::Job {
@@ -1087,10 +1167,25 @@ impl Server {
                 if !self.config.get().role_names().contains(&role.as_str()) {
                     return Err(CliError::Service(format!("no role is named {role}")));
                 }
-                // debt: no role activation runs through yardd's job runner
-                // until roles.md R5's runner; then this cancels the role's
-                // running one. Upgrade with R5, as the console's button.
-                Err(CliError::Service(format!("{role} has nothing running")))
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                let text = format!("Restarting {role}");
+                let count = store.joined(|| {
+                    let count = store.restart_role_activations(role)?;
+                    if count != 0 {
+                        store.action_post(&caller.actor.name(), None, &text)?;
+                    }
+                    Ok::<_, StoreError>(count)
+                })?;
+                if count == 0 {
+                    return Err(CliError::Service(format!("{role} has nothing running")));
+                }
+                Ok(Output {
+                    value: json!({"ok": true, "text": text}),
+                    text,
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                })
             }
             Command::Restart {
                 command: RestartCommand::Workers,
@@ -1240,9 +1335,13 @@ fn peer_closed(stream: &UnixStream) -> bool {
 #[cfg(test)]
 mod bound_token_tests;
 #[cfg(test)]
+mod deploy_gate_tests;
+#[cfg(test)]
 mod deploy_start_tests;
 #[cfg(test)]
 mod deploy_tests;
+#[cfg(test)]
+mod job_log_tests;
 #[cfg(test)]
 mod kept_tests;
 #[cfg(test)]
@@ -1265,3 +1364,5 @@ mod slot_host_tests;
 mod stop_slot_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod wip_tests;

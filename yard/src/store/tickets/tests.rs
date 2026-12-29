@@ -101,7 +101,7 @@ fn a_blocker_added_after_the_pass_began_refuses_the_next_job() {
         Err(StoreError::Blocked { .. })
     ));
     assert!(matches!(
-        store.reserve_review_job(held, run, JobKind::Review, 0, true),
+        store.reserve_review_job(held, run, JobKind::Review, None, 0, true),
         Err(StoreError::Blocked { .. })
     ));
     assert_eq!(store.unfinished_jobs(id).unwrap(), []);
@@ -938,6 +938,38 @@ fn urgency_and_a_red_main_fix_still_go_before_a_started_ticket() {
         .set_fixes_main(fix, true, "surveyor", Some("main fails"))
         .unwrap();
     assert_eq!(ready_in(&store), vec![fix, pressing, started]);
+    let effective = store.effective_priority(fix).unwrap();
+    assert_eq!(effective.level, Priority::Urgent);
+    assert_eq!(
+        effective.fixes_main_at,
+        store.ticket(fix).unwrap().fixes_main_at
+    );
+    assert_eq!(effective.from, None);
+    store
+        .record_main(&store.ticket(fix).unwrap().repo, false)
+        .unwrap();
+    let effective = store.effective_priority(fix).unwrap();
+    assert_eq!(
+        (effective.level, effective.fixes_main_at),
+        (Priority::Normal, None)
+    );
+
+    // A red release keeps the fix urgent even after main turns green.
+    let repo = store.ticket(fix).unwrap().repo;
+    let release = format!("release:{repo}");
+    store.condition_open(&release, None).unwrap();
+    let effective = store.effective_priority(fix).unwrap();
+    assert_eq!(effective.level, Priority::Urgent);
+    assert_eq!(
+        effective.fixes_main_at,
+        store.ticket(fix).unwrap().fixes_main_at
+    );
+    assert_eq!(effective.from, None);
+    store.condition_close(&release).unwrap();
+    assert_eq!(
+        store.effective_priority(fix).unwrap().level,
+        Priority::Normal
+    );
 }
 
 #[test]
@@ -1127,6 +1159,86 @@ fn a_held_ticket_cannot_be_claimed_except_to_close_it_and_a_claimed_one_cannot_b
         Err(StoreError::AlreadyClaimed { .. })
     ));
     assert_eq!(store.holds(id).unwrap(), Vec::new());
+}
+
+#[test]
+fn a_parked_claimed_ticket_can_be_held_only_after_its_job_ends() {
+    use crate::ports::job_runner::{JobKind, JobState};
+    let (store, _) = store();
+    let id = ticket(&store, "flake", &[]).id;
+    store.claim(id, "lane", Duration::from_secs(60)).unwrap();
+    let run = store.start_run(id, "worker").unwrap();
+    let job = store.new_job(run, id, JobKind::Build).unwrap();
+    store
+        .append_event(
+            id,
+            "parked",
+            &serde_json::json!({"step":"build", "reason":"job_failed", "seen":"failed", "logs":[]}),
+        )
+        .unwrap();
+    assert!(store.parked(id).unwrap());
+    assert!(store.hold(id, &Hold::Sighting).is_err());
+    assert!(store.parked(id).unwrap());
+    assert!(!store.is_held(id).unwrap());
+    store
+        .finish_job(job.id, JobState::Failed, "", None)
+        .unwrap();
+    let external = super::NewExternalHold {
+        repo: "example/other".into(),
+        number: IssueNumber(1),
+        url: "https://github.com/example/other/issues/1".into(),
+        state: crate::ports::github::ExternalState::Open,
+        checked_at: store.now(),
+        comment: None,
+    };
+    store
+        .hold_with_external(id, &[Hold::Sighting], std::slice::from_ref(&external), None)
+        .unwrap();
+    assert!(store.external_holdable(id).is_ok());
+    assert_eq!(store.external_holds(id).unwrap().len(), 1);
+    assert!(store.is_claimed(id).unwrap());
+    assert!(store.is_held(id).unwrap());
+    assert!(!store.parked(id).unwrap());
+    assert!(store.parks().unwrap().iter().all(|park| park.ticket != id));
+    // The claim outlives the park, so a second hold and a replacement must
+    // still work, as they do when a command names more than one hold.
+    let issue = Hold::Issue {
+        issue: IssueNumber(12),
+    };
+    let until = Timestamp(store.now().0 + 60_000);
+    let later = Timestamp(store.now().0 + 120_000);
+    store.hold(id, &issue).unwrap();
+    store.hold(id, &Hold::Date { until }).unwrap();
+    store.hold(id, &Hold::Date { until: later }).unwrap();
+    store.hold(id, &Hold::Sighting).unwrap();
+    assert_eq!(
+        store.holds(id).unwrap(),
+        vec![Hold::Date { until: later }, Hold::Sighting, issue]
+    );
+    let running = store.new_job(run, id, JobKind::Build).unwrap();
+    assert!(matches!(
+        store.hold(id, &Hold::Sighting),
+        Err(StoreError::AlreadyClaimed { .. })
+    ));
+    assert!(matches!(
+        store.external_holdable(id),
+        Err(StoreError::AlreadyClaimed { .. })
+    ));
+    store
+        .finish_job(running.id, JobState::Failed, "", None)
+        .unwrap();
+    store.release_claim(id, "lane").unwrap();
+    assert!(matches!(
+        store.claim(id, "lane", Duration::from_secs(60)),
+        Err(StoreError::Held(_))
+    ));
+    store.clear_hold(id, Some(&Hold::Sighting)).unwrap();
+    assert!(matches!(
+        store.claim(id, "lane", Duration::from_secs(60)),
+        Err(StoreError::Held(_))
+    ));
+    store.clear_hold(id, None).unwrap();
+    store.claim(id, "lane", Duration::from_secs(60)).unwrap();
 }
 
 #[test]
@@ -1343,4 +1455,28 @@ fn asking_which_tickets_close_or_are_started_reads_no_ticket_record() {
     assert_eq!(closes, [closing]);
     assert_eq!(started.into_iter().collect::<Vec<_>>(), [built]);
     assert!(steps <= 2, "{steps}k steps for 8,000 events of no interest");
+}
+
+/// `hold_why` records the reason, trimmed, with the start hold it names; a
+/// blank reason records none.
+#[test]
+fn start_hold_keeps_its_reason() {
+    let (store, _) = store();
+    let id = ticket(&store, "waiting", &[]).id;
+    store
+        .hold_why(id, &Hold::Sighting, Some("  waiting on a sighting "))
+        .unwrap();
+    let why = |store: &Store| -> Option<String> {
+        store
+            .conn
+            .query_row(
+                "SELECT why FROM holds WHERE ticket_id = ?1 AND kind = 'sighting'",
+                [id.0],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(why(&store).as_deref(), Some("waiting on a sighting"));
+    store.hold_why(id, &Hold::Sighting, Some("  ")).unwrap();
+    assert_eq!(why(&store), None);
 }

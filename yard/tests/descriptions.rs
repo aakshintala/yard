@@ -126,6 +126,7 @@ impl World {
                 config
             }),
             retake: None,
+            told_main_red: Default::default(),
         };
         conductor.run(ticket).unwrap()
     }
@@ -221,6 +222,93 @@ fn a_ticket_with_neither_heading_shows_its_text_before_done_when() {
         body.starts_with("A full widget drops items.\n\n## What changed"),
         "{body}"
     );
+}
+
+#[test]
+fn headless_ticket_heading_does_not_replace_handoff_on_merge() {
+    let world = World::new("headless-handoff-heading");
+    let ticket = world.ticket(
+        "A widget fails.\n\n## What changed\n\nTicket prose.\n",
+        None,
+    );
+    world.build_says(ticket, CHANGED, CHECK);
+    world.code_host.open_with(CheckState::Pending);
+    world.run(ticket);
+    assert!(world.body().contains(CHANGED), "{}", world.body());
+
+    let passed = FakeCodeHost::snapshot(&CommitSha("c1".to_string()), CheckState::Passed);
+    world.code_host.set_pr(PR, passed).unwrap();
+    world.run(ticket);
+
+    let squashed = world.code_host.squashes()[0].1.message.clone();
+    assert!(squashed.contains(CHANGED), "{squashed}");
+}
+
+#[test]
+fn headless_handoff_survives_redaction_line_endings_and_ticket_edits() {
+    for case in ["redacted", "crlf", "edited", "headed"] {
+        let world = World::new(&format!("headless-{case}"));
+        let prefix = if case == "redacted" {
+            "Read /home/sample/out."
+        } else {
+            "A widget fails."
+        };
+        let ticket = world.ticket(
+            &format!("{prefix}\n\n## What changed\n\nTicket prose.\n\n## How to check\n\nTicket instructions.\n"),
+            None,
+        );
+        let redactor = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
+        let github = Redacting {
+            code_host: &world.code_host,
+            redactor: &redactor,
+        };
+        world.build_says(ticket, CHANGED, CHECK);
+        world.code_host.open_with(CheckState::Pending);
+        world.run_with(&github, ticket);
+        if case == "redacted" {
+            assert!(world.body().contains("~/out"), "{}", world.body());
+        }
+        let mut edited = world.body().replace(CHANGED, "- A hand-edited change.");
+        if case == "crlf" {
+            edited = edited.replace('\n', "\r\n");
+        }
+        world.code_host.set_pr_body(REPO, PR, &edited).unwrap();
+        if case == "edited" || case == "headed" {
+            let at = world.store.ticket(ticket).unwrap().revision;
+            let body = if case == "headed" {
+                "## Problem\n\nA new problem.\n"
+            } else {
+                "New ticket text.\n"
+            };
+            world
+                .store
+                .edit_ticket(
+                    ticket,
+                    &yard::store::TicketEdit {
+                        at: Some(at),
+                        title: None,
+                        body: Some(body),
+                        by: "owner",
+                        running: false,
+                    },
+                )
+                .unwrap();
+        }
+        let passed = FakeCodeHost::snapshot(&CommitSha("c1".to_string()), CheckState::Passed);
+        world.code_host.set_pr(PR, passed).unwrap();
+        world.run_with(&github, ticket);
+        let squashed = world.code_host.squashes()[0].1.message.clone();
+        assert!(
+            squashed.contains("- A hand-edited change."),
+            "{case}: {squashed}"
+        );
+        assert!(squashed.contains(CHECK), "{case}: {squashed}");
+        assert!(!squashed.contains("Ticket prose."), "{case}: {squashed}");
+        assert!(
+            !squashed.contains("Ticket instructions."),
+            "{case}: {squashed}"
+        );
+    }
 }
 
 #[test]
@@ -630,4 +718,105 @@ fn a_pr_opened_by_hand_gets_the_conductors_body_when_the_ticket_has_no_decision(
     assert!(!body.contains("An old description."), "{body}");
     assert!(body.starts_with("Closes #7\n"), "{body}");
     assert!(body.contains("`cargo test widget_full`"), "{body}");
+}
+
+/// A person rewrites "What changed" on the PR.
+fn edit_changed(world: &World) {
+    let edited = world.body().replace(CHANGED, "- Corrected by hand.");
+    world.code_host.set_pr_body(REPO, PR, &edited).unwrap();
+}
+
+/// A ticket whose PR waits on CI, with "What changed" edited on it.
+fn edited_while_waiting(world: &World) -> TicketId {
+    let ticket = world.ticket(TICKET, None);
+    world.build_says(ticket, CHANGED, CHECK);
+    world.code_host.open_with(CheckState::Pending);
+    world.run(ticket);
+    edit_changed(world);
+    ticket
+}
+
+#[test]
+fn an_edited_what_changed_stays_in_the_body_and_the_squash_message() {
+    let world = World::new("handedit");
+    let ticket = edited_while_waiting(&world);
+
+    let passed = FakeCodeHost::snapshot(&CommitSha("c1".to_string()), CheckState::Passed);
+    world.code_host.set_pr(PR, passed).unwrap();
+    world.run(ticket);
+
+    let squashed = world.code_host.squashes()[0].1.message.clone();
+    for text in [world.body(), squashed] {
+        assert!(text.contains("- Corrected by hand."), "{text}");
+        assert!(!text.contains("with an error"), "{text}");
+        assert!(text.contains("widget_full"), "{text}");
+    }
+}
+
+#[test]
+fn a_later_done_handoff_with_new_text_replaces_the_edit() {
+    let world = World::new("handreplaced");
+    let ticket = edited_while_waiting(&world);
+
+    // CI fails, fails again on its rerun, and a fix job answers.
+    let new = form("- A fourth item is never stored.", CHECK);
+    world.hands(JobKind::Fix, ticket, new);
+    let c1 = CommitSha("c1".to_string());
+    for attempt in [1, 2] {
+        let failed = FakeCodeHost::snapshot_at(&c1, CheckState::Failed, attempt);
+        world.code_host.set_pr(PR, failed).unwrap();
+        world.run(ticket);
+    }
+
+    let body = world.body();
+    assert!(body.contains("- A fourth item is never stored."), "{body}");
+    assert!(!body.contains("Corrected by hand."), "{body}");
+}
+
+#[test]
+fn a_section_emptied_on_the_pr_stays_empty() {
+    let world = World::new("handemptied");
+    let ticket = world.ticket(TICKET, None);
+    world.build_says(ticket, CHANGED, CHECK);
+    world.code_host.open_with(CheckState::Pending);
+    world.run(ticket);
+    let emptied = world.body().replace(CHANGED, "");
+    world.code_host.set_pr_body(REPO, PR, &emptied).unwrap();
+
+    let passed = FakeCodeHost::snapshot(&CommitSha("c1".to_string()), CheckState::Passed);
+    world.code_host.set_pr(PR, passed).unwrap();
+    world.run(ticket);
+
+    let body = world.body();
+    assert!(body.contains("## What changed"), "{body}");
+    let squashed = world.code_host.squashes()[0].1.message.clone();
+    assert!(!squashed.contains("## What changed"), "{squashed}");
+    assert!(squashed.contains("widget_full"), "{squashed}");
+    for text in [body, squashed] {
+        assert!(!text.contains("with an error"), "{text}");
+    }
+}
+
+#[test]
+fn a_fenced_heading_is_part_of_the_edited_section() {
+    let template = PrTemplate::default();
+    let edit = "Run:\n\n```text\n## Expected output\nok\n```\n\nThen look.";
+    let body = format!("## How to check\n\n{edit}\n\n## Left out\n\nNothing.");
+    assert_eq!(template.section_in(&body, "check").as_deref(), Some(edit));
+}
+
+#[test]
+fn an_edit_on_a_pr_with_no_record_of_what_was_written_stays() {
+    let world = World::new("handunrecorded");
+    let ticket = edited_while_waiting(&world);
+    // As an upgrade finds it: the PR is open and nothing was kept for it.
+    let db = rusqlite::Connection::open(world.passes.join("yard.db")).unwrap();
+    db.execute("DELETE FROM pr_written", []).unwrap();
+
+    let passed = FakeCodeHost::snapshot(&CommitSha("c1".to_string()), CheckState::Passed);
+    world.code_host.set_pr(PR, passed).unwrap();
+    world.run(ticket);
+
+    let squashed = world.code_host.squashes()[0].1.message.clone();
+    assert!(squashed.contains("- Corrected by hand."), "{squashed}");
 }

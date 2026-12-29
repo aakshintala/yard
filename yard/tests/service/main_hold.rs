@@ -38,6 +38,7 @@ fn a_red_main_holds_merges_and_new_work_starts_builds_and_waits_at_its_merge() {
     world.lanes.green.store(false, Ordering::SeqCst);
     world.clock.advance(WAIT);
     pr_green(&world, a);
+    world.observe_main(true);
     // The ticket in flight waits at the merge. The passes share one fake
     // git head, so b starts in a tick of its own, after a's pass is over, and
     // does not depend on which thread runs first.
@@ -76,6 +77,7 @@ fn a_red_main_holds_merges_and_new_work_starts_builds_and_waits_at_its_merge() {
 
     world.lanes.green.store(true, Ordering::SeqCst);
     world.clock.advance(WAIT);
+    world.observe_main(false);
     assert_eq!(world.tick(), [a, b]);
     assert_eq!(world.last_event(a), "after_merge.done");
     assert_eq!(world.last_event(b), "after_merge.done");
@@ -150,6 +152,7 @@ fn on_a_red_main_a_marked_ticket_merges_and_an_unmarked_urgent_one_starts_and_wa
     set_priority(&world, urgent, "urgent", Some("a reviewer is broken"));
     pr_green(&world, flying);
     world.clock.advance(WAIT);
+    world.observe_main(true);
     // The unmarked urgent ticket starts on the red main and builds.
     assert_eq!(world.tick(), [flying, urgent]);
     assert_eq!(world.last_event(flying), "wait_ci.done");
@@ -187,6 +190,7 @@ fn on_a_red_main_a_marked_ticket_merges_and_an_unmarked_urgent_one_starts_and_wa
 
     world.lanes.green.store(true, Ordering::SeqCst);
     world.clock.advance(WAIT);
+    world.observe_main(false);
     world.tick();
     assert_eq!(world.last_event(flying), "after_merge.done");
     assert_eq!(world.last_event(urgent), "after_merge.done");
@@ -230,6 +234,7 @@ fn with_red_main_holding_no_merges_a_green_head_merges_and_one_failing_mains_che
     let failing = world.ticket("failing", TicketKind::Task);
     pr_green(&world, green);
     world.clock.advance(WAIT);
+    world.observe_main(true);
     // The green head merges through the red main, unmarked and unrecorded.
     assert_eq!(world.tick(), [green, failing]);
     assert_eq!(world.last_event(green), "after_merge.done");
@@ -327,7 +332,7 @@ fn merge_hold(world: &World, ticket: TicketId, why: &str) -> Output {
 }
 
 /// move.md section 3, Merge holds: a merge-held ticket runs every step up to
-/// its merge and waits there, keeping its lane, unparked; only
+/// its merge and waits there, giving up its lane, unparked; only
 /// `--merge-only --clear` releases it, and the next pass merges it.
 #[test]
 fn a_merge_held_ticket_reaches_its_merge_and_waits_until_the_hold_is_cleared() {
@@ -356,11 +361,11 @@ fn a_merge_held_ticket_reaches_its_merge_and_waits_until_the_hold_is_cleared() {
     assert!(world.store.parks().unwrap().is_empty());
     let status = world.ask(&["status"]);
     assert_eq!(status.value["merge_held"][0]["ticket"], json!(a));
-    assert_eq!(status.value["merge_held_lanes"], 1);
+    assert_eq!(status.value["merge_held_lanes"], 0);
     assert!(
         status
             .text
-            .contains(&format!("merge held: {a} (1 lanes held by merge holds)")),
+            .contains(&format!("merge held: {a} (0 lanes held by merge holds)")),
         "{}",
         status.text
     );
@@ -477,6 +482,8 @@ fn a_marked_ticket_starts_over_a_full_cap_under_the_hosts_capacity_and_merges_wh
     assert_eq!(world.tick(), [a, b]);
 
     world.lanes.green.store(false, Ordering::SeqCst);
+    world.clock.advance(WAIT);
+    world.observe_main(true);
     let fix = world.ticket("fix", TicketKind::Task);
     let second = world.ticket("second fix", TicketKind::Task);
     let other = world.ticket("other", TicketKind::Task);
@@ -562,6 +569,7 @@ fn a_marked_ticket_goes_to_the_host_it_may_start_on_over_the_cap_not_the_first_f
     let fix = world.ticket("fix", TicketKind::Task);
     mark_fixes_main(&world, fix, "test x fails on main");
     world.clock.advance(WAIT);
+    world.observe_main(true);
     let launched = world.tick();
     assert!(launched.contains(&fix), "{launched:?}");
     assert_eq!(placed_on(&world, fix).as_deref(), Some("far-host"));
@@ -598,10 +606,10 @@ fn a_marked_ticket_takes_the_lane_of_a_ticket_waiting_on_ci_at_its_capacity() {
     // waiting on CI with no job: the fix evicts one (order.md section 3).
     let mut world = World::new("fixes-capacity");
     world.pending_ci();
+    world.lanes.green.store(false, Ordering::SeqCst);
     let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
     assert_eq!(world.tick(), [a, b]);
 
-    world.lanes.green.store(false, Ordering::SeqCst);
     let fix = world.ticket("fix", TicketKind::Task);
     mark_fixes_main(&world, fix, "test x fails on main");
     world.clock.advance(WAIT);
@@ -624,6 +632,7 @@ fn a_marked_ticket_waits_for_a_lane_when_no_ticket_at_capacity_can_be_evicted() 
     world.clock.advance(WAIT);
     pr_green(&world, a);
     pr_green(&world, b);
+    world.observe_main(true);
     world.tick();
 
     let fix = world.ticket("fix", TicketKind::Task);
@@ -643,6 +652,7 @@ fn a_merge_first_under_the_mark_is_reported_as_merged() {
     mark_fixes_main(&world, fix, "the base is broken");
     world.pr_green_at_pushed_head();
     world.clock.advance(WAIT);
+    world.observe_main(true);
     assert_eq!(world.tick(), [fix]);
     assert_eq!(world.last_event(fix), "after_merge.done");
     assert_eq!(hold_passed(&world, fix), ["merge"]);
@@ -680,6 +690,7 @@ fn a_merge_whose_record_cannot_be_written_is_held_not_made_unrecorded() {
     world.pr_green_at_pushed_head();
     fail_hold_records(&world, true);
     world.clock.advance(WAIT);
+    world.observe_main(true);
     world.tick();
     // GitHub was not asked to merge, and the owner was told nothing.
     assert_ne!(world.last_event(fix), "after_merge.done");

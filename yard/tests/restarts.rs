@@ -32,9 +32,17 @@
 //!
 //! `signed_answer.rs` uses the same kit for a start-to-finish test with no
 //! restart: a parked question waits for the owner's signed answer (t-2594).
+//! `app_rig.rs` serves one ticket on the same kit to the app's journey test.
+//!
+//! `rollback.rs` uses it too, for a deploy and a rollback the real update
+//! helper carries out on a stand-in host (`host.py`, Linux only, t-2596).
 //!
 //! Edit it for: a case for a state a restart must survive.
 
+#[path = "restarts/app_rig.rs"]
+mod app_rig;
+#[path = "restarts/backup_restore.rs"]
+mod backup_restore;
 #[path = "restarts/deploy.rs"]
 mod deploy;
 #[path = "restarts/deploy_ends.rs"]
@@ -45,14 +53,27 @@ mod github;
 #[path = "restarts/harness.rs"]
 pub(crate) mod harness;
 use crate::hermetic;
+#[path = "restarts/job_refused.rs"]
+mod job_refused;
+#[path = "restarts/journeys.rs"]
+mod journeys;
 #[path = "restarts/pass.rs"]
 mod pass;
 #[path = "restarts/pass_ends.rs"]
 mod pass_ends;
 #[path = "restarts/passes.rs"]
 mod passes;
+#[cfg(target_os = "linux")]
+#[path = "restarts/rollback.rs"]
+mod rollback;
 #[path = "restarts/signed_answer.rs"]
-mod signed_answer;
+pub(crate) mod signed_answer;
+#[cfg(debug_assertions)]
+#[path = "restarts/stopping.rs"]
+mod stopping;
+#[cfg(debug_assertions)]
+#[path = "restarts/waits.rs"]
+mod waits;
 #[path = "restarts/worker.rs"]
 pub(crate) mod worker;
 #[path = "restarts/worker_cases.rs"]

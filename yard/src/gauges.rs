@@ -7,13 +7,12 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// The lanes disk's floor when no `[[disks]]` entry names it, in GB.
-pub const LANES_DISK_MIN_FREE_GB: u64 = 20;
+pub(crate) use crate::values::constants::LANES_DISK_MIN_FREE_GB;
 
 /// The default floor on available memory, in percent of the host's memory.
-pub const MIN_AVAIL_MEM_PCT: u32 = 10;
+pub(crate) const MIN_AVAIL_MEM_PCT: u32 = 10;
 
-pub fn default_min_avail_mem_pct() -> u32 {
+pub(crate) fn default_min_avail_mem_pct() -> u32 {
     MIN_AVAIL_MEM_PCT
 }
 
@@ -21,34 +20,34 @@ pub fn default_min_avail_mem_pct() -> u32 {
 /// build output before a launch, in GB (repos.md section 5). In effect the
 /// threshold is the higher of this and the lanes disk's `min_free_gb`
 /// (D-438-2).
-pub const CLEAR_BELOW_GB: u64 = 30;
+pub(crate) const CLEAR_BELOW_GB: u64 = 30;
 
-pub fn default_clear_below_gb() -> u64 {
+pub(crate) fn default_clear_below_gb() -> u64 {
     CLEAR_BELOW_GB
 }
 
 /// One `[[disks]]` entry: a disk a build writes to and its floor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DiskFloor {
-    pub path: PathBuf,
-    pub min_free_gb: u64,
+pub(crate) struct DiskFloor {
+    pub(crate) path: PathBuf,
+    pub(crate) min_free_gb: u64,
 }
 
 /// The floors a host keeps, from `worker.toml` or, for a host that runs in
 /// process, its `[hosts.<name>]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Guards {
-    pub disks: Vec<DiskFloor>,
-    pub min_avail_mem_pct: u32,
+pub(crate) struct Guards {
+    pub(crate) disks: Vec<DiskFloor>,
+    pub(crate) min_avail_mem_pct: u32,
     /// The ceiling on the 60-second `some` memory pressure, Linux only.
-    pub max_mem_pressure: Option<u32>,
+    pub(crate) max_mem_pressure: Option<u32>,
     /// The ceiling on the 10-second `some` CPU pressure, Linux only
     /// (repos.md, Amendment 2026-12-12).
-    pub max_cpu_pressure: Option<u32>,
+    pub(crate) max_cpu_pressure: Option<u32>,
     /// Free space on the lanes disk under which idle worktrees' build
     /// output is cleared before a launch.
-    pub clear_below_gb: u64,
+    pub(crate) clear_below_gb: u64,
 }
 
 /// What a host read of itself, sent in each heartbeat.
@@ -111,9 +110,9 @@ pub enum Limit {
 }
 
 impl Limit {
-    pub const ALL: [Limit; 3] = [Limit::Disk, Limit::Memory, Limit::Cpu];
+    pub(crate) const ALL: [Limit; 3] = [Limit::Disk, Limit::Memory, Limit::Cpu];
 
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Limit::Disk => "disk",
             Limit::Memory => "memory",
@@ -122,13 +121,13 @@ impl Limit {
     }
 
     /// The wait condition this limit on `host` opens.
-    pub fn condition(self, host: &str) -> String {
+    pub(crate) fn condition(self, host: &str) -> String {
         format!("host:{host}:{}", self.name())
     }
 }
 
 impl Memory {
-    pub fn avail_pct(&self) -> u32 {
+    pub(crate) fn avail_pct(&self) -> u32 {
         match self.total_mb {
             0 => 100,
             total => (self.avail_mb.saturating_mul(100) / total) as u32,
@@ -138,7 +137,7 @@ impl Memory {
 
 impl Gauges {
     /// The available memory a host keeps free, in MB.
-    pub fn floor_mb(&self) -> u64 {
+    pub(crate) fn floor_mb(&self) -> u64 {
         self.memory.map_or(0, |memory| {
             memory
                 .total_mb
@@ -148,7 +147,7 @@ impl Gauges {
     }
 
     /// The lanes disk, when it was read.
-    pub fn lanes_disk(&self) -> Option<&DiskGauge> {
+    pub(crate) fn lanes_disk(&self) -> Option<&DiskGauge> {
         self.disks.iter().find(|disk| disk.lanes)
     }
 
@@ -157,7 +156,7 @@ impl Gauges {
     /// threshold is the higher of `clear_below_gb` and the lanes disk's
     /// `min_free_gb`, so a host its disk guard holds always clears what it
     /// can before it is held (repos.md section 5; D-438-2).
-    pub fn below_clear(&self) -> bool {
+    pub(crate) fn below_clear(&self) -> bool {
         self.lanes_disk().is_some_and(|disk| {
             !disk.unreadable && disk.free_gb < self.clear_below_gb.max(disk.min_free_gb)
         })
@@ -165,14 +164,14 @@ impl Gauges {
 
     /// Count `gb` more free on the lanes disk, as after a clear, until the
     /// host's next reading.
-    pub fn freed_gb(&mut self, gb: u64) {
+    pub(crate) fn freed_gb(&mut self, gb: u64) {
         if let Some(disk) = self.disks.iter_mut().find(|disk| disk.lanes) {
             disk.free_gb = disk.free_gb.saturating_add(gb);
         }
     }
 
     /// Why the host is past `limit`, or `None` while it is not.
-    pub fn passed(&self, limit: Limit) -> Option<String> {
+    pub(crate) fn passed(&self, limit: Limit) -> Option<String> {
         match limit {
             Limit::Disk => {
                 let low: Vec<String> = self
@@ -223,7 +222,7 @@ impl Gauges {
     /// so the reading the next start is admitted on includes the last
     /// one's load. A host with no reading (macOS) is paced by its `builds`
     /// cap.
-    pub fn spaces_starts(&self) -> bool {
+    pub(crate) fn spaces_starts(&self) -> bool {
         self.cpu_pressure.is_some()
     }
 }
@@ -231,12 +230,12 @@ impl Gauges {
 /// How long after a build starts on a host whose CPU guard is set the next
 /// build there waits (repos.md, Amendment 2026-12-12): the 10-second
 /// pressure average then holds the last start's load.
-pub const START_SPACING: std::time::Duration = std::time::Duration::from_secs(30);
+pub(crate) const START_SPACING: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl Guards {
     /// The guarded disks, the lanes disk first: the entry that names
     /// `lanes`, else `lanes` at [`LANES_DISK_MIN_FREE_GB`].
-    pub fn disks(&self, lanes: &Path) -> Vec<DiskFloor> {
+    pub(crate) fn disks(&self, lanes: &Path) -> Vec<DiskFloor> {
         let mut disks = self.disks.clone();
         match disks.iter().position(|disk| disk.path == lanes) {
             Some(at) => {
@@ -255,7 +254,7 @@ impl Guards {
     }
 
     /// Read this host's disks and memory now, `lanes` being the lanes disk.
-    pub fn read(&self, lanes: &Path) -> Gauges {
+    pub(crate) fn read(&self, lanes: &Path) -> Gauges {
         let disks = self
             .disks(lanes)
             .into_iter()
@@ -292,7 +291,7 @@ fn free_gb(path: &Path) -> Option<u64> {
 /// Free space on the disk holding `path`, in bytes, as an unprivileged
 /// process can use it. A path not made yet is read at its nearest parent
 /// that exists, the disk it will be made on; any other failure is `None`.
-pub fn free_bytes(path: &Path) -> Option<u64> {
+pub(crate) fn free_bytes(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let mut probe = path;
     let stat = loop {
@@ -363,7 +362,8 @@ fn cpu_pressure() -> Option<u32> {
 /// `MemTotal` and `MemAvailable` from `/proc/meminfo`: available, not free,
 /// memory, since a host that caches files shows little free while builds
 /// still fit.
-pub fn parse_meminfo(text: &str) -> Option<Memory> {
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn parse_meminfo(text: &str) -> Option<Memory> {
     let field = |name: &str| -> Option<u64> {
         let line = text.lines().find(|line| line.starts_with(name))?;
         let kb: u64 = line[name.len()..]
@@ -382,7 +382,8 @@ pub fn parse_meminfo(text: &str) -> Option<Memory> {
 
 /// The bytes a new process can have from `vm_stat`'s output: the free,
 /// inactive and speculative pages times the page size.
-pub fn parse_vm_stat(text: &str) -> Option<u64> {
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn parse_vm_stat(text: &str) -> Option<u64> {
     let page: u64 = text
         .lines()
         .next()?
@@ -409,16 +410,19 @@ pub fn parse_vm_stat(text: &str) -> Option<u64> {
 
 /// The `some` line's `avg60` from `/proc/pressure/memory`, rounded up: the
 /// ceiling is a whole number, and an average over it is over it.
-pub fn parse_pressure(text: &str) -> Option<u32> {
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn parse_pressure(text: &str) -> Option<u32> {
     some_average(text, "avg60=")
 }
 
 /// The `some` line's `avg10` from `/proc/pressure/cpu`, rounded up: the
 /// 10-second average follows a build start within the start spacing.
-pub fn parse_cpu_pressure(text: &str) -> Option<u32> {
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn parse_cpu_pressure(text: &str) -> Option<u32> {
     some_average(text, "avg10=")
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn some_average(text: &str, field: &str) -> Option<u32> {
     let line = text.lines().find(|line| line.starts_with("some "))?;
     let avg = line

@@ -1,6 +1,7 @@
 //! The [`GitHub`] port on the live adapter.
 
 use super::*;
+use crate::ports::github::reader::reading;
 
 impl LiveGitHub {
     /// A PR already open for the branch takes the request's title and body in
@@ -41,7 +42,7 @@ impl LiveGitHub {
     /// The permissions the agents App's installation on `repo` was granted,
     /// as GitHub names them (`pull_requests` → `write`). Read with the App's
     /// JWT, so it needs no installation token.
-    pub fn installation_permissions(
+    pub(crate) fn installation_permissions(
         &self,
         repo: &str,
     ) -> Result<std::collections::BTreeMap<String, String>, PortError> {
@@ -65,11 +66,61 @@ impl LiveGitHub {
     }
 }
 
+/// A workflow run as GitHub lists or reads it.
+#[derive(Deserialize)]
+struct ListedRun {
+    id: i64,
+    #[serde(default)]
+    run_attempt: Option<u32>,
+    #[serde(default)]
+    event: String,
+    #[serde(default)]
+    head_branch: Option<String>,
+    status: String,
+    conclusion: Option<String>,
+    created_at: String,
+    #[serde(default)]
+    html_url: String,
+}
+
+impl ListedRun {
+    fn read(self, what: &str) -> Result<super::super::WorkflowRun, PortError> {
+        let created_at = crate::store::parse_stamp(&self.created_at)
+            .ok_or_else(|| failed(format!("{what}: run {} has no creation time", self.id)))?;
+        Ok(super::super::WorkflowRun {
+            id: self.id,
+            attempt: self.run_attempt.unwrap_or(1),
+            event: self.event,
+            branch: self.head_branch.unwrap_or_default(),
+            status: self.status,
+            conclusion: self.conclusion,
+            created_at,
+            url: self.html_url,
+        })
+    }
+}
+
 impl GitHub for LiveGitHub {
+    fn main_state_cache(
+        &self,
+    ) -> Option<(
+        &crate::ports::github::main_state_cache::MainStateCache,
+        &str,
+    )> {
+        Some((&self.cache.0.main_state, &self.config.base_branch))
+    }
+    fn base_reading(
+        &self,
+        repo: &str,
+    ) -> Result<crate::ports::github::main_state_cache::BaseReading, PortError> {
+        let _reading = reading("base_reading");
+        self.read_base_reading(repo)
+    }
     fn main_run_cache(&self) -> Option<&crate::ports::github::main_run_cache::MainRunCache> {
         Some(&self.cache.0.main_verdict_runs)
     }
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
+        let _reading = reading("open_pr");
         if let Some(pr) = self.find_open_pr(request)? {
             self.update_pr(request, pr)?;
             self.label_pr(request, pr)?;
@@ -113,6 +164,7 @@ impl GitHub for LiveGitHub {
     /// then GraphQL's `markPullRequestReadyForReview`; REST has no call for
     /// it. A PR already ready gets only the first.
     fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        let _reading = reading("mark_ready");
         let what = format!("mark #{pr} ready");
         let pull: Pull = self
             .call(
@@ -161,6 +213,26 @@ impl GitHub for LiveGitHub {
             answer.status,
             messages.join("; ")
         )))
+    }
+
+    fn pr_body(&self, repo: &str, pr: PrNumber) -> Result<Option<String>, PortError> {
+        #[derive(Deserialize)]
+        struct Body {
+            body: Option<String>,
+        }
+        let what = format!("read #{pr}'s body");
+        let answer: Body = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/pulls/{pull_number}",
+                &format!("/repos/{repo}/pulls/{pr}"),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        Ok(answer.body)
     }
 
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
@@ -226,6 +298,7 @@ impl GitHub for LiveGitHub {
             state: String,
             merged_at: Option<String>,
         }
+        let _reading = reading("pr_state");
         let what = format!("read #{pr}'s state");
         let pull: State = self
             .call(
@@ -246,6 +319,7 @@ impl GitHub for LiveGitHub {
     }
 
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
+        let _reading = reading("fetch_pr");
         let what = format!("read #{pr}");
         let pull: Pull = self
             .call(
@@ -330,6 +404,8 @@ impl GitHub for LiveGitHub {
         head: &CommitSha,
         squash: &Squash,
     ) -> Result<CommitSha, PortError> {
+        let _reading = reading("merge");
+        let _moved = self.cache.0.main_state.forget_after(repo);
         #[derive(Deserialize)]
         struct Merged {
             sha: String,
@@ -516,6 +592,7 @@ impl GitHub for LiveGitHub {
     /// rerun (403, 404 or 422), or no run to rerun, is [`Rerun::Refused`]:
     /// for a refusal, `<status>: <message>`.
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
+        let _moved = self.cache.0.main_state.forget_after(repo);
         let runs = self.ci_runs(repo, commit)?;
         for run in &runs {
             if run.run_attempt == 1
@@ -588,6 +665,10 @@ impl GitHub for LiveGitHub {
         Ok(found)
     }
 
+    fn job_failures(&self, repo: &str, commit: &CommitSha) -> Result<Vec<JobFailure>, PortError> {
+        self.every_job_failure(repo, commit)
+    }
+
     /// Lists the Actions runs on `commit`, every page. While a run that has
     /// not completed has a failed job at its latest attempt, answers
     /// [`FailedRuns::NotDone`]; otherwise each failed run at its latest
@@ -627,6 +708,7 @@ impl GitHub for LiveGitHub {
         commit: &CommitSha,
         runs: &[RunAttempt],
     ) -> Result<Rerun, PortError> {
+        let _moved = self.cache.0.main_state.forget_after(repo);
         let listed = self.ci_runs(repo, commit)?;
         let mut requested = Vec::new();
         let mut tests: Vec<String> = Vec::new();
@@ -778,6 +860,14 @@ impl GitHub for LiveGitHub {
             .expect_ok(&what)?
             .json(&what)?;
         Ok(read.polled())
+    }
+
+    fn set_milestones_closed(
+        &self,
+        repo: &str,
+        closed: &std::collections::BTreeMap<String, bool>,
+    ) -> Result<std::collections::BTreeSet<String>, PortError> {
+        self.close_milestones(repo, closed)
     }
 
     fn create_issue(&self, issue: &NewIssue) -> Result<IssueNumber, PortError> {
@@ -1038,10 +1128,12 @@ impl GitHub for LiveGitHub {
     }
 
     fn main_reading(&self, repo: &str) -> super::super::MainReading {
+        let _reading = reading("main_reading");
         self.read_main_reading(repo)
     }
 
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
+        let _reading = reading("base_ci");
         self.read_base_ci(repo)
     }
 
@@ -1113,6 +1205,7 @@ impl GitHub for LiveGitHub {
         commit: &CommitSha,
         pr: Option<PrNumber>,
     ) -> Result<Option<crate::ports::github::PrText>, PortError> {
+        let _reading = reading("merged_pr");
         #[derive(Deserialize)]
         struct Text {
             #[serde(default)]
@@ -1224,6 +1317,7 @@ impl GitHub for LiveGitHub {
     }
 
     fn rerun_run(&self, repo: &str, run: RunAttempt) -> Result<(), PortError> {
+        let _moved = self.cache.0.main_state.forget_after(repo);
         self.act_on_run(repo, run, "rerun")
     }
 
@@ -1233,24 +1327,10 @@ impl GitHub for LiveGitHub {
         workflow: &str,
         branch: &str,
     ) -> Result<Vec<super::super::WorkflowRun>, PortError> {
-        #[derive(Deserialize)]
-        struct Listed {
-            id: i64,
-            #[serde(default)]
-            run_attempt: Option<u32>,
-            #[serde(default)]
-            event: String,
-            #[serde(default)]
-            head_branch: Option<String>,
-            status: String,
-            conclusion: Option<String>,
-            created_at: String,
-            #[serde(default)]
-            html_url: String,
-        }
+        let _reading = reading("workflow_runs");
         #[derive(Deserialize)]
         struct Runs {
-            workflow_runs: Vec<Listed>,
+            workflow_runs: Vec<ListedRun>,
         }
         let what = format!("list the runs of {workflow} on {branch}");
         // One page: the hold goes back at most `WORKFLOW_RUNS` runs.
@@ -1274,22 +1354,30 @@ impl GitHub for LiveGitHub {
             .json(&what)?;
         runs.workflow_runs
             .into_iter()
-            .map(|run| {
-                let created_at = crate::store::parse_stamp(&run.created_at).ok_or_else(|| {
-                    failed(format!("{what}: run {} has no creation time", run.id))
-                })?;
-                Ok(super::super::WorkflowRun {
-                    id: run.id,
-                    attempt: run.run_attempt.unwrap_or(1),
-                    event: run.event,
-                    branch: run.head_branch.unwrap_or_default(),
-                    status: run.status,
-                    conclusion: run.conclusion,
-                    created_at,
-                    url: run.html_url,
-                })
-            })
+            .map(|run| run.read(&what))
             .collect()
+    }
+
+    fn workflow_run(
+        &self,
+        repo: &str,
+        run: i64,
+    ) -> Result<Option<super::super::WorkflowRun>, PortError> {
+        let _reading = reading("workflow_run");
+        let what = format!("read run {run}");
+        let answer = self.call(
+            App::Agents,
+            repo,
+            "GET",
+            "/repos/{owner}/{repo}/actions/runs/{run_id}",
+            &format!("/repos/{repo}/actions/runs/{run}"),
+            None,
+        )?;
+        if answer.status == 404 {
+            return Ok(None);
+        }
+        let listed: ListedRun = answer.expect_ok(&what)?.json(&what)?;
+        listed.read(&what).map(Some)
     }
 
     fn run_jobs(
@@ -1297,6 +1385,7 @@ impl GitHub for LiveGitHub {
         repo: &str,
         run: RunAttempt,
     ) -> Result<Vec<super::super::RunJob>, PortError> {
+        let _reading = reading("run_jobs");
         Ok(self
             .jobs(repo, run.run, run.attempt)?
             .into_iter()
@@ -1328,10 +1417,12 @@ impl GitHub for LiveGitHub {
         repo: &str,
         commit: &str,
     ) -> Result<Vec<super::super::CommitRun>, PortError> {
+        let _reading = reading("commit_runs");
         self.list_commit_runs(repo, commit)
     }
 
     fn open_prs(&self, repo: &str, base: &str) -> Result<Vec<super::super::OpenPull>, PortError> {
+        let _reading = reading("open_prs");
         self.list_open_prs(repo, base)
     }
 

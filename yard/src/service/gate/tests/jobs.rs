@@ -89,6 +89,30 @@ fn a_model_job_over_the_job_cap_is_held_and_a_check_takes_no_job_slot() {
 }
 
 #[test]
+fn a_start_refused_a_slot_reads_nothing_for_its_brief_and_the_one_let_in_reads_once() {
+    let jobs = Held::default();
+    let slots = BuildSlots::new(9);
+    slots.set_job_caps(Some(1), Some(1));
+    let (store, ids) = claimed(1);
+    let gate = gate(&jobs, &slots, &store, FOREVER);
+    slots.reserve_job("x", None, other_job());
+    let reads = std::cell::Cell::new(0);
+    let fill = |_: &mut JobSpec| {
+        reads.set(reads.get() + 1);
+        Ok(())
+    };
+    let start = || gate.start_filled("b1", &model_job(ids[0]), None, &fill);
+
+    for _ in 0..3 {
+        assert!(matches!(start(), Err(PortError::RateLimited { .. })));
+    }
+    assert_eq!(reads.get(), 0);
+    slots.free_key("x");
+    start().unwrap();
+    assert_eq!(reads.get(), 1);
+}
+
+#[test]
 fn a_free_job_slot_goes_by_effective_priority_then_the_earlier_claim() {
     let jobs = Held::default();
     let slots = BuildSlots::new(9);
@@ -124,6 +148,38 @@ fn a_free_job_slot_goes_by_effective_priority_then_the_earlier_claim() {
         "the slot is kept for the earlier claim"
     );
     assert!(try_job(&gate, first));
+}
+
+#[test]
+fn a_paused_repo_waiter_does_not_reserve_another_repos_job_slot() {
+    let jobs = Held::default();
+    let slots = BuildSlots::new(9);
+    slots.set_job_caps(Some(1), Some(1));
+    let (store, ids) = claimed(1);
+    let first = ids[0];
+    let mut other = crate::store::testing::new_ticket("other repo", &[]);
+    other.repo = "example/other".into();
+    let second = store.new_ticket(&other).unwrap().id;
+    store.claim(second, HOLDER, LEASE).unwrap();
+    let gate = gate(&jobs, &slots, &store, FOREVER);
+    slots.reserve_job("full", None, other_job());
+    assert!(!try_job(&gate, first));
+    slots.end_pass(first);
+    store
+        .set_repo_pause(
+            "example/widgets",
+            &crate::store::Pause {
+                by: "owner".into(),
+                reason: None,
+                since: crate::types::Timestamp(0),
+            },
+        )
+        .unwrap();
+    slots.free_key("full");
+    assert!(
+        try_job(&gate, second),
+        "a paused repo must not hold the free job slot"
+    );
 }
 
 #[test]
@@ -1292,10 +1348,8 @@ fn a_mark_or_level_changed_while_a_build_waits_orders_the_next_slot() {
                         &mut || false,
                         &mut |_| false,
                         &mut |asked| {
-                            // Each reads the others' state, never its own: its
-                            // own comes only through the shared entry.
                             let at = asked.ticket.unwrap().0;
-                            (at != ticket).then(|| truth.lock().unwrap()[at as usize - 1])
+                            Some(truth.lock().unwrap()[at as usize - 1])
                         },
                     )
                     .map(|_| ticket)
@@ -1306,8 +1360,8 @@ fn a_mark_or_level_changed_while_a_build_waits_orders_the_next_slot() {
         let two = spawn(2);
         slots.until(|taken| taken.queued == 2);
         *truth.lock().unwrap() = last;
-        // Each waiter learns its own state only from the other's read, so
-        // free the slot once both entries show the new state: the winner
+        // A host-wide refresh can be performed by either waiter. Free the
+        // slot once it has applied the new state to both entries: the winner
         // then comes from the order, not from which thread wakes first.
         slots.until(|taken| {
             [1, 2].iter().all(|t| {

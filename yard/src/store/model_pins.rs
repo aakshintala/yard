@@ -10,21 +10,14 @@ use crate::conductor::ParkReport;
 use crate::ports::job_runner::JobKind;
 use crate::types::TicketId;
 
-/// The entry a role pinned a step of a ticket to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModelPin {
-    /// The entry, `<model>[:<effort>]`.
-    pub model: String,
-    /// The role that named it.
-    pub by: String,
-}
+pub(crate) use crate::values::runner::ModelPin;
 
 impl Store {
     /// Release `ticket`'s park as [`Store::unpark`] does, with the entry
     /// `choose` takes for the park: the parked step's list and the entry on
     /// it. `guard`, then `choose`, run inside the transaction; when either
     /// refuses, nothing is written.
-    pub fn unpark_to_model(
+    pub(crate) fn unpark_to_model(
         &self,
         ticket: TicketId,
         by: &str,
@@ -61,7 +54,7 @@ impl Store {
     /// list of `step` to, and who named it; `None` when no role moved it.
     /// A later move replaces an earlier one, and a move before the ticket's
     /// latest reopening is over: it lasts until the ticket merges or closes.
-    pub fn model_pin(
+    pub(crate) fn model_pin(
         &self,
         ticket: TicketId,
         step: JobKind,

@@ -18,6 +18,9 @@ mod own_process;
 mod roles_d;
 #[path = "support/team.rs"]
 mod team;
+#[cfg(debug_assertions)]
+#[path = "support/test_clock.rs"]
+mod test_clock;
 
 mod binary_version;
 mod build_script;
@@ -30,6 +33,7 @@ mod ci_split_script;
 mod commitment_time;
 mod console_contract;
 mod copy_role_conversations;
+mod count_check;
 mod credential_socket;
 mod descriptions;
 mod end_to_end;
@@ -46,6 +50,7 @@ mod macos_install_users;
 mod masked_post;
 mod merge_check_script;
 mod position_fold;
+mod previous_store;
 mod process_clock;
 mod quarantine_check_script;
 mod quarantine_skips_script;
@@ -57,6 +62,7 @@ mod service;
 mod slot_restart_window;
 mod slow_job_script;
 mod test_isolated_script;
+mod ticket_journeys;
 mod time_zone;
 mod tools_gone;
 mod unit_file;

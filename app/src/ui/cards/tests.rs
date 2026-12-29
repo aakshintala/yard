@@ -461,6 +461,53 @@ fn a_refused_answer_says_why_under_the_card() {
 }
 
 #[test]
+fn an_option_answers_files_remain_visible_when_folded_and_shown() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, 30, |t| {
+        post(t, 35)["files"] = json!([
+            {"id": 7, "name": "picture.png", "kind": "png", "size": 300, "width": 100, "height": 100, "removed": false, "missing": false},
+            {"id": 8, "name": "plan.pdf", "kind": "pdf", "size": 300, "width": null, "height": null, "removed": false, "missing": false}
+        ]);
+    });
+    let mut rt = opened(&fake, TALL, 30);
+    assert!(
+        read(
+            &mut rt,
+            |st| matches!(&shown(st).unwrap().read, Read::Ready(t) if t.posts.iter().any(|p| p.id == 35 && p.files.len() == 2))
+        ),
+        "both files were read on the answer"
+    );
+    let folded = (has(&rt, "file-7"), has(&rt, "file-8"));
+    if folded == (true, true) {
+        crate::ui_tests::tap(&mut rt, "file-8");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.take_url_requests(), [format!("{KEPT}/files/8")]);
+        crate::ui_tests::tap(&mut rt, "file-7");
+        assert!(
+            read(&mut rt, |st| matches!(st.top(), Screen::Image(_))),
+            "the folded answer's image opens"
+        );
+        rt.update(|st, _| crate::ui::nav::back(st));
+        until(&mut rt, settled);
+    }
+    click(&mut rt, "unfold-34");
+    let shown = (has(&rt, "file-7"), has(&rt, "file-8"));
+    assert_eq!(
+        (folded, shown),
+        ((true, true), (true, true)),
+        "answer attachments must remain visible before and after Show"
+    );
+    crate::ui_tests::tap(&mut rt, "file-8");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.take_url_requests(), [format!("{KEPT}/files/8")]);
+    crate::ui_tests::tap(&mut rt, "file-7");
+    assert!(
+        read(&mut rt, |st| matches!(st.top(), Screen::Image(_))),
+        "the answer's image opens"
+    );
+}
+
+#[test]
 fn an_answered_question_folds_to_one_row_and_show_unfolds_it() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, TALL, 30);
@@ -635,6 +682,42 @@ fn with_card(card: Value) -> impl FnOnce(&mut Value) {
         p["card"] = card;
         p["card_text"] =
             json!("Pick a window for the restart.\nDay: 2026-12-10\n[Schedule it] [Not this week]");
+    }
+}
+
+#[test]
+fn iphone_form_card_controls_have_44_point_targets() {
+    for time in [false, true] {
+        let fake = Arc::new(Fake::console());
+        let mut card = every_field();
+        card["fields"] = json!([{"key": "day", "type": "date", "label": "Day", "time": time}]);
+        card["values"]["day"] = if time {
+            json!("2026-12-10T09:00")
+        } else {
+            json!("2026-12-10")
+        };
+        serve(&fake, 10, with_card(card));
+        let mut rt = opened(&fake, PHONE, 10);
+        let keys = [
+            "button-18-go",
+            "button-18-skip",
+            "close-with-18",
+            "date-18-day",
+            "date-18-day-picker",
+        ];
+        let sizes: Vec<_> = keys.iter().map(|key| (*key, rect(&rt, key))).collect();
+        assert!(
+            sizes.iter().all(|(_, r)| r[3] >= 44.0),
+            "time={time}: {sizes:?}"
+        );
+        click(&mut rt, "close-with-18");
+        for key in ["cancel-note-18", "close-note-18"] {
+            assert!(
+                rect(&rt, key)[3] >= 44.0,
+                "time={time}, {key}: {:?}",
+                rect(&rt, key)
+            );
+        }
     }
 }
 

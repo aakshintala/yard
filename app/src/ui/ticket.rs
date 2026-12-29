@@ -10,6 +10,7 @@
 //! "No ticket t-<n>" page. The Unpark and Move to a role sheets are in `ticket_sheet.rs`; the
 //! Tickets list is `tickets.rs`.
 
+pub(super) mod comments;
 mod activity;
 mod decisions;
 mod head;
@@ -29,14 +30,14 @@ use crate::client::nav::Nav;
 use crate::client::shelf::Put;
 use crate::client::ticket::{self as client, Detail, Phase, Run};
 
-pub use tabs::Tab;
+pub(crate) use tabs::Tab;
 
-pub struct Ticket {
-    pub id: String,
+pub(crate) struct Ticket {
+    pub(crate) id: String,
     /// Its id on the stack, which its presses carry.
     at: u64,
     origin: String,
-    pub read: Read,
+    pub(crate) read: Read,
     runs: Option<Vec<Run>>,
     /// Which phases of Activity are open, by place.
     open: Vec<bool>,
@@ -45,7 +46,7 @@ pub struct Ticket {
     /// ⋯ is open, showing Move to a role.
     more: bool,
     /// What the last write from the page's sheets said.
-    pub line: Option<String>,
+    pub(crate) line: Option<String>,
     /// A Stop was accepted and the read still shows the ticket running: "Stopping…" until a read
     /// shows it parked (D-1518-1).
     stopping: bool,
@@ -73,9 +74,10 @@ pub struct Ticket {
     room: super::tabbed::Room,
     /// Opened from the Tickets list as the second card beside it, not as a page.
     card: bool,
+    comments: comments::Comments,
 }
 
-pub enum Read {
+pub(crate) enum Read {
     Loading,
     /// The console holds no ticket of that id (404): the app's form of the web console's store
     /// rule (D-327-1 (3)).
@@ -85,7 +87,7 @@ pub enum Read {
 }
 
 /// Opens ticket `id`'s page over what is drawn, and reads it.
-pub fn open(st: &mut State, id: String) {
+pub(crate) fn open(st: &mut State, id: String) {
     open_as(st, id, false, None);
 }
 
@@ -99,14 +101,14 @@ pub(super) fn open_tab(st: &State) -> &'static str {
 }
 
 /// [`open`], at Runs: the ticket a run's page links to.
-pub fn open_runs(st: &mut State, id: String) {
+pub(crate) fn open_runs(st: &mut State, id: String) {
     tabs::keep(st, &id, Tab::Runs);
     open(st, id);
 }
 
 /// [`open`]; with a `decision`, at Decisions and scrolled to it once the read lands, or at the top
 /// when the ticket does not list it (app.md, Links in a post).
-pub fn open_at(st: &mut State, id: String, decision: Option<String>) {
+pub(crate) fn open_at(st: &mut State, id: String, decision: Option<String>) {
     if decision.is_some() {
         tabs::keep(st, &id, Tab::Decisions);
     }
@@ -136,7 +138,9 @@ fn open_as(st: &mut State, id: String, card: bool, decision: Option<String>) {
     }
     let nav = home::nav(st).cloned();
     let tab = st.ticket_tabs.get(&id).copied().unwrap_or_default();
+    let comments = comments::restored(st, &origin, &id);
     let page = Ticket {
+        comments,
         id,
         at: 0,
         origin,
@@ -287,6 +291,7 @@ fn landed(
         None if matches!(t.read, Read::Ready(_)) => {}
         None => t.read = Read::Failed,
     }
+    comments::refresh(st, at);
 }
 
 /// The role a park waits on: the first role its `who` names, else surveyor, which takes a park
@@ -448,7 +453,7 @@ fn capital(s: &str) -> String {
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
-pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
+pub(crate) fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
     let mut bar = super::card::bar(device);
     if back {
         bar = bar.child(super::icons::back(k));
@@ -515,7 +520,7 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
     };
     let at = t.at;
     let body = match t.tab {
-        Tab::Overview => overview::overview(t, d, at, k),
+        Tab::Overview => overview::overview(t, d, at, k, device),
         Tab::Activity => activity::activity(t, d, at, k),
         Tab::Decisions => decisions::decisions(t, d, at, k),
         Tab::Runs => runs::runs(t, d, (device.now)(), k),
@@ -574,19 +579,19 @@ fn known(t: &Ticket, d: &Detail) -> links::Known {
 }
 
 /// Text written in Markdown, drawn as a post's body is (app.md, Tickets in the app).
-fn prose(words: &str, known: &links::Known, k: &Kit) -> El {
+fn prose(id: impl Into<String>, words: &str, known: &links::Known, k: &Kit) -> El {
     let style = MarkdownStyle::from_kit(k).body_font(reading(k));
     let shown = links::link(words, known);
-    let drawn = super::tables::build_styled(links::drawn(&shown), &shown, style, k);
+    let drawn = super::tables::build_styled(links::drawn(&shown), &shown, style, super::code::Doc::new(id), k);
     let drawn = crate::ui::theme::select_tree(drawn, k);
     el().w_full().min_w(0.0).child(drawn)
 }
 
 /// Decision text: `prose`, in `ink`.
-fn prose_in(words: &str, known: &links::Known, ink: Color, k: &Kit) -> El {
+fn prose_in(id: String, words: &str, known: &links::Known, ink: Color, k: &Kit) -> El {
     let style = MarkdownStyle::from_kit(k).body_font(k.ty.ui).text(ink);
     let shown = links::link(words, known);
-    let drawn = super::tables::build_styled(links::drawn(&shown), &shown, style, k);
+    let drawn = super::tables::build_styled(links::drawn(&shown), &shown, style, super::code::Doc::new(id), k);
     let drawn = crate::ui::theme::select_tree(drawn, k);
     el().w_full().min_w(0.0).child(drawn)
 }
@@ -594,6 +599,10 @@ fn prose_in(words: &str, known: &links::Known, ink: Color, k: &Kit) -> El {
 #[cfg(test)]
 #[path = "ticket_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ticket/comment_tests.rs"]
+mod comment_tests;
 
 #[cfg(test)]
 #[path = "ticket/tab_tests.rs"]

@@ -7,16 +7,16 @@ use super::{Device, ORIGIN, Screen, State, home};
 use crate::address;
 use crate::client::{ReadError, nav};
 
-pub struct Field {
-    pub edit: TextEdit,
+pub(crate) struct Field {
+    pub(crate) edit: TextEdit,
     /// The one line under the field.
-    pub error: Option<String>,
+    pub(crate) error: Option<String>,
     /// A typed origin is being checked.
-    pub checking: bool,
+    pub(crate) checking: bool,
 }
 
 impl Field {
-    pub fn new(typed: impl Into<String>) -> Field {
+    pub(crate) fn new(typed: impl Into<String>) -> Field {
         Field {
             edit: TextEdit::new(typed.into()),
             error: None,
@@ -26,7 +26,7 @@ impl Field {
 }
 
 /// The field's submit: checks the typed address and reads the nav from it.
-pub fn submit(st: &mut State, _: &mut Tx) {
+pub(crate) fn submit(st: &mut State, _: &mut Tx) {
     let Screen::Field(field) = st.top_mut() else {
         return;
     };
@@ -76,14 +76,15 @@ fn checked(st: &mut State, origin: String, answer: Result<nav::Nav, ReadError>) 
 }
 
 /// The field, holding the kept origin. The kept origin changes only when a new one passes.
-pub fn change_address(st: &mut State) {
+pub(crate) fn change_address(st: &mut State) {
     st.attempt += 1;
     let kept = st.kept().unwrap_or_default();
     super::reset(st, Screen::Field(Field::new(kept)));
 }
 
-pub fn view(field: &Field, k: &Kit, _back: bool, _device: &Device) -> El {
-    let input = TextInput::new(&field.edit).selection_color(crate::ui::theme::selection(k))
+pub(crate) fn view(field: &Field, k: &Kit, _back: bool, _device: &Device) -> El {
+    let input = TextInput::new(&field.edit)
+        .selection_color(crate::ui::theme::selection(k))
         .placeholder("yard.example.ts.net")
         .label("Console address")
         .width(None)
@@ -111,7 +112,12 @@ pub fn view(field: &Field, k: &Kit, _back: bool, _device: &Device) -> El {
         .w_full()
         .max_w(420.0)
         .gap(12.0)
-        .child(text("Yard").font(k.ty.body_medium).color(k.c.text_base).wrap())
+        .child(
+            text("Yard")
+                .font(k.ty.body_medium)
+                .color(k.c.text_base)
+                .wrap(),
+        )
         .child(
             text("The console's address")
                 .font(k.ty.ui)

@@ -32,7 +32,7 @@
 
 pub mod answers;
 pub mod forget;
-pub mod hub;
+pub(crate) mod hub;
 mod reviewer;
 pub mod stop;
 
@@ -51,52 +51,54 @@ const TICK: Duration = Duration::from_millis(200);
 
 /// What the hub client returns when the run ends.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct BackendResult {
-    pub text: String,
-    pub session_id: Option<String>,
-    pub usage: Option<Tokens>,
+pub(crate) struct BackendResult {
+    pub(crate) text: String,
+    pub(crate) session_id: Option<String>,
+    pub(crate) usage: Option<Tokens>,
     /// Cost the hub reported itself.
-    pub cost_usd: Option<f64>,
+    pub(crate) cost_usd: Option<f64>,
     /// True when the amount is the hub's estimate rather than a metered
     /// charge; meaningful only when `cost_usd` is `Some`.
-    pub cost_estimated: bool,
-    pub is_error: Option<bool>,
-    pub clean_exit: bool,
-    pub stderr: String,
+    pub(crate) cost_estimated: bool,
+    pub(crate) is_error: Option<bool>,
+    pub(crate) clean_exit: bool,
+    pub(crate) stderr: String,
     /// Tool calls a reviewer denied.
-    pub permission_denials: Vec<Value>,
+    pub(crate) permission_denials: Vec<Value>,
+    /// The last ending command denied by the reviewer, without its form.
+    pub(crate) denied_ending: Option<Box<(String, String)>>,
     /// HTTP status the provider reported with an error.
-    pub provider_status: Option<u16>,
+    pub(crate) provider_status: Option<u16>,
     /// Fiber's version, from `fiber_started` or the hub's hello.
-    pub version: Option<String>,
+    pub(crate) version: Option<String>,
     /// The model id `usage_recorded` gave.
-    pub model: Option<String>,
+    pub(crate) model: Option<String>,
 }
 
 /// Token counts as the hub gives them.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Tokens {
-    pub input_tokens: f64,
-    pub output_tokens: f64,
-    pub cache_read_tokens: f64,
-    pub cache_write_tokens: f64,
+pub(crate) struct Tokens {
+    pub(crate) input_tokens: f64,
+    pub(crate) output_tokens: f64,
+    pub(crate) cache_read_tokens: f64,
+    pub(crate) cache_write_tokens: f64,
 }
 
 /// Live progress fields carried by each `HubEvent::Progress`.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct ProgressSnapshotRaw {
-    pub last_tool: Option<String>,
-    pub tokens_so_far: f64,
-    pub last_assistant: Option<String>,
-    pub files_touched: Vec<String>,
-    pub phase: Option<String>,
+pub(crate) struct ProgressSnapshotRaw {
+    pub(crate) last_tool: Option<String>,
+    pub(crate) tokens_so_far: f64,
+    pub(crate) last_assistant: Option<String>,
+    pub(crate) files_touched: Vec<String>,
+    pub(crate) phase: Option<String>,
     /// Last observed turn and tool state, independent of the watchdog phase.
     pub in_flight: crate::InFlight,
-    pub session_id: Option<String>,
+    pub(crate) session_id: Option<String>,
     /// The context size before each completed compaction, in order.
-    pub compactions: Vec<u64>,
+    pub(crate) compactions: Vec<u64>,
     /// The tokens `usage_recorded` showed so far, summed over generations.
-    pub usage: Usage,
+    pub(crate) usage: Usage,
 }
 
 impl From<Tokens> for Usage {
@@ -112,9 +114,10 @@ impl From<Tokens> for Usage {
 
 /// Signals from a running session. `Activity` fires on every line folded.
 #[derive(Debug, Clone)]
-pub enum HubEvent {
+pub(crate) enum HubEvent {
+    /// The hub named the session, before any turn event need arrive.
+    Session(String, std::sync::mpsc::Sender<()>),
     Progress(ProgressSnapshotRaw),
-    Stderr,
     Activity,
     /// The hub applied the steer the client sent with this id.
     Steered(String),
@@ -123,7 +126,7 @@ pub enum HubEvent {
     Log(Vec<Event>),
 }
 
-pub type EventFn<'a> = &'a (dyn Fn(HubEvent) + Sync);
+pub(crate) type EventFn<'a> = &'a (dyn Fn(HubEvent) + Sync);
 
 fn homedir() -> PathBuf {
     std::env::var_os("HOME")
@@ -132,7 +135,7 @@ fn homedir() -> PathBuf {
 }
 
 /// Strip a `fiber/` prefix to Fiber's own `provider/model` reference.
-pub fn model_reference(model: &str) -> &str {
+pub(crate) fn model_reference(model: &str) -> &str {
     model.strip_prefix("fiber/").unwrap_or(model)
 }
 
@@ -165,7 +168,7 @@ fn start_overrides(spec: &Spec) -> Vec<String> {
 
 /// The hub's socket for a job: `FIBER_HOME` from the job's environment when
 /// it sets one, else the process's, else `~/.fiber`.
-pub fn socket(spec: &Spec) -> Result<PathBuf, String> {
+pub(crate) fn socket(spec: &Spec) -> Result<PathBuf, String> {
     socket_in(&spec.env)
 }
 
@@ -206,6 +209,7 @@ fn session_env(spec: &Spec) -> Vec<String> {
         "YARD_TOKEN",
         "YARD_WORKTREE",
         "YARD_SLOT_WAITS",
+        "YARD_SLOT_JOB_FILE",
     ]
     .iter()
     .filter_map(|name| spec.env.iter().rev().find(|(k, _)| k == name))
@@ -291,6 +295,7 @@ pub(crate) fn attempt(
         in_tool: false,
         in_flight: crate::InFlight::Neither,
         session: None,
+        session_reported: None,
         compactions: Vec::new(),
         usage: Usage::default(),
         log: Vec::new(),
@@ -347,11 +352,17 @@ pub(crate) fn attempt(
                 let mut s = seen_d.lock().unwrap_or_else(|e| e.into_inner());
                 match event {
                     HubEvent::Steered(_) => {}
+                    HubEvent::Session(id, reported) => {
+                        if s.session.is_none() {
+                            s.session = Some(id);
+                        }
+                        s.session_reported = Some(reported);
+                    }
                     HubEvent::Log(events) => {
                         s.last = clock.now();
                         s.log.extend(events);
                     }
-                    HubEvent::Activity | HubEvent::Stderr => s.last = clock.now(),
+                    HubEvent::Activity => s.last = clock.now(),
                     HubEvent::Progress(p) => {
                         s.last = clock.now();
                         s.in_tool = p.phase.as_deref() == Some("running_tool");
@@ -425,6 +436,7 @@ struct Seen {
     in_tool: bool,
     in_flight: crate::InFlight,
     session: Option<String>,
+    session_reported: Option<std::sync::mpsc::Sender<()>>,
     compactions: Vec<u64>,
     /// The usage the hub showed so far.
     usage: Usage,
@@ -454,10 +466,11 @@ fn report(
     given: &mut Usage,
     on: &mut dyn FnMut(&Event),
 ) {
-    let (session, compactions, usage, log) = {
+    let (session, reported, compactions, usage, log) = {
         let mut s = seen.lock().unwrap_or_else(|e| e.into_inner());
         (
             s.session.clone(),
+            s.session_reported.take(),
             s.compactions.clone(),
             s.usage,
             std::mem::take(&mut s.log),
@@ -468,6 +481,9 @@ fn report(
     {
         on(&Event::Session(id.clone()));
         *shown = Some(id);
+    }
+    if let Some(reported) = reported {
+        let _ = reported.send(());
     }
     let more = usage.minus(given);
     if more != Usage::default() {
@@ -498,7 +514,7 @@ fn crash(session_id: Option<String>, text: String) -> BackendResult {
 /// The hub's result as the crate's [`Outcome`]. The result's usage is for
 /// this run's own turns; the hub also reports each generation's as it ends,
 /// which [`attempt`] gives `on` as it arrives.
-pub fn outcome(r: BackendResult, resumed: Option<&str>, ended: Ended) -> Outcome {
+pub(crate) fn outcome(r: BackendResult, resumed: Option<&str>, ended: Ended) -> Outcome {
     let usage = r.usage.map(Usage::from).unwrap_or_default();
     let mut out = Outcome {
         is_error: r.is_error,
@@ -512,6 +528,7 @@ pub fn outcome(r: BackendResult, resumed: Option<&str>, ended: Ended) -> Outcome
         clean_exit: r.clean_exit,
         stderr: r.stderr,
         ended,
+        denied_ending: r.denied_ending.map(|denial| *denial),
         ..Outcome::default()
     };
     if r.is_error == Some(false) {
@@ -525,83 +542,6 @@ pub fn outcome(r: BackendResult, resumed: Option<&str>, ended: Ended) -> Outcome
         });
     }
     out
-}
-
-/// What a hub line settles for a `prompt` or `steer` the client sent with
-/// `command_id`, if anything (Fiber's docs/events.md). A `steer` asks the
-/// running turn to take a message; it is settled when the turn applies it
-/// (`steering_applied`), queues it for the turn's next step
-/// (`steering_queue`), or starts a new turn with it (`turn_started`). A
-/// `prompt` the hub rejects `busy` while a turn runs is sent again as a
-/// steer, once.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Disposition {
-    Started(String),
-    Steered(String),
-    RetrySteer,
-    Rejected(String),
-}
-
-/// What a hub line settles for the pending command, if anything.
-pub fn disposition(event: &Value, command_id: &str, steer: bool) -> Option<Disposition> {
-    let kind = event.get("kind").and_then(Value::as_str).unwrap_or("");
-    let payload = event.get("payload").unwrap_or(&Value::Null);
-    let names_command =
-        |item: &Value| item.get("command_id").and_then(Value::as_str) == Some(command_id);
-    match kind {
-        "turn_started"
-            if payload
-                .get("input")
-                .and_then(Value::as_array)
-                .is_some_and(|input| input.iter().any(names_command)) =>
-        {
-            Some(Disposition::Started(envelope_turn_id(event)))
-        }
-        // An applied steer and a queued one both settle the pending steer.
-        // The queue names each message it holds in `messages[]`.
-        "steering_applied" if names_command(payload) => {
-            Some(Disposition::Steered(envelope_turn_id(event)))
-        }
-        "steering_queue"
-            if payload
-                .get("messages")
-                .and_then(Value::as_array)
-                .is_some_and(|messages| messages.iter().any(names_command)) =>
-        {
-            Some(Disposition::Steered(envelope_turn_id(event)))
-        }
-        "command_rejected" if names_command(payload) => {
-            let code = payload
-                .get("code")
-                .and_then(Value::as_str)
-                .unwrap_or("rejected");
-            if !steer && code == "busy" {
-                return Some(Disposition::RetrySteer);
-            }
-            Some(Disposition::Rejected(format!(
-                "hub rejected {code}: {}",
-                payload.get("message").and_then(Value::as_str).unwrap_or("")
-            )))
-        }
-        _ => None,
-    }
-}
-
-fn envelope_turn_id(event: &Value) -> String {
-    event
-        .get("turn_id")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string()
-}
-
-/// Pure parse of a recorded Fiber stream. Live runs use the hub driver.
-pub fn parse_stdout(stdout: &str, clean_exit: bool, stderr: &str) -> BackendResult {
-    let mut state = FiberState::default();
-    for line in stdout.split_inclusive('\n') {
-        handle_line(line.as_bytes(), &mut state);
-    }
-    finish(state, clean_exit, stderr, None)
 }
 
 /// One tool call's reviewer trail, keyed by `action_id`. The first request,
@@ -752,6 +692,50 @@ impl FiberState {
             .values()
             .filter(|r| r.requested && r.completion.is_none())
             .count()
+    }
+
+    /// The last requested `yard job end`, only when the reviewer denied it.
+    fn denied_ending(&self) -> Option<(String, String)> {
+        let action = self
+            .action_order
+            .iter()
+            .rev()
+            .filter_map(|key| self.actions.get(key))
+            .find(|rec| {
+                rec.requested
+                    && rec.command.as_deref().is_some_and(|command| {
+                        let mut words = command.lines().next().unwrap_or("").split_whitespace();
+                        let Some(mut program) = words.next() else {
+                            return false;
+                        };
+                        if program.rsplit('/').next() == Some("env") {
+                            while let Some(word) = words.next() {
+                                if word == "-u" {
+                                    if words.next().is_none() {
+                                        return false;
+                                    }
+                                } else if word.contains('=') {
+                                    continue;
+                                } else {
+                                    program = word;
+                                    break;
+                                }
+                            }
+                        }
+                        let program = program.trim_matches(['\'', '"']);
+                        program.rsplit('/').next() == Some("yard")
+                            && words.next() == Some("job")
+                            && words.next() == Some("end")
+                    })
+            })?;
+        let resolution = action.resolution.as_ref()?;
+        if resolution.decision != "deny" || resolution.decided_by.as_deref() != Some("reviewer") {
+            return None;
+        }
+        Some((
+            action.command.as_ref()?.lines().next()?.to_string(),
+            resolution.reason.clone().unwrap_or_default(),
+        ))
     }
 
     /// The denial list, in the order each action first appeared. An action
@@ -1173,6 +1157,7 @@ fn finish(
     stderr: &str,
     _stdin_err: Option<String>,
 ) -> BackendResult {
+    let denied_ending = state.denied_ending().map(Box::new);
     let permission_denials = state.denial_list();
     let usage = state.observed_usage();
     let (version, model) = (state.version, state.model);
@@ -1193,6 +1178,7 @@ fn finish(
             clean_exit,
             stderr: stderr.to_string(),
             permission_denials,
+            denied_ending,
             usage,
             version,
             model,
@@ -1250,6 +1236,7 @@ fn finish(
         clean_exit,
         stderr: stderr.to_string(),
         permission_denials,
+        denied_ending,
         provider_status,
         version,
         model,
@@ -1365,44 +1352,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_steer_is_settled_when_applied_queued_or_started() {
-        let applied =
-            json!({"kind":"steering_applied","turn_id":"t1","payload":{"command_id":"c1"}});
-        assert_eq!(
-            disposition(&applied, "c1", true),
-            Some(Disposition::Steered("t1".into()))
-        );
-        let queued = json!({"kind":"steering_queue","turn_id":"t1","payload":{"messages":[{"command_id":"c0"},{"command_id":"c1"}]}});
-        assert_eq!(
-            disposition(&queued, "c1", true),
-            Some(Disposition::Steered("t1".into()))
-        );
-        let other = json!({"kind":"steering_queue","turn_id":"t1","payload":{"messages":[{"command_id":"c0"}]}});
-        assert_eq!(disposition(&other, "c1", true), None);
-        let started =
-            json!({"kind":"turn_started","turn_id":"t2","payload":{"input":[{"command_id":"c1"}]}});
-        assert_eq!(
-            disposition(&started, "c1", true),
-            Some(Disposition::Started("t2".into()))
-        );
-    }
-
-    #[test]
-    fn a_busy_prompt_is_retried_as_a_steer_and_a_rejected_steer_is_not() {
-        let busy = json!({"kind":"command_rejected","payload":{"command_id":"c1","code":"busy","message":"turn running"}});
-        assert_eq!(
-            disposition(&busy, "c1", false),
-            Some(Disposition::RetrySteer)
-        );
-        assert_eq!(
-            disposition(&busy, "c1", true),
-            Some(Disposition::Rejected(
-                "hub rejected busy: turn running".into()
-            ))
-        );
-    }
-
-    #[test]
     fn the_steer_request_names_the_session_and_the_text() {
         let line: Value = serde_json::from_str(&hub::steer_command("c1", "s1", "hi")).unwrap();
         assert_eq!(
@@ -1417,6 +1366,50 @@ mod tests {
             handle_line(line.to_string().as_bytes(), &mut state);
         }
         state
+    }
+
+    /// The verdict a recorded stream gives.
+    fn parse_stdout(stdout: &str) -> BackendResult {
+        let mut state = FiberState::default();
+        for line in stdout.split_inclusive('\n') {
+            handle_line(line.as_bytes(), &mut state);
+        }
+        finish(state, true, "", None)
+    }
+
+    #[test]
+    fn only_the_last_ending_denied_by_the_reviewer_is_reported() {
+        let call = |id: &str, command: &str| json!({"kind":"tool_call_requested","action_id":id,"payload":{"name":"shell","arguments":{"command":command}}});
+        let deny = |id| json!({"kind":"permission_resolved","action_id":id,"payload":{"decision":"deny","decided_by":"reviewer","reason":"not authorized"}});
+        let command =
+            "'/usr/local/bin/yard' job end question --job 't-3-build-1-1' --form - <<'EOF'";
+        let with_form = format!("{command}\n{{\"findings\":[\"private form\"]}}\nEOF");
+        let state = fold(&[call("a", &with_form), deny("a")]);
+        assert_eq!(
+            state.denied_ending(),
+            Some((command.into(), "not authorized".into()))
+        );
+        let actual = outcome(finish(state, true, "", None), None, Ended::Exited);
+        assert_eq!(
+            actual.denied_ending,
+            Some((command.into(), "not authorized".into()))
+        );
+        let prefixed = format!(
+            "env -u YARD_CONFIG -u YARD_TOKEN YARD_URL=address YARD_TOKEN_FILE=file {command}"
+        );
+        let resumed = fold(&[call("a", &prefixed), deny("a")]);
+        assert_eq!(
+            resumed.denied_ending(),
+            Some((prefixed, "not authorized".into()))
+        );
+        let other = fold(&[call("a", "git status"), deny("a")]);
+        assert_eq!(other.denied_ending(), None);
+        let later = fold(&[
+            call("a", &with_form),
+            deny("a"),
+            call("b", "yard job end done --form -"),
+        ]);
+        assert_eq!(later.denied_ending(), None);
     }
 
     #[test]
@@ -1496,24 +1489,18 @@ mod tests {
                 .to_string()
         };
         let tokens = json!({"input":1,"output":2,"cache_read":0,"cache_write":0});
-        let unknown = parse_stdout(
-            &exit(json!({"tokens":tokens,"cost":null,"subscription_cost":0})),
-            true,
-            "",
-        );
+        let unknown = parse_stdout(&exit(
+            json!({"tokens":tokens,"cost":null,"subscription_cost":0}),
+        ));
         assert_eq!(unknown.cost_usd, None);
-        let zero = parse_stdout(
-            &exit(json!({"tokens":tokens,"cost":0,"subscription_cost":0})),
-            true,
-            "",
-        );
+        let zero = parse_stdout(&exit(
+            json!({"tokens":tokens,"cost":0,"subscription_cost":0}),
+        ));
         assert_eq!(zero.cost_usd, Some(0.0));
         assert!(!zero.cost_estimated);
-        let sub = parse_stdout(
-            &exit(json!({"tokens":tokens,"cost":0.5,"subscription_cost":0.25})),
-            true,
-            "",
-        );
+        let sub = parse_stdout(&exit(
+            json!({"tokens":tokens,"cost":0.5,"subscription_cost":0.25}),
+        ));
         assert_eq!(sub.cost_usd, Some(0.75));
         assert!(sub.cost_estimated);
     }

@@ -67,6 +67,12 @@ pub fn with_role(name: &str, held: Held) -> Pass {
         assert!(text.contains(EXAMPLES) && text.contains(TABLE));
         text.replacen(EXAMPLES, ROLES, 1).replacen(TABLE, "\n", 1)
     });
+    // A role ask queues its activation at once, not at the example config's
+    // fifteen-minute sweep.
+    pass.rig.yard.edit_config(|text| {
+        assert!(text.contains("sweep_minutes = 15"));
+        text.replacen("sweep_minutes = 15", "sweep_minutes = 0", 1)
+    });
     pass
 }
 
@@ -116,12 +122,6 @@ pub fn tick_on(pass: &Pass) {
 #[test]
 fn a_yardd_started_in_a_deploy_only_answers_until_the_result_says_installed() {
     let mut pass = with_role("deploy", Held::Nothing);
-    // This case needs an activation already queued before the deploy, not a
-    // role ask waiting for the example config's fifteen-minute sweep.
-    pass.rig.yard.edit_config(|text| {
-        assert!(text.contains("sweep_minutes = 15"));
-        text.replacen("sweep_minutes = 15", "sweep_minutes = 0", 1)
-    });
     pass.open();
     let ticket = pass.ticket();
     // The configured store queues the activation a post makes due. It is
@@ -158,7 +158,7 @@ fn a_yardd_started_in_a_deploy_only_answers_until_the_result_says_installed() {
     pass.rig.start_worker();
     pass.rig.wait_registered();
 
-    // It answers a read and a post, and refuses to order the worker.
+    // It answers a read, refuses a post, and refuses to order the worker.
     let read = yard(&pass, &["ticket", "list"]);
     assert!(read.status.success(), "{read:?}\n{}", pass.logs());
     let posted = yard(
@@ -175,7 +175,12 @@ fn a_yardd_started_in_a_deploy_only_answers_until_the_result_says_installed() {
             "And this.",
         ],
     );
-    assert!(posted.status.success(), "{posted:?}\n{}", pass.logs());
+    assert_eq!(
+        posted.status.code(),
+        Some(DEPLOYING),
+        "{posted:?}\n{}",
+        pass.logs()
+    );
     for refused in [&["restart", "workers"][..], &["run", &ticket.to_string()]] {
         let answer = yard(&pass, refused);
         let said = String::from_utf8_lossy(&answer.stderr).into_owned();
@@ -214,15 +219,18 @@ fn a_yardd_started_in_a_deploy_only_answers_until_the_result_says_installed() {
     });
 }
 
-/// D-1353-1, point 1: a close is recorded at once, and what it leads to on
-/// GitHub waits for the deploy.
+/// A refused close changes neither the ticket nor its issue; the caller can
+/// retry after the deploy is kept.
 #[test]
-fn a_ticket_closed_in_a_deploy_has_its_issue_closed_only_once_it_is_kept() {
+fn a_ticket_close_waits_for_the_deploy_to_be_kept_before_changing_store_or_issue() {
     let mut pass = Pass::new("deploy-close", Held::Nothing, Model::default());
     let (title, body) = ("Build the widget", "It should hold three items.");
     let issue = pass.code_host.file_issue(title, body);
     let ticket = pass.ticket_with(Some(IssueNumber(issue)));
     let store = pass.rig.yard.store();
+    store
+        .pause_as_owner("Keep the ticket available for a manual close.")
+        .unwrap();
     let deploy = store.begin_deploy("abc123", &[]).unwrap().unwrap();
     store.deploy_step(deploy.id, DeployStep::Workers).unwrap();
     let keep = store.deploy_request(deploy.id).unwrap().unwrap();
@@ -238,15 +246,32 @@ fn a_ticket_closed_in_a_deploy_has_its_issue_closed_only_once_it_is_kept() {
     let id = ticket.to_string();
     let close = ["ticket", "close", &id, "--note", "Not wanted."];
     let closed = yard(&pass, &close);
-    assert!(closed.status.success(), "{closed:?}\n{}", pass.logs());
+    assert_eq!(
+        closed.status.code(),
+        Some(DEPLOYING),
+        "{closed:?}\n{}",
+        pass.logs()
+    );
     let state = || store.ticket(ticket).unwrap().state;
-    assert_eq!(state(), TicketState::Closed);
+    assert_eq!(state(), TicketState::Open);
 
     tick_on(&pass);
     assert!(pass.code_host.issue_open(issue), "{}", pass.report(ticket));
     assert_eq!(writes(&pass), Vec::<String>::new());
 
     fs::write(&result, answered(&keep, "keep", "installed")).unwrap();
+    pass.wait("the deploy to be kept", || {
+        rusqlite::Connection::open(&pass.rig.yard.config.database)
+            .unwrap()
+            .query_row(
+                "SELECT confirmed_at IS NOT NULL FROM deploys WHERE id = ?1",
+                [deploy.id],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+    });
+    let closed = yard(&pass, &close);
+    assert!(closed.status.success(), "{closed:?}\n{}", pass.logs());
     pass.wait("the issue to close", || !pass.code_host.issue_open(issue));
     assert_eq!(state(), TicketState::Closed);
 }

@@ -3,6 +3,7 @@
 //! syncing issues.
 
 use super::*;
+use crate::types::CommitSha;
 
 /// How long past the job timeout an edit job's finish may hold its claim
 /// before another takes it up: the gate has the job timeout, the push and
@@ -28,7 +29,16 @@ impl Dispatcher {
             let window = i64::try_from(repo.failure_group_hours)
                 .unwrap_or(i64::MAX / 3_600_000)
                 .saturating_mul(3_600_000);
-            if let Err(error) = self.store.group_failures(name, window) {
+            // An answer git cannot give leaves the older failure uncounted.
+            let holds = |fix: &CommitSha, head: &CommitSha| {
+                self.lanes
+                    .head_holds(name, fix, head)
+                    .unwrap_or_else(|error| {
+                        eprintln!("yardd: asking whether {head} of {name} holds {fix}: {error}");
+                        false
+                    })
+            };
+            if let Err(error) = self.store.group_failures_with(name, window, &holds) {
                 eprintln!("yardd: grouping {name}'s CI failures: {error}");
             }
         }
@@ -338,17 +348,33 @@ impl Dispatcher {
         }
     }
 
-    /// Delete the refs closes saved unmerged work to, 30 days after each
-    /// close, and record each deletion. One that fails is tried next tick.
-    pub(super) fn delete_old_saves(&self, now: Timestamp) {
+    /// Delete saved refs after 30 days, retrying failures. A reopened ticket
+    /// closed without another completion event may wait until the next start.
+    pub(super) fn delete_old_saves(&mut self, now: Timestamp) {
         let before = Timestamp(now.0.saturating_sub(SAVED_WORK_KEPT.as_millis() as i64));
-        let tickets = match self.store.closed_saves_before(before) {
+        let read = || -> Result<BTreeSet<TicketId>, StoreError> {
+            let mut tickets: BTreeSet<_> = match self.saves_before {
+                Some(after) => self.store.closed_saves_between(after, before)?,
+                None => self.store.closed_saves_before(before)?,
+            }
+            .into_iter()
+            .collect();
+            for &id in &self.saves_failed {
+                if self.store.closed_save_due(id, before)? {
+                    tickets.insert(id);
+                }
+            }
+            Ok(tickets)
+        };
+        let tickets = match read() {
             Ok(tickets) => tickets,
             Err(error) => {
                 eprintln!("yardd: reading saved work to delete: {error}");
                 return;
             }
         };
+        self.saves_before = Some(before);
+        self.saves_failed.clear();
         for ticket in tickets {
             let deleted = self
                 .lanes
@@ -366,6 +392,7 @@ impl Dispatcher {
                 });
             if let Err(error) = deleted {
                 eprintln!("yardd: deleting {ticket}'s saved work: {error}");
+                self.saves_failed.insert(ticket);
             }
         }
     }

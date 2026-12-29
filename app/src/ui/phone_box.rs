@@ -15,49 +15,51 @@ use super::{Device, State};
 use crate::platform::From;
 
 /// An icon's size, in points.
-pub const ICON: f32 = 22.0;
+pub(crate) const ICON: f32 = 22.0;
 /// The least width and height of a control in the box, in points.
-pub const TARGET: f32 = 44.0;
+pub(crate) const TARGET: f32 = 44.0;
 /// The height of the capsule at rest, in points.
 const RESTING: f32 = 51.0;
 /// The share of the screen's height the focused text field grows to.
 const TALLEST: f32 = 0.4;
 /// The key of the + menu, its trigger and its surface (`attach-menu-menu`).
-pub const MENU: &str = "attach-menu";
+pub(crate) const MENU: &str = "attach-menu";
 
 /// The box's state as the screens draw it (`Device::boxed`).
 #[derive(Clone, Copy, Default)]
-pub struct Focus {
+pub(crate) struct Focus {
     /// The box that is focused: drawn as the card.
-    pub on: Option<Target>,
+    pub(crate) on: Option<Target>,
     /// The box whose + menu is open.
-    pub menu: Option<Target>,
+    pub(crate) menu: Option<Target>,
     /// The window's height, in points.
-    pub tall: f32,
+    pub(crate) tall: f32,
 }
 
 /// What the screen hands the box.
-pub struct Parts {
-    pub to: Target,
+pub(crate) struct Parts {
+    pub(crate) to: Target,
     /// The text field, sized by [`area`] and keyed `field_key`.
-    pub field: El,
-    pub field_key: &'static str,
+    pub(crate) field: El,
+    pub(crate) field_key: &'static str,
     /// The field's name, read for the line that stands for it while the box is not focused.
-    pub label: &'static str,
+    pub(crate) label: &'static str,
     /// The draft's text.
-    pub text: String,
+    pub(crate) text: String,
     /// The draft holds text or a file.
-    pub full: bool,
+    pub(crate) full: bool,
     /// Send would send now.
-    pub ready: bool,
+    pub(crate) ready: bool,
     /// Send's key, and its name.
-    pub send_key: &'static str,
-    pub send_label: &'static str,
+    pub(crate) send_key: &'static str,
+    pub(crate) send_label: &'static str,
     /// The draft is being sent: nothing is attached meanwhile.
-    pub sending: bool,
-    pub chips: Option<El>,
+    pub(crate) sending: bool,
+    pub(crate) chips: Option<El>,
     /// The box holds an edit of a post: + is off, and Send is the word Save.
-    pub editing: bool,
+    pub(crate) editing: bool,
+    /// The model and effort picker, in the focused card just before Send.
+    pub(crate) picker: Option<El>,
 }
 
 /// The text field as the box's state wants it: one line while not focused; while focused,
@@ -66,7 +68,7 @@ pub struct Parts {
 /// The keyboard's Return makes a new line and Send sends (app.md, Lists and quotes), so the
 /// field asks for a plain Return: Rune then shows the keyboard's default return key, not "send"
 /// (t-1141).
-pub fn area(field: TextArea, to: Target, device: &Device) -> TextArea {
+pub(crate) fn area(field: TextArea, to: Target, device: &Device) -> TextArea {
     let field = field
         .plain()
         .width(None)
@@ -85,10 +87,11 @@ pub fn area(field: TextArea, to: Target, device: &Device) -> TextArea {
 }
 
 /// The box: the capsule row, or the card while focused.
-pub fn view(p: Parts, device: &Device, k: &Kit) -> El {
+pub(crate) fn view(p: Parts, device: &Device, k: &Kit) -> El {
     let to = p.to;
     let focused = device.boxed.on == Some(to);
-    let plus = plus(to, device.boxed.menu == Some(to), p.sending || p.editing, k);
+    let plus = (!matches!(to, Target::Ticket(_)))
+        .then(|| plus(to, device.boxed.menu == Some(to), p.sending || p.editing, k));
     let send = send(&p, focused, k);
     let field = if focused || !p.full {
         p.field
@@ -128,8 +131,9 @@ pub fn view(p: Parts, device: &Device, k: &Kit) -> El {
             .w_full()
             .center_y()
             .gap(4.0)
-            .child(plus)
+            .children(plus)
             .child(el().grow(1.0))
+            .children(p.picker)
             .child(send);
         out.child(
             shell(col())
@@ -144,7 +148,7 @@ pub fn view(p: Parts, device: &Device, k: &Kit) -> El {
         )
     } else {
         // Send at the right once the box holds text or a file; nothing there while it is empty.
-        let send = p.full.then_some(send);
+        let send = (p.full || matches!(to, Target::Ticket(_))).then_some(send);
         out.child(
             shell(row())
                 // 51 points, as the box was before the capsule: the screens above keep their size.
@@ -154,7 +158,7 @@ pub fn view(p: Parts, device: &Device, k: &Kit) -> El {
                 .gap(4.0)
                 .center_y()
                 .radius(RESTING / 2.0)
-                .child(plus)
+                .children(plus)
                 .child(field)
                 .children(send),
         )
@@ -243,16 +247,17 @@ fn preview(p: &Parts, k: &Kit) -> El {
 }
 
 /// Focus leaving the box ends the card (a tap outside it, a scroll of the list, the keyboard's
-/// dismissal), unless it went to the + menu, which hands it back as it closes. Focus on + alone
+/// dismissal), unless it went to the + menu or the model menu, which hands it back as it closes. Focus on + alone
 /// does not make the card: the text field's focus does.
 fn within(st: &mut State, to: Target, on: bool) {
-    if !on && st.plus != Some(to) && st.boxed == Some(to) {
+    let picking = st.picking.as_ref().is_some_and(|p| p.to == to);
+    if !on && !picking && st.plus != Some(to) && st.boxed == Some(to) {
         st.boxed = None;
     }
 }
 
 /// The + menu, over everything, while open: Photo and File reach the pickers.
-pub fn menu(st: &State, k: &Kit, layer: &mut Vec<El>) {
+pub(crate) fn menu(st: &State, k: &Kit, layer: &mut Vec<El>) {
     let Some(to) = st.plus else {
         return;
     };
@@ -277,16 +282,9 @@ pub fn menu(st: &State, k: &Kit, layer: &mut Vec<El>) {
 
 /// A thread's reply box. `ready` is whether Send would send now. Send sends the reply only: a
 /// picked option is answered by its card's own Send answer.
-pub fn reply(
-    t: &Thread,
-    field: El,
-    chips: Option<El>,
-    ready: bool,
-    device: &Device,
-    k: &Kit,
-) -> El {
+pub(crate) fn reply(t: &Thread, field: El, chips: Option<El>, ready: bool) -> Parts {
     let editing = t.editing();
-    let parts = Parts {
+    Parts {
         to: Target::Reply(t.id),
         field,
         field_key: "reply",
@@ -300,17 +298,18 @@ pub fn reply(
         sending: t.sending,
         chips,
         editing,
-    };
-    view(parts, device, k)
+        picker: None,
+    }
 }
 
 /// The channel's new-thread box. A thread needs its first line, so files alone do not make
 /// Send ready, though they show it.
-pub fn channel(
+pub(crate) fn channel(
     c: &Channel,
     chips: Option<El>,
     hooks: compose::Hooks<State>,
     device: &Device,
+    picker: Option<El>,
     k: &Kit,
 ) -> El {
     let to = Target::NewThread;
@@ -332,12 +331,13 @@ pub fn channel(
         sending: c.sending,
         chips,
         editing: false,
+        picker,
     };
     view(parts, device, k)
 }
 
 /// The box whose focus hides the tab bar: the focused one, while it is the one on screen.
-pub fn hides_bar(st: &State) -> bool {
+pub(crate) fn hides_bar(st: &State) -> bool {
     st.device.phone && st.boxed.is_some() && st.boxed == super::narrow_target(st)
 }
 

@@ -89,13 +89,38 @@ fn runner_with(
 
 /// A fake hub at `<home>/run/hub`: it acks each command and, at the prompt,
 /// plays `lines` (`$C` is the prompt's id). With `hold`, it stops after the
-/// first line of that kind and sends nothing more; else it sends the
-/// stream's `fiber_exited` at `close`.
+/// first line of that kind and waits for recovery to close the session on a
+/// new connection; otherwise it sends the stream's `fiber_exited` at `close`.
 fn hub(home: &Path, lines: Vec<String>, hold: Option<&'static str>) {
     fs::create_dir_all(home.join("run")).unwrap();
     let listener = UnixListener::bind(home.join("run/hub")).unwrap();
     std::thread::spawn(move || {
         let (conn, _) = listener.accept().unwrap();
+        if hold.is_some() {
+            // Recovery is a separate connection; it need not wait for the
+            // dead supervisor's original connection to reach EOF.
+            std::thread::spawn(move || {
+                let Ok((conn, _)) = listener.accept() else {
+                    return;
+                };
+                let mut out = conn.try_clone().unwrap();
+                let hello = json!({"kind":"hub_hello","schema_version":1,"payload":{"fiber_version":"0.0.0"}});
+                let _ = writeln!(out, "{hello}");
+                for line in BufReader::new(conn).lines() {
+                    let Ok(line) = line else { return };
+                    let cmd: Value = serde_json::from_str(&line).unwrap();
+                    let id = cmd["id"].as_str().unwrap();
+                    let accepted =
+                        json!({"kind":"command_accepted","payload":{"command_id":id,"result":{}}});
+                    let _ = writeln!(out, "{accepted}");
+                    if cmd["command"] == "close" {
+                        let exited = json!({"kind":"fiber_exited","session_id":SESSION,"payload":{"exit_code":0}});
+                        let _ = writeln!(out, "{exited}");
+                        break;
+                    }
+                }
+            });
+        }
         let mut out = conn.try_clone().unwrap();
         let mut seq = 0u64;
         let mut send = |out: &mut UnixStream, mut line: Value| {
@@ -380,6 +405,10 @@ fn a_fiber_job_lost_mid_attempt_keeps_the_usage_the_hub_reported() {
     let key = "t-1-review-1-4";
     let dir = job_dir(&root, key, fiber_order(), "fiber/m");
     let home = root.join("h");
+    let order_path = dir.join("order.json");
+    let mut order: Value = serde_json::from_slice(&fs::read(&order_path).unwrap()).unwrap();
+    order["env"] = json!([["FIBER_HOME", home]]);
+    fs::write(&order_path, order.to_string()).unwrap();
     hub(&home, fiber_lines(), Some("usage_recorded"));
     let mut supervisor = supervise(&dir, &home);
     let deadline = Instant::now() + Duration::from_secs(30);

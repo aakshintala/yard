@@ -18,15 +18,15 @@ use serde_json::json;
 use super::Shared;
 use crate::cli::Output;
 use crate::config::{Live, Model, ROLES_DIR};
-use crate::store::{CommitmentState, Revoke, Store, YARDD};
+use crate::store::{CommitmentState, PostKind, Revoke, Store, YARDD};
 
 /// The longest name `yard role add` takes, in bytes.
-pub const NAME_MAX_BYTES: usize = 32;
+pub(crate) const NAME_MAX_BYTES: usize = 32;
 
 /// Names `yard role add` refuses whatever the config holds: the owner,
 /// `yardd`'s own, the addressee of all, and the kinds of identity that are
 /// not roles.
-pub const REFUSED_NAMES: [&str; 7] = [
+pub(crate) const REFUSED_NAMES: [&str; 7] = [
     crate::store::OWNER,
     "admin",
     "yardd",
@@ -36,24 +36,24 @@ pub const REFUSED_NAMES: [&str; 7] = [
     "review",
 ];
 
-pub use crate::config::authority::{MAY_DECIDE, has_may_decide};
+pub(crate) use crate::config::authority::{MAY_DECIDE, has_may_decide};
 
 /// The directory under `roles.d` a removed role's files move to.
-pub const REMOVED_DIR: &str = "removed";
+pub(crate) const REMOVED_DIR: &str = "removed";
 
 /// What `yard role add` was given.
 #[derive(Debug, Clone)]
-pub struct NewRole<'a> {
-    pub name: &'a str,
+pub(crate) struct NewRole<'a> {
+    pub(crate) name: &'a str,
     /// The charter's text, sent by the client.
-    pub charter: &'a str,
-    pub model: &'a str,
-    pub max_tokens_per_day: u64,
+    pub(crate) charter: &'a str,
+    pub(crate) model: &'a str,
+    pub(crate) max_tokens_per_day: u64,
 }
 
 /// Why `name` cannot be a new role's, or `None` when it can, under the
 /// roles `taken` already names.
-pub fn name_refusal(name: &str, taken: &[&str]) -> Option<String> {
+pub(crate) fn name_refusal(name: &str, taken: &[&str]) -> Option<String> {
     let charset = name
         .bytes()
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
@@ -149,7 +149,7 @@ fn create_with(
 /// them and put it in force as `yard config reload` does, then append
 /// `role.added`. Refused, leaving no file, for a name, charter, model or
 /// config that does not hold. Issues no token.
-pub fn add(
+pub(crate) fn add(
     live: &Live,
     store: &Store,
     shared: &Shared,
@@ -270,7 +270,7 @@ fn move_back(moves: &[(PathBuf, PathBuf)]) {
 /// `role.removed`. Refused, changing nothing, for a role whose table is in
 /// the config file, one that runs, takes or holds work, and a config that
 /// names it elsewhere.
-pub fn remove(
+pub(crate) fn remove(
     live: &Live,
     store: &Store,
     shared: &Shared,
@@ -415,14 +415,14 @@ impl From<crate::store::StoreError> for Why {
     }
 }
 
-/// Close each open topic addressed to `name`, as `yardd`. Returns the roots
-/// of the topics.
+/// Close each open alert topic addressed to `name`, as `yardd`. Returns the
+/// roots of the topics.
 fn close_topics(store: &Store, name: &str) -> Result<Vec<i64>, String> {
     let error = |error: crate::store::StoreError| error.to_string();
     let why = format!("{name} was removed as a role (yard role remove)");
     let mut closed = Vec::new();
     for topic in store.open_topics(name).map_err(error)? {
-        if topic.root.addressee != name {
+        if topic.root.addressee != name || topic.root.kind != PostKind::Alert {
             continue;
         }
         store
@@ -447,7 +447,7 @@ mod tests {
     use crate::service::actor::{self, Actor};
     use crate::service::authz;
     use crate::service::reload::tests::{live, write, write_from};
-    use crate::store::{LessonKind, NewLesson, NewPost, NewToken, PostKind};
+    use crate::store::{LessonKind, NewLesson, NewPost, NewToken};
     use crate::testing::TempDir;
     use crate::types::{TicketId, Timestamp};
 
@@ -948,8 +948,21 @@ mod tests {
         let config = live.get();
         let caller = actor::resolve(&store, &config, Some(&token), 4242, 0).unwrap();
         assert_eq!(caller.actor, Actor::Identity("role:scout".to_string()));
-        // Queued, not running: no refusal.
-        let topic = post(&store, "surveyor", "scout").unwrap();
+        // Queued, not running: no refusal. Only the alert is closed; the
+        // plain conversation and the owner's Direct thread remain open.
+        let plain = post(&store, "surveyor", "scout").unwrap();
+        let direct = post(&store, "owner", "scout").unwrap();
+        let alert = store
+            .new_post(&NewPost {
+                sender: "yardd".to_string(),
+                addressee: Some("scout".to_string()),
+                kind: PostKind::Alert,
+                ticket: None,
+                reply_to: None,
+                body: "An alert needing attention".to_string(),
+            })
+            .unwrap()
+            .id;
         let output = remove(&live, &store, &shared, "admin", "scout").unwrap();
         assert_eq!(files(&path), ["removed"]);
         let mut moved: Vec<String> = std::fs::read_dir(dir.join("roles.d/removed"))
@@ -966,9 +979,14 @@ mod tests {
         // The revoked token is refused on its next use.
         let caller = actor::resolve(&store, &live.get(), Some(&token), 4242, 0).unwrap();
         assert_eq!(caller.actor, Actor::Uid(4242));
-        // Its topic is resolved by yardd, saying why.
+        // Its alert is resolved by yardd, saying why; the other threads stay open.
+        let open = store.open_topics("scout").unwrap();
+        assert!(open.iter().any(|topic| topic.root.id == plain));
+        assert!(open.iter().any(|topic| topic.root.id == direct));
+        assert!(!open.iter().any(|topic| topic.root.id == alert));
         let settled = store.settled_topics("scout").unwrap();
-        assert_eq!(settled[0].root.id, topic);
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0].root.id, alert);
         let last = settled[0].replies.last().unwrap();
         assert!(crate::store::resolves(last), "{last:?}");
         assert_eq!(
@@ -998,7 +1016,7 @@ mod tests {
                     "name": "scout",
                     "by": "admin",
                     "tokens_revoked": [revoked],
-                    "topics_closed": [topic],
+                    "topics_closed": [alert],
                 })
             )
         );
@@ -1180,7 +1198,17 @@ mod tests {
         let store = store(&live);
         let shared = Shared::new(1);
         add(&live, &store, &shared, "admin", &new_role("scout")).unwrap();
-        let topic = post(&store, "surveyor", "scout").unwrap();
+        let topic = store
+            .new_post(&NewPost {
+                sender: "yardd".to_string(),
+                addressee: Some("scout".to_string()),
+                kind: PostKind::Alert,
+                ticket: None,
+                reply_to: None,
+                body: "An alert needing attention".to_string(),
+            })
+            .unwrap()
+            .id;
         fail_audit_of(&live, "role.removed");
         let error = remove(&live, &store, &shared, "admin", "scout").unwrap_err();
         assert!(error.contains("recording role.removed failed"), "{error}");
@@ -1359,6 +1387,102 @@ mod tests {
         crate::service::reload::reload(&live, &store, &Shared::new(1), "admin").unwrap();
         assert!(!live.get().role_names().contains(&"scout"));
         refused_for_scout(&request, ticket);
+        // The owner's exemption still applies after a reload.
+        request
+            .move_park(
+                ticket,
+                crate::store::OWNER,
+                "admin",
+                Some("to the owner"),
+                || Ok(()),
+            )
+            .unwrap();
+
+        // A yardd-requested close can finish after the same reload, and a
+        // genuine save failure must park for a person or role, not yardd.
+        let request = self::store(&live);
+        let closing = crate::store::testing::ticket(&request, "split parent", &[]).id;
+        request
+            .request_close(
+                closing,
+                "close.requested",
+                &serde_json::json!({"by": "yardd", "reason": "split"}),
+            )
+            .unwrap();
+        let code_host = crate::ports::github::fake::FakeCodeHost::new();
+        let git = crate::ports::git::fake::FakeGit::new();
+        let jobs = FakeJobRunner::new();
+        let dir = TempDir::new("roles-d", "close-reload");
+        let conductor = crate::conductor::Conductor {
+            store: &request,
+            code_host: &code_host,
+            jobs: &jobs,
+            git: &git,
+            holder: "lane-a".into(),
+            host: "test-host".into(),
+            passes: dir.join("passes"),
+            repo: "example/widgets".into(),
+            config: Arc::new(crate::conductor::settings::testing::config_leased(
+                "example/widgets",
+                std::time::Duration::from_secs(600),
+            )),
+            fresh: None,
+            hosts: None,
+            others: None,
+            retake: None,
+            told_main_red: Default::default(),
+        };
+        assert!(matches!(
+            conductor.run(closing).unwrap().outcome,
+            crate::conductor::Outcome::Done
+        ));
+        assert_eq!(
+            request.ticket(closing).unwrap().state,
+            crate::store::TicketState::Closed
+        );
+        assert!(
+            request
+                .events(closing)
+                .unwrap()
+                .iter()
+                .all(|row| row.name != "parked")
+        );
+
+        let failing = crate::store::testing::ticket(&request, "save failure", &[]).id;
+        use crate::ports::git::Git;
+        git.worktree("example/widgets", failing).unwrap();
+        request
+            .request_close(
+                failing,
+                "close.requested",
+                &serde_json::json!({"by": "yardd", "reason": "split"}),
+            )
+            .unwrap();
+        git.fail_next_save();
+        assert!(matches!(
+            conductor.run(failing).unwrap().outcome,
+            crate::conductor::Outcome::Park(_)
+        ));
+        let rows = request.events(failing).unwrap();
+        let park = rows.iter().find(|row| row.name == "parked").unwrap();
+        assert_eq!(park.payload["reason"], "job_failed");
+        assert_ne!(park.payload["for"], "yardd");
+        assert!(git.has_worktree(failing));
+        request
+            .request_close(
+                failing,
+                "close.requested",
+                &serde_json::json!({"by": "yardd", "reason": "split"}),
+            )
+            .unwrap();
+        assert!(matches!(
+            conductor.run(failing).unwrap().outcome,
+            crate::conductor::Outcome::Done
+        ));
+        assert_eq!(
+            request.ticket(failing).unwrap().state,
+            crate::store::TicketState::Closed
+        );
     }
 
     /// A role `yard role remove` took away and an admin put back by hand,

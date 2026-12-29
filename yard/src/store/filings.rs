@@ -12,7 +12,7 @@ use crate::types::{CommitSha, TicketId, Timestamp};
 
 /// The title of a flake ticket, before the test's name as the parser prints
 /// it. One filed by hand is matched to its test only by this exact title.
-pub const FLAKY_TITLE: &str = "Flaky test: ";
+pub(crate) const FLAKY_TITLE: &str = "Flaky test: ";
 
 /// The events that file a ticket for a test, which its `test` field names.
 const FILINGS: [&str; 2] = ["flake.filed", "host.filed"];
@@ -20,32 +20,32 @@ const FILINGS: [&str; 2] = ["flake.filed", "host.filed"];
 /// How [`Store::file_seen_unless_quarantined`] treats a sighting beyond the
 /// ordinary rules (t-978).
 #[derive(Debug, Clone, Copy)]
-pub struct Quarantine<'a> {
+pub(crate) struct Quarantine<'a> {
     /// Each test main quarantines with the ticket its entry names.
-    pub listed: &'a [(String, TicketId)],
+    pub(crate) listed: &'a [(String, TicketId)],
     /// Whether a test not quarantined may file or open a ticket; false when
     /// the repo sets `file_flake_tickets = false`.
-    pub filing: bool,
+    pub(crate) filing: bool,
 }
 
 /// One test of `yard flake list`: its flake ticket, its sightings in the
 /// window by host, and every sighting it has.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FlakeLine {
-    pub test: String,
+pub(crate) struct FlakeLine {
+    pub(crate) test: String,
     /// Its newest flake ticket ([`Store::flake_ticket`]), open or closed.
-    pub ticket: Option<TicketId>,
+    pub(crate) ticket: Option<TicketId>,
     /// Whether that ticket is closed: none is open, and the test has not
     /// been seen often enough since to file a new one.
-    pub closed: bool,
+    pub(crate) closed: bool,
     /// Each host that saw it in the window and how often, by host name.
-    pub hosts: Vec<(String, u64)>,
-    pub total: u64,
+    pub(crate) hosts: Vec<(String, u64)>,
+    pub(crate) total: u64,
 }
 
 impl FlakeLine {
     /// Its sightings in the window, every host's.
-    pub fn recent(&self) -> u64 {
+    pub(crate) fn recent(&self) -> u64 {
         self.hosts.iter().map(|(_, seen)| seen).sum()
     }
 }
@@ -55,14 +55,41 @@ impl Store {
     /// or `host.filed` names for it by its `test` field; else a ticket filed
     /// by hand whose title is exactly [`FLAKY_TITLE`] and the name, an open
     /// one before a closed one, the newest first.
-    pub fn flake_ticket(&self, test: &str) -> Result<Option<TicketId>, StoreError> {
+    pub(crate) fn flake_ticket(&self, test: &str) -> Result<Option<TicketId>, StoreError> {
         self.flake_ticket_where(test, None)
     }
 
     /// [`Store::flake_ticket`] among the tickets of `repo` only: the same
     /// test name in another repo is another repo's flake.
-    pub fn flake_ticket_in(&self, repo: &str, test: &str) -> Result<Option<TicketId>, StoreError> {
+    pub(crate) fn flake_ticket_in(
+        &self,
+        repo: &str,
+        test: &str,
+    ) -> Result<Option<TicketId>, StoreError> {
         self.flake_ticket_where(test, Some(repo))
+    }
+
+    /// Every ticket of `repo` filed for `test`, or titled as its flake.
+    pub(super) fn flake_tickets_in(
+        &self,
+        repo: &str,
+        test: &str,
+    ) -> Result<Vec<TicketId>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT t.id FROM events e
+             JOIN tickets t ON 't-' || t.id = json_extract(e.payload, '$.ticket')
+             WHERE e.name IN (?1, ?2) AND json_extract(e.payload, '$.test') = ?3
+               AND t.repo = ?4
+             UNION
+             SELECT id FROM tickets WHERE title = ?5 AND repo = ?4",
+        )?;
+        let title = format!("{FLAKY_TITLE}{test}");
+        let tickets = statement
+            .query_map(params![FILINGS[0], FILINGS[1], test, repo, title], |row| {
+                row.get(0).map(TicketId)
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(tickets)
     }
 
     fn flake_ticket_where(
@@ -98,7 +125,7 @@ impl Store {
     }
 
     /// [`Store::flake_ticket`] when that ticket is open.
-    pub fn open_flake_ticket(&self, test: &str) -> Result<Option<TicketId>, StoreError> {
+    pub(crate) fn open_flake_ticket(&self, test: &str) -> Result<Option<TicketId>, StoreError> {
         match self.flake_ticket(test)? {
             Some(id) if self.ticket(id)?.state != TicketState::Closed => Ok(Some(id)),
             _ => Ok(None),
@@ -106,7 +133,7 @@ impl Store {
     }
 
     /// [`Store::flake_ticket_in`] when that ticket is open.
-    pub fn open_flake_ticket_in(
+    pub(crate) fn open_flake_ticket_in(
         &self,
         repo: &str,
         test: &str,
@@ -122,7 +149,10 @@ impl Store {
     /// that ticket, by name, each once. Only a ticket titled
     /// `Host fails test: <name>` counts: the one filed for a check timing
     /// out names no test (order.md section 4, main's known failing tests).
-    pub fn open_host_failures(&self, repo: &str) -> Result<Vec<(String, TicketId)>, StoreError> {
+    pub(crate) fn open_host_failures(
+        &self,
+        repo: &str,
+    ) -> Result<Vec<(String, TicketId)>, StoreError> {
         let open = super::text(&TicketState::Open)?;
         let mut statement = self.conn.prepare(
             "SELECT json_extract(e.payload, '$.test'), t.id FROM events e
@@ -147,7 +177,7 @@ impl Store {
 
     /// The open ticket of `repo` marked as the fix for its red main first
     /// (order.md section 4), when one is.
-    pub fn red_main_fix(&self, repo: &str) -> Result<Option<TicketId>, StoreError> {
+    pub(crate) fn red_main_fix(&self, repo: &str) -> Result<Option<TicketId>, StoreError> {
         let open = super::text(&TicketState::Open)?;
         Ok(self
             .conn
@@ -162,7 +192,7 @@ impl Store {
     }
 
     /// How many `flake.seen` name `test`, on every record.
-    pub fn flake_sightings(&self, test: &str) -> Result<u64, StoreError> {
+    pub(crate) fn flake_sightings(&self, test: &str) -> Result<u64, StoreError> {
         Ok(self.conn.query_row(
             "SELECT COUNT(*) FROM events
              WHERE name = 'flake.seen' AND json_extract(payload, '$.test') = ?1",
@@ -176,7 +206,7 @@ impl Store {
     /// sightings since `since` per host, and its total, most sightings since
     /// `since` first, then the most in all, then by name. A sighting from
     /// before `flake.seen` carried a host was CI's.
-    pub fn flake_list(&self, since: Timestamp) -> Result<Vec<FlakeLine>, StoreError> {
+    pub(crate) fn flake_list(&self, since: Timestamp) -> Result<Vec<FlakeLine>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT json_extract(payload, '$.test'),
                     COALESCE(json_extract(payload, '$.host'), 'ci'), at
@@ -225,7 +255,7 @@ impl Store {
 
     /// Whether any ticket's record has an event `name` whose payload's `test`
     /// is `test`.
-    pub fn sighted(&self, name: &str, test: &str) -> Result<bool, StoreError> {
+    pub(crate) fn sighted(&self, name: &str, test: &str) -> Result<bool, StoreError> {
         self.sighted_by(name, "test", &test)
     }
 
@@ -316,7 +346,8 @@ impl Store {
     /// a reason other than quiet stays closed: a test sighted again after
     /// that close, counting only the sightings since it, gets a new flake
     /// ticket whose body names the closed one (D-478-1).
-    pub fn file_seen_before(
+    #[cfg(test)]
+    pub(crate) fn file_seen_before(
         &self,
         held: Held<'_>,
         seen: &str,
@@ -346,7 +377,8 @@ impl Store {
     /// in `quarantine` (the repo sets `file_flake_tickets = false`) a quarantined test is
     /// still noted on its listed ticket, and every other test files and opens
     /// nothing.
-    pub fn file_seen_unless_quarantined(
+    #[cfg(test)]
+    pub(crate) fn file_seen_unless_quarantined(
         &self,
         held: Held<'_>,
         seen: &str,
@@ -369,7 +401,7 @@ impl Store {
 
     /// File sightings, retaining those from heads that lack a merged fix.
     #[allow(clippy::too_many_arguments)]
-    pub fn file_seen_with_lacks(
+    pub(crate) fn file_seen_with_lacks(
         &self,
         held: Held<'_>,
         seen: &str,
@@ -525,11 +557,11 @@ const BUG_FILINGS: [&str; 3] = ["finding.filed", "sighting.filed", "flake.filed"
 /// triage role: its `[repos.<name>.import] triage` when set, else the repo's
 /// `role` (`Config::repo_triage`, D-741-1, D-1064-1); `[console] triage`
 /// keeps placing the owner's threads. Written once a bug.
-pub const TRIAGE_ASKED: &str = "triage.asked";
+pub(crate) const TRIAGE_ASKED: &str = "triage.asked";
 
 /// How long a filed bug may go without a milestone before its triage role
 /// is asked: 24 hours from its filing.
-pub const TRIAGE_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
+pub(crate) const TRIAGE_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
 
 impl Store {
     /// Post once to its repo's triage role ([`super::ParkRouting::repo_triage`]:
@@ -542,7 +574,7 @@ impl Store {
     /// Each bug is read again inside the transaction that posts, so a
     /// milestone or a close that lands first ends its wait. Returns the bugs
     /// asked about.
-    pub fn ask_triage(&self) -> Result<Vec<TicketId>, StoreError> {
+    pub(crate) fn ask_triage(&self) -> Result<Vec<TicketId>, StoreError> {
         let mut asked = Vec::new();
         for id in self.untriaged_bugs(None)? {
             let repo = self.ticket(id)?.repo;
@@ -1033,10 +1065,52 @@ mod tests {
         assert_eq!(store.merged_fix(&repo, "a").unwrap(), expected);
         store.reopen_sighted(fixed, "a", fixed).unwrap();
         store
+            .append_event(fixed, "merge.done", &json!({"pr": 43, "commit": "new-fix"}))
+            .unwrap();
+        assert_eq!(
+            store.merged_fix(&repo, "a").unwrap(),
+            Some((fixed, crate::types::CommitSha("new-fix".to_string())))
+        );
+        store
             .append_event(fixed, "close.requested", &json!({"reason": "quiet"}))
             .unwrap();
         store.close_ticket(fixed).unwrap();
         assert_eq!(store.merged_fix(&repo, "a").unwrap(), None);
+    }
+
+    #[test]
+    fn reclosed_flake_reopening_names_previous_fix() {
+        let (store, _) = store();
+        let (fixed, _) = filed_flake(&store);
+        store
+            .append_event(fixed, "merge.done", &json!({"pr": 42, "commit": "fix"}))
+            .unwrap();
+        store.close_ticket(fixed).unwrap();
+        store.reopen_sighted(fixed, "a", fixed).unwrap();
+        store
+            .append_event(fixed, "close.requested", &json!({"reason": "fixed"}))
+            .unwrap();
+        store.close_ticket(fixed).unwrap();
+        store.reopen_sighted(fixed, "a", fixed).unwrap();
+        let (payload, note) = reopened(&store, fixed);
+        assert_eq!(payload["fix"], json!(42));
+        assert!(note.contains("PR #42"));
+
+        store
+            .append_event(fixed, "close.requested", &json!({"reason": "quiet"}))
+            .unwrap();
+        store.close_ticket(fixed).unwrap();
+        store.reopen_sighted(fixed, "a", fixed).unwrap();
+        let (payload, note) = reopened(&store, fixed);
+        assert_eq!(payload["reason"], json!("quiet"));
+        assert_eq!(payload["fix"], Value::Null);
+        assert_eq!(
+            note,
+            format!(
+                "Reopened: its test failed again\n\nTest: a, failed on {fixed}\n\
+                 Closed as quiet. It starts again at diagnose."
+            )
+        );
     }
 
     /// The `ticket.reopened` of `ticket` and the note yard posted on it.

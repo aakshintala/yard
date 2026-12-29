@@ -2,6 +2,136 @@
 
 use super::*;
 
+/// Publish only a complete, synced guard, without replacing another caller's.
+pub(super) fn publish_delete_guard(
+    dir: &Path,
+    guard: &Path,
+    write: impl FnOnce(&mut File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let (temp, mut file) = loop {
+        let temp = dir.join(format!(
+            ".guard-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        match OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(file) => break (temp, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    let result =
+        write(&mut file)
+            .and_then(|()| file.sync_all())
+            .and_then(|()| match fs::hard_link(&temp, guard) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+                Err(error) => Err(error),
+            });
+    let _ = fs::remove_file(&temp);
+    result
+}
+
+impl LiveGit {
+    /// Keep the first inspected tip across retries, including a lost reply.
+    /// A later tip must never become the implicit target of another delete.
+    fn delete_remote_ref(
+        &self,
+        clone: &Path,
+        repo: &Path,
+        ticket: TicketId,
+        kind: &str,
+        reference: &str,
+    ) -> Result<(), PortError> {
+        let dir = self.clones.join(".yard-deletes").join(repo);
+        let guard = dir.join(format!("{ticket}-{kind}"));
+        let io_error =
+            |error: std::io::Error| failed(format!("delete guard for {reference}: {error}"));
+        let read_remote = || -> Result<Option<String>, PortError> {
+            let listed = self.git(clone, &["ls-remote", REMOTE, reference])?;
+            Ok(listed
+                .lines()
+                .filter_map(|line| line.split_once('\t'))
+                .find(|(_, name)| *name == reference)
+                .map(|(sha, _)| sha.to_string()))
+        };
+        let clear_guard = || -> Result<(), PortError> {
+            match fs::remove_file(&guard) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(io_error(error)),
+            }
+        };
+        let Some(current) = read_remote()? else {
+            return clear_guard();
+        };
+        fs::create_dir_all(&dir).map_err(io_error)?;
+        let record = format!("{reference}\n{current}\n");
+        publish_delete_guard(&dir, &guard, |file| {
+            use std::io::Write;
+            file.write_all(record.as_bytes())
+        })
+        .map_err(io_error)?;
+        let recorded = fs::read_to_string(&guard).map_err(io_error)?;
+        let mut lines = recorded.lines();
+        let (Some(old_ref), Some(old)) = (lines.next(), lines.next()) else {
+            return Err(failed(format!("invalid delete guard for {reference}")));
+        };
+        if old_ref != reference {
+            return Err(failed(format!("invalid delete guard for {reference}")));
+        }
+        let moved = |sha: &str| PortError::HeadMoved {
+            port: "git",
+            message: format!("{reference} moved to {sha}; it was not deleted"),
+        };
+        if old != current {
+            return Err(moved(&current));
+        }
+        let lease = format!("--force-with-lease={reference}:{old}");
+        let refspec = format!(":{reference}");
+        if let Err(error) = self.git(clone, &["push", "--quiet", &lease, REMOTE, &refspec]) {
+            return match read_remote()? {
+                None => clear_guard(),
+                Some(now) if now != old => Err(moved(&now)),
+                Some(_) => Err(error),
+            };
+        }
+        clear_guard()
+    }
+}
+
+impl LiveGit {
+    /// Whether `head` holds `commit` in its history, asked of `repo`'s clone:
+    /// no ticket or worktree is needed. A commit the clone lacks is fetched
+    /// by its own name.
+    pub(crate) fn clone_holds(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        head: &CommitSha,
+    ) -> Result<bool, PortError> {
+        for sha in [commit, head] {
+            if sha.0.is_empty() || !sha.0.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Ok(false);
+            }
+        }
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        {
+            // A fetch writes the shared clone: queue behind lanes.
+            let _clone = self.lock_clone(&relative)?;
+            for sha in [head, commit] {
+                let probe = format!("{}^{{commit}}", sha.0);
+                if self.run(&clone, &["cat-file", "-e", &probe])?.code != Some(0) {
+                    self.git(&clone, &["fetch", "--quiet", REMOTE, &sha.0])?;
+                }
+            }
+        }
+        self.contains(&clone, &commit.0, &head.0)
+    }
+}
+
 impl Git for LiveGit {
     fn park_bundle(
         &self,
@@ -22,6 +152,20 @@ impl Git for LiveGit {
         self.keep_parked(repo, commit, branch)
     }
 
+    fn keep_refused_save(
+        &self,
+        _repo: &str,
+        _ticket: TicketId,
+        worktree: &Worktree,
+    ) -> Result<CommitSha, PortError> {
+        // A lane on yardd's own host shares the objects of yardd's clone.
+        let commit = self.wip_commit(worktree)?;
+        let _clone = self.lock_clone_of(worktree)?;
+        let name = kept_ref(&worktree.branch);
+        self.git(&worktree.path, &["update-ref", &name, &commit.0])?;
+        Ok(commit)
+    }
+
     fn delete_parked(
         &self,
         repo: &str,
@@ -37,6 +181,10 @@ impl Git for LiveGit {
 
     fn fresh_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
         self.make_worktree(repo, ticket, false)
+    }
+
+    fn job_worktree_path(&self, repo: &str, job: i64) -> Result<PathBuf, PortError> {
+        Ok(self.job_located(&repo_path(repo)?, job).path)
     }
 
     fn job_worktree(&self, repo: &str, job: i64, base: &str) -> Result<Worktree, PortError> {
@@ -66,6 +214,9 @@ impl Git for LiveGit {
         let relative = repo_path(repo)?;
         let clone = self.clones.join(&relative);
         let located = self.located(&relative, ticket);
+        if located.path.exists() {
+            self.repair_index(&located.path)?;
+        }
         let local = format!("refs/heads/{}", located.branch);
         {
             let _clone = self.lock_clone(&relative)?;
@@ -169,10 +320,12 @@ impl Git for LiveGit {
                 && self.registered(&clone, path)?)
         };
         if usable(&recorded.path)? {
+            self.repair_index(&recorded.path)?;
             return Ok(Located::Here);
         }
         let located = self.located(&relative, ticket);
         if usable(&located.path)? {
+            self.repair_index(&located.path)?;
             // An earlier call made it, and its pass ended before recording it.
             self.set_credentials(&relative, &clone, &located.path)?;
             let commit = self.head(&located.path)?;
@@ -206,8 +359,20 @@ impl Git for LiveGit {
         // A save the start is not built on, kept for the next job all the same.
         let mut aside = None;
         let from = match start {
-            Start::Wip => {
-                let saved = fetch(&wip, wip.clone())?;
+            Start::Wip | Start::Kept(_) => {
+                let saved = match start {
+                    // Refused by the remote, so the wip ref there is older.
+                    Start::Kept(commit) => {
+                        if !self.exists(&clone, &commit.0)? {
+                            return Err(failed(format!(
+                                "{repo}: the kept save {} is not on this host",
+                                commit.0
+                            )));
+                        }
+                        Some(commit.0.clone())
+                    }
+                    _ => fetch(&wip, wip.clone())?,
+                };
                 match (pushed, saved) {
                     (None, None) => None,
                     (Some(start), None) | (None, Some(start)) => Some(start),
@@ -272,7 +437,7 @@ impl Git for LiveGit {
         // and the branch starts at the start the move named.
         // `update-ref`, not `branch --force`, which refuses a branch that a
         // worktree of this clone, left at the old root, still has checked out.
-        if *start != Start::Wip
+        if !matches!(start, Start::Wip | Start::Kept(_))
             || !self.exists(&clone, &local)?
             || !self.contains(&clone, &from, &local)?
         {
@@ -327,17 +492,24 @@ impl Git for LiveGit {
         let Some((kept, save)) = self.pending_save(path)? else {
             return Ok(None);
         };
-        // The save's change against its parent, merged onto the head as it is
-        // now.
-        let tree = self.merge_save(path, "HEAD", &save)?;
-        // A merge in progress (a repair job's) keeps the index its job
-        // resolves: the files go beside it, and what the merge touches comes
-        // as `.yard-saved` files.
+        // During a repair the new automatic merge, not HEAD, is the target.
+        let onto = if self.saved_baseline(path, &save)?.is_some()
+            && let Some(tree) = self.blob_named(path, "AUTO_MERGE")?
+            && self.blob_named(path, "MERGE_HEAD")?.is_some()
+        {
+            self.tree_commit(path, &tree)?
+        } else {
+            "HEAD".to_string()
+        };
+        let tree = self.merge_save(path, &onto, &save)?;
+        // A repair keeps the index its job resolves. Marked saves already
+        // carry the job's changes onto AUTO_MERGE; older saves use the
+        // conservative beside-file restore.
         let merging = self
             .run(path, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"])?
             .success;
         if merging {
-            self.lay_beside_merge(path, &tree)?;
+            self.lay_beside_merge(path, &tree, &save)?;
             fs::remove_file(&kept)
                 .map_err(|error| failed(format!("{}: {error}", kept.display())))?;
             return Ok(Some(CommitSha(save)));
@@ -389,6 +561,10 @@ impl Git for LiveGit {
             None => false,
         };
         Ok((!held).then_some(CommitSha(save)))
+    }
+
+    fn set_aside_saved_copies(&self, worktree: &Worktree) -> Result<(), PortError> {
+        self.set_aside_beside(&worktree.path)
     }
 
     fn changed(&self, worktree: &Worktree) -> Result<bool, PortError> {
@@ -454,6 +630,21 @@ impl Git for LiveGit {
         self.push_empty_commit(worktree, on)
     }
 
+    fn conflicts_with_main(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<bool, PortError> {
+        let path = &worktree.path;
+        let _clone = self.lock_clone_of(worktree)?;
+        self.git(path, &["fetch", "--quiet", REMOTE, &self.main])?;
+        let main = CommitSha(format!("refs/remotes/{REMOTE}/{}", self.main));
+        Ok(!self
+            .merge_tree(worktree, commit, &main)?
+            .conflicted
+            .is_empty())
+    }
+
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError> {
         let path = &worktree.path;
         {
@@ -462,6 +653,22 @@ impl Git for LiveGit {
         }
         if let Some((work, before)) = self.unfinished_over_work(path)? {
             return self.finish_over_work(worktree, &work, &before);
+        }
+        // A parked repair can leave its merge open when its work could not
+        // be saved. Resume it without touching either the index or its files.
+        // Paths are deliberately empty: even a resolved generated file can
+        // contain unsaved work, so it must not be taken from main again.
+        let args = ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"];
+        let merging = self.run(path, &args)?;
+        match merging.code {
+            Some(0) => {
+                return Ok(MergeMain::Conflict {
+                    main: CommitSha(merging.stdout.trim().to_string()),
+                    paths: Vec::new(),
+                });
+            }
+            Some(1) => {}
+            _ => return Err(merging.failure(&args)),
         }
         match self.merge_fetched(path) {
             Err(blocked @ PortError::MergeBlocked { .. }) => {
@@ -520,9 +727,25 @@ impl Git for LiveGit {
         let path = &worktree.path;
         let head = self.head(path)?;
         let parents = self.parents(worktree, merge)?;
-        let [_, main] = &parents[..] else {
+        let [_, first_main] = &parents[..] else {
             return Ok(None);
         };
+        // A validated repair can merge main again above the first merge.
+        // Use the newest such merge's main, without rewriting the job's
+        // merge commits when the renumber is recorded.
+        let mut main = None;
+        let mut at = head.clone();
+        while at != *merge {
+            match &self.parents(worktree, &at)?[..] {
+                [first, second] => {
+                    main.get_or_insert_with(|| second.clone());
+                    at = first.clone();
+                }
+                [first] => at = first.clone(),
+                _ => return Ok(None),
+            }
+        }
+        let main = main.unwrap_or_else(|| first_main.clone());
         if self.changed(worktree)? {
             return Ok(None);
         }
@@ -550,7 +773,7 @@ impl Git for LiveGit {
                 .map(str::to_string)
                 .collect())
         };
-        let renames = match migrations::plan(&entries(main)?, &entries(&head)?, rule.version) {
+        let renames = match migrations::plan(&entries(&main)?, &entries(&head)?, rule.version) {
             Ok(renames) if !renames.is_empty() => renames,
             _ => return Ok(None),
         };
@@ -1720,32 +1943,12 @@ impl Git for LiveGit {
             Some(branch) => branch.to_string(),
             None => self.upstream(&clone, &local)?,
         };
-        // `--delete` fails on a ref the remote does not have, so look first.
         let reference = format!("refs/heads/{branch}");
-        let listed = self.git(&clone, &["ls-remote", "--heads", REMOTE, &reference])?;
-        if !listed.is_empty()
-            && let Err(error) = self.git(&clone, &["push", "--quiet", REMOTE, "--delete", &branch])
-        {
-            // Another actor may delete the branch after the look above. The
-            // push is then refused for a ref the remote no longer has: gone is
-            // what was asked, so only a ref still there is a failure.
-            if !self
-                .git(&clone, &["ls-remote", "--heads", REMOTE, &reference])?
-                .is_empty()
-            {
-                return Err(error);
-            }
-        }
-        // The work saved after each job goes with the branch. It is named
-        // for the ticket's own branch, as `save_wip` names it, not for the
-        // imported one deleted above.
+        self.delete_remote_ref(&clone, &relative, ticket, "branch", &reference)?;
+        // The work saved after each job belongs to the ticket's own branch,
+        // even when the remote branch was imported.
         let saved = wip_ref(&local);
-        if !self.git(&clone, &["ls-remote", REMOTE, &saved])?.is_empty()
-            && let Err(error) = self.git(&clone, &["push", "--quiet", REMOTE, "--delete", &saved])
-            && !self.git(&clone, &["ls-remote", REMOTE, &saved])?.is_empty()
-        {
-            return Err(error);
-        }
+        self.delete_remote_ref(&clone, &relative, ticket, "wip", &saved)?;
         Ok(branch)
     }
 
@@ -1804,16 +2007,7 @@ impl Git for LiveGit {
         let relative = repo_path(repo)?;
         let clone = self.clones.join(&relative);
         let _clone = self.lock_clone(&relative)?;
-        let reference = closed_ref(ticket);
-        let listed = |git: &LiveGit| git.git(&clone, &["ls-remote", REMOTE, &reference]);
-        if !listed(self)?.is_empty()
-            && let Err(error) =
-                self.git(&clone, &["push", "--quiet", REMOTE, "--delete", &reference])
-            && !listed(self)?.is_empty()
-        {
-            return Err(error);
-        }
-        Ok(())
+        self.delete_remote_ref(&clone, &relative, ticket, "closed", &closed_ref(ticket))
     }
 
     fn push_saved(

@@ -51,6 +51,7 @@ fn fixed_brief(charter: &str, text: &str) -> Brief {
     Brief {
         parts,
         stable_bytes,
+        cache_bytes: None,
         lessons_applied: Vec::new(),
         lessons_left_out: Vec::new(),
         lessons_always: vec![7],
@@ -1379,6 +1380,39 @@ fn a_full_store_keeps_every_part_within_budget_with_its_left_out_counts() {
         "{decisions}"
     );
     assert!(tickets <= SAME_TICKET_CAP);
+}
+
+/// A role at the default cap of 45 open commitments, each with a 400-byte
+/// text and none on the subject, keeps its commitments part within 8000
+/// bytes, and what it leaves out is counted with the command that lists it.
+#[test]
+fn forty_five_open_commitments_stay_within_the_commitments_budget() {
+    let (store, _) = store();
+    let root_ticket = ticket(&store, "subject", &[]).id;
+    for n in 0..45 {
+        let head = format!("commitment {n} ");
+        let text = format!(
+            "{head}{}",
+            "x".repeat(crate::store::TEXT_MAX_BYTES - head.len())
+        );
+        // A trigger that names no ticket or topic: none is on the subject.
+        store
+            .add_commitment(ROLE, "deploy:done", &text, 45)
+            .unwrap();
+    }
+    let role = Role::default();
+    assert_eq!(role.commitments_max_bytes, 8000);
+    let root = write(&store, PostKind::Post, Some(root_ticket), "root post");
+    let built = brief_with(&store, &role, &format!("topic:{}", root.id));
+    fits(&built);
+    let commitments = part(&built, "Commitments");
+    assert_eq!(commitments.matches("\n- C-").count(), 0, "{commitments}");
+    assert!(
+        commitments.contains(&format!(
+            "45 commitments not about this subject left out; `yard commitment list --role {ROLE}`\n"
+        )),
+        "{commitments}"
+    );
 }
 
 #[test]

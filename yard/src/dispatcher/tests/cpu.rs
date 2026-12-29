@@ -109,3 +109,343 @@ fn a_claim_refused_for_cpu_pressure_opens_the_hosts_cpu_condition() {
     assert!(!open().contains(&format!("host:{host}:cpu")), "{}", open());
     assert_eq!(slots.claim("run", Some(7)), Ok(true));
 }
+
+/// A real shortage speaks without treating the host as full for other repos.
+#[test]
+fn repo_disk_shortage_opens_and_closes_without_blocking_other_placement() {
+    use crate::gauges::DiskGauge;
+    use crate::service::gate::{HeldBack, Need};
+    let (mut config, _dir) = config("repo-disk-wait");
+    let repo = config.repos["example/widgets"].clone();
+    config.repos.insert("example/other".into(), repo);
+    let host = config.service.host.clone();
+    let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let shared = Arc::new(Shared::new(2));
+    let dispatcher =
+        Dispatcher::new(config.clone(), clock, Arc::new(Failing), shared.clone()).unwrap();
+    let id = ticket(&store, "disk wait", &[]).id;
+    store
+        .append_event(id, "placed", &json!({"host": host}))
+        .unwrap();
+    let reading = |free_gb| Gauges {
+        disks: vec![DiskGauge {
+            path: "lanes".into(),
+            free_gb,
+            min_free_gb: 20,
+            lanes: true,
+            unreadable: false,
+        }],
+        ..Default::default()
+    };
+    let slots = shared.slots(&host);
+    slots.set_gauges(Some(reading(50)));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let waiting = {
+        let slots = slots.clone();
+        std::thread::spawn(move || {
+            slots.take_noting(
+                "waiting",
+                Duration::from_secs(10),
+                &Need {
+                    ticket: Some(id),
+                    repo: "example/widgets".into(),
+                    disk_gb: 40,
+                    ..Need::default()
+                },
+                &|why| {
+                    if matches!(why, HeldBack::Disk { .. } | HeldBack::Full) {
+                        tx.send(matches!(why, HeldBack::Full)).unwrap();
+                    }
+                },
+            )
+        })
+    };
+    assert!(!rx.recv_timeout(Duration::from_secs(3)).unwrap());
+    dispatcher.read_guards();
+    let open = store.open_conditions().unwrap();
+    let disk = open
+        .iter()
+        .find(|c| c.name == format!("host:{host}:disk"))
+        .unwrap();
+    assert_eq!(disk.tickets, [id]);
+    let detail = disk.detail.as_deref().unwrap();
+    assert!(
+        detail.contains("example/widgets") && detail.contains("50 GB") && detail.contains("60 GB"),
+        "{detail}"
+    );
+    let since = disk.since;
+    slots.reserve("other-a", None);
+    slots.reserve("other-b", None);
+    assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap());
+    dispatcher.read_guards();
+    assert_eq!(
+        store
+            .open_conditions()
+            .unwrap()
+            .iter()
+            .find(|c| c.name == format!("host:{host}:disk"))
+            .unwrap()
+            .since,
+        since
+    );
+    slots.free_key("other-a");
+    slots.free_key("other-b");
+    let mut new = new_ticket("other repo", &[]);
+    new.repo = "example/other".into();
+    let other = store.new_ticket(&new).unwrap();
+    assert_eq!(
+        super::super::place_ready(&store, &config, &shared, &other).unwrap(),
+        Ok(host.clone())
+    );
+    slots.set_gauges(Some(reading(60)));
+    assert!(waiting.join().unwrap().is_ok());
+    dispatcher.read_guards();
+    assert!(
+        store
+            .open_conditions()
+            .unwrap()
+            .iter()
+            .all(|c| c.name != format!("host:{host}:disk"))
+    );
+}
+
+/// A restart preserves the alert's age until the shortage ends or a pass
+/// establishes that the ticket no longer waits.
+#[test]
+fn repo_disk_condition_survives_restart() {
+    use crate::gauges::DiskGauge;
+    use crate::service::gate::{HeldBack, Need};
+    let (mut config, _dir) = config("disk-restart");
+    config
+        .repos
+        .get_mut("example/widgets")
+        .unwrap()
+        .build_free_gb = 40;
+    let host = config.service.host.clone();
+    let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let shared = Arc::new(Shared::new(1));
+    let first = Dispatcher::new(
+        config.clone(),
+        clock.clone(),
+        Arc::new(Failing),
+        shared.clone(),
+    )
+    .unwrap();
+    let id = ticket(&store, "disk wait", &[]).id;
+    store
+        .append_event(id, "placed", &json!({"host": host}))
+        .unwrap();
+    let reading = |free_gb| Gauges {
+        disks: vec![DiskGauge {
+            path: "lanes".into(),
+            free_gb,
+            min_free_gb: 20,
+            lanes: true,
+            unreadable: false,
+        }],
+        ..Default::default()
+    };
+    shared.slots(&host).set_gauges(Some(reading(50)));
+    let need = Need {
+        ticket: Some(id),
+        repo: "example/widgets".into(),
+        disk_gb: 40,
+        retry_secs: 60,
+        ..Default::default()
+    };
+    assert!(matches!(
+        shared.slots(&host).take("check", Duration::ZERO, &need),
+        Err(HeldBack::Disk { .. })
+    ));
+    first.read_guards();
+    let since = store.open_conditions().unwrap()[0].since;
+    drop(first);
+    clock.advance(Duration::from_secs(10));
+    let restarted = Arc::new(Shared::new(1));
+    let dispatcher = Dispatcher::new(config, clock, Arc::new(Failing), restarted.clone()).unwrap();
+    restarted.slots(&host).set_gauges(Some(reading(50)));
+    dispatcher.read_guards();
+    assert_eq!(store.open_conditions().unwrap()[0].since, since);
+    restarted.slots(&host).set_gauges(Some(reading(60)));
+    dispatcher.read_guards();
+    assert!(store.open_conditions().unwrap().is_empty());
+}
+
+/// Timed-out asks stay visible across their retry gap, without retaining
+/// unrelated holders of an earlier host-floor outage.
+#[test]
+fn disk_condition_survives_retry_and_forgets_recovered_floor_holders() {
+    use crate::gauges::{DiskGauge, Limit};
+    use crate::service::gate::{HeldBack, Need};
+    let (config, _dir) = config("disk-retry-condition");
+    let host = config.service.host.clone();
+    let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let shared = Arc::new(Shared::new(2));
+    let dispatcher =
+        Dispatcher::new(config, clock.clone(), Arc::new(Failing), shared.clone()).unwrap();
+    let shortage = ticket(&store, "shortage", &[]).id;
+    let floor = ticket(&store, "floor only", &[]).id;
+    for id in [shortage, floor] {
+        store
+            .append_event(id, "placed", &json!({"host": host}))
+            .unwrap();
+    }
+    let slots = shared.slots(&host);
+    slots.set_clock(clock.clone());
+    let reading = |free_gb| Gauges {
+        disks: vec![DiskGauge {
+            path: "lanes".into(),
+            free_gb,
+            min_free_gb: 20,
+            lanes: true,
+            unreadable: false,
+        }],
+        ..Default::default()
+    };
+    slots.set_gauges(Some(reading(10)));
+    slots.note_guarded(Limit::Disk, Some(floor));
+    dispatcher.read_guards();
+    let initial = store
+        .open_conditions()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.name == format!("host:{host}:disk"))
+        .unwrap();
+    assert_eq!(initial.tickets, [floor]);
+    slots.set_gauges(Some(reading(50)));
+    let need = Need {
+        ticket: Some(shortage),
+        repo: "example/widgets".into(),
+        disk_gb: 40,
+        retry_secs: 60,
+        ..Need::default()
+    };
+    assert!(matches!(
+        slots.take("check", Duration::ZERO, &need),
+        Err(HeldBack::Disk { .. })
+    ));
+    clock.advance(Duration::from_secs(60));
+    dispatcher.read_guards();
+    let open = store
+        .open_conditions()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.name == format!("host:{host}:disk"))
+        .unwrap();
+    assert_eq!(
+        open.since, initial.since,
+        "retry must not restart the alert clock"
+    );
+    assert_eq!(
+        open.tickets,
+        [shortage],
+        "the recovered floor's holder is not held by this repo"
+    );
+    assert!(matches!(
+        slots.take("check", Duration::ZERO, &need),
+        Err(HeldBack::Disk { .. })
+    ));
+    slots.set_gauges(Some(reading(60)));
+    dispatcher.read_guards();
+    assert!(
+        store
+            .open_conditions()
+            .unwrap()
+            .iter()
+            .all(|c| c.name != format!("host:{host}:disk")),
+        "room ends a retained wait"
+    );
+    slots.set_gauges(Some(reading(50)));
+    dispatcher.read_guards();
+    assert!(
+        store
+            .open_conditions()
+            .unwrap()
+            .iter()
+            .all(|c| c.name != format!("host:{host}:disk")),
+        "an old wait does not reopen without another ask"
+    );
+    assert!(matches!(
+        slots.take("check", Duration::ZERO, &need),
+        Err(HeldBack::Disk { .. })
+    ));
+    clock.advance(Duration::from_secs(91));
+    dispatcher.read_guards();
+    assert!(
+        store
+            .open_conditions()
+            .unwrap()
+            .iter()
+            .all(|c| c.name != format!("host:{host}:disk")),
+        "an abandoned retry must expire"
+    );
+    assert!(matches!(
+        slots.take("check", Duration::ZERO, &need),
+        Err(HeldBack::Disk { .. })
+    ));
+    slots.withdraw("check");
+    dispatcher.read_guards();
+    assert!(
+        store
+            .open_conditions()
+            .unwrap()
+            .iter()
+            .all(|c| c.name != format!("host:{host}:disk")),
+        "withdrawal ends the wait"
+    );
+}
+
+/// Space reserved for another build is not an actual disk shortage.
+#[test]
+fn disk_promises_alone_open_no_disk_condition() {
+    use crate::gauges::DiskGauge;
+    use crate::service::gate::{HeldBack, Need};
+    let (config, _dir) = config("repo-disk-promise");
+    let host = config.service.host.clone();
+    let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let shared = Arc::new(Shared::new(2));
+    let dispatcher = Dispatcher::new(config, clock, Arc::new(Failing), shared.clone()).unwrap();
+    let slots = shared.slots(&host);
+    slots.set_gauges(Some(Gauges {
+        disks: vec![DiskGauge {
+            path: "lanes".into(),
+            free_gb: 100,
+            min_free_gb: 20,
+            lanes: true,
+            unreadable: false,
+        }],
+        ..Default::default()
+    }));
+    let need = Need {
+        repo: "example/widgets".into(),
+        disk_gb: 57,
+        ..Need::default()
+    };
+    assert!(slots.take("first", Duration::ZERO, &need).is_ok());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let waiting = {
+        let slots = slots.clone();
+        std::thread::spawn(move || {
+            slots.take_noting("second", Duration::from_secs(10), &need, &|why| {
+                if matches!(why, HeldBack::Disk { .. }) {
+                    tx.send(()).unwrap();
+                }
+            })
+        })
+    };
+    rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    dispatcher.read_guards();
+    assert!(
+        store
+            .open_conditions()
+            .unwrap()
+            .iter()
+            .all(|c| c.name != format!("host:{host}:disk"))
+    );
+    slots.free_key("first");
+    assert!(waiting.join().unwrap().is_ok());
+}

@@ -256,6 +256,7 @@ fn every_wait_maps_to_its_reason() {
         (Wait::ChecksPending, true, Reason::CiQueued, None),
         (Wait::RateLimited(secs), false, Reason::Github, None),
         (held(HeldBy::Port), false, Reason::OwnLimit, None),
+        (held(HeldBy::Paused), false, Reason::Paused, None),
         (
             held(HeldBy::BuildSlot {
                 cause: "full",
@@ -401,6 +402,7 @@ fn key(id: i64) -> LaneKey {
         milestone: usize::MAX,
         marked: false,
         id: t(id),
+        slot_wait_age: None,
     }
 }
 

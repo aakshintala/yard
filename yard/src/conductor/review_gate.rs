@@ -25,7 +25,7 @@ pub enum Act {
 }
 
 impl Act {
-    pub fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Act::Post => "post yard/review",
             Act::Merge => "merge",
@@ -34,7 +34,7 @@ impl Act {
 }
 
 /// A hook a test sets to hold a pass at one point of an act.
-pub type Hold = Box<dyn FnMut(Act) + Send>;
+pub(crate) type Hold = Box<dyn FnMut(Act) + Send>;
 
 #[derive(Default)]
 struct State {
@@ -56,7 +56,7 @@ pub struct ReviewGate {
 }
 
 /// Held by an act under way; dropping it ends the act.
-pub struct Shared<'a>(&'a ReviewGate);
+pub(crate) struct Shared<'a>(&'a ReviewGate);
 
 impl Drop for Shared<'_> {
     fn drop(&mut self) {
@@ -67,7 +67,7 @@ impl Drop for Shared<'_> {
 }
 
 /// Held by `trust-on`; dropping it lets acts start again.
-pub struct Alone<'a>(&'a ReviewGate);
+pub(crate) struct Alone<'a>(&'a ReviewGate);
 
 impl Drop for Alone<'_> {
     fn drop(&mut self) {
@@ -92,7 +92,7 @@ impl ReviewGate {
     }
 
     /// Start an act: waits while `trust-on` holds the gate or waits for it.
-    pub fn shared(&self) -> Shared<'_> {
+    pub(crate) fn shared(&self) -> Shared<'_> {
         let mut state = self.lock();
         while state.alone || state.waiting > 0 {
             state = self
@@ -107,7 +107,7 @@ impl ReviewGate {
     /// Take the gate alone, once every act under way has ended; `Err` with
     /// the count still under way when they have not within `limit`, and
     /// then nothing is held.
-    pub fn alone(&self, limit: Duration) -> Result<Alone<'_>, usize> {
+    pub(crate) fn alone(&self, limit: Duration) -> Result<Alone<'_>, usize> {
         let until = Instant::now() + limit;
         let mut state = self.lock();
         state.waiting += 1;

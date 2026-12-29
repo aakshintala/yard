@@ -18,50 +18,52 @@ use serde_json::json;
 use super::{Store, StoreError};
 
 /// The set the console ships, embedded.
-pub const MARKS_JSON: &str = include_str!("../../console/marks.json");
+pub(crate) const MARKS_JSON: &str = include_str!("../../console/marks.json");
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct Glyph {
-    pub name: String,
-    pub path: String,
+pub(crate) struct Glyph {
+    pub(crate) name: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct Colour {
-    pub name: String,
-    pub light: String,
-    pub dark: String,
+pub(crate) struct Colour {
+    pub(crate) name: String,
+    #[cfg(test)]
+    pub(crate) light: String,
+    #[cfg(test)]
+    pub(crate) dark: String,
 }
 
 /// The glyphs and colours a role may pick, and the fixed glyphs of the
 /// owner and `yardd`, which no role may.
 #[derive(Debug, Clone, Deserialize)]
-pub struct MarkSet {
-    pub glyphs: Vec<Glyph>,
-    pub colours: Vec<Colour>,
-    pub fixed: Vec<Glyph>,
+pub(crate) struct MarkSet {
+    pub(crate) glyphs: Vec<Glyph>,
+    pub(crate) colours: Vec<Colour>,
+    #[cfg(test)]
+    pub(crate) fixed: Vec<Glyph>,
 }
 
 /// The embedded set. The file is checked by a test, so a bad one never
 /// ships.
 #[allow(clippy::expect_used)] // the file is compiled in and parsed by a test
-pub fn mark_set() -> &'static MarkSet {
+pub(crate) fn mark_set() -> &'static MarkSet {
     static SET: OnceLock<MarkSet> = OnceLock::new();
     SET.get_or_init(|| serde_json::from_str(MARKS_JSON).expect("console/marks.json parses"))
 }
 
 /// A role's mark: a glyph name and a colour name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Mark {
-    pub glyph: String,
-    pub colour: String,
+pub(crate) struct Mark {
+    pub(crate) glyph: String,
+    pub(crate) colour: String,
 }
 
 /// A role's mark and whether the role picked it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct RoleMark {
-    pub mark: Mark,
-    pub picked: bool,
+pub(crate) struct RoleMark {
+    pub(crate) mark: Mark,
+    pub(crate) picked: bool,
 }
 
 /// The glyphs and colours, from the start of the file, that derived marks
@@ -103,7 +105,7 @@ impl MarkSet {
 
     /// The text `yard role mark --list` prints: the glyphs, then the
     /// colours, one name to a line under each heading.
-    pub fn listing(&self) -> String {
+    pub(crate) fn listing(&self) -> String {
         let mut out = String::from("glyphs:\n");
         for glyph in &self.glyphs {
             out.push_str(&format!("  {}\n", glyph.name));
@@ -120,7 +122,7 @@ impl MarkSet {
 /// pick, in byte order of its name, the pair its name gives, or when a role
 /// holds that one the next pair in the file's order that none holds.
 /// Refused when a role finds no pair free: no two roles share a mark.
-pub fn resolve(
+pub(crate) fn resolve(
     roles: &[&str],
     picked: &BTreeMap<String, Mark>,
 ) -> Result<BTreeMap<String, RoleMark>, StoreError> {
@@ -180,18 +182,18 @@ fn resolve_in(
 
 /// What `yard role mark` changed: the role, its mark before and after.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct MarkChange {
-    pub role: String,
-    pub old: Mark,
-    pub new: Mark,
+pub(crate) struct MarkChange {
+    pub(crate) role: String,
+    pub(crate) old: Mark,
+    pub(crate) new: Mark,
 }
 
 /// The audit action a mark change writes.
-pub const MARK_CHANGED: &str = "role.mark_changed";
+pub(crate) const MARK_CHANGED: &str = "role.mark_changed";
 
 impl Store {
     /// The pairs roles picked.
-    pub fn picked_marks(&self) -> Result<BTreeMap<String, Mark>, StoreError> {
+    pub(crate) fn picked_marks(&self) -> Result<BTreeMap<String, Mark>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT role, glyph, colour FROM role_marks")?;
@@ -208,7 +210,7 @@ impl Store {
     }
 
     /// The mark of each of `roles`.
-    pub fn marks(&self, roles: &[&str]) -> Result<BTreeMap<String, RoleMark>, StoreError> {
+    pub(crate) fn marks(&self, roles: &[&str]) -> Result<BTreeMap<String, RoleMark>, StoreError> {
         resolve(roles, &self.picked_marks()?)
     }
 
@@ -217,7 +219,7 @@ impl Store {
     /// picked. Refused for a name the set does not hold, a role not in
     /// `roles`, and a pair another role holds, naming that role. Writes
     /// `role.mark_changed` to the audit.
-    pub fn set_mark(
+    pub(crate) fn set_mark(
         &self,
         roles: &[&str],
         role: &str,
@@ -293,7 +295,7 @@ impl Store {
     /// moves forward on every call, so opening a thread clears a reaction's
     /// unread mark with no new post (console-api.md Amendment 22, D-448-1).
     /// It clears a mark that keeps the thread unread.
-    pub fn mark_read(&self, topic: i64, post: i64) -> Result<(), StoreError> {
+    pub(crate) fn mark_read(&self, topic: i64, post: i64) -> Result<(), StoreError> {
         self.see(topic, post, None)
     }
 
@@ -301,7 +303,7 @@ impl Store {
     /// unless the mark is newer than what the view saw: `view` is the number
     /// of the newest mark it saw, 0 for reading on screen, `None` for a view
     /// that says nothing, which clears as an opening does.
-    pub fn see(&self, topic: i64, post: i64, view: Option<i64>) -> Result<(), StoreError> {
+    pub(crate) fn see(&self, topic: i64, post: i64, view: Option<i64>) -> Result<(), StoreError> {
         let at = self.now();
         self.conn.execute(
             "INSERT INTO reads (topic, post, at) VALUES (?1, ?2, ?3)
@@ -316,7 +318,7 @@ impl Store {
 
     /// Mark the thread rooted at `root` unread for the owner.
     /// A thread already marked keeps its mark.
-    pub fn mark_unread(&self, root: i64) -> Result<(), StoreError> {
+    pub(crate) fn mark_unread(&self, root: i64) -> Result<(), StoreError> {
         self.joined(|| {
             if self.unread_marks_in(root)?.contains_key(&root) {
                 return Ok(());
@@ -335,7 +337,7 @@ impl Store {
 
     /// The marked threads in the topic rooted at `root`, each by its root,
     /// with its mark's number.
-    pub fn unread_marks_in(&self, root: i64) -> Result<BTreeMap<i64, i64>, StoreError> {
+    pub(crate) fn unread_marks_in(&self, root: i64) -> Result<BTreeMap<i64, i64>, StoreError> {
         let mut statement = self.conn.prepare_cached(
             "SELECT d.topic, d.marked FROM reads d CROSS JOIN posts p ON p.id = d.topic
              WHERE d.marked IS NOT NULL AND (d.topic = ?1 OR p.topic = ?1)",
@@ -345,7 +347,7 @@ impl Store {
     }
 
     /// The number of the newest mark ever made, 0 before the first.
-    pub fn last_unread_mark(&self) -> Result<i64, StoreError> {
+    pub(crate) fn last_unread_mark(&self) -> Result<i64, StoreError> {
         Ok(self
             .conn
             .query_row("SELECT last FROM unread_marks", [], |row| row.get(0))?)
@@ -353,7 +355,7 @@ impl Store {
 
     /// The newest post the owner has seen in topic `topic` and when the
     /// owner last looked, `None` when never.
-    pub fn read_of(&self, topic: i64) -> Result<Option<(i64, i64)>, StoreError> {
+    pub(crate) fn read_of(&self, topic: i64) -> Result<Option<(i64, i64)>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -365,7 +367,8 @@ impl Store {
     }
 
     /// The newest post the owner has seen in each topic that has a row.
-    pub fn reads(&self) -> Result<BTreeMap<i64, i64>, StoreError> {
+    #[cfg(test)]
+    pub(crate) fn reads(&self) -> Result<BTreeMap<i64, i64>, StoreError> {
         let mut statement = self.conn.prepare("SELECT topic, post FROM reads")?;
         let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -502,7 +505,6 @@ mod tests {
         let mut grown = mark_set().clone();
         grown.glyphs.push(Glyph {
             name: "newglyph".into(),
-            path: "M0 0".into(),
         });
         grown.colours.push(Colour {
             name: "newcolour".into(),

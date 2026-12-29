@@ -1,6 +1,6 @@
 # Settings audit: what is in use, what might change, what can be fixed
 
-Status: an audit of the keys the code accepted on 2026-12-27 (t-2358). It removes and changes no setting; the team chooses what to remove.
+Status: a historical audit of the keys accepted on 2026-12-27 (t-2358). Since the audit, t-2560 removed the three group 3 keys: ticket titles are fixed at 80 characters, the wake floor at 2 seconds capped at `tick_secs`, and the verification brief at `verify`. Those keys are now refused as unknown; the tables retain the audit-time counts and references.
 
 436 keys. Each row of the tables below is one line.
 
@@ -211,9 +211,9 @@ Only 3 keys qualify, so all are listed, not ten. A key stays in group 2 whenever
 | `status.every_hours` | 4 | activations.rs:57 | 2 | A team that wants status less often; a spend control. |
 | `tickets.unknown_filer` | required (load fails when empty) | store/activations/end.rs:744 | 1 | Set in our live files. |
 | `tickets.title_max` | 80 (at least 2) | cli/tickets.rs:133 | 3 | It is the title length yard's own ticket format asks for (descriptions.md, section 7); a longer imported title is kept. About 22 product and 28 test lines go. |
-| `questions.design` | the built-in routing | store/parks.rs:359 | 2 | A new project with other roles to ask. |
-| `questions.process` | the built-in routing | store/parks.rs:359 | 2 | A new project with other roles to ask. |
-| `questions.tools` | the built-in routing | store/parks.rs:359 | 2 | A new project with other roles to ask. |
+| `questions.design` | the built-in routing | store/parks/routing.rs:184 | 2 | A new project with other roles to ask. |
+| `questions.process` | the built-in routing | store/parks/routing.rs:184 | 2 | A new project with other roles to ask. |
+| `questions.tools` | the built-in routing | store/parks/routing.rs:184 | 2 | A new project with other roles to ask. |
 
 ## [alerts]
 
@@ -307,7 +307,7 @@ Only 3 keys qualify, so all are listed, not ten. A key stays in group 2 whenever
 | `roles.<name>.owner_threads.haiku` | none (`start` required in the table) | activations/wake_model.rs:156 | 2 | Reserved for owner threads; a team sets the model and cost when they ship. |
 | `roles.<name>.owner_threads.sonnet` | none (`start` required in the table) | activations/wake_model.rs:156 | 2 | Reserved for owner threads; a team sets the model and cost when they ship. |
 | `roles.<name>.charter_max_bytes` | 12000 | brief.rs:549 | 2 | A role with a longer charter; a cost per brief. |
-| `roles.<name>.commitments_cap` | 30 | cli/tickets.rs:28 | 2 | A role that carries more work, such as a chief on a new project. |
+| `roles.<name>.commitments_cap` | 45 | cli/tickets.rs:28 | 2 | A role that carries more work, such as a chief on a new project. |
 | `roles.<name>.lessons_always_max_bytes` | 8000 | brief/lessons.rs:23 | 2 | A team trading brief cost for more lessons. |
 | `roles.<name>.lessons_matched_max_bytes` | 8000 | brief/lessons.rs:213 | 2 | A team trading brief cost for more lessons. |
 | `roles.<name>.commitments_max_bytes` | 8000 | brief/lessons.rs:175 | 2 | A role with many commitments; a cost per brief. |
@@ -366,6 +366,7 @@ Only 3 keys qualify, so all are listed, not ten. A key stays in group 2 whenever
 | `repos.<name>.format` | none | cli/live.rs:63 | 1 | Set in our live files. |
 | `repos.<name>.generated.[].paths` | required in an entry | conductor/drive/generated.rs:20 | 1 | Set in our live files. |
 | `repos.<name>.generated.[].regenerate` | required in an entry | conductor/drive/generated.rs:20 | 1 | Set in our live files. |
+| `repos.<name>.host_checks.[].after` | none; nonblank when set | conductor/drive/host_checks.rs | 1 | Wait for the named CI check at wait_ci; merge still requires the host check. |
 | `repos.<name>.host_checks.[].command` | required in an entry | conductor/drive/host_checks.rs:88 | 1 | Set in our live files. |
 | `repos.<name>.host_checks.[].host` | required in an entry | conductor/drive/host_checks.rs:88 | 1 | Set in our live files. |
 | `repos.<name>.host_checks.[].name` | required in an entry | conductor/drive/host_checks.rs:88 | 1 | Set in our live files. |
@@ -430,9 +431,10 @@ Only 3 keys qualify, so all are listed, not ten. A key stays in group 2 whenever
 | `repos.<name>.report.owner` | required in the table | cli/report.rs:68 | 2 | A project with a standing report. |
 | `repos.<name>.report.title` | required in the table | cli/report.rs:75 | 2 | A project with a standing report. |
 | `repos.<name>.file_flake_tickets` | true | conductor/drive/checks.rs:192 | 2 | A repo that does not want flake tickets; weakens a check. |
+| `repos.<name>.merge_skip_repeat` | false | conductor/drive/merging.rs | 2 | A repo whose repeat reviews after conflict repairs find nothing; loosens a check. |
 | `repos.<name>.failure_group_hours` | 24 | dispatcher/upkeep.rs:28 | 2 | A repo whose failures recur at another pace; an operating setting. |
 | `repos.<name>.ci_test_jobs.[].parts` | none | config/repo.rs:1344 | 2 | A repo that splits a test job into parts. |
-| `repos.<name>.rerun_failed_checks` | true | conductor/drive/steps.rs:664 | 2 | A repo where reruns cost too much; a check. |
+| `repos.<name>.rerun_failed_checks` | true | conductor/drive/steps/check.rs:443 | 2 | A repo where reruns cost too much; a check. |
 | `repos.<name>.pull_requests.labels` | empty | conductor/drive/dispatch.rs:266 | 2 | Set earlier this month and since removed; a repo labels its PRs. |
 | `repos.<name>.pull_requests.draft_checks` | none | conductor/drive/ci_ended.rs:134 | 2 | Set earlier this month and since removed; a check. |
 | `repos.<name>.close_issue` | always | conductor/drive/close.rs:116 | 2 | A new project that keeps issues open until a person closes them. |

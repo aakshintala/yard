@@ -301,6 +301,79 @@ fn a_build_slot_wait_preserves_the_job_waiter() {
     );
 }
 
+#[test]
+fn recovering_build_slot_wait_preserves_job_waiter() {
+    use crate::service::gate::{JobAsk, Rank};
+
+    struct Recovering;
+    impl Lanes for Recovering {
+        fn pass(&self, id: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
+            shared.slots("lane-host").keep_job_waiter(id);
+            Ok(Report {
+                outcome: Outcome::Wait {
+                    step: Step::Build,
+                    on: Wait::BuildSlot("lane-host".to_string()),
+                },
+                alerts: Vec::new(),
+            })
+        }
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!()
+        }
+    }
+
+    let (config, _dir) = config("recovering-build-slot-job-wait");
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let first = ticket(&store, "first", &[]).id;
+    let second = ticket(&store, "second", &[]).id;
+    let shared = Shared::new(1);
+    shared.lock().on_host.insert(first, "lane-host".to_string());
+    let slots = shared.slots("lane-host");
+    slots.set_job_caps(Some(1), Some(1));
+    let ask = |id| JobAsk {
+        ticket: Some(id),
+        repo: "example/widgets".to_string(),
+        fix: false,
+    };
+    let rank = |id| Rank {
+        level: crate::types::Priority::Normal,
+        not_fix: true,
+        fixes_main_at: None,
+        urgent_at: None,
+        unmarked: true,
+        unclaimed: false,
+        claimed_at: None,
+        ticket: id,
+    };
+    slots.reserve_job("full", None, ask(first));
+    assert!(
+        slots
+            .take_job("first", &ask(first), rank(first), &Default::default())
+            .is_err()
+    );
+    slots.end_pass(first);
+    shared.lock().running.insert(first);
+    pass(&Recovering, &shared, &clock, &config, first).unwrap();
+    slots.free_key("full");
+    assert!(
+        slots
+            .take_job("second", &ask(second), rank(second), &Default::default())
+            .is_err(),
+        "a later waiter must not take the recovering ticket's job slot"
+    );
+}
+
 /// A clock that, once armed, blocks each read until the test lets it
 /// go: a store call that waits on SQLite.
 struct Stalling {
@@ -473,11 +546,12 @@ fn a_red_main_refuses_no_start() {
     assert!(store.open_conditions().unwrap().is_empty());
 }
 
-/// Main's first read panics, the second is green; later reads block, so
-/// the dispatcher stops ticking once the test has what it needs.
+/// Processing main's first red read panics, the second succeeds; later
+/// calls block, so the dispatcher stops ticking once the test has what it needs.
 struct PanicsOnce {
     reads: std::sync::atomic::AtomicUsize,
     second: Mutex<std::sync::mpsc::Sender<()>>,
+    clock: Arc<crate::ports::clock::fake::FakeClock>,
 }
 
 impl Lanes for PanicsOnce {
@@ -486,11 +560,23 @@ impl Lanes for PanicsOnce {
     }
 
     fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        Ok(BaseCi::Red)
+    }
+
+    fn main_run(
+        &self,
+        _: &str,
+        _: &[String],
+        _: &crate::dispatcher::Filed<'_>,
+    ) -> Result<Option<MainRun>, ConductorError> {
         match self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
-            0 => panic!("main's first read panics"),
+            0 => {
+                self.clock.advance(Duration::from_secs(60));
+                panic!("filing main's first read panics")
+            }
             1 => {
                 self.second.lock().unwrap().send(()).unwrap();
-                Ok(BaseCi::Green)
+                Ok(None)
             }
             _ => loop {
                 std::thread::park();
@@ -513,12 +599,13 @@ impl Lanes for PanicsOnce {
 fn a_tick_that_panics_does_not_end_the_dispatcher() {
     let (mut config, _dir) = config("tick-panics");
     config.service.tick_secs = 0;
-    let clock: Arc<dyn Clock> =
-        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
     let (second, read_again) = std::sync::mpsc::channel();
     let lanes = Arc::new(PanicsOnce {
         reads: 0.into(),
         second: Mutex::new(second),
+        clock: fake,
     });
     let shared = Arc::new(Shared::new(1));
     let dispatcher = Dispatcher::new(config, clock, lanes, shared).unwrap();

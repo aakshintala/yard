@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use super::{Thread, inbox, last_at, shown, summary};
+use super::{Thread, inbox, last_at, shown, summary_with};
 use crate::conductor::STOP_AT;
 use crate::store::{OWNER, PostFilter, PostKind, Store, StoreError, Topic};
 use crate::types::Timestamp;
@@ -18,17 +18,22 @@ use crate::types::Timestamp;
 const ALERT_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// `GET /api/needs-you`.
-pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
+pub(crate) fn needs_you(store: &Store) -> Result<Value, StoreError> {
     let live = store
         .owner_needs_roots(true)?
         .into_iter()
         .map(|root| Thread::read(store, store.topic(root)?))
         .collect::<Result<Vec<_>, StoreError>>()?;
-    needs_you_with(store, &live)
+    let jobs = store.running_activations()?;
+    needs_you_with(store, &live, &jobs)
 }
 
 /// [`needs_you`] over `live`, the request's [`live_threads`].
-pub(super) fn needs_you_with(store: &Store, live: &[Thread]) -> Result<Value, StoreError> {
+pub(super) fn needs_you_with(
+    store: &Store,
+    live: &[Thread],
+    jobs: &[crate::store::Activation],
+) -> Result<Value, StoreError> {
     let all: Vec<Topic> = live
         .iter()
         .filter(|thread| thread.mine() && thread.topic.open)
@@ -53,7 +58,7 @@ pub(super) fn needs_you_with(store: &Store, live: &[Thread]) -> Result<Value, St
     let topics_open = owed
         .into_iter()
         .map(|topic| {
-            let mut value = summary(store, topic)?;
+            let mut value = summary_with(store, topic, Some(jobs))?;
             value["asked_by"] = json!(asked_by.get(&topic.root.id));
             value["work"] = json!(store.work_of(topic.root.id)?.map(|work| work.slug));
             if let Some(thread) = thread_of(topic.root.id) {
@@ -168,7 +173,7 @@ fn round_alerts(store: &Store) -> Result<Vec<Value>, StoreError> {
 }
 
 /// The Needs you count, as `nav.needs_you` gives it: the app's badge.
-pub fn needs_you_count(store: &Store) -> Result<usize, StoreError> {
+pub(crate) fn needs_you_count(store: &Store) -> Result<usize, StoreError> {
     let owed = store.owner_needs_roots(false)?.len();
     Ok(owed + owner_parks(store)?.len() + store.pending_answers()?.len())
 }

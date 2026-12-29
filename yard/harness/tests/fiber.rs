@@ -456,7 +456,9 @@ fn a_message_is_steered_into_the_running_turn() {
         if let Event::Told(text) = event {
             told.push(text.clone());
         }
-        if matches!(event, Event::Session(_)) && sender.is_none() {
+        // Session is reported before the prompt; steer only once the turn
+        // has actually started and produced its first text.
+        if matches!(event, Event::Said(_)) && sender.is_none() {
             let handle = handle.clone();
             sender = Some(std::thread::spawn(move || handle.send("[yard] note n-1")));
         }

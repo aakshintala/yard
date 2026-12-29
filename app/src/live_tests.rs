@@ -15,6 +15,8 @@
 //! the same [`Live`].
 
 use std::fs::File;
+
+mod enrol_journey;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -33,6 +35,9 @@ use crate::profile::Profile;
 use crate::ui::channel::Place;
 use crate::ui::{self, Screen, State, home};
 use crate::ui_tests::{MAC, PHONE, device, has, headless, home_settled, inbox, kept, texts, until};
+
+mod journey;
+mod message_journeys;
 
 /// `yardd`, `yard` and the example: this process's own, built once for its tests.
 struct Built {
@@ -136,6 +141,7 @@ pub(crate) struct Live {
     pub(crate) http: Arc<Http>,
     /// Flywheel's token, which `yard post` sends.
     role: String,
+    session: String,
     daemon: Child,
 }
 
@@ -190,18 +196,7 @@ impl Live {
         let role = lines.next().unwrap();
         // A file, not a pipe: `yardd` writes for as long as it runs, and nothing reads a pipe here.
         let stderr_path = dir.join("yardd.err");
-        let daemon = Command::new(yardd)
-            .arg("--config")
-            .arg(dir.join("yard.toml"))
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", &dir)
-            .env("TZ", "UTC")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(std::fs::File::create(&stderr_path).unwrap()))
-            .spawn()
-            .unwrap();
+        let daemon = spawn_daemon(yardd, &dir);
         let origin = format!("http://127.0.0.1:{port}");
         let http = Arc::new(Http::new());
         http.set_token(&origin, Some(session.into()));
@@ -210,6 +205,7 @@ impl Live {
             origin,
             http,
             role: role.into(),
+            session: session.into(),
             daemon,
         };
         let start = Instant::now();
@@ -331,16 +327,50 @@ impl Live {
 
     /// The app on this `yardd`, at `size`, laid out as on iPhone when `phone`.
     pub(crate) fn app_on(&self, size: (f32, f32), phone: bool) -> Runtime<State> {
-        let mut device = device(size, Profile::None);
-        device.now = now;
-        device.phone = phone;
-        let fetch: Arc<dyn Fetch> = self.http.clone();
-        let mut rt = headless(ui::app(fetch, kept(&self.origin), device), size);
-        rt.frame(0.0);
-        rt.update(|st, _| home::refresh(st));
-        until(&mut rt, home_settled);
-        rt
+        app_at(self.http.clone(), &self.origin, size, phone)
     }
+}
+
+/// The app reading `origin` through `http`, once Home has landed.
+fn app_at(http: Arc<Http>, origin: &str, size: (f32, f32), phone: bool) -> Runtime<State> {
+    let mut device = device(size, Profile::None);
+    device.now = now;
+    device.phone = phone;
+    let fetch: Arc<dyn Fetch> = http;
+    let mut rt = headless(ui::app(fetch, kept(origin), device), size);
+    rt.frame(0.0);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    rt
+}
+
+// A parallel fork can briefly inherit a writer for a program before it execs.
+fn retry_busy<T>(mut start: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for _ in 0..100 {
+        match start() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+    start()
+}
+
+fn spawn_daemon(yardd: &Path, dir: &Path) -> Child {
+    let mut command = Command::new(yardd);
+    command
+        .arg("--config")
+        .arg(dir.join("yard.toml"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", dir)
+        .env("TZ", "UTC")
+        .env("YARD_TEST_PUSH_CAPTURE", dir.join("push.jsonl"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(File::create(dir.join("yardd.err")).unwrap()));
+    retry_busy(|| command.spawn()).unwrap()
 }
 
 fn now() -> i64 {
@@ -358,7 +388,8 @@ fn run(program: &Path, args: impl FnOnce(&mut Command) -> &mut Command) -> Strin
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .stdin(Stdio::null());
-    let out = args(&mut command).output().unwrap();
+    args(&mut command);
+    let out = retry_busy(|| command.output()).unwrap();
     assert!(
         out.status.success(),
         "{command:?} ended with {}: {}",
@@ -456,6 +487,38 @@ fn each_write_of_home_a_channel_a_thread_and_a_card_reads_back_from_yardd() {
     let answer = answer.unwrap_or_else(|| panic!("no card answer: {read:?}"));
     assert_eq!(answer.source, "go");
     assert_eq!(answer.values["day"], "2026-12-11");
+}
+
+#[test]
+fn an_open_system_says_down_and_recovers_with_the_changed_store() {
+    let mut live = Live::start("recovery");
+    let mut rt = live.app(PHONE);
+    crate::ui_tests::tap(&mut rt, "home-system");
+    redrawn(&mut rt, "the running System page", |rt| {
+        shows(rt, "running") && has(rt, "system-list")
+    });
+
+    live.daemon.kill().unwrap();
+    live.daemon.wait().unwrap();
+    redrawn(&mut rt, "yardd not answering", |rt| {
+        shows(rt, "yardd is not answering since ")
+    });
+    assert!(
+        shows(&rt, "Last known at "),
+        "last readings must be marked old: {:?}",
+        texts(&rt)
+    );
+    assert!(has(&rt, "system-last-known"));
+
+    // Change the store only after the sole writer has stopped, before restarting it.
+    run(&built().app_store, |c| c.arg(&live.dir).arg("pause"));
+    live.daemon = spawn_daemon(&built().yardd, &live.dir);
+    redrawn(&mut rt, "the changed pause after recovery", |rt| {
+        shows(rt, "Changed while down")
+            && shows(rt, "Yard is paused")
+            && !shows(rt, "yardd is not answering since ")
+            && !shows(rt, "Last known at ")
+    });
 }
 
 #[test]
@@ -647,6 +710,23 @@ fn two_stores_in_one_process_have_different_folders() {
     let first = Live::start("twice");
     let second = Live::start("twice");
     assert_ne!(first.dir, second.dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_busy_program_starts_after_its_writer_closes() {
+    let dir = std::env::temp_dir().join(format!("yard-live-busy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let stub = dir.join("true");
+    std::fs::copy("/bin/true", &stub).unwrap();
+    let writer = std::fs::OpenOptions::new().write(true).open(&stub).unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(writer);
+    });
+    assert_eq!(run(&stub, |command| command), "");
+    release.join().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A `yardd` that exits before it answers fails each start, and the panic shows the stderr of the

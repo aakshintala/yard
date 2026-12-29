@@ -4,6 +4,101 @@
 use super::*;
 
 #[test]
+fn restarting_a_post_includes_its_later_thread_posts() {
+    let h = harness("");
+    h.jobs.hold(true);
+    let root = h.post("owner", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    let other = h.post("surveyor", ROLE, PostKind::Post, Some(root));
+    let follow = h.post("owner", ROLE, PostKind::Post, Some(root));
+    h.store.restart_role_activations(ROLE).unwrap();
+    h.tick();
+    h.tick();
+    assert_eq!(h.row(first).end_reason, Some(EndReason::Stopped));
+    let jobs = h.jobs.started();
+    let brief = &jobs.last().unwrap().brief;
+    assert!(brief.contains(&format!("P-{follow}")), "{brief}");
+    assert!(brief.contains(&format!("P-{other}")), "{brief}");
+    let messages = &jobs
+        .last()
+        .unwrap()
+        .activation
+        .as_ref()
+        .unwrap()
+        .owner_messages;
+    assert!(
+        messages.iter().any(|message| message
+            .starts_with(&format!("[yard] post P-{follow} by owner "))
+            && message.ends_with("hello")),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn restarting_a_role_stops_running_work_and_only_restarts_unanswered_subjects() {
+    let mut h = harness("max_parallel = 3\n");
+    h.jobs.hold(true);
+    let first = h.post("owner", ROLE, PostKind::Post, None);
+    let second = h.post("owner", ROLE, PostKind::Post, None);
+    let started = h.tick();
+    assert_eq!(started.len(), 2);
+    let answered = started
+        .iter()
+        .copied()
+        .find(|id| h.row(*id).subject == format!("post:{second}"))
+        .unwrap();
+    h.writing(Some(answered));
+    h.post(ROLE, "", PostKind::Post, Some(second));
+    h.writing(None);
+    assert_eq!(h.store.restart_role_activations(ROLE).unwrap(), 2);
+    // Repeating the request while cancellation is pending does not duplicate work.
+    assert_eq!(h.store.restart_role_activations(ROLE).unwrap(), 2);
+    h.tick();
+    h.tick();
+    let rows = h.rows();
+    for id in started {
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Stopped));
+    }
+    let retried: Vec<_> = rows
+        .iter()
+        .filter(|row| row.state == ActivationState::Running)
+        .collect();
+    assert_eq!(retried.len(), 1);
+    assert_eq!(retried[0].subject, format!("post:{first}"));
+}
+
+#[test]
+fn a_restart_distinguishes_owner_replies_in_the_subject_from_other_threads() {
+    for same_thread in [true, false] {
+        let mut h = harness("");
+        h.jobs.hold(true);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
+        let other = if same_thread {
+            root
+        } else {
+            h.post("surveyor", "owner", PostKind::Post, None)
+        };
+        h.post("owner", "", PostKind::Post, Some(other));
+        let [run] = h.tick().try_into().unwrap();
+        h.writing(Some(run));
+        h.post(ROLE, "", PostKind::Post, Some(other));
+        h.writing(None);
+        h.store.restart_role_activations(ROLE).unwrap();
+        h.tick();
+        let next: Vec<_> = h
+            .rows()
+            .into_iter()
+            .filter(|r| r.state == ActivationState::Running && r.subject == format!("topic:{root}"))
+            .collect();
+        assert_eq!(
+            next.len(),
+            usize::from(!same_thread),
+            "same_thread={same_thread}"
+        );
+    }
+}
+
+#[test]
 fn a_failed_job_ends_failed_and_a_topic_the_other_side_owes_ends_waiting() {
     let h = harness("");
     let root = h.post("surveyor", ROLE, PostKind::Post, None);

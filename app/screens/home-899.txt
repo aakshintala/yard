@@ -7,13 +7,13 @@ home-settings "" 839 30 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Channels" 0 82 899 32 bg=#e0e0e0 ink=#808080
 - "General" 48 122 820 20 bg=#e0e0e0 ink=#202020
 - "1" 878 126 5 12 bg=#e0e0e0 ink=#202020
-- "Identities" 48 158 820 20 bg=#e0e0e0 ink=#202020
+- "Eval" 48 158 820 20 bg=#e0e0e0 ink=#202020
 - "1" 878 162 5 12 bg=#e0e0e0 ink=#202020
-- "Eval" 48 194 820 20 bg=#e0e0e0 ink=#202020
+- "Identities" 48 194 820 20 bg=#e0e0e0 ink=#202020
 - "1" 878 198 5 12 bg=#e0e0e0 ink=#202020
-- "Flaky tests" 48 230 835 20 bg=#e0e0e0 ink=#202020
-- "Fiber cutover" 48 266 835 20 bg=#e0e0e0 ink=#202020
-- "Release notes" 48 302 835 20 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 230 835 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 266 835 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 302 835 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 330 899 32 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 384 11 11 bg=#e0e0e0 ink=#008020
 - "Coordinator" 48 371 820 20 bg=#e0e0e0 ink=#202020

@@ -125,9 +125,23 @@ impl Runner {
                         crate::ports::git::Start::Wip
                     }),
                 )?)),
+                GitCall::Receive {
+                    repo,
+                    commit,
+                    bundle,
+                } => json(serde_json::to_value(git.receive_save(
+                    &repo,
+                    ticket,
+                    &commit,
+                    bundle.as_deref(),
+                )?)),
                 GitCall::WorktreeOn { repo, branch } => json(serde_json::to_value(
                     git.worktree_on(&repo, ticket, &branch)?,
                 )),
+                GitCall::SetAsideSavedCopies { worktree } => {
+                    git.set_aside_saved_copies(&worktree)?;
+                    json(serde_json::to_value(()))
+                }
                 GitCall::Changed { worktree } => {
                     json(serde_json::to_value(git.changed(&worktree)?))
                 }
@@ -144,6 +158,9 @@ impl Runner {
                 GitCall::CurrentHead { worktree } => {
                     json(serde_json::to_value(git.current_head(&worktree)?))
                 }
+                GitCall::ConflictsWithMain { worktree, commit } => json(serde_json::to_value(
+                    git.conflicts_with_main(&worktree, &commit)?,
+                )),
                 GitCall::MergeMain { worktree } => {
                     json(serde_json::to_value(git.merge_main(&worktree)?))
                 }

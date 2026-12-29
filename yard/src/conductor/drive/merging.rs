@@ -1,6 +1,7 @@
 //! The merge lock, merges of main and the merge check.
 
 use super::*;
+use crate::ports::github::reader::reading;
 
 impl Conductor<'_> {
     /// Take the repo's merge lock for this pass, or the wait on the ticket
@@ -103,6 +104,7 @@ impl Conductor<'_> {
                 ticket,
                 Event::MainMerged {
                     commit: head.clone(),
+                    carried: false,
                 },
                 resolved,
                 extra,
@@ -147,6 +149,20 @@ impl Conductor<'_> {
         Ok((done.commit, events))
     }
 
+    /// Whether the local check's pass on `onto` may stand for a clean merge
+    /// of main onto it, so none runs on the merge: the repo's
+    /// `ci_covers_check_on` names this host, `onto` is the pushed head and
+    /// the one the check passed on, and no ruling owes a merge. Never after
+    /// CI failed on it, unless `skip_check_after_ci_failed`.
+    pub(super) fn ci_covers_merge(&self, facts: &Facts, onto: &CommitSha, ci_failed: bool) -> bool {
+        let settings = self.settings();
+        settings.ci_covers_check_on().contains(&self.host)
+            && facts.pushed.as_ref() == Some(onto)
+            && facts.checked.as_ref() == Some(onto)
+            && !facts.merge_owed
+            && (!ci_failed || settings.skip_check_after_ci_failed())
+    }
+
     /// Merge main into the worktree before a check runs again: a clean
     /// merge is recorded as [`Event::MainMergedBeforeRerun`], and a conflict
     /// goes to the merge repair, the merge left in progress for its job, or
@@ -155,7 +171,8 @@ impl Conductor<'_> {
     /// with the merge (t-1104); empty otherwise. `check_failed` is what
     /// failed in the local check on the head when that is the reason
     /// (t-1226), recorded with a clean merge; empty otherwise.
-    /// `false` when the branch already holds main's head.
+    /// `false` when the branch already holds main's head. The check runs on
+    /// the merge: [`Conductor::merge_main_recording`] can carry it.
     pub(super) fn merge_main_before_rerun(
         &self,
         ticket: TicketId,
@@ -165,7 +182,8 @@ impl Conductor<'_> {
         failed: Vec<String>,
         check_failed: Vec<String>,
     ) -> Result<bool, Halt> {
-        self.merge_main_recording(ticket, step, worktree, before, (failed, check_failed), None)
+        let failures = (failed, check_failed);
+        self.merge_main_recording(ticket, step, worktree, before, failures, None, false)
     }
 
     /// As [`Conductor::merge_main_before_rerun`], with `failure` (the
@@ -173,6 +191,9 @@ impl Conductor<'_> {
     /// appended just before the merge's own event, only when a merge or a
     /// merge repair starts: a check exiting 1 always records its failure
     /// (t-1226), and a branch already up to date records nothing here.
+    /// `carry`: a clean merge, renumbering nothing, keeps the check's pass
+    /// ([`Conductor::ci_covers_merge`]).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn merge_main_recording(
         &self,
         ticket: TicketId,
@@ -181,6 +202,7 @@ impl Conductor<'_> {
         before: &CommitSha,
         failures: (Vec<String>, Vec<String>),
         failure: Option<Event>,
+        carry: bool,
     ) -> Result<bool, Halt> {
         let (failed, check_failed) = failures;
         self.settle_overlap(ticket)?;
@@ -189,9 +211,10 @@ impl Conductor<'_> {
                 if let Some(event) = &failure {
                     self.append(ticket, event)?;
                 }
-                self.append_new_merge(ticket, worktree, before, &commit, |commit| {
+                self.append_new_merge(ticket, worktree, before, &commit, |head| {
                     Event::MainMergedBeforeRerun {
-                        commit,
+                        carried: carry && head == commit,
+                        commit: head,
                         failed,
                         check_failed,
                     }
@@ -202,7 +225,14 @@ impl Conductor<'_> {
                 if let Some(event) = &failure {
                     self.append(ticket, event)?;
                 }
-                self.start_merge_repair(ticket, step, worktree, main, paths, failed)?;
+                self.start_merge_repair(
+                    ticket,
+                    step,
+                    worktree,
+                    main,
+                    paths,
+                    (failed, check_failed),
+                )?;
                 Ok(true)
             }
             MergeMain::UpToDate => Ok(false),
@@ -236,15 +266,27 @@ impl Conductor<'_> {
     ) -> Result<bool, Halt> {
         let worktree = need(&facts.worktree, "a worktree")?;
         // A merge of main a pass made for an earlier merge check and died
-        // before dropping is dropped: main is merged again as it stands now.
-        // Any other commit is someone's, which the reviews must see.
+        // before dropping is dropped, unless its unread job still judges the
+        // exact pushed head and current base. Any other commit is someone's,
+        // which the reviews must see.
         let current = self.git.current_head(worktree)?;
+        let resuming = if &current != pushed {
+            let unfinished = self.store.unfinished_job(ticket.id, JobKind::Check)?;
+            let parents = self.git.parents(worktree, &current)?;
+            unfinished.is_some_and(|job| job.commit.as_ref() == Some(&current))
+                && parents.first() == Some(pushed)
+                && parents.get(1) == base
+        } else {
+            false
+        };
         if &current != pushed {
             if !self.git.is_main_merge(worktree, &current, pushed)? {
                 self.append(ticket.id, &Event::WorktreeMoved { commit: current })?;
                 return Ok(false);
             }
-            self.git.reset(worktree, pushed)?;
+            if !resuming {
+                self.git.reset(worktree, pushed)?;
+            }
         }
         // A quarantine entry the branch adds or changes names an open
         // ticket other than this one (t-1228), before any merge is made.
@@ -261,9 +303,15 @@ impl Conductor<'_> {
         if !holds_base && self.move_head_first(ticket.id, facts, worktree, pushed)? {
             return Ok(false);
         }
-        let merged = match holds_base {
-            true => MergeMain::UpToDate,
-            false => self.git.merge_main(worktree)?,
+        let merged = if resuming {
+            // Keep the exact commit the unread check judged, not a newly
+            // timestamped merge of the same parents that would discard it.
+            MergeMain::Merged(current)
+        } else {
+            match holds_base {
+                true => MergeMain::UpToDate,
+                false => self.git.merge_main(worktree)?,
+            }
         };
         let (commit, base) = match merged {
             MergeMain::UpToDate => (pushed.clone(), None),
@@ -276,7 +324,10 @@ impl Conductor<'_> {
                     let resolved = self
                         .merge_resolved(worktree, &commit)?
                         .map(|resolved| resolved_at(resolved, &head));
-                    let event = Event::MainMerged { commit: head };
+                    let event = Event::MainMerged {
+                        commit: head,
+                        carried: false,
+                    };
                     self.append_merge_resolved(ticket.id, event, resolved, renumbered, None)?;
                     return Ok(false);
                 }
@@ -285,7 +336,14 @@ impl Conductor<'_> {
                 (commit, Some(base))
             }
             MergeMain::Conflict { main, paths } => {
-                self.start_merge_repair(ticket.id, step, worktree, main, paths, Vec::new())?;
+                self.start_merge_repair(
+                    ticket.id,
+                    step,
+                    worktree,
+                    main,
+                    paths,
+                    (Vec::new(), Vec::new()),
+                )?;
                 return Ok(false);
             }
         };
@@ -304,7 +362,13 @@ impl Conductor<'_> {
             true => None,
             false => self.receipt_key(ticket, worktree, &commit, Some((command, &merged_of)))?,
         };
+        // A receipt can precede the transaction that commits the job's end.
+        // Always collect an unfinished job instead of leaving it unread.
         if let Some(key) = &receipt
+            && self
+                .store
+                .unfinished_job(ticket.id, JobKind::Check)?
+                .is_none()
             && self.store.receipt(key, self.receipt_window())?.is_some()
         {
             if base.is_some() {
@@ -384,11 +448,14 @@ impl Conductor<'_> {
                 "" => "no exit recorded",
                 exit => exit,
             };
+            let refusal = super::checks::refusal_line(exit, &result.log)
+                .map(|line| format!("\n{line}"))
+                .unwrap_or_default();
             return Err(Halt::Park(ParkReport {
                 step: Step::Merge,
                 reason: ParkReason::JobFailed,
                 seen: format!(
-                    "the merge check on {short} did not run to a result: {exit}; no repair job started"
+                    "the merge check on {short} did not run to a result: {exit}; no repair job started{refusal}"
                 ),
                 logs: vec![result.log],
             }));
@@ -401,6 +468,7 @@ impl Conductor<'_> {
         let mut rows = Vec::new();
         if base.is_some() {
             rows.push(row(&Event::MainMergedBeforeRerun {
+                carried: false,
                 commit: commit.clone(),
                 failed: Vec::new(),
                 check_failed: Vec::new(),
@@ -461,8 +529,9 @@ impl Conductor<'_> {
         worktree: &Worktree,
         main: CommitSha,
         files: Vec<String>,
-        failed: Vec<String>,
+        failures: (Vec<String>, Vec<String>),
     ) -> Result<(), Halt> {
+        let (failed, check_failed) = failures;
         self.overlap_gate(ticket, step, worktree, &files)?;
         // A head past the record is the work a stopped job left, which the
         // merge committed: the repair merges onto it, and reviews see it.
@@ -483,12 +552,40 @@ impl Conductor<'_> {
                 files,
                 after_job,
                 failed,
+                check_failed,
             },
         )?;
         if !generated.is_empty() {
             self.git.take_main(worktree, &generated)?;
         }
         Ok(())
+    }
+
+    /// Paths to inspect for markers after a repair. A resumed merge records no
+    /// paths so that its unsaved generated files are not replaced. Recreate
+    /// its conflict list from the repair merge's parents only for judgment.
+    pub(super) fn repair_marker_paths(
+        &self,
+        worktree: &Worktree,
+        merge: &CommitSha,
+        files: &[String],
+    ) -> Result<Vec<String>, PortError> {
+        if !files.is_empty() {
+            return Ok(files.to_vec());
+        }
+        let parents = self.git.parents(worktree, merge)?;
+        let [ours, theirs] = &parents[..] else {
+            return Err(PortError::Failed {
+                port: "git",
+                message: format!("repair merge {merge} does not have two parents"),
+            });
+        };
+        let paths = self.git.merge_tree(worktree, ours, theirs)?.conflicted;
+        let generated = self.generated_files(&paths);
+        Ok(paths
+            .into_iter()
+            .filter(|path| !generated.contains(path))
+            .collect())
     }
 
     /// [`Conductor::append_merge`] with the `merge.resolved` already worked
@@ -525,19 +622,22 @@ impl Conductor<'_> {
         worktree: &Worktree,
         commit: &CommitSha,
     ) -> Result<Option<Event>, ConductorError> {
-        self.merge_resolved_to(worktree, commit, commit)
+        self.merge_resolved_to(worktree, commit, commit, false)
     }
 
     /// [`Conductor::merge_resolved`] of `merge` with the job's commits after
     /// it up to `head` (t-802): their diff from the merge adds its lines to
     /// the counts, and the event names `head` with `merge` as its
     /// `merge_commit`. With `head` the merge itself, the same as
-    /// `merge_resolved`.
+    /// `merge_resolved`. With `after_clean_repeat`, a conflict repair of a
+    /// ticket whose latest reviews were a clean repeat, the repo's
+    /// `merge_skip_repeat` may leave it to the `merge` review.
     pub(super) fn merge_resolved_to(
         &self,
         worktree: &Worktree,
         merge: &CommitSha,
         head: &CommitSha,
+        after_clean_repeat: bool,
     ) -> Result<Option<Event>, ConductorError> {
         let resolution = self.git.resolution(worktree, merge)?;
         let follow_up = match head == merge {
@@ -552,13 +652,16 @@ impl Conductor<'_> {
             None => Resolution::default(),
         };
         let measured = measure(&resolution, &follow_up.files, &self.settings().merge());
+        let (full, skipped) =
+            measured.after_repeat(after_clean_repeat && self.settings().merge_skip_repeat());
         Ok(Some(Event::MergeResolved {
             commit: head.clone(),
             conflicted: resolution.conflicted,
             differs: resolution.differs,
             added: measured.added,
             dropped: measured.dropped,
-            full: measured.full,
+            full,
+            skipped,
             merge_commit: (head != merge).then(|| merge.clone()),
             follow_ups: follow_up.commits,
         }))
@@ -582,6 +685,7 @@ impl Conductor<'_> {
             facts.merged || facts.finished || facts.close_reason.is_some(),
         ) {
             (Some(pr), Some(pushed), Some(_), false) => {
+                let _reading = reading("conductor::read_pr");
                 let mut read =
                     self.code_host
                         .for_ticket(ticket.id)

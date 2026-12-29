@@ -12,6 +12,7 @@ impl Dispatcher {
             apply_caps(&self.store, &self.config, &self.shared, host)?;
         }
         apply_review_job_cap(&self.shared);
+        end_merge_waits(&self.store, &self.config, &self.shared)?;
         // Before placement: a moved ticket is placed on its new host and
         // starts there this tick.
         self.move_waited()?;
@@ -73,22 +74,40 @@ impl Dispatcher {
         let mut positions = BTreeMap::new();
         for (at, (id, host, key)) in ordered.into_iter().enumerate() {
             let ticket = self.store.ticket(id)?;
-            let movable = key.share_may_move() && !closing.contains(&id);
+            let movable =
+                key.share_may_move() && !closing.contains(&id) && key.slot_wait_age.is_none();
             places.push(shares.place(&ticket, movable, at));
             hosts.insert(id, host);
             positions.insert(id, at);
         }
         let mut queue = Queue::new(places);
+        // Compare repos by lanes actually held, not by unrelated milestone
+        // positions. The count spans hosts; admission still chooses a host.
+        let mut held = Vec::new();
+        for host in self.config.hosts.keys() {
+            held.extend(self.store.held_by(&holder(host))?);
+        }
+        let mut counted: BTreeSet<TicketId> = admits::lanes_in_use(
+            &self.store,
+            &held,
+            &state.running,
+            &state.harness_resumed,
+            None,
+        )?
+        .taking
+        .into_iter()
+        .collect();
+        let mut repo_lanes: BTreeMap<String, usize> = BTreeMap::new();
+        for id in &counted {
+            *repo_lanes.entry(self.store.ticket(*id)?.repo).or_default() += 1;
+        }
         let mut medians = Medians::new();
         let mut launched = Vec::new();
         let mut unplaced = std::collections::BTreeMap::new();
         // A ticket placed on a host that left `[hosts]` waits, whether it
         // holds a claim, is blocked or is a candidate below. One whose repo
         // the config does not name can never run (repos.md, S2).
-        for ticket in self.store.list_tickets()? {
-            if ticket.state != TicketState::Open {
-                continue;
-            }
+        for ticket in self.store.open_tickets()? {
             if !self.config.repos.contains_key(&ticket.repo) {
                 let why = format!("repo {} is not in the config", ticket.repo);
                 unplaced.insert(ticket.id, (ticket.repo.clone(), why));
@@ -171,7 +190,7 @@ impl Dispatcher {
             while let Some((id, mut host)) = candidates
                 .next()
                 .or_else(|| {
-                    let id = queue.pick(&shares.repos)?;
+                    let id = queue.pick_fair(&shares.repos, &repo_lanes)?;
                     Some((id, hosts.get(&id).cloned().flatten()))
                 })
                 .or_else(|| closes.next())
@@ -261,6 +280,7 @@ impl Dispatcher {
                         let judged = pinned.is_none() && !closing.contains(&id);
                         // A row that does not parse fails the ticket as a pass
                         // error does, before placement reads it as Unread.
+                        progress.step(progress::FITTING);
                         if judged
                             && let Err(error @ StoreError::BadEvent { .. }) =
                                 self.stop_target(&ticket)
@@ -282,7 +302,6 @@ impl Dispatcher {
                             true => self.fit_of(&mut fits, &ticket, tiers, host),
                             false => Fit::Fits,
                         };
-                        progress.step("fitting tickets to hosts");
                         let placed = placement(
                             &self.store,
                             &self.config,
@@ -310,7 +329,11 @@ impl Dispatcher {
                                 if !backing_off {
                                     let row = match state.launch_paused(&ticket.repo) {
                                         true => paused_row(id)?,
-                                        false => Some(why.waiting(placed)),
+                                        false => Some(self.capacity_wait(
+                                            why.waiting(placed),
+                                            &ticket,
+                                            placed,
+                                        )),
                                     };
                                     rows.push((id, row));
                                 }
@@ -347,6 +370,14 @@ impl Dispatcher {
                 // stays current. A ticket in backoff keeps the row its pass
                 // wrote; one paused past its retry time waits on the pause.
                 if backing_off {
+                    if state.launch_paused(&ticket.repo) && !busy.contains(&id) {
+                        if let Some(on) = host.as_deref().or(pinned.as_deref()) {
+                            shared.slots(on).forget_job_waiter(id);
+                        }
+                        shared
+                            .slots(crate::store::REVIEW_WORKER)
+                            .forget_job_waiter(id);
+                    }
                     continue;
                 }
                 if state.launch_paused(&ticket.repo) {
@@ -358,6 +389,7 @@ impl Dispatcher {
                 // is not launched: no pass, no lane (`docs/design/models.md`,
                 // section 4).
                 if is_ready && !closing.contains(&id) {
+                    progress.step(progress::QUOTA);
                     let events = self.store.history(id)?;
                     let on = host.as_deref().unwrap_or(&self.config.service.host);
                     let started = self.store.jobs(id)?.iter().any(crate::store::Job::started);
@@ -390,6 +422,7 @@ impl Dispatcher {
                         continue;
                     }
                 }
+                progress.step(progress::ADMISSION);
                 let admitted = match admission(
                     &self.store,
                     &self.config,
@@ -427,7 +460,13 @@ impl Dispatcher {
                     // A lane wait the repo's `host_for_label` kept on one
                     // kind of host says so (worker.md section 6).
                     let rule = kind_rule(&self.config, &ticket);
-                    let row = row.map(|row| kinds::with_lane_note(&rule, row));
+                    let row = row.map(|row| {
+                        self.capacity_wait(
+                            kinds::with_lane_note(&rule, row),
+                            &ticket,
+                            keys.get(&id).is_some_and(|key| !key.unplaced),
+                        )
+                    });
                     rows.push((id, row));
                 }
                 if let Ok(on) = &admitted
@@ -440,6 +479,9 @@ impl Dispatcher {
                     // One released counts once its pass takes a lane back.
                     if !released.contains(&id) {
                         shares.take(id, &ticket.repo);
+                        if counted.insert(id) {
+                            *repo_lanes.entry(ticket.repo.clone()).or_default() += 1;
+                        }
                     }
                     // Let in with nothing holding it. The wait its last pass
                     // ended in is over: a ticket holding a lane has no row
@@ -478,6 +520,7 @@ impl Dispatcher {
             Ok(())
         })();
         // Written before the passes start, so a pass's own row comes after.
+        progress.step(progress::WAIT_ROWS);
         for (id, row) in rows {
             if busy.contains(&id) {
                 continue;
@@ -508,6 +551,19 @@ impl Dispatcher {
         Ok(launched)
     }
 
+    /// Attribute only new, unplaced capacity waits; placed rows and history stay intact.
+    fn capacity_wait(&self, mut row: Waiting, ticket: &Ticket, placed: bool) -> Waiting {
+        if !placed
+            && matches!(
+                row.reason,
+                Reason::LaneCap | Reason::JobCap | Reason::Outranked
+            )
+        {
+            row.host = hosts::sole_host(&self.config, &self.shared, ticket);
+        }
+        row
+    }
+
     /// Hold no freed build slot for a waiting ticket that cannot start now
     /// (worker.md section 6): one neither in a pass, or let in to one, nor
     /// waiting out its retry time with a lane free on its host.
@@ -534,20 +590,33 @@ impl Dispatcher {
                     can.insert(id);
                     continue;
                 }
-                if !waits
-                    || ticket.state == TicketState::Closed
-                    || stands_down(&self.store, id, closing.contains(&id))?
-                {
-                    continue;
-                }
                 // The review worker has no lanes: the ticket takes one where
                 // it is placed.
                 let on = placed(&self.store.history(id)?).map(str::to_string);
                 let on = on.unwrap_or_else(|| self.config.service.host.clone());
                 let lanes = caps(&self.store, &self.config, &self.shared, &on)?.lanes;
+                // An urgent ticket that may go over the cap for its slot
+                // counts as having a lane (order.md section 4).
+                let urgent = urgent::may_go(
+                    &self.store,
+                    &self.config,
+                    &self.shared,
+                    &ticket,
+                    &on,
+                    &in_flight,
+                    lanes,
+                )?
+                .is_some()
+                    && !self.shared.lock().launch_paused(&ticket.repo);
+                if !(waits || urgent)
+                    || ticket.state == TicketState::Closed
+                    || stands_down(&self.store, id, closing.contains(&id))?
+                {
+                    continue;
+                }
                 let others = in_flight.iter();
                 let used = others.filter(|(at, held)| *at == on && held.id != id);
-                if used.count() < lanes as usize {
+                if urgent || used.count() < lanes as usize {
                     can.insert(id);
                 }
             }
@@ -587,7 +656,7 @@ impl Dispatcher {
                 waiting.reason = Reason::Outranked;
                 waiting
             }
-            (Reason::LaneCap, key, _) => {
+            (Reason::LaneCap | Reason::JobCap, key, _) => {
                 waiting.cause(placed_word(key.is_some_and(|key| !key.unplaced)))
             }
             _ => waiting,
@@ -600,7 +669,13 @@ impl Dispatcher {
         waiting: Vec<(TicketId, Option<String>)>,
         ready: &[(Ticket, crate::store::Effective)],
     ) -> Result<Vec<(TicketId, Option<String>, LaneKey)>, StoreError> {
-        lane_keys(&self.store, &self.config, waiting, ready)
+        ordered_waiters(
+            &self.store,
+            &self.config,
+            Some(&self.shared),
+            waiting,
+            ready,
+        )
     }
 
     /// Start a pass over a ticket `admit` let in, on its own thread. When
@@ -629,6 +704,10 @@ impl Dispatcher {
                 eprintln!("yardd: starting a pass over {id}: {error}");
                 let wait = Duration::from_secs(self.config.service.wait_secs);
                 let again = self.clock.monotonic() + wait;
+                let hosts = self.config.hosts.keys().map(String::as_str);
+                for host in hosts.chain([crate::store::REVIEW_WORKER]) {
+                    self.shared.slots(host).drop_unstarted(id);
+                }
                 let mut state = self.shared.lock();
                 state.running.remove(&id);
                 state.not_before.insert(id, again);
@@ -636,6 +715,40 @@ impl Dispatcher {
             }
         }
     }
+}
+
+/// Lane order shared by dispatch and `ticket ready`, including old slot waits.
+pub(super) fn ordered_waiters(
+    store: &Store,
+    config: &Config,
+    shared: Option<&Shared>,
+    waiting: Vec<(TicketId, Option<String>)>,
+    ready: &[(Ticket, crate::store::Effective)],
+) -> Result<Vec<(TicketId, Option<String>, LaneKey)>, StoreError> {
+    let mut ordered = lane_keys(store, config, shared, waiting, ready)?;
+    ordered.sort_by_key(|(_, _, key)| wait_group(key, key.slot_wait_age));
+    Ok(ordered)
+}
+
+pub(super) fn wait_group(
+    key: &LaneKey,
+    age: Option<Duration>,
+) -> (u8, Option<std::cmp::Reverse<Duration>>) {
+    let group = if !key.not_fix || key.level == Some(crate::types::Priority::Urgent) {
+        0
+    } else if age.is_some() {
+        1
+    } else {
+        2
+    };
+    (
+        group,
+        if group == 1 {
+            age.map(std::cmp::Reverse)
+        } else {
+            None
+        },
+    )
 }
 
 /// `waiting`, the tickets that need a lane to start, in the order lanes
@@ -654,6 +767,7 @@ impl Dispatcher {
 pub(super) fn lane_keys(
     store: &Store,
     config: &Config,
+    shared: Option<&Shared>,
     waiting: Vec<(TicketId, Option<String>)>,
     ready: &[(Ticket, crate::store::Effective)],
 ) -> Result<Vec<(TicketId, Option<String>, LaneKey)>, StoreError> {
@@ -663,9 +777,15 @@ pub(super) fn lane_keys(
     let mut keyed = Vec::new();
     for (at, (id, host)) in waiting.into_iter().enumerate() {
         let events = store.events(id)?;
-        let resumed = match pinned(&events, config) {
+        let placed = pinned(&events, config);
+        let resumed = match placed.as_ref() {
             Some(_) if stopped(&events).is_none() => Some(waited_since(&events)),
             _ => None,
+        };
+        let age = match host.as_deref().or(placed.as_deref()) {
+            Some(on) => urgent::wait_age(store, shared, id, on)?
+                .filter(|age| *age >= urgent::LONG_SLOT_WAIT),
+            None => None,
         };
         let level = effective.get(&id).copied();
         let urgent_at = ready
@@ -686,6 +806,7 @@ pub(super) fn lane_keys(
             milestone: milestones.get(&id).copied().unwrap_or(usize::MAX),
             marked: store.ticket(id)?.host_mark.is_some(),
             id,
+            slot_wait_age: age,
         };
         keyed.push((key, (id, host)));
     }

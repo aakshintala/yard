@@ -343,8 +343,20 @@ pub(in crate::service::console) fn operations() -> Vec<&'static str> {
 #[test]
 fn ticket_2616_reads_ignore_unrelated_history() {
     let mut small = Fixture::new("t2616-small", SMALL);
-    let mut closed = Fixture::new("t2616-closed", History { closed: SMALL.closed * 10, ..SMALL });
-    let mut jobs = Fixture::new("t2616-jobs", History { jobs: SMALL.jobs * 10, ..SMALL });
+    let mut closed = Fixture::new(
+        "t2616-closed",
+        History {
+            closed: SMALL.closed * 10,
+            ..SMALL
+        },
+    );
+    let mut jobs = Fixture::new(
+        "t2616-jobs",
+        History {
+            jobs: SMALL.jobs * 10,
+            ..SMALL
+        },
+    );
     let mut failures = Vec::new();
     for (route, axis) in [
         (Route::System, Axis::ClosedTickets),
@@ -352,12 +364,48 @@ fn ticket_2616_reads_ignore_unrelated_history() {
         (Route::Status, Axis::EndedJobs),
     ] {
         let a = small.measure(route, None);
-        let b = if route == Route::Status { jobs.measure(route, None) } else { closed.measure(route, None) };
+        let b = if route == Route::Status {
+            jobs.measure(route, None)
+        } else {
+            closed.measure(route, None)
+        };
         if let Err(why) = compare(&[], route.name(), axis, &a, &b) {
             failures.push(format!("{why}\n1x: {a:?}\n10x: {b:?}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn session_events_cost_ignores_events_before_cursor() {
+    let mut small = Fixture::new("session-cursor-small", SMALL);
+    let mut history = SMALL;
+    history.session *= 10;
+    let mut large = Fixture::new("session-cursor-large", history);
+    let one = small.measure(Route::SessionEvents, None);
+    let ten = large.measure(Route::SessionEvents, None);
+    compare(
+        &[],
+        Route::SessionEvents.name(),
+        Axis::SessionEvents,
+        &one,
+        &ten,
+    )
+    .unwrap_or_else(|why| panic!("{why}\n1x: {one:?}\n10x: {ten:?}"));
+}
+
+#[test]
+fn activity_cost_ignores_unshown_ticket_events() {
+    let mut small = Fixture::new("activity-cost-small", SMALL);
+    let mut history = SMALL;
+    history.events *= 10;
+    let mut large = Fixture::new("activity-cost-large", history);
+    let baseline = small.measure(Route::Activity, None);
+    let grown = large.measure(Route::Activity, None);
+    assert!(
+        compare(&[], "/api/activity", Axis::TicketEvents, &baseline, &grown).is_ok(),
+        "activity cost grows with unshown events: 1x {baseline:?}; 10x {grown:?}"
+    );
 }
 
 #[test]

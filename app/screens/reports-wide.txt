@@ -13,9 +13,9 @@ recent "" 0 145 300 36 bg=#e0e0e0 ink=#202020 label="Recent"
 - "Channels" 0 181 300 32 bg=#e0e0e0 ink=#808080
 - "General" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "Identities" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "Eval" 48 293 221 20 bg=#e0e0e0 ink=#202020
+- "Identities" 48 293 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 297 5 12 bg=#e0e0e0 ink=#202020
 - "Fiber cutover" 48 329 236 20 bg=#e0e0e0 ink=#202020
 - "Release notes" 48 365 236 20 bg=#e0e0e0 ink=#202020
@@ -44,7 +44,7 @@ system "" 300 36 324 756 bg=#e0e0e0 ink=#202020
 - "System" 316 52 61 21 bg=#e0e0e0 ink=#202020
 - "running" 385 52 47 20 bg=#e0e0e0 ink=#606060
 system-head "" 300 89 324 81 bg=#e0e0e0 ink=#202020
-- "Yard is running, with 6 things to watch." 338 97 270 21 bg=#e0e0e0 ink=#202020
+- "Yard is running, with 5 things to watch." 338 97 270 21 bg=#e0e0e0 ink=#202020
 - "yardd up 6 h 20 min" 335 127 104 12 bg=#e0e0e0 ink=#202020
 - "main green" 470 127 58 12 bg=#e0e0e0 ink=#202020
 - "backup 0 min ago" 335 153 93 12 bg=#e0e0e0 ink=#202020

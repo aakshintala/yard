@@ -18,9 +18,9 @@
 
 mod logs;
 pub mod protocol;
-pub mod rotate;
+pub(crate) mod rotate;
 pub mod runner;
-pub mod tools;
+pub(crate) mod tools;
 
 mod calls;
 mod config;
@@ -56,33 +56,33 @@ use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Sender};
 
 /// Where the runner listens when the config names no `runner`.
-pub const RUNNER_SOCKET: &str = "/run/yard-runner/runner.sock";
+pub(crate) const RUNNER_SOCKET: &str = "/run/yard-runner/runner.sock";
 
 /// How often the worker sends a heartbeat.
-pub const HEARTBEAT: Duration = Duration::from_secs(15);
+pub(crate) const HEARTBEAT: Duration = Duration::from_secs(15);
 
 /// How long the worker waits for a line from yardd before it drops the
 /// connection and reconnects: three heartbeats with no ack.
-pub const SILENCE: Duration = Duration::from_secs(45);
+pub(crate) const SILENCE: Duration = Duration::from_secs(45);
 
 /// How often the worker reads its jobs' session logs for new events.
-pub const LOG_EVERY: Duration = Duration::from_secs(2);
+pub(crate) const LOG_EVERY: Duration = Duration::from_secs(2);
 
 /// About how many bytes of events one `log.append` carries.
-pub const LOG_BATCH: u64 = 1 << 20;
+pub(crate) const LOG_BATCH: u64 = 1 << 20;
 
 /// How long a `log.append` waits for its `log.next` before it is sent
 /// again: a reply lost on a connection that dropped.
-pub const LOG_ANSWER: Duration = Duration::from_secs(30);
+pub(crate) const LOG_ANSWER: Duration = Duration::from_secs(30);
 
 /// The first pause before a reconnect, doubled after each failed attempt up
 /// to [`BACKOFF_MAX`].
-pub const BACKOFF_MIN: Duration = Duration::from_secs(1);
-pub const BACKOFF_MAX: Duration = Duration::from_secs(30);
+pub(crate) const BACKOFF_MIN: Duration = Duration::from_secs(1);
+pub(crate) const BACKOFF_MAX: Duration = Duration::from_secs(30);
 
 /// The pause after `last`, from `min` doubling to `max`: a connection
 /// that registered resets it.
-pub fn backoff(last: Option<Duration>, min: Duration, max: Duration) -> Duration {
+pub(crate) fn backoff(last: Option<Duration>, min: Duration, max: Duration) -> Duration {
     last.map_or(min, |last| (last * 2).min(max))
 }
 
@@ -110,7 +110,7 @@ fn is_clone(path: &Path) -> bool {
 
 /// The `owner/name` of each clone under `clones`: each `<owner>/<name>` dir
 /// that is a git clone.
-pub fn repos(clones: &Path) -> Vec<String> {
+pub(crate) fn repos(clones: &Path) -> Vec<String> {
     let dirs = |path: &Path| -> Vec<(String, PathBuf)> {
         let Ok(entries) = fs::read_dir(path) else {
             return Vec::new();
@@ -204,7 +204,7 @@ impl SendOrder {
 }
 
 /// One worker process: its config, token and which connection is live.
-pub struct Worker {
+pub(crate) struct Worker {
     config: WorkerConfig,
     sends: SendOrder,
     /// The file the config came from, reread on `SIGHUP`; none in tests.
@@ -229,10 +229,10 @@ pub struct Worker {
     rotation: Mutex<Rotation>,
     /// How long after a rotate that ended in `registered` the worker
     /// rotates no more; a day but in tests.
-    pub rotate_rest: Duration,
+    pub(crate) rotate_rest: Duration,
     /// The first pause after a rotate that failed, doubled after each that
     /// fails again up to [`BACKOFF_MAX`]; [`BACKOFF_MIN`] but in tests.
-    pub rotate_pause: Duration,
+    pub(crate) rotate_pause: Duration,
     /// Tests: what asks yardd for the new token, and the steps made to fail.
     #[cfg(test)]
     pub(crate) rotate_with: Mutex<Option<RotateWith>>,
@@ -301,16 +301,16 @@ pub struct Worker {
     /// Each job's session log as sent on the live connection, by key.
     logs: Mutex<std::collections::HashMap<String, logs::LogCursor>>,
     /// How often the session logs are read; [`LOG_EVERY`] but in tests.
-    pub log_every: Duration,
+    pub(crate) log_every: Duration,
     /// How often a heartbeat goes out, and how long a silent yardd is
     /// waited for; [`HEARTBEAT`] and [`SILENCE`] but in tests.
-    pub heartbeat: Duration,
-    pub silence: Duration,
+    pub(crate) heartbeat: Duration,
+    pub(crate) silence: Duration,
     /// The first pause before a reconnect or a rotate tried again, and
     /// the most it doubles to; [`BACKOFF_MIN`] and [`BACKOFF_MAX`] but in
     /// tests.
-    pub backoff_min: Duration,
-    pub backoff_max: Duration,
+    pub(crate) backoff_min: Duration,
+    pub(crate) backoff_max: Duration,
     /// Whether this one-user host has said, once, that its jobs can change
     /// their tools.
     warned: AtomicBool,
@@ -367,7 +367,7 @@ pub(crate) type RotateWith = Box<dyn Fn(&str) -> Result<String, String> + Send +
 
 /// How long after a rotate that ended in `registered` the worker rotates no
 /// more.
-pub const ROTATE_REST: Duration = Duration::from_secs(24 * 60 * 60);
+pub(crate) const ROTATE_REST: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Create the file `path` holding `contents`, and its missing directories,
 /// then sync the
@@ -421,7 +421,7 @@ pub(crate) fn files_key(state: &Path, key: &str) -> String {
 }
 
 /// The lock file of `ticket` under the worker's state root.
-pub fn ticket_lock(state: &Path, ticket: &str) -> Result<fs::File, PortError> {
+pub(crate) fn ticket_lock(state: &Path, ticket: &str) -> Result<fs::File, PortError> {
     let dir = state.join(".locks");
     fs::create_dir_all(&dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
     let path = dir.join(ticket);
@@ -497,7 +497,7 @@ pub fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), Wor
 /// notes `yard doctor --worker` gives for it, in the same words, such as a
 /// `clear_below_gb` under the lanes disk's `min_free_gb` (t-560, D-560-1).
 /// The config loads and the worker starts either way.
-pub fn start_notes(config: &WorkerConfig) -> Vec<String> {
+pub(crate) fn start_notes(config: &WorkerConfig) -> Vec<String> {
     crate::cli::doctor::worker_checks(config)
         .into_iter()
         .filter_map(|check| check.note)
@@ -506,7 +506,7 @@ pub fn start_notes(config: &WorkerConfig) -> Vec<String> {
 
 /// Write each of [`start_notes`] to `out` as a `yard worker: <note>` line;
 /// `Worker::run` calls it with stderr before its first connection.
-pub fn log_start_notes(config: &WorkerConfig, out: &mut impl Write) {
+pub(crate) fn log_start_notes(config: &WorkerConfig, out: &mut impl Write) {
     for note in start_notes(config) {
         let _ = writeln!(out, "yard worker: {note}");
     }
@@ -514,10 +514,10 @@ pub fn log_start_notes(config: &WorkerConfig, out: &mut impl Write) {
 
 /// The oldest git a worker runs on: `git merge-tree --write-tree` reads
 /// `merge.*` config from 2.40 on, so its merge is the one `git merge` makes.
-pub const GIT_MIN: (u32, u32) = (2, 40);
+pub(crate) const GIT_MIN: (u32, u32) = (2, 40);
 
 /// Whether `version`, the output of `git --version`, is [`GIT_MIN`] or later.
-pub fn git_new_enough(version: &str) -> Result<(), String> {
+pub(crate) fn git_new_enough(version: &str) -> Result<(), String> {
     let number = version.split_whitespace().nth(2).unwrap_or_default();
     let mut parts = number.split('.').map(|part| part.parse::<u32>().ok());
     match (parts.next().flatten(), parts.next().flatten()) {

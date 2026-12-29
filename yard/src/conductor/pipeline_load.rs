@@ -27,7 +27,7 @@ pub enum PipelineSetting {
 
 impl PipelineSetting {
     /// The pipeline's name for a ticket of `kind`.
-    pub fn name(&self, kind: TicketKind) -> &str {
+    pub(crate) fn name(&self, kind: TicketKind) -> &str {
         match self {
             PipelineSetting::One(name) => name,
             PipelineSetting::ByKind(names) => {
@@ -61,18 +61,18 @@ fn kind_word(kind: TicketKind) -> &'static str {
 #[serde(deny_unknown_fields)]
 pub struct FormField {
     #[serde(default)]
-    pub required: bool,
+    pub(crate) required: bool,
     #[serde(default)]
-    pub max_lines: Option<usize>,
+    pub(crate) max_lines: Option<usize>,
     #[serde(default)]
-    pub max_bytes: Option<usize>,
+    pub(crate) max_bytes: Option<usize>,
     /// Who reads it: `pr`, `reviewer`, `author`, `role`.
     #[serde(default)]
-    pub readers: Vec<String>,
+    pub(crate) readers: Vec<String>,
 }
 
 /// A `[forms.<name>]`: its fields by name.
-pub type FormSpec = BTreeMap<String, FormField>;
+pub(crate) type FormSpec = BTreeMap<String, FormField>;
 
 /// The shipped forms' names: a `[forms]` table may not take one.
 const SHIPPED_FORMS: &[&str] = &[
@@ -106,7 +106,7 @@ impl Loaded {
     /// family over (section 3), so such an entry may sit anywhere. A node's
     /// list is the `[models]` step its `models` names, else the build list
     /// for a plan and the verify list for a plan verify.
-    pub fn plan_family_refusals(&self, models: &crate::config::Models) -> Vec<String> {
+    pub(crate) fn plan_family_refusals(&self, models: &crate::config::Models) -> Vec<String> {
         if models.review_family == crate::config::ReviewFamily::PreferDifferent {
             return Vec::new();
         }
@@ -165,7 +165,7 @@ impl Loaded {
 
     /// The pipeline a ticket of `kind` runs in a repo whose `[repos.<name>]
     /// pipeline` is `setting`.
-    pub fn for_kind(
+    pub(crate) fn for_kind(
         &self,
         setting: Option<&PipelineSetting>,
         kind: TicketKind,
@@ -176,7 +176,7 @@ impl Loaded {
 
     /// Each repo's choice refused: a name that is no pipeline, a kind that
     /// is none.
-    pub fn refuse_choice(&self, repo: &str, setting: &PipelineSetting) -> Vec<String> {
+    pub(crate) fn refuse_choice(&self, repo: &str, setting: &PipelineSetting) -> Vec<String> {
         let mut faults = Vec::new();
         if let PipelineSetting::ByKind(names) = setting {
             for kind in names.keys() {
@@ -207,14 +207,14 @@ pub struct RepoPipelines {
 
 impl RepoPipelines {
     /// The pipeline a ticket of `kind` runs.
-    pub fn for_kind(&self, kind: TicketKind) -> &'static Pipeline {
+    pub(crate) fn for_kind(&self, kind: TicketKind) -> &'static Pipeline {
         self.loaded.for_kind(self.setting.as_ref(), kind)
     }
 }
 
 /// Each repo's `pipeline` in `text`, a config file: what `yard pipeline
 /// check --against-open` judges the open tickets by where the file gives it.
-pub fn repo_settings(text: &str) -> Result<BTreeMap<String, PipelineSetting>, Vec<String>> {
+pub(crate) fn repo_settings(text: &str) -> Result<BTreeMap<String, PipelineSetting>, Vec<String>> {
     #[derive(Deserialize)]
     struct Repo {
         #[serde(default)]
@@ -236,16 +236,16 @@ pub fn repo_settings(text: &str) -> Result<BTreeMap<String, PipelineSetting>, Ve
 /// An open ticket a pipeline change would park `pipeline_changed`: its last
 /// node done is not in the pipeline it would run.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct WouldPark {
-    pub ticket: crate::types::TicketId,
-    pub repo: String,
-    pub pipeline: String,
-    pub node: String,
+pub(crate) struct WouldPark {
+    pub(crate) ticket: crate::types::TicketId,
+    pub(crate) repo: String,
+    pub(crate) pipeline: String,
+    pub(crate) node: String,
 }
 
 /// Every open ticket of `store` that would park `pipeline_changed` on the
 /// pipeline `pipeline_of` gives it, by id.
-pub fn would_park(
+pub(crate) fn would_park(
     store: &crate::store::Store,
     pipeline_of: &dyn Fn(&crate::store::Ticket) -> &'static Pipeline,
 ) -> Result<Vec<WouldPark>, crate::store::StoreError> {
@@ -287,7 +287,7 @@ pub fn would_park(
 
 impl WouldPark {
     /// One line: the ticket, the node gone and the pipeline.
-    pub fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         format!(
             "{} ({}): its last node {} is not in pipeline {}",
             self.ticket, self.repo, self.node, self.pipeline
@@ -434,9 +434,16 @@ fn pipeline(
 fn keys_of(kind: &str) -> &'static [&'static str] {
     match kind {
         "job" => &[
-            "type", "brief", "models", "form", "session", "limit", "when",
+            "type",
+            "brief",
+            "models",
+            "form",
+            "session",
+            "limit",
+            "when",
+            "compact_window_tokens",
         ],
-        "review" => &["type", "kind", "brief", "verify_brief", "limit"],
+        "review" => &["type", "kind", "brief", "limit", "when"],
         "command" => &["type", "run", "timeout_secs", "receipt", "session", "limit"],
         "park" => &["type", "reason", "when"],
         "group" => &["type", "members"],
@@ -445,7 +452,7 @@ fn keys_of(kind: &str) -> &'static [&'static str] {
 }
 
 /// The step of `[models]` a `models` setting names.
-pub fn models_step(name: &str) -> Option<crate::ports::job_runner::JobKind> {
+pub(crate) fn models_step(name: &str) -> Option<crate::ports::job_runner::JobKind> {
     use crate::ports::job_runner::JobKind;
     Some(match name {
         "diagnose" => JobKind::Diagnose,
@@ -529,15 +536,13 @@ fn node(
                 ReviewKind::Behaviour => "behaviour",
                 _ => "review",
             };
-            for (key, own) in [("brief", shipped), ("verify_brief", "verify")] {
-                if let Some(brief) = text(&mut table, key, faults)
-                    && brief != own
-                {
-                    faults.push(format!(
-                        "{at} {key} {brief:?}: a {} review runs the shipped {own:?}",
-                        review_word(kind)
-                    ));
-                }
+            if let Some(brief) = text(&mut table, "brief", faults)
+                && brief != shipped
+            {
+                faults.push(format!(
+                    "{at} brief {brief:?}: a {} review runs the shipped {shipped:?}",
+                    review_word(kind)
+                ));
             }
             NodeType::Review(kind)
         }
@@ -557,6 +562,20 @@ fn node(
         }
     };
     let mut node = Node::new(name, kind, &[]);
+    if let Some(value) = table.remove("compact_window_tokens") {
+        match value {
+            toml::Value::Integer(window)
+                if matches!(kind, NodeType::Job(_))
+                    && window >= crate::config::MIN_COMPACT_WINDOW_TOKENS as i64 =>
+            {
+                node.compact_window_tokens = window as u64;
+            }
+            _ => faults.push(format!(
+                "{at} compact_window_tokens: a job node needs a whole number of at least {}",
+                crate::config::MIN_COMPACT_WINDOW_TOKENS
+            )),
+        }
+    }
     node.models = text(&mut table, "models", faults);
     if let Some(list) = &node.models
         && models_step(list).is_none()
@@ -578,6 +597,14 @@ fn node(
         Some(toml::Value::String(word)) => match word.as_str() {
             "bug" => node.when = Some(When::Bug),
             "diagnose_first" => node.when = Some(When::Diagnoses),
+            "second_review"
+                if name == "second_review" && kind == NodeType::Review(ReviewKind::Code) =>
+            {
+                node.when = Some(When::SecondReview);
+            }
+            "second_review" => faults.push(format!(
+                "{at} when \"second_review\": only a code review named second_review may use it"
+            )),
             other => faults.push(format!(
                 "{at} when {other:?}: bug, diagnose_first or {{ label = \"<label>\" }}"
             )),
@@ -586,6 +613,12 @@ fn node(
             Ok(label) => node.when = Some(When::Label(label)),
             Err(why) => faults.push(format!("{at} when: {why}")),
         },
+    }
+    if matches!(kind, NodeType::Review(_))
+        && node.when.is_some()
+        && node.when != Some(When::SecondReview)
+    {
+        faults.push(format!("{at} when: a review only takes second_review"));
     }
     if let Some(value) = table.remove("limit") {
         match limit(value) {
@@ -803,7 +836,7 @@ fn limit(value: toml::Value) -> Result<Limit, String> {
 
 /// Every refusal of pipeline.md section 1 that `pipeline` meets, and those
 /// the engine's own rules add: one line each. Empty: it loads.
-pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<String> {
+pub(crate) fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<String> {
     let at = format!("[pipeline.{}]", pipeline.name);
     let mut faults = Vec::new();
     let Some(start) = pipeline.nodes.first() else {
@@ -1017,6 +1050,15 @@ pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<
             "{at}: no review node; a pipeline merges only after a review, unless the owner \
              sets unreviewed = true"
         ));
+    } else if !pipeline.unreviewed
+        && !pipeline.nodes.iter().any(|node| {
+            matches!(node.kind, NodeType::Review(_)) && node.when != Some(When::SecondReview)
+        })
+    {
+        faults.push(format!(
+            "{at}: no review node that always runs; a pipeline merges only after a review, unless the owner \
+             sets unreviewed = true"
+        ));
     }
     // The first node is entered with nothing passed.
     if let Some(first) = pipeline.nodes.first()
@@ -1107,6 +1149,11 @@ fn group_refusals(pipeline: &Pipeline, faults: &mut Vec<String>) {
                     node.kind.name()
                 ));
                 continue;
+            }
+            if node.when == Some(When::SecondReview) {
+                faults.push(format!(
+                    "{at} {name}: path-gated second_review cannot be a group member"
+                ));
             }
             for (outcome, to) in &node.edges {
                 faults.push(format!(
@@ -1319,6 +1366,8 @@ mod group;
 mod limits;
 #[cfg(test)]
 pub(crate) mod plan;
+#[cfg(test)]
+mod yard;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -1435,26 +1484,47 @@ type = "merge"
     }
 
     #[test]
+    fn compaction_window_rejects_bad_values_with_the_key() {
+        for value in ["99999", "-1", "\"large\""] {
+            let text = DEFAULT.replacen(
+                "[pipeline.p.fix]\ntype = \"job\"",
+                &format!("[pipeline.p.fix]\ntype = \"job\"\ncompact_window_tokens = {value}"),
+                1,
+            );
+            has(&refused(&text), "compact_window_tokens");
+        }
+    }
+
+    #[test]
+    fn a_removed_verify_brief_is_an_unknown_review_key() {
+        let text = DEFAULT.replacen(
+            "[pipeline.p.code_review]\ntype = \"review\"",
+            "[pipeline.p.code_review]\ntype = \"review\"\nverify_brief = \"verify\"",
+            1,
+        );
+        has(&refused(&text), "verify_brief");
+    }
+
+    #[test]
     fn the_default_written_as_config_loads_as_the_built_in_order() {
-        let loaded = load(DEFAULT).unwrap();
-        let pipeline = loaded.get("p").unwrap();
         let default = Pipeline::default_pipeline();
-        // The built-in's second review for named paths is the repo's own
-        // gate (move.md), not a node config writes: leave it out, and the
-        // edge into it.
-        let built: Vec<&Node> = default
-            .nodes
-            .iter()
-            .filter(|node| node.when != Some(When::SecondReview))
-            .collect();
+        // The built-in's path-gated second review can also be written in config.
+        let text = DEFAULT.replace(
+            "[pipeline.p.behaviour_review]\ntype = \"review\"\nkind = \"behaviour\"\napproved = \"publish\"",
+            "[pipeline.p.behaviour_review]\ntype = \"review\"\nkind = \"behaviour\"\napproved = \"second_review\"",
+        ).replace(
+            "[pipeline.p.fix]",
+            "[pipeline.p.second_review]\ntype = \"review\"\nkind = \"code\"\nwhen = \"second_review\"\napproved = \"publish\"\nfindings = \"fix\"\n\n[pipeline.p.fix]",
+        );
+        let loaded = load(&text).unwrap();
+        let pipeline = loaded.get("p").unwrap();
+        let built: Vec<&Node> = default.nodes.iter().collect();
         let names: Vec<&str> = built.iter().map(|n| n.name.as_str()).collect();
         let ours_names: Vec<&str> = pipeline.nodes.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(ours_names, names);
         for (ours, built) in pipeline.nodes.iter().zip(built) {
             assert_eq!(ours.kind, built.kind, "{}", ours.name);
-            if ours.name != "behaviour_review" {
-                assert_eq!(ours.edges, built.edges, "{}", ours.name);
-            }
+            assert_eq!(ours.edges, built.edges, "{}", ours.name);
             assert_eq!(ours.limit, built.limit, "{}", ours.name);
             assert_eq!(ours.when, built.when, "{}", ours.name);
         }

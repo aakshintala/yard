@@ -12,54 +12,54 @@ use crate::types::{TicketId, Timestamp};
 
 /// One compaction as `yard activation restore` records it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Compaction {
-    pub activation: i64,
+pub(crate) struct Compaction {
+    pub(crate) activation: i64,
     /// The context size in tokens before and after, from the hook's input.
-    pub before: Option<u64>,
-    pub after: Option<u64>,
+    pub(crate) before: Option<u64>,
+    pub(crate) after: Option<u64>,
     /// The harness's id for the compaction, when the hook's input leads to
     /// one.
-    pub mark: Option<String>,
+    pub(crate) mark: Option<String>,
     /// The `writes` sequence number the restore read the store at.
-    pub shown_seq: i64,
+    pub(crate) shown_seq: i64,
     /// The record of the brief's fixed part the restore's text carried
     /// (`Brief::fixed_record`): the session now holds that part, whatever
     /// it held before.
-    pub fixed_hash: Option<String>,
+    pub(crate) fixed_hash: Option<String>,
 }
 
 /// A `sessions` row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct RoleSession {
-    pub id: i64,
-    pub role: String,
+pub(crate) struct RoleSession {
+    pub(crate) id: i64,
+    pub(crate) role: String,
     /// `ticket`, `topic`, `post`, `dm`, `due` or `improve`.
-    pub kind: String,
+    pub(crate) kind: String,
     /// `ticket:<id>`, `topic:<root>`, `topic:<root>:owner` (the ordinary
     /// runs on a stand-up's topic), `post:<id>`, `dm:<role>` or
     /// `activation:<id>`: the key a journal line's `session_id` holds.
-    pub key: String,
+    pub(crate) key: String,
     /// The harness conversation's handle; None before the first activation
     /// and after a reset.
-    pub job: Option<String>,
+    pub(crate) job: Option<String>,
     /// The record of the stable part the session last saw: its hash, then
     /// each piece's (`Brief::fixed_record`), or a bare hash from before
     /// pieces were recorded.
-    pub fixed_hash: Option<String>,
+    pub(crate) fixed_hash: Option<String>,
     /// The write sequence number its last prompt read the store at.
-    pub shown_seq: Option<i64>,
+    pub(crate) shown_seq: Option<i64>,
     /// The newest ticket event seq when its last prompt was built: events
     /// after it are new to the session. None before it was kept.
-    pub shown_event: Option<i64>,
+    pub(crate) shown_event: Option<i64>,
     /// The newest ticket action seq when its last prompt was built. None
     /// before it was kept: [`Store::shown_action`] reads it.
-    pub shown_action: Option<i64>,
-    pub last_ended_at: Option<Timestamp>,
-    pub compactions: i64,
-    pub reset_at: Option<Timestamp>,
-    pub reset_by: Option<String>,
-    pub reset_why: Option<String>,
-    pub created_at: Timestamp,
+    pub(crate) shown_action: Option<i64>,
+    pub(crate) last_ended_at: Option<Timestamp>,
+    pub(crate) compactions: i64,
+    pub(crate) reset_at: Option<Timestamp>,
+    pub(crate) reset_by: Option<String>,
+    pub(crate) reset_why: Option<String>,
+    pub(crate) created_at: Timestamp,
 }
 
 /// A lane's session (kind `lane`) has no role: it reads as `""`.
@@ -93,13 +93,13 @@ fn row_session(row: &Row<'_>) -> rusqlite::Result<RoleSession> {
 /// session's own: it replaces a decision the session recorded, or replies
 /// to one of its posts (section 10, Boundaries).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Correction {
-    pub post: i64,
+pub(crate) struct Correction {
+    pub(crate) post: i64,
     /// The session's post it corrects.
-    pub corrects: i64,
-    pub sender: String,
-    pub at: Timestamp,
-    pub body: String,
+    pub(crate) corrects: i64,
+    pub(crate) sender: String,
+    pub(crate) at: Timestamp,
+    pub(crate) body: String,
 }
 
 /// The kind and key of the session a subject gets by the table of section
@@ -185,7 +185,7 @@ impl Store {
     /// already: none for a subject that is its own session. `turn` picks
     /// between a stand-up topic's two: its turns' or its ordinary runs'.
     /// Reads only.
-    pub fn find_session(
+    pub(crate) fn find_session(
         &self,
         role: &str,
         subject: Subject,
@@ -209,7 +209,7 @@ impl Store {
             .optional()?)
     }
 
-    pub fn role_session(&self, id: i64) -> Result<RoleSession, StoreError> {
+    pub(crate) fn role_session(&self, id: i64) -> Result<RoleSession, StoreError> {
         self.conn
             .query_row(
                 &format!("SELECT {COLUMNS} FROM sessions WHERE id = ?1"),
@@ -221,7 +221,8 @@ impl Store {
     }
 
     /// Sessions, of `role` when given, the most recently active first.
-    pub fn role_sessions(&self, role: Option<&str>) -> Result<Vec<RoleSession>, StoreError> {
+    #[cfg(test)]
+    pub(crate) fn role_sessions(&self, role: Option<&str>) -> Result<Vec<RoleSession>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM sessions AS s WHERE ?1 IS NULL OR role = ?1
              ORDER BY (SELECT MAX(id) FROM activations WHERE session_id = s.id) DESC, id DESC"
@@ -230,22 +231,9 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The activations of session `id`, oldest first.
-    pub fn session_activations(&self, id: i64) -> Result<Vec<Activation>, StoreError> {
-        let mut ids: Vec<i64> = {
-            let mut statement = self
-                .conn
-                .prepare("SELECT id FROM activations WHERE session_id = ?1 ORDER BY id")?;
-            let rows = statement.query_map([id], |row| row.get(0))?;
-            rows.collect::<Result<_, _>>()?
-        };
-        ids.dedup();
-        ids.into_iter().map(|id| self.activation(id)).collect()
-    }
-
     /// The store's write sequence number now: what a prompt built from here
     /// on reads the store at.
-    pub fn write_seq(&self) -> Result<i64, StoreError> {
+    pub(crate) fn write_seq(&self) -> Result<i64, StoreError> {
         Ok(self
             .conn
             .query_row("SELECT COALESCE(MAX(seq), 0) FROM writes", [], |row| {
@@ -253,20 +241,9 @@ impl Store {
             })?)
     }
 
-    /// The newest ticket event's seq now, 0 with none: a prompt built from
-    /// here on has shown every event up to it. Events keep their own
-    /// sequence, apart from `writes`.
-    pub fn event_seq(&self) -> Result<i64, StoreError> {
-        Ok(self
-            .conn
-            .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |row| {
-                row.get(0)
-            })?)
-    }
-
     /// The write sequence number the store stood at, at `at`: the cursor of
     /// a session that ran before cursors were kept.
-    pub fn write_seq_at(&self, at: Timestamp) -> Result<i64, StoreError> {
+    pub(crate) fn write_seq_at(&self, at: Timestamp) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
             "SELECT COALESCE(MAX(seq), 0) FROM writes WHERE at <= ?1",
             [at.0],
@@ -277,7 +254,7 @@ impl Store {
     /// The newest ticket action's seq now, 0 with none: a prompt built from
     /// here on has read every action up to it. Actions keep their own
     /// sequence, apart from `writes` and `events`.
-    pub fn action_seq(&self) -> Result<i64, StoreError> {
+    pub(crate) fn action_seq(&self) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
             "SELECT COALESCE(MAX(seq), 0) FROM ticket_actions",
             [],
@@ -290,7 +267,7 @@ impl Store {
     /// action before `last`, the activation it last ran, was queued. Its
     /// prompt was built after that, so an action may come twice and none is
     /// missed.
-    pub fn shown_action(
+    pub(crate) fn shown_action(
         &self,
         session: &RoleSession,
         last: &Activation,
@@ -307,7 +284,7 @@ impl Store {
 
     /// Whether an earlier activation of `session` ran on `subject`: its
     /// prompt carried the subject already.
-    pub fn session_had_subject(
+    pub(crate) fn session_had_subject(
         &self,
         session: i64,
         subject: crate::store::Subject,
@@ -328,7 +305,7 @@ impl Store {
 
     /// Remember the revisions actually rendered in a prompt, not command reads.
     /// A fresh harness conversation discards the previous one's deliveries.
-    pub fn record_post_deliveries(
+    pub(crate) fn record_post_deliveries(
         &self,
         session: i64,
         posts: &[(i64, i64)],
@@ -354,7 +331,7 @@ impl Store {
     /// Note that activation `activation` gives `posts` to `session` as the
     /// owner's own messages. For [`Store::end_owner_messages`], once
     /// [`Store::record_post_deliveries`] has recorded them.
-    pub fn record_owner_messages(
+    pub(crate) fn record_owner_messages(
         &self,
         session: i64,
         activation: i64,
@@ -364,6 +341,11 @@ impl Store {
             self.conn.execute(
                 "UPDATE session_posts SET given_in = ?3 WHERE session = ?1 AND post = ?2",
                 params![session, post, activation],
+            )?;
+            // Kept for good: the session's own rows are replaced and dropped.
+            self.conn.execute(
+                "INSERT OR IGNORE INTO run_posts (activation, post) VALUES (?1, ?2)",
+                params![activation, post],
             )?;
         }
         Ok(())
@@ -376,6 +358,12 @@ impl Store {
         activation: i64,
         unread: Option<u32>,
     ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM run_posts WHERE activation = ?1 AND post IN (
+                 SELECT post FROM session_posts WHERE given_in = ?1
+                 ORDER BY post DESC LIMIT ?2)",
+            params![activation, unread.map_or(-1, i64::from)],
+        )?;
         self.conn.execute(
             "UPDATE session_posts SET unread = 1 WHERE rowid IN (
                  SELECT rowid FROM session_posts WHERE given_in = ?1
@@ -390,7 +378,11 @@ impl Store {
     /// older send kept no revision and counts as the first. A post of the
     /// owner's that was `held` for a further turn is unread when the run did
     /// not end cleanly, since `held` is answered before that turn.
-    pub fn record_sent_posts(&self, session: i64, activation: i64) -> Result<(), StoreError> {
+    pub(crate) fn record_sent_posts(
+        &self,
+        session: i64,
+        activation: i64,
+    ) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT INTO session_posts (session, post, revision, unread)
              SELECT ?1, p.id, COALESCE(s.revision, 1),
@@ -408,12 +400,15 @@ impl Store {
     }
 
     /// The posts the conversation of `session` was given.
-    pub fn posts_given(&self, session: i64) -> Result<std::collections::BTreeSet<i64>, StoreError> {
+    pub(crate) fn posts_given(
+        &self,
+        session: i64,
+    ) -> Result<std::collections::BTreeSet<i64>, StoreError> {
         self.session_posts(session, false)
     }
 
     /// The owner's posts `session` was given and did not take.
-    pub fn posts_unread(
+    pub(crate) fn posts_unread(
         &self,
         session: i64,
     ) -> Result<std::collections::BTreeSet<i64>, StoreError> {
@@ -434,7 +429,7 @@ impl Store {
 
     /// Whether any session of `role` was given post `post`, in a prompt or
     /// while it ran.
-    pub fn post_given_to_role(&self, role: &str, post: i64) -> Result<bool, StoreError> {
+    pub(crate) fn post_given_to_role(&self, role: &str, post: i64) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM session_posts p JOIN sessions s ON s.id = p.session
                            WHERE p.post = ?2 AND s.role = ?1 AND p.unread = 0)
@@ -448,7 +443,10 @@ impl Store {
 
     /// Latest text of each delivered post edited since that delivery.
     /// Multiple edits coalesce; merely reading this list acknowledges nothing.
-    pub fn edited_session_posts(&self, session: i64) -> Result<Vec<super::Post>, StoreError> {
+    pub(crate) fn edited_session_posts(
+        &self,
+        session: i64,
+    ) -> Result<Vec<super::Post>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT p.id FROM posts p JOIN session_posts s ON s.post = p.id
              WHERE s.session = ?1 AND s.unread = 0 AND p.revision > s.revision
@@ -461,7 +459,7 @@ impl Store {
     /// Record a prompt the session was given: the sequence number it read
     /// the store at, the newest event and ticket action it read, the stable
     /// part it carried or the session already had, and the harness conversation it went to.
-    pub fn record_prompt(
+    pub(crate) fn record_prompt(
         &self,
         session: i64,
         shown_seq: i64,
@@ -498,7 +496,7 @@ impl Store {
     /// than was recorded, so the activation shows as compacted without its
     /// state put back (D-207-4). The cursor moves either way, as the text
     /// was printed. True when it added the row.
-    pub fn record_compaction(&self, compaction: &Compaction) -> Result<bool, StoreError> {
+    pub(crate) fn record_compaction(&self, compaction: &Compaction) -> Result<bool, StoreError> {
         let tx = self.join()?;
         let row = self.activation(compaction.activation)?;
         let added = match compaction.mark.as_deref() {
@@ -540,7 +538,7 @@ impl Store {
     }
 
     /// How many compactions `restore` recorded in activation `id`.
-    pub fn compactions_recorded(&self, id: i64) -> Result<u64, StoreError> {
+    pub(crate) fn compactions_recorded(&self, id: i64) -> Result<u64, StoreError> {
         let count: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM compactions WHERE activation = ?1",
             [id],
@@ -567,7 +565,7 @@ impl Store {
     /// Record that a turn of session `id` ended at `at`, its run's size
     /// `run`: a resumed run's size goes on from the session's
     /// ([`TranscriptSize::after_resume`]); a new conversation's is its own.
-    pub fn session_turn_ended(
+    pub(crate) fn session_turn_ended(
         &self,
         id: i64,
         at: Timestamp,
@@ -594,7 +592,7 @@ impl Store {
 
     /// Session `id`'s transcript size as its last turn left it; `None` when
     /// not known.
-    pub fn session_transcript(&self, id: i64) -> Result<Option<TranscriptSize>, StoreError> {
+    pub(crate) fn session_transcript(&self, id: i64) -> Result<Option<TranscriptSize>, StoreError> {
         let (tokens, estimated): (Option<i64>, Option<bool>) = self
             .conn
             .query_row(
@@ -612,7 +610,12 @@ impl Store {
 
     /// `yard session reset`: the session's next activation starts a new
     /// conversation from a full brief. Its cursor and record stay.
-    pub fn reset_session(&self, id: i64, by: &str, why: &str) -> Result<RoleSession, StoreError> {
+    pub(crate) fn reset_session(
+        &self,
+        id: i64,
+        by: &str,
+        why: &str,
+    ) -> Result<RoleSession, StoreError> {
         if why.trim().is_empty() {
             return Err(StoreError::Activation("--why is blank".to_string()));
         }
@@ -637,7 +640,7 @@ impl Store {
     /// and its id: `post P-4`, `decision D-2-1`, `commitment done C-3`; then
     /// the tickets it filed, the misses it marked and its actions on
     /// tickets, which `writes` does not hold.
-    pub fn activation_writes(&self, id: i64) -> Result<Vec<String>, StoreError> {
+    pub(crate) fn activation_writes(&self, id: i64) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT w.kind, w.ref, w.op, d.ticket_id, d.n FROM writes AS w
              LEFT JOIN decisions AS d ON w.kind = 'decision' AND d.id = w.ref
@@ -726,7 +729,10 @@ impl Store {
 
     /// Each (`kind`, `ref`) written after `after`: a post, a decision row,
     /// a lesson and the rest, by table name.
-    pub fn written_after(&self, after: i64) -> Result<Vec<(String, i64, String)>, StoreError> {
+    pub(crate) fn written_after(
+        &self,
+        after: i64,
+    ) -> Result<Vec<(String, i64, String)>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT kind, ref, op FROM writes WHERE seq > ?1 ORDER BY seq")?;
@@ -738,7 +744,11 @@ impl Store {
     /// The decisions recorded after `after` that correct session
     /// `session`'s own: a decision post that replaces one of its posts or
     /// replies to one, written by any other session or writer.
-    pub fn corrections(&self, session: i64, after: i64) -> Result<Vec<Correction>, StoreError> {
+    pub(crate) fn corrections(
+        &self,
+        session: i64,
+        after: i64,
+    ) -> Result<Vec<Correction>, StoreError> {
         // `own`: the posts the session's activations wrote.
         let mut statement = self.conn.prepare(
             "WITH own AS (SELECT p.id FROM posts AS p

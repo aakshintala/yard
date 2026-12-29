@@ -51,10 +51,11 @@ fn ticket_of(rig: &Rig, title: &str, repo: &str, kind: TicketKind) -> TicketId {
 fn works(rig: &Rig, id: TicketId) -> (std::sync::mpsc::Receiver<()>, Sender<()>) {
     let (at_work, seen) = channel();
     let (end, ended) = channel::<()>();
+    let config = rig.config.clone();
     rig.work(id, move |store, shared| {
-        take_lane_back(store, shared, id).unwrap();
+        take_lane_back(store, &config, shared, id).unwrap();
         // A second call does nothing.
-        take_lane_back(store, shared, id).unwrap();
+        take_lane_back(store, &config, shared, id).unwrap();
         at_work.send(()).unwrap();
         let _ = ended.recv();
     });
@@ -79,6 +80,54 @@ fn a_full_host_starts_a_ticket_when_one_of_its_own_waits_on_checks() {
     rig.dispatcher.settle();
     assert_eq!(lanes(&rig), (vec![filler, next], vec![id]));
     assert!(rig.store.is_claimed(id).unwrap());
+}
+
+#[test]
+fn an_urgent_slot_waiter_waits_for_a_ci_pass_to_settle() {
+    let mut rig = rig("ci-before-slot-waiter", 2, Some(1));
+    let host = rig.config.service.host.clone();
+    rig.store
+        .set_caps(
+            &host,
+            crate::store::Caps {
+                lanes: 1,
+                builds: 2,
+            },
+        )
+        .unwrap();
+    let ci_ticket = ticket(&rig.store, "checks", &[]).id;
+    rig.script(ci_ticket, vec![ci()]);
+    rig.tick();
+    assert_eq!(lanes(&rig).1, vec![ci_ticket]);
+    rig.shared.lock().running.insert(ci_ticket);
+    let urgent = ticket(&rig.store, "urgent slot waiter", &[]).id;
+    rig.store
+        .set_priority(
+            urgent,
+            crate::types::Priority::Urgent,
+            "owner",
+            Some("needed"),
+        )
+        .unwrap();
+    rig.store
+        .append_event(urgent, PLACED, &json!({"host": host}))
+        .unwrap();
+    let who = holder(&host);
+    let lease = Duration::from_secs(3600);
+    rig.store.claim(urgent, &who, lease).unwrap();
+    rig.store.record_slot_wait(urgent, "job", "full").unwrap();
+    rig.store
+        .begin_slot_wait(crate::store::Held {
+            ticket: urgent,
+            holder: &who,
+            lease,
+        })
+        .unwrap();
+    rig.tick();
+    assert!(!rig.shared.lock().running.contains(&urgent));
+    assert!(rig.store.open_wait(urgent).unwrap().is_some());
+    assert!(rig.shared.slots(&host).kept().is_none());
+    rig.shared.lock().running.remove(&ci_ticket);
 }
 
 /// `ci_released = 0`: a ticket waiting on checks keeps its lane, and none
@@ -237,10 +286,11 @@ fn new_work_waits_for_a_pass_of_a_ticket_without_a_lane_to_return() {
 
         rig.advance(RETRY);
         let (go, gone) = channel::<()>();
+        let config = rig.config.clone();
         rig.work(id, move |store, shared| {
             let _ = gone.recv();
             if goes_on {
-                take_lane_back(store, shared, id).unwrap();
+                take_lane_back(store, &config, shared, id).unwrap();
             }
         });
         let started = rig.dispatcher.tick().unwrap();

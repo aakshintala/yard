@@ -18,47 +18,47 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// A `session_runs` row.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct SessionRun {
-    pub id: i64,
+pub(crate) struct SessionRun {
+    pub(crate) id: i64,
     /// The job's key.
-    pub job: String,
-    pub session_id: Option<String>,
-    pub ticket: Option<TicketId>,
+    pub(crate) job: String,
+    pub(crate) session_id: Option<String>,
+    pub(crate) ticket: Option<TicketId>,
     /// The role, for an activation.
-    pub role: Option<String>,
-    pub kind: String,
+    pub(crate) role: Option<String>,
+    pub(crate) kind: String,
     /// `author` or `review`, for a ticket's job.
-    pub side: Option<String>,
-    pub outside: bool,
-    pub harness: Option<String>,
-    pub model: Option<String>,
-    pub started_at: Timestamp,
-    pub ended_at: Option<Timestamp>,
+    pub(crate) side: Option<String>,
+    pub(crate) outside: bool,
+    pub(crate) harness: Option<String>,
+    pub(crate) model: Option<String>,
+    pub(crate) started_at: Timestamp,
+    pub(crate) ended_at: Option<Timestamp>,
     /// How many secrets were removed from its events.
-    pub removed: i64,
+    pub(crate) removed: i64,
     /// How many events were stored: the number the next one gets.
-    pub events: i64,
+    pub(crate) events: i64,
     /// When its events were deleted by age; the row stays.
-    pub pruned_at: Option<Timestamp>,
+    pub(crate) pruned_at: Option<Timestamp>,
     /// The host its job ran on; none for an activation or an unplaced helper.
-    pub host: Option<String>,
+    pub(crate) host: Option<String>,
     /// What its job cost, estimated or not; none until the job gave one, and
     /// for an activation.
-    pub cost_usd: Option<f64>,
+    pub(crate) cost_usd: Option<f64>,
     /// How its job ended: `done`, `failed` or `stopped`; none while the job
     /// runs, and for an activation.
-    pub outcome: Option<String>,
+    pub(crate) outcome: Option<String>,
 }
 
 /// A `session_events` row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct SessionEvent {
-    pub run: i64,
-    pub n: i64,
-    pub at: Timestamp,
-    pub kind: String,
-    pub text: String,
-    pub meta: Value,
+pub(crate) struct SessionEvent {
+    pub(crate) run: i64,
+    pub(crate) n: i64,
+    pub(crate) at: Timestamp,
+    pub(crate) kind: String,
+    pub(crate) text: String,
+    pub(crate) meta: Value,
 }
 
 pub(super) const RUN_COLUMNS: &str = "id, job, session_id, ticket, role, kind, side, outside, harness, model, \
@@ -288,8 +288,31 @@ impl Store {
             .ok_or(StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows))
     }
 
+    /// Whether a session run (a row of `session_runs`) has this id, whether or
+    /// not the reader may see it. `yard session show` falls back to a job's
+    /// log only when no session run has the number.
+    pub(crate) fn session_run_exists(&self, id: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_runs WHERE id = ?1)",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The key and kind (`build`, `check`, ...) of the job numbered `id`, if
+    /// a job has that number. `yard session show` and `yard job log` name a
+    /// job by its number.
+    pub(crate) fn job_key_kind(&self, id: i64) -> Result<Option<(String, String)>, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT key, kind FROM jobs WHERE id = ?1", [id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?)
+    }
+
     /// The run of the job keyed `job`, if any of its events was stored.
-    pub fn session_run(&self, job: &str) -> Result<Option<SessionRun>, StoreError> {
+    pub(crate) fn session_run(&self, job: &str) -> Result<Option<SessionRun>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -303,7 +326,7 @@ impl Store {
     /// When the last stored event of the job keyed `job`'s session log was
     /// written, by the event's own time; none while none is stored. The
     /// watch reads it as a remote job's activity (pipeline.md, "The watch").
-    pub fn session_last_at(&self, job: &str) -> Result<Option<Timestamp>, StoreError> {
+    pub(crate) fn session_last_at(&self, job: &str) -> Result<Option<Timestamp>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -320,7 +343,7 @@ impl Store {
 
     /// The host a job ran on, including a slot helper's placed host; none
     /// for an unplaced helper, activation, or unknown key.
-    pub fn job_host(&self, job: &str) -> Result<Option<String>, StoreError> {
+    pub(crate) fn job_host(&self, job: &str) -> Result<Option<String>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -334,7 +357,7 @@ impl Store {
     }
 
     /// Whether `job` is the key of a helper job's row.
-    pub fn job_is_helper(&self, job: &str) -> Result<bool, StoreError> {
+    pub(crate) fn job_is_helper(&self, job: &str) -> Result<bool, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -348,7 +371,7 @@ impl Store {
 
     /// Whether the job keyed `job` is of a closed ticket, merged or not. A
     /// parked ticket is open, and a key that names no ticket is not closed.
-    pub fn job_ticket_closed(&self, job: &str) -> Result<bool, StoreError> {
+    pub(crate) fn job_ticket_closed(&self, job: &str) -> Result<bool, StoreError> {
         let id =
             crate::worker::key_ticket(job).and_then(|t| t.strip_prefix("t-")?.parse::<i64>().ok());
         let Some(id) = id else {
@@ -364,14 +387,15 @@ impl Store {
     }
 
     /// The number the next event of the job keyed `job` gets: 0 before any.
-    pub fn log_next(&self, job: &str) -> Result<u64, StoreError> {
+    pub(crate) fn log_next(&self, job: &str) -> Result<u64, StoreError> {
         Ok(self
             .session_run(job)?
             .map_or(0, |run| u64::try_from(run.events).unwrap_or(0)))
     }
 
     /// The events of run `run`, in order.
-    pub fn session_events(&self, run: i64) -> Result<Vec<SessionEvent>, StoreError> {
+    #[cfg(test)]
+    pub(crate) fn session_events(&self, run: i64) -> Result<Vec<SessionEvent>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT run, n, at, kind, text, meta FROM session_events WHERE run = ?1 ORDER BY n",
         )?;
@@ -394,7 +418,8 @@ impl Store {
     /// The run and number of each event whose text matches the full-text
     /// query `words`, newest first; with `results`, a tool's result is
     /// searched too.
-    pub fn search_session_events(
+    #[cfg(test)]
+    pub(crate) fn search_session_events(
         &self,
         words: &str,
         results: bool,
@@ -422,7 +447,7 @@ impl Store {
     /// follows it. Returns how many runs lost their events.
     ///
     /// [`KEEP_AFTER_CLOSE_DAYS`]: crate::session_log::KEEP_AFTER_CLOSE_DAYS
-    pub fn prune_session_log(&self, keep_days: u64) -> Result<usize, StoreError> {
+    pub(crate) fn prune_session_log(&self, keep_days: u64) -> Result<usize, StoreError> {
         let now = self.now().0;
         let days = |n: u64| i64::try_from(n).unwrap_or(i64::MAX / DAY_MS) * DAY_MS;
         let before = now.saturating_sub(days(keep_days));

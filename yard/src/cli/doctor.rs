@@ -31,11 +31,11 @@ use crate::ports::job_runner::live::{
 
 /// One thing checked and what is wrong with it, if anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Check {
+pub(crate) struct Check {
     pub name: String,
-    pub problem: Option<String>,
+    pub(crate) problem: Option<String>,
     /// What a check that passed could not see for itself.
-    pub note: Option<String>,
+    pub(crate) note: Option<String>,
 }
 
 impl Check {
@@ -73,7 +73,7 @@ fn job_api_check(config: &Config) -> Check {
 /// The brief files `prepare` reads: one per model job kind, the merge
 /// repair brief, the sections the runner and the conductor add, and the
 /// activation and stand-up files `yard activation brief` reads.
-pub fn brief_files() -> Vec<String> {
+pub(crate) fn brief_files() -> Vec<String> {
     let kinds = [
         JobKind::Diagnose,
         JobKind::Plan,
@@ -86,6 +86,7 @@ pub fn brief_files() -> Vec<String> {
         JobKind::Verify,
     ];
     let mut files: Vec<String> = kinds.iter().map(|kind| format!("{kind}.md")).collect();
+    files.extend(crate::briefs::METHOD_FILES.map(String::from));
     files.extend(
         [
             MERGE_BRIEF,
@@ -104,12 +105,17 @@ pub fn brief_files() -> Vec<String> {
             crate::conductor::EXISTING_WORK_BRIEF,
             crate::conductor::SLOT_KEPT_BRIEF,
             crate::conductor::FIX_CI_BRIEF,
+            crate::conductor::RERUN_FIRST_BRIEF,
             crate::brief::PREAMBLE_FILE,
             crate::briefs::CARDS_FILE,
+            "pages.md",
             "guides.md",
             crate::briefs::ROLE_NAMES_FILE,
             crate::briefs::CHEAPER_RUN_FILE,
             crate::briefs::HAND_OVER_MESSAGE_FILE,
+            crate::briefs::PICKED_RUN_FILE,
+            crate::briefs::REPICK_MESSAGE_FILE,
+            crate::briefs::REPICKED_FILE,
             crate::briefs::HANDED_UP_FILE,
             crate::briefs::HANDED_UP_WHY_FILE,
             crate::briefs::HANDED_UP_MESSAGES_FILE,
@@ -130,7 +136,7 @@ pub fn brief_files() -> Vec<String> {
 
 /// The checks `yardd` will not start without: every directory it writes
 /// is writable by this process, and every brief is readable.
-pub fn start_checks(config: &Config) -> Vec<Check> {
+pub(crate) fn start_checks(config: &Config) -> Vec<Check> {
     let parent = |path: &Path| path.parent().unwrap_or(Path::new("/")).to_path_buf();
     let dirs: [(&str, PathBuf); 7] = [
         ("database", parent(&config.database)),
@@ -229,6 +235,12 @@ fn clear_below_check(
         .map_or(crate::gauges::LANES_DISK_MIN_FREE_GB, |disk| {
             disk.min_free_gb
         });
+    clear_below_against(name, clear_below_gb, floor)
+}
+
+/// The note when `clear_below_gb` is under the lanes disk's `floor`: it
+/// clears at the floor instead, so the lower value has no effect.
+fn clear_below_against(name: String, clear_below_gb: u64, floor: u64) -> Check {
     let note = (clear_below_gb < floor).then(|| {
         format!(
             "clear_below_gb of {clear_below_gb} GB is below the lanes disk's {floor} GB floor, \
@@ -242,27 +254,84 @@ fn clear_below_check(
     }
 }
 
-/// [`clear_below_check`] for each host that runs in process, from its
-/// `[hosts.<name>]`. A worker's host takes its values from `worker.toml`,
-/// which `yard doctor --worker` reads ([`worker_checks`]).
-fn clear_below_checks(config: &Config) -> Vec<Check> {
+/// The check of a worker's host, from the reading yardd holds of it in its
+/// status: the value in effect is `[hosts.<name>] clear_below_gb` when `set`,
+/// else the worker's `clear_below_gb` in that reading; the floor is the lanes
+/// disk's `min_free_gb` the worker reports, not yardd's own config, which
+/// does not read it. A reading that is missing or unreadable is not checked,
+/// and the note says why; no other floor is substituted.
+fn worker_clear_below_check(
+    name: String,
+    host: &str,
+    set: Option<u64>,
+    status: &Result<serde_json::Value, String>,
+) -> Check {
+    let not_checked = |why: String| Check {
+        name: name.clone(),
+        problem: None,
+        note: Some(format!("not checked: {why}")),
+    };
+    let status = match status {
+        Ok(status) => status,
+        Err(error) => return not_checked(format!("yardd's status is unavailable: {error}")),
+    };
+    let entry = status["hosts"]
+        .as_array()
+        .and_then(|hosts| hosts.iter().find(|entry| entry["name"] == host));
+    let Some(entry) = entry else {
+        return not_checked(format!("yardd's status names no host {host}"));
+    };
+    if entry["connected"] != true {
+        return not_checked("its worker is not connected".to_string());
+    }
+    let gauges = &entry["guards"]["gauges"];
+    if gauges.is_null() {
+        return not_checked(format!("yardd holds no reading from {host}'s worker yet"));
+    }
+    let reading = match serde_json::from_value::<crate::gauges::Gauges>(gauges.clone()) {
+        Ok(reading) => reading,
+        Err(error) => {
+            return not_checked(format!("yardd's reading of {host} is unreadable: {error}"));
+        }
+    };
+    let Some(lanes) = reading.lanes_disk() else {
+        return not_checked(format!("{host}'s reading names no lanes disk"));
+    };
+    clear_below_against(
+        name,
+        set.unwrap_or(reading.clear_below_gb),
+        lanes.min_free_gb,
+    )
+}
+
+/// [`clear_below_check`] for each host whose value is in effect here: a
+/// host that runs in process, from its `[hosts.<name>]`, and each worker's
+/// host, from its reading ([`worker_clear_below_check`]). A worker's host
+/// whose `[hosts.<name>]` sets none takes its value from the worker's
+/// reading, and `yard doctor --worker`, run on the worker, checks its
+/// `worker.toml` alone ([`worker_checks`]).
+fn clear_below_checks(config: &Config, status: &Result<serde_json::Value, String>) -> Vec<Check> {
     config
         .hosts
         .iter()
-        .filter(|(name, _)| !config.remote(name))
         .map(|(name, host)| {
-            clear_below_check(
-                format!("[hosts.{name}] clear_below_gb"),
-                &host.disks,
-                &config.worktrees,
-                host.clear_below_gb,
-            )
+            let check = format!("[hosts.{name}] clear_below_gb");
+            match config.remote(name) {
+                true => worker_clear_below_check(check, name, host.clear_below_gb, status),
+                false => clear_below_check(
+                    check,
+                    &host.disks,
+                    &config.worktrees,
+                    host.clear_below_gb
+                        .unwrap_or_else(crate::gauges::default_clear_below_gb),
+                ),
+            }
         })
         .collect()
 }
 
 /// The `clear_below_gb` check for a worker's `worker.toml`.
-pub fn worker_checks(worker: &crate::worker::WorkerConfig) -> Vec<Check> {
+pub(crate) fn worker_checks(worker: &crate::worker::WorkerConfig) -> Vec<Check> {
     vec![clear_below_check(
         format!("[worker {}] clear_below_gb", worker.host),
         &worker.disks,
@@ -274,7 +343,7 @@ pub fn worker_checks(worker: &crate::worker::WorkerConfig) -> Vec<Check> {
 /// Every check: [`start_checks`], the App key files, each repo's clone and
 /// the programs each harness and the check start, looked up on the jobs'
 /// `PATH`.
-pub fn all_checks(config: &Config) -> Vec<Check> {
+pub(crate) fn all_checks(config: &Config) -> Vec<Check> {
     let mut checks = start_checks(config);
     let status = yardd_status(config);
     let loaded = || yardd_keys(&status);
@@ -301,7 +370,7 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
     ));
     checks.push(job_api_check(config));
     checks.extend(roles::checks(config, Path::new("/etc/yard-update.json")));
-    checks.extend(clear_below_checks(config));
+    checks.extend(clear_below_checks(config, &status));
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.credential_config = config.source.clone();
     git.credential_socket = true;
@@ -427,24 +496,8 @@ fn auto_merge_name(repo: &str) -> String {
     format!("{repo} auto-merge off")
 }
 
-/// One line per repo: a repo that allows GitHub's auto-merge fails, since
-/// GitHub could merge on a `yard/review` status `yardd` did not act on, and
-/// `yard review trust-on` is refused while one does (identities.md, the
-/// amendment of 2026-12-06). A repo whose setting cannot be read says so.
-pub fn auto_merge_checks(repos: &[(String, &dyn crate::ports::github::GitHub)]) -> Vec<Check> {
-    repos
-        .iter()
-        .map(|(repo, github)| {
-            auto_merge_check(
-                repo,
-                github.allows_auto_merge(repo).map_err(|e| e.to_string()),
-            )
-        })
-        .collect()
-}
-
 /// The check line for `repo`, given what was read of its setting.
-pub fn auto_merge_check(repo: &str, read: Result<bool, String>) -> Check {
+pub(crate) fn auto_merge_check(repo: &str, read: Result<bool, String>) -> Check {
     match read {
         Ok(false) => Check::new(auto_merge_name(repo), Ok(())),
         Ok(true) => Check::new(
@@ -829,7 +882,10 @@ fn executable(program: &Path, path: &OsString) -> Result<(), String> {
 /// worker config of this host: whether its jobs can read the worker's
 /// token, and whether the worker can rotate it (identities.md, amendment
 /// 2026-12-06).
-pub fn token_checks(config: &Config, worker: Option<&crate::worker::WorkerConfig>) -> Vec<Check> {
+pub(crate) fn token_checks(
+    config: &Config,
+    worker: Option<&crate::worker::WorkerConfig>,
+) -> Vec<Check> {
     use crate::service::workers::{TokenState, token_state};
     let mut checks = Vec::new();
     // Opened only once yardd has made it, and read-only: opening it as
@@ -903,7 +959,7 @@ pub fn token_checks(config: &Config, worker: Option<&crate::worker::WorkerConfig
 /// reports, which on the box is the lane user, not the doctor's (D-1067-1).
 /// A repo whose clone tracks no `Cargo.toml` is not asked about; one whose
 /// clone cannot be read is.
-pub fn runner_cargo_checks(config: &Config, socket: &Path) -> Vec<Check> {
+pub(crate) fn runner_cargo_checks(config: &Config, socket: &Path) -> Vec<Check> {
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.timeout = Duration::from_secs(30);
     let mut repos = Vec::new();
@@ -1124,7 +1180,7 @@ fn worker_config_problem(mode: u32, uid: u32, group: &str) -> Result<(), String>
 
 /// Whether the user `uid` can create, rename and remove files in `dir`: write
 /// and search permission through the directory's owner, group or others.
-pub fn can_write_dir(dir: &Path, uid: u32) -> bool {
+pub(crate) fn can_write_dir(dir: &Path, uid: u32) -> bool {
     use std::os::unix::fs::MetadataExt;
     let Ok(meta) = fs::metadata(dir) else {
         return false;
@@ -1360,7 +1416,7 @@ fn writable(dir: &Path) -> Result<(), String> {
 }
 
 /// The checks that failed, one per line, for a start error.
-pub fn failures(checks: &[Check]) -> Option<String> {
+pub(crate) fn failures(checks: &[Check]) -> Option<String> {
     let lines: Vec<String> = checks
         .iter()
         .filter_map(|check| {
@@ -1462,6 +1518,8 @@ fn report(
     let mut checks = all_checks(&config);
     checks.extend(mode_check);
     checks.extend(token_checks(&config, worker.as_ref()));
+    let lane = worker.as_ref().map(|worker| worker.runner.as_path());
+    checks.extend(role_tools::checks(&config, lane));
     // Builds run in this host's runner, as its user: cargo is asked of it.
     if let Some(worker) = &worker {
         checks.extend(runner_cargo_checks(&config, &worker.runner));
@@ -1500,6 +1558,7 @@ fn report(
 #[cfg(test)]
 mod cargo_tests;
 mod memory;
+mod role_tools;
 mod roles;
 mod sleep;
 #[cfg(test)]

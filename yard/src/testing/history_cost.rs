@@ -80,13 +80,6 @@ macro_rules! exception {
 pub(crate) const EXCEPTIONS: &[Exception] = &[
     exception!(
         TICK,
-        ClosedTickets,
-        Steps,
-        "t-2434",
-        "`list_tickets` reads every ticket, closed too, many times a tick"
-    ),
-    exception!(
-        TICK,
         TicketEvents,
         Steps,
         "t-2435",
@@ -98,13 +91,6 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
         EventRows,
         "t-2435",
         "`Store::events` loads one ticket's whole history each tick"
-    ),
-    exception!(
-        TICK,
-        EndedJobs,
-        Steps,
-        "t-2436",
-        "five statements each scan every job"
     ),
     exception!(
         "/api/system",
@@ -175,62 +161,6 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
         EventRows,
         "t-2613",
         "refs ticket state calls tickets::read, loading full ticket events"
-    ),
-    exception!(
-        "/api/activity",
-        ClosedTickets,
-        Steps,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity",
-        ClosedTickets,
-        EventRows,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity",
-        TicketEvents,
-        Steps,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity",
-        TicketEvents,
-        EventRows,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity?all=1",
-        ClosedTickets,
-        Steps,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity?all=1",
-        ClosedTickets,
-        EventRows,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity?all=1",
-        TicketEvents,
-        Steps,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
-    ),
-    exception!(
-        "/api/activity?all=1",
-        TicketEvents,
-        EventRows,
-        "t-2614",
-        "events_since loads all names/payloads before activity filters names in Rust"
     ),
     exception!(
         "/api/rounds",
@@ -276,13 +206,6 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
     ),
     exception!(
         "/api/roles/{name}/activations",
-        TicketEvents,
-        Steps,
-        "t-2615",
-        "cost_days park-answer statistics scan unrelated unparked-event candidates"
-    ),
-    exception!(
-        "/api/roles/{name}/activations",
         EndedJobs,
         Steps,
         "t-2615",
@@ -301,219 +224,6 @@ pub(crate) const EXCEPTIONS: &[Exception] = &[
         Steps,
         "t-2616",
         "refs::of calls tickets_filed_from, joining tickets to activations"
-    ),
-    exception!(
-        "/api/status",
-        EndedJobs,
-        Steps,
-        "t-2616",
-        "jobs_without_cost/jobs_at_zero scan historical jobs"
-    ),
-    exception!(
-        "/api/sessions/{run}/events",
-        SessionEvents,
-        Steps,
-        "t-2089",
-        "show_session_run loads the whole run before applying after"
-    ),
-    exception!(
-        "/api/sessions/{run}/events",
-        SessionEvents,
-        EventRows,
-        "t-2089",
-        "show_session_run loads the whole run before applying after"
-    ),
-    exception!(
-        "/api/inbox",
-        ClosedTickets,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/inbox",
-        TicketEvents,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/inbox",
-        SessionEvents,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/inbox",
-        EndedJobs,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/direct/{role}",
-        ClosedTickets,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/direct/{role}",
-        TicketEvents,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/direct/{role}",
-        SessionEvents,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/direct/{role}",
-        EndedJobs,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/topics",
-        ClosedTickets,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/topics",
-        TicketEvents,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/topics",
-        SessionEvents,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/topics",
-        EndedJobs,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/topics?state=closed",
-        ClosedTickets,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/topics?state=closed",
-        TicketEvents,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/topics?state=closed",
-        SessionEvents,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/topics?state=closed",
-        EndedJobs,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/topics?state=any",
-        ClosedTickets,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/topics?state=any",
-        TicketEvents,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/topics?state=any",
-        SessionEvents,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/topics?state=any",
-        EndedJobs,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/topics?role=flywheel",
-        ClosedTickets,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/topics?role=flywheel",
-        TicketEvents,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/topics?role=flywheel",
-        SessionEvents,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
-    ),
-    exception!(
-        "/api/topics?role=flywheel",
-        EndedJobs,
-        Writes,
-        "t-2088",
-        "live_topics deletes live_roots on a GET; a defect, not a lookup record",
-        "live_roots"
     ),
 ];
 

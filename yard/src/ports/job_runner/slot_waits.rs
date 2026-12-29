@@ -20,26 +20,26 @@ use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The directory of a job's wait records, in its job directory.
-pub const DIR: &str = "slot-waits";
+pub(crate) const DIR: &str = "slot-waits";
 
 /// The environment name that gives a job's `yard slot run` that directory.
-pub const ENV: &str = "YARD_SLOT_WAITS";
+pub(crate) const ENV: &str = "YARD_SLOT_WAITS";
 
 /// The environment name that tells a `yard slot-guard` the descriptor of the
 /// wait [`Wait::hand_over`] gave it.
-pub const HANDED: &str = "YARD_SLOT_WAIT_FD";
+pub(crate) const HANDED: &str = "YARD_SLOT_WAIT_FD";
 
 /// How often an open wait's modification time is moved on.
 const BEAT: Duration = Duration::from_secs(1);
 
 /// How long a job may run that has waited `waited` for slots: its `limit`
 /// and the wait, at most twice the limit (D-2137-1).
-pub fn allowed(limit: Duration, waited: Duration) -> Duration {
+pub(crate) fn allowed(limit: Duration, waited: Duration) -> Duration {
     limit.saturating_add(waited.min(limit))
 }
 
 /// An open wait, over when dropped.
-pub struct Wait {
+pub(crate) struct Wait {
     beat: Option<(mpsc::Sender<()>, JoinHandle<()>)>,
     file: File,
     /// Another process holds the wait now: it is not this one's to end.
@@ -50,7 +50,7 @@ impl Wait {
     /// Start recording a wait under `dir`, the directory [`ENV`] names. With
     /// no name there is nothing to record; a record that cannot be made is
     /// said and left, and the wait then counts toward the job's timeout.
-    pub fn start(dir: Option<&Path>) -> Option<Wait> {
+    pub(crate) fn start(dir: Option<&Path>) -> Option<Wait> {
         match Wait::open(dir?) {
             Ok(wait) => Some(wait),
             Err(error) => {
@@ -105,7 +105,7 @@ impl Wait {
     /// record's lock from its start, so the wait has no gap while it gets
     /// going. It takes it up with [`Wait::adopt`]; once it has started, call
     /// [`Wait::handed`].
-    pub fn hand_over(&self, command: &mut Command) -> io::Result<()> {
+    pub(crate) fn hand_over(&self, command: &mut Command) -> io::Result<()> {
         // Above the standard streams and the guard's liveness pipe.
         // SAFETY: fcntl duplicates a descriptor this file holds open.
         let fd = unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
@@ -128,7 +128,7 @@ impl Wait {
     }
 
     /// Leave the wait to the process it was handed to: no end is written.
-    pub fn handed(mut self) {
+    pub(crate) fn handed(mut self) {
         self.handed = true;
     }
 
@@ -138,7 +138,7 @@ impl Wait {
     /// # Safety
     /// `fd` is the descriptor [`Wait::hand_over`] named, owned by nothing
     /// else in this process.
-    pub unsafe fn adopt(fd: RawFd) -> Option<Wait> {
+    pub(crate) unsafe fn adopt(fd: RawFd) -> Option<Wait> {
         // SAFETY: fcntl takes plain integers; it fails on a closed one.
         if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
             return None;
@@ -170,7 +170,7 @@ impl Drop for Wait {
 
 /// How long the waits recorded under `dir` cover, up to now: waits that
 /// overlap count once. A record that cannot be read counts for nothing.
-pub fn total(dir: &Path) -> Duration {
+pub(crate) fn total(dir: &Path) -> Duration {
     let Ok(entries) = fs::read_dir(dir) else {
         return Duration::ZERO;
     };

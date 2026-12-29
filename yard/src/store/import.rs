@@ -12,21 +12,21 @@ use super::{Store, StoreError};
 use crate::types::{IssueNumber, Priority, TicketId, Tier, Timestamp};
 
 /// The body of a gate ticket the import makes.
-pub const GATE_BODY: &str =
+pub(crate) const GATE_BODY: &str =
     "Made by the import. Close this when it is true; every ticket behind it is then free.";
 
 /// The `by` of a priority or `fixes_main` mark set from an issue's label
 /// (D-137-1). Not a role: it holds no authority and names no one.
-pub const IMPORT_BY: &str = "import";
+pub(crate) const IMPORT_BY: &str = "import";
 
 /// What an issue's labels set when its ticket is made (order.md section 5):
 /// each the label it came from, `None` when no configured label matched.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct FromLabels {
+pub(crate) struct FromLabels {
     /// A `low_labels` label: the ticket is `low`.
-    pub low: Option<String>,
+    pub(crate) low: Option<String>,
     /// A `fixes_main_labels` label: the ticket is marked `fixes_main`.
-    pub fixes_main: Option<String>,
+    pub(crate) fixes_main: Option<String>,
 }
 
 /// `label <name>`, the `why` of a priority or mark set from a label, cut on
@@ -44,51 +44,51 @@ fn label_why(label: &str) -> String {
 
 /// Text the import carries from one comment: a ruling, or the plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImportedText {
-    pub text: String,
+pub(crate) struct ImportedText {
+    pub(crate) text: String,
     /// `github:<login>`.
-    pub author: String,
-    pub url: String,
+    pub(crate) author: String,
+    pub(crate) url: String,
     /// A ruling's old id; none for the plan.
-    pub reference: Option<String>,
+    pub(crate) reference: Option<String>,
 }
 
 /// The plan comment of an imported ticket, kept as a note.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct TicketNote {
-    pub text: String,
+pub(crate) struct TicketNote {
+    pub(crate) text: String,
     /// `github:<login>`.
-    pub author: String,
+    pub(crate) author: String,
     /// The comment it came from.
-    pub url: String,
-    pub at: Timestamp,
+    pub(crate) url: String,
+    pub(crate) at: Timestamp,
 }
 
 /// One issue's ticket as the import writes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImportedTicket {
+pub(crate) struct ImportedTicket {
     /// `blocked_by` is left empty: edges are named by issue below.
-    pub new: NewTicket,
-    pub moved: Moved,
-    pub filed_by: String,
-    pub holds: Vec<Hold>,
+    pub(crate) new: NewTicket,
+    pub(crate) moved: Moved,
+    pub(crate) filed_by: String,
+    pub(crate) holds: Vec<Hold>,
     /// Issues of the repo whose tickets block this one. One with no ticket
     /// when this is written becomes an `issue` hold instead.
-    pub blocked_by: Vec<IssueNumber>,
+    pub(crate) blocked_by: Vec<IssueNumber>,
     /// Titles of the gate tickets that block this one.
-    pub gates: Vec<String>,
+    pub(crate) gates: Vec<String>,
     /// The park's taker and `seen`, with reason `imported`.
-    pub park: Option<(String, String)>,
-    pub rulings: Vec<ImportedText>,
+    pub(crate) park: Option<(String, String)>,
+    pub(crate) rulings: Vec<ImportedText>,
     /// The newest plan comment, written as a note and not as a decision.
-    pub plan: Option<ImportedText>,
+    pub(crate) plan: Option<ImportedText>,
     /// The priority and mark the issue's labels set.
-    pub from_labels: FromLabels,
+    pub(crate) from_labels: FromLabels,
 }
 
 impl Store {
     /// The ticket of the repo's issue, if one exists.
-    pub fn ticket_for_issue(
+    pub(crate) fn ticket_for_issue(
         &self,
         repo: &str,
         issue: IssueNumber,
@@ -105,7 +105,11 @@ impl Store {
     }
 
     /// The gate ticket an import made for `title` in `repo`, open or closed.
-    pub fn gate_ticket(&self, repo: &str, title: &str) -> Result<Option<TicketId>, StoreError> {
+    pub(crate) fn gate_ticket(
+        &self,
+        repo: &str,
+        title: &str,
+    ) -> Result<Option<TicketId>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -123,7 +127,7 @@ impl Store {
     /// Write one issue's ticket and all it carries in one transaction, the
     /// gate tickets it needs made first (each parked `imported` for
     /// `gate_taker`). `None`, writing nothing, when the issue has a ticket.
-    pub fn import_ticket(
+    pub(crate) fn import_ticket(
         &self,
         imported: &ImportedTicket,
         gate_taker: &str,
@@ -171,6 +175,7 @@ impl Store {
         let id = self
             .new_ticket_moved_by(Some(&imported.filed_by), &new, &imported.moved)?
             .id;
+        self.carry_host_labels(id, &imported.moved.labels)?;
         for hold in &holds {
             let (kind, issue, until) = match hold {
                 Hold::Date { until } => ("date", 0, Some(until.0)),
@@ -231,7 +236,11 @@ impl Store {
     /// its normal event with `by` [`IMPORT_BY`] and `why` naming the label
     /// (D-137-1). Labels are read once, when the ticket is made: nothing
     /// calls this on a ticket that already exists.
-    pub fn set_from_labels(&self, id: TicketId, from: &FromLabels) -> Result<(), StoreError> {
+    pub(crate) fn set_from_labels(
+        &self,
+        id: TicketId,
+        from: &FromLabels,
+    ) -> Result<(), StoreError> {
         if let Some(label) = &from.low {
             self.set_priority(id, Priority::Low, IMPORT_BY, Some(&label_why(label)))?;
         }
@@ -243,7 +252,7 @@ impl Store {
 
     /// The note the import made from the ticket's plan comment, if any. It
     /// is not a decision: no reader of decisions lists it.
-    pub fn ticket_note(&self, ticket: TicketId) -> Result<Option<TicketNote>, StoreError> {
+    pub(crate) fn ticket_note(&self, ticket: TicketId) -> Result<Option<TicketNote>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -273,7 +282,7 @@ impl Store {
 
     /// End every `issue` hold whose issue `closed` says has closed, asking
     /// once per repo and issue. Returns the tickets whose holds ended.
-    pub fn end_issue_holds<E: From<StoreError>>(
+    pub(crate) fn end_issue_holds<E: From<StoreError>>(
         &self,
         mut closed: impl FnMut(&str, IssueNumber) -> Result<bool, E>,
     ) -> Result<Vec<TicketId>, E> {

@@ -970,6 +970,31 @@ fn a_ticket_detail_gives_why_the_ticket_waits_now() {
 }
 
 #[test]
+fn a_failed_ci_run_stands_out_in_ticket_steps() {
+    let world = world("tickets-ci-failure", Duration::from_secs(5));
+    let id = ticket(&world, "example/yard", "CI failed", "", None);
+    append(
+        &world,
+        id,
+        &[Event::CiFailed {
+            commit: CommitSha("abc123".into()),
+            checks: vec!["test".into()],
+            rerun_failed: false,
+            new: vec![],
+            jobs: vec![],
+            build_failed: vec![],
+            tests: vec![],
+        }],
+    );
+
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    let (_, step) = last(&one);
+    assert_eq!(step["kind"], "wait_ci.failed");
+    assert_eq!(step["stands_out"], "failure");
+    assert_eq!(step["run"], Value::Null);
+}
+
+#[test]
 fn a_spend_stop_parks_and_a_close_with_no_merge_is_done() {
     let world = world("tickets-stops", Duration::from_secs(5));
     let stopped = ticket(&world, "example/yard", "Spent", "", None);
@@ -1437,7 +1462,7 @@ fn an_external_hold_is_listed_and_said_in_the_held_text() {
     for id in [held, parked] {
         world
             .store
-            .hold_with_external(id, &[], std::slice::from_ref(&new))
+            .hold_with_external(id, &[], std::slice::from_ref(&new), None)
             .unwrap();
     }
 

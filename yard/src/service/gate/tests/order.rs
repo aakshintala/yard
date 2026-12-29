@@ -6,6 +6,100 @@ use crate::ports::clock::fake::FakeClock;
 use crate::ports::job_runner::CheckCommand;
 use crate::types::Priority;
 
+#[test]
+fn waiting_builds_share_queue_refresh_reads() {
+    fn measure(waiters: usize) -> usize {
+        let slots = Arc::new(BuildSlots::new(1));
+        slots.reserve("holder", None);
+        slots.set_refresh(Duration::from_millis(200));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let mut threads = Vec::new();
+        for n in 0..waiters {
+            let slots = slots.clone();
+            let reads = reads.clone();
+            threads.push(std::thread::spawn(move || {
+                slots.take_refreshing_marked(
+                    &format!("waiter-{n}"),
+                    Duration::from_millis(1100),
+                    &need("small", 0, 0),
+                    &|_| {},
+                    &mut || false,
+                    &mut |_| {
+                        reads.fetch_add(1, Ordering::SeqCst);
+                        false
+                    },
+                    &mut |_| None,
+                )
+            }));
+        }
+        slots.until(|taken| taken.queued == waiters);
+        for thread in threads {
+            let _ = thread.join().unwrap();
+        }
+        reads.load(Ordering::SeqCst)
+    }
+    let one = measure(1);
+    let count = measure(8);
+    assert!(one > 0, "the single waiter did not refresh");
+    assert!(count <= 64, "eight waiters made {count} refresh reads");
+    assert!(
+        count <= 8 * (one + 2),
+        "one waiter made {one} reads, eight made {count}"
+    );
+}
+
+/// A stalled reader must not stop everyone else's refreshes.
+#[test]
+fn another_waiter_refreshes_when_a_reader_stalls() {
+    let slots = Arc::new(BuildSlots::new(1));
+    slots.reserve("holder", None);
+    slots.set_refresh(Duration::from_millis(40));
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let first_slots = slots.clone();
+    let first = std::thread::spawn(move || {
+        let mut blocked = false;
+        first_slots.take_refreshing_marked(
+            "first",
+            Duration::from_millis(800),
+            &need("small", 0, 0),
+            &|_| {},
+            &mut || false,
+            &mut |_| {
+                if !blocked {
+                    blocked = true;
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                }
+                false
+            },
+            &mut |_| None,
+        )
+    });
+    started_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let (refreshed_tx, refreshed_rx) = std::sync::mpsc::channel();
+    let second_slots = slots.clone();
+    let second = std::thread::spawn(move || {
+        second_slots.take_refreshing_marked(
+            "second",
+            Duration::from_millis(800),
+            &need("small", 0, 0),
+            &|_| {},
+            &mut || false,
+            &mut |_| {
+                let _ = refreshed_tx.send(());
+                false
+            },
+            &mut |_| None,
+        )
+    });
+    let refreshed = refreshed_rx.recv_timeout(Duration::from_secs(2));
+    release_tx.send(()).unwrap();
+    let _ = first.join().unwrap();
+    let _ = second.join().unwrap();
+    assert!(refreshed.is_ok(), "a stalled reader stopped refreshes");
+}
+
 /// `count` slots whose places are timed by a clock the test moves.
 fn timed(count: u32) -> (Arc<BuildSlots>, Arc<FakeClock>) {
     let slots = Arc::new(BuildSlots::new(count));
@@ -47,6 +141,72 @@ fn waiting(
     };
     slots.until_queued(queued);
     taking
+}
+
+/// A check discarded because main moved is stopped and another, under a new
+/// key, asks: its ticket keeps its first wait.
+#[test]
+fn a_discarded_merge_check_leaves_its_ticket_its_first_wait() {
+    let (slots, clock) = timed(1);
+    slots.reserve("occupied", None);
+    let merge = |ticket| Need {
+        first: true,
+        ticket: Some(TicketId(ticket)),
+        ..check()
+    };
+    assert!(ask(&slots, "first-1", &merge(1)).is_err());
+    clock.advance(Duration::from_secs(1));
+    assert!(ask(&slots, "later", &merge(2)).is_err());
+    slots.withdraw("first-1");
+    assert!(ask(&slots, "first-2", &merge(1)).is_err());
+    slots.withdraw("first-2");
+    assert!(ask(&slots, "first-3", &merge(1)).is_err());
+    slots.free_key("occupied");
+    assert_eq!(ask(&slots, "later", &merge(2)), QUEUED);
+    assert_eq!(ask(&slots, "first-3", &merge(1)), Ok(1));
+}
+
+/// A merge check which got its slot and was then discarded leaves its ticket
+/// its first wait too, until the ticket leaves the merge step: by a push, say,
+/// or by asking for another build.
+#[test]
+fn a_started_merge_check_leaves_its_ticket_its_first_wait_until_it_leaves() {
+    for (pushed, run_asked) in [(false, false), (true, false), (false, true)] {
+        let (slots, clock) = timed(1);
+        let ledger = Arc::new(Stops::default());
+        slots.keep_in("lane-host", ledger.clone());
+        let merge = |ticket| {
+            of(
+                ticket,
+                Need {
+                    first: true,
+                    ..check()
+                },
+            )
+        };
+        assert_eq!(ask(&slots, "first-1", &merge(1)), Ok(1));
+        clock.advance(Duration::from_secs(1));
+        assert!(ask(&slots, "later", &merge(2)).is_err());
+        slots.free_key("first-1");
+        clock.advance(Duration::from_secs(1));
+        if pushed {
+            ledger.1.fetch_add(1, Ordering::SeqCst);
+        }
+        if run_asked {
+            assert!(ask(&slots, "j.slot.1", &of(1, run())).is_err());
+            slots.withdraw("j.slot.1");
+        }
+        let got = ask(&slots, "first-2", &merge(1));
+        match pushed || run_asked {
+            true => assert_eq!(
+                got,
+                Err(HeldBack::Queued {
+                    ticket: Some(TicketId(2))
+                })
+            ),
+            false => assert_eq!(got, Ok(1)),
+        }
+    }
 }
 
 /// Urgency outranks merge checks and host marks, but not a red main's fix.
@@ -395,6 +555,25 @@ fn an_absent_merge_check_keeps_the_slot_from_an_older_build() {
 }
 
 #[test]
+fn an_ineligible_queued_merge_check_does_not_hold_a_free_slot() {
+    let slots = Arc::new(BuildSlots::new(2));
+    let limited = Need {
+        builds: Some(1),
+        ..need("limited", 0, 0)
+    };
+    slots.reserve_with("holder", None, limited.clone());
+    let merge = Need {
+        first: true,
+        ..limited
+    };
+    let waiter = waiting(&slots, "merge", merge, 1);
+    let result = ask(&slots, "other", &need("other", 0, 0));
+    slots.withdraw("merge");
+    waiter.join().unwrap().unwrap_err();
+    assert_eq!(result, Ok(2));
+}
+
+#[test]
 fn an_absent_check_the_host_does_not_fit_holds_nobody_back() {
     let slots = BuildSlots::new(2);
     let large = Need {
@@ -616,10 +795,10 @@ fn an_absent_check_loses_a_rank_its_ticket_no_longer_has() {
     }
 }
 
-/// A ledger that answers only with each ticket's count of parks, unparks and
-/// closes.
+/// A ledger that answers only with ticket 1's count of parks, unparks and
+/// closes, and of the times it left the merge step.
 #[derive(Default)]
-struct Stops(std::sync::atomic::AtomicI64);
+struct Stops(std::sync::atomic::AtomicI64, std::sync::atomic::AtomicI64);
 impl HoldLedger for Stops {
     fn kept(&self, _: &crate::store::SlotHold) -> Result<(), String> {
         Ok(())
@@ -630,6 +809,9 @@ impl HoldLedger for Stops {
     fn dropped(&self, _: &str) {}
     fn stops(&self, ticket: TicketId) -> Option<i64> {
         (ticket == TicketId(1)).then(|| self.0.load(Ordering::SeqCst))
+    }
+    fn left_merge(&self, ticket: TicketId) -> Option<i64> {
+        (ticket == TicketId(1)).then(|| self.1.load(Ordering::SeqCst))
     }
 }
 
@@ -1013,4 +1195,41 @@ fn a_waiting_fix_or_merge_check_takes_a_kept_slot() {
         assert_eq!(slots.kept(), Some((ahead, None)));
         assert_eq!(gate.keep_slot(host, &build), Some(false));
     }
+}
+
+/// A check that ended gives its build slot back with no pass reading it, so
+/// an earlier ticket's check starts; the ended check's result is still read
+/// (t-2753).
+#[test]
+fn an_ended_unread_check_frees_its_build_slot() {
+    let jobs = Held::default();
+    let slots = BuildSlots::new(1);
+    let (store, _) = store();
+    let earlier = ticket(&store, "earlier", &[]).id;
+    let later = ticket(&store, "later", &[]).id;
+    for id in [earlier, later] {
+        store.claim(id, HOLDER, LEASE).unwrap();
+    }
+    let gate = gate(&jobs, &slots, &store, Duration::ZERO);
+    let check = |ticket| JobSpec {
+        ticket,
+        command: Some(CheckCommand::new("true")),
+        ..spec(JobKind::Check)
+    };
+    let unread = gate.start("later.check", &check(later)).unwrap();
+    let free = || {
+        slots
+            .free_ended_check(&jobs, "later.check", &unread)
+            .unwrap()
+    };
+
+    free();
+    assert!(slots.holds_build("later.check"), "it still runs");
+    assert!(gate.start("earlier.check", &check(earlier)).is_err());
+
+    jobs.end("later.check");
+    free();
+    gate.start("earlier.check", &check(earlier)).unwrap();
+    assert_eq!(gate.wait(&unread).unwrap(), JobState::Succeeded);
+    assert!(slots.holds_build("earlier.check"));
 }

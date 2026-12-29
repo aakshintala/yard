@@ -133,11 +133,22 @@ fn gated_parts_follow_their_paths() {
     );
     assert!(chosen(&["yard/src/types.rs"]).contains(&"app-live".to_string()));
     assert_eq!(
+        chosen(&["yard/src/values/ids.rs"]),
+        ["app-live", "lib base_branch::", "lib values::"]
+    );
+    assert_eq!(
         chosen(&["yard/console/enrol.js"]),
         ["console", "lib service::", "test console_contract"]
     );
     assert_eq!(chosen(&["yard/docs/design/console-api.md"]), ["console"]);
     assert_eq!(chosen(&["yard/eval/measure.py"]), ["eval"]);
+    for path in [
+        "yard/deploy/yard-update.py",
+        "yard/deploy/setup/test_yard_setup.py",
+        "yard/deploy/INSTALL.md",
+    ] {
+        assert_eq!(chosen(&[path]), ["deploy"], "{path}");
+    }
     assert_eq!(chosen(&["app/src/main.rs"]), ["app"]);
     assert_eq!(
         chosen(&["yard/scripts/merge-check.sh"]),
@@ -154,6 +165,75 @@ fn would_run(paths: &[&str]) -> String {
     let mut args = vec!["--dry-run"];
     args.extend(paths);
     run("local-check.sh", &args, &[])
+}
+
+#[test]
+fn macos_clippy_follows_target_os_changes_on_linux() {
+    let part = "would run clippy-macos:";
+    let check = |path: &str, env: &[(&str, &str)]| run("local-check.sh", &["--dry-run", path], env);
+    assert!(check("yard/src/cpu_time.rs", &[("LOCAL_CHECK_OS", "Linux")]).contains(part));
+    for path in [
+        "yard/src/conductor/drive/checks.rs",
+        "yard/docs/design/pipeline.md",
+    ] {
+        assert!(!check(path, &[("LOCAL_CHECK_OS", "Linux")]).contains(part));
+    }
+    assert!(
+        check(
+            "README.md",
+            &[("LOCAL_CHECK_OS", "Linux"), ("CHECK_SCOPE", "all")]
+        )
+        .contains(part)
+    );
+    assert!(
+        !check(
+            "yard/src/cpu_time.rs",
+            &[("LOCAL_CHECK_OS", "Darwin"), ("CHECK_SCOPE", "all")]
+        )
+        .contains(part)
+    );
+}
+
+#[test]
+fn macos_clippy_sees_removed_deleted_and_untracked_files() {
+    let dir = hermetic::TempDir::new("check-select", "macos-diff");
+    let root = dir.path();
+    let scripts = root.join("yard/scripts");
+    std::fs::create_dir_all(scripts.join("quarantine/yard")).unwrap();
+    std::fs::create_dir_all(scripts.join("quarantine/app")).unwrap();
+    for script in ["local-check.sh", "check-select.sh", "quarantine-skips.sh"] {
+        std::fs::copy(
+            Path::new(CRATE).join("scripts").join(script),
+            scripts.join(script),
+        )
+        .unwrap();
+    }
+    git(root, &["init", "-q"]);
+    let file = root.join("yard/old.rs");
+    std::fs::write(&file, "#[cfg(target_os = \"linux\")]\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "base"]);
+    let check = || {
+        let output = hermetic::command("bash")
+            .arg(scripts.join("local-check.sh"))
+            .arg("--dry-run")
+            .env("CHECK_BASE", "HEAD")
+            .env("LOCAL_CHECK_OS", "Linux")
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("would run clippy-macos:")
+    };
+    std::fs::write(&file, "// removed cfg\n").unwrap();
+    assert!(check());
+    std::fs::remove_file(&file).unwrap();
+    assert!(check());
+    std::fs::write(&file, "#[cfg(target_os = \"linux\")]\n").unwrap();
+    std::fs::write(root.join("yard/new.rs"), "#[cfg(target_os = \"linux\")]\n").unwrap();
+    assert!(check());
 }
 
 #[test]
@@ -186,6 +266,7 @@ fn the_check_always_runs_the_scans_clippy_and_the_test_build() {
         "would run tests:",
         "console",
         "eval",
+        "deploy",
         "app",
     ] {
         assert!(
@@ -222,6 +303,13 @@ fn the_check_runs_the_gated_parts_their_paths_choose() {
         text.contains("would run eval: (cd yard && python3 -m unittest discover -s eval)"),
         "{text}"
     );
+    let text = would_run(&["yard/deploy/setup/yard-setup"]);
+    for command in [
+        "would run deploy: (cd yard && python3 -m unittest discover -s deploy)",
+        "would run deploy-setup: (cd yard && python3 -m unittest discover -s deploy/setup)",
+    ] {
+        assert!(text.contains(command), "{text}");
+    }
     let text = would_run(&["Makefile"]);
     assert!(text.contains("local-check: chose all"), "{text}");
     assert!(
@@ -434,6 +522,17 @@ fn lane_check(
     std::fs::create_dir_all(root.join("yard/console")).unwrap();
     std::fs::create_dir_all(root.join("app")).unwrap();
     std::fs::create_dir_all(root.join("bin")).unwrap();
+    for (folder, fail) in [
+        ("deploy", name == "deploy-fail"),
+        ("deploy/setup", name == "setup-fail"),
+    ] {
+        let dir = root.join("yard").join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("test_sample.py"),
+            format!("import unittest\nclass Sample(unittest.TestCase):\n def test_result(self): self.assertTrue({})\n", if fail { "False" } else { "True" }),
+        ).unwrap();
+    }
     for (ws, entries) in [("yard", yard_entries), ("app", app_entries)] {
         let dir = scripts.join("quarantine").join(ws);
         std::fs::create_dir_all(&dir).unwrap();
@@ -476,6 +575,20 @@ fn lane_check(
         String::from_utf8_lossy(&output.stderr)
     );
     (text, output.status.success())
+}
+
+/// A deploy test failure must stop the lane instead of allowing a broken script through.
+#[test]
+fn a_failing_deploy_test_fails_the_lane_check() {
+    for (name, part) in [("deploy-fail", "deploy"), ("setup-fail", "deploy-setup")] {
+        let (text, ok) = lane_check(name, &["yard/deploy/change.py"], &[], &[], &[]);
+        assert!(!ok, "{text}");
+        assert!(
+            text.contains(&format!("local-check: {part} failed")),
+            "{text}"
+        );
+        assert!(text.contains("local-check: total failed"), "{text}");
+    }
 }
 
 /// A branch that deletes or renames a quarantined test leaves its entry

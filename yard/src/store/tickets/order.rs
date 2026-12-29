@@ -35,7 +35,7 @@ pub struct Effective {
     /// When `urgent` was set: the earliest of the ticket's own time and
     /// every inherited one, so a blocker never sorts after the ticket it
     /// blocks. `None` unless `level` is `urgent`.
-    pub urgent_at: Option<Timestamp>,
+    pub(crate) urgent_at: Option<Timestamp>,
     /// The ticket whose level or time is the one in effect, when that is
     /// not the ticket's own.
     pub from: Option<TicketId>,
@@ -43,7 +43,7 @@ pub struct Effective {
     /// effect: the ticket is marked and its repo's main is red. Such a
     /// ticket sorts ahead of every other urgent one (`docs/design/order.md`,
     /// section 4). `None` otherwise.
-    pub fixes_main_at: Option<Timestamp>,
+    pub(crate) fixes_main_at: Option<Timestamp>,
 }
 
 impl Store {
@@ -177,7 +177,7 @@ impl Store {
     /// `milestones`, of its own milestone and that of every open ticket it
     /// blocks, through any number of edges. A ticket with no milestone in
     /// that set is absent.
-    pub fn effective_milestones(&self) -> Result<BTreeMap<TicketId, usize>, StoreError> {
+    pub(crate) fn effective_milestones(&self) -> Result<BTreeMap<TicketId, usize>, StoreError> {
         let milestones = self.milestone_order()?;
         let mut own: BTreeMap<TicketId, Option<usize>> = BTreeMap::new();
         {
@@ -225,17 +225,93 @@ impl Store {
         Ok(effective)
     }
 
-    /// A ticket's [`Effective`] priority. A closed ticket has its own level.
+    /// A ticket's [`Effective`] priority. Only its open dependents can affect
+    /// it; unrelated open tickets need not be read on a build-slot ask.
     pub fn effective_priority(&self, id: TicketId) -> Result<Effective, StoreError> {
-        if let Some(effective) = self.effective_priorities()?.remove(&id) {
-            return Ok(effective);
-        }
-        let ticket = self.ticket(id)?;
-        Ok(Effective {
-            level: ticket.priority,
-            urgent_at: ticket.priority_at,
-            from: None,
-            fixes_main_at: None,
+        self.reading(|| {
+            let ticket = self.ticket(id)?;
+            if ticket.state != TicketState::Open {
+                return Ok(Effective {
+                    level: ticket.priority,
+                    urgent_at: ticket.priority_at,
+                    from: None,
+                    fixes_main_at: None,
+                });
+            }
+            let mut statement = self.conn.prepare(
+                "WITH RECURSIVE dependents(id) AS (
+                   SELECT ?1
+                   UNION
+                   SELECT d.ticket_id FROM dependents p
+                   CROSS JOIN deps d ON d.blocked_by = p.id
+                   CROSS JOIN tickets t ON t.id = d.ticket_id AND t.state = ?2
+                 )
+                 SELECT t.id, t.priority, t.priority_at, t.repo, t.fixes_main_at
+                 FROM dependents d CROSS JOIN tickets t ON t.id = d.id",
+            )?;
+            let rows = statement
+                .query_map(params![id.0, text(&TicketState::Open)?], |row| {
+                    Ok((
+                        TicketId(row.get(0)?),
+                        parsed::<Priority>(row, 1)?,
+                        row.get::<_, Option<i64>>(2)?.map(Timestamp),
+                        row.get::<_, String>(3)?,
+                        row.get::<_, Option<i64>>(4)?.map(Timestamp),
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut red = BTreeSet::new();
+            if rows.iter().any(|row| row.4.is_some()) {
+                red = self.release_held()?;
+                for (_, _, _, repo, mark) in &rows {
+                    if mark.is_some() && !red.contains(repo) && self.red_main(repo)? {
+                        red.insert(repo.clone());
+                    }
+                }
+            }
+            let mut own = None;
+            let mut best = None;
+            for (other, level, at, repo, mark) in rows {
+                let at = at.filter(|_| level == Priority::Urgent);
+                let fixing = mark.filter(|_| red.contains(&repo));
+                let (level, at) = match fixing {
+                    Some(mark) => (Priority::Urgent, Some(at.map_or(mark, |at| at.min(mark)))),
+                    None => (level, at),
+                };
+                if other == id {
+                    own = Some((level, at, fixing));
+                } else {
+                    let key = (level, at.map_or(i64::MAX, |at| at.0), other);
+                    if best.as_ref().is_none_or(|(previous, _)| key < *previous) {
+                        best = Some((key, at));
+                    }
+                }
+            }
+            let (level, at, fixing) = own.ok_or(StoreError::NoTicket(id))?;
+            match best {
+                Some(((other_level, _, other), other_at)) if other_level < level => Ok(Effective {
+                    level: other_level,
+                    urgent_at: other_at,
+                    from: Some(other),
+                    fixes_main_at: None,
+                }),
+                Some(((Priority::Urgent, _, other), Some(other_at)))
+                    if level == Priority::Urgent && at.is_none_or(|at| other_at < at) =>
+                {
+                    Ok(Effective {
+                        level,
+                        urgent_at: Some(other_at),
+                        from: Some(other),
+                        fixes_main_at: fixing,
+                    })
+                }
+                _ => Ok(Effective {
+                    level,
+                    urgent_at: at,
+                    from: None,
+                    fixes_main_at: fixing,
+                }),
+            }
         })
     }
 
@@ -253,7 +329,7 @@ impl Store {
 
     /// Every ticket that waits on `id`, open or closed: the open ones first,
     /// then by id.
-    pub fn blocks(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
+    pub(crate) fn blocks(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
         self.edges(
             "SELECT deps.ticket_id FROM deps
              JOIN tickets other ON other.id = deps.ticket_id
@@ -274,7 +350,7 @@ impl Store {
     }
 
     /// The open tickets that block `id`, lowest id first.
-    pub fn open_blockers(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
+    pub(crate) fn open_blockers(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT deps.blocked_by FROM deps
              JOIN tickets blocker ON blocker.id = deps.blocked_by

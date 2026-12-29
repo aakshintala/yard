@@ -106,6 +106,12 @@ impl JobRunner for Held {
         self.changed.notify_all();
         Ok(JobState::Succeeded)
     }
+    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        if timeout.is_zero() && !self.ended.lock().unwrap().contains(&job.0) {
+            return Ok(None);
+        }
+        self.wait(job).map(Some)
+    }
     fn result(&self, _: &JobHandle) -> Result<JobResult, PortError> {
         Ok(JobResult {
             log: String::new(),
@@ -199,6 +205,35 @@ fn run(
             gate.wait(&handle).unwrap();
         })
     })
+}
+
+#[test]
+fn a_job_end_waits_for_the_stop_record_before_reading_it() {
+    let starts = Starts::default();
+    let id = crate::types::TicketId(1);
+    let stop = starts.stop(id);
+    let returned = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let jobs = Held::default();
+            let slots = BuildSlots::new(1);
+            let (store, _) = store();
+            let mut gate = gate(&jobs, &slots, &store, FOREVER);
+            gate.starts = &starts;
+            gate.await_stop(id);
+            returned.store(true, Ordering::SeqCst);
+            starts.wake();
+        });
+        starts.until_a_start_waits(id, || returned.load(Ordering::SeqCst));
+        let premature = returned.load(Ordering::SeqCst);
+        drop(stop);
+        reader.join().unwrap();
+        assert!(
+            !premature,
+            "job end read the stop record before Stop returned"
+        );
+        assert!(returned.load(Ordering::SeqCst));
+    });
 }
 
 #[test]
@@ -1231,6 +1266,136 @@ fn a_host_past_a_guard_starts_no_build_and_notes_the_ticket() {
 mod jobs;
 mod order;
 mod test_slots;
+
+/// A global pause lets a running build finish but holds its next job, even
+/// when the repo is paused too; resuming each pause releases only its hold.
+#[test]
+fn a_global_pause_between_two_jobs_holds_the_second_until_resume() {
+    let jobs = Held::default();
+    let slots = BuildSlots::new(9);
+    let (store, _) = store();
+    let ticket = ticket(&store, "t", &[]).id;
+    store.claim(ticket, HOLDER, LEASE).unwrap();
+    let repo_paused = std::cell::Cell::new(true);
+    let ask = || repo_paused.get().then(|| "acme/widgets".to_string());
+    let gated = Gated {
+        paused: &ask,
+        ..gate(&jobs, &slots, &store, FOREVER)
+    };
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    repo_paused.set(false);
+    let build = store.new_job(run, ticket, JobKind::Build).unwrap();
+    gated
+        .start(
+            &build.key,
+            &JobSpec {
+                ticket,
+                ..spec(JobKind::Build)
+            },
+        )
+        .unwrap();
+    let check = store.new_job(run, ticket, JobKind::Check).unwrap();
+    let second = JobSpec {
+        ticket,
+        ..spec(JobKind::Check)
+    };
+    // A pause that arrives after the check takes its build slot must also
+    // hold the launch, and release the slot for another ticket.
+    let pause_at_start = |_: &mut JobSpec| {
+        store
+            .set_pause(&crate::store::Pause {
+                by: "owner".into(),
+                reason: None,
+                since: crate::types::Timestamp(0),
+            })
+            .unwrap();
+        Ok(())
+    };
+    assert!(matches!(
+        gated.start_filled(&check.key, &second, None, &pause_at_start),
+        Err(PortError::RateLimited {
+            held_by: HeldBy::Paused,
+            ..
+        })
+    ));
+    assert_eq!(jobs.running.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        slots.in_use(),
+        0,
+        "the paused check releases its build slot"
+    );
+    store.clear_pause().unwrap();
+    store
+        .set_pause(&crate::store::Pause {
+            by: "owner".into(),
+            reason: None,
+            since: crate::types::Timestamp(0),
+        })
+        .unwrap();
+    repo_paused.set(true);
+    match gated.start(&check.key, &second) {
+        Err(PortError::RateLimited {
+            held_by, message, ..
+        }) => {
+            assert_eq!(held_by, HeldBy::Paused);
+            assert!(message.contains("`yard resume`"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(jobs.running.load(Ordering::SeqCst), 1);
+    store.clear_pause().unwrap();
+    assert!(matches!(
+        gated.start(&check.key, &second),
+        Err(PortError::RateLimited {
+            held_by: HeldBy::RepoPaused(_),
+            ..
+        })
+    ));
+    repo_paused.set(false);
+    gated
+        .start(&check.key, &second)
+        .expect("resume lets the check start");
+    assert_eq!(jobs.running.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_check_queued_for_a_build_slot_does_not_start_after_pause() {
+    let dir = crate::testing::TempDir::new("gate", "pause-queued");
+    let database = dir.path().join("yard.db");
+    let clock: Arc<dyn crate::ports::clock::Clock> = Arc::new(
+        crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1_000)),
+    );
+    let store = Store::open(&database, clock.clone()).unwrap();
+    let id = ticket(&store, "queued check", &[]).id;
+    store.claim(id, HOLDER, LEASE).unwrap();
+    let jobs = Held::default();
+    let slots = BuildSlots::new(1);
+    slots.reserve("full", None);
+    std::thread::scope(|scope| {
+        let task = scope.spawn(|| {
+            let connection = Store::open(&database, clock).unwrap();
+            gate(&jobs, &slots, &connection, FOREVER).start(
+                "check",
+                &JobSpec {
+                    ticket: id,
+                    ..spec(JobKind::Check)
+                },
+            )
+        });
+        slots.until(|taken| taken.queued == 1);
+        store.pause_as_owner("pause while queued").unwrap();
+        slots.free_key("full");
+        assert!(matches!(
+            task.join().unwrap(),
+            Err(PortError::RateLimited {
+                held_by: HeldBy::Paused,
+                ..
+            })
+        ));
+    });
+    assert_eq!(jobs.running.load(Ordering::SeqCst), 0);
+    assert_eq!(slots.in_use(), 0);
+}
 
 /// A repo paused while its build runs (settings.md, "A pause for one repo"):
 /// the build finishes, its check does not launch until the resume.

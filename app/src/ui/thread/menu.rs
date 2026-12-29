@@ -21,7 +21,7 @@ const TITLE_MAX: usize = 120;
 
 /// What the ⋯ menu holds open.
 #[derive(Default)]
-pub struct ThreadMenu {
+pub(crate) struct ThreadMenu {
     /// The thread the menu is open for, its title, and where a long press opened it.
     open: Option<(u64, String, Option<[f32; 2]>)>,
     /// The iPhone's sheet for it.
@@ -49,9 +49,9 @@ pub struct ThreadMenu {
 pub(in crate::ui) struct RowThread {
     /// It is inside a Direct conversation, so the menu holds no Thread details and offers
     /// neither Rename nor Subscribe (D-1517-1).
-    pub inside: bool,
+    pub(crate) inside: bool,
     /// When the row is unread, its newest post: the menu says Mark read, which sends it.
-    pub unread: Option<u64>,
+    pub(crate) unread: Option<u64>,
 }
 
 /// Hands each read of the menu its own token, so the newest read of a thread is the one that lands.
@@ -262,6 +262,7 @@ pub(in crate::ui) fn mark_read_listed(st: &mut State, id: u64, post: Option<u64>
 
 /// A Mark unread that was not taken: the screen reads as before.
 fn stayed(st: &mut State, id: u64) {
+    crate::ui::places::unread_stayed(st, id);
     for (_, s) in &mut st.screens {
         if let Screen::Thread(t) = s
             && t.id == id
@@ -485,7 +486,7 @@ fn actions_sheet(
 }
 
 /// Whether `title` can be a thread's: not empty, one line, at most 120 bytes.
-pub fn fits(title: &str) -> bool {
+pub(crate) fn fits(title: &str) -> bool {
     let title = title.trim();
     !title.is_empty() && title.len() <= TITLE_MAX && !title.contains('\n')
 }
@@ -625,12 +626,14 @@ pub(in crate::ui) fn as_written(st: &State, id: u64, th: &mut client::Thread) {
 /// Sends `POST /api/topics/{id}/{what}` with `body`; `done` is the line shown once it lands.
 fn send(st: &mut State, id: u64, what: &'static str, body: Value, done: &'static str, after: After) {
     let Some(origin) = st.kept() else { return };
+    let version = st.last.recent_unread_version(&origin, id);
+    let from = origin.clone();
     // With no handle (a `--snap` run) nothing is sent and nothing changes.
     let _ = crate::ui::run(
         st,
         {
             let body = body.clone();
-            move |fetch| client::act(fetch, &origin, id, what, &body)
+            move |fetch| client::act(fetch, &from, id, what, &body)
         },
         move |st, answer, tx| match answer {
             Ok(_) => {
@@ -639,11 +642,16 @@ fn send(st: &mut State, id: u64, what: &'static str, body: Value, done: &'static
                     After::Title(title) => retitle(st, id, title),
                     After::Follow(on) => set_followed(st, id, *on),
                     After::Unread => {
+                        crate::ui::recent::written(st, &origin, id, None);
+                        crate::ui::places::forget_unread(st, id);
                         if matches!(st.top(), Screen::Thread(t) if t.id == id) {
                             crate::ui::places::close_thread(st);
                         }
                     }
-                    After::Read => {
+                    After::Read if st.last.recent_unread_version(&origin, id) == version => {
+                        if let Some(post) = body.get("post").and_then(Value::as_u64) {
+                            crate::ui::recent::written(st, &origin, id, Some((post, true)));
+                        }
                         for (_, s) in &mut st.screens {
                             if let Screen::Thread(t) = s
                                 && t.id == id
@@ -653,6 +661,7 @@ fn send(st: &mut State, id: u64, what: &'static str, body: Value, done: &'static
                             }
                         }
                     }
+                    After::Read => {}
                 }
                 attach::notice(st, done.to_owned(), tx);
                 crate::ui::home::refresh(st);

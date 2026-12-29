@@ -74,7 +74,7 @@ fn a_ticket_on_checks_lets_another_start_and_status_shows_both_counts() {
     assert_eq!(world.store.held_by("run@lane-host").unwrap(), [a, b, c]);
 
     let status = world.ask(&["status"]);
-    let lanes = json!({"in_use": 2, "cap": 8, "waiting": 2, "released": 1});
+    let lanes = json!({"in_use": 2, "cap": 8, "waiting": 2, "released": 1, "at_merge": 0});
     assert_eq!(status.value["lanes"], lanes);
     assert_eq!(status.value["hosts"][0]["lanes"], lanes);
     for line in [

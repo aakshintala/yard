@@ -55,8 +55,14 @@ pub struct State {
     /// The issues filed, as GitHub lists them.
     issues: Vec<Value>,
     milestones: Vec<Value>,
+    /// Whether the `ci` run of every commit is still going.
+    pub ci_running: bool,
+    /// The one release artifact: its commit, its zip and the zip's digest.
+    release: Option<(String, PathBuf, String)>,
     /// Every request, as `<METHOD> <path> -> <status>`.
     seen: Vec<String>,
+    /// Whether the service is temporarily unavailable.
+    offline: bool,
 }
 
 /// One request: its method, its path without the query, the query's pairs,
@@ -93,7 +99,10 @@ impl GitHub {
             labels: BTreeMap::new(),
             issues: Vec::new(),
             milestones: Vec::new(),
+            ci_running: false,
+            release: None,
             seen: Vec::new(),
+            offline: false,
         }));
         let serving = state.clone();
         std::thread::spawn(move || {
@@ -111,6 +120,11 @@ impl GitHub {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
+    /// Change whether GitHub answers requests.
+    pub fn set_offline(&self, offline: bool) {
+        self.state().offline = offline;
+    }
+
     /// Every request so far, as `<METHOD> <path> -> <status>`.
     pub fn seen(&self) -> Vec<String> {
         self.state().seen.clone()
@@ -123,6 +137,15 @@ impl GitHub {
         seen.into_iter()
             .filter(|line| line.ends_with("-> 404") || line.contains("-> 5"))
             .collect()
+    }
+
+    /// Serve `zip`, whose digest is `digest`, as the release artifact of
+    /// the passing run on `commit`. Only the rollback case, which is Linux's,
+    /// calls it.
+    #[cfg(target_os = "linux")]
+    pub fn release(&self, commit: &str, zip: &Path, digest: &str) {
+        let release = (commit.to_string(), zip.to_path_buf(), digest.to_string());
+        self.state().release = Some(release);
     }
 
     /// File an issue by hand; its number.
@@ -264,9 +287,33 @@ fn answer(stream: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
         body: serde_json::from_slice(&body).unwrap_or(Value::Null),
         app: app_of(&bearer),
     };
+    if method == "GET" && path.ends_with("/actions/artifacts/1/zip") {
+        let zip = state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .release
+            .as_ref()
+            .map(|(_, zip, _)| std::fs::read(zip))
+            .transpose()?;
+        if let Some(zip) = zip {
+            let mut stream = stream;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n",
+                zip.len()
+            )?;
+            stream.write_all(&zip)?;
+            return stream.flush();
+        }
+    }
     let (status, reply) = {
         let mut state = state.lock().unwrap_or_else(|poison| poison.into_inner());
-        let (status, reply) = route(&mut state, &request);
+        let (status, reply) = if state.offline {
+            (503, json!({"message": "Service unavailable"}))
+        } else {
+            route(&mut state, &request)
+        };
         state.seen.push(format!("{method} {target} -> {status}"));
         (status, reply)
     };

@@ -61,18 +61,17 @@ fn finding_109_fuel_floors_whole_days_and_names_a_subday_gap() {
 }
 
 #[test]
-fn finding_110_attention_and_fuel_agree_on_floored_days() {
-    for (reset, attention, fuel) in [
-        (3 * DAY, "1 days before it resets", "1 days early"),
-        (
-            3 * DAY / 2,
-            "less than a day before it resets",
-            "less than a day early",
-        ),
+fn finding_110_shortage_stays_in_fuel_not_attention() {
+    for (reset, fuel) in [
+        (3 * DAY, "1 days early"),
+        (3 * DAY / 2, "less than a day early"),
     ] {
         let (_, mut rt) = system(&projection(25, 20.0, reset, 5 * DAY / 4), PHONE);
         let words = texts(&rt);
-        assert!(words.iter().any(|s| s.contains(attention)), "{words:?}");
+        assert!(
+            words.iter().any(|s| s == "Nothing needs attention."),
+            "{words:?}"
+        );
         tab(&mut rt, "fuel");
         let words = texts(&rt);
         assert!(words.iter().any(|s| s.contains(fuel)), "{words:?}");

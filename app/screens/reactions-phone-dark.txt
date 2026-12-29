@@ -5,20 +5,22 @@ thread-heading "Thread" 68 14 48 21 bg=#000000 ink=#e0e0e0
 thread-place "Coordinator" 124 14 73 20 bg=#000000 ink=#e0e0e0 label="Coordinator"
 thread-more "" 330 2 44 44 bg=#000000 ink=#e0e0e0 label="Thread actions"
 thread-posts "" 0 48 390 658 bg=#000000 ink=#e0e0e0
-thread-top "" 16 92 358 16 bg=#000000 ink=#000000
-- "Wed 2 Dec 2026" 151 120 88 12 bg=#000000 ink=#e0e0e0
-- "Reply" 39 366 29 12 bg=#404040 ink=#000000
-mark-owner "" 16 148 28 28 bg=#404040 ink=#e0e0e0
-- "Y" 26 156 8 12 bg=#404040 ink=#e0e0e0
-- "You" 54 148 24 20 bg=#000000 ink=#e0e0e0
-- "12:20" 84 152 28 12 bg=#000000 ink=#c0c0c0
-- "How long until the Touch ID prompt is gone?" 54 170 320 22 bg=#000000 ink=#e0e0e0
-- "+1 1" 66 584 23 20 bg=#202020 ink=#e0e0e0
-- "Reply" 39 645 29 12 bg=#000000 ink=#e0e0e0
-- "Coordinator" 54 618 74 20 bg=#000000 ink=#e0e0e0
-- "12:23" 134 622 28 12 bg=#000000 ink=#c0c0c0
-- "About two hours." 54 640 320 22 bg=#000000 ink=#e0e0e0
-- "🎉 1" 66 672 17 20 bg=#000000 ink=#e0e0e0
+thread-top "" 16 80 358 16 bg=#000000 ink=#000000
+- "Wed 2 Dec 2026" 151 108 88 12 bg=#000000 ink=#e0e0e0
+- "Reply" 39 354 29 12 bg=#404040 ink=#000000
+mark-owner "" 16 136 28 28 bg=#404040 ink=#e0e0e0
+- "Y" 26 144 8 12 bg=#404040 ink=#e0e0e0
+- "You" 54 136 24 20 bg=#000000 ink=#e0e0e0
+- "12:20" 84 140 28 12 bg=#000000 ink=#c0c0c0
+- "How long until the Touch ID prompt is gone?" 54 158 320 22 bg=#000000 ink=#e0e0e0
+tick-90 "" 54 554 8 8 bg=#000000 ink=#80c0e0 label="Picked up by Coordinator, 12:21"
+- "+1 1" 66 572 23 20 bg=#202020 ink=#e0e0e0
+- "Reply" 39 633 29 12 bg=#000000 ink=#e0e0e0
+- "Coordinator" 54 606 74 20 bg=#000000 ink=#e0e0e0
+- "12:23" 134 610 28 12 bg=#000000 ink=#c0c0c0
+- "About two hours." 54 628 320 22 bg=#000000 ink=#e0e0e0
+- "🎉 1" 66 660 17 20 bg=#000000 ink=#e0e0e0
+thread-working "Coordinator is working, 0 min" 16 682 358 12 bg=#000000 ink=#e0e0e0
 phone-shell "" 16 719 358 51 bg=#000000 ink=#e0e0e0
 attach-plus "" 20 723 44 44 bg=#202020 ink=#e0e0e0 label="Attach"
 reply "" 68 728 302 34 bg=#000000 ink=#c0c0c0

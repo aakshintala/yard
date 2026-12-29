@@ -1,5 +1,14 @@
 use super::*;
 
+#[test]
+fn start_hold_accepts_a_reason() {
+    let world = World::new("start-hold-reason");
+    world.new_ticket("First", &[]);
+    world
+        .yard(&["ticket", "hold", "t-1", "--sighting", "--why", "waiting"])
+        .unwrap();
+}
+
 /// `unpark --note` records one `role` decision and one `unparked`; the
 /// next build brief and the PR it opens carry the note.
 #[test]
@@ -872,10 +881,48 @@ fn milestones_are_ranked_and_listed() {
     assert_eq!(listed.value[0]["name"], "v1");
     assert_eq!(
         listed.text,
-        "example/widgets\n  1. v1  2 open, 0 done\n  2. v2  1 open, 0 done"
+        "example/widgets\n  1. v1  2 open, 0 done\n  2. v2  1 open, 0 done\n\
+         0 finished milestones not shown; --all lists them"
     );
     let other = world.yard(&["milestone", "list", "--repo", "example/gadgets"]);
-    assert_eq!(other.unwrap().text, "no milestones");
+    assert_eq!(
+        other.unwrap().text,
+        "no milestones\n0 finished milestones not shown; --all lists them"
+    );
+}
+
+#[test]
+fn a_finished_milestone_leaves_the_list_and_comes_back_at_its_rank() {
+    let world = World::new("move");
+    let file = |title: &str, milestone: &str| {
+        let ticket = world.new_ticket(title, &[]);
+        let id = ticket["id"].as_str().unwrap().to_string();
+        world.value(&["ticket", "milestone", &id, milestone]);
+        id
+    };
+    let first = file("A", "v1");
+    file("B", "v2");
+    world.value(&[
+        "ticket", "close", &first, "--note", "done", "--by", "surveyor",
+    ]);
+    let listed = world.yard(&["milestone", "list"]).unwrap();
+    assert_eq!(
+        listed.text,
+        "example/widgets\n  2. v2  1 open, 0 done\n\
+         1 finished milestone not shown; --all lists them"
+    );
+    assert_eq!(listed.value.as_array().unwrap().len(), 1);
+    let all = world.yard(&["milestone", "list", "--all"]).unwrap();
+    assert_eq!(
+        all.text,
+        "example/widgets\n  1. v1  0 open, 1 done\n  2. v2  1 open, 0 done"
+    );
+    file("C", "v1");
+    assert_eq!(
+        world.yard(&["milestone", "list"]).unwrap().text,
+        "example/widgets\n  1. v1  1 open, 1 done\n  2. v2  1 open, 0 done\n\
+         0 finished milestones not shown; --all lists them"
+    );
 }
 
 #[test]
@@ -1001,8 +1048,29 @@ fn labels_milestones_holds_and_diagnose_first_are_set_shown_and_filtered() {
     ];
     let said = format!("{:?}", world.yard(&day));
     assert!(said.contains("not a one-shot trigger"), "{said}");
-    let bad = ["ticket", "hold", "t-1", "--why", "x", "--sighting"];
-    assert!(matches!(world.yard(&bad), Err(CliError::Usage(_))));
+    // A start hold takes its reason; the store test `start_hold_keeps_its_reason`
+    // reads back what is recorded.
+    world
+        .yard(&[
+            "ticket",
+            "hold",
+            "t-1",
+            "--why",
+            "waiting on a sighting",
+            "--sighting",
+        ])
+        .unwrap();
+    // A reason goes with a hold being set, so --clear with --why is refused.
+    let clear = [
+        "ticket",
+        "hold",
+        "t-1",
+        "--clear",
+        "--why",
+        "x",
+        "--sighting",
+    ];
+    assert!(matches!(world.yard(&clear), Err(CliError::Usage(_))));
 }
 
 #[test]
@@ -1184,7 +1252,7 @@ fn a_failed_issue_filing_leaves_the_ticket_made_and_says_so() {
     );
 }
 
-/// `[tickets] title_max` (80 by default) bounds a title `ticket new`
+/// The fixed limit of 80 bounds a title `ticket new`
 /// and `ticket edit --title` take, counted in characters, not bytes.
 #[test]
 fn a_title_over_title_max_is_refused_naming_the_limit_and_the_length() {
@@ -1205,6 +1273,7 @@ fn a_title_over_title_max_is_refused_naming_the_limit_and_the_length() {
     let error = world.yard(&new).unwrap_err().to_string();
     assert!(error.contains("81 characters"), "{error}");
     assert!(error.contains("limit of 80"), "{error}");
+    assert!(!error.contains("title_max"), "{error}");
     let edit = [
         "ticket", "edit", "t-1", "--at", "1", "--title", &long, "--by", "surveyor",
     ];
@@ -1895,18 +1964,15 @@ fn append_to_t1(world: &World, event: &Event) {
 fn pipeline_check_refuses_a_file_and_lists_the_tickets_it_would_park() {
     let world = World::new("pipeline-check");
     world.new_ticket("Work", &[]);
-    // t-1's last node done is the behaviour review, which the file's
-    // pipeline does not have.
+    // t-1 was placed at the behaviour review, which the file's pipeline
+    // does not have.
     append_to_t1(
         &world,
-        &Event::Reviewed {
-            node: None,
-            job: crate::types::JobId(1),
-            review: crate::types::ReviewId(1),
-            commit: crate::types::CommitSha("c1".to_string()),
-            findings: Vec::new(),
-            kind: crate::store::ReviewKind::Behaviour,
-            causes: Vec::new(),
+        &Event::TicketPlaced {
+            node: "behaviour_review".to_string(),
+            by: "role".to_string(),
+            decision: "D-1-1".to_string(),
+            after_job: None,
         },
     );
     let file = world.dir.join("pipeline.toml");
@@ -3655,4 +3721,20 @@ fn a_pass_goes_on_to_the_fix_when_a_placement_supersedes_its_check() {
         let found = record.iter().any(|event| event.name == name);
         assert!(!found, "{name}: {}", ran.text);
     }
+}
+
+/// `--until ticket:<n>:closed` is a wait on another ticket, not a day: the
+/// refusal names the command that makes this ticket wait for it.
+#[test]
+fn start_hold_until_a_ticket_closes_names_the_block_command() {
+    let world = World::new("hold-until-ticket");
+    world.new_ticket("First", &[]);
+    world.new_ticket("Second", &[]);
+    let error = world
+        .yard(&["ticket", "hold", "t-1", "--until", "ticket:2:closed"])
+        .err()
+        .unwrap();
+    assert!(matches!(error, CliError::Usage(_)), "{error:?}");
+    let text = error.to_string();
+    assert!(text.contains("yard ticket block t-1 --by t-2"), "{text}");
 }

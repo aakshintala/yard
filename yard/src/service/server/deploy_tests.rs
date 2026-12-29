@@ -261,14 +261,17 @@ fn a_command_that_orders_a_runner_or_a_worker_waits_for_the_confirmation() {
 }
 
 #[test]
-fn reads_and_posts_work_and_a_new_ticket_gets_its_issue_later() {
+fn reads_work_and_writes_wait_until_the_deploy_is_kept() {
     let world = world("answers");
     world.send(&["token", "list"]).unwrap();
     world.send(&["ticket", "list"]).unwrap();
     let post = [
         "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "hello",
     ];
-    world.send(&post).unwrap();
+    assert_eq!(
+        world.send(&post).unwrap_err().code,
+        Some(FailureCode::Deploying)
+    );
     let new = [
         "ticket",
         "new",
@@ -281,16 +284,149 @@ fn reads_and_posts_work_and_a_new_ticket_gets_its_issue_later() {
         "--body-file",
         "-",
     ];
-    let filed = world.send(&new).unwrap();
-    assert!(
-        filed.notes.iter().any(|note| note.contains("not finished")),
-        "{:?}",
-        filed.notes
+    assert_eq!(
+        world.send(&new).unwrap_err().code,
+        Some(FailureCode::Deploying)
     );
-    assert_eq!(world.store.list_tickets().unwrap().len(), 1);
+    assert!(world.store.list_tickets().unwrap().is_empty());
     assert_eq!(world.lanes.issues.load(Ordering::SeqCst), 0);
 
     world.store.confirm_deploy(world.deploy.id).unwrap();
+    world.send(&post).unwrap();
     world.send(&new).unwrap();
     assert_eq!(world.lanes.issues.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn reads_answer_without_token_pickup_lookup_or_seen_marks_and_stop_still_works() {
+    let world = world("read-marks");
+    let config = world.server.config.get();
+    let connection = Store::open_configured(&config, world.server.clock.clone()).unwrap();
+    let (store, activation) = crate::store::testing::as_running_activation(connection, "surveyor");
+    store.restore_seen(activation, Some(0)).unwrap();
+    let token = "yard_role_readsduringdeploy";
+    store
+        .issue_activation_token_for(
+            activation,
+            "surveyor",
+            &actor::hash(token),
+            Timestamp(i64::MAX),
+            None,
+        )
+        .unwrap();
+    let post = store
+        .new_post(&crate::store::NewPost {
+            sender: "flywheel".into(),
+            addressee: Some("surveyor".into()),
+            kind: crate::store::PostKind::Post,
+            ticket: None,
+            reply_to: None,
+            body: "keep these words".into(),
+        })
+        .unwrap();
+    let read = |words: &[&str]| {
+        let command = crate::cli::Cli::try_parse_from(
+            ["yard", "--config", "c"]
+                .into_iter()
+                .chain(words.iter().copied()),
+        )
+        .unwrap()
+        .command;
+        world.server.respond(
+            &Request {
+                command,
+                stdin: String::new(),
+                token: Some(token.into()),
+            },
+            actor::own_uid() + 1,
+            &mut || false,
+        )
+    };
+    let before = crate::store::testing::dump(&store);
+    for words in [
+        &["ticket", "list"][..],
+        &["deploy", "status"],
+        &["read", "--id", &post.id.to_string()],
+        &["read", "--decisions", "--for", "surveyor"],
+        &[
+            "wait",
+            "--for",
+            "surveyor",
+            "--after",
+            "0",
+            "--timeout",
+            "0",
+        ],
+        &["query", "SELECT id FROM tickets"],
+        &["search", "keep"],
+        &["role", "mark", "--role", "surveyor"],
+        &["role", "mark", "--list"],
+        &["find", "--uses"],
+    ] {
+        let response = read(words);
+        assert!(
+            matches!(response, Response::Ok(_)),
+            "{words:?}: {response:?}"
+        );
+        assert_eq!(
+            crate::store::testing::dump(&store),
+            before,
+            "{words:?} marked the read"
+        );
+    }
+    world.send(&["token", "list"]).unwrap();
+    assert_eq!(crate::store::testing::dump(&store), before);
+    for words in [
+        &["token", "list"][..],
+        &["ticket", "show", "999999"],
+        &["query", "SELECT absent FROM tickets"],
+    ] {
+        let response = read(words);
+        let Response::Error(error) = response else {
+            panic!("{words:?} should fail")
+        };
+        assert_ne!(
+            error.code,
+            Some(FailureCode::Deploying),
+            "{words:?}: {error}"
+        );
+        assert_eq!(
+            crate::store::testing::dump(&store),
+            before,
+            "{words:?} recorded its refusal"
+        );
+    }
+    store.confirm_deploy(world.deploy.id).unwrap();
+    assert!(matches!(
+        read(&["ticket", "show", "999999"]),
+        Response::Error(_)
+    ));
+    let refusals: i64 = rusqlite::Connection::open(&config.database)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM refusals WHERE activation = ?1",
+            [activation],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        refusals, 1,
+        "a failed read after keep still records its refusal"
+    );
+    assert!(matches!(
+        read(&["read", "--decisions", "--for", "surveyor"]),
+        Response::Ok(_)
+    ));
+    assert!(store.seen_at_of(activation).unwrap() > 0);
+    assert!(matches!(
+        read(&["read", "--id", &post.id.to_string()]),
+        Response::Ok(_)
+    ));
+    assert_eq!(store.pickups_of(&[post.id]).unwrap()[&post.id].len(), 1);
+
+    let stopped = self::world("deploy-stop");
+    stopped.store.tell_deploy(stopped.deploy.id).unwrap();
+    stopped.send(&["deploy", "status"]).unwrap();
+    stopped.send(&["deploy", "stop"]).unwrap();
+    assert!(stopped.store.unconfirmed_deploy().unwrap().is_none());
 }

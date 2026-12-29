@@ -692,7 +692,13 @@ fn a_behind_read_after_a_refusal_neither_parks_on_a_stale_read_nor_on_the_confli
             // Two merges of main on the head: the conflict cap is spent.
             for _ in 0..2 {
                 let commit = head.clone();
-                world.append(ticket, &Event::MainMerged { commit });
+                world.append(
+                    ticket,
+                    &Event::MainMerged {
+                        commit,
+                        carried: false,
+                    },
+                );
             }
             world.git.set_merge_main(MergeMain::Merged(sha("m1")));
             let report = conductor.run(ticket).unwrap();
@@ -1317,6 +1323,41 @@ fn an_unpark_after_a_close_whose_save_failed_runs_the_ticket_not_the_close() {
     assert!(world.git.closed(ticket).is_none());
     // The ticket then merged by its own path, not as a close.
     assert!(record.contains(&"merge.done".to_string()), "{record:?}");
+}
+
+/// A failed save for a yardd-requested close needs a role that can act, not
+/// a park addressed to yardd itself. The work stays until a later close.
+#[test]
+fn a_failed_yardd_close_save_parks_for_the_repos_role() {
+    let world = World::new();
+    let ticket = world.published(false);
+    let worktree = world.worktree(ticket);
+    world.append(
+        ticket,
+        &Event::Claimed {
+            holder: "lane-a".into(),
+            worktree,
+        },
+    );
+    world.append(
+        ticket,
+        &Event::CloseRequested {
+            reason: "split into t-4".into(),
+            by: "yardd".into(),
+        },
+    );
+    world.git.fail_next_save();
+
+    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+    let events = world.store.events(ticket).unwrap();
+    let park = events.iter().find(|event| event.name == "parked").unwrap();
+    assert_eq!(park.payload["reason"], "job_failed");
+    assert_eq!(park.payload["for"], "switchyard");
+    assert!(world.git.has_worktree(ticket));
+    assert_ne!(
+        world.store.ticket(ticket).unwrap().state,
+        TicketState::Closed
+    );
 }
 
 /// A `close.saved` from an earlier try does not stand for the worktree as it

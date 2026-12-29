@@ -9,14 +9,169 @@ use crate::ports::job_runner::JobState;
 use crate::ports::job_runner::remote::Connection;
 use crate::worker::protocol::Message;
 
+#[test]
+fn failed_over_cap_write_does_not_strand_a_waiter() {
+    let mut rig = rig("over-cap-write-fails", |config| {
+        let host = config.hosts.get_mut(&config.service.host).unwrap();
+        host.lanes = 2;
+        host.builds = 1;
+    });
+    rig.store
+        .set_caps(
+            &rig.from,
+            crate::store::Caps {
+                lanes: 1,
+                builds: 1,
+            },
+        )
+        .unwrap();
+    rig.shared.slots(&rig.from).set_cap(1);
+    rig.filler(&rig.from);
+    let id = ticket(&rig.store, "slot waiter", &[]).id;
+    rig.store
+        .set_priority(id, crate::types::Priority::Urgent, "chief", Some("urgent"))
+        .unwrap();
+    rig.store
+        .append_event(id, "placed", &json!({"host": rig.from}))
+        .unwrap();
+    let who = holder(&rig.from);
+    let lease = Duration::from_secs(3600);
+    rig.store.claim(id, &who, lease).unwrap();
+    rig.store.record_slot_wait(id, "job", "full").unwrap();
+    rig.store
+        .begin_slot_wait(crate::store::Held {
+            ticket: id,
+            holder: &who,
+            lease,
+        })
+        .unwrap();
+    let db = rusqlite::Connection::open(&rig.dispatcher.config.database).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_over_cap BEFORE INSERT ON events WHEN NEW.name = 'lane.over_cap' BEGIN SELECT RAISE(ABORT, 'injected over-cap write failure'); END;").unwrap();
+    assert!(
+        admit(
+            &rig.store,
+            &rig.dispatcher.config,
+            &*rig.lanes,
+            &rig.shared,
+            id,
+            None,
+            &mut Default::default(),
+        )
+        .is_err(),
+        "direct admission must report the write failure"
+    );
+    assert!(!rig.shared.lock().running.contains(&id));
+    assert!(!rig.shared.lock().on_host.contains_key(&id));
+    assert!(rig.shared.slots(&rig.from).kept().is_none());
+    assert!(rig.dispatcher.tick().is_err(), "injected write must fail");
+    assert!(!rig.shared.lock().running.contains(&id));
+    assert!(!rig.shared.lock().on_host.contains_key(&id));
+    assert!(rig.shared.slots(&rig.from).kept().is_none());
+    db.execute_batch("DROP TRIGGER fail_over_cap;").unwrap();
+    rig.tick();
+    let running = rig.shared.lock().running.contains(&id);
+    let kept = rig.shared.slots(&rig.from).kept();
+    assert_eq!(
+        rig.ran_on(id),
+        [rig.from.clone()],
+        "failed admission must be retried; running={running}, kept={kept:?}"
+    );
+    assert!(rig.lanes.kept.lock().unwrap().contains(&(id, id)));
+    assert_eq!(
+        rig.store
+            .last_event_named(id, "lane.over_cap")
+            .unwrap()
+            .unwrap()["host"],
+        rig.from
+    );
+}
+
+#[test]
+fn failed_over_cap_write_releases_a_review_worker_slot() {
+    let rig = rig("over-cap-review-write-fails", |config| {
+        let host = config.hosts.get_mut(&config.service.host).unwrap();
+        host.lanes = 2;
+        host.builds = 1;
+    });
+    rig.store
+        .set_caps(
+            &rig.from,
+            crate::store::Caps {
+                lanes: 1,
+                builds: 1,
+            },
+        )
+        .unwrap();
+    let review_slots = rig.shared.slots(crate::store::REVIEW_WORKER);
+    review_slots.set_cap(1);
+    rig.filler(&rig.from);
+    let id = ticket(&rig.store, "review slot waiter", &[]).id;
+    rig.store
+        .set_priority(id, crate::types::Priority::Urgent, "chief", Some("urgent"))
+        .unwrap();
+    rig.store
+        .append_event(id, "placed", &json!({"host": rig.from}))
+        .unwrap();
+    let who = holder(&rig.from);
+    let lease = Duration::from_secs(3600);
+    rig.store.claim(id, &who, lease).unwrap();
+    let run = rig.store.start_run(id, &rig.from).unwrap();
+    let job = rig.store.new_job(run, id, JobKind::Review).unwrap();
+    rig.store
+        .order_review(&job.key, &crate::types::CommitSha("head".into()))
+        .unwrap();
+    rig.store.record_slot_wait(id, &job.key, "full").unwrap();
+    rig.store
+        .begin_slot_wait(crate::store::Held {
+            ticket: id,
+            holder: &who,
+            lease,
+        })
+        .unwrap();
+    let db = rusqlite::Connection::open(&rig.dispatcher.config.database).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_over_cap BEFORE INSERT ON events WHEN NEW.name = 'lane.over_cap' BEGIN SELECT RAISE(ABORT, 'injected over-cap write failure'); END;").unwrap();
+    let attempt = || {
+        admit(
+            &rig.store,
+            &rig.dispatcher.config,
+            &*rig.lanes,
+            &rig.shared,
+            id,
+            None,
+            &mut Default::default(),
+        )
+    };
+    let error = attempt().unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("injected over-cap write failure")
+    );
+    assert!(!rig.shared.lock().running.contains(&id));
+    assert!(
+        review_slots.kept().is_none(),
+        "failed admission must release the review worker's slot"
+    );
+    db.execute_batch("DROP TRIGGER fail_over_cap;").unwrap();
+    assert_eq!(attempt().unwrap().unwrap(), rig.from);
+    assert_eq!(review_slots.kept().map(|(ticket, _)| ticket), Some(id));
+}
+
+pub(super) type OnPass = Box<dyn Fn(TicketId, &str, &Shared, &Store) + Send>;
+
 /// Each pass claims its ticket on the host it runs on, as the conductor's
 /// does, notes that host, and ends `Done`. A worktree removal is noted.
-struct Moves {
+pub(super) struct Moves {
     database: PathBuf,
     clock: Arc<FakeClock>,
     service: String,
     ran_on: Mutex<Vec<(TicketId, String)>>,
+    /// The ticket a build slot was kept for as each pass began, with the
+    /// pass's ticket.
+    pub(super) kept: Mutex<Vec<(TicketId, TicketId)>>,
     removed: Mutex<Vec<(String, TicketId)>>,
+    /// What a test has each pass do on its host, after the claim.
+    pub(super) on_pass: Mutex<Option<OnPass>>,
     /// Tickets whose pass takes a job slot on its host, or waits for one.
     job_cap: Mutex<Vec<TicketId>>,
     /// The jobs that got a slot, with the host.
@@ -28,11 +183,17 @@ impl Lanes for Moves {
         let host = shared.lock().on_host.get(&id).cloned();
         let host = host.unwrap_or_else(|| self.service.clone());
         self.ran_on.lock().unwrap().push((id, host.clone()));
+        if let Some((kept, _)) = shared.slots(&host).kept() {
+            self.kept.lock().unwrap().push((id, kept));
+        }
         let store = Store::open(&self.database, self.clock.clone()).unwrap();
         if !store.is_claimed(id).unwrap() {
             store
                 .claim(id, &holder(&host), Duration::from_secs(3600))
                 .unwrap();
+        }
+        if let Some(on_pass) = self.on_pass.lock().unwrap().as_ref() {
+            on_pass(id, &host, shared, &store);
         }
         // A job of a ticket that waits for a slot asks the host's real job
         // slots, as the gate does; the slot it takes stays taken.
@@ -101,22 +262,335 @@ impl Lanes for Moves {
     }
 }
 
+#[test]
+fn a_two_hour_build_slot_wait_goes_on_over_the_lane_cap() {
+    let mut rig = rig("old-slot-wait", |config| {
+        let host = config.hosts.get_mut(&config.service.host).unwrap();
+        host.lanes = 2;
+        host.builds = 1;
+    });
+    rig.store
+        .set_caps(
+            &rig.from,
+            crate::store::Caps {
+                lanes: 1,
+                builds: 1,
+            },
+        )
+        .unwrap();
+    rig.shared.slots(&rig.from).set_cap(1);
+    let id = ticket(&rig.store, "slot waiter", &[]).id;
+    rig.store
+        .append_event(id, "placed", &json!({"host": rig.from}))
+        .unwrap();
+    let who = holder(&rig.from);
+    let lease = Duration::from_secs(3600);
+    rig.store.claim(id, &who, lease).unwrap();
+    rig.store.record_slot_wait(id, "job", "full").unwrap();
+    rig.store
+        .begin_slot_wait(crate::store::Held {
+            ticket: id,
+            holder: &who,
+            lease,
+        })
+        .unwrap();
+    rig.advance(7200);
+    rig.filler(&rig.from);
+    rig.tick();
+    assert_eq!(rig.ran_on(id), [rig.from.clone()]);
+    assert!(rig.lanes.kept.lock().unwrap().contains(&(id, id)));
+}
+
+fn slot_wait_rig(name: &str, capacity: u32) -> Rig {
+    slot_wait_rig_with(name, capacity, |_| {})
+}
+
+fn slot_wait_rig_with(name: &str, capacity: u32, edit: impl FnOnce(&mut Config)) -> Rig {
+    let rig = rig(name, |config| {
+        let host = config.hosts.get_mut(&config.service.host).unwrap();
+        host.lanes = capacity;
+        host.builds = 2;
+        edit(config);
+    });
+    rig.store
+        .set_caps(
+            &rig.from,
+            crate::store::Caps {
+                lanes: 1,
+                builds: 2,
+            },
+        )
+        .unwrap();
+    let slots = rig.shared.slots(&rig.from);
+    slots.set_cap(2);
+    slots.set_clock(rig.clock.clone());
+    rig
+}
+
+fn start_slot_wait(rig: &Rig) -> TicketId {
+    start_slot_wait_with_lease(rig, Duration::from_secs(30000))
+}
+
+fn start_slot_wait_with_lease(rig: &Rig, lease: Duration) -> TicketId {
+    let id = ticket(&rig.store, "slot waiter", &[]).id;
+    rig.store
+        .append_event(id, "placed", &json!({"host": rig.from}))
+        .unwrap();
+    let who = holder(&rig.from);
+    rig.store.claim(id, &who, lease).unwrap();
+    rig.store.record_slot_wait(id, "job", "full").unwrap();
+    rig.store
+        .begin_slot_wait(crate::store::Held {
+            ticket: id,
+            holder: &who,
+            lease,
+        })
+        .unwrap();
+    id
+}
+
+#[test]
+fn a_slot_wait_before_two_hours_and_one_at_capacity_wait_for_a_lane() {
+    let mut short = slot_wait_rig("short-slot", 2);
+    let id = start_slot_wait(&short);
+    short.advance(7140);
+    short.filler(&short.from);
+    short.tick();
+    assert!(short.ran_on(id).is_empty());
+    assert_eq!(
+        short.store.open_wait(id).unwrap().unwrap().reason,
+        "lane_cap"
+    );
+
+    let mut full = slot_wait_rig("old-slot-capacity", 1);
+    let id = start_slot_wait(&full);
+    full.advance(7200);
+    full.filler(&full.from);
+    full.tick();
+    assert!(full.ran_on(id).is_empty());
+    assert_eq!(
+        full.store.open_wait(id).unwrap().unwrap().reason,
+        "lane_cap"
+    );
+}
+
+#[test]
+fn a_repeated_slot_timeout_keeps_the_first_ask_age() {
+    let mut rig = slot_wait_rig("old-slot-retry", 2);
+    let id = start_slot_wait(&rig);
+    let slots = rig.shared.slots(&rig.from);
+    slots.reserve("busy-a", None);
+    slots.reserve("busy-b", None);
+    let need = crate::service::gate::Need {
+        ticket: Some(id),
+        ..Default::default()
+    };
+    assert!(slots.take("job.slot.1", Duration::ZERO, &need).is_err());
+    rig.advance(7100);
+    let who = holder(&rig.from);
+    let held = crate::store::Held {
+        ticket: id,
+        holder: &who,
+        lease: Duration::from_secs(30000),
+    };
+    rig.store.resume_slot_wait(held).unwrap();
+    rig.store.record_slot_wait(id, "job-again", "full").unwrap();
+    rig.store.begin_slot_wait(held).unwrap();
+    rig.advance(100);
+    slots.free_key("busy-a");
+    rig.filler(&rig.from);
+    rig.tick();
+    assert_eq!(rig.ran_on(id), [rig.from.clone()]);
+    assert!(rig.lanes.kept.lock().unwrap().contains(&(id, id)));
+}
+
+#[test]
+fn the_longest_slot_wait_gets_the_one_over_cap_place() {
+    let mut rig = slot_wait_rig_with("old-slot-order", 3, |config| {
+        let repo = config.repos.get_mut("example/widgets").unwrap();
+        repo.share_milestones = vec!["app".to_string()];
+        repo.share_percent = 25;
+    });
+    let oldest = start_slot_wait_with_lease(&rig, Duration::from_secs(7200));
+    rig.store
+        .set_priority(oldest, crate::types::Priority::Low, "chief", None)
+        .unwrap();
+    rig.store.set_milestone(oldest, Some("one")).unwrap();
+    rig.advance(60);
+    let newer = start_slot_wait(&rig);
+    rig.store
+        .set_priority(newer, crate::types::Priority::Low, "chief", None)
+        .unwrap();
+    rig.store.set_milestone(newer, Some("app")).unwrap();
+    rig.advance(7200);
+    assert!(!rig.store.is_claimed(oldest).unwrap());
+    assert!(rig.store.is_claimed(newer).unwrap());
+    let filler = rig.filler(&rig.from);
+    rig.store.set_milestone(filler, Some("one")).unwrap();
+    *rig.lanes.on_pass.lock().unwrap() = Some(Box::new(move |id, host, _, store| {
+        if id == oldest {
+            let who = holder(host);
+            store
+                .resume_slot_wait(crate::store::Held {
+                    ticket: id,
+                    holder: &who,
+                    lease: Duration::from_secs(30000),
+                })
+                .unwrap();
+        }
+    }));
+    rig.tick();
+    assert_eq!(rig.ran_on(oldest), [rig.from.clone()]);
+    assert!(rig.ran_on(newer).is_empty());
+}
+
+#[test]
+fn urgent_waiter_precedes_old_waiter_and_shares_its_one_over_cap_place() {
+    let mut rig = slot_wait_rig("old-slot-urgent", 3);
+    let old = start_slot_wait(&rig);
+    rig.advance(7200);
+    rig.filler(&rig.from);
+    let urgent = start_slot_wait(&rig);
+    rig.store
+        .set_priority(
+            urgent,
+            crate::types::Priority::Urgent,
+            "chief",
+            Some("needed now"),
+        )
+        .unwrap();
+    *rig.lanes.on_pass.lock().unwrap() = Some(Box::new(move |id, host, _, store| {
+        if id == urgent {
+            let who = holder(host);
+            store
+                .resume_slot_wait(crate::store::Held {
+                    ticket: id,
+                    holder: &who,
+                    lease: Duration::from_secs(30000),
+                })
+                .unwrap();
+        }
+    }));
+    rig.tick();
+    assert_eq!(rig.ran_on(urgent), [rig.from.clone()]);
+    assert!(rig.ran_on(old).is_empty());
+    assert!(rig.lanes.kept.lock().unwrap().contains(&(urgent, urgent)));
+}
+
+#[test]
+fn a_drained_lane_host_does_not_admit_a_review_waiter_over_cap() {
+    let mut rig = slot_wait_rig("drained-review-slot", 2);
+    let host = rig.from.clone();
+    rig.filler(&host);
+    rig.store.set_job_cap(&host, 0).unwrap();
+    let id = ticket(&rig.store, "urgent review", &[]).id;
+    rig.store
+        .set_priority(id, crate::types::Priority::Urgent, "owner", Some("needed"))
+        .unwrap();
+    rig.store
+        .append_event(id, "placed", &json!({"host": host}))
+        .unwrap();
+    let who = holder(&host);
+    let lease = Duration::from_secs(30000);
+    rig.store.claim(id, &who, lease).unwrap();
+    let run = rig.store.start_run(id, &host).unwrap();
+    let job = rig.store.new_job(run, id, JobKind::Verify).unwrap();
+    rig.store
+        .order_review(&job.key, &crate::types::CommitSha("head".into()))
+        .unwrap();
+    rig.store.record_slot_wait(id, &job.key, "full").unwrap();
+    rig.store
+        .begin_slot_wait(crate::store::Held {
+            ticket: id,
+            holder: &who,
+            lease,
+        })
+        .unwrap();
+    rig.shared.slots(crate::store::REVIEW_WORKER).set_cap(1);
+    rig.tick();
+    assert!(rig.ran_on(id).is_empty());
+    assert!(
+        rig.shared
+            .slots(crate::store::REVIEW_WORKER)
+            .kept()
+            .is_none()
+    );
+}
+
+#[test]
+fn late_pause_releases_a_review_workers_unstarted_keep() {
+    struct PauseDuringKeep(Arc<Shared>);
+    impl Clock for PauseDuringKeep {
+        fn now(&self) -> Timestamp {
+            Timestamp(1_000)
+        }
+        fn monotonic(&self) -> Duration {
+            self.0.lock().paused = true;
+            Duration::ZERO
+        }
+    }
+    let rig = slot_wait_rig("late-pause-review-keep", 2);
+    let host = rig.from.clone();
+    rig.filler(&host);
+    let id = ticket(&rig.store, "urgent review", &[]).id;
+    rig.store
+        .set_priority(id, crate::types::Priority::Urgent, "owner", Some("needed"))
+        .unwrap();
+    rig.store
+        .append_event(id, "placed", &json!({"host": host}))
+        .unwrap();
+    let who = holder(&host);
+    let lease = Duration::from_secs(30000);
+    rig.store.claim(id, &who, lease).unwrap();
+    let run = rig.store.start_run(id, &host).unwrap();
+    let job = rig.store.new_job(run, id, JobKind::Verify).unwrap();
+    rig.store
+        .order_review(&job.key, &crate::types::CommitSha("head".into()))
+        .unwrap();
+    rig.store.record_slot_wait(id, &job.key, "full").unwrap();
+    rig.store
+        .begin_slot_wait(crate::store::Held {
+            ticket: id,
+            holder: &who,
+            lease,
+        })
+        .unwrap();
+    let review = rig.shared.slots(crate::store::REVIEW_WORKER);
+    review.set_cap(1);
+    review.set_clock(Arc::new(PauseDuringKeep(rig.shared.clone())));
+    let result = admission(
+        &rig.store,
+        &rig.dispatcher.config,
+        &*rig.lanes,
+        &rig.shared,
+        id,
+        Some(&host),
+        &mut Medians::new(),
+    )
+    .unwrap();
+    assert!(matches!(result, Err(Refusal::Paused)));
+    assert!(
+        review.kept().is_none(),
+        "a refused pass must not keep the review build slot"
+    );
+}
+
 const WAIT: u64 = 1800;
 
-struct Rig {
+pub(super) struct Rig {
     dispatcher: Dispatcher,
-    store: Store,
+    pub(super) store: Store,
     clock: Arc<FakeClock>,
-    shared: Arc<Shared>,
-    lanes: Arc<Moves>,
+    pub(super) shared: Arc<Shared>,
+    pub(super) lanes: Arc<Moves>,
     /// The host the waiting ticket is placed on, and the other one.
-    from: String,
+    pub(super) from: String,
     to: String,
     _dir: TempDir,
 }
 
 /// Two hosts of one lane each; `edit` changes the config first.
-fn rig(name: &str, edit: impl FnOnce(&mut Config)) -> Rig {
+pub(super) fn rig(name: &str, edit: impl FnOnce(&mut Config)) -> Rig {
     let (config, dir, from) = two_hosts(name);
     let mut config = one_build_entry(config, 1);
     let to = "fit-host".to_string();
@@ -129,8 +603,10 @@ fn rig(name: &str, edit: impl FnOnce(&mut Config)) -> Rig {
         clock: clock.clone(),
         service: config.service.host.clone(),
         ran_on: Mutex::new(Vec::new()),
+        kept: Mutex::new(Vec::new()),
         removed: Mutex::new(Vec::new()),
         job_cap: Mutex::new(Vec::new()),
+        on_pass: Mutex::new(None),
         started: Mutex::new(Vec::new()),
     });
     let shared = Arc::new(Shared::new(4));
@@ -148,9 +624,24 @@ fn rig(name: &str, edit: impl FnOnce(&mut Config)) -> Rig {
 }
 
 impl Rig {
-    fn tick(&mut self) {
+    pub(super) fn tick(&mut self) {
         self.dispatcher.tick().unwrap();
         self.dispatcher.settle();
+    }
+
+    /// yardd restarts: what it held in memory is gone, the record stays.
+    pub(super) fn restart(&mut self) {
+        self.shared = Arc::new(Shared::new(4));
+        let config = self.dispatcher.config.clone();
+        let lanes = self.lanes.clone();
+        let shared = self.shared.clone();
+        self.dispatcher = Dispatcher::new(config, self.clock.clone(), lanes, shared).unwrap();
+    }
+
+    /// `id`'s next pass is not due for an hour.
+    pub(super) fn not_due(&self, id: TicketId) {
+        let due = self.clock.monotonic() + Duration::from_secs(3600);
+        self.shared.lock().not_before.insert(id, due);
     }
 
     fn advance(&self, secs: u64) {
@@ -158,7 +649,7 @@ impl Rig {
     }
 
     /// A ticket claimed on `host`, holding its lane.
-    fn filler(&self, host: &str) -> TicketId {
+    pub(super) fn filler(&self, host: &str) -> TicketId {
         let id = ticket(&self.store, "filler", &[]).id;
         self.store
             .claim(id, &holder(host), Duration::from_secs(3600))
@@ -208,7 +699,7 @@ impl Rig {
             .collect()
     }
 
-    fn ran_on(&self, id: TicketId) -> Vec<String> {
+    pub(super) fn ran_on(&self, id: TicketId) -> Vec<String> {
         let ran = self.lanes.ran_on.lock().unwrap();
         ran.iter()
             .filter(|(ran, _)| *ran == id)
@@ -814,12 +1305,14 @@ impl Serving {
         open.into_iter().find(|c| c.name == name)
     }
 
-    /// yardd's posts to the coordinator.
+    /// yardd's posts to the configured host-alert role.
     fn alerts(&self) -> Vec<crate::store::Post> {
         let posts = self.rig.store.posts_since(Timestamp(0)).unwrap();
         posts
             .into_iter()
-            .filter(|p| p.sender == "yardd" && p.addressee == "coordinator")
+            .filter(|p| {
+                p.sender == "yardd" && p.addressee == self.rig.dispatcher.config.alerts.host.first()
+            })
             .collect()
     }
 }

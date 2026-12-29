@@ -28,14 +28,11 @@ use super::{SessionEvent, SessionRun, Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
 /// The rows a session search returns unless told otherwise.
-pub const SESSION_SEARCH_LIMIT: usize = 50;
-
-/// The event kinds a job reads.
-const JOB_KINDS: [&str; 3] = ["told", "said", "tool"];
+pub(crate) const SESSION_SEARCH_LIMIT: usize = 50;
 
 /// Who is reading the session log, from the caller's token.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SessionReader {
+pub(crate) enum SessionReader {
     /// The owner or admin: everything.
     All,
     /// A role: everything but another role's standing topic with the owner.
@@ -46,27 +43,27 @@ pub enum SessionReader {
 
 /// What `list` and `search` are held to.
 #[derive(Debug, Clone, Default)]
-pub struct RunFilter {
-    pub ticket: Option<TicketId>,
+pub(crate) struct RunFilter {
+    pub(crate) ticket: Option<TicketId>,
     /// The run's role.
-    pub role: Option<String>,
+    pub(crate) role: Option<String>,
     /// Runs started (for a search, events written) at or after this time.
-    pub since: Option<Timestamp>,
+    pub(crate) since: Option<Timestamp>,
     /// At most this many hits; [`SESSION_SEARCH_LIMIT`] when None.
-    pub limit: Option<usize>,
+    pub(crate) limit: Option<usize>,
 }
 
 /// One event a session search found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct SessionHit {
-    pub run: i64,
-    pub n: i64,
-    pub kind: String,
-    pub ticket: Option<TicketId>,
-    pub role: Option<String>,
-    pub at: Timestamp,
+pub(crate) struct SessionHit {
+    pub(crate) run: i64,
+    pub(crate) n: i64,
+    pub(crate) kind: String,
+    pub(crate) ticket: Option<TicketId>,
+    pub(crate) role: Option<String>,
+    pub(crate) at: Timestamp,
     /// The matched text, each word found in `[` `]`.
-    pub snippet: String,
+    pub(crate) snippet: String,
 }
 
 /// The runs a reader may read, as SQL over `session_runs r`, with the named
@@ -149,7 +146,7 @@ fn as_a_job_reads(mut run: SessionRun) -> SessionRun {
 impl Store {
     /// The store with the job the caller's token was minted for: a lane's
     /// session log reads are held to it.
-    pub fn with_caller_job(mut self, job: &str) -> Store {
+    pub(crate) fn with_caller_job(mut self, job: &str) -> Store {
         self.caller_job = Some(job.to_string());
         self
     }
@@ -158,7 +155,7 @@ impl Store {
     /// caller is the CLI's own, opened by admin. A lane reads as the job
     /// its token names when that job is on its ticket's author side; any
     /// other job, a worker or a stranger is refused.
-    pub fn session_reader(&self) -> Result<SessionReader, StoreError> {
+    pub(crate) fn session_reader(&self) -> Result<SessionReader, StoreError> {
         let name = match self.caller.as_deref() {
             None | Some(super::OWNER | "admin") => return Ok(SessionReader::All),
             Some(name) => name,
@@ -223,14 +220,22 @@ impl Store {
     }
 
     /// The runs the caller may read, newest first, held to `filter`.
-    pub fn list_session_runs(&self, filter: &RunFilter) -> Result<Vec<SessionRun>, StoreError> {
+    pub(crate) fn list_session_runs(
+        &self,
+        filter: &RunFilter,
+    ) -> Result<Vec<SessionRun>, StoreError> {
         let reader = self.session_reader()?;
         self.ticket_filter_allowed(&reader, filter)?;
         let readable = Readable::of(&reader);
+        let ticket_clause = if filter.ticket.is_some() {
+            "r.ticket = :ticket"
+        } else {
+            ":ticket IS NULL"
+        };
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM session_runs r
              WHERE {READABLE}
-               AND (:ticket IS NULL OR r.ticket = :ticket)
+               AND {ticket_clause}
                AND (:by IS NULL OR r.role = :by)
                AND (:since IS NULL OR r.started_at >= :since)
              ORDER BY r.started_at DESC, r.id DESC"
@@ -258,7 +263,7 @@ impl Store {
     /// the caller may read them. None when there is no such run; refused
     /// when the caller may not read it. A role's read is counted as a
     /// lookup (`yard activation cost`).
-    pub fn show_session_run(
+    pub(crate) fn show_session_run(
         &self,
         id: i64,
         from: i64,
@@ -304,17 +309,28 @@ impl Store {
             }));
         };
         let job = matches!(reader, SessionReader::Job { .. });
-        let events: Vec<SessionEvent> = self
-            .session_events(id)?
-            .into_iter()
-            .filter(|event| event.n >= from)
-            .filter(|event| kind.is_none_or(|kind| event.kind == kind))
-            .filter(|event| !job || JOB_KINDS.contains(&event.kind.as_str()))
-            .map(|event| match job {
-                true => for_a_job(event),
-                false => event,
-            })
-            .collect();
+        let mut statement = self.conn.prepare(
+            "SELECT run, n, at, kind, text, meta FROM session_events
+             WHERE run = :run AND n >= :from AND (:kind IS NULL OR kind = :kind)
+               AND (:job = 0 OR kind IN ('told', 'said', 'tool')) ORDER BY n",
+        )?;
+        let events = statement
+            .query_map(
+                named_params! {":run": id, ":from": from, ":kind": kind, ":job": job},
+                |row| {
+                    let meta: String = row.get(5)?;
+                    Ok(SessionEvent {
+                        run: row.get(0)?,
+                        n: row.get(1)?,
+                        at: Timestamp(row.get(2)?),
+                        kind: row.get(3)?,
+                        text: row.get(4)?,
+                        meta: serde_json::from_str(&meta).unwrap_or(Value::Null),
+                    })
+                },
+            )?
+            .map(|event| event.map(|event| if job { for_a_job(event) } else { event }))
+            .collect::<Result<Vec<_>, _>>()?;
         if let SessionReader::Role(_) = reader {
             self.record_lookup("session show", events.len())?;
         }
@@ -324,7 +340,7 @@ impl Store {
     /// The events whose text holds every word of `words`, newest first,
     /// in runs the caller may read, held to `filter`. A job's search reads
     /// only `told`, `said` and a tool's input, never a tool's result.
-    pub fn search_session_log(
+    pub(crate) fn search_session_log(
         &self,
         words: &str,
         filter: &RunFilter,
@@ -449,6 +465,43 @@ mod tests {
             Err(StoreError::SessionRefused(why)) => why,
             other => panic!("not refused: {other:?}"),
         }
+    }
+
+    #[test]
+    fn ticket_list_ignores_other_tickets_runs() {
+        use crate::store::testing::count_operation;
+        let (mut store, _) = store();
+        let own = ticket(&store, "own", &[]);
+        let other = ticket(&store, "other", &[]);
+        let expected = build_run(&store, &format!("t-{}-build-1-1", own.id.0));
+        let filter = RunFilter {
+            ticket: Some(own.id),
+            ..RunFilter::default()
+        };
+        for n in 0..10 {
+            build_run(&store, &format!("t-{}-build-{}-1", other.id.0, n + 10));
+        }
+        let counter = count_operation(&mut store);
+        let runs = store.list_session_runs(&filter).unwrap();
+        let small = counter.taken();
+        drop(counter);
+        assert_eq!(runs.iter().map(|r| r.id).collect::<Vec<_>>(), [expected]);
+        for n in 10..100 {
+            build_run(&store, &format!("t-{}-build-{}-1", other.id.0, n + 10));
+        }
+        let counter = count_operation(&mut store);
+        let runs = store.list_session_runs(&filter).unwrap();
+        let big = counter.taken();
+        assert_eq!(runs.iter().map(|r| r.id).collect::<Vec<_>>(), [expected]);
+        assert_eq!(small.selects, big.selects);
+        assert!(big.steps * 5 <= small.steps * 6, "{small:?} vs {big:?}");
+        assert_eq!(
+            store
+                .list_session_runs(&RunFilter::default())
+                .unwrap()
+                .len(),
+            101
+        );
     }
 
     /// A role reads a lane's run whole, tool results and all.

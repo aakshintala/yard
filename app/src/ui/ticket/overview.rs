@@ -45,21 +45,21 @@ fn filter(value: String, key: String, kind: Kind, k: &Kit) -> El {
 /// The Overview: what changes, the problem, Done when, "For the builder" folded, then Details. A
 /// ticket whose text has none of the headings shows it whole, as written, and one with any of them
 /// leaves out what stands before the first (D-1493-1).
-pub(super) fn overview(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
+pub(super) fn overview(t: &Ticket, d: &Detail, at: u64, k: &Kit, device: &crate::ui::Device) -> El {
     let known = known(t, d);
     let mut out = col().key("ticket-overview").w_full().gap(28.0);
     let said = |s: &Option<String>| s.clone().filter(|s| !s.trim().is_empty());
     // A heading with nothing under it is still there: its field is an empty string, not null.
     let changes = if d.after.is_some() { &d.after } else { &d.summary };
     if let Some(words) = said(changes) {
-        out = out.child(section("ticket-after", "What changes", None, k).child(prose(&words, &known, k)));
+        out = out.child(section("ticket-after", "What changes", None, k).child(prose(format!("{}-after", t.id), &words, &known, k)));
     }
     if let Some(p) = said(&d.problem) {
-        out = out.child(section("ticket-problem", "Problem", None, k).child(prose(&p, &known, k)));
+        out = out.child(section("ticket-problem", "Problem", None, k).child(prose(format!("{}-problem", t.id), &p, &known, k)));
     }
     let headed = d.after.is_some() || d.problem.is_some() || d.has_done_when || !d.done_when.is_empty();
     if let Some(words) = said(&d.intro).filter(|_| !headed) {
-        out = out.child(col().key("ticket-text").w_full().child(prose(&words, &known, k)));
+        out = out.child(col().key("ticket-text").w_full().child(prose(format!("{}-text", t.id), &words, &known, k)));
     }
     if !d.done_when.is_empty() {
         out = out.child(done_when(d, &known, k));
@@ -68,6 +68,7 @@ pub(super) fn overview(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
         out = out.child(builder(t, d, at, &known, k));
     }
     out.child(section("ticket-details", "Details", None, k).child(listed("ticket-facts", facts(t, d, k), k)))
+        .children(super::comments::view(t, d, k, device))
 }
 
 fn done_when(d: &Detail, known: &links::Known, k: &Kit) -> El {
@@ -85,7 +86,7 @@ fn done_when(d: &Detail, known: &links::Known, k: &Kit) -> El {
             // Hover and focus show it; a screen reader reads it as the box's description.
             mark = mark.focusable(true).help(who.clone()).description(who.clone());
         }
-        s = s.child(row().w_full().gap(8.0).child(mark).child(prose(line, known, k).grow(1.0)));
+        s = s.child(row().w_full().gap(8.0).child(mark).child(prose(format!("{}-done-{i}", d.id), line, known, k).grow(1.0)));
     }
     s
 }
@@ -109,13 +110,13 @@ fn builder(t: &Ticket, d: &Detail, at: u64, known: &links::Known, k: &Kit) -> El
     );
     if t.builder {
         let mut all = col().key("ticket-builder-text").w_full().gap(20.0);
-        for part in &d.sections {
+        for (i, part) in d.sections.iter().enumerate() {
             let mut one = col().w_full().gap(6.0);
             if part.title != NAME {
                 let font = TextStyle { weight: 600.0, ..reading(k) };
                 one = one.child(text(part.title.clone()).font(font).color(k.c.text_base).wrap());
             }
-            all = all.child(one.child(prose(&part.text, known, k)));
+            all = all.child(one.child(prose(format!("{}-section-{i}", t.id), &part.text, known, k)));
         }
         s = s.child(all);
     }
@@ -164,7 +165,7 @@ fn facts(t: &Ticket, d: &Detail, k: &Kit) -> Vec<El> {
             Urgent::WaitedOn(id) => format!("Urgent: {id} waits for it"),
             Urgent::Own(None) | Urgent::Unsaid => "Urgent".into(),
         };
-        list.push(("Priority", el().key("ticket-priority").w_full().child(prose(&words, &known(t, d), k))));
+        list.push(("Priority", el().key("ticket-priority").w_full().child(prose(format!("{}-priority", t.id), &words, &known(t, d), k))));
     }
     if !d.labels.is_empty() {
         let labels = d.labels.iter().map(|l| filter(l.clone(), format!("ticket-label-{l}"), kind, k));

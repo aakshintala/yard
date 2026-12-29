@@ -11,154 +11,170 @@ use super::{Fetch, Method, ReadError, signed};
 use crate::platform::Passkey as Signer;
 
 /// `GET <origin>/api/system`.
-pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<System, ReadError> {
+pub(crate) fn get(fetch: &dyn Fetch, origin: &str) -> Result<System, ReadError> {
     super::read_slow(fetch, &format!("{origin}/api/system"))
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct System {
-    pub hosts: Vec<Host>,
+pub(crate) struct System {
+    pub(crate) hosts: Vec<Host>,
     /// Check times and slot use by repo and machine.
     #[serde(default)]
-    pub repo_hosts: Vec<RepoHost>,
-    pub mains: Vec<Main>,
+    pub(crate) repo_hosts: Vec<RepoHost>,
+    pub(crate) mains: Vec<Main>,
     #[serde(default)]
-    pub trouble: Vec<Trouble>,
+    pub(crate) trouble: Vec<Trouble>,
     #[serde(default)]
-    pub passkeys: Vec<Passkey>,
+    pub(crate) passkeys: Vec<Passkey>,
     #[serde(default)]
-    pub backup: Option<Backup>,
+    pub(crate) backup: Option<Backup>,
     #[serde(default)]
-    pub recorded_answers: Vec<Recorded>,
+    pub(crate) recorded_answers: Vec<Recorded>,
     #[serde(default)]
-    pub running: Vec<Running>,
+    pub(crate) running: Vec<Running>,
     /// `yardd`'s version.
     #[serde(default)]
-    pub version: Option<String>,
+    pub(crate) version: Option<String>,
     #[serde(default)]
-    pub launching: Option<Launching>,
+    pub(crate) launching: Option<Launching>,
+    /// Set while the dispatcher counts as stalled and yard is not paused.
+    #[serde(default)]
+    pub(crate) stalled: Option<Stalled>,
     /// Jobs running longer than `console.stuck_minutes`.
     #[serde(default)]
-    pub stuck: u32,
+    pub(crate) stuck: u32,
     #[serde(default)]
-    pub waiting: Vec<Waiting>,
+    pub(crate) waiting: Vec<Waiting>,
+    /// Unplaced tickets ready for any lane, counted once across machines.
     #[serde(default)]
-    pub conditions: Vec<Condition>,
+    pub(crate) ready_any_lane: usize,
     #[serde(default)]
-    pub quota: Vec<Quota>,
+    pub(crate) conditions: Vec<Condition>,
     #[serde(default)]
-    pub up_since: Option<i64>,
+    pub(crate) quota: Vec<Quota>,
     #[serde(default)]
-    pub deployed: Option<Deployed>,
+    pub(crate) up_since: Option<i64>,
+    #[serde(default)]
+    pub(crate) deployed: Option<Deployed>,
     /// Set while a deploy of yard is at its drain step: nothing new starts, and it waits for
     /// running jobs.
     #[serde(default)]
-    pub draining: Option<Draining>,
+    pub(crate) draining: Option<Draining>,
     #[serde(default)]
-    pub db_bytes: Option<u64>,
+    pub(crate) db_bytes: Option<u64>,
     #[serde(default)]
-    pub silent: Vec<Silent>,
+    pub(crate) silent: Vec<Silent>,
     #[serde(default)]
-    pub start_command: Option<String>,
+    pub(crate) start_command: Option<String>,
+}
+
+/// No check for work has finished within yard's limit.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct Stalled {
+    /// When the last one finished, or `yardd` started.
+    pub(crate) since: i64,
+    /// The step of the one running now; none when none runs.
+    #[serde(default)]
+    pub(crate) step: Option<String>,
 }
 
 /// Whether yard starts new work, and who paused it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Launching {
-    pub on: bool,
+pub(crate) struct Launching {
+    pub(crate) on: bool,
     #[serde(default)]
-    pub paused_by: Option<String>,
+    pub(crate) paused_by: Option<String>,
     #[serde(default)]
-    pub reason: Option<String>,
+    pub(crate) reason: Option<String>,
     #[serde(default)]
-    pub since: Option<i64>,
+    pub(crate) since: Option<i64>,
 }
 
 /// A ticket that is not running: parked on the owner or a role, held by a blocker, or ready.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Waiting {
-    pub ticket: String,
-    pub title: String,
+pub(crate) struct Waiting {
+    pub(crate) ticket: String,
+    pub(crate) title: String,
     /// `owner`, `role`, `blocker` or `ready`.
-    pub kind: String,
+    pub(crate) kind: String,
     #[serde(default)]
-    pub on: Option<String>,
+    pub(crate) on: Option<String>,
     #[serde(default)]
-    pub since: Option<i64>,
+    pub(crate) since: Option<i64>,
     /// Why a ready ticket has not started; null before its first tick.
     #[serde(default)]
-    pub why: Option<Why>,
+    pub(crate) why: Option<Why>,
     /// A parked ticket's reason and cause; null for a blocked or ready one.
     #[serde(default)]
-    pub park: Option<Park>,
+    pub(crate) park: Option<Park>,
 }
 
 /// What a park says: its reason in words and the park alert's cause.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Park {
+pub(crate) struct Park {
     #[serde(default)]
-    pub reason: String,
+    pub(crate) reason: String,
     #[serde(default)]
-    pub cause: String,
+    pub(crate) cause: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Why {
+pub(crate) struct Why {
     #[serde(default)]
-    pub reason: String,
+    pub(crate) reason: String,
     /// The host its wait names.
     #[serde(default)]
-    pub host: Option<String>,
+    pub(crate) host: Option<String>,
     #[serde(default)]
-    pub detail: Option<String>,
+    pub(crate) detail: Option<String>,
 }
 
 /// An open condition: a red main, a host away or past a guard, and the like.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Condition {
-    pub name: String,
-    pub role: String,
-    pub since: i64,
+pub(crate) struct Condition {
+    pub(crate) name: String,
+    pub(crate) role: String,
+    pub(crate) since: i64,
     #[serde(default)]
-    pub tickets: Vec<String>,
+    pub(crate) tickets: Vec<String>,
     #[serde(default)]
-    pub detail: Option<String>,
+    pub(crate) detail: Option<String>,
 }
 
 /// A subscription's fuel. `rate` (served as `rate_per_day`, percent a day) and `resets_at` come with Fuel's readings;
 /// without them the row shows only what is left.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Quota {
-    pub name: String,
+pub(crate) struct Quota {
+    pub(crate) name: String,
     /// The service's name for a reader; a console older than the field sends none.
     #[serde(default)]
-    pub service: Option<String>,
+    pub(crate) service: Option<String>,
     /// The limit's name for a reader, sent with `service`.
     #[serde(default)]
-    pub limit: Option<String>,
-    pub left: u32,
+    pub(crate) limit: Option<String>,
+    pub(crate) left: u32,
     /// When it resets, in words: "resets Mon 09:00".
-    pub reset: String,
+    pub(crate) reset: String,
     #[serde(default, alias = "rate_per_day")]
-    pub rate: Option<f64>,
+    pub(crate) rate: Option<f64>,
     #[serde(default)]
-    pub resets_at: Option<i64>,
+    pub(crate) resets_at: Option<i64>,
     /// The percent the console projects is left at the reset, which orders Needs attention.
     #[serde(default)]
-    pub at_reset: Option<i64>,
+    pub(crate) at_reset: Option<i64>,
     /// The service's projected exhaustion time, when before reset.
     #[serde(default)]
-    pub runs_out_at: Option<i64>,
+    pub(crate) runs_out_at: Option<i64>,
 }
 
 impl Quota {
     /// The service and limit it is grouped and named by, where the console sends both.
-    pub fn names(&self) -> Option<(&str, &str)> {
+    pub(crate) fn names(&self) -> Option<(&str, &str)> {
         Some((self.service.as_deref()?, self.limit.as_deref()?))
     }
 
     /// The limit's full name, for wherever it is named outside its service's group.
-    pub fn full_name(&self) -> String {
+    pub(crate) fn full_name(&self) -> String {
         match self.names() {
             Some((service, limit)) => format!("{service} {limit}"),
             None => self.name.clone(),
@@ -167,62 +183,62 @@ impl Quota {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Deployed {
-    pub at: i64,
+pub(crate) struct Deployed {
+    pub(crate) at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Draining {
+pub(crate) struct Draining {
     /// The started jobs the deploy waits for: a review worker's jobs too, and no check.
-    pub jobs: u32,
+    pub(crate) jobs: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Silent {
-    pub role: String,
-    pub since: i64,
+pub(crate) struct Silent {
+    pub(crate) role: String,
+    pub(crate) since: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Passkey {
+pub(crate) struct Passkey {
     /// Its row id, as `POST /api/passkeys/{id}` takes it (D-326-3).
-    pub id: i64,
-    pub label: String,
+    pub(crate) id: i64,
+    pub(crate) label: String,
     /// `built_in`, `separate`, or `unknown`. Settings does not draw it: every passkey has its row.
-    pub kind: String,
+    pub(crate) kind: String,
     #[serde(default)]
-    pub last_used_at: Option<i64>,
+    pub(crate) last_used_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Backup {
+pub(crate) struct Backup {
     #[serde(default)]
-    pub last_at: Option<i64>,
-    pub target: String,
+    pub(crate) last_at: Option<i64>,
+    pub(crate) target: String,
     #[serde(default)]
-    pub nightly_at: Option<i64>,
+    pub(crate) nightly_at: Option<i64>,
     #[serde(default)]
-    pub nightly_ok: Option<bool>,
+    pub(crate) nightly_ok: Option<bool>,
 }
 
 /// A ticket in flight.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Running {
-    pub ticket: String,
-    pub title: String,
-    pub step: String,
+pub(crate) struct Running {
+    pub(crate) ticket: String,
+    pub(crate) title: String,
+    pub(crate) step: String,
     #[serde(default)]
-    pub host: Option<String>,
+    pub(crate) host: Option<String>,
     #[serde(default)]
-    pub since: Option<i64>,
+    pub(crate) since: Option<i64>,
     /// A job of it has run longer than the stuck threshold.
     #[serde(default)]
-    pub stuck: bool,
+    pub(crate) stuck: bool,
 }
 
 /// `POST <origin>/api/actions/pause`, with the owner's reason when there is one. Signed, as each
 /// action button is.
-pub fn pause(
+pub(crate) fn pause(
     fetch: &dyn Fetch,
     passkey: &dyn Signer,
     origin: &str,
@@ -244,14 +260,14 @@ pub fn pause(
 
 /// What a resume did: yard runs again, or the console asks the owner to confirm first.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Resumed {
+pub(crate) enum Resumed {
     Done,
     /// 409 `confirm`: the pause holds a reason or a base branch is red. Each line is one.
     Confirm(Vec<String>),
 }
 
 /// `POST <origin>/api/actions/resume`, `{"confirm":true}` once the owner has read the warning.
-pub fn resume(
+pub(crate) fn resume(
     fetch: &dyn Fetch,
     passkey: &dyn Signer,
     origin: &str,
@@ -263,16 +279,7 @@ pub fn resume(
     } else {
         b"{}"
     };
-    let (name, value) =
-        super::auth::one_use(fetch, passkey, origin, path, &String::from_utf8_lossy(body))?;
-    let answer = fetch
-        .send_with(
-            Method::Json,
-            &format!("{origin}{path}"),
-            body,
-            &[(name, &value)],
-        )
-        .map_err(|super::NoAnswer| WriteError::NoAnswer)?;
+    let answer = signed::write_answer(fetch, passkey, origin, path, body)?;
     if answer.status == 409 {
         let v: serde_json::Value = serde_json::from_str(&answer.body).unwrap_or_default();
         if v["error"] == "confirm" {
@@ -291,7 +298,7 @@ pub fn resume(
 }
 
 /// `POST <origin>/api/decisions/<decision>/confirm`: the record is what the owner said.
-pub fn confirm(
+pub(crate) fn confirm(
     fetch: &dyn Fetch,
     passkey: &dyn Signer,
     origin: &str,
@@ -301,7 +308,7 @@ pub fn confirm(
 }
 
 /// `POST <origin>/api/decisions/<decision>/retract`: it is not what the owner said.
-pub fn retract(
+pub(crate) fn retract(
     fetch: &dyn Fetch,
     passkey: &dyn Signer,
     origin: &str,
@@ -312,7 +319,7 @@ pub fn retract(
 
 /// `POST <origin>/api/decisions/<decision>/end`: a record that holds is over. A session write;
 /// `why` is sent only when the owner gave one, so the server's default applies otherwise.
-pub fn end(
+pub(crate) fn end(
     fetch: &dyn Fetch,
     passkey: &dyn Signer,
     origin: &str,
@@ -353,71 +360,74 @@ fn decide(
 
 /// An answer a role recorded in the owner's name (identities.md section 4a).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Recorded {
-    pub decision: String,
+pub(crate) struct Recorded {
+    pub(crate) decision: String,
     /// The owner's words, quoted.
-    pub text: String,
-    pub role: String,
-    pub said_at: i64,
+    pub(crate) text: String,
+    pub(crate) role: String,
+    pub(crate) said_at: i64,
     /// When the role recorded it.
     #[serde(default)]
-    pub recorded_at: i64,
+    pub(crate) recorded_at: i64,
     #[serde(default)]
-    pub retracted: bool,
+    pub(crate) retracted: bool,
     #[serde(default)]
-    pub asked: Option<String>,
+    pub(crate) asked: Option<String>,
     #[serde(default)]
-    pub covers: Option<String>,
+    pub(crate) covers: Option<String>,
     /// `once`, `until` or `standing`.
     #[serde(default)]
-    pub life: String,
+    pub(crate) life: String,
     #[serde(default)]
-    pub until: Option<i64>,
+    pub(crate) until: Option<i64>,
     #[serde(default)]
-    pub ends_when: Option<String>,
+    pub(crate) ends_when: Option<String>,
     #[serde(default)]
-    pub keep_list: Option<String>,
+    pub(crate) keep_list: Option<String>,
     /// The roles it lets act.
     #[serde(default, rename = "for")]
-    pub roles: Vec<String>,
+    pub(crate) roles: Vec<String>,
     /// `pending`, `holds`, `used`, `expired`, `ended`, `replaced` or `retracted`.
-    pub state: String,
+    pub(crate) state: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Host {
-    pub lanes: u32,
-    pub lanes_busy: u32,
+pub(crate) struct Host {
+    pub(crate) lanes: u32,
+    pub(crate) lanes_busy: u32,
+    /// Tickets waiting to merge without a lane.
     #[serde(default)]
-    pub name: String,
+    pub(crate) lanes_at_merge: u32,
     #[serde(default)]
-    pub builds: u32,
+    pub(crate) name: String,
     #[serde(default)]
-    pub builds_busy: u32,
+    pub(crate) builds: u32,
+    #[serde(default)]
+    pub(crate) builds_busy: u32,
     /// The job cap in effect; null for no cap.
     #[serde(default)]
-    pub jobs: Option<u32>,
+    pub(crate) jobs: Option<u32>,
     #[serde(default)]
-    pub jobs_busy: u32,
+    pub(crate) jobs_busy: u32,
     #[serde(default)]
-    pub gauges: Option<Gauges>,
+    pub(crate) gauges: Option<Gauges>,
     /// The guards it is past: `disk`, `memory`.
     #[serde(default)]
-    pub past: Vec<String>,
+    pub(crate) past: Vec<String>,
     #[serde(default = "yes")]
-    pub connected: bool,
+    pub(crate) connected: bool,
     /// When it connected, or when it went away.
     #[serde(default)]
-    pub since: Option<i64>,
+    pub(crate) since: Option<i64>,
     #[serde(default)]
-    pub waiting: Slots,
+    pub(crate) waiting: Slots,
     #[serde(default)]
-    pub worker: Option<Worker>,
+    pub(crate) worker: Option<Worker>,
     #[serde(default)]
-    pub worker_token: Option<Token>,
+    pub(crate) worker_token: Option<Token>,
     /// Why it can run none of a repo's tickets, in words.
     #[serde(default)]
-    pub serves_none: Option<String>,
+    pub(crate) serves_none: Option<String>,
 }
 
 fn yes() -> bool {
@@ -425,149 +435,149 @@ fn yes() -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Gauges {
+pub(crate) struct Gauges {
     #[serde(default)]
-    pub disks: Vec<Disk>,
+    pub(crate) disks: Vec<Disk>,
     #[serde(default)]
-    pub memory: Option<Memory>,
+    pub(crate) memory: Option<Memory>,
     /// The host's memory floor: the percent of its memory that must stay available.
     #[serde(default)]
-    pub min_avail_mem_pct: Option<f64>,
+    pub(crate) min_avail_mem_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Disk {
-    pub free_gb: u64,
-    pub min_free_gb: u64,
+pub(crate) struct Disk {
+    pub(crate) free_gb: u64,
+    pub(crate) min_free_gb: u64,
     #[serde(default)]
-    pub lanes: bool,
+    pub(crate) lanes: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Memory {
-    pub total_mb: u64,
-    pub avail_mb: u64,
+pub(crate) struct Memory {
+    pub(crate) total_mb: u64,
+    pub(crate) avail_mb: u64,
 }
 
 /// Distinct tickets waiting for a host's lanes, builds or jobs.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-pub struct Slots {
+pub(crate) struct Slots {
     #[serde(default)]
-    pub lanes: u32,
+    pub(crate) lanes: u32,
     #[serde(default)]
-    pub builds: u32,
+    pub(crate) builds: u32,
     #[serde(default)]
-    pub jobs: u32,
+    pub(crate) jobs: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Worker {
-    pub version: String,
+pub(crate) struct Worker {
+    pub(crate) version: String,
     /// Null until the worker's first `capacity`.
     #[serde(default)]
-    pub threads: Option<u32>,
+    pub(crate) threads: Option<u32>,
     /// Why `yardd` refused its register.
     #[serde(default)]
-    pub refused: Option<String>,
+    pub(crate) refused: Option<String>,
 }
 
 /// One entry of `repo_hosts[]`: what a repo's checks and builds came to on a machine over the
 /// last 7 days. A field with no data is null.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct RepoHost {
-    pub repo: String,
-    pub host: String,
+pub(crate) struct RepoHost {
+    pub(crate) repo: String,
+    pub(crate) host: String,
     #[serde(default)]
-    pub checks_per_ticket: Option<MeanP90>,
+    pub(crate) checks_per_ticket: Option<MeanP90>,
     #[serde(default)]
-    pub check_minutes: Option<CheckMinutes>,
+    pub(crate) check_minutes: Option<CheckMinutes>,
     #[serde(default)]
-    pub slot_busy_pct: Option<f64>,
+    pub(crate) slot_busy_pct: Option<f64>,
     #[serde(default)]
-    pub slot_wait_minutes: Option<MedianP90>,
+    pub(crate) slot_wait_minutes: Option<MedianP90>,
     #[serde(default)]
-    pub build_peak_mem_gb: Option<MedianMax>,
+    pub(crate) build_peak_mem_gb: Option<MedianMax>,
     /// Empty when the slot directories were not read.
     #[serde(default)]
-    pub slot_dir_gb: Vec<SlotDir>,
+    pub(crate) slot_dir_gb: Vec<SlotDir>,
     #[serde(default)]
-    pub job_builds: Option<JobBuilds>,
+    pub(crate) job_builds: Option<JobBuilds>,
     #[serde(default)]
-    pub cache_suspect: Option<u32>,
+    pub(crate) cache_suspect: Option<u32>,
     #[serde(default)]
-    pub worktree_build_gb: Option<MedianMax>,
+    pub(crate) worktree_build_gb: Option<MedianMax>,
     #[serde(default)]
-    pub test_peak_mem_gb: Option<MedianMax>,
+    pub(crate) test_peak_mem_gb: Option<MedianMax>,
     #[serde(default)]
-    pub test_disk_gb: Option<MedianMax>,
+    pub(crate) test_disk_gb: Option<MedianMax>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct MeanP90 {
-    pub mean: f64,
-    pub p90: f64,
+pub(crate) struct MeanP90 {
+    pub(crate) mean: f64,
+    pub(crate) p90: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct MedianP90 {
-    pub median: f64,
-    pub p90: f64,
+pub(crate) struct MedianP90 {
+    pub(crate) median: f64,
+    pub(crate) p90: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct MedianMax {
-    pub median: f64,
-    pub max: f64,
+pub(crate) struct MedianMax {
+    pub(crate) median: f64,
+    pub(crate) max: f64,
 }
 
 /// Check and base-run minutes; either pair may be null.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct CheckMinutes {
-    pub median: Option<f64>,
-    pub p90: Option<f64>,
-    pub base_median: Option<f64>,
-    pub base_p90: Option<f64>,
+pub(crate) struct CheckMinutes {
+    pub(crate) median: Option<f64>,
+    pub(crate) p90: Option<f64>,
+    pub(crate) base_median: Option<f64>,
+    pub(crate) base_p90: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct SlotDir {
-    pub dir: String,
-    pub gb: f64,
+pub(crate) struct SlotDir {
+    pub(crate) dir: String,
+    pub(crate) gb: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct JobBuilds {
-    pub count: u32,
-    pub slot_minutes: f64,
+pub(crate) struct JobBuilds {
+    pub(crate) count: u32,
+    pub(crate) slot_minutes: f64,
 }
 
 /// A worker's token that wants seeing to: `expires_soon` (with `days`), `not_issued`, `expired`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Token {
-    pub state: String,
+pub(crate) struct Token {
+    pub(crate) state: String,
     #[serde(default)]
-    pub days: Option<u32>,
+    pub(crate) days: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Main {
-    pub repo: String,
+pub(crate) struct Main {
+    pub(crate) repo: String,
     /// `green`, `red` or `running`.
-    pub state: String,
+    pub(crate) state: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Trouble {
+pub(crate) struct Trouble {
     /// `unstarted`, `untriaged`, or a kind the app does not know yet.
-    pub kind: String,
+    pub(crate) kind: String,
     /// Null for a trouble no role owns, such as `backup_push`.
     #[serde(default)]
-    pub role: Option<String>,
-    pub count: u32,
-    pub since: i64,
+    pub(crate) role: Option<String>,
+    pub(crate) count: u32,
+    pub(crate) since: i64,
     /// The thread it links to, when it has one.
     #[serde(default)]
-    pub topic: Option<i64>,
+    pub(crate) topic: Option<i64>,
 }
 
 #[cfg(test)]

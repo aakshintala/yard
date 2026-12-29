@@ -34,10 +34,10 @@ use crate::types::{JobId, TicketId, Timestamp};
 /// job's key; `decision` (`D-<ticket>-<n>` or `P-<post>`) or `post` (a note's
 /// id) is what was given; `how` is `mid_run` or `at_end`. Not under the claim;
 /// the conductor skips it.
-pub const MESSAGE_DELIVERED: &str = "message.delivered";
+pub(crate) const MESSAGE_DELIVERED: &str = "message.delivered";
 
 /// The addressee of a note to the job doing a ticket's work now.
-pub const LANE: &str = "lane";
+pub(crate) const LANE: &str = "lane";
 
 /// The jobs [`Store::running_ticket_jobs`] lists. Its condition is that of the
 /// index `jobs_running`, which holds the running jobs alone.
@@ -50,46 +50,46 @@ const RUNNING_TICKET_JOBS: &str =
 
 /// One row of `sends`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QueuedSend {
-    pub id: i64,
+pub(crate) struct QueuedSend {
+    pub(crate) id: i64,
     /// The job's key: a ticket job's, or an activation's job key.
-    pub job: String,
-    pub ticket: Option<TicketId>,
-    pub activation: Option<i64>,
+    pub(crate) job: String,
+    pub(crate) ticket: Option<TicketId>,
+    pub(crate) activation: Option<i64>,
     /// `P-<post>` or a decision's name.
-    pub item: String,
+    pub(crate) item: String,
     /// `decision`, `note` or `post`.
-    pub kind: String,
+    pub(crate) kind: String,
     /// The message as the session is given it, frame included.
-    pub text: String,
+    pub(crate) text: String,
     /// `pending`, `sent`, `held`, `ended` or `briefed`.
-    pub state: String,
+    pub(crate) state: String,
 }
 
 /// A running job of a ticket that is sent what comes into force while it
 /// runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunningJob {
-    pub ticket: TicketId,
-    pub id: JobId,
-    pub kind: JobKind,
-    pub key: String,
-    pub handle: String,
+pub(crate) struct RunningJob {
+    pub(crate) ticket: TicketId,
+    pub(crate) id: JobId,
+    pub(crate) kind: JobKind,
+    pub(crate) key: String,
+    pub(crate) handle: String,
     /// When its brief was built; its start for a job from before that was
     /// kept.
-    pub briefed_at: Timestamp,
+    pub(crate) briefed_at: Timestamp,
 }
 
 /// The message `text` of `kind` with id `id` by `sender`, framed the way
 /// every message from yard is (harness.md section 2, "How it arrives").
-pub fn frame(kind: &str, id: &str, sender: &str, text: &str) -> String {
+pub(crate) fn frame(kind: &str, id: &str, sender: &str, text: &str) -> String {
     format!("[yard] {kind} {id} by {sender}, while you work:\n{text}")
 }
 
 /// Whether a job of `kind` does a ticket's work, and so is sent notes to
 /// the lane: build, fix, diagnose, plan and questions, the repairs of a
 /// check and of a merge included, which run as a build or fix job.
-pub fn author_side(kind: JobKind) -> bool {
+pub(crate) fn author_side(kind: JobKind) -> bool {
     matches!(
         kind,
         JobKind::Build | JobKind::Fix | JobKind::Diagnose | JobKind::Questions | JobKind::Plan
@@ -98,7 +98,7 @@ pub fn author_side(kind: JobKind) -> bool {
 
 /// Whether a running job of `kind` is sent decisions on its ticket: every
 /// model job of a ticket.
-pub fn takes_decisions(kind: JobKind) -> bool {
+pub(crate) fn takes_decisions(kind: JobKind) -> bool {
     author_side(kind)
         || matches!(
             kind,
@@ -108,7 +108,8 @@ pub fn takes_decisions(kind: JobKind) -> bool {
 
 /// The columns [`row_send`] reads; the text of a message for the normal
 /// model is given the harness's mark in front (D-1777-2).
-const SEND_COLUMNS: &str = "id, job, ticket, activation, item, kind, text, state, hand_over";
+const SEND_COLUMNS: &str =
+    "id, job, ticket, activation, item, kind, text, state, hand_over + repick";
 
 fn row_send(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueuedSend> {
     Ok(QueuedSend {
@@ -118,9 +119,10 @@ fn row_send(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueuedSend> {
         activation: row.get(3)?,
         item: row.get(4)?,
         kind: row.get(5)?,
-        text: match (row.get(8)?, row.get::<_, String>(6)?) {
-            (true, text) => format!("{}{text}", harness::NO_MORE_TURN),
-            (false, text) => text,
+        text: match (row.get::<_, i64>(8)?, row.get::<_, String>(6)?) {
+            (0, text) => text,
+            (1, text) => format!("{}{text}", harness::NO_MORE_TURN),
+            (_, text) => format!("{}{}{text}", harness::NO_MORE_TURN, crate::sends::REPICKED),
         },
         state: row.get(7)?,
     })
@@ -154,7 +156,7 @@ impl Store {
     /// Queue `text` for the job `job` unless `item` was queued for it
     /// already. Returns the new row's id.
     #[allow(clippy::too_many_arguments)]
-    pub fn queue_send(
+    pub(crate) fn queue_send(
         &self,
         job: &str,
         ticket: Option<TicketId>,
@@ -185,7 +187,7 @@ impl Store {
     }
 
     /// The sends waiting for an answer, oldest first.
-    pub fn pending_sends(&self) -> Result<Vec<QueuedSend>, StoreError> {
+    pub(crate) fn pending_sends(&self) -> Result<Vec<QueuedSend>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {SEND_COLUMNS} FROM sends WHERE state = 'pending' ORDER BY id"
         ))?;
@@ -194,7 +196,8 @@ impl Store {
     }
 
     /// Every send for the job `job`, oldest first.
-    pub fn sends_for(&self, job: &str) -> Result<Vec<QueuedSend>, StoreError> {
+    #[cfg(test)]
+    pub(crate) fn sends_for(&self, job: &str) -> Result<Vec<QueuedSend>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {SEND_COLUMNS} FROM sends WHERE job = ?1 ORDER BY id"
         ))?;
@@ -206,7 +209,7 @@ impl Store {
     /// delivery, and append `message.delivered` to a ticket job's record;
     /// `ended` is none, and a post that would have started its activation
     /// again does so now. A send answered already keeps its first answer.
-    pub fn answer_send(&self, id: i64, answer: harness::Sent) -> Result<(), StoreError> {
+    pub(crate) fn answer_send(&self, id: i64, answer: harness::Sent) -> Result<(), StoreError> {
         let tx = self.join()?;
         let send = self.conn.query_row(
             &format!("SELECT {SEND_COLUMNS}, rearm FROM sends WHERE id = ?1"),
@@ -293,7 +296,7 @@ impl Store {
     /// Answer `ended` for each pending send whose job is no longer running:
     /// a ticket's job that ended, or an activation that is not running. A
     /// send in `busy`'s jobs is on its way and is left to its answer.
-    pub fn end_stale_sends(&self, busy: &dyn Fn(&str) -> bool) -> Result<(), StoreError> {
+    pub(crate) fn end_stale_sends(&self, busy: &dyn Fn(&str) -> bool) -> Result<(), StoreError> {
         for send in self.pending_sends()? {
             if busy(&send.job) || self.send_target_runs(&send)? {
                 continue;
@@ -305,7 +308,7 @@ impl Store {
 
     /// Note that send `id` is with the supervisor (its answer to come), or
     /// is not.
-    pub fn mark_sending(&self, id: i64, sending: bool) -> Result<(), StoreError> {
+    pub(crate) fn mark_sending(&self, id: i64, sending: bool) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE sends SET sending = ?2 WHERE id = ?1",
             params![id, sending],
@@ -314,7 +317,7 @@ impl Store {
     }
 
     /// Whether the job `send` is for still runs.
-    pub fn send_target_runs(&self, send: &QueuedSend) -> Result<bool, StoreError> {
+    pub(crate) fn send_target_runs(&self, send: &QueuedSend) -> Result<bool, StoreError> {
         if let Some(activation) = send.activation {
             return Ok(self.activation(activation)?.state == ActivationState::Running);
         }
@@ -331,7 +334,7 @@ impl Store {
 
     /// The handle to send `send` through: its job's, or its key while the
     /// runner has given none.
-    pub fn send_handle(&self, send: &QueuedSend) -> Result<String, StoreError> {
+    pub(crate) fn send_handle(&self, send: &QueuedSend) -> Result<String, StoreError> {
         let handle: Option<Option<String>> = match send.activation {
             Some(activation) => Some(self.activation(activation)?.handle),
             None => self
@@ -348,7 +351,7 @@ impl Store {
 
     /// The model jobs of tickets that run now and have a handle, oldest
     /// first: the jobs a decision is sent to.
-    pub fn running_ticket_jobs(&self) -> Result<Vec<RunningJob>, StoreError> {
+    pub(crate) fn running_ticket_jobs(&self) -> Result<Vec<RunningJob>, StoreError> {
         let mut statement = self.conn.prepare(RUNNING_TICKET_JOBS)?;
         let rows = statement.query_map([], |row| {
             Ok((
@@ -383,7 +386,7 @@ impl Store {
     }
 
     /// Record when the brief of job `job` was built.
-    pub fn set_job_briefed(&self, job: JobId, at: Timestamp) -> Result<(), StoreError> {
+    pub(crate) fn set_job_briefed(&self, job: JobId, at: Timestamp) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE jobs SET briefed_at = ?2 WHERE id = ?1",
             params![job.0, at.0],
@@ -440,7 +443,10 @@ impl Store {
 
     /// The items delivered to activation `activation`: `P-<post>` and
     /// decision names.
-    pub fn delivered_to_activation(&self, activation: i64) -> Result<Vec<String>, StoreError> {
+    pub(crate) fn delivered_to_activation(
+        &self,
+        activation: i64,
+    ) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT item FROM sends WHERE activation = ?1 AND state IN ('sent', 'held')
              ORDER BY id",
@@ -450,7 +456,7 @@ impl Store {
     }
 
     /// Whether post `id` was written with a lane's token.
-    pub fn post_by_lane(&self, id: i64) -> Result<bool, StoreError> {
+    pub(crate) fn post_by_lane(&self, id: i64) -> Result<bool, StoreError> {
         Ok(self
             .conn
             .query_row("SELECT lane FROM posts WHERE id = ?1", [id], |row| {
@@ -554,6 +560,7 @@ impl Store {
     /// delivered, the mark is set then (or, the activation having ended, the
     /// activation is queued). For the caller's transaction.
     pub(super) fn send_and_activate_on_post(&self, post: &Post) -> Result<(), StoreError> {
+        self.set_pending_pick(post)?;
         let mut sent: Vec<(i64, i64, bool)> = Vec::new();
         // No role has activations: none runs to send to.
         if !self.routing.activating.is_empty() && self.sendable(post)? {
@@ -599,12 +606,15 @@ impl Store {
                     // For a run on another model, what needs the normal one
                     // is not its to take: one normal-model run follows,
                     // however the send and the run end.
-                    if self.hand_over(activation.id)?.wake_model
+                    // A run that started on the owner's pick is not moved.
+                    let moved = self.hand_over(activation.id)?.wake_model
+                        && !self.run_picked(activation.id)?
                         && (self.moves_on_owner_post(activation.id, post)?
-                            || self.post_needs_normal_model(post.id, &activation.role)?)
-                    {
-                        self.conn
-                            .execute("UPDATE sends SET hand_over = 1 WHERE id = ?1", [send])?;
+                            || self.post_needs_normal_model(post.id, &activation.role)?);
+                    // Read before the move below is recorded. A changed
+                    // pick's line is sent in place of the hand-over's.
+                    let repick = self.repicks(activation.id, post)?;
+                    if moved {
                         self.conn.execute(
                             "UPDATE activations SET to_normal = 1 WHERE id = ?1",
                             [activation.id],
@@ -612,6 +622,19 @@ impl Store {
                         self.move_session_to_normal(activation.id)?;
                         // In an owner's thread this is the move.
                         self.record_run_move(activation.id, "required")?;
+                    }
+                    if repick {
+                        self.conn.execute(
+                            "UPDATE sends SET hand_over = 1, repick = 1 WHERE id = ?1",
+                            [send],
+                        )?;
+                        self.conn.execute(
+                            "UPDATE activations SET repick = 1 WHERE id = ?1",
+                            [activation.id],
+                        )?;
+                    } else if moved {
+                        self.conn
+                            .execute("UPDATE sends SET hand_over = 1 WHERE id = ?1", [send])?;
                     } else {
                         sent.push((send, activation.id, activation.again));
                     }
@@ -661,8 +684,15 @@ impl Store {
         let activation = self.activation(id)?;
         match activation.state {
             ActivationState::Running => {
-                self.conn
-                    .execute("UPDATE activations SET again = 1 WHERE id = ?1", [id])?;
+                self.conn.execute(
+                    "UPDATE activations SET again = 1,
+                         post_after_settled = CASE WHEN declared = 'settled'
+                             AND subject_kind IN ('post', 'topic') THEN 1 ELSE post_after_settled END,
+                         post_after_settled_owner = CASE WHEN ?2 AND declared = 'settled'
+                             AND subject_kind IN ('post', 'topic') THEN 1 ELSE post_after_settled_owner END
+                     WHERE id = ?1",
+                    params![id, self.owner_wake.get()],
+                )?;
                 if self.owner_wake.get() {
                     self.mark_owner_caused(id)?;
                 }
@@ -828,7 +858,6 @@ mod tests {
             crate::store::Activating {
                 wake_on: Vec::new(),
                 max_parallel: 3,
-                max_minutes: 30,
                 max_tokens_per_day: None,
                 improve_every_hours: 0,
                 always_max_bytes: 8000,

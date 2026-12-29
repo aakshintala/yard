@@ -189,7 +189,7 @@ impl Store {
     /// Set activation `id`'s `seen_at` to what a read made now covers. The
     /// engine calls it before it builds the brief, so a decision recorded
     /// while the brief is built is stamped after `seen_at` and is guarded.
-    pub fn mark_seen(&self, id: i64) -> Result<(), StoreError> {
+    pub(crate) fn mark_seen(&self, id: i64) -> Result<(), StoreError> {
         let tx = self.join()?;
         self.conn.execute(
             "UPDATE activations SET seen_at = ?2 WHERE id = ?1",
@@ -219,7 +219,7 @@ impl Store {
     /// (t-1074). Decisions recorded since stay guarded until read. Returns
     /// the horizon `id` had, for [`Store::restore_seen`] when the resume
     /// does not launch. Call it before the resumed job can run a command.
-    pub fn carry_seen(&self, id: i64, from: i64) -> Result<Option<i64>, StoreError> {
+    pub(crate) fn carry_seen(&self, id: i64, from: i64) -> Result<Option<i64>, StoreError> {
         let tx = self.join()?;
         let prior = self.conn.query_row(
             "SELECT seen_at FROM activations WHERE id = ?1",
@@ -240,7 +240,7 @@ impl Store {
 
     /// Put activation `id`'s `seen_at` back to `at`, the value
     /// [`Store::carry_seen`] returned, when the resume it was for failed.
-    pub fn restore_seen(&self, id: i64, at: Option<i64>) -> Result<(), StoreError> {
+    pub(crate) fn restore_seen(&self, id: i64, at: Option<i64>) -> Result<(), StoreError> {
         let tx = self.join()?;
         self.conn.execute(
             "UPDATE activations SET seen_at = ?2 WHERE id = ?1",
@@ -257,7 +257,7 @@ impl Store {
     /// own included, oldest first, which the read prints marked new, and
     /// `seen_at` moved to what the read covers. Nothing, and no change, for
     /// a caller that is not an activation.
-    pub fn read_new_decisions(&self) -> Result<Vec<RepoDecision>, StoreError> {
+    pub(crate) fn read_new_decisions(&self) -> Result<Vec<RepoDecision>, StoreError> {
         let Some((id, role)) = self.activation.clone() else {
             return Ok(Vec::new());
         };
@@ -266,10 +266,12 @@ impl Store {
         };
         let tx = self.join()?;
         let decisions = self.repo_decisions_matching(None, None, None, Some(seen), false)?;
-        self.conn.execute(
-            "UPDATE activations SET seen_at = ?2 WHERE id = ?1",
-            params![id, self.horizon()?],
-        )?;
+        if self.unconfirmed_deploy()?.is_none() {
+            self.conn.execute(
+                "UPDATE activations SET seen_at = ?2 WHERE id = ?1",
+                params![id, self.horizon()?],
+            )?;
+        }
         if let Some(tx) = tx {
             tx.commit()?;
         }

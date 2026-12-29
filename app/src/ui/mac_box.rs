@@ -125,7 +125,7 @@ impl Format {
 }
 
 /// Whether the formatting row is shown: as Aa last left it, and shown at first.
-pub fn kept(prefs: &Prefs) -> bool {
+pub(crate) fn kept(prefs: &Prefs) -> bool {
     crate::prefs::get::<bool>(prefs, FORMATTING).unwrap_or(true)
 }
 
@@ -133,6 +133,7 @@ pub fn kept(prefs: &Prefs) -> bool {
 fn prefix(to: Target) -> &'static str {
     match to {
         Target::Reply(_) => "reply",
+        Target::Ticket(_) => "ticket-comment",
         Target::NewThread => "compose",
     }
 }
@@ -141,6 +142,7 @@ fn prefix(to: Target) -> &'static str {
 fn field_key(to: Target) -> &'static str {
     match to {
         Target::Reply(_) => "reply",
+        Target::Ticket(_) => "ticket-comment",
         Target::NewThread => "compose-text",
     }
 }
@@ -148,6 +150,7 @@ fn field_key(to: Target) -> &'static str {
 fn send_key(to: Target) -> &'static str {
     match to {
         Target::Reply(_) => "send",
+        Target::Ticket(_) => "ticket-comment-send",
         Target::NewThread => "compose-send",
     }
 }
@@ -156,6 +159,7 @@ fn send_key(to: Target) -> &'static str {
 fn edit(st: &mut State, to: Target) -> Option<&mut TextEdit> {
     match to {
         Target::Reply(id) => Some(thread::draft(st, id)),
+        Target::Ticket(at) => super::ticket::comments::edit(st, at),
         Target::NewThread => channel::draft(st),
     }
 }
@@ -164,6 +168,7 @@ fn edit(st: &mut State, to: Target) -> Option<&mut TextEdit> {
 fn changed(st: &mut State, to: Target) {
     match to {
         Target::Reply(id) => thread::keep_draft(st, id),
+        Target::Ticket(at) => super::ticket::comments::changed(st, at),
         Target::NewThread => channel::changed(st),
     }
 }
@@ -172,6 +177,7 @@ fn changed(st: &mut State, to: Target) {
 fn pasted(st: &mut State, to: Target) {
     match to {
         Target::Reply(id) => thread::mention::pasted(st, id),
+        Target::Ticket(at) => super::ticket::comments::changed(st, at),
         Target::NewThread => channel::pasted(st),
     }
 }
@@ -179,19 +185,22 @@ fn pasted(st: &mut State, to: Target) {
 fn send(st: &mut State, to: Target) {
     match to {
         Target::Reply(id) => thread::send(st, id),
+        Target::Ticket(at) => super::ticket::comments::send(st, at),
         Target::NewThread => channel::send(st),
     }
 }
 
 /// The parts the screen builds: the field, Send, and whether it is sending.
-pub struct Parts<'a> {
-    pub to: Target,
-    pub edit: &'a TextEdit,
-    pub field: El,
-    pub send: El,
-    pub sending: bool,
+pub(crate) struct Parts<'a> {
+    pub(crate) to: Target,
+    pub(crate) edit: &'a TextEdit,
+    pub(crate) field: El,
+    pub(crate) send: El,
+    pub(crate) sending: bool,
     /// Whether + is on: not while the box edits a post, whose files stay as they are.
-    pub attach: bool,
+    pub(crate) attach: bool,
+    /// The model and effort picker, just before Send.
+    pub(crate) picker: Option<El>,
 }
 
 /// The tallest the field grows, as a share of the window's height (app.md, The box on the Mac).
@@ -200,7 +209,7 @@ const TALLEST: f32 = 0.4;
 /// The field drawn plain inside the box, its keys read first. The new-thread box reads them in
 /// its own preview (`channel`), after its `@` panel. It grows with its text up to 40% of the
 /// window's height, then scrolls; the caller gives its fewest lines.
-pub fn area(field: TextArea, to: Target, lines: usize, device: &Device) -> TextArea {
+pub(crate) fn area(field: TextArea, to: Target, lines: usize, device: &Device) -> TextArea {
     let mut field = field.plain().auto_grow(lines, 1000);
     // The cap is on the text inside the field's padding of 8 points a side. The window's size
     // is known once it has been drawn.
@@ -208,7 +217,7 @@ pub fn area(field: TextArea, to: Target, lines: usize, device: &Device) -> TextA
         field = field.max_height(device.pane[1] * TALLEST - 16.0);
     }
     match to {
-        Target::Reply(_) => field
+        Target::Reply(_) | Target::Ticket(_) => field
             .on_key_preview(move |st: &mut State, ev: &KeyEvent, tx: &mut Tx| key(st, to, ev, tx)),
         Target::NewThread => field,
     }
@@ -227,7 +236,7 @@ fn hairline(k: &Kit) -> El {
 }
 
 /// The box: the formatting row while shown, the field, and the controls row.
-pub fn view(parts: Parts, device: &Device, k: &Kit) -> El {
+pub(crate) fn view(parts: Parts, device: &Device, k: &Kit) -> El {
     let Parts {
         to,
         edit,
@@ -235,6 +244,7 @@ pub fn view(parts: Parts, device: &Device, k: &Kit) -> El {
         send,
         sending,
         attach,
+        picker,
     } = parts;
     let p = prefix(to);
     let mut out = col()
@@ -274,7 +284,9 @@ pub fn view(parts: Parts, device: &Device, k: &Kit) -> El {
         .w_full()
         .flex_wrap()
         .items_end()
-        .child(attach::button(to, sending || !attach, k))
+        .children(
+            (!matches!(to, Target::Ticket(_))).then(|| attach::button(to, sending || !attach, k)),
+        )
         .child(
             glyph(&AA, "Show formatting")
                 .help("Show formatting")
@@ -304,13 +316,20 @@ pub fn view(parts: Parts, device: &Device, k: &Kit) -> El {
                 .build(k)
                 .key(format!("{p}-at")),
         )
-        .child(el().grow(1.0))
-        // The glyphs' targets reach the padding, their glyphs `INSET` in; Send's square is
-        // filled, so it is held off the padding by as much.
+        // The picker and Send stay together at the right, on a line of their own when the box is
+        // too narrow for every control. The glyphs' targets reach the padding, their glyphs
+        // `INSET` in; Send's square is filled, so it is held off the padding by as much.
         .child(
-            el().pr(INSET - PAD)
-                .pb(INSET - PAD)
-                .child(send.radius(RADIUS - INSET)),
+            row()
+                .grow(1.0)
+                .justify_end()
+                .items_center()
+                .children(picker.map(|picker| el().pb(INSET - PAD).child(picker)))
+                .child(
+                    el().pr(INSET - PAD)
+                        .pb(INSET - PAD)
+                        .child(send.radius(RADIUS - INSET)),
+                ),
         );
     out.child(field).child(controls)
 }
@@ -353,7 +372,7 @@ fn mention(st: &mut State, to: Target, tx: &mut Tx) {
 
 /// The box's keys, read before the field's: the formatting shortcuts, Tab, Return, and Backspace
 /// at a list or quote mark.
-pub fn key(st: &mut State, to: Target, ev: &KeyEvent, tx: &mut Tx) -> bool {
+pub(crate) fn key(st: &mut State, to: Target, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if st.device.phone {
         return phone_key(st, to, ev);
     }
@@ -456,7 +475,7 @@ fn phone_key(st: &mut State, to: Target, ev: &KeyEvent) -> bool {
 
 /// A paste into the box on the Mac: a URL over a selection links it, and Markdown copied as
 /// plain text is read into the box's formatting.
-pub fn paste(st: &mut State, to: Target, c: &rune::ClipboardContent) -> bool {
+pub(crate) fn paste(st: &mut State, to: Target, c: &rune::ClipboardContent) -> bool {
     if st.device.phone || c.text().is_empty() {
         return false;
     }
@@ -533,9 +552,9 @@ fn remove(st: &mut State, tx: &mut Tx) {
 /// The link popover (D-938-1), at the selection: Text and Link, Return applies, Escape cancels,
 /// and Remove while it edits a link. Its fields take focus from the box, so the caret's place is
 /// kept while the box has it, and the popover opens there; the field is its anchor before any.
-pub fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
+pub(crate) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     let Some((to, form)) = &st.link else {
-        if let Some(at) = ["reply", "compose-text"]
+        if let Some(at) = ["reply", "compose-text", "ticket-comment"]
             .into_iter()
             .find_map(|f| cx.caret(f))
         {

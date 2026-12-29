@@ -16,21 +16,21 @@ use crate::worker::protocol::Message;
 
 /// How long a deploy waits for hosts before its note names those that did
 /// not answer.
-pub const NOTE_AFTER: Duration = Duration::from_secs(5 * 60);
+pub(crate) const NOTE_AFTER: Duration = Duration::from_secs(5 * 60);
 
 /// How often the deployer looks.
-pub const TICK: Duration = Duration::from_secs(2);
+pub(crate) const TICK: Duration = Duration::from_secs(2);
 
 /// The note lists this many old-version jobs, then counts the rest.
 const LISTED: usize = 30;
 
 /// Reads the title and body of the merged PR that made a commit: the repo,
 /// the PR's number when known, and the commit.
-pub type PrText = Box<dyn Fn(&str, Option<i64>, &str) -> Option<(String, String)> + Send>;
+pub(crate) type PrText = Box<dyn Fn(&str, Option<i64>, &str) -> Option<(String, String)> + Send>;
 
-pub struct Deployer {
-    pub config: crate::config::Live,
-    pub workers: Arc<Workers>,
+pub(crate) struct Deployer {
+    pub(crate) config: crate::config::Live,
+    pub(crate) workers: Arc<Workers>,
     round: Option<Round>,
     pr_text: PrText,
 }
@@ -44,7 +44,7 @@ struct Round {
 }
 
 impl Deployer {
-    pub fn new(config: impl Into<crate::config::Live>, workers: Arc<Workers>) -> Deployer {
+    pub(crate) fn new(config: impl Into<crate::config::Live>, workers: Arc<Workers>) -> Deployer {
         Deployer {
             config: config.into(),
             workers,
@@ -54,13 +54,13 @@ impl Deployer {
     }
 
     /// Read each deploy's PR title and body with `pr_text`.
-    pub fn with_pr_text(mut self, pr_text: PrText) -> Deployer {
+    pub(crate) fn with_pr_text(mut self, pr_text: PrText) -> Deployer {
         self.pr_text = pr_text;
         self
     }
 
     /// Run until `yardd` is killed.
-    pub fn run(mut self) {
+    pub(crate) fn run(mut self) {
         loop {
             let pass = Store::open_configured(
                 &self.config.get(),
@@ -75,7 +75,7 @@ impl Deployer {
     }
 
     /// One look: send, read answers, and post the note when it is due.
-    pub fn pass(&mut self, store: &Store, now: Instant) -> Result<(), StoreError> {
+    pub(crate) fn pass(&mut self, store: &Store, now: Instant) -> Result<(), StoreError> {
         let Some(tools) = self.config.get().tools.clone() else {
             return Ok(());
         };
@@ -244,7 +244,7 @@ fn post(
 }
 
 /// The text of a PR body's `## For running work` section, if it has one.
-pub fn for_running_work(body: &str) -> Option<String> {
+pub(crate) fn for_running_work(body: &str) -> Option<String> {
     let mut lines = body
         .lines()
         .skip_while(|line| line.trim() != "## For running work");
@@ -339,7 +339,7 @@ fn note(
 
 /// `yard tools deploy <sha>`: ask for a deploy of a commit on the tools
 /// repo's base branch.
-pub fn deploy(
+pub(crate) fn deploy(
     store: &Store,
     config: &Config,
     lanes: &dyn super::Lanes,
@@ -379,7 +379,7 @@ pub fn deploy(
 /// Where [`retool_staged`] is, for a test that must see one retool wait on
 /// another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stage {
+pub(crate) enum Stage {
     /// Found the one move at a time held by another retool, and waits for it.
     Blocked,
     /// Holding it.
@@ -389,7 +389,7 @@ pub enum Stage {
 /// `yard job retool`: move a running job to another tools version on its
 /// host, append `tools.changed`, and report to the chief of staff when another
 /// name moved it.
-pub fn retool(
+pub(crate) fn retool(
     store: &Store,
     config: &Config,
     workers: &Workers,
@@ -410,7 +410,7 @@ pub fn retool(
 /// finds, so no job runs a version its record does not name for longer than
 /// that.
 #[allow(clippy::too_many_arguments)]
-pub fn retool_staged(
+pub(crate) fn retool_staged(
     store: &Store,
     config: &Config,
     workers: &Workers,
@@ -629,7 +629,7 @@ fn settle_job(
 /// Settle every written move whose worker is connected. The deployer's pass
 /// runs it, so a `yardd` that died between a link's move and its record
 /// records the move at its next start.
-pub fn settle_moves(
+pub(crate) fn settle_moves(
     store: &Store,
     config: &Config,
     workers: &Workers,
@@ -655,11 +655,25 @@ pub fn settle_moves(
 static MOVING: Mutex<()> = Mutex::new(());
 
 /// `yard job show`: a job's record and the tools version it runs with.
-pub fn show(
+pub(crate) fn show(
     store: &Store,
     job: crate::types::JobId,
 ) -> Result<crate::cli::Output, crate::cli::CliError> {
     use crate::cli::CliError;
+    // A `--slot` helper has a host but no run or ticket.
+    if let Some(placed) = store.slot_helper(job)? {
+        let state = store.helper(job)?.state;
+        let word = state.map_or("running".to_string(), |s| format!("{s:?}").to_lowercase());
+        return Ok(output(
+            serde_json::json!({
+                "job": job.0,
+                "host": placed.host,
+                "kind": crate::ports::job_runner::JobKind::Helper,
+                "state": state,
+            }),
+            format!("job {} (Helper) on {}: {word}", job.0, placed.host),
+        ));
+    }
     let (job, ticket, host) = store
         .job_placed(job)?
         .ok_or_else(|| CliError::Service(format!("no job {}", job.0)))?;

@@ -19,9 +19,9 @@ const EVERY: Duration = Duration::from_secs(300);
 /// What one reading gives: each `None` where the system does not say.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Usage {
-    pub memory: Option<Own>,
+    pub(crate) memory: Option<Own>,
     /// The processor time used since the process started.
-    pub cpu: Option<Duration>,
+    pub(crate) cpu: Option<Duration>,
 }
 
 fn read_usage() -> Usage {
@@ -33,7 +33,7 @@ fn read_usage() -> Usage {
 
 /// This run's sampling: a new run of `yardd` starts with none.
 pub(super) struct Sampler {
-    pub read: Box<dyn Fn() -> Usage + Send>,
+    pub(crate) read: Box<dyn Fn() -> Usage + Send>,
     /// When the last sample was taken, on the monotonic clock.
     last: Option<Duration>,
     /// The last processor time read, and when.
@@ -76,6 +76,7 @@ impl Dispatcher {
             now_bytes: usage.memory.map(|own| own.now_bytes),
             peak_bytes: usage.memory.map(|own| own.peak_bytes),
             cpu_percent,
+            allocator: crate::memory::allocator(),
         };
         if let Err(error) = self.store.note_yardd_sample(&sample) {
             eprintln!("yardd: keeping its own sample: {error}");

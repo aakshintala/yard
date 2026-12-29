@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use super::authority::Authority;
 
 /// The line the authority file follows in the reviewer's environment entry.
-pub const AUTHORITY_LEAD: &str = "The owner's authority file, verbatim:";
+pub(crate) const AUTHORITY_LEAD: &str = "The owner's authority file, verbatim:";
 
 /// The `autoMode` keys whose value, where given, is a list of strings.
 const LISTS: [&str; 4] = ["environment", "allow", "soft_deny", "hard_deny"];
@@ -19,7 +19,7 @@ const LISTS: [&str; 4] = ["environment", "allow", "soft_deny", "hard_deny"];
 /// The rules file's `autoMode` object, read now, or why it is not one: the
 /// file is unreadable, not JSON, has no `autoMode` object, or a list in it
 /// is not a list of strings. The error names the file.
-pub fn rules(path: &Path) -> Result<Map<String, Value>, String> {
+pub(crate) fn rules(path: &Path) -> Result<Map<String, Value>, String> {
     let named = |why: String| format!("[roles] auto_mode_rules {}: {why}", path.display());
     let text = std::fs::read_to_string(path).map_err(|error| named(error.to_string()))?;
     let value: Value =
@@ -37,10 +37,15 @@ pub fn rules(path: &Path) -> Result<Map<String, Value>, String> {
     Ok(rules.clone())
 }
 
-/// Why the rules do not hold, if they do not, when `activating` names a role
-/// that starts activations: the authority file or the rules file is unset,
-/// or the rules file is not rules. With no such role neither is needed.
-pub(super) fn check(authority: &Authority, activating: Option<&str>) -> Result<(), String> {
+/// Why the files do not hold, if they do not. `activating` names a role that
+/// starts activations, which needs the authority file; `on_claude` one of
+/// those that can reach Claude Code, which needs the rules file too, set and
+/// holding rules. With no such role the file is not needed.
+pub(super) fn check(
+    authority: &Authority,
+    activating: Option<&str>,
+    on_claude: Option<&str>,
+) -> Result<(), String> {
     let Some(role) = activating else {
         return Ok(());
     };
@@ -51,6 +56,9 @@ pub(super) fn check(authority: &Authority, activating: Option<&str>) -> Result<(
              section 1)"
         ));
     }
+    let Some(role) = on_claude else {
+        return Ok(());
+    };
     let Some(path) = &authority.auto_mode_rules else {
         return Err(format!(
             "[roles] auto_mode_rules is not set, and role {role} starts activations: every \
@@ -64,7 +72,7 @@ pub(super) fn check(authority: &Authority, activating: Option<&str>) -> Result<(
 /// The settings an activation on Claude is launched with, as JSON text:
 /// the rules file's `autoMode`, read now, with the authority file, read now
 /// and whole, as one more `environment` entry after [`AUTHORITY_LEAD`].
-pub fn settings(authority: &Authority) -> Result<String, String> {
+pub(crate) fn settings(authority: &Authority) -> Result<String, String> {
     let path =
         (authority.auto_mode_rules.as_deref()).ok_or("[roles] auto_mode_rules is not set")?;
     let mut rules = rules(path)?;
@@ -163,9 +171,53 @@ mod tests {
             auto_mode_rules: Some(dir.path().join("auto-mode.json")),
             ..Authority::default()
         };
-        let error = check(&authority, Some("coordinator")).unwrap_err();
+        let error = check(&authority, Some("coordinator"), None).unwrap_err();
         assert!(error.contains("[roles] authority is not set"), "{error}");
         assert!(error.contains("starts activations"), "{error}");
+    }
+
+    #[test]
+    fn the_rules_are_needed_only_for_a_role_that_can_reach_claude_code() {
+        let dir = crate::testing::TempDir::new("auto-mode", "reach");
+        testing::authority_file(dir.path());
+        let charter = format!("# Coordinator\n{}", testing::MAY_DECIDE);
+        std::fs::write(dir.path().join("charter.md"), charter).unwrap();
+        let load = |table: &str| {
+            let text = format!(
+                "{}\n[roles]\n{AUTHORITY}[roles.coordinator]\ncharter = \"charter.md\"\n{table}",
+                testing::full("yard.db")
+            );
+            crate::config::testing::parse(&text, dir.path())
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        };
+        let fiber = "{ model = \"fiber/x\", effort = \"medium\", family = \"family-b\" }";
+        let claude = "{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }";
+        // No Claude model: the rules are not asked for, and what refuses the
+        // role is its tool.
+        let error = load(&format!("model = {fiber}\n")).unwrap_err();
+        assert!(error.contains("runs on fiber"), "{error}");
+        assert!(!error.contains("auto_mode_rules"), "{error}");
+        // Claude only as a fallback, or only on owner threads.
+        let thread = "{ model = \"claude-thread\", effort = \"medium\", family = \"family-a\" }";
+        for table in [
+            format!("model = [{fiber}, {claude}]\n"),
+            format!(
+                "model = {fiber}\n[roles.coordinator.owner_threads]\nstart = \"sonnet\"\n\
+                 sonnet = {thread}\n"
+            ),
+        ] {
+            let error = load(&table).unwrap_err();
+            assert!(
+                error.contains("[roles] auto_mode_rules is not set"),
+                "{table}: {error}"
+            );
+        }
+        let authority = Authority {
+            path: Some(testing::authority_file(dir.path())),
+            ..Authority::default()
+        };
+        assert_eq!(check(&authority, Some("coordinator"), None), Ok(()));
     }
 
     #[test]
@@ -181,7 +233,7 @@ mod tests {
         Config::parse(&testing::full("yard.db"), dir.path()).unwrap();
         // A chartered role with activations off, both keys absent.
         load(dir.path(), "", false).unwrap();
-        assert_eq!(check(&Authority::default(), None), Ok(()));
+        assert_eq!(check(&Authority::default(), None, None), Ok(()));
     }
 
     #[test]
