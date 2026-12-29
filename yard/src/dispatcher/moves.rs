@@ -253,6 +253,7 @@ impl Dispatcher {
                 || !connected(config, shared, host)
                 || awaiting.contains(host)
                 || !serves(config, shared, host, &ticket.repo)
+                || super::own_work::has_own_work(store, config, shared, ticket, host)?
                 || mark_bars(config, shared, ticket, host, false).is_some()
                 || shared.slots(host).unread()
                 || shared.slots(host).past_a_limit().is_some()

@@ -29,6 +29,14 @@ pub(in crate::service::gate) struct TestPool {
 }
 
 impl TestPool {
+    /// Live split checks, including the gap between their build and tests.
+    pub(super) fn needs(&self) -> impl Iterator<Item = &Need> {
+        self.held
+            .values()
+            .map(|(_, need)| need)
+            .chain(self.split.values().map(|(_, need)| need))
+    }
+
     /// The keys of the checks holding a test slot.
     pub(super) fn keys(&self) -> impl Iterator<Item = &String> {
         self.held.keys()
