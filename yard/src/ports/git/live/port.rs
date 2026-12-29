@@ -466,7 +466,7 @@ impl Git for LiveGit {
             .run(path, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"])?
             .success;
         if merging {
-            self.lay_beside_merge(path, &tree)?;
+            self.lay_beside_merge(path, &tree, &save)?;
             fs::remove_file(&kept)
                 .map_err(|error| failed(format!("{}: {error}", kept.display())))?;
             return Ok(Some(CommitSha(save)));

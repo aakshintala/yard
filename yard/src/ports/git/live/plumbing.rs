@@ -1040,9 +1040,7 @@ impl LiveGit {
             // does. The new save is the worktree's files with it merged in.
             let files = self.snapshot(path, WIP_SUBJECT)?;
             let tree = self.merge_save(path, &files.0, &save)?;
-            let message = format!("{WIP_SUBJECT}\n\n{WIP_TRAILER}");
-            let args = ["commit-tree", &tree, "-p", &head.0, "-m", &message];
-            return self.git(path, &args).map(CommitSha);
+            return self.save_commit(path, &tree, &head);
         }
         let status = self.git(path, &["status", "--porcelain", "--untracked-files=all"])?;
         Ok(match status.is_empty() {
@@ -1068,15 +1066,33 @@ impl LiveGit {
                 let made = started
                     .and_then(|_| self.git_env(path, &["add", "--all"], &env))
                     .and_then(|_| self.git_env(path, &["write-tree"], &env))
-                    .and_then(|tree| {
-                        let message = format!("{WIP_SUBJECT}\n\n{WIP_TRAILER}");
-                        let args = ["commit-tree", &tree, "-p", &head.0, "-m", &message];
-                        self.git(path, &args)
-                    });
+                    .and_then(|tree| self.save_commit(path, &tree, &head));
                 let _ = fs::remove_file(&index);
-                CommitSha(made?)
+                made?
             }
         })
+    }
+
+    /// A stopped merge's other parent makes its original automatic merge
+    /// recoverable after a move, including when main has advanced.
+    fn save_commit(
+        &self,
+        path: &Path,
+        tree: &str,
+        head: &CommitSha,
+    ) -> Result<CommitSha, PortError> {
+        let merge = self.run(path, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"])?;
+        let mut message = format!("{WIP_SUBJECT}\n\n{WIP_TRAILER}");
+        let mut args = vec!["commit-tree", tree, "-p", &head.0];
+        let other = merge.stdout.trim();
+        if merge.success {
+            message.push_str("\nYard-Merge-Save: true");
+            args.extend(["-p", other]);
+        } else if merge.code != Some(1) {
+            return Err(merge.failure(&["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]));
+        }
+        args.extend(["-m", &message]);
+        self.git(path, &args).map(CommitSha)
     }
 
     /// The commit [`Git::save_closed`] saves: the worktree's files as they
@@ -1295,14 +1311,16 @@ impl LiveGit {
     }
 
     /// Whether `commit` is a save of uncommitted work, not an ordinary commit
-    /// that shares its subject: the trailer `save_wip` writes and a single
-    /// parent too.
+    /// that shares its subject: the trailer `save_wip` writes and one
+    /// parent, or a marked stopped-merge save with its original main parent.
     pub(super) fn is_save(&self, clone: &Path, commit: &str) -> Result<bool, PortError> {
         let message = self.git(clone, &["log", "-1", "--format=%B", commit])?;
         let parents = self.git(clone, &["log", "-1", "--format=%P", commit])?;
+        let count = parents.split_whitespace().count();
         Ok(message.lines().next() == Some(WIP_SUBJECT)
             && message.lines().any(|line| line == WIP_TRAILER)
-            && parents.split_whitespace().count() == 1)
+            && (count == 1
+                || (count == 2 && message.lines().any(|line| line == "Yard-Merge-Save: true"))))
     }
 
     /// Removes a restore a crash cut short at `staging` ([`restoring`]): its
@@ -1382,7 +1400,45 @@ impl LiveGit {
     /// (`.yard-saved-deleted` for a deletion), unless the merge left the path
     /// just as the save has it: a save of this merge, stopped before its
     /// commit, holds all main changed.
-    pub(super) fn lay_beside_merge(&self, dir: &Path, tree: &str) -> Result<(), PortError> {
+    pub(super) fn lay_beside_merge(
+        &self,
+        dir: &Path,
+        tree: &str,
+        save: &str,
+    ) -> Result<(), PortError> {
+        // Only a marked merge save has a known original merge. Older saves
+        // retain the conservative behaviour: their provenance is unknown.
+        let message = self.git(dir, &["log", "-1", "--format=%B", save])?;
+        let changed = if message.lines().any(|line| line == "Yard-Merge-Save: true") {
+            let first = format!("{save}^1");
+            let second = format!("{save}^2");
+            let args = ["merge-tree", "--write-tree", "-z", &first, &second];
+            let merged = self.run(dir, &args)?;
+            if !matches!(merged.code, Some(0 | 1)) {
+                return Err(merged.failure(&args));
+            }
+            let original = merged.stdout.split('\0').next().unwrap_or_default();
+            let paths = self.git(
+                dir,
+                &[
+                    "diff-tree",
+                    "-r",
+                    "--no-renames",
+                    "--name-only",
+                    "-z",
+                    original,
+                    save,
+                ],
+            )?;
+            Some(
+                paths
+                    .split('\0')
+                    .map(str::to_owned)
+                    .collect::<std::collections::HashSet<_>>(),
+            )
+        } else {
+            None
+        };
         let listed = self.git(
             dir,
             &[
@@ -1408,6 +1464,9 @@ impl LiveGit {
         let env = [("GIT_INDEX_FILE", index.as_os_str())];
         let mut beside: Vec<(String, String)> = Vec::new();
         for (status, path) in &changes {
+            if changed.as_ref().is_some_and(|paths| !paths.contains(path)) {
+                continue;
+            }
             let touched = !self
                 .git(
                     dir,
