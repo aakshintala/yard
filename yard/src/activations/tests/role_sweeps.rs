@@ -387,6 +387,17 @@ fn a_failed_run_returns_every_member_and_a_second_clean_one_ends_the_returns() {
 }
 
 #[test]
+fn a_sweep_can_pass_a_role_post_without_ending_the_run() {
+    let mut h = shared("", 10);
+    h.jobs.hold(true);
+    let post = h.post("surveyor", ROLE, PostKind::Post, None);
+    let [id] = boundary(&h).try_into().unwrap();
+    assert!(h.store.current_sweep_items(batch(&h, id)).unwrap().iter().any(|item| matches!(item, crate::store::SweepItem::Post(p) if *p == post)));
+    h.writing(Some(id));
+    h.store.pass_post(post, "nothing to add").unwrap();
+}
+
+#[test]
 fn turning_the_sweep_off_starts_the_matches_still_waiting() {
     for kind in [PostKind::Post, PostKind::Alert] {
         let mut h = shared("", 10);
