@@ -217,6 +217,16 @@ fn an_expanded_threads_sheet_is_as_wide_as_it_and_closing_it_shows_the_thread_ex
 }
 
 #[test]
+fn reopening_a_thread_from_its_covered_sheet_loads() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = at(&fake, PHONE, "channel-general");
+    open_thread(&mut rt, 10);
+    follow(&mut rt, FLYWHEEL);
+    rt.update(|st, _| crate::ui::places::route(st, 10, |st| thread::open(st, KEPT.into(), 10, "Opened again".into())));
+    until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, thread::Read::Ready(_))));
+}
+
+#[test]
 fn under_900_points_the_sheet_is_over_the_thread_and_back_returns_to_it() {
     let fake = Arc::new(Fake::console());
     for size in [PHONE, NARROW] {
