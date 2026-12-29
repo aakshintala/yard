@@ -65,7 +65,7 @@ pub(crate) fn post(
 /// Common field setup; each screen supplies its own draft and edit/send callbacks.
 pub(crate) fn field(edit: &TextEdit, placeholder: String, label: &str, k: &Kit) -> TextArea {
     TextArea::new(edit)
-        .selection_color(super::theme::selection(k))
+        .selection_color(crate::ui::theme::selection(k))
         .auto_grow(2, 64)
         .width(None)
         .placeholder(placeholder)
