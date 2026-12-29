@@ -78,8 +78,8 @@ pub(super) fn exempt(store: &Store, shared: &Shared, ticket: &Ticket) -> Result<
 }
 
 /// The refusal when `started_limit` holds `ticket`: it has started no job,
-/// and the count is at the limit, or its repo has its minimum and the free
-/// places are owed to other repos with a ticket ready to start.
+/// and the count is at the limit, or the free places are owed to other repos
+/// with a ticket ready to start and further below their minimum than its own.
 pub(super) fn held(
     store: &Store,
     config: &Config,
@@ -103,15 +103,19 @@ pub(super) fn held(
                 *minimums.entry(repo).or_default() += lanes as usize;
             }
         }
-        let minimum = minimums.get(&ticket.repo).copied().unwrap_or(0);
-        if places.of(&ticket.repo) >= minimum {
-            let wanted = shared.lock().place_wanted.clone();
-            owed = minimums
-                .iter()
-                .filter(|(repo, _)| **repo != ticket.repo && wanted.contains(*repo))
-                .map(|(repo, minimum)| minimum.saturating_sub(places.of(repo)))
-                .sum();
-        }
+        let short = |repo: &str| {
+            let minimum = minimums.get(repo).copied().unwrap_or(0);
+            minimum.saturating_sub(places.of(repo))
+        };
+        // Only what another repo is short beyond this one's own shortfall is
+        // kept from it, so the repo furthest below is never held by this.
+        let own = short(&ticket.repo);
+        let wanted = shared.lock().place_wanted.clone();
+        owed = wanted
+            .iter()
+            .filter(|repo| **repo != ticket.repo)
+            .map(|repo| short(repo).saturating_sub(own))
+            .sum();
         if count + owed < limit as usize {
             return Ok(None);
         }

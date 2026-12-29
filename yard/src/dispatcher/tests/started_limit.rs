@@ -175,3 +175,32 @@ fn a_repo_below_its_minimum_gets_the_next_free_place() {
         rig.gate.open(id);
     }
 }
+
+/// Limit 4, two repos with a minimum of 2 each, a third repo holding 2: the
+/// last place goes to the repo two short, not to the one that is one short.
+#[test]
+fn the_last_place_goes_to_the_repo_furthest_below_its_minimum() {
+    let rig = rig("wip-furthest", 2, |config| {
+        config.started_limit = Some(4);
+        let host = config.service.host.clone();
+        let host = config.hosts.get_mut(&host).unwrap();
+        host.lanes = 10;
+        host.reserve.insert(OTHER.to_string(), 2);
+    });
+    for (title, repo) in [("a", HELD), ("b", "example/third"), ("c", "example/third")] {
+        rig.start(rig.ticket_of(title, repo));
+    }
+    for repo in [HELD, OTHER] {
+        rig.shared.lock().place_wanted.insert(repo.to_string());
+    }
+    let nearer = rig.ticket_of("one short", HELD);
+    assert_eq!(
+        rig.refused(nearer),
+        Some(Refusal::StartedLimit {
+            count: 3,
+            limit: 4,
+            owed: 1,
+        })
+    );
+    assert_eq!(rig.refused(rig.ticket_of("two short", OTHER)), None);
+}

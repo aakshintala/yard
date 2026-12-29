@@ -128,7 +128,7 @@ A ticket is in progress when it is open, its first job has started, and it has n
 
 Each repo has a minimum: what the hosts' lane reserves for it add up to (`[hosts.<name>] reserve`, or `yard caps --reserve`). While a repo has a ticket ready to start and is in fewer places than its minimum, another repo's unstarted ticket does not take the places it is still owed. With nothing ready, its places are free. Two points keep this simple:
 
-- A repo under its own minimum is held by the limit only, never by another repo's owed places, so minimums that add up to more than the limit stall nothing.
+- When the free places are too few for every repo under its minimum, they go to the repo furthest below its own: a repo is kept off them only by what another ready repo is short beyond its own shortfall (a repo at or over its minimum is short nothing). Repos equally short take them in the order. So the repo furthest below is never held this way, and minimums that add up to more than the limit stall nothing.
 - Which repos have a ticket ready is read once a tick, so a repo whose last ready ticket has just started keeps its owed places until the next tick.
 
 - Started tickets are never held, and lowering the limit stops nothing running.
