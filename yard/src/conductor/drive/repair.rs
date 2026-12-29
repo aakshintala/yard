@@ -11,6 +11,29 @@ pub(super) struct FinishedFailure {
     pub(super) tests: Vec<String>,
 }
 
+/// Tell a pre-build merge repair about the test committed by diagnosis.
+fn with_pending_diagnosis_test(brief: String, facts: &Facts) -> String {
+    if !facts.build_refresh_pending || facts.diagnosis_built {
+        return brief;
+    }
+    let Some(Diagnosis::Confirmed {
+        test: Some(test),
+        test_patch: Some(_),
+        ..
+    }) = &facts.verdict
+    else {
+        return brief;
+    };
+    format!(
+        "{brief}\n\n## Expected diagnosis test failure\n\n\
+         The diagnosis added `{test}` and saw it fail; it is expected to fail until the build fixes the bug. \
+         Run the required checks and tests, including this test when they select it. \
+         If this test is the only failure apart from failures in code identical to main's, \
+         commit the merge and end `done`, naming this test in `traps`. \
+         Any other failure still requires `blocked`. Do not change or weaken the test."
+    )
+}
+
 impl Conductor<'_> {
     /// Start the job that made the head again, with its brief and the failed
     /// check, and record its commit as `check.repaired`. A repair that leaves
@@ -116,6 +139,7 @@ impl Conductor<'_> {
             false => brief,
         };
         let brief = self.with_answered_park(ticket.id, facts, brief)?;
+        let brief = self.with_rerun_first(facts, failure, brief)?;
         let brief = match host_note {
             Some(note) => format!("{brief}\n\n{note}"),
             None => brief,
@@ -209,6 +233,9 @@ impl Conductor<'_> {
         // the failure may have been the host's. A pass goes on; a failure
         // parks with no second repair (parks.md section 3a).
         let event = match commit == failure.commit {
+            true if self.passes_unchanged(facts, failure) => {
+                Event::CheckRerunPassed { job, commit }
+            }
             true => Event::CheckUnchanged { job, commit },
             false => Event::CheckRepaired {
                 job,
@@ -398,6 +425,7 @@ impl Conductor<'_> {
                     self.git.take_main(worktree, &generated_paths)?;
                 }
                 let brief = self.with_answered_park(ticket.id, facts, brief)?;
+                let brief = with_pending_diagnosis_test(brief, facts);
                 let spec = JobSpec {
                     edit: false,
                     models: None,
@@ -482,10 +510,16 @@ impl Conductor<'_> {
             {
                 commit = job;
             }
-            // Generated files are main's copy or written again: a drawing's
-            // own lines are not read as markers.
-            let markers = self.git.conflict_markers(worktree, &text)?;
             let merged = self.repair_lineage(worktree, head, main, &commit)?;
+            // Generated files are not read as markers. A resumed merge has
+            // no recorded paths, so reconstruct them without changing files.
+            let markers = match &merged {
+                Some((merge, _, _)) if pending.files.is_empty() => {
+                    let paths = self.repair_marker_paths(worktree, merge, &text)?;
+                    self.git.conflict_markers(worktree, &paths)?
+                }
+                _ => self.git.conflict_markers(worktree, &text)?,
+            };
             match merged {
                 None => Some(format!(
                     "the repair made no merge commit: the head {commit} is not a merge commit \
@@ -527,20 +561,29 @@ impl Conductor<'_> {
                                 added,
                                 dropped,
                                 full: Some(super::super::measure::Full::MultipleMerges),
+                                skipped: None,
                                 merge_commit: Some(merge.clone()),
                                 follow_ups: self.git.follow_up(worktree, &merge, &commit)?.commits,
                             })
                         } else {
-                            self.merge_resolved_to(worktree, &merge, &commit)?
-                                .map(|resolved| resolved_at(resolved, &head))
+                            self.merge_resolved_to(
+                                worktree,
+                                &merge,
+                                &commit,
+                                facts.after_clean_repeat(),
+                            )?
+                            .map(|resolved| resolved_at(resolved, &head))
                         };
                         let merge_commit = (merge != commit).then_some(merge);
                         let commit = head.clone();
-                        let (full, follow_ups) = match &resolved {
+                        let (full, skipped, follow_ups) = match &resolved {
                             Some(Event::MergeResolved {
-                                full, follow_ups, ..
-                            }) => (*full, follow_ups.clone()),
-                            _ => (None, Vec::new()),
+                                full,
+                                skipped,
+                                follow_ups,
+                                ..
+                            }) => (*full, *skipped, follow_ups.clone()),
+                            _ => (None, None, Vec::new()),
                         };
                         let mut repairs = facts.repairs.clone();
                         repairs.push(Repaired {
@@ -548,6 +591,7 @@ impl Conductor<'_> {
                             files: pending.files.clone(),
                             commit: commit.clone(),
                             full,
+                            skipped,
                             merge_commit,
                             follow_ups,
                         });

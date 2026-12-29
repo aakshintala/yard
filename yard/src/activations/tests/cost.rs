@@ -217,7 +217,7 @@ fn a_helper_outside_any_activation_is_attributed_to_helper_and_its_model() {
         "max_tokens_per_day = 100000000\n\n[roles.chief]\nactivations = false\nchief = true\n",
     );
     let helper = run_caller_helper(
-        &h.store, &h.config, &h.jobs, "chief", "model-a", "Read.", None, false,
+        &h.store, &h.config, &h.jobs, "chief", "model-a", "Read.", None,
     )
     .unwrap();
     h.store

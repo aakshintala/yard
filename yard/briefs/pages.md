@@ -1,0 +1,32 @@
+# Pages
+
+A page is a JSON file. Run `yard page check page.json` to validate it without running its queries; `yard page fill page.json --out filled.json` checks and fills it using your own query rights. Filling stores no page. A query or part that fails carries an error; other parts still fill. Figures are snapshots, not formulas. Money is US dollars and must be labelled **list price**, not actual invoice spend. Count runs with no recorded cost separately; do not assume they cost nothing.
+
+The top level has `v: 1`, `title`, optional `note`, optional `queries` (names to single SELECTs), and `parts`. Unknown properties are refused. Parts:
+
+- `heading`, `text`, `note`, `markdown`: `text`; `code`: `text` and optional `lang`.
+- `fold`: `id`, `title`, optional `open`, and nested `parts`.
+- `stats`: `items` with `label`, `value`, optional `hint` and `format`. A value is text, a number, or `{"query":"name","column":"column"}` (first row).
+- `bar_chart`: `id`, optional `label`, `horizontal`, `format`, and either `bars` (objects with `name` and numeric `value`) or `from` with `query`, `name` and `value` column names.
+- `line_chart`: `id`, optional `label` and `format`, and either `labels` plus `series` (objects with `name` and numeric `values`), or `from` with `query`, `label` and `series` (objects with `name` and `column`).
+- `table`: `id`, `columns` (objects with `id`, `title`, optional `kind`, `width`, `format`), and either `rows` or `from: {"query":"name"}`. Each column id must occur in the query result. Optional `search`, `filters`, `sort`, `group` and `totals` control the table. A column kind is `text` or `number`.
+- `timeline`: `items` (objects with `when`, `title`, optional nested `parts`) or `from` with `query`, `when`, `title` column names.
+- `diff`: `id`, optional `path`, `old`, `new`. `graph`: `id`, `nodes` (each `id`, `title`, optional `subtitle`) and `edges` (each `from`, `to`, optional `label`); endpoints must name nodes. No positions.
+
+Use written figures or a query in a part, never both. `format` is `money`, `number`, `percent` (0–100), `duration` (milliseconds), or `time` (epoch milliseconds). NULL is an empty table cell and an error in a chart. Query columns must exist even for an empty result. Empty charts, tables and timelines are fine.
+
+Limits: 512 KiB file, 16 KiB per string, 256 parts, 8 levels, 10 queries; 500 rows and one second per query, 512 KiB of query results per page. Tables: 2,000 rows and 16 columns; charts: 64 points and 8 series; stats: 8 items; timelines: 40 items; graphs: 12 nodes and 18 edges. Numbers must be finite.
+
+## Written figures
+
+```json
+{"v":1,"title":"Runs","parts":[{"type":"heading","text":"Today"},{"type":"stats","items":[{"label":"Runs","value":3}]},{"type":"bar_chart","id":"runs","bars":[{"name":"Build","value":2},{"name":"Review","value":1}]}]}
+```
+
+## Spend by model
+
+This compares UTC today with the previous seven complete UTC days, based on job start time. Runs with missing cost are counted, not added to price. Model names with no recorded value are grouped as `Unknown`.
+
+```json
+{"v":1,"title":"Spend by model","note":"List price in US dollars; runs without recorded cost are counted separately.","queries":{"spend":"SELECT COALESCE(model, 'Unknown') AS model, SUM(CASE WHEN started_at >= unixepoch('now','start of day') * 1000 THEN COALESCE(cost_usd, 0) ELSE 0 END) AS today, SUM(CASE WHEN started_at < unixepoch('now','start of day') * 1000 THEN COALESCE(cost_usd, 0) ELSE 0 END) AS previous_seven_days, SUM(CASE WHEN cost_usd IS NULL THEN 1 ELSE 0 END) AS missing_cost FROM jobs WHERE started_at >= unixepoch('now','start of day','-7 days') * 1000 AND started_at < unixepoch('now','start of day','+1 day') * 1000 GROUP BY COALESCE(model, 'Unknown') ORDER BY model"},"parts":[{"type":"table","id":"spend","columns":[{"id":"model","title":"Model","kind":"text"},{"id":"today","title":"Today list price (USD)","kind":"number","format":"money"},{"id":"previous_seven_days","title":"Previous 7 days list price (USD)","kind":"number","format":"money"},{"id":"missing_cost","title":"Runs without recorded cost","kind":"number"}],"from":{"query":"spend"}}]}
+```

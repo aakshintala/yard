@@ -181,8 +181,7 @@ impl Verdict {
 /// is resumed, as yard did before the rule: only a size known to be over the
 /// limit costs the session its transcript.
 pub(crate) fn decide(last: &LastTurn<'_>, next: &NextTurn<'_>) -> Verdict {
-    let id = crate::ports::job_runner::live::model_id;
-    if last.model.map(id) != next.model.map(id) {
+    if last.model != next.model {
         return Verdict::Fresh(FreshWhy::Model);
     }
     if last.harness != next.harness {
@@ -237,6 +236,15 @@ mod tests {
         let verdict = decide(&last("model-a", 0, Some(10)), &next("model-b", MIN));
         assert_eq!(verdict, Verdict::Fresh(FreshWhy::Model));
         assert_eq!(verdict.why(), Some("model"));
+    }
+
+    #[test]
+    fn another_effort_starts_an_uncovered_session_fresh() {
+        let verdict = decide(
+            &last("model-a:low", 0, Some(10)),
+            &next("model-a:high", MIN),
+        );
+        assert_eq!(verdict, Verdict::Fresh(FreshWhy::Model));
     }
 
     #[test]
