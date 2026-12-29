@@ -158,6 +158,13 @@ pub(super) fn lock_held_with(lock: &str, start_of: impl Fn(u32) -> Start) -> boo
 mod lock_held_tests {
     use super::*;
 
+    /// A shared look that omits a live supervisor must not lose its job.
+    #[test]
+    fn a_missing_shared_start_keeps_a_live_supervisor_running() {
+        let lock = format!("{} Thu Jan  1 00:00:00 1970", std::process::id());
+        assert!(lock_held_from(&lock, &HashMap::new()));
+    }
+
     /// A recorded start time the host cannot now read falls back to the pid.
     #[test]
     fn a_start_time_the_host_cannot_read_falls_back_to_the_pid_test() {

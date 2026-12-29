@@ -10,15 +10,37 @@ fn ten_live_jobs_need_only_one_process_look() {
     if std::env::var_os(CHILD).is_some() {
         let dir = temp_dir("batch-look-child");
         let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
-        // hermetic: the parent passes the lock it just made.
-        let lock = std::env::var("YARD_BATCH_LOOK_LOCK").unwrap();
-        for n in 1..=10 {
-            locked_check(&config.state, &format!("t-{n}-check-1-1"), &lock);
+        // hermetic: the parent passes locks for its live child processes.
+        let locks: Vec<String> = serde_json::from_str(
+            // hermetic: the parent passes these locks to its child.
+            &std::env::var("YARD_BATCH_LOOK_LOCKS").unwrap(),
+        )
+        .unwrap();
+        for (n, lock) in locks.iter().enumerate() {
+            locked_check(&config.state, &format!("t-{}-check-1-1", n + 1), lock);
+            let reused = lock.split_once(' ').unwrap().0;
+            locked_check(
+                &config.state,
+                &format!("t-{}-check-1-1", n + 11),
+                &format!("{reused} {NO_START}"),
+            );
         }
         let runner = runner::Runner::new(config);
         let jobs = runner.jobs();
-        assert_eq!(jobs.len(), 10);
-        assert!(jobs.iter().all(|job| job.state == JobDirState::Running));
+        assert_eq!(jobs.len(), 20);
+        for job in &jobs {
+            let ticket = job.key.split('-').nth(1).unwrap().parse::<usize>().unwrap();
+            assert_eq!(
+                job.state,
+                if ticket > 10 {
+                    JobDirState::Lost
+                } else {
+                    JobDirState::Running
+                },
+                "{}",
+                job.key
+            );
+        }
         return;
     }
     use std::os::unix::fs::PermissionsExt;
@@ -33,18 +55,41 @@ fn ten_live_jobs_need_only_one_process_look() {
     fs::set_permissions(&ps, fs::Permissions::from_mode(0o755)).unwrap();
     // hermetic: the child prepends its ps wrapper to the inherited tool path.
     let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
-    let pid = std::process::id();
-    let lock = format!(
-        "{pid} {}",
-        crate::ports::job_runner::live::process_start(pid).unwrap()
-    );
+    // Keep distinct supervisors alive through the listing, and reap them on
+    // every exit including an assertion failure.
+    struct Children(Vec<std::process::Child>);
+    impl Drop for Children {
+        fn drop(&mut self) {
+            for child in &mut self.0 {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+    let mut children = Children(Vec::new());
+    let mut locks = Vec::new();
+    for _ in 0..10 {
+        let child = crate::testing::command("/bin/sleep")
+            .arg("300")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        children.0.push(child);
+        locks.push(format!(
+            "{pid} {}",
+            crate::ports::job_runner::live::process_start(pid).unwrap()
+        ));
+    }
     let result = crate::testing::command(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "worker::tests::lost_jobs::ten_live_jobs_need_only_one_process_look",
         ])
         .env(CHILD, "1")
-        .env("YARD_BATCH_LOOK_LOCK", lock)
+        .env(
+            "YARD_BATCH_LOOK_LOCKS",
+            serde_json::to_string(&locks).unwrap(),
+        )
         .env("YARD_BATCH_LOOK_COUNT", &count)
         .env("PATH", path)
         .output()
