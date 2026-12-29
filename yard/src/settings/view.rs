@@ -222,6 +222,7 @@ pub(super) fn shown(config: &Config, key: &Key) -> String {
                 .unwrap_or_default(),
                 "close_issue" => serde_json::to_string(&repo.close_issue).unwrap_or_default(),
                 "file_flake_tickets" => repo.file_flake_tickets.to_string(),
+                "merge_skip_repeat" => repo.merge_skip_repeat.to_string(),
                 "alert_workflows" => repo::workflows(repo),
                 "fix_cancel_after_secs" => repo.fix_cancel_after_secs.to_string(),
                 "share_percent" => repo.share_percent.to_string(),

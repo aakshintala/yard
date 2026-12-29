@@ -700,6 +700,7 @@ pub(super) fn resolved_at(resolved: Event, head: &CommitSha) -> Event {
             added,
             dropped,
             full,
+            skipped,
             merge_commit,
             follow_ups,
             ..
@@ -710,6 +711,7 @@ pub(super) fn resolved_at(resolved: Event, head: &CommitSha) -> Event {
             added,
             dropped,
             full,
+            skipped,
             merge_commit,
             follow_ups,
         },
