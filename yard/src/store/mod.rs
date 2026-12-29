@@ -45,6 +45,8 @@ pub use decision_life::{
     Withheld, recorder_only_note,
 };
 mod decisions;
+mod host_label;
+pub(crate) use host_label::HostAsk;
 mod deploys;
 pub use deploys::{Deploy, DeployStep, Ending as DeployEnding, HostCaps, Stop as DeployStop};
 mod descriptions;

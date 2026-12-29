@@ -694,7 +694,7 @@ fn default_brief_max_bytes() -> usize {
 }
 
 fn default_commitments_cap() -> u32 {
-    30
+    45
 }
 
 /// Who is asking: whether yardd enforces what an actor may do, and the

@@ -66,6 +66,24 @@ on reopen. Decoding still rejects malformed known events before transition;
 unknown names and legacy optional fields keep their existing interpretation.
 Callers still load history, and no projection is stored in this step.
 
+The persistence preparation in t-2971 adds `ticket_state::members`: point
+insert-once, replacement, removal and counter operations, plus ordinal-keyed
+append for collections where repeated values are meaningful. Keyed members
+retain first-insertion order on replacement; removal and reinsertion append a
+new position. Ordinals are explicit continuation, survive clearing and are
+validated on restore (duplicate keys/ordinals and an ordinal at or beyond the
+next ordinal are rejected). Restoring generates no writes. The in-memory keyed
+backend emits ordered child-row edits; a replacement contains only its key and
+new value, not the collection. Materializing all members is an explicit read,
+not part of a point edit. Vector adapters use the same finding-cause,
+evidence and first-raising-node operations in the existing fold. Prefix tests
+compare growing keyed findings, duplicate pushes, captures, command passes and
+node totals with the full fold, in addition to the all-event transition corpus.
+This is preparation, not a stored projection: `EventState` still owns `Facts`
+vectors, other collection transitions still use those vectors, and wiring all
+collections and edits into transactional child rows belongs to the migration
+slice. No live reader, event write, table or projection version changes here.
+
 ### Standing is not all event state
 
 A ticket's standing also depends on ticket fields, claims and their expiry,
