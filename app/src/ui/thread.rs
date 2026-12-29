@@ -1112,6 +1112,10 @@ fn write_pick(st: &mut State, origin: String, id: u64, group: Group, sent: Strin
         Group::Effort => serde_json::json!({ "effort": sent }),
     };
     let to = origin.clone();
+    #[cfg(test)]
+    {
+        st.pick_writes += 1;
+    }
     let started = super::run(
         st,
         move |fetch: &dyn crate::client::Fetch| client::act(fetch, &to, id, "model", &body),
@@ -1125,6 +1129,9 @@ fn write_pick(st: &mut State, origin: String, id: u64, group: Group, sent: Strin
                     Group::Effort => thread.effort_pick = Some(sent.clone()),
                 }
             }
+            // A read already out may say an older pick, even where the next write is refused:
+            // this one takes its place.
+            refresh(st, id);
             // A newer pick replaces this answer, a refusal included.
             if let Some(next) = st.picks_out.get(&(id, group)).filter(|n| **n != sent) {
                 let next = next.clone();
@@ -1136,10 +1143,8 @@ fn write_pick(st: &mut State, origin: String, id: u64, group: Group, sent: Strin
                 return;
             };
             t.pending.set(group, None);
-            match answer {
-                // A read already out may say the old pick: this one takes its place.
-                Ok(_) => refresh(st, id),
-                Err(e) => t.error = Some(e.line()),
+            if let Err(e) = answer {
+                t.error = Some(e.line());
             }
         },
     );

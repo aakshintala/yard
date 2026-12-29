@@ -487,16 +487,32 @@ mod tests {
             assert_eq!(model_writes(&fake), [json!({"model": "opus"})]);
             assert_eq!(label(&rt, "reply-model"), "Model: Opus, effort: Auto");
 
-            fake.answer_writes(400, r#"{"ok":false,"error":"no such effort"}"#);
-            choose(&mut rt, "reply-model", "effort-high");
-            until(
-                &mut rt,
-                |st| matches!(st.top(), crate::ui::Screen::Thread(t) if t.error().is_some()),
+            // With no read to say so, the answered write alone keeps the effort.
+            fake.fail_reads("/api/topics/10", Some(500));
+            fake.after_write(
+                "POST /api/topics/10/model",
+                "/api/topics/10",
+                thread(json!("opus"), json!("high")),
             );
+            choose(&mut rt, "reply-model", "effort-high");
+            until(&mut rt, |st| st.picks_out.is_empty());
             rt.frame(1.0 / 60.0);
             assert_eq!(model_writes(&fake)[1], json!({"effort": "high"}));
-            assert_eq!(label(&rt, "reply-model"), "Model: Opus, effort: Auto");
-            assert!(texts(&rt).iter().any(|t| t.contains("no such effort")));
+            assert_eq!(label(&rt, "reply-model"), "Model: Opus, effort: High");
+            fake.fail_reads("/api/topics/10", None);
+
+            for (item, sent, why) in [
+                ("effort-low", json!({"effort": "low"}), "no such effort"),
+                ("model-haiku", json!({"model": "haiku"}), "no such model"),
+            ] {
+                fake.answer_writes(400, &format!(r#"{{"ok":false,"error":"{why}"}}"#));
+                choose(&mut rt, "reply-model", item);
+                until(&mut rt, |st| st.picks_out.is_empty());
+                rt.frame(1.0 / 60.0);
+                assert_eq!(model_writes(&fake).last(), Some(&sent));
+                assert_eq!(label(&rt, "reply-model"), "Model: Opus, effort: High");
+                assert!(texts(&rt).iter().any(|t| t.contains(why)));
+            }
         }
     }
 
@@ -535,9 +551,8 @@ mod tests {
             thread(json!("opus"), json!("auto")),
         );
         choose(&mut rt, "reply-model", "model-opus");
-        // Time for a second write to arrive, were it not held back behind the first.
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        assert_eq!(model_writes(&fake), [json!({"model": "haiku"})]);
+        // A pick starts its write as it is made, or waits: this one has started none.
+        rt.update(|st, _| assert_eq!(st.pick_writes, 1));
         fake.release_writes();
         until(&mut rt, |st| st.picks_out.is_empty());
         rt.frame(1.0 / 60.0);
@@ -547,6 +562,45 @@ mod tests {
         );
         assert_eq!(label(&rt, "reply-model"), "Model: Opus, effort: Auto");
         assert!(!texts(&rt).iter().any(|t| t.contains("not that one")));
+    }
+
+    #[test]
+    fn a_read_made_before_an_answered_pick_does_not_put_the_older_one_back() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/nav", full());
+        fake.serve("/api/topics/10", thread(json!("auto"), json!("auto")));
+        let mut rt = opened(&fake, MAC, 10);
+        let reads = |fake: &Fake| {
+            let asked = fake.asked();
+            asked
+                .iter()
+                .filter(|u| u.ends_with("/api/topics/10"))
+                .count()
+        };
+        let before = reads(&fake);
+        fake.hold_next_read("/api/topics/10", thread(json!("auto"), json!("auto")));
+        rt.update(|st, _| crate::ui::thread::refresh(st, 10));
+        let watch = Arc::clone(&fake);
+        until(&mut rt, move |_| reads(&watch) > before);
+        // The first pick is stored, and the one made while it was out is refused.
+        fake.after_write(
+            "POST /api/topics/10/model",
+            "/api/topics/10",
+            thread(json!("haiku"), json!("auto")),
+        );
+        fake.hold_writes();
+        choose(&mut rt, "reply-model", "model-haiku");
+        assert!(fake.wait_for_handled("/10/model", std::time::Duration::from_secs(10)));
+        fake.answer_writes(400, r#"{"ok":false,"error":"not that one"}"#);
+        choose(&mut rt, "reply-model", "model-opus");
+        fake.release_writes();
+        until(&mut rt, |st| st.picks_out.is_empty());
+        let mut ran = 0;
+        rt.update(|st, _| ran = st.ran);
+        fake.release_next_read();
+        until(&mut rt, move |st| st.ran > ran);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(label(&rt, "reply-model"), "Model: Haiku, effort: Auto");
     }
 
     #[test]

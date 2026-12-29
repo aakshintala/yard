@@ -309,6 +309,9 @@ pub struct State {
     /// Thread reads answered, the dropped ones included (tests only).
     #[cfg(test)]
     pub(crate) thread_answers: u32,
+    /// The pick writes started, which a test reads to see that a second one waits.
+    #[cfg(test)]
+    pub(crate) pick_writes: u32,
     /// The open screens, by id, the one drawn last on top. Rune's stack holds the ids; a screen
     /// it has popped stays here until its slide out is over.
     nav: NavigationStackState<u64>,
@@ -545,6 +548,8 @@ impl State {
             ran: 0,
             #[cfg(test)]
             thread_answers: 0,
+            #[cfg(test)]
+            pick_writes: 0,
             nav: stack(0),
             screens: vec![(0, screen)],
             next: 1,
