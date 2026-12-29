@@ -86,6 +86,17 @@ fn a_missing_program_and_a_missing_login_each_fail() {
 }
 
 #[test]
+fn unknown_when_daemon_account_cannot_be_determined() {
+    let dir = temp_dir("role-tool-unknown-daemon");
+    let mut config = with_role(&dir, "exit 0");
+    config.harness.get_mut("claude").unwrap().program = "no-such-claude".to_string();
+    let (problem, note) = said(&config);
+    assert!(problem.is_none(), "unexpected failure: {problem:?}");
+    assert!(note.as_deref().is_some_and(|note| note.contains("unknown")));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_role_with_an_account_is_asked_of_its_own_runner() {
     let dir = temp_dir("role-runner");
     let mut config = with_role(&dir, "exit 0");
