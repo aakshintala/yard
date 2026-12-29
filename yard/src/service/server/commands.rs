@@ -54,7 +54,7 @@ impl Server {
             let state = self.shared.lock();
             dispatcher::Shares::count(store, &config, &state.running, &state.harness_resumed)?
         };
-        crate::cli::share_read(command, store, &config, shares)
+        crate::cli::share_read(command, store, &config, shares, Some(&self.shared))
     }
 
     /// `yard ticket place`, then the end of any check the placement

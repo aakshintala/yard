@@ -107,7 +107,7 @@ Milestone rank alone would leave every other milestone waiting while the top one
 - The share swaps tickets only within their own repo; the cross-repo lane rule chooses the repo.
 - A ticket passed over for one the share put ahead of it waits as `outranked` by `share` (worker.md section 6b).
 
-`yard ticket ready` lists this order by the same function the dispatcher uses: from the lanes held now, each ticket listed takes a lane and none ends, and the turn is worked out each time, so at 25% about one set ticket in four is near the top. It reads no hosts: a ticket no free host can take is passed over when the time comes. With `yardd` down, `yard --direct ticket ready` counts lanes from the claims in the store, as `yardd` does when it starts. `yard milestone list` shows, for each repo with a share, the names, the percentage, the lanes the set and the repo hold, and any name that is no milestone of the repo.
+`yard ticket ready` lists this order by the same function the dispatcher uses: from the lanes held now, each ticket listed takes a lane and none ends, and the turn is worked out each time, so at 25% about one set ticket in four is near the top. Active two-hour build-slot waiters keep their promoted places ahead of newer ordinary work and cannot be moved by a milestone share. It reads no hosts: a ticket no free host can take is passed over when the time comes. With `yardd` down, `yard --direct ticket ready` counts lanes from the claims in the store, as `yardd` does when it starts, and uses the persisted active wait's age. `yard milestone list` shows, for each repo with a share, the names, the percentage, the lanes the set and the repo hold, and any name that is no milestone of the repo.
 
 ### Open pull requests limit new starts
 

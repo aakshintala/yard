@@ -320,13 +320,20 @@ fn recovering_build_slot_wait_preserves_job_waiter() {
         fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
             Ok(BaseCi::Green)
         }
-        fn adopt(&self, _: TicketId, _: &str, _: &str, _: bool) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!()
         }
     }
 
     let (config, _dir) = config("recovering-build-slot-job-wait");
-    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
     let store = Store::open(&config.database, clock.clone()).unwrap();
     let first = ticket(&store, "first", &[]).id;
     let second = ticket(&store, "second", &[]).id;
@@ -334,19 +341,37 @@ fn recovering_build_slot_wait_preserves_job_waiter() {
     shared.lock().on_host.insert(first, "lane-host".to_string());
     let slots = shared.slots("lane-host");
     slots.set_job_caps(Some(1), Some(1));
-    let ask = |id| JobAsk { ticket: Some(id), repo: "example/widgets".to_string(), fix: false };
+    let ask = |id| JobAsk {
+        ticket: Some(id),
+        repo: "example/widgets".to_string(),
+        fix: false,
+    };
     let rank = |id| Rank {
-        level: crate::types::Priority::Normal, not_fix: true, fixes_main_at: None,
-        urgent_at: None, unmarked: true, unclaimed: false, claimed_at: None, ticket: id,
+        level: crate::types::Priority::Normal,
+        not_fix: true,
+        fixes_main_at: None,
+        urgent_at: None,
+        unmarked: true,
+        unclaimed: false,
+        claimed_at: None,
+        ticket: id,
     };
     slots.reserve_job("full", None, ask(first));
-    assert!(slots.take_job("first", &ask(first), rank(first), &Default::default()).is_err());
+    assert!(
+        slots
+            .take_job("first", &ask(first), rank(first), &Default::default())
+            .is_err()
+    );
     slots.end_pass(first);
     shared.lock().running.insert(first);
     pass(&Recovering, &shared, &clock, &config, first).unwrap();
     slots.free_key("full");
-    assert!(slots.take_job("second", &ask(second), rank(second), &Default::default()).is_err(),
-        "a later waiter must not take the recovering ticket's job slot");
+    assert!(
+        slots
+            .take_job("second", &ask(second), rank(second), &Default::default())
+            .is_err(),
+        "a later waiter must not take the recovering ticket's job slot"
+    );
 }
 
 /// A clock that, once armed, blocks each read until the test lets it

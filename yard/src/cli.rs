@@ -1299,11 +1299,12 @@ pub(crate) fn share_read(
     store: &Store,
     config: &Config,
     shares: Shares,
+    shared: Option<&crate::service::Shared>,
 ) -> Result<Output, CliError> {
     match command {
         Command::Ticket {
             command: TicketCommand::Ready,
-        } => tickets::ready_shared(store, config, shares),
+        } => tickets::ready_shared(store, config, shares, shared),
         Command::Milestone {
             command: MilestoneCommand::List { repo, all },
         } => milestones_shared(store, repo.as_deref(), &shares, *all),

@@ -220,6 +220,11 @@ pub fn admission(
             }
         }
         if let Some(why) = full {
+            // A released CI pass may reclaim its lane. Let it settle before
+            // admitting a slot waiter, including under the over-cap allowance.
+            if reading > 0 {
+                return Ok(Err(why));
+            }
             let job = urgent::may_go(store, config, shared, &ticket, &host, &in_flight, lanes)?;
             let Some(job) = job else {
                 return Ok(Err(why));
@@ -305,6 +310,7 @@ pub fn admission(
     if let Some(refused) = refused(&state, config, shared, judged, Some(&ticket.repo), id) {
         drop(state);
         shared.slots(&host).drop_unstarted(id);
+        shared.slots(crate::store::REVIEW_WORKER).drop_unstarted(id);
         return Ok(Err(refused));
     }
     state.running.insert(id);
