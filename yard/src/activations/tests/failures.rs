@@ -592,6 +592,234 @@ fn a_timeout_after_declaring_settled_or_passing_does_not_restart() {
 }
 
 #[test]
+fn a_post_after_declaring_settled_wakes_again_after_timeout() {
+    for delivery in [None, Some(harness::Sent::Sent), Some(harness::Sent::Held)] {
+        let h = harness("");
+        let root = h.post("owner", ROLE, PostKind::Post, None);
+        h.jobs.hold(true);
+        let [first] = h.tick().try_into().unwrap();
+        h.post(ROLE, "", PostKind::Post, Some(root));
+        h.store
+            .declare_activation_end(first, &crate::store::Declare::Settled, "done")
+            .unwrap();
+        let later = h.post("owner", ROLE, PostKind::Post, Some(root));
+        let send = h
+            .store
+            .pending_sends()
+            .unwrap()
+            .into_iter()
+            .find(|send| send.item == format!("P-{later}"))
+            .expect("later post is sent to the running role");
+        if let Some(delivery) = delivery {
+            h.store.answer_send(send.id, delivery).unwrap();
+        }
+        h.store
+            .end_activation(first, Exit::Timeout, &Ended::default())
+            .unwrap();
+        assert!(
+            h.rows()
+                .iter()
+                .any(|row| row.id != first && row.state == ActivationState::Queued && row.uncapped),
+            "later owner post must wake the role without the daily cap"
+        );
+    }
+}
+
+#[test]
+fn a_post_after_a_pass_wakes_again_but_a_later_declaration_settles_it() {
+    for redeclare in [false, true] {
+        let mut h = harness("");
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
+        h.jobs.hold(true);
+        let [first] = h.tick().try_into().unwrap();
+        h.writing(Some(first));
+        h.store.pass_post(root, "nothing to add").unwrap();
+        h.writing(None);
+        let later = h.post("owner", ROLE, PostKind::Post, Some(root));
+        let send = h
+            .store
+            .pending_sends()
+            .unwrap()
+            .into_iter()
+            .find(|send| send.item == format!("P-{later}"))
+            .unwrap();
+        h.store.answer_send(send.id, harness::Sent::Sent).unwrap();
+        if redeclare {
+            h.post(ROLE, "", PostKind::Post, Some(root));
+            h.store
+                .declare_activation_end(first, &crate::store::Declare::Settled, "done")
+                .unwrap();
+        }
+        h.store
+            .end_activation(first, Exit::Timeout, &Ended::default())
+            .unwrap();
+        assert_eq!(
+            h.rows()
+                .iter()
+                .any(|row| row.id != first && row.state == ActivationState::Queued),
+            !redeclare
+        );
+    }
+}
+
+#[test]
+fn an_owner_post_still_exempts_a_timeout_follow_up_after_a_role_post() {
+    for pending in [false, true] {
+        let h = harness("");
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
+        h.jobs.hold(true);
+        let [first] = h.tick().try_into().unwrap();
+        h.post(ROLE, "", PostKind::Post, Some(root));
+        h.store
+            .declare_activation_end(first, &crate::store::Declare::Settled, "done")
+            .unwrap();
+        let owner = h.post("owner", ROLE, PostKind::Post, Some(root));
+        let send = h
+            .store
+            .pending_sends()
+            .unwrap()
+            .into_iter()
+            .find(|send| send.item == format!("P-{owner}"))
+            .unwrap();
+        h.store.answer_send(send.id, harness::Sent::Sent).unwrap();
+        let role_post = h.post("surveyor", ROLE, PostKind::Post, Some(root));
+        if !pending {
+            let send = h
+                .store
+                .pending_sends()
+                .unwrap()
+                .into_iter()
+                .find(|send| send.item == format!("P-{role_post}"))
+                .unwrap();
+            h.store.answer_send(send.id, harness::Sent::Sent).unwrap();
+        }
+        h.store
+            .end_activation(first, Exit::Timeout, &Ended::default())
+            .unwrap();
+        let next = h
+            .rows()
+            .into_iter()
+            .find(|row| row.id != first && row.state == ActivationState::Queued)
+            .unwrap();
+        assert!(next.uncapped, "pending={pending}");
+        assert!(
+            h.store.activation_owner_caused(next.id).unwrap(),
+            "pending={pending}"
+        );
+    }
+}
+
+#[test]
+fn delivered_owner_post_does_not_exempt_a_later_role_post() {
+    for redeclare in [false, true] {
+        let h = harness("");
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
+        h.jobs.hold(true);
+        let [first] = h.tick().try_into().unwrap();
+        h.post(ROLE, "", PostKind::Post, Some(root));
+        h.store
+            .declare_activation_end(first, &crate::store::Declare::Settled, "done")
+            .unwrap();
+        let owner = h.post("owner", ROLE, PostKind::Post, Some(root));
+        let send = h
+            .store
+            .pending_sends()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.item == format!("P-{owner}"))
+            .unwrap();
+        h.store.answer_send(send.id, harness::Sent::Sent).unwrap();
+        if redeclare {
+            h.store
+                .declare_activation_end(first, &crate::store::Declare::Settled, "done again")
+                .unwrap();
+        }
+        h.post("surveyor", ROLE, PostKind::Post, Some(root));
+        let exit = if redeclare {
+            Exit::Timeout
+        } else {
+            Exit::Job { succeeded: true }
+        };
+        h.store
+            .end_activation(first, exit, &Ended::default())
+            .unwrap();
+        let next = h
+            .rows()
+            .into_iter()
+            .find(|row| row.id != first && row.state == ActivationState::Queued)
+            .unwrap();
+        assert!(!next.uncapped);
+        assert!(!h.store.activation_owner_caused(next.id).unwrap());
+    }
+}
+
+#[test]
+fn a_pending_post_is_not_settled_by_a_declaration_it_never_reached() {
+    for earlier in [false, true] {
+        let h = harness("");
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
+        h.jobs.hold(true);
+        let [first] = h.tick().try_into().unwrap();
+        h.post(ROLE, "", PostKind::Post, Some(root));
+        if earlier {
+            h.store
+                .declare_activation_end(first, &crate::store::Declare::Settled, "first")
+                .unwrap();
+        }
+        let later = h.post("owner", ROLE, PostKind::Post, Some(root));
+        assert!(
+            h.store
+                .pending_sends()
+                .unwrap()
+                .iter()
+                .any(|s| s.item == format!("P-{later}"))
+        );
+        h.store
+            .declare_activation_end(first, &crate::store::Declare::Settled, "done")
+            .unwrap();
+        h.store
+            .end_activation(first, Exit::Timeout, &Ended::default())
+            .unwrap();
+        let next = h
+            .rows()
+            .into_iter()
+            .find(|row| row.id != first && row.state == ActivationState::Queued)
+            .unwrap();
+        assert!(next.uncapped);
+        assert!(h.store.activation_owner_caused(next.id).unwrap());
+    }
+}
+
+#[test]
+fn a_closed_ticket_or_resolved_topic_suppresses_a_settled_timeout_follow_up() {
+    for close_ticket in [false, true] {
+        let h = harness("");
+        let t = ticket(&h.store, "one", &[]).id;
+        let root = h.post_on("surveyor", ROLE, t);
+        h.jobs.hold(true);
+        let [first] = h.tick().try_into().unwrap();
+        h.post(ROLE, "", PostKind::Post, Some(root));
+        h.store
+            .declare_activation_end(first, &crate::store::Declare::Settled, "done")
+            .unwrap();
+        h.post("owner", ROLE, PostKind::Post, Some(root));
+        if close_ticket {
+            h.store.close_ticket(t).unwrap();
+        } else {
+            h.store.resolve_topic(root, "yardd", Some("done")).unwrap();
+        }
+        h.store
+            .end_activation(first, Exit::Timeout, &Ended::default())
+            .unwrap();
+        assert!(
+            h.rows()
+                .iter()
+                .all(|row| row.id == first || row.state != ActivationState::Queued)
+        );
+    }
+}
+
+#[test]
 fn a_timeout_on_a_resolved_thread_does_not_restart() {
     let h = harness("");
     let root = h.post("surveyor", ROLE, PostKind::Post, None);

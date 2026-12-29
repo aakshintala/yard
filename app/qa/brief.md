@@ -56,7 +56,7 @@ End with one final text and nothing else: for each finding, most severe first an
 - **Steps**: the driver commands from a fresh start, so anyone can replay them.
 - **Expected**: the expected line in `flows.md` and its app.md or console-api.md citation, and the drawing if there is one.
 - **Actual**: the driver's actual reply and what it establishes. Where only the picture shows what is wrong, describe it in words here: the job that fixes it works from the ticket's text.
-- **Seen**: "Seen in the headless render on Linux, at <size>". Write no host or user name, and no path outside the repo.
+- **Seen**: "Seen in the headless render, at <size>". Write no host or user name, and no path outside the repo.
 - **Elements**: the `elements` reply, verbatim, from the step where it went wrong. This is text evidence, not a screenshot.
 - **Screenshot**: the direct output filename `<name>.png` from `shot <name>` at that step, not a host path. Use a distinct name for each finding, including findings from exploration.
 

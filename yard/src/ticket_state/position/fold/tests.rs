@@ -143,6 +143,12 @@ fn corpus() -> Vec<Event> {
             commit: CommitSha("head".into()),
             node: None,
         },
+        Event::CheckDirect { job: JobId(1) },
+        Event::CheckToFix { job: JobId(1) },
+        Event::CheckRerunPassed {
+            job: JobId(1),
+            commit: CommitSha("head".into()),
+        },
         Event::CheckUnchanged {
             job: JobId(1),
             commit: CommitSha("head".into()),
@@ -209,6 +215,9 @@ fn corpus() -> Vec<Event> {
             job: JobId(1),
             commit: CommitSha("head".into()),
             what: "sample".into(),
+        },
+        Event::FlakeRerunUnavailable {
+            commit: CommitSha("head".into()),
         },
         Event::FlakeRerunAsked {
             commit: CommitSha("head".into()),
@@ -592,6 +601,9 @@ fn covered(event: &Event) {
         Event::CheckLost { .. } => (),
         Event::CheckMergeRepairGranted { .. } => (),
         Event::CheckRepaired { .. } => (),
+        Event::CheckDirect { .. } => (),
+        Event::CheckToFix { .. } => (),
+        Event::CheckRerunPassed { .. } => (),
         Event::CheckUnchanged { .. } => (),
         Event::CheckMainRed { .. } => (),
         Event::BuildMainRefreshed { .. } => (),
@@ -607,6 +619,7 @@ fn covered(event: &Event) {
         Event::RerunRequested { .. } => (),
         Event::CiFailed { .. } => (),
         Event::FlakeSuspected { .. } => (),
+        Event::FlakeRerunUnavailable { .. } => (),
         Event::FlakeRerunAsked { .. } => (),
         Event::FixCiBlocked { .. } => (),
         Event::CiFixSent { .. } => (),

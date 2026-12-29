@@ -388,6 +388,22 @@ pub enum Event {
     /// `job_failed` with no second repair (parks.md section 3a).
     #[serde(rename = "check.unchanged")]
     CheckUnchanged { job: JobId, commit: CommitSha },
+    /// The check job `job` started with the repo's `fix_before_full_check`
+    /// on: that rule judges its failure, whatever the switch says by then. A
+    /// check with none finishes under the old rule.
+    #[serde(rename = "check.direct")]
+    CheckDirect { job: JobId },
+    /// The check job `job`, marked `check.direct`, failed with a failure that
+    /// is this branch's: a merge of main made for it keeps the failure, moved
+    /// to the merge commit, so the fix job starts with no full check first.
+    #[serde(rename = "check.to_fix")]
+    CheckToFix { job: JobId },
+    /// The fix job `job`, sent such a failure, changed nothing: what failed
+    /// passed when it ran it again, the log named it, and CI covers the whole
+    /// check on this host. It stands as the check's pass on `commit`; no full
+    /// check runs.
+    #[serde(rename = "check.rerun_passed")]
+    CheckRerunPassed { job: JobId, commit: CommitSha },
     /// The job sent back to repair the failed local check on `commit`, started
     /// while main was red, ended `blocked` with kind `main_red` and `details`
     /// `what` (`STATUS: BLOCKED main_red: <what>`): the failure is main's. It
@@ -580,6 +596,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         requested: Vec<RunAttempt>,
     },
+    /// No Actions run failed when an owed flake rerun was due on `commit`.
+    /// The earlier failure and obligation are cleared, but CI must be read
+    /// again; a still-failing check parks rather than starting another fix.
+    #[serde(rename = "fix_ci.rerun_unavailable")]
+    FlakeRerunUnavailable { commit: CommitSha },
     /// The `fix_ci` job `job` ended `blocked` with `kind` (any but
     /// `flake`): the ticket parks for its taker, and the round counts.
     #[serde(rename = "fix_ci.blocked")]
@@ -778,8 +799,9 @@ pub enum Event {
     /// red main (`check.main_red`) waited for main to be green and main was
     /// merged: `commit` is the new head. Unlike [`Event::MainMerged`] it keeps
     /// the lane's last build or fix as the head's job, with one check repair of
-    /// its own, separate from the round's. A repair made when no verify is
-    /// pending is code no review read: both reviews run again on it (#89).
+    /// its own, separate from the round's. A changed repair after any review
+    /// is read by one scoped verify, preserving those readings; a pending
+    /// verify includes the repair in its existing diff (t-2764).
     /// `failed` names what failed in CI on the head merged onto, each a test
     /// or `job:<check>` for a failed check whose log names no test, when CI's
     /// failure was the reason: a failure on `commit` that names one of them
@@ -1770,7 +1792,7 @@ impl Event {
                     "findings"
                 },
             ),
-            Event::Checked { .. } => mark("check", "pass"),
+            Event::Checked { .. } | Event::CheckRerunPassed { .. } => mark("check", "pass"),
             Event::CheckFailed { .. } => mark("check", "fail"),
             Event::Pushed { .. } | Event::PrOpened { .. } => mark("publish", "done"),
             Event::CiPassed { .. } => mark("wait_ci", "pass"),

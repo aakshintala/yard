@@ -113,6 +113,24 @@ impl Facts {
         self.check_before_fix = true;
     }
 
+    /// The check's pass on `commit`: what a failure or a ruling left is over.
+    fn check_passed(&mut self, commit: &CommitSha) {
+        self.answering = None;
+        if self.merge_owed {
+            self.ruled_check = Some(commit.clone());
+        }
+        self.settle_owed();
+        self.rerun_unchanged = false;
+        self.recheck = false;
+        self.repair_unchanged = None;
+        self.checked = Some(commit.clone());
+        self.check_fixes = 0;
+        self.check_before_fix = false;
+        self.check_failed = None;
+        self.failed_last.clear();
+        self.unnamed_checks = 0;
+    }
+
     /// Whether the failure `check_failed` holds is on the head and is the
     /// check's (`node` `None`) or that `command` node's.
     pub(crate) fn failed_here(&self, node: Option<&str>) -> bool {
@@ -366,6 +384,8 @@ impl EventState {
             | Event::JobModelPicked { .. }
             | Event::JobStarted { .. }
             | Event::CheckStarted { .. }
+            | Event::CheckDirect { .. }
+            | Event::CheckToFix { .. }
             | Event::MemberParked { .. }
             | Event::CheckSuperseded { .. } => {
                 if matches!(event, Event::Parked(_)) {
@@ -411,6 +431,8 @@ impl EventState {
             | Event::JobModelPicked { .. }
             | Event::JobStarted { .. }
             | Event::CheckStarted { .. }
+            | Event::CheckDirect { .. }
+            | Event::CheckToFix { .. }
             | Event::MemberParked { .. }
             | Event::CheckSuperseded { .. } => {}
             _ => same_head = None,
@@ -498,6 +520,7 @@ impl EventState {
                     }
                     facts.diagnosis = Some(report.clone());
                     facts.verdict = verdict.clone();
+                    facts.diagnosis_built = false;
                     facts.cause_ruled = false;
                     // A host's local check proves the fix once the ticket is
                     // marked for it; refused, it is no proof.
@@ -581,7 +604,11 @@ impl EventState {
                     facts.head = Some(commit.clone());
                 }
                 Event::Built { commit, .. } => {
+                    // A build can write new code even after earlier reviews.
+                    // Unlike a clean merge of main, that code needs review.
+                    facts.clear_reviews();
                     facts.build_refresh_pending = false;
+                    facts.diagnosis_built = true;
                     facts.answering = None;
                     facts.rerun_unchanged = false;
                     facts.recheck = false;
@@ -608,21 +635,12 @@ impl EventState {
                     facts.repair_unchanged = None;
                     facts.check_failed = None;
                 }
-                Event::Checked { commit, .. } => {
-                    facts.answering = None;
-                    if facts.merge_owed {
-                        facts.ruled_check = Some(commit.clone());
-                    }
-                    facts.settle_owed();
-                    facts.rerun_unchanged = false;
-                    facts.recheck = false;
-                    facts.repair_unchanged = None;
-                    facts.checked = Some(commit.clone());
-                    facts.check_fixes = 0;
-                    facts.check_before_fix = false;
-                    facts.check_failed = None;
-                    facts.failed_last.clear();
-                    facts.unnamed_checks = 0;
+                Event::Checked { commit, .. } => facts.check_passed(commit),
+                Event::CheckDirect { job } => facts.check_direct = Some(*job),
+                Event::CheckToFix { job } => facts.check_to_fix = Some(*job),
+                Event::CheckRerunPassed { commit, .. } => {
+                    facts.check_passed(commit);
+                    facts.placed_repaired = true;
                 }
                 Event::CheckMergeRepairGranted { commit } => {
                     if facts.head.as_ref() == Some(commit) && facts.main_merged_head.as_ref() == Some(commit) {
@@ -840,6 +858,32 @@ impl EventState {
                 // A repair of a repaired merge's check is that merge's one
                 // grant: a failure after it parks as the merge's (D-241-1).
                 Event::CheckRepaired { job, commit, .. } => {
+                    let before = facts.head.clone();
+                    let waiting = facts.fix_unverified;
+                    if let Some(before) = before
+                        && before != *commit
+                        && (waiting || !facts.reviewed_nodes.is_empty())
+                    {
+                        if !waiting {
+                            facts.fix_base = Some(before.clone());
+                            facts.fix_report = None;
+                            facts.fix_findings.clear();
+                            facts.fix_unclaimed.clear();
+                            facts.fix_evidence_notes.clear();
+                            facts.fix_claims.clear();
+                            facts.unquoted.clear();
+                            facts.ci_fix_verify = None;
+                        }
+                        let checks = facts.check_failed.as_ref()
+                            .map(|failure| failure.tests.clone())
+                            .unwrap_or_default();
+                        facts.ci_fix_verify.get_or_insert_with(|| CiFixVerify {
+                            from: before,
+                            alone: !waiting,
+                            fixes: Vec::new(),
+                        }).fixes.push((*job, checks));
+                        facts.fix_unverified = true;
+                    }
                     facts.answering = None;
                     facts.settle_owed();
                     facts.rerun_unchanged = false;
@@ -850,12 +894,7 @@ impl EventState {
                         facts.placed_repaired = true;
                     }
                     facts.check_failed = None;
-                    // A repair after the findings were judged (on a merge
-                    // of main before a rerun) is code no review read, so
-                    // both run again, as after a commit by hand.
-                    if !facts.fix_unverified {
-                        facts.clear_reviews();
-                    }
+                    // Prior readings stand; the scoped verify reads the repair.
                 }
                 Event::WorktreeMoved { commit } => {
                     facts.settle_owed();
@@ -952,6 +991,9 @@ impl EventState {
                 Event::PrReadyRetry { .. } => facts.ready_retried = true,
                 Event::CiPassed { commit } => {
                     facts.ci_passed = Some(commit.clone());
+                    if facts.flake_no_runs.as_ref() == Some(commit) {
+                        facts.flake_no_runs = None;
+                    }
                     facts.ci_merged_failure = None;
                     facts.ci_failure = None;
                     facts.ci_fix_sent = false;
@@ -1127,7 +1169,13 @@ impl EventState {
                         _ => JobKind::Fix,
                     });
                     facts.repaired = false;
-                    facts.check_failed = None;
+                    let kept = facts.check_failed.take().filter(|failure| {
+                        !check_failed.is_empty() && facts.check_to_fix == Some(failure.job)
+                    });
+                    facts.check_failed = kept.map(|failure| CheckFailed {
+                        commit: commit.clone(),
+                        ..failure
+                    });
                 }
                 Event::RerunRequested {
                     commit,
@@ -1237,6 +1285,9 @@ impl EventState {
                 } => {
                     facts.flake_owed = None;
                     facts.flake_asked = None;
+                    if facts.flake_no_runs.as_ref() == Some(commit) {
+                        facts.flake_no_runs = None;
+                    }
                     // A failure at the merge step undoes the green, as a
                     // rerun there does: the walk leaves `wait_ci` by `fail`.
                     if facts.ci_passed.as_ref() == Some(commit) {
@@ -1259,6 +1310,15 @@ impl EventState {
                         facts.fix_owed = None;
                     }
                     facts.flake_owed = Some(commit.clone());
+                }
+                Event::FlakeRerunUnavailable { commit } => {
+                    if facts.ci_failure.as_ref().map(|failure| &failure.commit) == Some(commit) {
+                        facts.ci_failure = None;
+                    }
+                    if facts.flake_owed.as_ref() == Some(commit) {
+                        facts.flake_owed = None;
+                    }
+                    facts.flake_no_runs = Some(commit.clone());
                 }
                 Event::FlakeRerunAsked {
                     commit,
@@ -1924,6 +1984,7 @@ impl EventState {
             || matches!(
                 event,
                 Event::Checked { .. }
+                    | Event::CheckRerunPassed { .. }
                     | Event::CheckFailed { .. }
                     | Event::CheckMainRed { .. }
                     | Event::CommandPassed { .. }
@@ -1939,7 +2000,9 @@ impl EventState {
             facts.check_results.clear();
         }
         match &event {
-            Event::Checked { commit, .. } if Some(commit) == facts.head.as_ref() => {
+            Event::Checked { commit, .. } | Event::CheckRerunPassed { commit, .. }
+                if Some(commit) == facts.head.as_ref() =>
+            {
                 facts.check_results.push(true);
             }
             Event::CheckFailed { commit, .. } if Some(commit) == facts.head.as_ref() => {
