@@ -14,10 +14,28 @@ fn a_saved_machine_is_not_replaced_by_a_reloaded_service_host() {
         h.jobs.started().is_empty(),
         "must not launch on a fallback machine"
     );
+    assert_eq!(h.row(queued.id).state, ActivationState::Queued);
+    assert_eq!(h.rows().len(), 1, "waiting must not create a failed retry");
     assert_eq!(
         h.store.activation_placement(queued.id).unwrap().host,
         "lane-host"
     );
+    h.config.service.host = "lane-host".to_string();
+    assert_eq!(h.tick(), vec![queued.id]);
+}
+
+#[test]
+fn a_running_job_is_observed_after_the_service_host_changes() {
+    let mut h = harness("");
+    let root = h.post("owner", ROLE, PostKind::Post, None);
+    let [id] = h.tick().try_into().unwrap();
+    let route = h.store.role_route(id).unwrap().unwrap();
+    h.config.service.host = "different-machine".to_string();
+    h.post(ROLE, "", PostKind::Post, Some(root));
+    assert!(h.tick().is_empty());
+    assert_eq!(h.row(id).end_reason, Some(EndReason::Settled));
+    assert_eq!(h.store.role_route(id).unwrap(), Some(route));
+    assert_eq!(h.jobs.started().len(), 1);
 }
 
 #[test]

@@ -226,7 +226,10 @@ impl Store {
     ) -> Result<(), StoreError> {
         let role = config.role(&row.role);
         let placement = self.activation_placement(row.id)?;
-        if placement.host != config.service.host {
+        // Existing local routes remain observable after the service default
+        // changes. Only a new binding must be local to the current service;
+        // the full saved-route comparison below still refuses redirection.
+        if self.role_route(row.id)?.is_none() && placement.host != config.service.host {
             return Err(StoreError::Activation(
                 "saved role placement is not local; remote execution is not enabled".into(),
             ));

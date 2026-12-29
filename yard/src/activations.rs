@@ -111,6 +111,11 @@ pub(crate) fn tick(
         if store.activations_held()? {
             break;
         }
+        // A reload cannot move queued work or turn an unavailable placement
+        // into a failed attempt. Wait until its selected machine is local again.
+        if store.activation_placement(row.id)?.host != config.service.host {
+            continue;
+        }
         match start(store, config, jobs, &row) {
             Ok(true) => started.push(row.id),
             Ok(false) => {}
