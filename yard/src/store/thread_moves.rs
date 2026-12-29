@@ -106,6 +106,17 @@ impl Store {
         )?)
     }
 
+    /// Whether a run of `role` in the thread of `root` started on the
+    /// normal model.
+    pub(crate) fn thread_ran_normal(&self, role: &str, root: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM activations WHERE role = ?1 AND owner_thread = ?2
+                              AND wake_model = 0 AND started_at IS NOT NULL)",
+            params![role, root],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn thread_moved(&self, role: &str, root: i64) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM thread_moves WHERE role = ?1 AND root = ?2)",
@@ -231,12 +242,7 @@ impl Store {
         root: i64,
         taking_over: bool,
     ) -> Result<Vec<(i64, String)>, StoreError> {
-        let told: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM activations WHERE role = ?1 AND owner_thread = ?2
-                              AND wake_model = 0 AND started_at IS NOT NULL)",
-            params![role, root],
-            |row| row.get(0),
-        )?;
+        let told = self.thread_ran_normal(role, root)?;
         if told && !taking_over {
             return Ok(Vec::new());
         }
