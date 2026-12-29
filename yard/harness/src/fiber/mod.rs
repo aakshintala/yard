@@ -115,6 +115,8 @@ impl From<Tokens> for Usage {
 /// Signals from a running session. `Activity` fires on every line folded.
 #[derive(Debug, Clone)]
 pub(crate) enum HubEvent {
+    /// The hub named the session, before any turn event need arrive.
+    Session(String, std::sync::mpsc::Sender<()>),
     Progress(ProgressSnapshotRaw),
     Activity,
     /// The hub applied the steer the client sent with this id.
@@ -293,6 +295,7 @@ pub(crate) fn attempt(
         in_tool: false,
         in_flight: crate::InFlight::Neither,
         session: None,
+        session_reported: None,
         compactions: Vec::new(),
         usage: Usage::default(),
         log: Vec::new(),
@@ -349,6 +352,12 @@ pub(crate) fn attempt(
                 let mut s = seen_d.lock().unwrap_or_else(|e| e.into_inner());
                 match event {
                     HubEvent::Steered(_) => {}
+                    HubEvent::Session(id, reported) => {
+                        if s.session.is_none() {
+                            s.session = Some(id);
+                        }
+                        s.session_reported = Some(reported);
+                    }
                     HubEvent::Log(events) => {
                         s.last = clock.now();
                         s.log.extend(events);
@@ -427,6 +436,7 @@ struct Seen {
     in_tool: bool,
     in_flight: crate::InFlight,
     session: Option<String>,
+    session_reported: Option<std::sync::mpsc::Sender<()>>,
     compactions: Vec<u64>,
     /// The usage the hub showed so far.
     usage: Usage,
@@ -456,10 +466,11 @@ fn report(
     given: &mut Usage,
     on: &mut dyn FnMut(&Event),
 ) {
-    let (session, compactions, usage, log) = {
+    let (session, reported, compactions, usage, log) = {
         let mut s = seen.lock().unwrap_or_else(|e| e.into_inner());
         (
             s.session.clone(),
+            s.session_reported.take(),
             s.compactions.clone(),
             s.usage,
             std::mem::take(&mut s.log),
@@ -470,6 +481,9 @@ fn report(
     {
         on(&Event::Session(id.clone()));
         *shown = Some(id);
+    }
+    if let Some(reported) = reported {
+        let _ = reported.send(());
     }
     let more = usage.minus(given);
     if more != Usage::default() {
