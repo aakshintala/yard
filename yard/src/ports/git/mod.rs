@@ -543,6 +543,14 @@ pub trait Git {
     /// no workflow.
     fn save_wip(&self, worktree: &Worktree) -> Result<CommitSha, PortError>;
 
+    /// Fetch main and test the pushed commit against it without changing the
+    /// worktree or branch. Failure to fetch or merge is an error, not clean.
+    fn conflicts_with_main(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<bool, PortError>;
+
     /// Merge main into the branch.
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError>;
 
@@ -906,6 +914,12 @@ pub trait Git {
     /// in process, or by its credential-free runner through `RemoteGit`.
     fn job_worktree(&self, repo: &str, job: i64, base: &str) -> Result<Worktree, PortError> {
         Err(no_edit_jobs(repo, job, base))
+    }
+
+    /// Where [`Git::job_worktree`] makes edit job `job`'s worktree, without
+    /// making or reading anything, so it can be recorded first.
+    fn job_worktree_path(&self, repo: &str, job: i64) -> Result<PathBuf, PortError> {
+        Err(no_edit_jobs(repo, job, ""))
     }
 
     /// Commit what edit job `job` left uncommitted in its worktree of

@@ -593,7 +593,7 @@ pub struct Order {
     /// no limit.
     #[serde(default)]
     pub(crate) start_within_secs: Option<u64>,
-    /// The lane token the job runs with: put in its environment as
+    /// The lane or role token the job runs with: put in its environment as
     /// `YARD_TOKEN` and never written to the job dir.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) token: Option<LaneToken>,

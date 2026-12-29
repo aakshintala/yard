@@ -1592,30 +1592,22 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
     };
     let known = links::Known::of(t.nav.as_ref(), ticket_repo, p.repo.as_deref());
     let shown = links::link(shown, &known);
-    let ticked = (tick::carries(p) && !image::has_tile(&p.files))
-        .then(|| tick::after_last_word(&shown))
-        .flatten();
-    let (shown, ticked) = match ticked {
-        Some((s, mark)) => (s, Some(mark)),
-        None => (shown, None),
+    let doc = super::code::Doc::new(format!("post-{}", p.id));
+    let doc = match cut(&p.text) {
+        Some(_) if !open => doc.cut_from(&p.text),
+        _ => doc,
     };
-    let mut markdown = links::drawn(&shown).highlights(marks(t, p, &shown));
-    if let Some(mark) = ticked {
-        let keep = !super::tables::fitted(&shown);
-        markdown = tick::hook(markdown, t, p, k, mark, keep);
-    }
-    let build = if ticked.is_some() {
-        super::tables::build_hooked
-    } else {
-        super::tables::build
-    };
-    let markdown = crate::ui::theme::select_tree(build(markdown, &shown, k), k);
+    let tick = tick::Tick::of(tick::On::Thread(t.id), p);
+    let (markdown, ticked) =
+        tick::drawn(shown, tick.as_ref(), image::has_tile(&p.files), doc, k, |shown| {
+            links::drawn(shown).highlights(marks(t, p, shown))
+        });
     let mut out = col().w_full().min_w(0.0).gap(4.0).child(
         el().key(format!("body-{}", p.id))
             .w_full()
             .min_w(0.0)
             .on_selection_change(post_actions::selected(at(t, p)))
-            .child(markdown),
+            .child(crate::ui::theme::select_tree(markdown, k)),
     );
     if cut(&p.text).is_some() {
         out = out.child(
@@ -1667,13 +1659,13 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
             );
         }
     }
-    (out, ticked.is_some())
+    (out, ticked)
 }
 
 /// The tick on a folded question card, in place of the plain check: the owner's answer's tick,
 /// the same bare check as under a post (`tick.rs`).
 pub(super) fn tick_mark(t: &Thread, p: &Post, k: &Kit) -> El {
-    tick::glyph(t, p, k)
+    tick::Tick::new(tick::On::Thread(t.id), p.id, &p.picked_up, p.picked_up_by_all).glyph(k)
 }
 
 /// One post: the writer's mark, name and time over the text, or the text alone when it follows
@@ -1742,8 +1734,8 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
     if let Some(files) = image::on_post(&t.origin, at, &p.files, k) {
         said = said.child(files);
     }
-    if tick::carries(p) && !ticked {
-        said = said.child(tick::own_line(t, p, k));
+    if let Some(tick) = tick::Tick::of(tick::On::Thread(t.id), p).filter(|_| !ticked) {
+        said = said.child(tick.own_line(k));
     }
     if let Some(chips) = post_actions::chips(at, &p.reactions, k) {
         said = said.child(chips);
@@ -1759,7 +1751,7 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
 }
 
 /// Post `p` of thread `t`, for its actions.
-fn at(t: &Thread, p: &Post) -> post_actions::At {
+pub(super) fn at(t: &Thread, p: &Post) -> post_actions::At {
     post_actions::At {
         thread: t.id,
         post: p.id,

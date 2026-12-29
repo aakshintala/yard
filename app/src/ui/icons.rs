@@ -74,6 +74,9 @@ icons! {
     MORE = "more", r#"<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>"#;
     /// A row that opens a screen: a chevron pointing right.
     OPENS = "opens", r#"<path d="m9 18 6-6-6-6"/>"#;
+    /// Copy a code block: one sheet on another.
+    COPY = "copy",
+        r#"<rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>"#;
     /// Done, read or chosen: a tick.
     CHECK = "check", r#"<path d="M20 6 9 17l-5-5"/>"#;
     /// More on the hover bar: three dots in a column.

@@ -208,7 +208,7 @@ impl Conductor<'_> {
         read: Option<u32>,
         member: Option<&str>,
     ) -> Result<Option<Box<Running>>, Halt> {
-        let now = member.is_some();
+        let now = member.is_some() || (step == Step::Merge && spec.kind == JobKind::Check);
         let turn = self.continue_slot_wait(step, spec, now)?;
         let kind = spec.kind;
         let node = member.filter(|_| matches!(kind, JobKind::Review | JobKind::Behaviour));
@@ -609,6 +609,7 @@ impl Conductor<'_> {
         self.lost_if_recorded(step, spec, job, handle, unfinished, &result)?;
         // A job `yard job stop` stopped parks, with no retry or check repair,
         // also when it ended well before the stop reached it.
+        self.jobs.await_stop(spec.ticket);
         let stopped = self.stopped_jobs(spec.ticket)?;
         let stopped = stopped.into_iter().find(|(stopped, _)| *stopped == job);
         // A build or fix that succeeded is saved once the conductor has
@@ -1432,6 +1433,7 @@ impl Conductor<'_> {
         spec: &JobSpec,
         job: &Job,
     ) -> Result<Option<Halt>, Halt> {
+        self.jobs.await_stop(spec.ticket);
         let stopped = self.stopped_jobs(spec.ticket)?;
         let Some((_, by)) = stopped.into_iter().find(|(id, _)| *id == job.id) else {
             return Ok(None);

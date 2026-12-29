@@ -275,12 +275,8 @@ fn landed(screen: &mut Screen, answer: Result<String, WriteError>) {
     }
 }
 
-pub(crate) fn view(a: &Act, k: &Kit, back: bool, _device: &Device) -> El {
-    let mut body = col()
-        .w_full()
-        .pt(8.0)
-        .pb(16.0)
-        .child(note(a.which.about(), k));
+pub(crate) fn view(a: &Act, k: &Kit, back: bool, device: &Device) -> El {
+    let mut body = col().w_full().pt(8.0).pb(16.0).child(note(a.which.about(), k));
     if a.which != Stopping::Workers {
         if a.reading {
             body = body.child(note("Reading", k));
@@ -355,12 +351,8 @@ pub(crate) fn view(a: &Act, k: &Kit, back: bool, _device: &Device) -> El {
         .w_full()
         .h_full()
         .child(settings::head(a.which.title(), back, k))
-        .child(
-            col()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(body),
-        )
+        .child(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(match a.page {
+            Some(_) => body,
+            None => super::settings::column(body, k, device),
+        }))
 }

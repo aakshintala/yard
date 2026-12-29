@@ -1,6 +1,8 @@
-//! Test-only reader for the invented showcase. The web sample still uses console fixtures.
+//! Invented showcase reads and their tests, shared by the web sample and tests.
 
-use crate::client::{self, Answer, Fetch, Method, NoAnswer};
+#[cfg(test)]
+use crate::client;
+use crate::client::{Answer, Fetch, Method, NoAnswer};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -125,9 +127,9 @@ fn times(value: &mut Value, delta: i64, newest: &mut i64) {
     }
 }
 
-struct Showcase(BTreeMap<&'static str, String>);
+pub(crate) struct Showcase(BTreeMap<&'static str, String>);
 impl Showcase {
-    fn new(now: i64) -> Self {
+    pub(crate) fn new(now: i64) -> Self {
         let mut reads: Vec<_> = READS
             .iter()
             .map(|(p, s)| (*p, serde_json::from_str::<Value>(s).unwrap()))
@@ -149,7 +151,11 @@ impl Showcase {
 
 impl Fetch for Showcase {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
-        let path = crate::fixtures::path(url);
+        let path = url
+            .splitn(4, '/')
+            .nth(3)
+            .map(|p| format!("/{p}"))
+            .unwrap_or_default();
         let (base, query) = path.split_once('?').unwrap_or((&path, ""));
         let params: BTreeMap<_, _> = query.split('&').filter_map(|p| p.split_once('=')).collect();
         let key = match base {
@@ -195,6 +201,7 @@ impl Fetch for Showcase {
     }
 }
 
+#[cfg(test)]
 const ORIGIN: &str = crate::sample::ORIGIN;
 
 #[test]

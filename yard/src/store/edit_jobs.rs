@@ -21,6 +21,10 @@ pub(crate) struct EditJob {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) gate: Option<String>,
     pub(crate) worktree: String,
+    /// Recorded before the worktree is made and not yet after it: the job
+    /// never started, and yardd leaves the folder as it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) preparing: bool,
 }
 
 /// The gate's result: whether it exited 0, and the tail of its output.
@@ -58,7 +62,8 @@ pub(crate) struct EditResult {
 }
 
 impl Store {
-    /// Record what edit job `id` was asked, before it starts.
+    /// Record what edit job `id` was asked, before its worktree is made and
+    /// again, no longer [`EditJob::preparing`], before it starts.
     pub(crate) fn set_job_edit(&self, id: JobId, edit: &EditJob) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE jobs SET edit = ?2 WHERE id = ?1",
@@ -70,7 +75,8 @@ impl Store {
     /// Take in hand the edit jobs that have ended with nothing done after
     /// them yet: those no one has claimed, and those claimed before
     /// `stale_before` (ms), whose claimer went away. Each comes back once
-    /// per claim.
+    /// per claim. One still [`EditJob::preparing`] that started at or after
+    /// `stale_before` is left: its worktree may be being made now.
     pub(crate) fn claim_ended_edits(
         &self,
         stale_before: i64,
@@ -79,6 +85,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "UPDATE jobs SET edit_claimed_at = ?1
              WHERE edit IS NOT NULL AND edit_result IS NULL AND state IS NOT NULL
+               AND (json_extract(edit, '$.preparing') IS NOT 1 OR started_at < ?2)
                AND (edit_claimed_at IS NULL OR edit_claimed_at < ?2)
              RETURNING id, edit",
         )?;
@@ -105,6 +112,8 @@ impl Store {
         let mut statement = self.conn.prepare(
             "UPDATE jobs SET edit_claimed_at = ?1
              WHERE edit IS NOT NULL AND edit_result IS NOT NULL
+               AND CASE WHEN json_valid(edit_result)
+                        THEN json_extract(edit_result, '$.unremoved') = 1 ELSE 1 END
                AND json_extract(edit_result, '$.unremoved') = 1
                AND (edit_claimed_at IS NULL OR edit_claimed_at < ?2)
              RETURNING id, edit",
@@ -177,5 +186,63 @@ impl Store {
                 .map(|result| serde_json::from_str(&result))
                 .transpose()?,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::store::testing::{count_operation, store};
+
+    #[test]
+    fn a_malformed_edit_result_is_reported_when_claimed() {
+        let (store, _) = store();
+        store
+            .conn
+            .execute(
+                "INSERT INTO jobs (kind, key, started_at, caller, edit, edit_result)
+             VALUES ('helper', 'bad-edit', 0, 'chief', '{}', 'not json')",
+                [],
+            )
+            .unwrap();
+        assert!(store.claim_unremoved_edits(i64::MAX).is_err());
+    }
+
+    #[test]
+    fn claiming_unremoved_edits_does_not_scan_ended_job_history() {
+        let (mut store, _) = store();
+        store
+            .conn
+            .execute(
+                "INSERT INTO jobs (kind, key, started_at, caller, edit, edit_result)
+             VALUES ('helper', 'edit', 0, 'chief',
+                     '{\"repo\":\"repo\",\"base\":\"main\",\"worktree\":\"worktree\"}',
+                     '{\"unremoved\":true}')",
+                [],
+            )
+            .unwrap();
+        let add_history = |store: &super::Store, from: usize, to: usize| {
+            let mut insert = store
+                .conn
+                .prepare(
+                    "INSERT INTO jobs (kind, key, started_at, ended_at, state, caller)
+                 VALUES ('check', ?1, 0, 1, 'succeeded', 'chief')",
+                )
+                .unwrap();
+            for n in from..to {
+                insert.execute([format!("old-{n}")]).unwrap();
+            }
+        };
+        let claim = |store: &mut super::Store| {
+            let work = count_operation(store);
+            let claimed = store.claim_unremoved_edits(i64::MAX).unwrap();
+            assert_eq!(claimed.len(), 1);
+            assert_eq!(claimed[0].1.repo, "repo");
+            work.taken().steps
+        };
+        add_history(&store, 0, 200);
+        let small = claim(&mut store);
+        add_history(&store, 200, 2_000);
+        let large = claim(&mut store);
+        assert!(large * 5 <= small * 6, "SQL steps grew: {small} to {large}");
     }
 }

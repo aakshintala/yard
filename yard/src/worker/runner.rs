@@ -38,7 +38,7 @@ use crate::ports::job_runner::builtin;
 use crate::ports::job_runner::live::outputs::safe_output_name;
 use crate::ports::job_runner::live::{
     BASE_SUFFIX, BASE_WAIT, LiveConfig, LiveJobRunner, ORDER, Order, RERUN_SUFFIX, ReviewOrder,
-    Tokens, check_key, lock_held,
+    Tokens, check_key, lock_held, lock_held_from, lock_starts,
 };
 use crate::ports::job_runner::supervise::{self, STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
@@ -474,15 +474,23 @@ impl Runner {
             return Vec::new();
         };
         let watching = self.lock_watching().clone();
+        let dirs: Vec<_> = dirs.flatten().collect();
+        let locks: Vec<String> = dirs
+            .iter()
+            .filter_map(|entry| fs::read_to_string(entry.path().join("lock")).ok())
+            .collect();
+        let starts = lock_starts(locks.iter().map(String::as_str));
         let mut jobs: Vec<JobEntry> = dirs
-            .flatten()
+            .into_iter()
             .filter_map(|entry| {
                 let key = entry.file_name().to_str()?.to_string();
                 if key_ticket(&key).is_none() || !entry.path().is_dir() {
                     return None;
                 }
                 let dir = entry.path();
-                let mut state = dir_state(&dir);
+                let mut state = dir_state_with(&dir, SystemTime::now(), |lock| {
+                    lock_held_from(lock, &starts)
+                });
                 // A check that has ended is still the runner's to finish
                 // until the wait on it ends: that wait is what starts its
                 // base run, which runs through the check's link. Between the
