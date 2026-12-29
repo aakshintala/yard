@@ -116,6 +116,27 @@ pub(crate) fn resolve_bearer(
     token: &str,
     from: &str,
 ) -> Result<Option<Caller>, StoreError> {
+    resolve_bearer_using(store, token, |id| {
+        store.token_used(id, &format!("net:{from}"))
+    })
+}
+
+/// The same network authentication for a deploy-refused write, without
+/// recording use or completing a rotation, even for a worker token.
+pub(crate) fn resolve_bearer_unmarked(
+    store: &Store,
+    token: &str,
+) -> Result<Option<Caller>, StoreError> {
+    resolve_bearer_using(store, token, |id| {
+        Ok(store.usable_token_identity(id)?.is_some())
+    })
+}
+
+fn resolve_bearer_using(
+    store: &Store,
+    token: &str,
+    used: impl FnOnce(i64) -> Result<bool, StoreError>,
+) -> Result<Option<Caller>, StoreError> {
     let Some(row) = store.token_by_hash(&hash(token))? else {
         return Ok(None);
     };
@@ -131,10 +152,7 @@ pub(crate) fn resolve_bearer(
     // section 1), so it is refused here whatever it is bound to.
     let review_worker = row.identity == crate::store::REVIEW_WORKER;
     let network = job && !review_worker && row.bind_uid.is_none() && row.live(store.now());
-    if !network
-        || !claim_holds(store, &row)?
-        || !store.token_used(row.id, &format!("net:{from}"))?
-    {
+    if !network || !claim_holds(store, &row)? || !used(row.id)? {
         return Ok(None);
     }
     Ok(Some(Caller {
