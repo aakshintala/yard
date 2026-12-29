@@ -13,7 +13,8 @@ pub struct GithubCall {
     pub(crate) method: String,
     /// The route template, such as `/repos/{owner}/{repo}/pulls`.
     pub route: String,
-    /// The HTTP status, or `None` when no answer came back.
+    /// The HTTP status, or `None` when no answer came back, or on a `gh`
+    /// row, whose trace gives none.
     pub(crate) status: Option<u16>,
     /// The rate limit left after the call, when GitHub said.
     pub(crate) remaining: Option<i64>,
@@ -133,7 +134,7 @@ impl Store {
               AND (u.remaining IS NULL OR u.rate_reset IS NULL)
               AND (u.status IS NULL OR u.status != 304)
               AND (u.rate_resource IS NULL OR u.rate_resource = 'core')
-              AND u.route != '/graphql' AND u.route NOT LIKE '/search%'
+              AND u.route NOT IN ('/graphql', '/rate_limit') AND u.route NOT LIKE '/search%'
               AND u.at BETWEEN w.first AND w.last))
              FROM (SELECT app, rate_limit, rate_reset, MIN(at) AS first, MAX(at) AS last,
               MAX(remaining) - MIN(remaining)
@@ -157,7 +158,8 @@ impl Store {
     }
 
     /// Last-hour request counts across all routes; unanswered calls are not
-    /// assumed to have spent an allowance.
+    /// assumed to have spent an allowance. A `gh` row has no status: it
+    /// counts as charged, unless it read `/rate_limit`.
     pub(crate) fn github_usage_counts(
         &self,
         by_ticket: bool,
@@ -168,8 +170,10 @@ impl Store {
             "caller"
         };
         let sql = format!(
-            "SELECT {group}, SUM(status IS NOT NULL AND status != 304),
-            COALESCE(SUM(status = 304), 0), SUM(status IS NULL) FROM github_calls
+            "SELECT {group}, SUM(CASE WHEN method = 'gh' THEN route != '/rate_limit'
+             ELSE status IS NOT NULL AND status != 304 END),
+            COALESCE(SUM(status = 304), 0), SUM(status IS NULL AND method != 'gh')
+            FROM github_calls
             WHERE at >= ?1 AND method != 'gh-token' GROUP BY {group}
             ORDER BY 2 DESC, 3 DESC, 1"
         );

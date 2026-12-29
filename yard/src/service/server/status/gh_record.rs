@@ -84,21 +84,24 @@ pub(crate) fn gh_record(store: &Store, caller: &Caller, text: &str) -> Result<Ou
         None => format!("gh {actor}"),
     };
     for request in requests {
-        let method = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
-            .into_iter()
-            .find(|method| *method == request.method)
-            .unwrap_or("OTHER");
+        let route = route(&request.path);
+        let resource = match route.as_str() {
+            "/graphql" => Some("graphql"),
+            // Reading the allowance is not charged against it.
+            "/rate_limit" => None,
+            r if r.starts_with("/search/") => Some("search"),
+            _ => Some("core"),
+        };
+        // `gh`'s trace gives no method, status or rate figures.
         store.record_github_call(&GithubCall {
             app: "agents".to_string(),
-            method: method.to_string(),
-            route: route(&request.path),
-            status: request.status,
-            remaining: request.remaining,
-            rate_limit: request.limit,
-            rate_reset: request.reset,
-            rate_resource: request
-                .resource
-                .filter(|r| ["core", "graphql", "search"].contains(&r.as_str())),
+            method: "gh".to_string(),
+            route,
+            status: None,
+            remaining: None,
+            rate_limit: None,
+            rate_reset: None,
+            rate_resource: resource.map(String::from),
             installation_token: Some(true),
             ticket: None,
             actor: Some(actor.clone()),
@@ -146,17 +149,52 @@ mod tests {
                 activation_id: Some(activation_id),
             })),
         };
-        let text = r#"[{"method":"GET","path":"/repos/o/r/contents/ghs_SECRET?t=SECRET",
-            "status":200,"remaining":9,"limit":10,"reset":99,"resource":"core"}]"#;
-        gh_record(&store, &session(7), text).unwrap();
+        // Yard's own rows: a fall of two, one of them the second row's.
+        let own = |remaining| GithubCall {
+            app: "agents".into(),
+            method: "GET".into(),
+            route: "/a".into(),
+            status: Some(200),
+            remaining: Some(remaining),
+            rate_limit: Some(10),
+            rate_reset: Some(99),
+            rate_resource: Some("core".into()),
+            installation_token: Some(true),
+            ticket: None,
+            actor: None,
+            outcome: None,
+            caller: None,
+        };
+        let gap = || store.github_gaps().unwrap()[0].unrecorded;
+        store.record_github_call(&own(9)).unwrap();
+        store.record_github_call(&own(7)).unwrap();
+        // Neither of these is charged to the core allowance.
+        let free = r#"[{"path":"/rate_limit"},{"path":"/graphql"}]"#;
+        gh_record(&store, &session(7), free).unwrap();
+        assert_eq!(gap(), 1);
+        let text = r#"[{"path":"/repos/o/r/contents/ghs_SECRET?t=SECRET"}]"#;
         gh_record(&store, &session(8), text).unwrap();
+        assert_eq!(gap(), 0);
         let rows = store.github_calls(Timestamp(0)).unwrap();
-        let mut callers: Vec<_> = rows.iter().map(|r| r.1.caller.as_deref()).collect();
-        callers.sort();
-        assert_eq!(callers, [Some("gh chief A-7"), Some("gh chief A-8")]);
-        let row = &rows[0].1;
+        let row = &rows[4].1;
         assert_eq!(row.route, "/repos/{owner}/{repo}/contents/{x}");
-        assert_eq!((row.remaining, row.rate_reset), (Some(9), Some(99)));
+        assert_eq!(row.caller.as_deref(), Some("gh chief A-8"));
+        assert_eq!(rows[2].1.caller.as_deref(), Some("gh chief A-7"));
+        assert_eq!((row.method.as_str(), row.status), ("gh", None));
         assert!(!format!("{rows:?}").contains("SECRET"));
+        // No `gh` row is called unanswered, and `/rate_limit` is not charged.
+        let usage = store.github_usage_counts(false).unwrap();
+        let found: Vec<_> = usage
+            .iter()
+            .map(|u| (u.name.as_deref(), u.charged, u.unanswered))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (None, 2, 0),
+                (Some("gh chief A-7"), 1, 0),
+                (Some("gh chief A-8"), 1, 0)
+            ]
+        );
     }
 }

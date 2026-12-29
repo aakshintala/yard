@@ -200,25 +200,27 @@ and `yard query "SELECT * FROM github_call_log ORDER BY at DESC LIMIT 100"`.
 The view exposes request metadata and route templates, never tokens or bodies;
 it excludes token handout rows and denies direct reads of the underlying table.
 
-A role runs `gh` as `yard gh --repo <owner/name> -- <gh args>`. It reads
-`gh`'s API trace (`GH_DEBUG=api`), shows the rest of stderr, and after `gh`
-ends reports each request's method, path, status and rate headers, never its
-query, body or token. A body can look like the trace, so from the first
-request only what follows the last request's end is shown, when `gh` ends:
-words `gh` printed between requests are dropped. A later request's start
-counts only when its time falls between the request before it and now, so a
-body holding an old trace adds no row; one that guesses the time of this run
-still could. A row's caller is `gh <actor> A-<activation>` (no
-`A-` for a session that is no activation), its route keeps only known path
-words (`{x}` for the rest), and it has no ticket. A report that fails leaves
-`gh`'s result alone. A `gh` run another way, or a `yard gh` killed before
-`gh` ends, leaves no row. Rows are stamped when reported, not when sent.
+A role runs `gh` as `yard gh --repo <owner/name> -- <gh args>`. It starts
+`gh` with `GH_DEBUG=1`, whatever the session set: that trace names each
+request's URL and prints no header or body. Yard drops the trace's three
+kinds of line from stderr, passes every other line on as it comes, and after
+`gh` ends reports the path of each request to `api.github.com`, without its
+query. Requests to other hosts are neither reported nor shown. An error
+message of `gh`'s own that copies a `* Request to` line could add one row; it
+exposes nothing. A row's method is `gh` and it has no status, rate figures or
+ticket. Its caller is `gh <actor> A-<activation>` (no `A-` for a session that
+is no activation), its route keeps only known path words (`{x}` for the
+rest), and its allowance comes from the path: `/graphql`, `/search/...`, none
+for `/rate_limit`, else core. `yard status` counts it as a non-304 response,
+not as unanswered. A report that fails leaves `gh`'s result alone. A `gh` run
+another way, or a `yard gh` killed before `gh` ends, leaves no row. Rows are
+stamped when reported, not when sent.
 
 `yard status` gives, for each app's core reset window that is open or ended
 within the hour, the allowance no row accounts for: the fall from the highest
 to the lowest `remaining` among its rows, less the non-304 rows after the
-highest. A row with no figure (no answer, or no rate headers) may have been
-charged, so one between a window's first and last rows lowers its count; where
+highest. Only yard's own rows carry `remaining`. A row with no figure (a `gh`
+row, no answer, or no rate headers) may have been charged, so one between a window's first and last rows lowers its count; where
 two counters overlap it lowers both, so the count is a floor. Windows with
 different reset times are never added or compared.
 It cannot see use before a window's first row or after its last, and one
