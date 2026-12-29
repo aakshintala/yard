@@ -1151,9 +1151,9 @@ fn open_write(
             body: text,
         };
         let write = || store.new_post_placed(&new, &tags, work.as_deref(), None);
-        // A note to be triaged opens a thread that is not Direct; any other
-        // note to one role opens a Direct one (roles.md section 10).
-        let post = match triaged {
+        // Triage and multi-role notes are not Direct; a note to one role is
+        // Direct (roles.md section 10).
+        let post = match triaged || named.len() > 1 {
             true => store.outside_standing(write)?,
             false => write()?,
         };
