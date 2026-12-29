@@ -712,7 +712,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `stalled.step` | string or null | The running tick's step in plain words, as `long_tick.step`; `null` when no tick is running | memory |
 | `merging.now` | integer | Tickets at the merge step | the events: in-flight tickets whose position, with no PR read, runs or waits at `merge` |
 | `merging.waiting` | integer | Tickets whose reviews all approve and that wait on CI before the merge step | the events: in-flight tickets at the CI wait whose position would be `merge` were CI green on their head |
-| `stuck` | integer | Running jobs that started over an hour ago | jobs: no `state` yet, `started_at` over an hour before now |
+| `stuck` | integer | Running jobs that started longer ago than `console.stuck_minutes` in force (60 with no value) | jobs: no `state` yet, `started_at` more than `console.stuck_minutes` before now |
 | `waiting[].ticket` | string | A ticket that waits on someone: parked, or open with a blocker that is not closed; or a ready ticket with no lane. A ticket parked and blocked appears once, as parked | parks, deps, the ready list |
 | `waiting[].title` | string | Its title | tickets.title |
 | `waiting[].kind` | `owner`, `role`, `blocker`, `ready` | `owner` when the park's taker is `owner`, `role` when it is a role, `blocker` for a ticket that is not parked and has an open blocker, `ready` for a ready ticket (open, no open blocker, no live claim, no hold) not parked. Ordered `owner` first, then `role`, then `blocker`, then `ready`, oldest first in each; the page counts the kinds itself | parks, deps |
@@ -722,7 +722,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `waiting[].park` | object or null | For `owner` and `role` rows, `{reason, cause}`: `reason` is the park's reason in words, as the ticket read's `park.reason` gives it; `cause` is the park alert's Cause ("A stop's notice": the `summary` of the stopping job's form, else the per-reason cause, else the reason's headline), so the Parked row and the alert's headline name the same cause. `null` for `blocker` and `ready` rows | the park's last stop event |
 | `mains[].repo` | string | Configured repo | configuration |
 | `mains[].state` | `green`, `red`, `running` | Main's CI | memory (red-main state) |
-| `mains[].note` | string or null | "main is red, so merges are held" while main is red; "the release run is red, so merges are held" while the repo's release run is red (order.md (A red release run holds merges)); "main is red and the release run is red, so merges are held" while both are; `null` while neither is | memory (red-main and release state) |
+| `mains[].note` | string or null | "main is red, so merges are held" while main is red, or "main is red; merges are not held" where the repo sets `red_main_holds_merges = false`; "the release run is red, so merges are held" while the repo's release run is red (order.md (A red release run holds merges)); "main is red and the release run is red, so merges are held" while both are; `null` while neither is | memory (red-main and release state) |
 | `conditions[].name` | string | An open wait condition (parks.md section 1): `github`, `github:<repo>`, `host:<name>`, `host:<name>:disk`, `host:<name>:memory`, `main:<repo>`, `ci:<repo>` or `ci-queued:<repo>` | conditions |
 | `conditions[].role` | string | The role its alert goes to | conditions.role |
 | `conditions[].since` | ms | When it opened | conditions.opened_at |
@@ -763,18 +763,18 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `recorded_answers[].keep_list` | string or null | The keep-list item it approves: once confirmed, or at once and for its recorder only when no other role is to act on it (identities.md section 4a) | decisions.keep_list |
 | `recorded_answers[].state` | string | `pending`, `holds`, `used`, `expired`, `ended`, `replaced` or `retracted`, read now. A `pending` one counts in `GET /api/nav`'s `needs_you` and shows "Confirm" and "Not what I said"; one that holds shows "Not what I said" and "End"; any other shows no button | decisions, decision_events |
 | `recorded_answers[].for` | array of strings | The roles that must act on it (`--for`), each alerted | decisions.for_roles |
-| `trouble[].kind` | `unstarted`, `untriaged` | `unstarted`: a role's posts started nothing. `untriaged`: a thread the owner started with no `to` is still unplaced and no role is tagged in it an hour after it opened | configuration, posts, triage_notes |
-| `trouble[].role` | string | `unstarted`: a role with `activations` on and no `max_tokens_per_day` that has posts to it which started nothing; a role with none is left out. `untriaged`: the triage role | configuration, posts |
-| `trouble[].count` | integer | `unstarted`: posts to it from anyone but the owner that started no activation and still count: a post stops counting once the role writes any later post in that post's topic. `untriaged`: 1 | posts |
-| `trouble[].since` | ms | `unstarted`: when the first of them was written. `untriaged`: when the thread opened | posts.at |
-| `trouble[].topic` | integer or null | `untriaged`: the thread, as its root post. `unstarted`: `null` | posts |
+| `trouble[].kind` | `unstarted`, `untriaged`, `push`, `backup_push`, `backup_push_stale` | `unstarted`: a role's posts started nothing. `untriaged`: a thread the owner started with no `to` is still unplaced and no role is tagged in it an hour after it opened. `push`: a device's notifications are failing. `backup_push`: the last nightly push to a destination failed. `backup_push_stale`: no nightly push has worked at any destination for 25 hours | configuration, posts, triage_notes, push devices, backup pushes |
+| `trouble[].role` | string or null | `unstarted`: a role with `activations` on and no `max_tokens_per_day` that has posts to it which started nothing; a role with none is left out. `untriaged`: the triage role. Every other kind: `null` | configuration, posts |
+| `trouble[].count` | integer | `unstarted`: posts to it from anyone but the owner that started no activation and still count: a post stops counting once the role writes any later post in that post's topic. `untriaged`: 1. `push`: the devices failing. `backup_push`: the destinations whose last push failed. `backup_push_stale`: 1 | posts, push devices, backup pushes |
+| `trouble[].since` | ms | `unstarted`: when the first of them was written. `untriaged`: when the thread opened. `push`: when the longest-failing device began to fail. `backup_push`: the earliest, over the failing destinations, of the first failure since the last push that worked. `backup_push_stale`: the last push that worked, or the first push when none has | posts.at, push devices, backup pushes |
+| `trouble[].topic` | integer or null | `untriaged`: the thread, as its root post. Every other kind: `null` | posts |
 | `running[].ticket` | string | A ticket with a job running or a lane held and not parked: each ticket taking a lane, on every host, and each waiting on GitHub's checks without one | the lane cap's own count, as `hosts[].lanes_busy`, with `hosts[].lanes_released` |
 | `running[].title` | string | Its title | tickets.title |
 | `running[].group` | string | Its group (System, "A group"): the name of its piece of work, else the words of its title before its number when the title reads `<words> <n>: <rest>`, else its repo's name | tickets.work, works.name, tickets.title, tickets.repo |
 | `running[].step` | string | Where it is, in a few words, as `tickets[].position` says it for a ticket in flight; every running member of a group (Running members) | `position()` |
 | `running[].host` | string | The host it runs on | slots.host |
 | `running[].since` | ms | When its newest job still running started; else its newest run; else its last record | jobs.started_at, runs.started_at, events.at |
-| `running[].stuck` | bool | A job of the ticket that has not ended started over an hour ago: the ticket `stuck` counts. The page names it in Needs attention and opens it | jobs: no `state` yet, `started_at` over an hour before now |
+| `running[].stuck` | bool | A job of the ticket that has not ended started longer ago than `console.stuck_minutes` in force: the ticket `stuck` counts. The page names it in Needs attention and opens it | jobs: no `state` yet, `started_at` more than `console.stuck_minutes` before now |
 | `roles_running[].role` | string | A role with an activation running: one entry per running activation, oldest first | activations |
 | `roles_running[].topic` | integer or null | The thread it works in, as its root post: its subject's topic or the topic of its subject post; `null` for an activation no thread started | activations.subject |
 | `roles_running[].title` | string or null | That thread's title; `null` with no thread | posts |
@@ -2248,7 +2248,7 @@ The service worker (`/sw.js`) shows a notification for every push: the role's na
 
 ### GET /api/push
 
-The notification sheet and System's notifications card. Fixture: `fixtures/push.json`. Read by a signed-in session or not, as every read; the private half of the key is never in it.
+The notification sheet and System's notifications card. Fixture: `fixtures/push.json`. It wants a reader, as every read (Passkey, Every read wants a reader); the private half of the key is never in it.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
