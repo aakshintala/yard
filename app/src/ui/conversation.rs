@@ -74,7 +74,6 @@ pub(crate) fn model_name(p: &Post, nav: Option<&Nav>, k: &Kit) -> Option<El> {
         text(format!("· {model}"))
             .font(k.ty.small)
             .color(k.c.text_muted)
-            .into()
     })
 }
 
