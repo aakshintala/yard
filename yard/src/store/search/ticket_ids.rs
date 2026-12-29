@@ -177,6 +177,7 @@ fn combined(found: impl IntoIterator<Item = Holds>) -> Option<Holds> {
 }
 
 struct Parsed {
+    aliases: bool,
     tokens: Vec<Token>,
     scopes: Vec<Scope>,
     /// The scope each token is in.
@@ -185,7 +186,7 @@ struct Parsed {
     closes: Vec<Option<usize>>,
 }
 
-fn parse(sql: &str) -> Parsed {
+fn parse(sql: &str, aliases: bool) -> Parsed {
     let tokens = tokens(sql);
     let mut scopes = vec![Scope::default()];
     let mut scope_of = Vec::with_capacity(tokens.len());
@@ -324,6 +325,7 @@ fn parse(sql: &str) -> Parsed {
         scopes[scope].sources.push((name, source));
     }
     Parsed {
+        aliases,
         tokens,
         scopes,
         scope_of,
@@ -534,7 +536,8 @@ impl Parsed {
                 // `jobs.ticket` is a query-only fallback, not a stored
                 // column. SQLite resolves a SELECT alias first when the
                 // original jobs table has no column of that name.
-                if qualifier.is_none()
+                if !self.aliases
+                    && qualifier.is_none()
                     && name == "ticket"
                     && tables.iter().all(|t| *t == "jobs")
                     && let Some((_, (from, to))) =
@@ -577,8 +580,8 @@ impl Parsed {
 
 /// `sql` with each `'t-N'` compared with a ticket-id column read as `N`, or
 /// the refusal of one compared with a column that is only partly a ticket id.
-pub(super) fn numbered(sql: &str) -> Result<String, String> {
-    let parsed = parse(sql);
+pub(super) fn numbered(sql: &str, aliases: bool) -> Result<String, String> {
+    let parsed = parse(sql, aliases);
     let tokens = &parsed.tokens;
     let mut edits: Vec<(usize, &str)> = Vec::new();
     let mut refused = None;
