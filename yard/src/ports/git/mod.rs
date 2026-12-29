@@ -2,8 +2,8 @@
 
 pub mod fake;
 pub mod live;
-pub mod migrations;
-pub mod remote;
+pub(crate) mod migrations;
+pub(crate) mod remote;
 
 use std::path::PathBuf;
 
@@ -17,15 +17,15 @@ use crate::types::{CommitSha, TicketId};
 pub struct JobPush {
     /// The remote branch, `job/<id>`; `None` when the job changed nothing,
     /// so nothing was pushed.
-    pub branch: Option<String>,
+    pub(crate) branch: Option<String>,
     /// The commit pushed.
-    pub head: Option<CommitSha>,
+    pub(crate) head: Option<CommitSha>,
     /// `git diff --shortstat` of the branch against its base, or `no change`.
-    pub diff_stat: String,
+    pub(crate) diff_stat: String,
 }
 
 /// The branch edit job `job` pushes to: never main, never a lane's.
-pub fn job_branch(job: i64) -> String {
+pub(crate) fn job_branch(job: i64) -> String {
     format!("job/{job}")
 }
 
@@ -37,7 +37,7 @@ fn no_edit_jobs(repo: &str, job: i64, base: &str) -> PortError {
 }
 
 /// A file of a directory read from git: its name and its text.
-pub type DirFile = (String, String);
+pub(crate) type DirFile = (String, String);
 
 /// A ticket's checkout and the branch it is on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,8 +126,8 @@ pub struct Renumber {
 /// the merge, a commit of yard's on top of the head (t-802).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Renumbered {
-    pub commit: CommitSha,
-    pub renumbers: Vec<Renumber>,
+    pub(crate) commit: CommitSha,
+    pub(crate) renumbers: Vec<Renumber>,
 }
 
 /// Two commits merged in memory (`git merge-tree --write-tree`): the tree
@@ -135,8 +135,8 @@ pub struct Renumbered {
 /// conflicted, the tree holds it with conflict markers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MergeTree {
-    pub tree: String,
-    pub conflicted: Vec<String>,
+    pub(crate) tree: String,
+    pub(crate) conflicted: Vec<String>,
 }
 
 /// How a merge of main differs from the merge git makes of its two parents:
@@ -144,27 +144,27 @@ pub struct MergeTree {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Resolution {
     /// The files git's own merge of the parents conflicted in.
-    pub conflicted: Vec<String>,
+    pub(crate) conflicted: Vec<String>,
     /// The files whose content in the merge commit is not git's own merge,
     /// conflicted or not.
-    pub differs: Vec<String>,
+    pub(crate) differs: Vec<String>,
     /// Per file of `conflicted` and `differs`: the merge commit against git's
     /// own merge, and, where the file conflicted, against each parent.
-    pub diff: String,
+    pub(crate) diff: String,
     /// Per file named, the subject lines of the base branch's commits since
     /// the merge base that touched it, newest first.
-    pub subjects: Vec<(String, Vec<String>)>,
+    pub(crate) subjects: Vec<(String, Vec<String>)>,
     /// Each file `git show --remerge-diff` shows for the merge commit: the
     /// commit against git's own merge, conflict markers and all.
     #[serde(default)]
-    pub remerged: Vec<Remerged>,
+    pub(crate) remerged: Vec<Remerged>,
     /// The conflicted files that are binary, whose lines no count sees.
     #[serde(default)]
-    pub binary: Vec<String>,
+    pub(crate) binary: Vec<String>,
     /// Per conflicted file, each change of either side the merge commit
     /// undid, in file order.
     #[serde(default)]
-    pub undone: Vec<Undone>,
+    pub(crate) undone: Vec<Undone>,
 }
 
 /// The commits a repair job made after its merge commit, as one diff: what
@@ -174,13 +174,13 @@ pub struct Resolution {
 pub struct FollowUp {
     /// Per file the diff touches, the lines it adds and removes; a binary
     /// file counts none.
-    pub files: Vec<Remerged>,
+    pub(crate) files: Vec<Remerged>,
     /// `git diff <merge> <head>`.
-    pub diff: String,
+    pub(crate) diff: String,
     /// The commits after the merge up to the head, first-parent, oldest
     /// first.
     #[serde(default)]
-    pub commits: Vec<CommitSha>,
+    pub(crate) commits: Vec<CommitSha>,
 }
 
 /// One file of a merge commit's remerge diff.
@@ -211,9 +211,9 @@ pub struct OnMain {
 /// path, counting only the lines it changed; a binary file counts none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileLines {
-    pub path: String,
-    pub added: u32,
-    pub deleted: u32,
+    pub(crate) path: String,
+    pub(crate) added: u32,
+    pub(crate) deleted: u32,
 }
 
 /// One file's lines that git's move detection (`--color-moved=zebra`) marks
@@ -225,9 +225,9 @@ pub struct FileLines {
 /// paths are left out of the count.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MovedLines {
-    pub path: String,
-    pub removed: Vec<String>,
-    pub added: Vec<String>,
+    pub(crate) path: String,
+    pub(crate) removed: Vec<String>,
+    pub(crate) added: Vec<String>,
 }
 
 /// A change one side of a merge made that the merge commit undid.
@@ -263,10 +263,10 @@ pub struct WorkflowFile {
 /// with main.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowFiles {
-    pub remote: Option<CommitSha>,
-    pub files: Vec<WorkflowFile>,
+    pub(crate) remote: Option<CommitSha>,
+    pub(crate) files: Vec<WorkflowFile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub behind: Vec<String>,
+    pub(crate) behind: Vec<String>,
 }
 
 /// What a close would save, read before it is pushed: the commit
@@ -274,8 +274,8 @@ pub struct WorkflowFiles {
 /// the remote branch's head and the base branch (parks.md section 3b).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClosedWorkflows {
-    pub commit: CommitSha,
-    pub files: Vec<WorkflowFile>,
+    pub(crate) commit: CommitSha,
+    pub(crate) files: Vec<WorkflowFile>,
 }
 
 /// One `park_clean` path a [`Git::clear_build`] looked at, present in the
@@ -283,12 +283,12 @@ pub struct ClosedWorkflows {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClearedPath {
     /// As listed, relative to the worktree.
-    pub path: String,
+    pub(crate) path: String,
     /// The bytes the worktree's disk gained; 0 when skipped.
-    pub bytes: u64,
+    pub(crate) bytes: u64,
     /// Why it was left whole, when it was.
     #[serde(default)]
-    pub skipped: Option<String>,
+    pub(crate) skipped: Option<String>,
 }
 
 /// What a ticket's worktree holds now, read before a job is stopped.
@@ -307,6 +307,10 @@ pub enum Start {
     /// The newer of the branch's head and the ticket's [`wip_ref`]; a local
     /// ticket branch that already holds it is kept.
     Wip,
+    /// As [`Start::Wip`], but the newest save is this commit, which the
+    /// remote refused for a workflow edit: it is kept under [`kept_ref`]
+    /// ([`Git::keep_refused_save`]) and stands in for the wip ref.
+    Kept(CommitSha),
     /// The branch's head: a move gave the saved work up (`--from-branch`).
     Branch,
     /// This commit, which a move recorded as the newest save while giving the
@@ -340,24 +344,31 @@ pub enum Located {
 
 /// The ref a branch's unpushed head is saved under on the remote (parks.md
 /// section 3).
-pub fn wip_ref(branch: &str) -> String {
+pub(crate) fn wip_ref(branch: &str) -> String {
     format!("refs/yard/wip/{branch}")
 }
 
 /// The ref a `workflow_edit` park's head is kept under in yardd's own clone
 /// of the repo, never on the remote (parks.md section 3b, D-816-1).
-pub fn parked_ref(branch: &str) -> String {
+pub(crate) fn parked_ref(branch: &str) -> String {
     format!("refs/yard/parked/{branch}")
 }
 
+/// The ref a save the remote refused for a workflow edit is kept under in
+/// yardd's own clone of the repo, never on the remote (parks.md section 3);
+/// a lane host that starts from it is sent the commit under the same name.
+pub fn kept_ref(branch: &str) -> String {
+    format!("refs/yard/kept/{branch}")
+}
+
 /// The ref a closed ticket's work is kept under on the remote.
-pub fn closed_ref(ticket: TicketId) -> String {
+pub(crate) fn closed_ref(ticket: TicketId) -> String {
     format!("refs/yard/closed/{ticket}")
 }
 
 impl Resolution {
     /// The files the resolution names: conflicted, then differing, each once.
-    pub fn files(&self) -> Vec<String> {
+    pub(crate) fn files(&self) -> Vec<String> {
         let mut files = self.conflicted.clone();
         for file in &self.differs {
             if !files.contains(file) {
@@ -371,17 +382,17 @@ impl Resolution {
 /// The subject of a commit that saves uncommitted work over the head. A
 /// worktree made from it checks out its parent and lays its files over that
 /// as uncommitted changes.
-pub const WIP_SUBJECT: &str = "yard: uncommitted work at the end of a job";
+pub(crate) const WIP_SUBJECT: &str = "yard: uncommitted work at the end of a job";
 
 /// A trailer line of that commit's message. The subject alone does not tell
 /// a saved commit from an ordinary one that happens to carry it: a commit is
 /// a save only with this line too, and exactly one parent.
-pub const WIP_TRAILER: &str = "Yard-Wip: saved";
+pub(crate) const WIP_TRAILER: &str = "Yard-Wip: saved";
 
 /// The message of the commit yard adds on top of a repair job's commits
 /// when it renumbers the branch's migrations over them (t-802): a subject,
 /// then a trailer as the save commits carry.
-pub const RENUMBER_MESSAGE: &str =
+pub(crate) const RENUMBER_MESSAGE: &str =
     "yard: renumber the branch's migrations after main's\n\nYard-Renumber: migrations";
 
 pub trait Git {
@@ -424,7 +435,8 @@ pub trait Git {
     /// used here, and if not, a worktree made for it under this host's root
     /// from what the remote holds: the ticket's remote branch (`branch`, the
     /// one a moved ticket's work is on, else its own) or its [`wip_ref`], as
-    /// `start` says. After a move that gave work up (`--from-branch`,
+    /// `start` says ([`Start::Kept`] takes the kept save for the wip ref).
+    /// After a move that gave work up (`--from-branch`,
     /// parks.md section 3) `start` is not [`Start::Wip`], and a local ticket
     /// branch this host kept from an earlier stay is reset to it, so the
     /// work given up does not come back. Never starts from main. A worktree
@@ -530,6 +542,14 @@ pub trait Git {
     /// 3). The ref is outside `refs/heads/`, so it moves no PR and starts
     /// no workflow.
     fn save_wip(&self, worktree: &Worktree) -> Result<CommitSha, PortError>;
+
+    /// Fetch main and test the pushed commit against it without changing the
+    /// worktree or branch. Failure to fetch or merge is an error, not clean.
+    fn conflicts_with_main(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<bool, PortError>;
 
     /// Merge main into the branch.
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError>;
@@ -896,6 +916,12 @@ pub trait Git {
         Err(no_edit_jobs(repo, job, base))
     }
 
+    /// Where [`Git::job_worktree`] makes edit job `job`'s worktree, without
+    /// making or reading anything, so it can be recorded first.
+    fn job_worktree_path(&self, repo: &str, job: i64) -> Result<PathBuf, PortError> {
+        Err(no_edit_jobs(repo, job, ""))
+    }
+
     /// Commit what edit job `job` left uncommitted in its worktree of
     /// `repo`, under `message`, and push its branch to the remote as a new
     /// branch, from the service host's protected clone (the worker's bare
@@ -965,7 +991,9 @@ pub trait Git {
     /// is on `imported`, its own remote branch: that one is deleted, even
     /// when no worktree was ever made and so nothing maps the ticket's
     /// branch to it. A branch already gone from the remote is removed with
-    /// success. The local branch is kept.
+    /// success. If the branch or its WIP ref moves after inspection, it is
+    /// kept and the error names its new commit; retries retain the inspected
+    /// tip rather than adopting the new one. The local branch is kept.
     fn delete_branch(
         &self,
         repo: &str,
@@ -985,7 +1013,7 @@ pub trait Git {
     fn save_closed(&self, repo: &str, ticket: TicketId) -> Result<Option<CommitSha>, PortError>;
 
     /// Delete [`closed_ref`] from the remote. A ref already gone is deleted
-    /// with success.
+    /// with success. A moved ref is kept and reported, including on retry.
     fn delete_closed(&self, repo: &str, ticket: TicketId) -> Result<(), PortError>;
 
     /// The commit [`Git::save_closed`] would push now, made as it makes it
@@ -1062,6 +1090,23 @@ pub trait Git {
         Err(PortError::Failed {
             port: "git",
             message: format!("this git adapter cannot keep {ticket}'s parked head"),
+        })
+    }
+
+    /// Keep the save of `worktree`, which the remote refused for a workflow
+    /// edit, in yardd's own clone of `repo` as [`kept_ref`] of its branch: a
+    /// move or a lost host starts from it ([`Start::Kept`]). A lane host's
+    /// worker sends it as a bundle; nothing is pushed anywhere. Returns the
+    /// commit kept.
+    fn keep_refused_save(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        _worktree: &Worktree,
+    ) -> Result<CommitSha, PortError> {
+        Err(PortError::Failed {
+            port: "git",
+            message: format!("this git adapter cannot keep {ticket}'s save"),
         })
     }
 

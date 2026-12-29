@@ -288,6 +288,25 @@ fn reminding(h: &Harness) -> (i64, [i64; 2]) {
 }
 
 #[test]
+fn a_failed_handed_up_reminder_batch_restarts() {
+    let h = cheap();
+    h.jobs.resumable();
+    let (id, both) = reminding(&h);
+    h.store.hand_up_activation(id, "A ruling.").unwrap();
+    for reminder in both {
+        h.store
+            .close_commitment(reminder, CommitmentState::Done, None)
+            .unwrap();
+    }
+    end(&h, id, true);
+    let (normal, _) = following(&h);
+    end(&h, normal, false);
+    let [restart] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(restart).retry_of, Some(normal));
+    assert_eq!(h.jobs.resumed().len(), 1);
+}
+
+#[test]
 fn a_hand_up_from_a_batch_with_nothing_left_open_still_runs() {
     // Closed before the run ends, and after its end queued the next one.
     for before_the_end in [true, false] {
@@ -317,6 +336,7 @@ fn a_hand_up_from_a_batch_with_nothing_left_open_still_runs() {
 fn a_hand_up_from_a_single_reminder_closed_since_still_runs() {
     for before_the_end in [true, false] {
         let h = cheap();
+        h.jobs.resumable();
         let reminder = h
             .store
             .add_commitment_on_time(ROLE, "in:2m", "the deadline", 30, false)
@@ -339,8 +359,82 @@ fn a_hand_up_from_a_single_reminder_closed_since_still_runs() {
         if !before_the_end {
             close();
         }
-        let (_, brief) = following(&h);
+        let (normal, brief) = following(&h);
         assert!(brief.contains("What it left open: A ruling."), "{brief}");
+        end(&h, normal, false);
+        let [restart] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(restart).retry_of, Some(normal));
+        assert_eq!(h.jobs.resumed().len(), 1);
+    }
+}
+
+#[test]
+fn a_failed_handed_up_alert_batch_restarts_without_alerts_about_alerts() {
+    for timeout in [false, true] {
+        let h = cheap();
+        h.jobs.resumable();
+        let alert = h.post("yardd", ROLE, PostKind::Alert, None);
+        let ms = 600_000 - h.store.now().0.rem_euclid(600_000);
+        h.clock.advance(Duration::from_millis(ms as u64));
+        let [id] = h.tick().try_into().unwrap();
+        h.post(ROLE, "", PostKind::Post, Some(alert));
+        h.store.hand_up_activation(id, "A ruling.").unwrap();
+        end(&h, id, true);
+        let (normal, _) = following(&h);
+        let exit = if timeout {
+            Exit::Timeout
+        } else {
+            Exit::Job { succeeded: false }
+        };
+        h.store
+            .end_activation(normal, exit, &Ended::default())
+            .unwrap();
+        let [restart] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(restart).retry_of, Some(normal));
+        assert_eq!(h.jobs.resumed().len(), 1);
+        h.store
+            .end_activation(restart, Exit::Timeout, &Ended::default())
+            .unwrap();
+        assert!(h.tick().is_empty());
+        assert!(h.alerts().is_empty());
+    }
+}
+
+#[test]
+fn unanswered_alert_waits_through_handover_restart_then_returns_to_sweep() {
+    for clean in [true, false] {
+        let h = cheap();
+        h.jobs.resumable();
+        let alert = h.post("yardd", ROLE, PostKind::Alert, None);
+        let ms = 600_000 - h.store.now().0.rem_euclid(600_000);
+        h.clock.advance(Duration::from_millis(ms as u64));
+        let [cheap_run] = h.tick().try_into().unwrap();
+        h.store.hand_up_activation(cheap_run, "A ruling.").unwrap();
+        end(&h, cheap_run, true);
+        let (normal, _) = following(&h);
+        end(&h, normal, false);
+        h.clock.advance(Duration::from_secs(10 * 60));
+        h.store.sweep_alerts().unwrap();
+        let [restart] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(restart).retry_of, Some(normal));
+        h.clock.advance(Duration::from_secs(10 * 60));
+        h.store.sweep_alerts().unwrap();
+        assert!(h.tick().is_empty());
+        let exit = if clean {
+            Exit::Job { succeeded: true }
+        } else {
+            Exit::Timeout
+        };
+        h.store
+            .end_activation(restart, exit, &Ended::default())
+            .unwrap();
+        h.clock.advance(Duration::from_secs(10 * 60));
+        let [later] = h.tick().try_into().unwrap();
+        let batch = h.row(later).subject().unwrap().id.unwrap();
+        assert_eq!(
+            h.store.current_alert_batch_members(batch).unwrap(),
+            vec![alert]
+        );
     }
 }
 

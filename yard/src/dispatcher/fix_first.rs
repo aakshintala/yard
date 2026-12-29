@@ -13,7 +13,7 @@ use super::*;
 
 /// The event an eviction records on its victim, beside its `evicted` park;
 /// its payload is defined at `conductor::event::TICKET_EVICTED`.
-pub const EVICTED: &str = "ticket.evicted";
+pub(crate) const EVICTED: &str = "ticket.evicted";
 
 /// The open wait reasons of a ticket in `wait_ci` (`ci`, `ci_queued`).
 const IN_WAIT_CI: [&str; 2] = ["ci", "ci_queued"];
@@ -28,10 +28,7 @@ impl Dispatcher {
         let effective = self.store.effective_priorities()?;
         let in_flight = in_flight(&self.store, &self.config, &self.shared, None)?;
         let needing = self.fixes_needing_lanes()?;
-        for ticket in self.store.list_tickets()? {
-            if ticket.state != TicketState::Open {
-                continue;
-            }
+        for ticket in self.store.open_tickets()? {
             let events = self.store.history(ticket.id)?;
             let park = events.iter().rev().find(|event| event.name == "parked");
             let evicted = park.is_some_and(|park| park.payload["reason"] == "evicted");
@@ -150,15 +147,14 @@ impl Dispatcher {
             .map(|(ticket, _)| ticket.id)
             .collect();
         let mut fixes: Vec<(Option<Timestamp>, Ticket)> = Vec::new();
-        for ticket in self.store.list_tickets()? {
+        for ticket in self.store.open_tickets()? {
             let Some(at) = effective
                 .get(&ticket.id)
                 .and_then(|level| level.fixes_main_at)
             else {
                 continue;
             };
-            if ticket.state != TicketState::Open
-                || running.contains(&ticket.id)
+            if running.contains(&ticket.id)
                 || jobs.contains(&ticket.id)
                 || stands_down(&self.store, ticket.id, false)?
             {

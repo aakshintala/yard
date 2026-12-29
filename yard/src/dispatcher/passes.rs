@@ -109,6 +109,9 @@ pub fn pass(
             slots.end_pass(id);
         } else {
             slots.forget_job_waiter(id);
+            // Admission may have kept a slot for a job this pass never
+            // started (order.md section 4).
+            slots.drop_unstarted(id);
         }
     }
     let now = clock.monotonic();
@@ -445,6 +448,21 @@ fn record_wait(
             }
         }
     };
+    // A job slot can refuse a new ticket before it is placed, too. Its
+    // structured refusal knows whether it was placed; do not infer that
+    // from the selected host or rewrite placed waits.
+    if matches!(
+        result,
+        Ok(Report {
+            outcome: Outcome::Wait {
+                on: Wait::Held(_, crate::ports::HeldBy::JobCap { placed: false, .. }),
+                ..
+            },
+            ..
+        })
+    ) {
+        waiting.host = hosts::sole_host(config, shared, &store.ticket(id)?);
+    }
     // The pass took time: its ticket may have been held, blocked or parked
     // since, and its record ended the row. Checked and written together, and
     // no admission or other pass counts lanes in between.

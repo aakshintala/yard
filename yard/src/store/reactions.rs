@@ -28,29 +28,29 @@ use super::commitments::YARDD;
 use super::{OWNER, Post, PostKind, Store, StoreError};
 
 /// How long after the first reaction to a post its author's item is sent.
-pub const WINDOW_MS: i64 = 5_000;
+pub(crate) const WINDOW_MS: i64 = 5_000;
 
 /// yard's own agreement, drawn as a "+1" chip.
-pub const AGREE: &str = "+1";
+pub(crate) const AGREE: &str = "+1";
 
 /// The refusal of anything but one emoji or `+1`, the same words from the
 /// CLI and the console.
-pub const NOT_ONE_EMOJI: &str = "a reaction is one emoji, or +1";
+pub(crate) const NOT_ONE_EMOJI: &str = "a reaction is one emoji, or +1";
 
 /// The most bytes one emoji may take.
 const EMOJI_MAX_BYTES: usize = 32;
 
 /// One emoji on a post and who reacted with it, in the order they did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ReactionGroup {
-    pub emoji: String,
-    pub by: Vec<String>,
+pub(crate) struct ReactionGroup {
+    pub(crate) emoji: String,
+    pub(crate) by: Vec<String>,
 }
 
 /// Whether `emoji` is a reaction yard takes: `+1`, or exactly one extended
 /// grapheme cluster of at most 32 bytes whose first scalar is U+00A9 or
 /// above and neither alphabetic nor numeric (D-448-1, answer 4).
-pub fn check_emoji(emoji: &str) -> Result<(), StoreError> {
+pub(crate) fn check_emoji(emoji: &str) -> Result<(), StoreError> {
     if emoji == AGREE {
         return Ok(());
     }
@@ -83,7 +83,7 @@ impl Store {
     /// React to post `post` as `by` with `emoji`. The post must be in a
     /// thread, `by` a configured role or the owner; a closed thread takes it
     /// and stays closed. Reacting twice with the same emoji does nothing.
-    pub fn react(&self, post: i64, by: &str, emoji: &str) -> Result<(), StoreError> {
+    pub(crate) fn react(&self, post: i64, by: &str, emoji: &str) -> Result<(), StoreError> {
         check_emoji(emoji)?;
         let tx = self.join()?;
         let target = self.post(post)?;
@@ -120,7 +120,7 @@ impl Store {
 
     /// Take back `by`'s reaction `emoji` on post `post`; one that is not
     /// there does nothing. Held to the same rules as [`Store::react`].
-    pub fn unreact(&self, post: i64, by: &str, emoji: &str) -> Result<(), StoreError> {
+    pub(crate) fn unreact(&self, post: i64, by: &str, emoji: &str) -> Result<(), StoreError> {
         check_emoji(emoji)?;
         let root = self.topic_root(post)?;
         if by != OWNER && !self.routing.roles.iter().any(|role| role == by) {
@@ -145,7 +145,7 @@ impl Store {
 
     /// The reactions on each of `posts` that has any: each emoji in the
     /// order it was first used, with its reactors in the order they reacted.
-    pub fn reactions_on(
+    pub(crate) fn reactions_on(
         &self,
         posts: &[i64],
     ) -> Result<HashMap<i64, Vec<ReactionGroup>>, StoreError> {
@@ -179,7 +179,7 @@ impl Store {
     /// When anyone but the owner last reacted to a post the owner wrote in
     /// the topic of root `root`; `None` when nobody has. The thread reads
     /// compare it with the owner's last look (D-448-1, answer 1).
-    pub fn reacted_to_owner_at(&self, root: i64) -> Result<Option<i64>, StoreError> {
+    pub(crate) fn reacted_to_owner_at(&self, root: i64) -> Result<Option<i64>, StoreError> {
         Ok(self.conn.query_row(
             "SELECT MAX(r.at) FROM reactions r JOIN posts p ON p.id = r.post_id
              WHERE (p.id = ?1 OR p.topic = ?1) AND p.sender = ?2 AND r.\"by\" <> ?2",
@@ -192,7 +192,7 @@ impl Store {
     /// to the post's author naming the reactions made in the window that
     /// are still there, and wake the author; nothing when none is. yardd's
     /// tick calls it. Returns the items written.
-    pub fn send_reactions(&self) -> Result<Vec<Post>, StoreError> {
+    pub(crate) fn send_reactions(&self) -> Result<Vec<Post>, StoreError> {
         let now = self.now().0;
         let due: Vec<(i64, i64)> = self
             .conn

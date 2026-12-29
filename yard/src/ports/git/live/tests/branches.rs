@@ -382,12 +382,182 @@ fn deleting_the_remote_branch_removes_it_and_one_already_gone_is_success() {
         "yard/t-7"
     );
     assert_eq!(sandbox.run(&remote, &["branch", "--list", "yard/t-7"]), "");
-    // Deleted already: the second call succeeds, as does one never pushed.
-    sandbox.git.delete_branch(REPO, TICKET, None).unwrap();
+    // A never-created branch is already gone.
     assert_eq!(
         sandbox.git.delete_branch(REPO, TicketId(8), None).unwrap(),
         "yard/t-8"
     );
+    // A reopened ticket can push new work and close again.
+    sandbox.write(&worktree.path, "work", "new work\n");
+    sandbox.git.commit(&worktree, "t-7: new work").unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
+    sandbox.git.delete_branch(REPO, TICKET, None).unwrap();
+    assert_eq!(sandbox.run(&remote, &["branch", "--list", "yard/t-7"]), "");
+    // A retry after deletion succeeds too.
+    sandbox.git.delete_branch(REPO, TICKET, None).unwrap();
+}
+
+#[test]
+fn interrupted_guard_write_does_not_block_the_next_close() {
+    use std::io::Write;
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
+    let dir = sandbox.git.clones.join(".yard-deletes").join(REPO);
+    fs::create_dir_all(&dir).unwrap();
+    let guard = dir.join("t-7-branch");
+    let error = super::super::port::publish_delete_guard(&dir, &guard, |file| {
+        file.write_all(b"partial")?;
+        Err(std::io::Error::other("interrupted write"))
+    })
+    .unwrap_err();
+    assert_eq!(error.to_string(), "interrupted write");
+    assert!(!guard.exists());
+    sandbox.git.delete_branch(REPO, TICKET, None).unwrap();
+    assert_eq!(
+        sandbox.run(
+            &sandbox.root.join("remote.git"),
+            &["branch", "--list", "yard/t-7"]
+        ),
+        ""
+    );
+}
+
+#[test]
+fn a_branch_advanced_after_inspection_is_kept() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
+    let other = sandbox.checkout("other");
+    sandbox.run(&other, &["switch", "--quiet", "yard/t-7"]);
+    sandbox.write(&other, "new", "new work\n");
+    sandbox.run(&other, &["add", "new"]);
+    sandbox.run(&other, &["commit", "--quiet", "-m", "new work"]);
+    sandbox.run(
+        &other,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/new-work"],
+    );
+    let remote = sandbox.root.join("remote.git");
+    let new_head = sandbox.run(&remote, &["rev-parse", "refs/heads/new-work"]);
+    // Serve the inspected old head, then advance it before ls-remote returns.
+    let upload = sandbox.root.join("upload-pack");
+    let marker = sandbox.root.join("advance-once");
+    fs::write(&marker, "").unwrap();
+    fs::write(&upload, format!("#!/bin/sh\ngit-upload-pack \"$@\"\nif test -f '{}'; then rm '{}'; git --git-dir='{}' update-ref refs/heads/yard/t-7 {}; fi\n", marker.display(), marker.display(), remote.display(), new_head)).unwrap();
+    fs::set_permissions(&upload, fs::Permissions::from_mode(0o755)).unwrap();
+    let clone = sandbox.git.clones.join(REPO);
+    sandbox.run(
+        &clone,
+        &[
+            "config",
+            "remote.origin.uploadpack",
+            upload.to_str().unwrap(),
+        ],
+    );
+
+    let result = sandbox.git.delete_branch(REPO, TICKET, None);
+    let remaining = sandbox.run(&remote, &["branch", "--list", "yard/t-7"]);
+    assert_eq!(
+        remaining, "yard/t-7",
+        "new head {new_head} was deleted; result: {result:?}"
+    );
+    assert!(result.is_err(), "close unexpectedly succeeded: {result:?}");
+    assert_eq!(sandbox.remote_head("yard/t-7"), new_head);
+    let error = sandbox
+        .git
+        .delete_branch(REPO, TICKET, None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("yard/t-7") && error.contains(&new_head),
+        "{error}"
+    );
+    assert_eq!(sandbox.remote_head("yard/t-7"), new_head);
+}
+
+#[test]
+fn saved_refs_advanced_after_inspection_survive_cleanup_and_retry() {
+    for (reference, closed) in [
+        ("refs/yard/wip/yard/t-7", false),
+        ("refs/yard/closed/t-7", true),
+    ] {
+        let sandbox = Sandbox::new();
+        let remote = sandbox.root.join("remote.git");
+        let old = sandbox.remote_head("main");
+        sandbox.run(&remote, &["update-ref", reference, &old]);
+        sandbox.push_to_main("other", "new", "new work\n");
+        let new_head = sandbox.remote_head("main");
+        let upload = sandbox.root.join("upload-pack");
+        let marker = sandbox.root.join("advance-once");
+        fs::write(&marker, "").unwrap();
+        fs::write(&upload, format!("#!/bin/sh\ngit-upload-pack \"$@\"\nif test -f '{}'; then rm '{}'; git --git-dir='{}' update-ref '{}' {}; fi\n", marker.display(), marker.display(), remote.display(), reference, new_head)).unwrap();
+        fs::set_permissions(&upload, fs::Permissions::from_mode(0o755)).unwrap();
+        let clone = sandbox.git.clones.join(REPO);
+        sandbox.run(
+            &clone,
+            &[
+                "config",
+                "remote.origin.uploadpack",
+                upload.to_str().unwrap(),
+            ],
+        );
+        let delete = || {
+            if closed {
+                sandbox.git.delete_closed(REPO, TICKET)
+            } else {
+                sandbox.git.delete_branch(REPO, TICKET, None).map(|_| ())
+            }
+        };
+        // WIP is inspected after the branch, so advance on the second lookup.
+        if !closed {
+            // The hook fires on every lookup; arm it only for the WIP lookup.
+            fs::write(&upload, format!("#!/bin/sh\ngit-upload-pack \"$@\"\nif test -f '{}'; then if test -f '{}'; then rm '{}'; git --git-dir='{}' update-ref '{}' {}; else touch '{}'; fi; fi\n", marker.display(), sandbox.root.join("seen").display(), marker.display(), remote.display(), reference, new_head, sandbox.root.join("seen").display())).unwrap();
+        }
+        let error = delete().unwrap_err().to_string();
+        assert!(
+            error.contains(reference) && error.contains(&new_head),
+            "{error}"
+        );
+        assert_eq!(sandbox.run(&remote, &["rev-parse", reference]), new_head);
+        let error = delete().unwrap_err().to_string();
+        assert!(
+            error.contains(reference) && error.contains(&new_head),
+            "{error}"
+        );
+        assert_eq!(sandbox.run(&remote, &["rev-parse", reference]), new_head);
+    }
+}
+
+#[test]
+fn recreated_saved_refs_can_be_deleted_after_a_prior_cleanup() {
+    for (reference, closed) in [
+        ("refs/yard/wip/yard/t-7", false),
+        ("refs/yard/closed/t-7", true),
+    ] {
+        let sandbox = Sandbox::new();
+        let remote = sandbox.root.join("remote.git");
+        let old = sandbox.remote_head("main");
+        sandbox.run(&remote, &["update-ref", reference, &old]);
+        let delete = || {
+            if closed {
+                sandbox.git.delete_closed(REPO, TICKET)
+            } else {
+                sandbox.git.delete_branch(REPO, TICKET, None).map(|_| ())
+            }
+        };
+        delete().unwrap();
+        sandbox.push_to_main("other", "new", "new work\n");
+        let new = sandbox.remote_head("main");
+        sandbox.run(&remote, &["update-ref", reference, &new]);
+        delete().unwrap();
+        assert!(
+            !sandbox
+                .git
+                .run(&remote, &["rev-parse", "--verify", "--quiet", reference])
+                .unwrap()
+                .success
+        );
+    }
 }
 
 #[test]
@@ -435,6 +605,21 @@ fn a_branch_another_actor_deletes_between_the_look_and_the_push_is_still_deleted
         sandbox.git.delete_branch(REPO, TICKET, None).unwrap(),
         "yard/t-7"
     );
+    assert_eq!(sandbox.run(&remote, &["branch", "--list", "yard/t-7"]), "");
+    // The rejected push lost its answer after the remote removed the ref.
+    // The guard is cleared, so a recreated branch can be closed again.
+    assert!(
+        !sandbox
+            .git
+            .clones
+            .join(".yard-deletes")
+            .join(REPO)
+            .join("t-7-branch")
+            .exists()
+    );
+    fs::remove_file(hook).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
+    sandbox.git.delete_branch(REPO, TICKET, None).unwrap();
     assert_eq!(sandbox.run(&remote, &["branch", "--list", "yard/t-7"]), "");
 }
 

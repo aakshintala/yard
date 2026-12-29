@@ -1,6 +1,8 @@
 //! Repair jobs after a failed check or merge, and the reads of a red main.
 
 use super::*;
+use crate::ports::github::main_state_cache::{self, BaseReading};
+use std::sync::atomic::Ordering;
 
 /// One counted check a finished run of main failed.
 pub(super) struct FinishedFailure {
@@ -33,6 +35,7 @@ impl Conductor<'_> {
         // A placement at `build` names the build job, even when a fix made
         // the head (t-912).
         let placed_build = facts.placed.as_deref() == Some("build") && !facts.placed_repaired;
+        let host_note = self.host_failure_note(ticket.id, failure)?;
         let kind = match (facts.head_job, &facts.answering) {
             (Some(JobKind::Fix), Some(_)) if placed_build => JobKind::Build,
             (Some(kind), _) => kind,
@@ -40,6 +43,9 @@ impl Conductor<'_> {
             // A repair placed on a head a clean merge of main made: no job
             // made it, and the placement's decision is the ruling (t-1037).
             (None, None) if failure.job == JobId(0) => JobKind::Fix,
+            // A host check's first failure on such a head: there is no
+            // earlier job to send back, and it is still fixed here.
+            (None, None) if host_note.is_some() => JobKind::Fix,
             // Its failure recorded, with no ruling yet (the park after it
             // was not recorded): park on it, so a ruling can start the fix.
             (None, None) => {
@@ -105,15 +111,15 @@ impl Conductor<'_> {
         // On a red main the job is told what fails there, and may end
         // blocked on it rather than fix what is main's. The ticket marked to
         // fix main is not.
-        let red = match recovered.is_none() && !ticket.fixes_main {
-            true => self.local_main_read(ticket)?.0,
-            false => None,
-        };
-        let brief = match &red {
-            Some(red) => format!("{brief}{}", main_red_note(&ticket.repo, red)),
-            None => brief,
+        let brief = match recovered.is_none() && !ticket.fixes_main {
+            true => format!("{brief}{}", super::pr::MAIN_RED_SLOT),
+            false => brief,
         };
         let brief = self.with_answered_park(ticket.id, facts, brief)?;
+        let brief = match host_note {
+            Some(note) => format!("{brief}\n\n{note}"),
+            None => brief,
+        };
         let brief = format!("{brief}{}", self.known_flakes_note(&failure.tests)?);
         let spec = JobSpec {
             edit: false,
@@ -160,6 +166,7 @@ impl Conductor<'_> {
             // A retry (the first job never reached a model) is judged as the
             // first job is.
             None => loop {
+                self.told_main_red.store(false, Ordering::Relaxed);
                 let (job, state, result, retried) =
                     self.run_job(Step::Check, run, &spec, None, true)?;
                 if retried {
@@ -167,8 +174,12 @@ impl Conductor<'_> {
                 }
                 // Blocked on main: no round is spent, and the check runs
                 // again once main is green and merged in.
-                if let (JobState::Failed, Some(_), JobOutput::MainRed { what }) =
-                    (state, &red, &result.output)
+                // A job adopted as it ran was told by the pass that
+                // started it: main is read now to say whether it is red.
+                if let (JobState::Failed, JobOutput::MainRed { what }) = (state, &result.output)
+                    && !ticket.fixes_main
+                    && (self.told_main_red.load(Ordering::Relaxed)
+                        || self.local_main_read(ticket)?.0.is_some())
                 {
                     let event = self.check_main_red(
                         ticket,
@@ -307,20 +318,22 @@ impl Conductor<'_> {
         // starts, or the merge when nothing conflicts any more.
         if pending.rerooted && finished.is_none() && !running {
             let failed = pending.failed.clone();
+            let check_failed = pending.check_failed.clone();
             if !self.merge_main_before_rerun(
                 ticket.id,
                 Step::MergeMain,
                 worktree,
                 head,
                 failed.clone(),
-                Vec::new(),
+                check_failed.clone(),
             )? {
                 // The head holds main already, as when the stopped job had
                 // committed the merge: nothing is left to repair.
                 let event = Event::MainMergedBeforeRerun {
                     commit: head.clone(),
                     failed,
-                    check_failed: Vec::new(),
+                    check_failed,
+                    carried: false,
                 };
                 self.append(ticket.id, &event)?;
             }
@@ -500,12 +513,7 @@ impl Conductor<'_> {
                         // dies before the event repeats it.
                         if let Some(pr) = facts.pr {
                             let note = merge_note(&repairs);
-                            let body = self.pr_body(ticket, Some(&note))?;
-                            self.code_host.for_ticket(ticket.id).set_pr_body(
-                                &ticket.repo,
-                                pr,
-                                &body,
-                            )?;
+                            self.write_pr_body(ticket, pr, Some(&note))?;
                         }
                         let event = Event::MergeRepaired {
                             job,
@@ -848,15 +856,15 @@ impl Conductor<'_> {
     /// section 4: a check still running is not red, and nor is one outside
     /// the list).
     pub(super) fn main_read(&self, ticket: &Ticket) -> Result<(Option<RedMain>, bool), PortError> {
-        let github = self.code_host.for_ticket(ticket.id);
-        let ci = github.base_ci(&ticket.repo)?;
+        let reading = self.main_state(ticket)?;
+        let ci = reading.ci;
         if ci == BaseCi::Green {
             return Ok((None, false));
         }
         let settings = self.settings();
         let (main_checks, required_checks) = (settings.main_checks(), settings.required_checks());
         let named = crate::ports::github::main_counted(&main_checks, &required_checks);
-        let all = github.base_failed(&ticket.repo)?;
+        let all = reading.failed;
         let mut failed: Vec<String> = Vec::new();
         for check in &all {
             let counted = named.is_empty() || named.contains(&check.name);
@@ -872,8 +880,15 @@ impl Conductor<'_> {
             let running = ci == BaseCi::Pending && all.is_empty();
             return Ok((None, running));
         }
-        let commit = github.base_head(&ticket.repo)?;
+        let commit = reading.head;
         Ok((Some(RedMain { commit, failed }), false))
+    }
+
+    /// Main of `ticket`'s repo, at most 60 s old, shared between passes.
+    /// Not for a read that decides a merge.
+    fn main_state(&self, ticket: &Ticket) -> Result<BaseReading, PortError> {
+        let github = self.code_host.for_ticket(ticket.id);
+        main_state_cache::read(&github, &ticket.repo, &|| self.store.monotonic())
     }
 
     /// Main's newest red commit behind a head that is still running its push
@@ -966,8 +981,7 @@ impl Conductor<'_> {
                 && (suspects.iter().all(|test| failed_on_base.contains(test))
                     || *base_timed_out) =>
             {
-                let github = self.code_host.for_ticket(ticket.id);
-                (github.base_ci(&ticket.repo)? == BaseCi::Green).then_some(failed_on_base)
+                (self.main_state(ticket)?.ci == BaseCi::Green).then_some(failed_on_base)
             }
             _ => None,
         };

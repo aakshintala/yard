@@ -10,44 +10,44 @@ use super::{Store, StoreError};
 use crate::types::Timestamp;
 
 /// A device was subscribed.
-pub const PUSH_SUBSCRIBED: &str = "push.subscribed";
+pub(crate) const PUSH_SUBSCRIBED: &str = "push.subscribed";
 /// A device was removed: by the owner, by a "gone" answer or by a rotate.
-pub const PUSH_REMOVED: &str = "push.removed";
+pub(crate) const PUSH_REMOVED: &str = "push.removed";
 /// A send to a device failed.
-pub const PUSH_FAILED: &str = "push.failed";
+pub(crate) const PUSH_FAILED: &str = "push.failed";
 
 /// One subscribed device. `endpoint`, `p256dh` and `auth` are what the
 /// browser handed over; the endpoint is never shown in a read. An app
 /// device (`kind` [`APNS`]) keeps its token in `endpoint`, empty keys, and
 /// the `environment` it registered under.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PushDevice {
-    pub id: i64,
-    pub endpoint: String,
-    pub p256dh: String,
-    pub auth: String,
-    pub label: String,
+pub(crate) struct PushDevice {
+    pub(crate) id: i64,
+    pub(crate) endpoint: String,
+    pub(crate) p256dh: String,
+    pub(crate) auth: String,
+    pub(crate) label: String,
     /// The key pair and console origin it was made under.
-    pub bound_to: String,
-    pub added_at: Timestamp,
-    pub last_sent_at: Option<Timestamp>,
-    pub failing_since: Option<Timestamp>,
+    pub(crate) bound_to: String,
+    pub(crate) added_at: Timestamp,
+    pub(crate) last_sent_at: Option<Timestamp>,
+    pub(crate) failing_since: Option<Timestamp>,
     /// `web` for a browser's Web Push subscription, or [`APNS`].
-    pub kind: String,
+    pub(crate) kind: String,
     /// `sandbox` or `production` for an app device; `None` for a browser.
-    pub environment: Option<String>,
+    pub(crate) environment: Option<String>,
     /// An app device's P-256 public key, raw X9.63 in base64, to which a
     /// notification's title and card id are encrypted (app.md, Encrypted
     /// notifications); `None` for a browser and an app that sent none.
-    pub device_key: Option<String>,
+    pub(crate) device_key: Option<String>,
 }
 
 /// The Yard app, through Apple's push service.
-pub const APNS: &str = "apns";
+pub(crate) const APNS: &str = "apns";
 
 impl PushDevice {
     /// Whether this is the Yard app, sent to through Apple's push service.
-    pub fn is_app(&self) -> bool {
+    pub(crate) fn is_app(&self) -> bool {
         self.kind == APNS
     }
 }
@@ -55,10 +55,10 @@ impl PushDevice {
 /// The three switches, under More, "Notifications".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PushSwitches {
-    pub needs_you: bool,
-    pub alerts: bool,
-    pub replies: bool,
+pub(crate) struct PushSwitches {
+    pub(crate) needs_you: bool,
+    pub(crate) alerts: bool,
+    pub(crate) replies: bool,
 }
 
 impl Default for PushSwitches {
@@ -94,7 +94,8 @@ fn device(row: &rusqlite::Row<'_>) -> rusqlite::Result<PushDevice> {
 impl Store {
     /// Store a device made under `bound_to`, or relabel and rekey the one
     /// with this endpoint. Returns its id.
-    pub fn add_push_device(
+    #[cfg(test)]
+    pub(crate) fn add_push_device(
         &self,
         endpoint: &str,
         p256dh: &str,
@@ -121,7 +122,7 @@ impl Store {
     /// `environment` it registered under, with its `key` when it sent one,
     /// or relabel the one with this token: its key is replaced, and cleared
     /// when none is sent. Returns its id. The token and key are in no event.
-    pub fn add_apns_device(
+    pub(crate) fn add_apns_device(
         &self,
         token: &str,
         environment: &str,
@@ -147,8 +148,43 @@ impl Store {
         Ok(id)
     }
 
+    /// Associate a registration with the passkey of its latest session.
+    /// The caller holds the same transaction as the subscription write.
+    pub fn bind_push_device(&self, id: i64, credential: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE push_subscriptions SET credential = ?2 WHERE id = ?1",
+            params![id, credential],
+        )?;
+        Ok(())
+    }
+
+    /// End registrations of a revoked passkey and legacy registrations whose
+    /// passkey is unknown, recording the normal removal event for each.
+    pub(super) fn remove_push_devices_for_credential(
+        &self,
+        credential: i64,
+        by: &str,
+    ) -> Result<(), StoreError> {
+        let ids = {
+            let mut statement = self.conn.prepare(
+                "SELECT id FROM push_subscriptions WHERE credential = ?1 OR credential IS NULL ORDER BY id",
+            )?;
+            let rows = statement.query_map([credential], |row| row.get::<_, i64>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for id in ids {
+            self.remove_push_device(id, by, "passkey revoked")?;
+        }
+        Ok(())
+    }
+
     /// Remove device `id`; false when no device has it.
-    pub fn remove_push_device(&self, id: i64, by: &str, why: &str) -> Result<bool, StoreError> {
+    pub(crate) fn remove_push_device(
+        &self,
+        id: i64,
+        by: &str,
+        why: &str,
+    ) -> Result<bool, StoreError> {
         let removed = self
             .conn
             .execute("DELETE FROM push_subscriptions WHERE id = ?1", [id])?
@@ -162,7 +198,7 @@ impl Store {
     /// Remove every device not made under `bound_to`, in one transaction:
     /// each was made with a key pair or for a console origin that is no
     /// longer the current one. Returns how many.
-    pub fn remove_push_devices_not_bound_to(
+    pub(crate) fn remove_push_devices_not_bound_to(
         &self,
         bound_to: &str,
         by: &str,
@@ -182,7 +218,7 @@ impl Store {
     }
 
     /// Every device, oldest first.
-    pub fn push_devices(&self) -> Result<Vec<PushDevice>, StoreError> {
+    pub(crate) fn push_devices(&self) -> Result<Vec<PushDevice>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM push_subscriptions ORDER BY id"
         ))?;
@@ -191,7 +227,7 @@ impl Store {
     }
 
     /// Device `id`, if it is still subscribed.
-    pub fn push_device(&self, id: i64) -> Result<Option<PushDevice>, StoreError> {
+    pub(crate) fn push_device(&self, id: i64) -> Result<Option<PushDevice>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -203,7 +239,7 @@ impl Store {
     }
 
     /// A send to device `id` reached its push service.
-    pub fn push_sent(&self, id: i64) -> Result<(), StoreError> {
+    pub(crate) fn push_sent(&self, id: i64) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE push_subscriptions SET last_sent_at = ?2, failing_since = NULL WHERE id = ?1",
             params![id, self.now().0],
@@ -212,7 +248,7 @@ impl Store {
     }
 
     /// A send to device `id` failed with `status`, or with no answer.
-    pub fn push_failed(&self, id: i64, status: Option<u16>) -> Result<(), StoreError> {
+    pub(crate) fn push_failed(&self, id: i64, status: Option<u16>) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE push_subscriptions SET failing_since = COALESCE(failing_since, ?2)
              WHERE id = ?1",
@@ -226,7 +262,7 @@ impl Store {
     }
 
     /// The owner's three switches.
-    pub fn push_switches(&self) -> Result<PushSwitches, StoreError> {
+    pub(crate) fn push_switches(&self) -> Result<PushSwitches, StoreError> {
         Ok(self.conn.query_row(
             "SELECT needs_you, alerts, replies FROM push_settings WHERE id = 1",
             [],
@@ -241,7 +277,7 @@ impl Store {
     }
 
     /// Set the three switches.
-    pub fn set_push_switches(&self, switches: PushSwitches) -> Result<(), StoreError> {
+    pub(crate) fn set_push_switches(&self, switches: PushSwitches) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE push_settings SET needs_you = ?1, alerts = ?2, replies = ?3 WHERE id = 1",
             params![switches.needs_you, switches.alerts, switches.replies],

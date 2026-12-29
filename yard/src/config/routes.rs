@@ -22,21 +22,21 @@ impl RoleList {
     }
 
     /// The role that takes the alert, or `""` for a key not filled.
-    pub fn first(&self) -> &str {
+    pub(crate) fn first(&self) -> &str {
         self.0.first().map_or("", String::as_str)
     }
 
     /// The roles sent the same.
-    pub fn rest(&self) -> &[String] {
+    pub(crate) fn rest(&self) -> &[String] {
         self.0.get(1..).unwrap_or_default()
     }
 
-    pub fn names(&self) -> &[String] {
+    pub(crate) fn names(&self) -> &[String] {
         &self.0
     }
 
     /// The list as the file writes it: a name alone, or an array of names.
-    pub fn value(&self) -> toml::Value {
+    pub(crate) fn value(&self) -> toml::Value {
         match self.0.as_slice() {
             [name] => toml::Value::String(name.clone()),
             names => toml::Value::Array(names.iter().cloned().map(toml::Value::String).collect()),
@@ -194,7 +194,7 @@ pub enum RepoOf<'a> {
 impl Alerts {
     /// Send each alert whose key the file leaves out to `role`. The keys
     /// that follow the repo's role, or `host`, stay unset.
-    pub fn fill(&mut self, role: &str) {
+    pub(crate) fn fill(&mut self, role: &str) {
         for list in [
             &mut self.host,
             &mut self.github_repo,
@@ -212,7 +212,7 @@ impl Alerts {
     }
 
     /// Each role key with its roles, as the config names them.
-    pub fn roles(&self) -> Vec<(&'static str, &RoleList)> {
+    pub(crate) fn roles(&self) -> Vec<(&'static str, &RoleList)> {
         let mut roles = vec![
             ("host", &self.host),
             ("github_repo", &self.github_repo),
@@ -247,7 +247,7 @@ impl Alerts {
     /// repo a condition is about, which takes `main:<repo>`,
     /// `release:<repo>`, `workflow:<repo>:...`, `ci:<repo>`, `stall:<ticket>`
     /// and `churn:<ticket>` when their key is unset.
-    pub fn condition(
+    pub(crate) fn condition(
         &self,
         name: &str,
         repo_role: impl FnOnce(RepoOf<'_>) -> String,
@@ -280,7 +280,7 @@ impl Alerts {
 
     /// The roles told of a failed check outside the `main_checks` of the
     /// repo whose role is `repo_role`.
-    pub fn outside_main(&self, repo_role: impl FnOnce() -> String) -> RoleList {
+    pub(crate) fn outside_main(&self, repo_role: impl FnOnce() -> String) -> RoleList {
         of_repo(&self.check_outside_main, repo_role)
     }
 }
@@ -312,7 +312,7 @@ pub struct Questions {
 
 impl Questions {
     /// The role `[questions]` names for `kind`, if it names one.
-    pub fn role(&self, kind: &str) -> Option<&str> {
+    pub(crate) fn role(&self, kind: &str) -> Option<&str> {
         let role = match kind {
             "design" => &self.design,
             "process" => &self.process,
@@ -328,7 +328,7 @@ impl Config {
     /// left out (roles.md section 2b): its `ratifier`, else the chief. A
     /// chief that sets none has none, and with no chief neither has a role
     /// that sets none.
-    pub fn ratifiers(&self) -> std::collections::BTreeMap<String, String> {
+    pub(crate) fn ratifiers(&self) -> std::collections::BTreeMap<String, String> {
         let chief = self.chief();
         self.role_names()
             .into_iter()

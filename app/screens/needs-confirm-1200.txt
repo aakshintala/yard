@@ -13,9 +13,9 @@ recent "" 0 145 300 36 bg=#e0e0e0 ink=#202020 label="Recent"
 - "Channels" 0 181 300 32 bg=#e0e0e0 ink=#808080
 - "General" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "Identities" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "Eval" 48 293 221 20 bg=#e0e0e0 ink=#202020
+- "Identities" 48 293 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 297 5 12 bg=#e0e0e0 ink=#202020
 - "Fiber cutover" 48 329 236 20 bg=#e0e0e0 ink=#202020
 - "Release notes" 48 365 236 20 bg=#e0e0e0 ink=#202020
@@ -91,25 +91,25 @@ owed-about-215 "About t-38: Split the panes" 350 684 720 12 bg=#e0e0e0 ink=#6060
 inbox-unread "Unread" 300 718 70 12 bg=#e0e0e0 ink=#808080
 inbox-mark-all-read "" 1078 712 105 24 bg=#e0e0e0 ink=#202020 label="Mark all read"
 - "Mark all read" 1090 714 81 20 bg=#e0e0e0 ink=#202020
-unread-50 "" 300 736 891 80 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "Surveyor" 362 748 56 20 bg=#e0e0e0 ink=#202020
-- "in #console" 422 748 687 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:43" 1113 748 62 20 bg=#e0e0e0 ink=#808080
-- "Found it: the runner keeps /run between jobs." 362 770 813 20 bg=#e0e0e0 ink=#202020
-- "Replying to: Socket test fails on the box only" 362 792 813 12 bg=#e0e0e0 ink=#e0e0e0
-- "Switchyard" 362 829 69 20 empty
-- "in General" 435 829 674 20 empty
-- "2 Dec 13:26" 1114 829 62 20 empty
-- "The queue runs on the box from tonight." 362 851 813 20 empty
-- "Replying to: Moving the merge queue to the box" 362 873 813 12 empty
-mark-owner "" 316 910 36 36 empty
-- "Y" 330 922 8 12 empty
-- "You" 362 910 24 20 empty
-- "Direct" 390 910 722 20 empty
-- "2 Dec 13:10" 1116 910 59 20 empty
-- "Only for the signed writes." 362 932 813 20 empty
-- "Replying to: Touch ID on every answer" 362 954 813 12 empty
-- "Design" 362 991 43 20 empty
-- "Direct" 409 991 701 20 empty
-- "2 Dec 12:53" 1114 991 61 20 empty
-- "Filed t-1166: the Inbox row." 362 1013 813 20 empty
+unread-50 "" 300 736 891 100 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "Surveyor" 362 754 56 20 bg=#e0e0e0 ink=#202020
+- "in #console" 422 758 687 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:43" 1113 758 62 12 bg=#e0e0e0 ink=#808080
+- "Found it: the runner keeps /run between jobs." 362 780 813 20 bg=#e0e0e0 ink=#202020
+- "Replying to: Socket test fails on the box only" 362 806 813 12 empty
+- "Switchyard" 362 855 69 20 empty
+- "in General" 435 859 674 12 empty
+- "2 Dec 13:26" 1114 859 62 12 empty
+- "The queue runs on the box from tonight." 362 881 813 20 empty
+- "Replying to: Moving the merge queue to the box" 362 907 813 12 empty
+mark-owner "" 316 956 36 36 empty
+- "Y" 330 968 8 12 empty
+- "You" 362 956 24 20 empty
+- "Direct" 390 960 722 12 empty
+- "2 Dec 13:10" 1116 960 59 12 empty
+- "Only for the signed writes." 362 982 813 20 empty
+- "Replying to: Touch ID on every answer" 362 1008 813 12 empty
+- "Design" 362 1057 43 20 empty
+- "Direct" 409 1061 701 12 empty
+- "2 Dec 12:53" 1114 1061 61 12 empty
+- "Filed t-1166: the Inbox row." 362 1083 813 20 empty

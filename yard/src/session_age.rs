@@ -11,12 +11,12 @@ use crate::types::Timestamp;
 
 /// The transcript size over which a session past its harness's cache TTL
 /// starts fresh with a handoff, the default of `[jobs] resume_max_tokens`.
-pub const DEFAULT_RESUME_MAX_TOKENS: u64 = 100_000;
+pub(crate) const DEFAULT_RESUME_MAX_TOKENS: u64 = 100_000;
 
 /// The same for a role's session, the default of `[jobs] role_resume_max_tokens`
 /// (roles.md section 10): a role's context is worth less to keep than a
 /// lane's builder's, so it is written again at a smaller size.
-pub const DEFAULT_ROLE_RESUME_MAX_TOKENS: u64 = 40_000;
+pub(crate) const DEFAULT_ROLE_RESUME_MAX_TOKENS: u64 = 40_000;
 
 /// A session's transcript size in tokens: the context its last turn read as
 /// the harness reported it, or, when it reported none, the bytes the
@@ -31,7 +31,7 @@ impl TranscriptSize {
     /// The size from what a run reported: its last turn's context when the
     /// harness gave one, else `bytes` over 4, an estimate. `None` when
     /// neither is known.
-    pub fn of_run(last_context: Option<u64>, bytes: Option<u64>) -> Option<Self> {
+    pub(crate) fn of_run(last_context: Option<u64>, bytes: Option<u64>) -> Option<Self> {
         match (last_context, bytes) {
             (Some(tokens), _) => Some(Self {
                 tokens,
@@ -49,7 +49,7 @@ impl TranscriptSize {
     /// had before: a reported context is the whole transcript; an estimate
     /// adds the run's own bytes to what the session had, reported or
     /// estimated, and the sum is an estimate.
-    pub fn after_resume(before: Option<Self>, run: Option<Self>) -> Option<Self> {
+    pub(crate) fn after_resume(before: Option<Self>, run: Option<Self>) -> Option<Self> {
         match (before, run) {
             (Some(before), Some(run)) if run.estimated => Some(Self {
                 tokens: before.tokens.saturating_add(run.tokens),
@@ -65,7 +65,7 @@ impl TranscriptSize {
 /// log beside it (`stdout`, `events.jsonl`), the larger, since `log` itself
 /// holds only the final text. The log's own size when neither is there;
 /// `None` when nothing can be read.
-pub fn transcript_bytes(log: &str) -> Option<u64> {
+pub(crate) fn transcript_bytes(log: &str) -> Option<u64> {
     let len = |path: &std::path::Path| std::fs::metadata(path).ok().map(|meta| meta.len());
     let dir = std::path::Path::new(log).parent();
     let stream = dir
@@ -80,7 +80,7 @@ pub fn transcript_bytes(log: &str) -> Option<u64> {
 /// place of its earlier session: that session's own final text, whole, from
 /// `final_text` (its label and text), and the PR's unsettled findings, each
 /// `(id, body)`. Empty when there is neither.
-pub fn handoff(final_text: Option<(&str, &str)>, findings: &[(i64, String)]) -> String {
+pub(crate) fn handoff(final_text: Option<(&str, &str)>, findings: &[(i64, String)]) -> String {
     let final_text = final_text.filter(|(_, text)| !text.trim().is_empty());
     if final_text.is_none() && findings.is_empty() {
         return String::new();
@@ -103,18 +103,18 @@ pub fn handoff(final_text: Option<(&str, &str)>, findings: &[(i64, String)]) -> 
 
 /// What the rule knows of a session's last turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LastTurn<'a> {
+pub(crate) struct LastTurn<'a> {
     /// The model the last turn ran on, as recorded.
-    pub model: Option<&'a str>,
+    pub(crate) model: Option<&'a str>,
     /// The harness, by config name, that ran it.
-    pub harness: Option<&'a str>,
+    pub(crate) harness: Option<&'a str>,
     /// When it ended; `None` for a session from before it was kept.
-    pub at: Option<Timestamp>,
-    pub size: Option<TranscriptSize>,
+    pub(crate) at: Option<Timestamp>,
+    pub(crate) size: Option<TranscriptSize>,
     /// The five minutes the last turn's activation recorded (roles.md
     /// section 1, `prompt_cache`, [`recorded_lifetime`]); `None` when it ran
     /// with the harness's own cache, and the TTL of [`NextTurn`] stands.
-    pub lifetime: Option<Duration>,
+    pub(crate) lifetime: Option<Duration>,
 }
 
 /// The cache lifetime a recorded `prompt_cache` setting puts in place of the
@@ -122,7 +122,7 @@ pub struct LastTurn<'a> {
 /// Code activation of a role that sets no key records too: it sets nothing
 /// at launch, so the harness's TTL, `cache_ttl_minutes` where configured,
 /// stands. `None` for no record too.
-pub fn recorded_lifetime(setting: Option<&str>) -> Option<Duration> {
+pub(crate) fn recorded_lifetime(setting: Option<&str>) -> Option<Duration> {
     match setting? {
         "5m" => Some(Duration::from_secs(5 * 60)),
         _ => None,
@@ -131,19 +131,19 @@ pub fn recorded_lifetime(setting: Option<&str>) -> Option<Duration> {
 
 /// The session the next turn would run in.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NextTurn<'a> {
-    pub model: Option<&'a str>,
-    pub harness: Option<&'a str>,
-    pub now: Timestamp,
+pub(crate) struct NextTurn<'a> {
+    pub(crate) model: Option<&'a str>,
+    pub(crate) harness: Option<&'a str>,
+    pub(crate) now: Timestamp,
     /// The harness's cache TTL, from `[harness.<name>] cache_ttl_minutes`.
-    pub ttl: Duration,
+    pub(crate) ttl: Duration,
     /// `[jobs] resume_max_tokens`.
-    pub max_tokens: u64,
+    pub(crate) max_tokens: u64,
 }
 
 /// What [`decide`] says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Verdict {
+pub(crate) enum Verdict {
     Resume,
     /// Another model or harness: a fresh session, as for any first turn.
     Fresh(FreshWhy),
@@ -154,7 +154,7 @@ pub enum Verdict {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FreshWhy {
+pub(crate) enum FreshWhy {
     Model,
     Harness,
 }
@@ -162,7 +162,7 @@ pub enum FreshWhy {
 impl Verdict {
     /// The word a record gives for a fresh start: `model`, `harness` or
     /// `size`; `None` for a resume.
-    pub fn why(self) -> Option<&'static str> {
+    pub(crate) fn why(self) -> Option<&'static str> {
         match self {
             Verdict::Resume => None,
             Verdict::Fresh(FreshWhy::Model) => Some("model"),
@@ -180,7 +180,7 @@ impl Verdict {
 /// session from before sizes were kept, or a run whose log could not be read)
 /// is resumed, as yard did before the rule: only a size known to be over the
 /// limit costs the session its transcript.
-pub fn decide(last: &LastTurn<'_>, next: &NextTurn<'_>) -> Verdict {
+pub(crate) fn decide(last: &LastTurn<'_>, next: &NextTurn<'_>) -> Verdict {
     let id = crate::ports::job_runner::live::model_id;
     if last.model.map(id) != next.model.map(id) {
         return Verdict::Fresh(FreshWhy::Model);

@@ -118,6 +118,7 @@ fn read_routes() -> Vec<String> {
         "/api/works/fiber/shelf",
         "/api/picture",
         "/api/pictures/one",
+        "/api/pictures/one?small=1",
         "/api/files",
         "/api/files/one",
         "/api/push",

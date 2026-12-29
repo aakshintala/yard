@@ -22,16 +22,16 @@ use super::checks::Checks;
 use super::start::output;
 
 /// What `yard deploy rollback` was given.
-pub struct Rollback<'a> {
+pub(crate) struct Rollback<'a> {
     /// The hosts to leave out.
-    pub without: &'a [String],
+    pub(crate) without: &'a [String],
     /// Whether the hand step for changed units is done.
-    pub units_by_hand: bool,
+    pub(crate) units_by_hand: bool,
 }
 
 /// Record a rollback to the build before at its first step, or refuse it with
 /// nothing recorded.
-pub fn rollback(
+pub(crate) fn rollback(
     config: &Config,
     store: &Store,
     shared: &Shared,
@@ -98,9 +98,9 @@ pub fn rollback(
 
 /// The copy of the store in `dir` from before the first migration since
 /// `last` started, and its age at `now`, in words: the first made while `last`
-/// ran, else the newest made since that holds the schema `last` started with.
-/// Any other made since is from after that migration, which the copy's name
-/// does not always show: it has only the last migration in name order.
+/// ran that holds the schema `last` started with, else the newest such made
+/// since. Any other is from after that migration, which the copy's name does
+/// not always show: it has only the last migration in name order.
 fn copy_of(dir: &Path, last: &Deploy, now: Timestamp) -> String {
     let none =
         || "yardd's copy of the store from before it is not in `[service] backup_dir`".to_string();
@@ -110,13 +110,14 @@ fn copy_of(dir: &Path, last: &Deploy, now: Timestamp) -> String {
     // A copy's name has whole seconds.
     let from = last.started_at.0.div_euclid(1000) * 1000;
     let to = last.confirmed_at.map_or(i64::MAX, |at| at.0);
-    let (during, mut since): (Vec<_>, Vec<_>) = entries
+    let (mut during, mut since): (Vec<_>, Vec<_>) = entries
         .filter_map(|entry| {
             let name = entry.ok()?.file_name().into_string().ok()?;
             let at = pre_migration_copy_time(&name)?.0;
             (at >= from).then_some((at, name))
         })
         .partition(|(at, _)| *at <= to);
+    during.sort_unstable();
     since.sort_unstable();
     let unmigrated = |name: &str| match copy_schema(&dir.join(name)) {
         Ok(schema) => last.schema_before.as_ref() == Some(&schema),
@@ -127,7 +128,7 @@ fn copy_of(dir: &Path, last: &Deploy, now: Timestamp) -> String {
     };
     during
         .into_iter()
-        .min()
+        .find(|(_, name)| unmigrated(name))
         .or_else(|| since.into_iter().rev().find(|(_, name)| unmigrated(name)))
         .map_or_else(none, |(at, name)| {
             format!(

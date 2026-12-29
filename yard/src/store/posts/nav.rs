@@ -8,25 +8,25 @@ use crate::store::standup::TELLS_OWNER;
 /// One topic's navigation facts. Only this row is held while visiting the
 /// board; callers fold it into one counter per channel or configured role.
 pub(crate) struct TopicNav {
-    pub kind: PostKind,
-    pub sender: String,
-    pub work: Option<i64>,
-    pub split_role: Option<String>,
-    pub subscribers: Vec<String>,
-    pub tagged: bool,
-    pub triage: bool,
-    pub open: bool,
-    pub owed: bool,
+    pub(crate) kind: PostKind,
+    pub(crate) sender: String,
+    pub(crate) work: Option<i64>,
+    pub(crate) split_role: Option<String>,
+    pub(crate) subscribers: Vec<String>,
+    pub(crate) tagged: bool,
+    pub(crate) triage: bool,
+    pub(crate) open: bool,
+    pub(crate) owed: bool,
     /// How many threads it counts as unread: each marked one, and one more
     /// when anything else in it is unread.
-    pub unread: usize,
+    pub(crate) unread: usize,
     /// How many of its threads the owner marked unread: itself, or those
     /// inside it.
-    pub marked: usize,
-    pub waiting: bool,
-    pub only_yardd: bool,
-    pub open_alert: bool,
-    pub last_at: i64,
+    pub(crate) marked: usize,
+    pub(crate) waiting: bool,
+    pub(crate) only_yardd: bool,
+    pub(crate) open_alert: bool,
+    pub(crate) last_at: i64,
 }
 
 // A topic's closing post. Keep the definition shared with Topic::new's

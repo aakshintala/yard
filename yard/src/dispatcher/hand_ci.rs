@@ -14,11 +14,11 @@ use super::Dispatcher;
 use crate::conductor::settings::Settings;
 
 /// How often each repo's open PRs are read for `yard/ci`.
-pub const HAND_CI_EVERY: Duration = Duration::from_secs(60);
+pub(crate) const HAND_CI_EVERY: Duration = Duration::from_secs(60);
 
 /// When each repo's hand PRs were last read, on the clock's monotonic
 /// reading.
-pub type HandReads = HashMap<String, Duration>;
+pub(crate) type HandReads = HashMap<String, Duration>;
 
 impl Dispatcher {
     /// Post `yard/ci` on each repo's open PRs no ticket owns, for each repo
