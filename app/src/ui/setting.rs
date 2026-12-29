@@ -20,17 +20,17 @@ use crate::client::settings::{self as client, Choice, Input, Operating, Settings
 /// The byte units the menu offers, as the app writes sizes elsewhere (`settings::size`).
 const UNITS: [(&str, u64); 3] = [("KB", 1 << 10), ("MB", 1 << 20), ("GB", 1 << 30)];
 
-pub struct Setting {
-    pub op: Operating,
+pub(crate) struct Setting {
+    pub(crate) op: Operating,
     /// The number typed, for `int` and `bytes`.
-    pub value: TextEdit,
+    pub(crate) value: TextEdit,
     /// The unit of `value` for `bytes`: an index into `UNITS`.
-    pub unit: usize,
+    pub(crate) unit: usize,
     /// The models in order for `models`, the kinds switched on for `kinds`, the roles for `role`
     /// (the first takes the alert, the rest get copies).
-    pub list: Vec<String>,
+    pub(crate) list: Vec<String>,
     /// The one picked for `model` (none is `None`).
-    pub one: Option<String>,
+    pub(crate) one: Option<String>,
     /// For `model`: the value read when the menu cannot show it, a fallback list of several or
     /// tiers. It stays what is sent until the owner picks a model or None.
     kept: Option<Value>,
@@ -38,13 +38,13 @@ pub struct Setting {
     picked: bool,
     sortable: SortableState,
     /// The menu of units, models to add, or choices is open.
-    pub menu: bool,
-    pub why: TextEdit,
-    pub busy: bool,
+    pub(crate) menu: bool,
+    pub(crate) why: TextEdit,
+    pub(crate) busy: bool,
     /// The console's refusal, in its words.
-    pub refused: Option<String>,
+    pub(crate) refused: Option<String>,
     /// What the last write came to, when it was done.
-    pub line: Option<String>,
+    pub(crate) line: Option<String>,
     /// The value a write that was done sent: the next read of the setting replaces the editor's
     /// value with the one now in force, unless the owner has changed it since.
     reload: Option<Value>,
@@ -53,7 +53,7 @@ pub struct Setting {
 }
 
 impl Setting {
-    pub fn new(op: &Operating) -> Setting {
+    pub(crate) fn new(op: &Operating) -> Setting {
         let mut s = Setting {
             op: op.clone(),
             value: TextEdit::default(),
@@ -593,7 +593,7 @@ pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
     menu.build_overlay(k, layer);
 }
 
-pub fn view(s: &Setting, k: &Kit, back: bool, _device: &Device) -> El {
+pub(crate) fn view(s: &Setting, k: &Kit, back: bool, device: &Device) -> El {
     let mut body = col().w_full().px(16.0).pt(8.0).gap(8.0).child(control(s, k));
     if let Some(bound) = &s.op.bound {
         body = body.child(text(bound.clone()).font(k.ty.small).color(k.c.text_muted).wrap().key("setting-bound"));
@@ -647,9 +647,9 @@ pub fn view(s: &Setting, k: &Kit, back: bool, _device: &Device) -> El {
         .w_full()
         .h_full()
         .child(settings::head(&s.op.key, back, k))
-        .child(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body.pb(16.0)));
+        .child(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(super::settings::column(body.pb(16.0), k, device)));
     if let Some(l) = &s.line {
-        out = out.child(note(l.clone(), k).key("setting-line"));
+        out = out.child(super::settings::column(note(l.clone(), k).w_full().key("setting-line"), k, device));
     }
     out
 }
@@ -1058,11 +1058,11 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = settings(&fake);
         click(&mut rt, "settings-models");
-        assert!(has(&rt, "setting-group-models.review"));
+        assert!(has(&rt, "Review"));
         assert!(!has(&rt, "setting-models.review"), "the step has no row of its own");
         for tier in ["small", "normal", "deep"] {
             assert!(has(&rt, &format!("setting-models.review.{tier}")));
         }
-        assert!(!has(&rt, "setting-group-models.fix"), "an untiered step is one row");
+        assert!(has(&rt, "setting-models.fix"), "an untiered step is one row");
     }
 }

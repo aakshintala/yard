@@ -48,11 +48,11 @@ pub enum Cause {
 
 impl Cause {
     /// The causes a review may give a finding.
-    pub const REVIEW: [Cause; 3] = [Cause::Implementation, Cause::SpecGap, Cause::TestGap];
+    pub(crate) const REVIEW: [Cause; 3] = [Cause::Implementation, Cause::SpecGap, Cause::TestGap];
     /// The causes a verify may change a finding's cause to in its `causes`.
     /// It gives `older` by listing the finding in `preexisting`, and
     /// `regression` to each finding it adds.
-    pub const VERIFY: [Cause; 4] = [
+    pub(crate) const VERIFY: [Cause; 4] = [
         Cause::Implementation,
         Cause::SpecGap,
         Cause::TestGap,
@@ -90,7 +90,7 @@ pub enum TicketKind {
 }
 
 /// The name admin's values are stored under.
-pub const ADMIN: &str = "admin";
+pub(crate) const ADMIN: &str = "admin";
 
 /// The events the conductor appends after each job's wip save (parks.md
 /// section 3): `{commit, after_job}` or, for [`WIP_FAILED`], `{error,
@@ -101,10 +101,13 @@ pub const ADMIN: &str = "admin";
 /// tracked and untracked files (ignored ones left out), made through a temp
 /// index so the worktree, its index and the branch do not move. Not `job`, so
 /// no step takes it for a job's done record. Like `park.moved`, an annotation:
-/// it neither breaks nor joins a no-progress run.
+/// it neither breaks nor joins a no-progress run. With `kept` true, the
+/// remote refused the push for a workflow edit and the commit is on yardd's
+/// host only, under [`crate::ports::git::kept_ref`].
 pub const WIP_SAVED: &str = "wip.saved";
 /// The save after `after_job` failed with `error`: the job's result stands and
 /// the ticket goes on. Only a lost claim on the append ends the pass.
+/// `kept_error` says why yardd could not keep a refused save either.
 pub const WIP_FAILED: &str = "wip.failed";
 
 /// Appended by `yardd` when it deleted a build directory of an idle worktree,
@@ -116,6 +119,12 @@ pub const WIP_FAILED: &str = "wip.failed";
 /// when none). Like `park.moved`, an annotation: it neither breaks nor joins a
 /// no-progress run.
 pub const BUILD_CLEARED: &str = "build.cleared";
+
+/// Appended by admission: `{host}` when an urgent ticket back from a
+/// build-slot wait took a lane on `host` over the cap, `{host: null}` when it
+/// next takes a lane without going over. The latest one says whose lane is
+/// the one over a host's cap, across a restart (order.md section 4).
+pub(crate) const LANE_OVER_CAP: &str = "lane.over_cap";
 
 /// Whether `name` is a wip save's event.
 pub fn is_wip(name: &str) -> bool {

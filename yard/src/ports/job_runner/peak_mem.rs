@@ -14,7 +14,7 @@ const EVERY: Duration = Duration::from_secs(1);
 
 /// The summed resident memory, in KB, of the processes of group `group` in
 /// `ps -A -o pgid=,rss=` output; `None` when none is in it.
-pub fn group_rss_kb(ps: &str, group: u32) -> Option<u64> {
+pub(crate) fn group_rss_kb(ps: &str, group: u32) -> Option<u64> {
     let mut found = false;
     let mut sum = 0u64;
     for line in ps.lines() {
@@ -43,7 +43,7 @@ fn sample(group: u32) -> Option<u64> {
 }
 
 /// The size of every file under `dir`, in KB, symlinks not followed.
-pub fn dir_kb(dir: &std::path::Path) -> u64 {
+pub(crate) fn dir_kb(dir: &std::path::Path) -> u64 {
     fn bytes(dir: &std::path::Path) -> u64 {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return 0;
@@ -68,7 +68,7 @@ pub fn dir_kb(dir: &std::path::Path) -> u64 {
 
 /// Samples a process group every second on a thread of its own until
 /// [`Sampler::stop`].
-pub struct Sampler {
+pub(crate) struct Sampler {
     stopped: Arc<(Mutex<bool>, Condvar)>,
     thread: JoinHandle<Option<u64>>,
 }
@@ -97,19 +97,19 @@ pub(crate) mod probed {
 
 impl Sampler {
     /// Start sampling group `group`; the first sample is a second from now.
-    pub fn watch(group: u32) -> Sampler {
+    pub(crate) fn watch(group: u32) -> Sampler {
         Sampler::watch_every(group, EVERY)
     }
 
     /// [`Sampler::watch`] sampling every `every` instead of every second,
     /// as a supervisor given `--sample-every-ms` does (tests shorten it).
-    pub fn watch_every(group: u32, every: Duration) -> Sampler {
+    pub(crate) fn watch_every(group: u32, every: Duration) -> Sampler {
         Sampler::with(every, move || sample(group))
     }
 
     /// Sample the bytes under `dir` every `every`: the checkout of a test
     /// slot, whose peak size [`Sampler::stop`] gives in MB.
-    pub fn watch_dir_every(dir: std::path::PathBuf, every: Duration) -> Sampler {
+    pub(crate) fn watch_dir_every(dir: std::path::PathBuf, every: Duration) -> Sampler {
         Sampler::with(every, move || {
             let kb = dir_kb(&dir);
             #[cfg(test)]
@@ -147,7 +147,7 @@ impl Sampler {
 
     /// Stop sampling: the peak in MB, rounded up; `None` when no sample
     /// found the group.
-    pub fn stop(self) -> Option<u32> {
+    pub(crate) fn stop(self) -> Option<u32> {
         let (lock, changed) = &*self.stopped;
         *lock.lock().unwrap_or_else(|poison| poison.into_inner()) = true;
         changed.notify_all();

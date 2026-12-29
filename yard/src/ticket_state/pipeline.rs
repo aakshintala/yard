@@ -23,16 +23,16 @@ use crate::ticket_state::values::ReviewKind;
 use crate::types::TicketId;
 
 /// The pipeline node of the second review for named paths.
-pub const SECOND_REVIEW: &str = "second_review";
+pub(crate) const SECOND_REVIEW: &str = "second_review";
 
 /// The pipeline node of the job a CI failure starts (ci-throughput.md,
 /// section 3). A `fix-ci` job node goes by this name: its `fix.done` is
 /// told from a review fix's by it.
-pub const FIX_CI_NODE: &str = "fix_ci";
+pub(crate) const FIX_CI_NODE: &str = "fix_ci";
 
 /// The brief a `job` node runs. Each has its own rule for being done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Brief {
+pub(crate) enum Brief {
     Questions,
     Diagnose,
     Build,
@@ -52,7 +52,7 @@ pub enum Brief {
 impl Brief {
     /// The step that runs a job of this brief on demand, as `yard answer
     /// --then` asks. A repair runs only on a failed check: none.
-    pub fn step(self) -> Option<Step> {
+    pub(crate) fn step(self) -> Option<Step> {
         match self {
             Brief::Questions => Some(Step::Questions),
             Brief::Diagnose => Some(Step::Diagnose),
@@ -64,7 +64,7 @@ impl Brief {
         }
     }
 
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Brief::Questions => "questions",
             Brief::Diagnose => "diagnose",
@@ -80,7 +80,7 @@ impl Brief {
 
 /// What the engine does at a node, and so which outcomes it can have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NodeType {
+pub(crate) enum NodeType {
     Job(Brief),
     Review(ReviewKind),
     Check,
@@ -99,7 +99,7 @@ pub enum NodeType {
 }
 
 impl NodeType {
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             NodeType::Job(_) => "job",
             NodeType::Review(_) => "review",
@@ -114,7 +114,7 @@ impl NodeType {
     }
 
     /// The outcomes a node of this type can end with.
-    pub fn outcomes(self) -> &'static [&'static str] {
+    pub(crate) fn outcomes(self) -> &'static [&'static str] {
         match self {
             NodeType::Job(Brief::PlanVerify) => &["done", "findings", "question", "blocked"],
             NodeType::Job(_) => &["done", "question", "blocked"],
@@ -133,7 +133,7 @@ impl NodeType {
     /// `blocked` park, `wait_ci` `fail` parks `ci_failed` when no edge
     /// names it, and `merged` goes to the after-merge work, which is not a
     /// node.
-    pub fn routed(self) -> &'static [&'static str] {
+    pub(crate) fn routed(self) -> &'static [&'static str] {
         match self {
             // A plan verify's findings go back to the plan, which revises
             // it (D-1198-1).
@@ -150,14 +150,14 @@ impl NodeType {
     /// The outcomes a node of this type may lead on by an edge: the routed
     /// ones, and `wait_ci` `fail`, which leads to a `fix-ci` job when an
     /// edge names one and parks `ci_failed` when none does.
-    pub fn may_route(self, outcome: &str) -> bool {
+    pub(crate) fn may_route(self, outcome: &str) -> bool {
         self.routed().contains(&outcome) || (self == NodeType::WaitCi && outcome == "fail")
     }
 }
 
 /// A node runs only for some tickets; the rest pass through on `done`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum When {
+pub(crate) enum When {
     /// `when = "diagnose_first"`: a ticket diagnosed before its build, a bug
     /// or one marked `diagnose_first`. The default's `diagnose`.
     Diagnoses,
@@ -172,16 +172,6 @@ pub enum When {
 }
 
 impl When {
-    /// The word config gives it.
-    pub fn word(self) -> &'static str {
-        match self {
-            When::Diagnoses => "diagnose_first",
-            When::Bug => "bug",
-            When::Label(_) => "label",
-            When::SecondReview => "second_review",
-        }
-    }
-
     /// Whether a ticket of `shape` runs the node.
     fn runs(self, shape: Shape) -> bool {
         match self {
@@ -212,7 +202,7 @@ fn locked<T>(mutex: &'static std::sync::Mutex<T>) -> std::sync::MutexGuard<'stat
 
 /// `label` as a gate of `when`, kept for the life of the process: the copy
 /// kept before when there is one.
-pub fn gate_label(label: &str) -> &'static str {
+pub(crate) fn gate_label(label: &str) -> &'static str {
     let mut gates = locked(&GATES);
     if let Some(known) = gates.iter().find(|known| **known == label) {
         return known;
@@ -228,7 +218,7 @@ pub struct Labels(&'static [&'static str]);
 
 impl Labels {
     /// The gate labels among `labels`, a ticket's.
-    pub fn of(labels: &[String]) -> Labels {
+    pub(crate) fn of(labels: &[String]) -> Labels {
         let carried: Vec<&'static str> = locked(&GATES)
             .iter()
             .copied()
@@ -247,28 +237,28 @@ impl Labels {
     }
 
     /// Whether the ticket carries `label`, a gate label.
-    pub fn carries(self, label: &str) -> bool {
+    pub(crate) fn carries(self, label: &str) -> bool {
         self.0.contains(&label)
     }
 }
 
 /// A `command` node's settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Command {
+pub(crate) struct Command {
     /// The command line, run as the check's is.
-    pub run: String,
+    pub(crate) run: String,
     /// In place of the repo's `check_timeout_secs`.
-    pub timeout_secs: Option<u64>,
+    pub(crate) timeout_secs: Option<u64>,
     /// A pass leaves a receipt, and a receipt answers a later run on the
     /// same tree (pipeline.md section 5). Only for a command whose one
     /// result is its exit status for the tree.
-    pub receipt: bool,
+    pub(crate) receipt: bool,
 }
 
 /// Which session a `job` node's job runs in (`docs/design/pipeline.md`,
 /// section 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Session {
+pub(crate) enum Session {
     /// The lane's author session, resumed: the default for `job` nodes.
     Continue,
     /// A new session that ends with the job and is never resumed.
@@ -276,32 +266,32 @@ pub enum Session {
 }
 
 /// The window a lane's session compacts at, when a node sets none.
-pub const COMPACT_WINDOW_TOKENS: u64 = 150_000;
+pub(crate) const COMPACT_WINDOW_TOKENS: u64 = 150_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
     pub name: String,
-    pub kind: NodeType,
+    pub(crate) kind: NodeType,
     /// Each routed outcome and the node it leads to. An outcome with no
     /// edge is the type's to handle (a park), as `wait_ci` `fail` is when
     /// no edge names it.
     pub edges: Vec<(String, String)>,
     pub limit: Option<Limit>,
-    pub when: Option<When>,
+    pub(crate) when: Option<When>,
     /// A `command` node's command; `None` on every other type.
-    pub command: Option<Command>,
+    pub(crate) command: Option<Command>,
     /// A `job` node's session; `None` is `continue`. Reviews are always fresh.
-    pub session: Option<Session>,
+    pub(crate) session: Option<Session>,
     /// A `job` node's `form`, when config names one: a shipped form or a
     /// `[forms.<name>]`. `None`: its brief's shipped form.
-    pub form: Option<String>,
+    pub(crate) form: Option<String>,
     /// A `job` node's `models` list, when config names one.
-    pub models: Option<String>,
+    pub(crate) models: Option<String>,
     /// A `park` node's reason; `None` on every other type.
-    pub reason: Option<ParkReason>,
-    /// A `group` node's members, in the order they run: `check` and `review`
+    pub(crate) reason: Option<ParkReason>,
+    /// A `group` node's members, in the order they are shown: `check` and `review`
     /// nodes of the pipeline, by name. Empty on every other type.
-    pub members: Vec<String>,
+    pub(crate) members: Vec<String>,
     /// The context size at which the harness compacts the session of this
     /// node's job.
     pub compact_window_tokens: u64,
@@ -328,7 +318,7 @@ impl Node {
         }
     }
 
-    pub fn edge(&self, outcome: &str) -> Option<&str> {
+    pub(crate) fn edge(&self, outcome: &str) -> Option<&str> {
         self.edges
             .iter()
             .find(|(known, _)| known == outcome)
@@ -338,14 +328,14 @@ impl Node {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pipeline {
-    pub name: String,
+    pub(crate) name: String,
     /// The walk starts at the first.
     pub nodes: Vec<Node>,
     /// The node whose `limit` a ticket's `rounds_before` counts toward.
-    pub rounds_node: Option<String>,
+    pub(crate) rounds_node: Option<String>,
     /// `unreviewed = true`: the owner let this pipeline merge on passed CI
     /// with no review. Never set by a role or a lane (pipeline.md section 1).
-    pub unreviewed: bool,
+    pub(crate) unreviewed: bool,
 }
 
 /// Whether a node is done, read from the record.
@@ -456,7 +446,7 @@ impl Pipeline {
     /// a [`Shape`] carries a `&'static` one. One equal to a pipeline kept
     /// before is that one, so loading the same config again keeps nothing
     /// more.
-    pub fn keep(pipeline: Pipeline) -> &'static Pipeline {
+    pub(crate) fn keep(pipeline: Pipeline) -> &'static Pipeline {
         static KEPT: std::sync::Mutex<Vec<&'static Pipeline>> = std::sync::Mutex::new(Vec::new());
         if pipeline == *Pipeline::default_pipeline() {
             return Pipeline::default_pipeline();
@@ -472,19 +462,19 @@ impl Pipeline {
         leaked
     }
 
-    pub fn node(&self, name: &str) -> Option<&Node> {
+    pub(crate) fn node(&self, name: &str) -> Option<&Node> {
         self.nodes.iter().find(|node| node.name == name)
     }
 
     /// The `group` node `name` is a member of.
-    pub fn group_of(&self, name: &str) -> Option<&Node> {
+    pub(crate) fn group_of(&self, name: &str) -> Option<&Node> {
         self.nodes
             .iter()
             .find(|node| node.members.iter().any(|member| member == name))
     }
 
     /// The nodes `group` lists, in its order.
-    pub fn members<'a>(&'a self, group: &'a Node) -> impl Iterator<Item = &'a Node> {
+    pub(crate) fn members<'a>(&'a self, group: &'a Node) -> impl Iterator<Item = &'a Node> {
         group.members.iter().filter_map(|name| self.node(name))
     }
 
@@ -492,7 +482,7 @@ impl Pipeline {
     /// repair (`merge`), which runs inside `wait_ci` and is no node, runs as
     /// the `fix` node does, on the author's session. `None` for a name that
     /// is no `job` node.
-    pub fn author_node(&self, name: &str) -> Option<&Node> {
+    pub(crate) fn author_node(&self, name: &str) -> Option<&Node> {
         let name = match name {
             "merge" => "fix",
             name => name,
@@ -507,7 +497,7 @@ impl Pipeline {
     /// later than the node that asked. `asked` is the asking job's node; a
     /// merge repair (`merge`) or one this pipeline does not name asked at
     /// its end.
-    pub fn refuse_then(&self, then: &str, asked: &str) -> Option<String> {
+    pub(crate) fn refuse_then(&self, then: &str, asked: &str) -> Option<String> {
         let name = &self.name;
         let Some(at) = self.nodes.iter().position(|node| node.name == then) else {
             return Some(format!(
@@ -541,7 +531,7 @@ impl Pipeline {
 
     /// Whether a CI failure that stands after wait_ci's own rerun leads to
     /// a `fix_ci` job: a `wait_ci` node's `fail` has an edge.
-    pub fn fixes_ci(&self) -> bool {
+    pub(crate) fn fixes_ci(&self) -> bool {
         self.nodes
             .iter()
             .any(|node| node.kind == NodeType::WaitCi && node.edge("fail").is_some())
@@ -549,7 +539,7 @@ impl Pipeline {
 
     /// The limit `rounds_before` counts toward: the round rule. The
     /// `rounds_node`'s, else the first `fix` job node's that has one.
-    pub fn rounds_limit(&self) -> Limit {
+    pub(crate) fn rounds_limit(&self) -> Limit {
         self.rounds_node
             .as_deref()
             .and_then(|name| self.node(name))
@@ -566,7 +556,7 @@ impl Pipeline {
     /// its `limit` allows, and no role has acknowledged: the reason it
     /// parks with, and what to say. The fix rounds and the check repair
     /// have their own count and are not asked here.
-    pub fn limit_hit(
+    pub(crate) fn limit_hit(
         &self,
         shape: Shape,
         facts: &Facts,
@@ -598,12 +588,12 @@ impl Pipeline {
     /// reached a second time is on a fix round: a `review` node runs its
     /// verify then, so one set of edges gives the first pass and every
     /// round.
-    pub fn walk(&self, shape: Shape, facts: &Facts) -> Step {
+    pub(crate) fn walk(&self, shape: Shape, facts: &Facts) -> Step {
         self.walk_to(shape, facts).0
     }
 
     /// The `park` node the walk stops at, when it stops at one.
-    pub fn park_due(&self, shape: Shape, facts: &Facts) -> Option<&Node> {
+    pub(crate) fn park_due(&self, shape: Shape, facts: &Facts) -> Option<&Node> {
         match self.walk_to(shape, facts) {
             (Step::Park, node) => node,
             _ => None,
@@ -611,7 +601,7 @@ impl Pipeline {
     }
 
     /// The `command` node the walk stops at, when it stops at one.
-    pub fn command_due(&self, shape: Shape, facts: &Facts) -> Option<&Node> {
+    pub(crate) fn command_due(&self, shape: Shape, facts: &Facts) -> Option<&Node> {
         match self.walk_to(shape, facts) {
             (Step::Command, node) => node,
             _ => None,
@@ -622,7 +612,7 @@ impl Pipeline {
     /// stops at when it is not yet read on this head, else the first in
     /// declaration order not yet read (the merge guard sends a ticket to a
     /// review without a walk). None when every one is read.
-    pub fn review_due(&self, shape: Shape, facts: &Facts) -> Option<&Node> {
+    pub(crate) fn review_due(&self, shape: Shape, facts: &Facts) -> Option<&Node> {
         let unread = |node: &Node| {
             matches!(node.kind, NodeType::Review(_))
                 && !self.has_read(&node.name, facts)
@@ -637,7 +627,7 @@ impl Pipeline {
     }
 
     /// The `job` node the walk stops at when it runs `step`.
-    pub fn job_due(&self, shape: Shape, facts: &Facts, step: Step) -> Option<&Node> {
+    pub(crate) fn job_due(&self, shape: Shape, facts: &Facts, step: Step) -> Option<&Node> {
         match self.walk_to(shape, facts) {
             (found, Some(node)) if found == step && matches!(node.kind, NodeType::Job(_)) => {
                 Some(node)
@@ -651,9 +641,16 @@ impl Pipeline {
     /// role's `yard ticket place` starts the walk at the node it names in
     /// place of the first, and at the group of a member it names.
     fn walk_to(&self, shape: Shape, facts: &Facts) -> (Step, Option<&Node>) {
+        let (step, node, _) = self.walk_visit(shape, facts);
+        (step, node)
+    }
+
+    /// [`Self::walk_to`], with which visit of the node, or of the member's
+    /// group, it stopped on.
+    fn walk_visit(&self, shape: Shape, facts: &Facts) -> (Step, Option<&Node>, u32) {
         // The claim comes before the first node; it is not one.
         if facts.worktree.is_none() {
-            return (Step::Claim, None);
+            return (Step::Claim, None, 1);
         }
         // An answer named a node: it runs next, whether or not the walk's
         // edges would come to it.
@@ -661,7 +658,7 @@ impl Pipeline {
             && let NodeType::Job(brief) = node.kind
             && let Some(step) = brief.step()
         {
-            return (step, Some(node));
+            return (step, Some(node), 1);
         }
         let mut visits: Vec<(&str, u32)> = Vec::new();
         // The `park` nodes this walk has passed: each is released by an
@@ -675,7 +672,7 @@ impl Pipeline {
             .and_then(|name| self.group_of(name).or_else(|| self.node(name)))
             .or_else(|| self.nodes.first());
         let Some(mut at) = start else {
-            return (self.guard(facts), None);
+            return (self.guard(facts), None, 1);
         };
         loop {
             let count = match visits.iter_mut().find(|(name, _)| *name == at.name) {
@@ -693,17 +690,17 @@ impl Pipeline {
             if at.kind == NodeType::Park && at.when.is_none_or(|when| when.runs(shape)) {
                 parks += 1;
                 if facts.park_releases < parks {
-                    return (Step::Park, Some(at));
+                    return (Step::Park, Some(at), count);
                 }
             }
             let outcome = if at.kind == NodeType::Group {
                 match self.group_state(at, shape, facts, count) {
                     Ok(outcome) => outcome,
-                    Err((step, member)) => return (step, Some(member)),
+                    Err((step, member)) => return (step, Some(member), count),
                 }
             } else {
                 match self.state(at, shape, facts, count) {
-                    State::Run(step) => return (step, Some(at)),
+                    State::Run(step) => return (step, Some(at), count),
                     State::Done(outcome) => outcome,
                 }
             };
@@ -718,7 +715,7 @@ impl Pipeline {
                 (NodeType::Review(_), "approved") | (NodeType::Group, "pass")
             );
             if approved && carried {
-                return (self.guard(facts), None);
+                return (self.guard(facts), None, 1);
             }
             match at.kind {
                 NodeType::Job(_) => carried = false,
@@ -728,20 +725,20 @@ impl Pipeline {
             }
             match at.edge(outcome).and_then(|to| self.node(to)) {
                 Some(next) => at = next,
-                None => return (self.guard(facts), None),
+                None => return (self.guard(facts), None, 1),
             }
         }
     }
 
     /// The failed check on the head when the check is a `group` node's
     /// member: the group's fix takes it, not a repair of its own.
-    pub fn group_failure<'a>(&self, facts: &'a Facts) -> Option<&'a CheckFailed> {
+    pub(crate) fn group_failure<'a>(&self, facts: &'a Facts) -> Option<&'a CheckFailed> {
         let failure = facts.check_failed.as_ref()?;
         (facts.failed_here(None) && self.groups_check()).then_some(failure)
     }
 
     /// Whether the check is a `group` node's member.
-    pub fn groups_check(&self) -> bool {
+    pub(crate) fn groups_check(&self) -> bool {
         self.nodes
             .iter()
             .any(|node| node.kind == NodeType::Check && self.group_of(&node.name).is_some())
@@ -759,29 +756,69 @@ impl Pipeline {
     ) -> Result<&'static str, (Step, &'a Node)> {
         let mut outcome = "pass";
         for member in self.members(group) {
-            // A check passed on the head since the last fix stands however
-            // often the walk comes round: after a fix it runs again, though
-            // the fix left the head as it was. One that failed there has
-            // ended: the reviews run, then the fix takes the failure with
-            // their findings (D-1738-1).
-            if member.kind == NodeType::Check {
-                if facts.failed_here(None) {
-                    outcome = "fail";
-                    continue;
-                }
-                let passed = facts.checked.is_some() && facts.checked == facts.head;
-                match passed && !facts.check_before_fix {
-                    true => continue,
-                    false => return Err((Step::Check, member)),
-                }
-            }
-            match self.state(member, shape, facts, visit) {
+            match self.member_state(member, shape, facts, visit) {
                 State::Run(step) => return Err((step, member)),
-                State::Done("findings") => outcome = "fail",
+                State::Done("fail" | "findings") => outcome = "fail",
                 State::Done(_) => {}
             }
         }
         Ok(outcome)
+    }
+
+    /// Whether `member` of a group is done on this visit of the group.
+    fn member_state(&self, member: &Node, shape: Shape, facts: &Facts, visit: u32) -> State {
+        // A check passed on the head since the last fix stands however
+        // often the walk comes round: after a fix it runs again, though
+        // the fix left the head as it was. One that failed there has
+        // ended: the reviews run, then the fix takes the failure with
+        // their findings (D-1738-1).
+        if member.kind != NodeType::Check {
+            return self.state(member, shape, facts, visit);
+        }
+        if facts.failed_here(None) {
+            return State::Done("fail");
+        }
+        let passed = facts.checked.is_some() && facts.checked == facts.head;
+        match passed && !facts.check_before_fix {
+            true => State::Done("pass"),
+            false => State::Run(Step::Check),
+        }
+    }
+
+    /// Whether it has a `group` node.
+    pub fn has_group(&self) -> bool {
+        (self.nodes.iter()).any(|node| matches!(node.kind, NodeType::Group))
+    }
+
+    /// The members the walk waits on when it stops in a `group` node, in
+    /// `members` order, each with its step: they run side by side. Empty when
+    /// the walk stops anywhere else.
+    pub fn group_waits(&self, shape: Shape, facts: &Facts) -> Vec<(Step, &Node)> {
+        let (_, node, visit) = self.walk_visit(shape, facts);
+        let Some(group) = node.and_then(|node| self.group_of(&node.name)) else {
+            return Vec::new();
+        };
+        self.members(group)
+            .filter_map(
+                |member| match self.member_state(member, shape, facts, visit) {
+                    State::Run(step) => Some((step, member)),
+                    State::Done(_) => None,
+                },
+            )
+            .collect()
+    }
+
+    /// [`Self::group_waits`] less the members parked on the head: those a
+    /// pass has yet to run.
+    pub fn group_due(&self, shape: Shape, facts: &Facts) -> Vec<(Step, &Node)> {
+        let mut due = self.group_waits(shape, facts);
+        due.retain(|(_, node)| facts.member_park(&node.name).is_none());
+        due
+    }
+
+    /// Whether `review` left a finding that is still open.
+    pub fn left_open_finding(&self, review: &Node, facts: &Facts) -> bool {
+        !facts.open_findings.is_empty() && self.owns_findings(review, facts)
     }
 
     /// Whether `node` is done, by its type's rule.
@@ -1035,7 +1072,7 @@ impl Pipeline {
     /// The decision a job the walk stops at for `step` answers: the
     /// placement's, when the ticket was placed at that job node and its job
     /// has not ended since (t-1037).
-    pub fn placed_job_decision<'f>(
+    pub(crate) fn placed_job_decision<'f>(
         &self,
         shape: Shape,
         facts: &'f Facts,
@@ -1075,7 +1112,7 @@ impl Pipeline {
     }
 
     /// The `review` node the next review of `kind` is the job of.
-    pub fn review_node(&self, kind: ReviewKind) -> &str {
+    pub(crate) fn review_node(&self, kind: ReviewKind) -> &str {
         self.nodes
             .iter()
             .find(|node| node.kind == NodeType::Review(kind))
@@ -1083,11 +1120,24 @@ impl Pipeline {
     }
 
     /// The `review` node a review job runs as now, the one its dispatch stop
-    /// is keyed under: a behaviour review (`behaviour`) or any other. It is
+    /// is keyed under: a behaviour review (`behaviour`) or any other. When
+    /// the reviews of a `group` node run side by side it is the unread one of
+    /// the job's own kind; else it is
     /// the next one unread, else the merge review when a merge resolution
     /// is unread, else the second review when it is due and not yet
     /// recorded, else the node of the job's own kind.
-    pub fn reviewer_node(&self, shape: Shape, facts: &Facts, behaviour: bool) -> String {
+    pub(crate) fn reviewer_node(&self, shape: Shape, facts: &Facts, behaviour: bool) -> String {
+        let beside = self
+            .group_waits(shape, facts)
+            .into_iter()
+            .find(|(step, node)| {
+                *step == Step::Review
+                    && !self.has_read(&node.name, facts)
+                    && (node.kind == NodeType::Review(ReviewKind::Behaviour)) == behaviour
+            });
+        if let Some((_, node)) = beside {
+            return node.name.clone();
+        }
         if let Some(node) = self.review_due(shape, facts) {
             return node.name.clone();
         }
@@ -1106,7 +1156,7 @@ impl Pipeline {
 
     /// The `review` node the verify of the fix awaiting it is the job of:
     /// the first with a finding of its own open.
-    pub fn verify_node(&self, facts: &Facts) -> &str {
+    pub(crate) fn verify_node(&self, facts: &Facts) -> &str {
         self.nodes
             .iter()
             .filter(|node| matches!(node.kind, NodeType::Review(_)))
@@ -1175,14 +1225,14 @@ impl Pipeline {
     /// and again since every placement that covers it. The walk and the merge
     /// guard both ask this, so a review a role placed the ticket at is never
     /// passed by.
-    pub fn has_read(&self, node: &str, facts: &Facts) -> bool {
+    pub(crate) fn has_read(&self, node: &str, facts: &Facts) -> bool {
         facts.reviewed_nodes.iter().any(|read| read == node)
             && self.owing(node, facts).next().is_none()
     }
 
     /// The placements the review of `node` is still owed to: each covers it,
     /// and no review of it has begun and ended since.
-    pub fn owing<'f>(
+    pub(crate) fn owing<'f>(
         &self,
         node: &str,
         facts: &'f Facts,
@@ -1271,7 +1321,12 @@ impl Pipeline {
 
     /// Why a placement cannot run on the record's head, including a second
     /// review that is not due and a node that requires a missing commit.
-    pub fn placement_refused(&self, ticket: TicketId, node: &str, facts: &Facts) -> Option<String> {
+    pub(crate) fn placement_refused(
+        &self,
+        ticket: TicketId,
+        node: &str,
+        facts: &Facts,
+    ) -> Option<String> {
         let second = self
             .node(node)
             .is_some_and(|node| node.when == Some(When::SecondReview));
@@ -1345,7 +1400,7 @@ impl Pipeline {
     /// head, any fix is verified and no finding is open, as the merge guard
     /// reads them. An overlap wait's order reads it (conductor-holes.md
     /// section 4, "Overlap waits for the ticket ahead").
-    pub fn reviews_passed(&self, facts: &Facts) -> bool {
+    pub(crate) fn reviews_passed(&self, facts: &Facts) -> bool {
         self.all_read(facts)
             && facts.resolution.is_empty()
             && !facts.fix_unverified
@@ -1380,7 +1435,7 @@ impl Pipeline {
     /// its brief, by name, so a node renamed with its brief kept is gone
     /// (a repair an older record holds for a group's check is of that
     /// check); any other is of the one node of its type.
-    pub fn node_of(&self, event: &Event) -> Result<&Node, String> {
+    pub(crate) fn node_of(&self, event: &Event) -> Result<&Node, String> {
         let typed = |kind: NodeType, name: &str| {
             self.nodes
                 .iter()
@@ -1460,7 +1515,7 @@ impl Pipeline {
     }
 
     /// `yard pipeline show`: one line per node, its type and its edges.
-    pub fn table(&self) -> String {
+    pub(crate) fn table(&self) -> String {
         let width = self
             .nodes
             .iter()

@@ -30,16 +30,17 @@ use crate::worker::protocol::{BUILD, Message, UNKNOWN_BUILD, VERSION};
 /// passes this (t-538): `jobs` comes last, and when the line is longer its
 /// first `MAX_REGISTER` bytes must hold everything before `jobs` and prove
 /// the token. Only then is the rest read, at most [`MAX_LINE`] in all.
-pub const MAX_REGISTER: u64 = 64 * 1024;
+pub(crate) const MAX_REGISTER: u64 = 64 * 1024;
 
 /// How long a peer has to send its whole `register`.
-pub const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Why a `register` was refused: `detail` goes to yardd's log, and to the
 /// peer only once it has proven its token.
 pub(super) struct Refusal {
     pub(super) detail: String,
     pub(super) proven: bool,
+    pub(super) unknown_host: bool,
     /// For a worker of another build: what brings its host to yardd's.
     pub(super) update: Option<UpdateOrder>,
 }
@@ -49,6 +50,7 @@ impl Refusal {
         Refusal {
             detail,
             proven: false,
+            unknown_host: false,
             update: None,
         }
     }
@@ -57,6 +59,7 @@ impl Refusal {
         Refusal {
             detail,
             proven: true,
+            unknown_host: false,
             update: None,
         }
     }
@@ -212,9 +215,10 @@ impl Listener {
         }
         let config = self.config.get();
         let Some(configured) = config.hosts.get(host) else {
-            return Err(Refusal::unproven(format!(
-                "host {host} is not in yard.toml"
-            )));
+            return Err(Refusal {
+                unknown_host: true,
+                ..Refusal::unproven(format!("host {host} is not in yard.toml"))
+            });
         };
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
             .map_err(|error| Refusal::unproven(format!("reading the store: {error}")))?;

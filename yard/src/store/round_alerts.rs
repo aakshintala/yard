@@ -13,14 +13,14 @@ use crate::ticket_state::{Event, Facts, Shape, place};
 use crate::types::{TicketId, Timestamp};
 
 /// An open ticket's round alert.
-pub struct RoundAlert {
-    pub ticket: TicketId,
+pub(crate) struct RoundAlert {
+    pub(crate) ticket: TicketId,
     /// The round that is starting.
-    pub round: u32,
+    pub(crate) round: u32,
     /// The round must not start until a role acknowledges.
-    pub stop: bool,
+    pub(crate) stop: bool,
     /// The time of the ticket's last event.
-    pub at: Timestamp,
+    pub(crate) at: Timestamp,
 }
 
 impl Store {

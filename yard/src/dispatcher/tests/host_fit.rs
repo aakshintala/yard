@@ -3,6 +3,76 @@
 use super::*;
 
 #[test]
+fn live_picks_share_policy_until_a_set_changes_the_config() {
+    let (config, _dir, _) = two_hosts("live-pick-policy");
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock).unwrap();
+    let tickets: Vec<_> = ["a", "b", "c"]
+        .into_iter()
+        .map(|name| ticket(&store, name, &[]))
+        .collect();
+    let live = crate::service::LiveLanes {
+        config: config.clone().into(),
+        yard: PathBuf::from("yard"),
+        workers: Default::default(),
+        tokens: Default::default(),
+        lane_tokens: Default::default(),
+    };
+    let before = crate::cli::runner_builds();
+    for ticket in &tickets {
+        for host in [config.service.host.as_str(), "fit-host"] {
+            assert!(
+                live.fit_pick(
+                    &store,
+                    ticket.id,
+                    host,
+                    JobKind::Build,
+                    crate::types::Tier::Normal,
+                    &Default::default()
+                )
+                .is_some()
+            );
+            // Quota/admission picks may route through the review worker;
+            // they must share the same host-independent policy as fit picks.
+            assert!(
+                live.pick(
+                    &store,
+                    ticket.id,
+                    host,
+                    JobKind::Build,
+                    crate::types::Tier::Normal,
+                    &Default::default()
+                )
+                .is_some()
+            );
+        }
+    }
+    assert_eq!(crate::cli::runner_builds() - before, 1);
+    crate::settings::set(
+        &config,
+        &store,
+        "jobs.job_timeout_secs",
+        Some("7200"),
+        "flywheel",
+        "slow builds",
+    )
+    .unwrap();
+    assert!(
+        live.fit_pick(
+            &store,
+            tickets[0].id,
+            &config.service.host,
+            JobKind::Build,
+            crate::types::Tier::Normal,
+            &Default::default()
+        )
+        .is_some()
+    );
+    assert_eq!(crate::cli::runner_builds() - before, 2);
+}
+
+#[test]
 fn live_host_fit_reuses_the_dispatchers_open_store() {
     let (config, _dir, _) = two_hosts("live-fit-store-reuse");
     let clock: Arc<dyn Clock> =
@@ -19,6 +89,8 @@ fn live_host_fit_reuses_the_dispatchers_open_store() {
     let dispatcher =
         Dispatcher::new(config.clone(), clock, lanes, Arc::new(Shared::new(1))).unwrap();
     crate::store::open_counts::watch(&config.database);
+    // The same cache scope that tick opens before it tries any hosts.
+    dispatcher.stop_targets.replace(Some(HashMap::new()));
     let mut fits = HashMap::new();
     for round in 0..2 {
         let before = crate::store::open_counts::count(&config.database);
@@ -41,6 +113,11 @@ fn live_host_fit_reuses_the_dispatchers_open_store() {
             assert_eq!(after, before, "identical fits must hit the tick cache");
         }
     }
+    assert_eq!(
+        dispatcher.stop_target_reads.get(),
+        1,
+        "trying a ticket on two hosts must fold its stop target only once per tick"
+    );
     assert_eq!(
         crate::store::open_counts::count(&config.database),
         0,
@@ -151,6 +228,12 @@ fn a_tick_with_a_set_value_picks_with_no_new_store_and_one_config_build() {
     assert!(after.picks > before.picks, "the tick made no pick");
     assert_eq!(crate::store::open_counts::count(&config.database), 0);
     assert!(after.configs_built - before.configs_built <= 1);
+    assert_eq!(
+        dispatcher.stop_target_reads.get(),
+        3,
+        "each of the three tickets has its stop target folded once in the real tick"
+    );
+    assert!(dispatcher.stop_targets.borrow().is_none());
 }
 
 /// D-164-1: a `host:<name>:harness` wait ends on the tick where its

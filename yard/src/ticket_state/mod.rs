@@ -15,5 +15,7 @@ pub mod step;
 pub mod supersede;
 pub mod values;
 
-pub use event::{CI_CANCELLED_FOR_FIX, CI_REQUEUED, Event, is_fix_first_note, names_decision};
+pub use event::{
+    CI_CANCELLED_FOR_FIX, CI_CANCELLED_RERUN, CI_REQUEUED, Event, is_fix_first_note, names_decision,
+};
 pub use position::{Facts, Shape, place};

@@ -107,37 +107,37 @@ use super::live::{
 /// Test builds only: when set, the supervisor kills itself with SIGKILL right
 /// after it spawns the command.
 #[cfg(debug_assertions)]
-pub const DIE_AFTER_SPAWN: &str = "YARD_TEST_DIE_AFTER_SPAWN";
+pub(crate) const DIE_AFTER_SPAWN: &str = "YARD_TEST_DIE_AFTER_SPAWN";
 
 /// The file in the job dir that holds what a command's build measured, a
 /// [`super::BuildMeasure`] as JSON.
-pub const MEASURE: &str = "measure";
+pub(crate) const MEASURE: &str = "measure";
 
 /// A test job's file naming its test slot's checkout. With it, the
 /// supervisor samples the checkout's size and `measure` gives its peak as
 /// `test_disk_mb` (ci-throughput.md section 7, measure 7).
-pub const CHECKOUT: &str = "checkout";
+pub(crate) const CHECKOUT: &str = "checkout";
 
 /// How often that checkout is walked, unless `--sample-every-ms` says.
 const DISK_EVERY: Duration = Duration::from_secs(5);
 
 /// The exit code when another supervisor already holds the job dir.
-pub const LOCKED: i32 = 3;
+pub(crate) const LOCKED: i32 = 3;
 /// What `lock` holds when a stop took it before any supervisor: no pid.
 pub const STOPPED: &str = "stopped";
 /// The exit code for bad arguments or a job dir it cannot use.
-pub const BROKEN: i32 = 2;
+pub(crate) const BROKEN: i32 = 2;
 /// The file a model job's dir holds once it ran past its limit.
-pub const TIMED_OUT: &str = "timeout";
+pub(crate) const TIMED_OUT: &str = "timeout";
 /// How often a supervisor with `--lease` reads the lease.
-pub const LEASE_CHECK: Duration = Duration::from_secs(10);
+pub(crate) const LEASE_CHECK: Duration = Duration::from_secs(10);
 /// How a job stopped at the end of its host's lease ended.
-pub const LOST: &str = "lost";
+pub(crate) const LOST: &str = "lost";
 
 /// Whether the lease in `path` has ended: the time it holds, in ms since
 /// the epoch, is past, or the file cannot be read. A worker writes it before
 /// any job starts, so a missing file is a lease nobody renewed.
-pub fn lease_past(path: &Path) -> bool {
+pub(crate) fn lease_past(path: &Path) -> bool {
     let until = fs::read_to_string(path)
         .ok()
         .and_then(|text| text.trim().parse::<u128>().ok());
@@ -153,7 +153,7 @@ fn lease_note() -> &'static str {
 }
 
 /// What a timed-out model job's last log line begins with.
-pub const TIMEOUT_NOTE_START: &str = "yard: the job ran past its timeout of ";
+pub(crate) const TIMEOUT_NOTE_START: &str = "yard: the job ran past its timeout of ";
 
 /// The note a timed-out model job's log ends with.
 pub(super) fn timeout_note(limit: Duration, waited: Duration) -> String {
@@ -170,7 +170,7 @@ pub(super) fn timeout_note(limit: Duration, waited: Duration) -> String {
 
 /// Whether `log` ends with the note of a job the supervisor cancelled at its
 /// timeout.
-pub fn ends_timed_out(log: &str) -> bool {
+pub(crate) fn ends_timed_out(log: &str) -> bool {
     log.trim_end()
         .lines()
         .next_back()
@@ -786,7 +786,7 @@ fn ended(status: ExitStatus) -> String {
     }
 }
 
-pub fn append(path: &Path, text: &str) -> io::Result<()> {
+pub(crate) fn append(path: &Path, text: &str) -> io::Result<()> {
     OpenOptions::new()
         .append(true)
         .create(true)
@@ -797,7 +797,7 @@ pub fn append(path: &Path, text: &str) -> io::Result<()> {
 /// Write `text` to a temp file beside `path`, then rename it over `path`.
 /// The temp name carries the pid and a per-call counter, so two threads
 /// writing the same `path` at once never share a temp file.
-pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     static CALLS: AtomicU64 = AtomicU64::new(0);
     let call = CALLS.fetch_add(1, Ordering::Relaxed);
     let mut temp = path.as_os_str().to_owned();
@@ -1248,12 +1248,12 @@ mod tests {
         assert!(took < Duration::from_millis(2250), "ran {took:?}: {log}");
     }
 
-    /// Each half sleeps 0.4 s under a 0.6 s limit of its own; together they
-    /// run 0.8 s. Reusing the build's deadline for the test would kill it.
+    /// Each half sleeps 2 s under a 3 s limit of its own; together they
+    /// run 4 s. Reusing the build's deadline for the test would kill it.
     #[test]
     fn a_split_check_whose_halves_each_fit_but_together_do_not_passes() {
-        let limits = ["--timeout-ms", "600"];
-        let (result, log, _, dir) = run_timed("phase-sleeps", &limits, "sleep 0.4", "sleep 0.4");
+        let limits = ["--timeout-ms", "3000"];
+        let (result, log, _, dir) = run_timed("phase-sleeps", &limits, "sleep 2", "sleep 2");
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(result, "0", "{log}");
     }

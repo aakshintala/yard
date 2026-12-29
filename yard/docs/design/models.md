@@ -75,7 +75,7 @@ Quota never falls through to a cheaper tier: a deep ticket built on the small mo
 | `quota_key` | Optional. A limit inside the provider that applies to this model alone, when the provider has one |
 | `display` | Optional. The model's name as a reader should see it. Used by the console only |
 | `equal` | Optional, default `false`. `true` says this entry is as good as the one before it for this kind of work, so a pick may take either by pace (section 3). Neighbours marked in a row are one group. It belongs to the entry's place on a list, not to the model: config load refuses it on a list's first entry and on a `[[models.pool]]` row, and a list set with `yard set` carries none, so it is in strict order (settings.md, "The pool"). A role's `model` list takes the key and does not read it: role sessions keep list order |
-| `harness` | Optional. The program the job's model runs in, where a ticket may need to avoid one (`not-harness:<name>`, move.md). Read by that mark only |
+| `harness` | Optional legacy label, accepted but not used to select or exclude a harness. The model's serving `[harness.<name>]`, matched by model name or prefix, is what `not-harness:<name>` reads (move.md) |
 
 An entry is a model at an effort, so one model at two efforts is two entries, written `<model>:<effort>` wherever an entry is named. Two entries on one provider run out together, so quota never moves a job from one to the other; the second is there for a role to choose (section 3).
 

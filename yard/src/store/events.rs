@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::{Held, NewPost, Store, StoreError};
 use crate::memory::PASS_HISTORY_LIMIT_BYTES;
-use crate::types::{TicketId, Timestamp};
+use crate::types::{RunId, TicketId, Timestamp};
 
 pub use crate::ticket_state::values::EventRow;
 
@@ -27,6 +27,47 @@ pub(super) struct Histories {
 }
 
 impl Store {
+    /// Tickets whose latest placement on this host was followed by host loss.
+    pub fn forgotten_on(&self, host: &str) -> Result<Vec<TicketId>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT lost.ticket_id FROM events AS lost INDEXED BY events_host_lost
+             JOIN events AS placement ON placement.seq = (
+                 SELECT seq FROM events
+                 WHERE ticket_id = lost.ticket_id AND name IN ('placed', 'placement.moved')
+                 ORDER BY seq DESC LIMIT 1)
+             WHERE lost.name = 'parked' AND json_extract(lost.payload, '$.reason') = 'host_lost'
+               AND lost.seq > placement.seq
+               AND CASE placement.name WHEN 'placed' THEN json_extract(placement.payload, '$.host')
+                   ELSE json_extract(placement.payload, '$.to') END = ?1
+             ORDER BY lost.ticket_id",
+        )?;
+        Ok(stmt
+            .query_map([host], |row| Ok(TicketId(row.get(0)?)))?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Tickets ever moved off this host, except those currently placed on it.
+    pub fn moved_from(&self, host: &str) -> Result<Vec<TicketId>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT moved.ticket_id FROM events AS moved
+             WHERE moved.name = 'placement.moved' AND json_extract(moved.payload, '$.from') = ?1
+             AND NOT EXISTS (
+               SELECT 1 FROM events AS placement
+               WHERE placement.seq = (SELECT seq FROM events
+                   WHERE ticket_id = moved.ticket_id AND name IN ('placed', 'placement.moved')
+                   ORDER BY seq DESC LIMIT 1)
+                 AND CASE placement.name WHEN 'placed' THEN json_extract(placement.payload, '$.host')
+                     ELSE json_extract(placement.payload, '$.to') END = ?1
+                 AND NOT EXISTS (SELECT 1 FROM events AS lost WHERE lost.ticket_id = moved.ticket_id
+                     AND lost.name = 'parked' AND json_extract(lost.payload, '$.reason') = 'host_lost'
+                     AND lost.seq > placement.seq)
+             ) ORDER BY moved.ticket_id",
+        )?;
+        Ok(stmt
+            .query_map([host], |row| Ok(TicketId(row.get(0)?)))?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// Keep each history read from here on, up to
     /// [`PASS_HISTORY_LIMIT_BYTES`], until
     /// [`Store::drop_histories`]. A kept history is never stale: the record is
@@ -138,7 +179,7 @@ impl Store {
     /// and appends nothing, when the holder has no live claim. Every append
     /// the conductor makes goes through here or through a call that says it
     /// writes under the claim.
-    pub fn append_held(
+    pub(crate) fn append_held(
         &self,
         held: Held<'_>,
         name: &str,
@@ -148,7 +189,7 @@ impl Store {
     }
 
     /// [`Store::append_held`] for several events, in one transaction.
-    pub fn append_held_all(
+    pub(crate) fn append_held_all(
         &self,
         held: Held<'_>,
         events: &[(String, Value)],
@@ -164,7 +205,7 @@ impl Store {
     /// [`Store::append_held_all`] with `yardd`'s notice `notice` written in
     /// the same transaction ([`Store::yardd_notice`]): both land or neither
     /// does.
-    pub fn append_held_all_noticing(
+    pub(crate) fn append_held_all_noticing(
         &self,
         held: Held<'_>,
         events: &[(String, Value)],
@@ -184,7 +225,7 @@ impl Store {
     /// and the event to append, or `None` to append nothing. An edit of the
     /// ticket commits wholly before it, and `start` reads the new text, or
     /// wholly after.
-    pub fn append_held_at_start<T>(
+    pub(crate) fn append_held_at_start<T>(
         &self,
         held: Held<'_>,
         start: impl FnOnce(
@@ -208,7 +249,7 @@ impl Store {
     /// either way. An event another connection commits before the transaction
     /// starts is among the events `decide` reads; one it commits after waits
     /// for the write lock and lands after this append.
-    pub fn append_held_if(
+    pub(crate) fn append_held_if(
         &self,
         held: Held<'_>,
         decide: impl FnOnce(&[EventRow]) -> Result<Option<(String, Value)>, StoreError>,
@@ -218,7 +259,7 @@ impl Store {
 
     /// [`Store::append_held_if`], and `then` with the event appended, in
     /// the same transaction.
-    pub fn append_held_if_then(
+    pub(crate) fn append_held_if_then(
         &self,
         held: Held<'_>,
         decide: impl FnOnce(&[EventRow]) -> Result<Option<(String, Value)>, StoreError>,
@@ -237,7 +278,7 @@ impl Store {
     /// reads the record inside it. When `check` refuses, nothing is written
     /// and the call fails with [`StoreError::Refused`]. For a role's write
     /// that depends on the record, made without the claim (`yard adopt`).
-    pub fn append_events_if(
+    pub(crate) fn append_events_if(
         &self,
         ticket: TicketId,
         check: impl FnOnce(&[EventRow]) -> Result<(), String>,
@@ -335,6 +376,24 @@ impl Store {
         Ok((events, bytes))
     }
 
+    /// The payload of a ticket's latest event called `name`.
+    pub fn last_event_named(
+        &self,
+        ticket: TicketId,
+        name: &str,
+    ) -> Result<Option<serde_json::Value>, StoreError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT payload FROM events WHERE ticket_id = ?1 AND name = ?2
+             ORDER BY seq DESC LIMIT 1",
+        )?;
+        let mut rows = statement.query(rusqlite::params![ticket.0, name])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let payload: String = row.get(0)?;
+        Ok(Some(serde_json::from_str(&payload)?))
+    }
+
     /// The last `most` of a ticket's events, oldest first.
     pub fn last_events(&self, ticket: TicketId, most: usize) -> Result<Vec<EventRow>, StoreError> {
         self.ticket(ticket)?;
@@ -365,7 +424,7 @@ impl Store {
 
     /// The `seq` of `ticket`'s latest park, unpark, close or reopening, 0
     /// for none: its place in the build-slot order ends when this changes.
-    pub fn last_stop_change(&self, ticket: TicketId) -> Result<i64, StoreError> {
+    pub(crate) fn last_stop_change(&self, ticket: TicketId) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
             "SELECT COALESCE(MAX(seq), 0) FROM events WHERE ticket_id = ?1
              AND name IN ('parked', ?2, 'close.requested', 'ticket.closed', 'ticket.reopened')",
@@ -379,7 +438,7 @@ impl Store {
     /// `after_merge.worktree_removed` has come since. Read from the partial
     /// index `events_worktrees` alone, never from the events themselves, so
     /// the dispatcher can ask on every tick (t-1748).
-    pub fn tickets_with_worktrees(&self) -> Result<Vec<TicketId>, StoreError> {
+    pub(crate) fn tickets_with_worktrees(&self) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT ticket_id FROM events INDEXED BY events_worktrees
              WHERE name IN ('placed', 'claim.done', 'worktree.rerooted',
@@ -399,6 +458,71 @@ impl Store {
             "SELECT COUNT(*) FROM events WHERE name = 'merge.done' AND at >= ?1",
             [since.0],
             |row| row.get(0),
+        )?)
+    }
+
+    /// Events with one of `names` from `since` on, in record order.
+    pub(crate) fn events_named_since(
+        &self,
+        since: Timestamp,
+        names: &[&str],
+    ) -> Result<Vec<EventRow>, StoreError> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = vec!["?"; names.len()].join(", ");
+        let sql = format!(
+            "SELECT seq, ticket_id, name, payload, at FROM events \
+             WHERE at >= ? AND substr(name, 1) IN ({placeholders}) \
+             AND name = substr(name, 1) ORDER BY seq"
+        );
+        let mut statement = self.conn.prepare(&sql)?;
+        let mut parameters: Vec<&dyn rusqlite::ToSql> = vec![&since.0];
+        parameters.extend(names.iter().map(|name| name as &dyn rusqlite::ToSql));
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(parameters), |row| {
+                let payload: String = row.get(3)?;
+                Ok((
+                    row.get(0)?,
+                    TicketId(row.get(1)?),
+                    row.get(2)?,
+                    payload,
+                    Timestamp(row.get(4)?),
+                ))
+            })?
+            .collect::<Result<Vec<(i64, TicketId, String, String, Timestamp)>, _>>()?;
+        rows.into_iter()
+            .map(|(seq, ticket, name, payload, at)| {
+                Ok(EventRow {
+                    seq,
+                    ticket,
+                    name,
+                    payload: serde_json::from_str(&payload)?,
+                    at,
+                })
+            })
+            .collect()
+    }
+
+    /// The pass currently running for the ticket.
+    pub fn latest_pass(&self, ticket: TicketId) -> Result<RunId, StoreError> {
+        Ok(RunId(self.conn.query_row(
+            "SELECT id FROM runs WHERE ticket_id = ?1 ORDER BY id DESC LIMIT 1",
+            params![ticket.0],
+            |row| row.get(0),
+        )?))
+    }
+
+    /// Whether `before` is the immediately preceding pass of `ticket`.
+    pub fn consecutive_passes(
+        &self,
+        ticket: TicketId,
+        before: RunId,
+        current: RunId,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE id = ?2 AND ticket_id = ?1) AND NOT EXISTS(SELECT 1 FROM runs WHERE ticket_id = ?1 AND id > ?2 AND id < ?3)",
+            params![ticket.0, before.0, current.0], |row| row.get(0),
         )?)
     }
 
@@ -468,6 +592,29 @@ mod tests {
 
     use super::*;
     use crate::store::testing::{store, ticket};
+
+    #[test]
+    fn named_events_keep_record_order_and_exclude_other_names_and_older_rows() {
+        let (store, clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        store.append_event(id, "merge.done", &json!({})).unwrap();
+        clock.advance(Duration::from_millis(1));
+        let first = store.append_event(id, "parked", &json!({})).unwrap();
+        store.append_event(id, "ticket.edited", &json!({})).unwrap();
+        let second = store.append_event(id, "merge.done", &json!({})).unwrap();
+        assert_eq!(
+            store
+                .events_named_since(Timestamp(1_001), &["merge.done", "parked"])
+                .unwrap(),
+            vec![first, second]
+        );
+        assert!(
+            store
+                .events_named_since(Timestamp(0), &[])
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn events_read_back_in_order_for_their_ticket_only() {

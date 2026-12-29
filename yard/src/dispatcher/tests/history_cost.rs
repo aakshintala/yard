@@ -110,11 +110,18 @@ fn session_events(from: usize, to: usize) -> Vec<Value> {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+enum MainRead {
+    Normal,
+    PendingThenFresh,
+    Pending,
+}
+
 /// The work of one whole tick, with the pass it starts, on a store that holds
 /// `history`. The live work is the same whatever the history: one ticket that
 /// waits on its checks, and one whose build is running and has written one
 /// line since the last tick.
-fn tick_work(name: &str, history: History) -> Taken {
+fn tick_work(name: &str, history: History, main_read: MainRead) -> Taken {
     let (config, _dir) = config(&format!("history-{name}"));
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -148,6 +155,13 @@ fn tick_work(name: &str, history: History) -> Taken {
             .append_event(id, "ticket.edited", &json!({"revision": 2}))
             .unwrap();
         store.close_ticket(id).unwrap();
+        store
+            .append_event(
+                id,
+                "after_merge.done",
+                &json!({"unblocked": [], "note_owed": false}),
+            )
+            .unwrap();
     }
     for n in 0..history.events {
         store
@@ -177,6 +191,19 @@ fn tick_work(name: &str, history: History) -> Taken {
     for tick in 1..=4 {
         fake.advance(Duration::from_secs(90_000));
         log(history.session + tick);
+        // Force a pending read before the last tick to reproduce the old
+        // race without relying on when the fake reader thread is scheduled.
+        let pending = tick == 4 && !matches!(main_read, MainRead::Normal);
+        let _pending = if pending {
+            dispatcher.force_pending_main_reads()
+        } else {
+            Vec::new()
+        };
+        // Each daily main read must finish inside this tick's measurement;
+        // otherwise whether it is fresh depends on the reader thread's timing.
+        if !pending || !matches!(main_read, MainRead::Pending) {
+            dispatcher.force_first_main_reads();
+        }
         let operation = count_operation(&mut store);
         let started = dispatcher.tick().unwrap();
         chores_over.send(()).unwrap();
@@ -198,8 +225,21 @@ fn tick_work(name: &str, history: History) -> Taken {
 /// Every case starts from the same small store, measured once.
 fn hold_tick(axis: Axis, name: &str, large: History) {
     static BASE: OnceLock<Taken> = OnceLock::new();
-    let small = BASE.get_or_init(|| tick_work("base", SMALL));
-    hold(TICK, axis, small, &tick_work(name, large));
+    let small = BASE.get_or_init(|| tick_work("base", SMALL, MainRead::Normal));
+    if axis == Axis::SessionEvents {
+        let repeated = tick_work("repeat-base", SMALL, MainRead::PendingThenFresh);
+        assert_eq!(
+            *small, repeated,
+            "a pending fake main read must not change the measured tick"
+        );
+        let stale = tick_work("stale-base", SMALL, MainRead::Pending);
+        // A fresh answer checks the open conditions and their holders; both
+        // SELECTs must be measured, regardless of reader thread timing.
+        assert_eq!(repeated.selects, stale.selects + 2);
+    }
+    let large = tick_work(name, large, MainRead::Normal);
+    eprintln!("{axis:?}: 1x: {small:?}; 10x: {large:?}");
+    hold(TICK, axis, small, &large);
 }
 
 #[test]

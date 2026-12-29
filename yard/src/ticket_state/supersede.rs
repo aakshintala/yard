@@ -8,11 +8,11 @@ use crate::types::{CommitSha, FindingId};
 /// The newest review of one kind, `review` node and head ([`Facts::last_reviews`]):
 /// the head it read and the findings it raised.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LastReview {
-    pub kind: ReviewKind,
-    pub node: String,
-    pub commit: CommitSha,
-    pub findings: Vec<FindingId>,
+pub(crate) struct LastReview {
+    pub(crate) kind: ReviewKind,
+    pub(crate) node: String,
+    pub(crate) commit: CommitSha,
+    pub(crate) findings: Vec<FindingId>,
 }
 
 impl Facts {

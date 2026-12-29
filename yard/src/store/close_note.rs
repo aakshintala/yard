@@ -18,7 +18,7 @@ const CLOSED_WITH_NOTE: &str = "Closed by the owner with a note";
 
 /// What a role is told before the note. It is derived when read
 /// ([`Store::close_line`]), never stored in the owner's post.
-pub const CLOSE_LINE: &str = "The owner closed your question without choosing an option. This is \
+pub(crate) const CLOSE_LINE: &str = "The owner closed your question without choosing an option. This is \
                               not an answer or an approval.";
 
 impl Store {
@@ -27,7 +27,12 @@ impl Store {
     /// Writes no answer and no decision. `NotAQuestion` for another post,
     /// `Settled` for a question already answered, dismissed, withdrawn or
     /// closed, `BlankPost` for a blank note, whatever `files` holds.
-    pub fn close_with_note(&self, id: i64, text: &str, files: &[i64]) -> Result<Post, StoreError> {
+    pub(crate) fn close_with_note(
+        &self,
+        id: i64,
+        text: &str,
+        files: &[i64],
+    ) -> Result<Post, StoreError> {
         if text.trim().is_empty() {
             return Err(StoreError::BlankPost);
         }
@@ -91,7 +96,7 @@ impl Store {
 
     /// [`CLOSE_LINE`] when `post` is the note the owner closed a question
     /// with: the owner's first post in the thread after that resolution.
-    pub fn close_line(&self, post: &Post) -> Result<Option<&'static str>, StoreError> {
+    pub(crate) fn close_line(&self, post: &Post) -> Result<Option<&'static str>, StoreError> {
         let (true, Some(root)) = (
             post.sender == OWNER && post.kind == PostKind::Post,
             post.topic,
@@ -116,7 +121,7 @@ impl Store {
 
     /// Put [`CLOSE_LINE`] before the words of each of `posts` that closed a
     /// question, for `yard read` to print. Nothing stored changes.
-    pub fn mark_close_notes<'a>(
+    pub(crate) fn mark_close_notes<'a>(
         &self,
         posts: impl IntoIterator<Item = &'a mut Post>,
     ) -> Result<(), StoreError> {

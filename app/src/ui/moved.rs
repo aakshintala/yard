@@ -26,13 +26,13 @@ fn host(origin: &str) -> String {
 
 /// The host to offer, when `kept` names another host than `built`, the bundle's console host.
 /// No kept origin (the field opens) or no built-in host (a build not installed) offers nothing.
-pub fn check(kept: Option<&str>, built: Option<&str>) -> Option<String> {
+pub(crate) fn check(kept: Option<&str>, built: Option<&str>) -> Option<String> {
     let (kept, built) = (kept?, built?);
     (host(kept) != built.to_ascii_lowercase()).then(|| built.to_owned())
 }
 
 /// The line the notice says.
-pub fn line(host: &str) -> String {
+pub(crate) fn line(host: &str) -> String {
     format!("The console moved to {host}. Use the new address?")
 }
 
@@ -59,7 +59,7 @@ fn decline(st: &mut State) {
 }
 
 /// The notice, over whatever is drawn.
-pub fn sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
+pub(crate) fn sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
     let Some(host) = &st.moved else {
         return;
     };

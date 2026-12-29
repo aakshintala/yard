@@ -125,7 +125,7 @@ impl Format {
 }
 
 /// Whether the formatting row is shown: as Aa last left it, and shown at first.
-pub fn kept(prefs: &Prefs) -> bool {
+pub(crate) fn kept(prefs: &Prefs) -> bool {
     crate::prefs::get::<bool>(prefs, FORMATTING).unwrap_or(true)
 }
 
@@ -184,14 +184,14 @@ fn send(st: &mut State, to: Target) {
 }
 
 /// The parts the screen builds: the field, Send, and whether it is sending.
-pub struct Parts<'a> {
-    pub to: Target,
-    pub edit: &'a TextEdit,
-    pub field: El,
-    pub send: El,
-    pub sending: bool,
+pub(crate) struct Parts<'a> {
+    pub(crate) to: Target,
+    pub(crate) edit: &'a TextEdit,
+    pub(crate) field: El,
+    pub(crate) send: El,
+    pub(crate) sending: bool,
     /// Whether + is on: not while the box edits a post, whose files stay as they are.
-    pub attach: bool,
+    pub(crate) attach: bool,
 }
 
 /// The tallest the field grows, as a share of the window's height (app.md, The box on the Mac).
@@ -200,7 +200,7 @@ const TALLEST: f32 = 0.4;
 /// The field drawn plain inside the box, its keys read first. The new-thread box reads them in
 /// its own preview (`channel`), after its `@` panel. It grows with its text up to 40% of the
 /// window's height, then scrolls; the caller gives its fewest lines.
-pub fn area(field: TextArea, to: Target, lines: usize, device: &Device) -> TextArea {
+pub(crate) fn area(field: TextArea, to: Target, lines: usize, device: &Device) -> TextArea {
     let mut field = field.plain().auto_grow(lines, 1000);
     // The cap is on the text inside the field's padding of 8 points a side. The window's size
     // is known once it has been drawn.
@@ -227,7 +227,7 @@ fn hairline(k: &Kit) -> El {
 }
 
 /// The box: the formatting row while shown, the field, and the controls row.
-pub fn view(parts: Parts, device: &Device, k: &Kit) -> El {
+pub(crate) fn view(parts: Parts, device: &Device, k: &Kit) -> El {
     let Parts {
         to,
         edit,
@@ -353,7 +353,7 @@ fn mention(st: &mut State, to: Target, tx: &mut Tx) {
 
 /// The box's keys, read before the field's: the formatting shortcuts, Tab, Return, and Backspace
 /// at a list or quote mark.
-pub fn key(st: &mut State, to: Target, ev: &KeyEvent, tx: &mut Tx) -> bool {
+pub(crate) fn key(st: &mut State, to: Target, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if st.device.phone {
         return phone_key(st, to, ev);
     }
@@ -456,7 +456,7 @@ fn phone_key(st: &mut State, to: Target, ev: &KeyEvent) -> bool {
 
 /// A paste into the box on the Mac: a URL over a selection links it, and Markdown copied as
 /// plain text is read into the box's formatting.
-pub fn paste(st: &mut State, to: Target, c: &rune::ClipboardContent) -> bool {
+pub(crate) fn paste(st: &mut State, to: Target, c: &rune::ClipboardContent) -> bool {
     if st.device.phone || c.text().is_empty() {
         return false;
     }
@@ -533,7 +533,7 @@ fn remove(st: &mut State, tx: &mut Tx) {
 /// The link popover (D-938-1), at the selection: Text and Link, Return applies, Escape cancels,
 /// and Remove while it edits a link. Its fields take focus from the box, so the caret's place is
 /// kept while the box has it, and the popover opens there; the field is its anchor before any.
-pub fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
+pub(crate) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     let Some((to, form)) = &st.link else {
         if let Some(at) = ["reply", "compose-text"]
             .into_iter()

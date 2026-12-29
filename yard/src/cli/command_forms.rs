@@ -102,7 +102,13 @@ fn line(root: &clap::Command, (path, named): &Form) -> Result<String, String> {
             words.push(word(arg, None));
         }
     }
-    Ok(format!("- `{}`", words.join(" ")))
+    let command = format!("- `{}`", words.join(" "));
+    let guidance = match *path {
+        "note" => ": text line 2: Read at <12 hex>. or Read at: none.",
+        "commitment add" => ": one-time at: or in: --no-event <why> required",
+        _ => "",
+    };
+    Ok(format!("{command}{guidance}"))
 }
 
 /// One argument as typed. `value` overrides the placeholder; empty leaves it out.
@@ -143,6 +149,30 @@ mod tests {
     }
 
     #[test]
+    fn forms_explain_note_and_timed_reminder_requirements() {
+        let lines = lines().unwrap();
+        let note = lines
+            .iter()
+            .find(|line| line.starts_with("- `note "))
+            .unwrap();
+        assert!(
+            note.contains("Read at <12 hex>.") && note.contains("Read at: none."),
+            "{note}"
+        );
+        let commitment = lines
+            .iter()
+            .find(|line| line.starts_with("- `commitment add "))
+            .unwrap();
+        assert!(
+            commitment.contains("at:")
+                && commitment.contains("in:")
+                && commitment.contains("--no-event")
+                && commitment.contains("required"),
+            "{commitment}"
+        );
+    }
+
+    #[test]
     fn every_form_is_short_has_the_required_flags_and_parses() {
         let lines = lines().unwrap();
         assert_eq!(lines.len(), FORMS.len());
@@ -151,7 +181,9 @@ mod tests {
             // The first of each choice, every optional left out.
             let mut text = line
                 .trim_start_matches("- `")
-                .trim_end_matches('`')
+                .split('`')
+                .next()
+                .unwrap()
                 .to_string();
             while let Some(start) = text.find('[') {
                 let end = start + text[start..].find(']').unwrap();
