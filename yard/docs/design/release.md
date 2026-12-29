@@ -2,7 +2,7 @@
 
 Status: design, 2026-12-25 (t-1995). Nothing here is built. Written against `4d13419f8`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
-Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The unbuilt release design is not planned. The rule that no record is lost when an update is undone remains wanted (t-2055).
+Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The unbuilt release design is not planned. The rule that no record is lost when an unconfirmed update is undone is built (t-2411, t-2412, t-2413).
 
 This page says how a release is numbered, what it must pass before it is published, how an update keeps a person's data, and which guides 1.0 comes with. How the archives are made and fetched is setup.md section 1 and worker.md section 9a. Section 7 lists the tickets.
 
@@ -197,16 +197,14 @@ An install may go from 1.0 straight to 1.3. Every step since 1.0 is still there,
 
 ### Three ways an update could lose data today
 
-**The undo of an update that isn't kept yet.** The helper puts the store's copy back when the new build fails (worker.md section 9a, step 3). Until then the new `yardd` accepts any command that only writes the store, so a post or a `yard job end` sent in those minutes is lost. The time window is reported, but the data is gone.
+**The undo of an update that isn't kept yet.** Built (t-2411, t-2412, t-2413). The helper puts the store's copy back when the new build fails (worker.md section 9a, step 3). Until the deploy is kept, `yardd` refuses every write with `deploying`, before anything is recorded. Store-only commands are no exception; the caller keeps the write and sends it again. Every console write, uploads and sign-in included, gets HTTP 409 with the same refusal.
 
-The change: until the deploy is kept, `yardd` refuses every write with `deploying`, the error it already gives to commands that need more than the store.
+- `yard job end` waits and tries again until the deploy is over, so a job doesn't end without its form. Built (t-2411).
+- The app keeps what was typed, says that Yard is updating, and sends it when `yardd` takes it. Built (t-2412). The console's post-and-answer page was deleted in t-1128; the break-glass pages show a refused press and leave it to the owner to press again (D-2412-1).
+- `yard deploy status` and `stop` still work. So do reads, without their usual seen or delivered marks.
+- The deploy's own records and posts to the chief may be written. The helper's result file already carries them over an undo. Worker `register` and `finished` keep the allowances in worker.md section 9a; no result is collected.
 
-- `yard job end` waits and tries again until the deploy is over, so a job doesn't end without its form. Built (t-2411), ahead of the refusal it waits on.
-- The app keeps what was typed, says that Yard is updating, and sends it when `yardd` takes it. Built (t-2412), ahead of the refusal it waits on. The console's post-and-answer page was deleted in t-1128; the break-glass pages show a refused press and leave it to the owner to press again (D-2412-1).
-- `yard deploy status` and `stop` still work. So do reads.
-- The deploy's own records may be written. The helper's result file already carries them over an undo.
-
-This changes D-1353-1, point 1, which accepts such commands and so accepted a small loss. The later decision, that an update never loses data, does not. Row 3 changes worker.md when it is built; until then D-1353-1 stands. It applies to the team's own install too, since both run the same code. The cost is a few minutes in which posts wait.
+This replaces D-1353-1, point 1, which accepted store-only commands and a small loss. The rule that an update never loses data is now built for this window, for the owner's install too. The cost is a few minutes in which posts wait.
 
 **Going back after the update was kept.** With no change to the store's form, `yard deploy rollback` loses nothing, and stays as it is. With one, it already refuses, and the only way back is to restore the copy, which loses everything since. So the way on is forward: a new release with the fix. Restoring a copy is not part of an update. It needs its own yes, asked as a permanent deletion, that names the time from which records would be lost.
 
@@ -329,7 +327,7 @@ Paths are under `yard/` unless they start with `app/` or `.github/`. "Waits for"
 |---|---|---|---|
 | 1 | A release has a number, notes and proof of its checks: candidates, the tag's rule, `checks.jsonl`, what `--publish` refuses | `deploy/release.sh`, its tests, `deploy/releases/`+, `Cargo.toml`, `harness/Cargo.toml`, `app/Cargo.toml`, `docs/design/setup.md` section 1 | t-1912 |
 | 2 | Tell the person a release is out, and update only at their yes | `src/service/deploy_pick.rs`, `src/service/deploy/start.rs`, `src/service/release_check.rs`+, `src/store/` with a migration, `src/service/authz.rs`, `src/config/load.rs`, `deploy/setup/yard-setup`, the starter charter, `docs/contracts.md`, `docs/design/worker.md` | 1, t-1913, t-1916, t-1917 |
-| 3 | An undone update loses no record: every write is refused until the deploy is kept; `yard job end` and the app send again | `src/service/server.rs`, `src/service/server/`, `src/service/console/writes.rs`, `src/cli/job_end.rs`, `app/src/client/`, `docs/design/worker.md` section 9a | Nothing |
+| 3 | Built (t-2411, t-2412, t-2413). An undone update loses no record: every write is refused until the deploy is kept; `yard job end` and the app send again | `src/service/server.rs`, `src/service/server/`, `src/service/console/writes.rs`, `src/cli/job_end.rs`, `app/src/client/`, `docs/design/worker.md` section 9a | Nothing |
 | 4 | An install that updates from releases gets the new release's service files, helper, helper config and `yard-setup` by one pasted command, and an undo puts the old ones back. t-1913 and t-1934 leave this out | `deploy/setup/yard-setup`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `src/service/deploy/checks.rs`, `deploy/UPDATE.md`, `docs/design/worker.md` section 9a | t-1730, t-1911, t-1912, t-1913; t-1934 for a Mac |
 | 5 | Released data steps and config keys are kept: `released.txt`, its check, the stores made by releases with their script and test, a store from before each released step with a Rust part with the rows expected after it and its test, retired config keys | `src/store/migrations/released.txt`+, `src/store/release_stores.rs`+, `src/store/testdata/releases/`+, `src/store/migration_checks.rs`, `src/config/load.rs`, `scripts/repo-checks.sh`, `eval/second_yardd.py`, `deploy/release.sh`, `.github/workflows/yard.yml` (the tags), `docs/contracts.md` | 1 |
 | 6 | Test an update and its undo on a clean machine, by one command before each release | `deploy/setup/test/` | 1 to 5, t-1920; t-1941 for a Mac |
@@ -400,6 +398,6 @@ To be checked by the row named:
 | `AGENTS.md`, "Owning docs" | A line for this document |
 | contracts.md, Migrations | The squash rule ends at the 1.0 tag |
 | setup.md sections 2, 6 and 7 | The chief asks before `yard deploy start`; what an upgrade leaves out; the full round |
-| worker.md section 9a | Asking first; writes refused until a deploy is kept, marked not built |
+| worker.md section 9a | Asking first remains unbuilt; writes refused until a deploy is kept is built (t-2413) |
 | harness.md, "When a tool updates"; eval.md section 12 | The short check before a release |
 | code-hosts.md, machines.md | The guide and the shared tests for a new adapter |

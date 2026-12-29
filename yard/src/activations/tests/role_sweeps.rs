@@ -94,6 +94,52 @@ pub(super) fn model(h: &Harness, id: i64) -> String {
 }
 
 #[test]
+fn swept_thread_reply_uses_topic_model() {
+    let settings = entry("topic", "model-b-topic") + &entry("post", "model-b-post");
+    let h = shared(&settings, 10);
+    let root = h.post(ROLE, "surveyor", PostKind::Post, None);
+    h.post("surveyor", ROLE, PostKind::Post, Some(root));
+    let [id] = boundary(&h).try_into().unwrap();
+    assert!(
+        model(&h, id).starts_with("model-b-topic"),
+        "{}",
+        model(&h, id)
+    );
+}
+
+#[test]
+fn swept_root_and_reply_use_topic_without_a_post_entry() {
+    for reply in [false, true] {
+        let h = shared(&entry("topic", "model-b-topic"), 10);
+        if reply {
+            let root = h.post(ROLE, "surveyor", PostKind::Post, None);
+            h.post("surveyor", ROLE, PostKind::Post, Some(root));
+        } else {
+            h.post("surveyor", ROLE, PostKind::Post, None);
+        }
+        let [id] = boundary(&h).try_into().unwrap();
+        assert!(
+            model(&h, id).starts_with("model-b-topic"),
+            "reply={reply}: {}",
+            model(&h, id)
+        );
+    }
+}
+
+#[test]
+fn swept_root_uses_topic_not_a_different_post_model() {
+    let settings = entry("topic", "model-b-topic") + &entry("post", "model-b-post");
+    let h = shared(&settings, 10);
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    let [id] = boundary(&h).try_into().unwrap();
+    assert!(
+        model(&h, id).starts_with("model-b-topic"),
+        "{}",
+        model(&h, id)
+    );
+}
+
+#[test]
 fn reminders_events_alerts_stops_and_role_posts_of_one_boundary_share_a_run() {
     let h = shared("wake_on = [\"post:post\"]\n", 10);
     let about = ticket(&h.store, "landed", &[]).id;

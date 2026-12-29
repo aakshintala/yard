@@ -882,14 +882,15 @@ fn a_ticket_placed_at_a_review_it_passed_runs_the_review_again() {
 fn a_ticket_whose_last_node_is_gone_parks_pipeline_changed() {
     let kept = edited("code_review", &[("approved", "merge"), ("findings", "fix")]);
     let mut pipeline = kept.clone();
-    pipeline.nodes.retain(|n| n.name != "behaviour_review");
+    pipeline.nodes.retain(|n| n.name != "publish");
     let pipeline: &'static Pipeline = Pipeline::keep(pipeline);
     let shape = Shape::from(TicketKind::Task).on(pipeline);
     let mut events = up_to_review(&[]);
+    events.push(Event::Pushed { commit: sha("c1") });
     match position(shape, &events, None).position {
         Position::Park(report) => {
             assert_eq!(report.reason, ParkReason::PipelineChanged);
-            assert!(report.seen.contains("behaviour_review"), "{}", report.seen);
+            assert!(report.seen.contains("publish"), "{}", report.seen);
         }
         other => panic!("{other:?}"),
     }
@@ -915,13 +916,13 @@ fn a_ticket_whose_last_node_is_gone_parks_pipeline_changed() {
     // A placement at a node the pipeline lost is gone too.
     events.push(Event::TicketPlaced {
         after_job: None,
-        node: "behaviour_review".to_string(),
+        node: "publish".to_string(),
         by: "flywheel".to_string(),
         decision: "D-1-2".to_string(),
     });
     assert_eq!(
         pipeline.gone(&Facts::fold(&events)).as_deref(),
-        Some("behaviour_review")
+        Some("publish")
     );
 }
 

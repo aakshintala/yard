@@ -9,7 +9,9 @@ use crate::client::Fetch;
 use crate::fixtures::Fake;
 use crate::fixtures::tickets::DETAILS;
 use crate::ui::tickets;
-use crate::ui_tests::{KEPT, MAC, PHONE, compare, has, home_settled, kept, read, rect, runtime, texts, until};
+use crate::ui_tests::{
+    KEPT, MAC, PHONE, compare, has, home_settled, kept, read, rect, runtime, texts, until,
+};
 
 pub(super) fn settled(st: &State) -> bool {
     match st.top() {
@@ -82,7 +84,8 @@ fn sent(fake: &Fake, tail: &str) -> Vec<Value> {
 /// t-38 with the phases console ticket 73's read gives: a closed phase, one holding a failure,
 /// and the current park. Its fixture carries none yet.
 pub(super) fn with_phases(fake: &Fake) {
-    let mut d: Value = serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == "t-38").unwrap().1).unwrap();
+    let mut d: Value =
+        serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == "t-38").unwrap().1).unwrap();
     let at = 1_796_200_000_000_i64;
     let step = |kind: &str, text: &str, out: bool| json!({"at": at, "source": "yard", "kind": kind, "text": text, "stands_out": out});
     d["phases"] = json!([
@@ -100,17 +103,30 @@ pub(super) fn with_phases(fake: &Fake) {
 fn focused_in(rt: &mut Runtime<State>, key: &str) -> bool {
     rt.frame(1.0 / 60.0);
     let [x, y, w, h] = rect(rt, key);
-    crate::ui_tests::on_screen(rt).into_iter().find(|e| e.focused).is_some_and(|e| {
-        let [ex, ey, ew, eh] = e.rect;
-        ex >= x && ey >= y && ex + ew <= x + w && ey + eh <= y + h
-    })
+    crate::ui_tests::on_screen(rt)
+        .into_iter()
+        .find(|e| e.focused)
+        .is_some_and(|e| {
+            let [ex, ey, ew, eh] = e.rect;
+            ex >= x && ey >= y && ex + ew <= x + w && ey + eh <= y + h
+        })
 }
 
 /// The labels of the facts drawn in Details, in order.
 pub(super) fn facts_order(rt: &Runtime<State>) -> Vec<String> {
     let order = [
-        "State", "Pull request", "Changes", "Issue", "Milestone", "Review", "Priority", "Labels", "Filed",
-        "On the shelf", "Waits on", "Holds up",
+        "State",
+        "Pull request",
+        "Changes",
+        "Issue",
+        "Milestone",
+        "Review",
+        "Priority",
+        "Labels",
+        "Filed",
+        "On the shelf",
+        "Waits on",
+        "Holds up",
     ];
     let [x, y, w, h] = rect(rt, "ticket-facts");
     crate::ui_tests::on_screen(rt)
@@ -126,7 +142,8 @@ pub(super) fn facts_order(rt: &Runtime<State>) -> Vec<String> {
 
 /// A fixture's steps, every phase's, folded into one phase named Work.
 fn phased(fake: &Fake, id: &str) -> usize {
-    let mut d: Value = serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == id).unwrap().1).unwrap();
+    let mut d: Value =
+        serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == id).unwrap().1).unwrap();
     let steps: Vec<Value> = d["phases"]
         .as_array()
         .unwrap()
@@ -135,7 +152,11 @@ fn phased(fake: &Fake, id: &str) -> usize {
         .map(|s| json!({"at": s["at"], "source": "yard", "kind": "step", "text": s["text"], "stands_out": false}))
         .collect();
     let n = steps.len();
-    let state = if d["group"] == "flight" { "now" } else { "done" };
+    let state = if d["group"] == "flight" {
+        "now"
+    } else {
+        "done"
+    };
     d["phases"] = json!([{"name": "Work", "state": state, "from": steps.first().map(|s| s["at"].clone()), "steps": steps}]);
     fake.serve(&format!("/api/tickets/{id}"), d.to_string());
     n
@@ -147,7 +168,9 @@ fn every_fixture_draws_what_it_holds_on_its_tabs() {
     for (id, _, _) in DETAILS {
         let fake = Arc::new(Fake::console());
         fake.set_token(KEPT, Some("tok".into()));
-        let d = crate::client::ticket::get(&*fake, KEPT, id).unwrap().expect(id);
+        let d = crate::client::ticket::get(&*fake, KEPT, id)
+            .unwrap()
+            .expect(id);
         let runs = crate::client::ticket::sessions(&*fake, KEPT, id).unwrap();
         let facts: Vec<&str> = [
             ("State", true),
@@ -156,7 +179,10 @@ fn every_fixture_draws_what_it_holds_on_its_tabs() {
             ("Issue", d.issue.is_some() && d.issue_url.is_some()),
             ("Milestone", d.milestone().is_some()),
             ("Review", d.review.is_some()),
-            ("Priority", d.priority_effective.as_deref() == Some("urgent")),
+            (
+                "Priority",
+                d.priority_effective.as_deref() == Some("urgent"),
+            ),
             ("Labels", !d.labels.is_empty()),
             ("Filed", d.filed_at().is_some() || d.filed_by.is_some()),
             ("On the shelf", !d.shelves.is_empty()),
@@ -166,29 +192,60 @@ fn every_fixture_draws_what_it_holds_on_its_tabs() {
         .into_iter()
         .filter_map(|(label, held)| held.then_some(label))
         .collect();
-        let spent = d.spend.as_ref().is_some_and(|s| s.cost_jobs + s.no_cost_jobs.unwrap() > 0);
+        let spent = d
+            .spend
+            .as_ref()
+            .is_some_and(|s| s.cost_jobs + s.no_cost_jobs.unwrap() > 0);
         for size in [PHONE, MAC] {
             let mut rt = opened(&fake, size, id);
-            assert!(shows(&rt, &d.title) && has(&rt, "ticket-status"), "{id}: {:?}", texts(&rt));
-            assert_eq!(has(&rt, "ticket-answer"), Kind::of(&d) == Kind::Parked, "{id}");
+            assert!(
+                shows(&rt, &d.title) && has(&rt, "ticket-status"),
+                "{id}: {:?}",
+                texts(&rt)
+            );
+            assert_eq!(
+                has(&rt, "ticket-answer"),
+                Kind::of(&d) == Kind::Parked,
+                "{id}"
+            );
             assert_eq!(facts_order(&rt), facts, "{id} on {size:?}");
             assert_eq!(has(&rt, "ticket-problem"), d.problem.is_some(), "{id}");
-            assert_eq!(has(&rt, "ticket-after"), d.after.is_some() || d.summary.is_some(), "{id}");
-            assert_eq!(has(&rt, "ticket-done-when"), !d.done_when.is_empty(), "{id}");
+            assert_eq!(
+                has(&rt, "ticket-after"),
+                d.after.is_some() || d.summary.is_some(),
+                "{id}"
+            );
+            assert_eq!(
+                has(&rt, "ticket-done-when"),
+                !d.done_when.is_empty(),
+                "{id}"
+            );
             turn(&mut rt, Tab::Activity);
             for i in 0..d.phases.len() {
                 assert!(has(&rt, &format!("phase-{i}")), "{id}: phase {i}");
             }
             turn(&mut rt, Tab::Decisions);
             for dec in &d.decisions {
-                assert!(has(&rt, &format!("decision-{}", dec.id)), "{id}: {}", dec.id);
+                assert!(
+                    has(&rt, &format!("decision-{}", dec.id)),
+                    "{id}: {}",
+                    dec.id
+                );
             }
             for th in &d.threads {
-                assert!(has(&rt, &format!("ticket-thread-{}", th.topic)), "{id}: {}", th.title);
+                assert!(
+                    has(&rt, &format!("ticket-thread-{}", th.topic)),
+                    "{id}: {}",
+                    th.title
+                );
             }
             turn(&mut rt, Tab::Runs);
             for r in &runs {
-                assert!(has(&rt, &format!("session-{}", r.id)), "{id}: session {}", r.id);
+                assert!(
+                    has(&rt, &format!("session-{}", r.id)),
+                    "{id}: session {}",
+                    r.id
+                );
             }
             assert_eq!(shows(&rt, "No sessions yet."), runs.is_empty(), "{id}");
             assert_eq!(has(&rt, "ticket-spend"), spent, "{id}");
@@ -206,9 +263,14 @@ fn every_fixture_draws_its_phases_when_the_read_has_them() {
             turn(&mut rt, Tab::Activity);
             assert!(has(&rt, "phase-0"), "{id}: {:?}", texts(&rt));
             assert!(shows(&rt, "Work"), "{id}");
-            let held: Value = serde_json::from_str(DETAILS.iter().find(|(t, _, _)| t == id).unwrap().1).unwrap();
+            let held: Value =
+                serde_json::from_str(DETAILS.iter().find(|(t, _, _)| t == id).unwrap().1).unwrap();
             let now = held["group"] == "flight";
-            assert_eq!(has(&rt, "phase-0-steps"), now, "{id}: a phase starts open only when current");
+            assert_eq!(
+                has(&rt, "phase-0-steps"),
+                now,
+                "{id}: a phase starts open only when current"
+            );
             if !now && steps > 0 {
                 click(&mut rt, "phase-0");
                 assert!(has(&rt, "phase-0-steps"), "{id}");
@@ -221,7 +283,11 @@ fn every_fixture_draws_its_phases_when_the_read_has_them() {
                     },
                     _ => String::new(),
                 });
-                assert!(shows(&rt, &first), "{id}: step {first:?} in {:?}", texts(&rt));
+                assert!(
+                    shows(&rt, &first),
+                    "{id}: step {first:?} in {:?}",
+                    texts(&rt)
+                );
             }
         }
     }
@@ -232,13 +298,30 @@ fn the_page_is_one_centred_column_of_at_most_760_points() {
     let fake = Arc::new(Fake::console());
     for (width, column) in [(2000.0, 760.0), (899.0, 760.0), (PHONE.0, PHONE.0)] {
         let rt = opened(&fake, (width, 900.0), "t-38");
-        let (page, title, facts) = (rect(&rt, "ticket"), rect(&rt, "ticket-title"), rect(&rt, "ticket-facts"));
-        let side = if page[2] >= crate::ui::WIDE { 24.0 } else { 16.0 };
+        let (page, title, facts) = (
+            rect(&rt, "ticket"),
+            rect(&rt, "ticket-title"),
+            rect(&rt, "ticket-facts"),
+        );
+        let side = if page[2] >= crate::ui::WIDE {
+            24.0
+        } else {
+            16.0
+        };
         let wide = f32::min(column, page[2]) - 2.0 * side;
-        assert!((facts[2] - wide).abs() < 0.5, "{width}: the facts {facts:?} in {page:?}");
-        assert!((facts[0] - title[0]).abs() < 0.5, "{width}: the head and the content share the column");
+        assert!(
+            (facts[2] - wide).abs() < 0.5,
+            "{width}: the facts {facts:?} in {page:?}"
+        );
+        assert!(
+            (facts[0] - title[0]).abs() < 0.5,
+            "{width}: the head and the content share the column"
+        );
         let (left, right) = (facts[0] - page[0], page[0] + page[2] - facts[0] - facts[2]);
-        assert!((left - right).abs() < 1.0, "{width}: centred, {left} left and {right} right");
+        assert!(
+            (left - right).abs() < 1.0,
+            "{width}: centred, {left} left and {right} right"
+        );
     }
 }
 
@@ -247,12 +330,17 @@ fn a_wrapped_title_has_room_between_its_lines() {
     for size in [PHONE, MAC] {
         let fake = Arc::new(Fake::console());
         served(&fake, "t-44", |d| {
-            d["title"] = json!("Replay a Mac lane's events after a network break, in the order they were made, once each");
+            d["title"] = json!(
+                "Replay a Mac lane's events after a network break, in the order they were made, once each"
+            );
         });
         let rt = opened(&fake, size, "t-44");
         let [_, _, _, h] = rect(&rt, "ticket-title");
         // The title takes two lines or more at both sizes, in 24 point type.
-        assert!(h >= 2.0 * 24.0 * 1.2, "{size:?}: two lines of 24 point title are {h} high");
+        assert!(
+            h >= 2.0 * 24.0 * 1.2,
+            "{size:?}: two lines of 24 point title are {h} high"
+        );
     }
 }
 
@@ -282,12 +370,24 @@ fn the_pages_are_drawn() {
 #[test]
 fn a_parked_ticket_has_unpark_and_answer_and_move_to_a_role_in_more() {
     let fake = Arc::new(Fake::console());
-    let mut detail: Value = serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == "t-38").unwrap().1).unwrap();
+    let mut detail: Value =
+        serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == "t-38").unwrap().1).unwrap();
     detail["park"]["sweep_wait"] = json!({"since": 0, "at": 900_000});
     fake.serve("/api/tickets/t-38", detail.to_string());
     let mut rt = opened(&fake, PHONE, "t-38");
-    assert!(shows(&rt, "Waiting for the sweep at 1 Jan 00:15. Waiting since 1 Jan 00:00."), "{:?}", texts(&rt));
-    assert!(shows(&rt, "Parked for Flywheel: merge conflict in 2 files."), "{:?}", texts(&rt));
+    assert!(
+        shows(
+            &rt,
+            "Waiting for the sweep at 1 Jan 00:15. Waiting since 1 Jan 00:00."
+        ),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(
+        shows(&rt, "Parked for Flywheel: merge conflict in 2 files."),
+        "{:?}",
+        texts(&rt)
+    );
     assert!(has(&rt, "ticket-unpark") && has(&rt, "ticket-answer") && !has(&rt, "ticket-move"));
     crate::ui::icons::assert_glyph(&rt, "ticket-more", "More");
     click(&mut rt, "ticket-more");
@@ -298,7 +398,8 @@ fn a_parked_ticket_has_unpark_and_answer_and_move_to_a_role_in_more() {
 }
 
 #[test]
-fn activity_opens_only_the_phases_that_are_current_or_hold_a_failure_and_expand_all_opens_the_rest() {
+fn activity_opens_only_the_phases_that_are_current_or_hold_a_failure_and_expand_all_opens_the_rest()
+{
     let fake = Arc::new(Fake::console());
     with_phases(&fake);
     let mut rt = opened(&fake, MAC, "t-38");
@@ -317,17 +418,24 @@ fn answer_opens_the_question_else_the_newest_thread_else_the_takers_direct_conve
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, "t-49");
     click(&mut rt, "ticket-answer");
-    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 2)));
+    assert!(read(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if t.id == 2)
+    ));
     // No question: the newest linked thread, its box focused.
     let fake = Arc::new(Fake::console());
-    let mut d: Value = serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == "t-49").unwrap().1).unwrap();
+    let mut d: Value =
+        serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == "t-49").unwrap().1).unwrap();
     d["question"] = Value::Null;
     // A park opens no thread now: this one is a thread an old park opened.
     d["threads"] = json!([{"place": "General", "title": "t-49 stopped in questions", "topic": 1}]);
     fake.serve("/api/tickets/t-49", d.to_string());
     let mut rt = opened(&fake, PHONE, "t-49");
     click(&mut rt, "ticket-answer");
-    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 1)));
+    assert!(read(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if t.id == 1)
+    ));
     assert!(focused_in(&mut rt, "reply"));
     // No thread: the Direct conversation with the park's taker, starting `t-38: `.
     let fake = Arc::new(Fake::console());
@@ -348,13 +456,19 @@ fn unpark_sends_the_note_signed_and_asks_again_over_open_blockers() {
     fake.answer_each(
         "/api/tickets/t-38/unpark",
         &[
-            (409, r#"{"ok":false,"error":"confirm","detail":["t-36 is not merged"]}"#),
+            (
+                409,
+                r#"{"ok":false,"error":"confirm","detail":["t-36 is not merged"]}"#,
+            ),
             (200, r#"{"ok":true,"text":"Unparked t-38"}"#),
         ],
     );
     let mut rt = opened(&fake, PHONE, "t-38");
     click(&mut rt, "ticket-unpark");
-    assert!(has(&rt, "ticket-sheet") && sent(&fake, "/unpark").is_empty(), "nothing goes until Confirm");
+    assert!(
+        has(&rt, "ticket-sheet") && sent(&fake, "/unpark").is_empty(),
+        "nothing goes until Confirm"
+    );
     rt.update(|st, _| {
         if let Screen::TicketSheet(s) = st.top_mut() {
             s.words.text = "the flake is fixed".into();
@@ -366,11 +480,18 @@ fn unpark_sends_the_note_signed_and_asks_again_over_open_blockers() {
     click(&mut rt, "ticket-sheet-confirm");
     assert_eq!(
         sent(&fake, "/api/tickets/t-38/unpark"),
-        [json!({"note": "the flake is fixed"}), json!({"note": "the flake is fixed", "confirm": true})]
+        [
+            json!({"note": "the flake is fixed"}),
+            json!({"note": "the flake is fixed", "confirm": true})
+        ]
     );
     let asked: Value = serde_json::from_str(&fake.challenges()[0]).unwrap();
     assert_eq!(asked["path"], "/api/tickets/t-38/unpark");
-    assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-38"), "the sheet closes");
+    assert_eq!(
+        top_ticket(&mut rt).as_deref(),
+        Some("t-38"),
+        "the sheet closes"
+    );
     assert!(shows(&rt, "Unparked t-38"));
 }
 
@@ -391,7 +512,10 @@ fn move_to_a_role_needs_a_role_and_a_why_then_sends_them_signed() {
         }
     });
     click(&mut rt, "ticket-sheet-confirm");
-    assert_eq!(sent(&fake, "/api/tickets/t-38/park-move"), [json!({"to": "switchyard", "why": "it is a host fault"})]);
+    assert_eq!(
+        sent(&fake, "/api/tickets/t-38/park-move"),
+        [json!({"to": "switchyard", "why": "it is a host fault"})]
+    );
     assert!(!fake.challenges().is_empty(), "the write is signed");
     assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-38"));
 }
@@ -412,10 +536,16 @@ fn the_pr_and_the_changes_and_issue_links_open_in_the_browser() {
     click(&mut rt, "ticket-pr");
     click(&mut rt, "ticket-changes");
     let pr = "https://github.com/example/yard/pull/45";
-    assert_eq!(rt.take_url_requests(), [pr.to_owned(), format!("{pr}/files")]);
+    assert_eq!(
+        rt.take_url_requests(),
+        [pr.to_owned(), format!("{pr}/files")]
+    );
     let mut rt = opened(&fake, MAC, "t-49");
     click(&mut rt, "ticket-issue");
-    assert_eq!(rt.take_url_requests(), ["https://github.com/example/fiber/issues/5290"]);
+    assert_eq!(
+        rt.take_url_requests(),
+        ["https://github.com/example/fiber/issues/5290"]
+    );
 }
 
 #[test]
@@ -488,7 +618,8 @@ fn ink_of(rt: &Runtime<State>, words: &str) -> rune::Color {
 }
 
 pub(super) fn served(fake: &Fake, id: &str, edit: impl FnOnce(&mut Value)) {
-    let mut d: Value = serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == id).unwrap().1).unwrap();
+    let mut d: Value =
+        serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == id).unwrap().1).unwrap();
     edit(&mut d);
     fake.serve(&format!("/api/tickets/{id}"), d.to_string());
 }
@@ -508,9 +639,16 @@ fn waits_on_lists_open_then_closed_and_a_closed_row_is_quiet_and_opens_its_ticke
     let mut rt = opened(&fake, PHONE, "t-51");
     assert!(shows(&rt, "Waits on") && !shows(&rt, "Holds up"));
     assert!(has(&rt, "edge-waits-t-50") && has(&rt, "edge-waits-t-39"));
-    assert!(rect(&rt, "edge-waits-t-50")[1] < rect(&rt, "edge-waits-t-39")[1], "open first");
+    assert!(
+        rect(&rt, "edge-waits-t-50")[1] < rect(&rt, "edge-waits-t-39")[1],
+        "open first"
+    );
     assert!(shows(&rt, "Copy mode") && shows(&rt, "Base-commit check"));
-    assert_ne!(ink_of(&rt, "t-50"), ink_of(&rt, "t-39"), "the closed row is quiet");
+    assert_ne!(
+        ink_of(&rt, "t-50"),
+        ink_of(&rt, "t-39"),
+        "the closed row is quiet"
+    );
     assert_ne!(ink_of(&rt, "Copy mode"), ink_of(&rt, "Base-commit check"));
     click(&mut rt, "edge-waits-t-39");
     assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-39"));
@@ -526,14 +664,24 @@ fn the_taker_is_the_role_the_park_names_else_surveyor() {
     let fake = Arc::new(Fake::console());
     // t-38's park is flywheel's: Answer opens flywheel's Direct, not surveyor's.
     let mut rt = opened(&fake, PHONE, "t-38");
-    assert!(shows(&rt, "Parked for Flywheel: merge conflict in 2 files."), "{:?}", texts(&rt));
+    assert!(
+        shows(&rt, "Parked for Flywheel: merge conflict in 2 files."),
+        "{:?}",
+        texts(&rt)
+    );
     click(&mut rt, "ticket-answer");
-    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if c.place == Place::Role("flywheel".into()))));
+    assert!(read(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Channel(c) if c.place == Place::Role("flywheel".into()))
+    ));
     // A park that names nobody goes to surveyor.
     served(&fake, "t-38", |d| d["park"]["who"] = Value::Null);
     let mut rt = opened(&fake, PHONE, "t-38");
     click(&mut rt, "ticket-answer");
-    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if c.place == Place::Role("surveyor".into()))));
+    assert!(read(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Channel(c) if c.place == Place::Role("surveyor".into()))
+    ));
 }
 
 #[test]
@@ -589,20 +737,29 @@ fn the_milestone_and_each_label_open_tickets_filtered_and_back_returns() {
         // t-44 is running: the list opens on Running.
         reach(&mut rt, "ticket-milestone");
         until(&mut rt, tickets::settled);
-        assert_eq!(listed(&mut rt), Some((tickets::Tab::Running, None, Some(Some("App".into())), true)));
+        assert_eq!(
+            listed(&mut rt),
+            Some((tickets::Tab::Running, None, Some(Some("App".into())), true))
+        );
         assert_eq!(read(&mut rt, |st| st.screens.len()), before + 1);
         click(&mut rt, "back");
         assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-44"));
         reach(&mut rt, "ticket-label-improve");
         until(&mut rt, tickets::settled);
-        assert_eq!(listed(&mut rt), Some((tickets::Tab::Running, Some("improve".into()), None, true)));
+        assert_eq!(
+            listed(&mut rt),
+            Some((tickets::Tab::Running, Some("improve".into()), None, true))
+        );
         assert!(has(&rt, "tickets-row-t-44"));
         click(&mut rt, "back");
         assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-44"));
         assert!(stub_named(&mut rt).is_none());
     }
     // A done ticket's label opens on Done; a ready one's on Open.
-    for (id, label, tab) in [("t-40", "area:panes", tickets::Tab::Done), ("t-58", "area:status", tickets::Tab::Open)] {
+    for (id, label, tab) in [
+        ("t-40", "area:panes", tickets::Tab::Done),
+        ("t-58", "area:status", tickets::Tab::Open),
+    ] {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, MAC, id);
         reach(&mut rt, &format!("ticket-label-{label}"));
@@ -614,7 +771,8 @@ fn the_milestone_and_each_label_open_tickets_filtered_and_back_returns() {
 
 /// t-38 with one step of each kind that stands out.
 pub(super) fn with_standouts(fake: &Fake) {
-    let mut d: Value = serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == "t-38").unwrap().1).unwrap();
+    let mut d: Value =
+        serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == "t-38").unwrap().1).unwrap();
     let at = 1_796_200_000_000_i64;
     d["phases"] = json!([
         {"name": "Review", "state": "done", "from": at, "steps": [
@@ -636,18 +794,37 @@ fn a_failure_links_its_log_a_finding_is_a_card_and_a_role_action_has_the_roles_m
     let mut rt = opened(&fake, MAC, "t-38");
     turn(&mut rt, Tab::Activity);
     assert!(has(&rt, "phase-0-steps"));
-    for words in ["P2", "app/src/ui.rs", "Unused import in the poll", "Open", "P1", "app/src/lib.rs", "A panic on empty", "Resolved: fixed in round 2"] {
+    for words in [
+        "P2",
+        "app/src/ui.rs",
+        "Unused import in the poll",
+        "Open",
+        "P1",
+        "app/src/lib.rs",
+        "A panic on empty",
+        "Resolved: fixed in round 2",
+    ] {
         assert!(shows(&rt, words), "{words}: {:?}", texts(&rt));
     }
     assert!(has(&rt, "step-0-1") && has(&rt, "step-0-2"));
     assert!(shows(&rt, "Flywheel: Keep going") && shows(&rt, "the flake is known"));
     assert!(has(&rt, "step-0-3"));
-    assert!(has(&rt, "mark-flywheel"), "{:?}", crate::ui_tests::on_screen(&rt).into_iter().filter_map(|e| e.key).collect::<Vec<_>>());
+    assert!(
+        has(&rt, "mark-flywheel"),
+        "{:?}",
+        crate::ui_tests::on_screen(&rt)
+            .into_iter()
+            .filter_map(|e| e.key)
+            .collect::<Vec<_>>()
+    );
     let [x, y, w, h] = rect(&rt, "step-0-3");
-    let mark = crate::ui_tests::on_screen(&rt).into_iter().filter(|e| e.key.as_deref() == Some("mark-flywheel")).any(|e| {
-        let [mx, my, mw, mh] = e.rect;
-        mx >= x && my >= y && mx + mw <= x + w && my + mh <= y + h
-    });
+    let mark = crate::ui_tests::on_screen(&rt)
+        .into_iter()
+        .filter(|e| e.key.as_deref() == Some("mark-flywheel"))
+        .any(|e| {
+            let [mx, my, mw, mh] = e.rect;
+            mx >= x && my >= y && mx + mw <= x + w && my + mh <= y + h
+        });
     assert!(mark, "the role's mark sits in its row");
     click(&mut rt, "step-log-0-0");
     assert_eq!(run_shown(&mut rt), Some(12));
@@ -658,12 +835,31 @@ fn pressing_a_run_opens_its_page_which_says_when_it_ended_and_its_events() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, "t-49");
     turn(&mut rt, Tab::Runs);
-    assert!(!texts(&rt).iter().any(|t| t.contains("ended") || t.contains("events")), "{:?}", texts(&rt));
+    assert!(
+        !texts(&rt)
+            .iter()
+            .any(|t| t.contains("ended") || t.contains("events")),
+        "{:?}",
+        texts(&rt)
+    );
     click(&mut rt, "session-12");
     assert_eq!(run_shown(&mut rt), Some(12));
-    until(&mut rt, |st| matches!(st.top(), Screen::Session(s) if !matches!(s.read, crate::ui::session::Read::Loading)));
-    assert!(shows(&rt, "Session 12") && has(&rt, "event-5"), "{:?}", texts(&rt));
-    assert!(texts(&rt).iter().any(|t| t.contains("· ended ") && t.contains("· 6 events")), "{:?}", texts(&rt));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Session(s) if !matches!(s.read, crate::ui::session::Read::Loading)),
+    );
+    assert!(
+        shows(&rt, "Session 12") && has(&rt, "event-5"),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|t| t.contains("· ended ") && t.contains("· 6 events")),
+        "{:?}",
+        texts(&rt)
+    );
     assert!(!shows(&rt, "Not built yet"));
 }
 
@@ -673,14 +869,27 @@ fn a_merged_tickets_done_boxes_say_who_claimed_it_and_which_review_confirmed_it(
     let mut rt = opened(&fake, MAC, "t-39");
     assert!(has(&rt, "done-box-0"));
     rt.frame(1.0 / 60.0);
-    let boxed = crate::ui_tests::on_screen(&rt).into_iter().find(|e| e.key.as_deref() == Some("done-box-0")).unwrap();
-    let said = boxed.description.clone().or(boxed.help.clone()).expect("an accessible description");
-    assert!(said.contains("Claimed by box") && said.contains("a-model") && said.contains("round 1"), "{said}");
+    let boxed = crate::ui_tests::on_screen(&rt)
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("done-box-0"))
+        .unwrap();
+    let said = boxed
+        .description
+        .clone()
+        .or(boxed.help.clone())
+        .expect("an accessible description");
+    assert!(
+        said.contains("Claimed by box") && said.contains("a-model") && said.contains("round 1"),
+        "{said}"
+    );
     assert_eq!(boxed.help.as_deref(), Some(said.as_str()));
     assert!(boxed.focusable, "focus can reach it");
     // A ticket not merged has unticked boxes with no such description.
     let rt = opened(&fake, MAC, "t-41");
-    let open = crate::ui_tests::on_screen(&rt).into_iter().find(|e| e.key.as_deref() == Some("done-box-0")).unwrap();
+    let open = crate::ui_tests::on_screen(&rt)
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("done-box-0"))
+        .unwrap();
     assert!(open.description.is_none() && !open.focusable);
 }
 
@@ -691,7 +900,10 @@ fn an_open_ticket_page_reads_again_on_the_polling_schedule() {
     assert!(shows(&rt, "Running"), "{:?}", texts(&rt));
     served(&fake, "t-44", |d| d["group"] = json!("done"));
     rt.frame(1.0 / 60.0);
-    assert!(shows(&rt, "Running"), "nothing re-reads before the interval");
+    assert!(
+        shows(&rt, "Running"),
+        "nothing re-reads before the interval"
+    );
     rt.frame(home::EVERY + 1.0);
     let start = std::time::Instant::now();
     while !shows(&rt, "Done") {
@@ -704,10 +916,15 @@ fn an_open_ticket_page_reads_again_on_the_polling_schedule() {
 #[test]
 fn the_page_draws_markdown_in_its_problem_not_as_typed() {
     let fake = Arc::new(Fake::console());
-    served(&fake, "t-51", |d| d["problem"] = json!("It is **bold** and `code`."));
+    served(&fake, "t-51", |d| {
+        d["problem"] = json!("It is **bold** and `code`.")
+    });
     let rt = opened(&fake, MAC, "t-51");
     let shown = texts(&rt);
-    assert!(!shown.iter().any(|t| t.contains("**") || t.contains('`')), "markdown drawn as typed: {shown:?}");
+    assert!(
+        !shown.iter().any(|t| t.contains("**") || t.contains('`')),
+        "markdown drawn as typed: {shown:?}"
+    );
 }
 
 /// A ticket whose text uses bold, code, a list, links and a checklist, as tickets are written.
@@ -751,21 +968,37 @@ fn the_pages_markdown_shows_no_marks_as_typed_and_its_references_are_links() {
     shown.extend(texts(&rt));
     turn(&mut rt, Tab::Overview);
     for typed in ["**", "`", "- ", "[ ]", "[x]", "](", "D\\-"] {
-        assert!(!shown.iter().any(|t| t.contains(typed)), "{typed:?} drawn as typed: {shown:?}");
+        assert!(
+            !shown.iter().any(|t| t.contains(typed)),
+            "{typed:?} drawn as typed: {shown:?}"
+        );
     }
     assert!(shown.iter().any(|t| t.contains("D-51-1")), "{shown:?}");
     // The problem's task list draws a checkbox per task: `- [ ]` unchecked, `- [x]` checked.
-    let boxes: Vec<_> = crate::ui_tests::on_screen(&rt).into_iter().filter(|e| e.role == "checkbox").collect();
-    let states: Vec<_> = boxes.iter().map(|e| (e.label.clone().unwrap_or_default(), e.item_selected)).collect();
+    let boxes: Vec<_> = crate::ui_tests::on_screen(&rt)
+        .into_iter()
+        .filter(|e| e.role == "checkbox")
+        .collect();
+    let states: Vec<_> = boxes
+        .iter()
+        .map(|e| (e.label.clone().unwrap_or_default(), e.item_selected))
+        .collect();
     assert_eq!(
         states,
-        [("read the lease".to_owned(), false), ("write the test".to_owned(), true)],
+        [
+            ("read the lease".to_owned(), false),
+            ("write the test".to_owned(), true)
+        ],
         "task boxes: {states:?}"
     );
     // A `t-<n>` in the problem is a link to that ticket's page, as in a post.
     let start = std::time::Instant::now();
     while rt.accessibility_action_by_role("link", "t-38", Action::Click, None) != Ok(true) {
-        assert!(start.elapsed().as_secs() < 10, "no t-38 link: {:?}", texts(&rt));
+        assert!(
+            start.elapsed().as_secs() < 10,
+            "no t-38 link: {:?}",
+            texts(&rt)
+        );
         rt.frame(1.0 / 60.0);
     }
     rt.frame(1.0 / 60.0);
@@ -790,16 +1023,30 @@ fn a_decision_and_a_park_reason_are_markdown_of_their_own_and_done_when_items_dr
     shown.extend(texts(&rt));
     // The id is its own text, so the list in the decision is a list, not a literal "- first".
     assert!(shown.iter().any(|t| t == "D-51-1"), "{shown:?}");
-    assert!(!shown.iter().any(|t| t.contains("- first") || t.contains("D-51-1: ")), "{shown:?}");
-    assert!(shown.iter().any(|t| t.contains("first")) && shown.iter().any(|t| t.contains("second")), "{shown:?}");
+    assert!(
+        !shown
+            .iter()
+            .any(|t| t.contains("- first") || t.contains("D-51-1: ")),
+        "{shown:?}"
+    );
+    assert!(
+        shown.iter().any(|t| t.contains("first")) && shown.iter().any(|t| t.contains("second")),
+        "{shown:?}"
+    );
     // Each Done-when item draws a box, not brackets.
     for i in 0..2 {
-        let b = crate::ui_tests::on_screen(&rt).into_iter().find(|e| e.key.as_deref() == Some(&format!("done-box-{i}"))).unwrap();
+        let b = crate::ui_tests::on_screen(&rt)
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(&format!("done-box-{i}")))
+            .unwrap();
         let named = Some("Not done");
         assert_eq!(b.accessible_name.as_deref(), named, "box {i}");
         assert!(b.text.is_none(), "box {i} is drawn, not typed");
     }
-    assert!(!shown.iter().any(|t| t.contains("[ ]") || t.contains("[x]")), "{shown:?}");
+    assert!(
+        !shown.iter().any(|t| t.contains("[ ]") || t.contains("[x]")),
+        "{shown:?}"
+    );
 }
 
 #[test]
@@ -811,8 +1058,18 @@ fn a_parked_reason_ending_in_a_fence_is_not_joined_to_the_since_words() {
     });
     let rt = opened(&fake, MAC, "t-38");
     let shown = texts(&rt);
-    assert!(shown.iter().any(|t| t.contains("yard wait") && !t.contains("Since")), "{shown:?}");
-    assert!(shown.iter().any(|t| t.starts_with("Since ") && !t.contains("yard wait")), "{shown:?}");
+    assert!(
+        shown
+            .iter()
+            .any(|t| t.contains("yard wait") && !t.contains("Since")),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|t| t.starts_with("Since ") && !t.contains("yard wait")),
+        "{shown:?}"
+    );
 }
 
 /// Types the reason the Stop form sends.
@@ -866,17 +1123,33 @@ fn stop_shows_for_a_running_ticket_and_one_waiting_on_ci_and_not_for_the_rest() 
 #[test]
 fn stop_sends_the_ticket_and_reason_signed_and_a_blank_reason_sends_nothing() {
     let fake = Arc::new(Fake::console());
-    fake.answer_each("/api/actions/stop-lane", &[(200, r#"{"ok":true,"text":"Stopped t-41; it is parked"}"#)]);
+    fake.answer_each(
+        "/api/actions/stop-lane",
+        &[(200, r#"{"ok":true,"text":"Stopped t-41; it is parked"}"#)],
+    );
     let mut rt = opened(&fake, PHONE, "t-41");
     click(&mut rt, "ticket-stop");
-    assert!(has(&rt, "act-why") && has(&rt, "pick-t-41"), "the form opens with the ticket picked");
+    assert!(
+        has(&rt, "act-why") && has(&rt, "pick-t-41"),
+        "the form opens with the ticket picked"
+    );
     click(&mut rt, "act-confirm");
-    assert!(shows(&rt, "Say why you are stopping it"), "{:?}", texts(&rt));
-    assert!(sent(&fake, "/api/actions/stop-lane").is_empty(), "a blank reason sends nothing");
+    assert!(
+        shows(&rt, "Say why you are stopping it"),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(
+        sent(&fake, "/api/actions/stop-lane").is_empty(),
+        "a blank reason sends nothing"
+    );
     reason(&mut rt, "wrong plan");
     click(&mut rt, "act-confirm");
     until(&mut rt, after_stop);
-    assert_eq!(sent(&fake, "/api/actions/stop-lane"), [json!({"ticket": "t-41", "why": "wrong plan"})]);
+    assert_eq!(
+        sent(&fake, "/api/actions/stop-lane"),
+        [json!({"ticket": "t-41", "why": "wrong plan"})]
+    );
     let asked: Value = serde_json::from_str(&fake.challenges()[0]).unwrap();
     assert_eq!(asked["path"], "/api/actions/stop-lane");
 }
@@ -884,9 +1157,13 @@ fn stop_sends_the_ticket_and_reason_signed_and_a_blank_reason_sends_nothing() {
 #[test]
 fn an_accepted_stop_closes_the_form_and_the_head_says_stopping_until_a_read_shows_it_parked() {
     let fake = Arc::new(Fake::console());
-    fake.answer_each("/api/actions/stop-lane", &[(200, r#"{"ok":true,"text":"Stopped t-41; it is parked"}"#)]);
+    fake.answer_each(
+        "/api/actions/stop-lane",
+        &[(200, r#"{"ok":true,"text":"Stopped t-41; it is parked"}"#)],
+    );
     let mut rt = opened(&fake, PHONE, "t-41");
-    let mut parked: Value = serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == "t-41").unwrap().1).unwrap();
+    let mut parked: Value =
+        serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == "t-41").unwrap().1).unwrap();
     parked["group"] = json!("parked");
     fake.hold_next_read("/api/tickets/t-41", parked.to_string());
     click(&mut rt, "ticket-stop");
@@ -895,17 +1172,31 @@ fn an_accepted_stop_closes_the_form_and_the_head_says_stopping_until_a_read_show
     // The page reads the ticket again once the Stop lands (6373): that GET is held until released,
     // so the test waits for it to be asked, and for the form to close, before it looks at the page.
     let watch = Arc::clone(&fake);
-    until(&mut rt, move |st| asked_ticket(&watch, "t-41") == 2 && matches!(st.top(), Screen::Ticket(_)));
-    assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-41"), "the form closes");
-    assert!(shows(&rt, "Stopping…") && has(&rt, "ticket-stop"), "{:?}", texts(&rt));
-    assert!(!has(&rt, "ticket-warning"), "an answer with no warning adds no line");
+    until(&mut rt, move |st| {
+        asked_ticket(&watch, "t-41") == 2 && matches!(st.top(), Screen::Ticket(_))
+    });
+    assert_eq!(
+        top_ticket(&mut rt).as_deref(),
+        Some("t-41"),
+        "the form closes"
+    );
+    assert!(
+        shows(&rt, "Stopping…") && has(&rt, "ticket-stop"),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(
+        !has(&rt, "ticket-warning"),
+        "an answer with no warning adds no line"
+    );
     fake.release_next_read();
     until(&mut rt, parked_read);
     assert!(!shows(&rt, "Stopping…") && !has(&rt, "ticket-stop") && has(&rt, "ticket-unpark"));
 }
 
 #[test]
-fn an_accepted_stop_with_a_warning_shows_it_under_the_head_until_it_is_closed_or_the_ticket_parks() {
+fn an_accepted_stop_with_a_warning_shows_it_under_the_head_until_it_is_closed_or_the_ticket_parks()
+{
     let fake = Arc::new(Fake::console());
     fake.answer_each(
         "/api/actions/stop-lane",
@@ -917,12 +1208,18 @@ fn an_accepted_stop_with_a_warning_shows_it_under_the_head_until_it_is_closed_or
     let (before, gets) = (read(&mut rt, |st| st.ran), asked_ticket(&fake, "t-41"));
     click(&mut rt, "act-confirm");
     until(&mut rt, move |st| st.ran > before && after_stop(st));
-    assert!(asked_ticket(&fake, "t-41") > gets, "the accepted Stop reads the ticket again");
-    assert!(shows(&rt, "the box kept a half-written commit"), "{:?}", texts(&rt));
+    assert!(
+        asked_ticket(&fake, "t-41") > gets,
+        "the accepted Stop reads the ticket again"
+    );
+    assert!(
+        shows(&rt, "the box kept a half-written commit"),
+        "{:?}",
+        texts(&rt)
+    );
     assert!(has(&rt, "ticket-warning") && has(&rt, "ticket-warning-close"));
     click(&mut rt, "ticket-warning-close");
     assert!(!has(&rt, "ticket-warning"), "closing it removes the line");
-
 }
 
 #[test]
@@ -930,7 +1227,10 @@ fn a_warning_goes_when_a_read_shows_the_ticket_parked() {
     let fake = Arc::new(Fake::console());
     fake.answer_each(
         "/api/actions/stop-lane",
-        &[(200, "{\"ok\":true,\"text\":\"Stopped t-41; it is parked\\nagain\"}")],
+        &[(
+            200,
+            "{\"ok\":true,\"text\":\"Stopped t-41; it is parked\\nagain\"}",
+        )],
     );
     let mut rt = opened(&fake, PHONE, "t-41");
     click(&mut rt, "ticket-stop");
@@ -944,25 +1244,42 @@ fn a_warning_goes_when_a_read_shows_the_ticket_parked() {
         tick(st);
     });
     until(&mut rt, parked_read);
-    assert!(!has(&rt, "ticket-warning"), "a read that shows it parked clears the line");
+    assert!(
+        !has(&rt, "ticket-warning"),
+        "a read that shows it parked clears the line"
+    );
 }
 
 #[test]
 fn a_refused_stop_keeps_the_form_and_its_reason_and_reads_the_ticket_again_when_it_closes() {
     let fake = Arc::new(Fake::console());
-    fake.answer_each("/api/actions/stop-lane", &[(409, r#"{"ok":false,"error":"t-41 is not running"}"#)]);
+    fake.answer_each(
+        "/api/actions/stop-lane",
+        &[(409, r#"{"ok":false,"error":"t-41 is not running"}"#)],
+    );
     let mut rt = opened(&fake, PHONE, "t-41");
     click(&mut rt, "ticket-stop");
     reason(&mut rt, "wrong plan");
     click(&mut rt, "act-confirm");
     until(&mut rt, after_stop);
-    assert!(has(&rt, "act-why") && shows(&rt, "Not sent: t-41 is not running"), "{:?}", texts(&rt));
-    assert_eq!(typed(&mut rt), "wrong plan", "the reason stays typed after a refusal");
+    assert!(
+        has(&rt, "act-why") && shows(&rt, "Not sent: t-41 is not running"),
+        "{:?}",
+        texts(&rt)
+    );
+    assert_eq!(
+        typed(&mut rt),
+        "wrong plan",
+        "the reason stays typed after a refusal"
+    );
     served(&fake, "t-41", |d| d["group"] = json!("parked"));
     rt.update(|st, _| crate::ui::back(st));
     until(&mut rt, parked_read);
     assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-41"));
-    assert!(has(&rt, "ticket-unpark") && !has(&rt, "ticket-stop"), "the page read the ticket again");
+    assert!(
+        has(&rt, "ticket-unpark") && !has(&rt, "ticket-stop"),
+        "the page read the ticket again"
+    );
 }
 
 #[test]
@@ -977,7 +1294,11 @@ fn a_stop_on_a_ticket_that_parked_before_the_press_says_so_and_reads_it_again() 
     reason(&mut rt, "wrong plan");
     click(&mut rt, "act-confirm");
     until(&mut rt, after_stop);
-    assert!(shows(&rt, "Not sent: t-41 is already parked"), "{:?}", texts(&rt));
+    assert!(
+        shows(&rt, "Not sent: t-41 is already parked"),
+        "{:?}",
+        texts(&rt)
+    );
     served(&fake, "t-41", |d| d["group"] = json!("parked"));
     rt.update(|st, _| crate::ui::back(st));
     until(&mut rt, parked_read);
@@ -987,7 +1308,10 @@ fn a_stop_on_a_ticket_that_parked_before_the_press_says_so_and_reads_it_again() 
 #[test]
 fn a_stop_the_owner_backs_out_of_still_lands_on_the_page_with_its_warning() {
     let fake = Arc::new(Fake::console());
-    fake.answer_writes(200, r#"{"ok":true,"text":"Stopped t-41; it is parked\nagain"}"#);
+    fake.answer_writes(
+        200,
+        r#"{"ok":true,"text":"Stopped t-41; it is parked\nagain"}"#,
+    );
     let mut rt = opened(&fake, PHONE, "t-41");
     click(&mut rt, "ticket-stop");
     reason(&mut rt, "wrong plan");
@@ -995,12 +1319,25 @@ fn a_stop_the_owner_backs_out_of_still_lands_on_the_page_with_its_warning() {
     crate::ui_tests::click(&mut rt, "act-confirm");
     until(&mut rt, |st| matches!(st.top(), Screen::Act(a) if a.busy));
     rt.update(|st, _| crate::ui::back(st));
-    assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-41"), "Back leaves the page on top");
+    assert_eq!(
+        top_ticket(&mut rt).as_deref(),
+        Some("t-41"),
+        "Back leaves the page on top"
+    );
     fake.release_writes();
-    until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.stopping && t.warning.is_some()));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Ticket(t) if t.stopping && t.warning.is_some()),
+    );
     assert_eq!(sent(&fake, "/api/actions/stop-lane").len(), 1);
-    assert!(has(&rt, "ticket-warning"), "the accepted answer's warning reaches the page");
-    assert!(shows(&rt, "Stopping…"), "the page shows the stop until a read says parked");
+    assert!(
+        has(&rt, "ticket-warning"),
+        "the accepted answer's warning reaches the page"
+    );
+    assert!(
+        shows(&rt, "Stopping…"),
+        "the page shows the stop until a read says parked"
+    );
 }
 
 #[test]
@@ -1012,21 +1349,37 @@ fn a_stop_the_console_does_not_answer_keeps_the_form_and_says_so() {
     fake.fall_silent();
     click(&mut rt, "act-confirm");
     until(&mut rt, after_stop);
-    assert!(has(&rt, "act-why") && shows(&rt, "Not sent: Yard did not answer"), "{:?}", texts(&rt));
-    assert_eq!(typed(&mut rt), "wrong plan", "the reason stays typed after no answer");
+    assert!(
+        has(&rt, "act-why") && shows(&rt, "Not sent: Yard did not answer"),
+        "{:?}",
+        texts(&rt)
+    );
+    assert_eq!(
+        typed(&mut rt),
+        "wrong plan",
+        "the reason stays typed after no answer"
+    );
 }
 
 /// How many reads of ticket `id` the console has been asked for.
 fn asked_ticket(fake: &Fake, id: &str) -> usize {
     let tail = format!("/api/tickets/{id}");
-    fake.asked().iter().filter(|url| url.ends_with(&tail)).count()
+    fake.asked()
+        .iter()
+        .filter(|url| url.ends_with(&tail))
+        .count()
 }
 
 #[test]
 fn a_read_begun_before_an_accepted_stop_does_not_put_back_the_running_ticket() {
     let fake = Arc::new(Fake::console());
     fake.answer_writes(200, r#"{"ok":true,"text":"Stopped t-41; it is parked"}"#);
-    let running = DETAILS.iter().find(|(t, _, _)| *t == "t-41").unwrap().1.to_owned();
+    let running = DETAILS
+        .iter()
+        .find(|(t, _, _)| *t == "t-41")
+        .unwrap()
+        .1
+        .to_owned();
     let mut rt = opened(&fake, PHONE, "t-41");
     served(&fake, "t-41", |d| d["group"] = json!("parked"));
     fake.hold_next_read("/api/tickets/t-41", running);
@@ -1039,12 +1392,23 @@ fn a_read_begun_before_an_accepted_stop_does_not_put_back_the_running_ticket() {
     reason(&mut rt, "wrong plan");
     click(&mut rt, "act-confirm");
     until(&mut rt, parked_read);
-    assert!(has(&rt, "ticket-unpark") && !has(&rt, "ticket-stop"), "{:?}", texts(&rt));
+    assert!(
+        has(&rt, "ticket-unpark") && !has(&rt, "ticket-stop"),
+        "{:?}",
+        texts(&rt)
+    );
     let before = read(&mut rt, |st| st.ran);
     fake.release_next_read();
     until(&mut rt, move |st| st.ran > before);
-    assert!(read(&mut rt, parked_read), "a read begun before the Stop put back the running ticket");
-    assert!(has(&rt, "ticket-unpark") && !has(&rt, "ticket-stop"), "{:?}", texts(&rt));
+    assert!(
+        read(&mut rt, parked_read),
+        "a read begun before the Stop put back the running ticket"
+    );
+    assert!(
+        has(&rt, "ticket-unpark") && !has(&rt, "ticket-stop"),
+        "{:?}",
+        texts(&rt)
+    );
 }
 
 #[test]
@@ -1052,21 +1416,36 @@ fn a_warning_goes_when_another_ticket_is_opened_over_its_page() {
     let fake = Arc::new(Fake::console());
     fake.answer_each(
         "/api/actions/stop-lane",
-        &[(200, "{\"ok\":true,\"text\":\"Stopped t-41; it is parked\\nagain\"}")],
+        &[(
+            200,
+            "{\"ok\":true,\"text\":\"Stopped t-41; it is parked\\nagain\"}",
+        )],
     );
     let mut rt = opened(&fake, PHONE, "t-41");
     click(&mut rt, "ticket-stop");
     reason(&mut rt, "still wrong");
     click(&mut rt, "act-confirm");
-    until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.warning.is_some()));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Ticket(t) if t.warning.is_some()),
+    );
     assert!(has(&rt, "ticket-warning"));
     rt.update(|st, _| crate::ui::ticket::open(st, "t-47".into()));
-    until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-47"));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-47"),
+    );
     until(&mut rt, settled);
     rt.update(|st, _| crate::ui::back(st));
-    until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-41"));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-41"),
+    );
     until(&mut rt, settled);
-    assert!(!has(&rt, "ticket-warning"), "a page another ticket was opened over loses its warning");
+    assert!(
+        !has(&rt, "ticket-warning"),
+        "a page another ticket was opened over loses its warning"
+    );
 }
 
 #[test]
@@ -1080,11 +1459,19 @@ fn a_stop_in_flight_sends_once_and_the_form_is_busy_until_it_lands() {
     crate::ui_tests::click(&mut rt, "act-confirm");
     until(&mut rt, |st| matches!(st.top(), Screen::Act(a) if a.busy));
     rt.frame(1.0 / 60.0);
-    assert_eq!(sent(&fake, "/api/actions/stop-lane").len(), 1, "the first press is in flight");
+    assert_eq!(
+        sent(&fake, "/api/actions/stop-lane").len(),
+        1,
+        "the first press is in flight"
+    );
     assert!(shows(&rt, "Sending"), "{:?}", texts(&rt));
     crate::ui_tests::click(&mut rt, "act-confirm");
     rt.frame(1.0 / 60.0);
-    assert_eq!(sent(&fake, "/api/actions/stop-lane").len(), 1, "a second press while in flight sends nothing");
+    assert_eq!(
+        sent(&fake, "/api/actions/stop-lane").len(),
+        1,
+        "a second press while in flight sends nothing"
+    );
     fake.release_writes();
     until(&mut rt, after_stop);
     assert_eq!(sent(&fake, "/api/actions/stop-lane").len(), 1);

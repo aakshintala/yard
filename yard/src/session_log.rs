@@ -31,8 +31,7 @@ pub(crate) const TOOL_RESULT_MAX_LINES: usize = 20;
 pub(crate) const TOOL_RESULT_MAX_BYTES: usize = 2_000;
 /// The default of `[session_log] keep_days`.
 pub(crate) const KEEP_DAYS: u64 = 90;
-/// A run of a ticket is kept at least this long after the ticket closes.
-pub(crate) const KEEP_AFTER_CLOSE_DAYS: u64 = 30;
+pub(crate) use crate::values::constants::KEEP_AFTER_CLOSE_DAYS;
 
 /// What a supervisor applies to the events it writes: `[session_log]` as
 /// the order carries it.

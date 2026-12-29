@@ -38,6 +38,7 @@ pub(crate) struct YarddSample {
     pub(crate) peak_bytes: Option<u64>,
     /// Percent of one core since the run's sample before; may pass 100.
     pub(crate) cpu_percent: Option<f64>,
+    pub(crate) allocator: Option<crate::memory::Allocator>,
 }
 
 /// One of the two limits and the column it reads.
@@ -72,14 +73,19 @@ impl Store {
         self.joined(|| {
             self.conn.execute(
                 "INSERT INTO yardd_samples
-                     (at, run_started, now_bytes, peak_bytes, cpu_percent)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                     (at, run_started, now_bytes, peak_bytes, cpu_percent, allocator)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     sample.at.0,
                     sample.run_started.0,
                     bytes(sample.now_bytes),
                     bytes(sample.peak_bytes),
                     sample.cpu_percent,
+                    sample
+                        .allocator
+                        .as_ref()
+                        .map(serde_json::to_string)
+                        .transpose()?,
                 ],
             )?;
             self.conn.execute(
@@ -140,7 +146,7 @@ impl Store {
     /// The samples taken at or after `since`, oldest first.
     pub(crate) fn yardd_samples(&self, since: Timestamp) -> Result<Vec<YarddSample>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT at, run_started, now_bytes, peak_bytes, cpu_percent FROM yardd_samples
+            "SELECT at, run_started, now_bytes, peak_bytes, cpu_percent, allocator FROM yardd_samples
              WHERE at >= ?1 ORDER BY at, id",
         )?;
         let samples = statement
@@ -155,6 +161,18 @@ impl Store {
                     now_bytes: bytes(2)?,
                     peak_bytes: bytes(3)?,
                     cpu_percent: row.get(4)?,
+                    allocator: row
+                        .get::<_, Option<String>>(5)?
+                        .map(|text| {
+                            serde_json::from_str(&text).map_err(|error| {
+                                rusqlite::Error::FromSqlConversionFailure(
+                                    5,
+                                    rusqlite::types::Type::Text,
+                                    Box::new(error),
+                                )
+                            })
+                        })
+                        .transpose()?,
                 })
             })?
             .collect::<Result<_, _>>()?;

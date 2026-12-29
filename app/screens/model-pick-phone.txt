@@ -1,0 +1,33 @@
+thread "" 0 0 390 844 bg=#e0e0e0 ink=#202020
+thread-bar "" 0 0 390 48 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 68 14 48 21 bg=#e0e0e0 ink=#202020
+thread-place "#identities" 124 14 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
+thread-more "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
+thread-posts "" 0 48 390 680 bg=#e0e0e0 ink=#202020
+thread-top "" 16 446 358 16 bg=#e0e0e0 ink=#e0e0e0
+- "Wed 2 Dec 2026" 151 474 88 12 bg=#e0e0e0 ink=#606060
+- "Coordinator" 54 502 74 20 bg=#e0e0e0 ink=#202020
+- "11:10" 134 506 24 12 bg=#e0e0e0 ink=#808080
+- "· Sonnet" 163 506 43 12 bg=#e0e0e0 ink=#606060
+- "Reply 1" 54 524 320 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 570 29 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 54 558 74 20 bg=#e0e0e0 ink=#202020
+- "11:10" 134 562 24 12 bg=#e0e0e0 ink=#808080
+- "· Opus" 163 562 34 12 bg=#e0e0e0 ink=#606060
+- "Reply 2" 54 580 320 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 626 29 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 54 615 74 20 bg=#e0e0e0 ink=#202020
+- "11:10" 134 619 24 12 bg=#e0e0e0 ink=#808080
+- "· Opus" 163 619 34 12 bg=#e0e0e0 ink=#606060
+- "Reply 3" 54 637 320 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 682 29 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 54 671 74 20 bg=#e0e0e0 ink=#202020
+- "11:10" 134 675 24 12 bg=#e0e0e0 ink=#808080
+- "Reply 4" 54 693 320 22 bg=#e0e0e0 ink=#202020
+phone-shell "" 16 741 358 96 bg=#e0e0e0 ink=#202020
+reply "" 28 751 334 34 bg=#e0e0e0 ink=#808080
+attach-plus "" 28 788 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
+reply-model "" 205 788 109 44 bg=#e0e0e0 ink=#202020 label="Model: Opus, effort: High"
+- "Opus, High" 217 800 69 20 bg=#e0e0e0 ink=#202020
+send "" 318 788 44 44 bg=#e0e0e0 ink=#808080 label="Send"

@@ -138,7 +138,8 @@ head -n 1 | awk '{{ sub(/"text":"/, "\n"); gsub(/\\n/, "\n"); print }}' > "$prom
 # model told "yardd is not answering" tries again.
 end() {{
   while :; do
-    said=$(printf '%s' "$2" | "$yard" job end "$1" --form - 2>&1); code=$?
+    printf '%s' "$2" | "$yard" job end "$1" --form - > "$marks/end.$YARD_JOB" 2>&1; code=$?
+    said=$(cat "$marks/end.$YARD_JOB")
     printf '%s\n' "$said" >> "$marks/ends.log"
     case "$said" in *"is not answering"*) sleep 1 ;; *) break ;; esac
   done

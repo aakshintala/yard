@@ -67,10 +67,7 @@ fn running_job_repo(
     lane: TicketId,
     job: &str,
 ) -> Result<(String, JobKind), CliError> {
-    let running = store
-        .jobs(lane)?
-        .into_iter()
-        .find(|row| row.key == job && row.state.is_none());
+    let running = store.running_job_named(lane, job)?;
     let Some(running) = running else {
         return Err(CliError::Service(format!(
             "{job} is not a running job of {lane}: a slot is taken for the lane's own job"

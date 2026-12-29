@@ -93,6 +93,14 @@ sudo install -m 644 briefs/*.md /usr/local/share/yard/briefs/
 
 yardd reads the briefs at run time and will not start without all of them.
 
+A repo may have its own briefs, which win file by file for its jobs (`docs/design/repos.md`, "A repo's own briefs"). Yard's repo normally uses the shipped briefs. When selecting a pipeline with no behaviour review, install `deploy/briefs/one-review/review.md` as `review.md` in a repo-specific briefs directory and set `briefs` in Yard's repo table to that directory; it supplies the combined review. For example:
+
+```sh
+sudo install -D -m 644 deploy/briefs/one-review/review.md /usr/local/share/yard/briefs-yard/review.md
+```
+
+Then set `briefs = "/usr/local/share/yard/briefs-yard"` in the `[repos."<owner>/<name>"]` table.
+
 Yard's own repo also names its macOS check, so an app change built on a Linux host is checked on the Mac host before its merge, with no hand step (`docs/design/repos.md`, section 2, `host_checks`). Put this line in the same table; the host must be in `[hosts]` and run a worker. `app/Cargo.toml` holds the Rune pin:
 
 ```toml

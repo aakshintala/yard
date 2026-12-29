@@ -1,5 +1,6 @@
 //! `yard gh-token`, `yard settings` and `yard status`.
 
+mod backup;
 mod gh_record;
 mod github;
 pub(super) use gh_record::gh_record;
@@ -750,6 +751,7 @@ pub(crate) fn status(
         "memory": crate::memory::own().map(|own| json!({
             "now_bytes": own.now_bytes,
             "peak_bytes": own.peak_bytes,
+            "allocator": crate::memory::allocator(),
         })),
         // The newest sample's, percent of one core; null for a run's first.
         "cpu_percent": store.latest_yardd_cpu_percent()?,
@@ -955,6 +957,7 @@ pub(crate) fn status(
     for stop in &dispatch_stops {
         text += &format!("\n{}", stop.line());
     }
+    text += &backup::text(&store, &config.service.backup_push)?;
     let (work_value, work_text) = work_status(config, &store, &parks)?;
     value["work_in_progress"] = work_value;
     text += &work_text;

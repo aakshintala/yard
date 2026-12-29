@@ -4,14 +4,32 @@ use super::*;
 
 #[test]
 fn thread_10_draws_markdown_day_lines_groups_and_ticks_at_390_1200_and_1000() {
-    for (size, name) in [(PHONE, "thread-390"), (WIDE, "thread-1200"), ((1000.0, 800.0), "thread-1000")] {
+    for (size, name) in [
+        (PHONE, "thread-390"),
+        (WIDE, "thread-1200"),
+        ((1000.0, 800.0), "thread-1000"),
+    ] {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, size, 10);
         let words = texts(&rt);
-        assert!(words.contains(&"#identities".to_owned()), "the place: {words:?}");
-        assert!(words.iter().any(|w| w.starts_with("Thu 2 Dec") || w.contains("Dec 2026")), "a day line: {words:?}");
-        assert!(has(&rt, "day-10") && !has(&rt, "day-12"), "one day, one line");
-        assert!(has(&rt, "tick-10") && has(&rt, "tick-13"), "the owner's posts carry ticks");
+        assert!(
+            words.contains(&"#identities".to_owned()),
+            "the place: {words:?}"
+        );
+        assert!(
+            words
+                .iter()
+                .any(|w| w.starts_with("Thu 2 Dec") || w.contains("Dec 2026")),
+            "a day line: {words:?}"
+        );
+        assert!(
+            has(&rt, "day-10") && !has(&rt, "day-12"),
+            "one day, one line"
+        );
+        assert!(
+            has(&rt, "tick-10") && has(&rt, "tick-13"),
+            "the owner's posts carry ticks"
+        );
         assert!(!has(&rt, "tick-12"), "a role's post has none");
         // The table wraps and the code line scrolls inside the post: the post is no wider than
         // the column it sits in.
@@ -39,7 +57,10 @@ fn a_wide_table_wraps_and_a_long_code_line_scrolls_sideways_inside_the_post() {
     // The table's last column wraps inside the column, and the end of the code line is outside
     // it.
     let cell = at(&rt, "Why it matters to the change");
-    assert!(cell[0] + cell[2] <= right, "the table's last column wraps: {cell:?}");
+    assert!(
+        cell[0] + cell[2] <= right,
+        "the table's last column wraps: {cell:?}"
+    );
     let part = "yard decision record";
     // The question card under it is tall: scroll the line into sight first.
     for _ in 0..20 {
@@ -62,8 +83,14 @@ fn a_wide_table_wraps_and_a_long_code_line_scrolls_sideways_inside_the_post() {
         }
     }
     let after = at(&rt, part);
-    assert!(after[0] < before[0] - 100.0, "{part} moved left: {before:?} then {after:?}");
-    assert!(after[0] + after[2] <= right + 0.5, "the end of the line shows: {after:?}");
+    assert!(
+        after[0] < before[0] - 100.0,
+        "{part} moved left: {before:?} then {after:?}"
+    );
+    assert!(
+        after[0] + after[2] <= right + 0.5,
+        "the end of the line shows: {after:?}"
+    );
     // The post, and the thread, did not move with it.
     assert_eq!(rect(&rt, "thread-posts"), column);
 }
@@ -73,7 +100,9 @@ fn a_role_post_is_drawn_in_full() {
     let fake = Arc::new(Fake::console());
     let rt = opened(&fake, PHONE, 10);
     let words = texts(&rt).join("\n");
-    assert!(words.contains("A direct write to the record would be refused by the permission rules."));
+    assert!(
+        words.contains("A direct write to the record would be refused by the permission rules.")
+    );
 }
 
 #[test]
@@ -86,11 +115,17 @@ fn the_newest_hundred_show_and_reaching_the_top_reveals_a_hundred_more_in_place(
     // Up to the top of the window.
     // Up to the top of the window, in one long throw.
     wheel_up(&mut rt, 100_000.0);
-    assert!(has(&rt, "post-51") && !has(&rt, "post-50"), "a hundred more");
+    assert!(
+        has(&rt, "post-51") && !has(&rt, "post-50"),
+        "a hundred more"
+    );
     // The post that was at the top stays on screen.
     let held = rect(&rt, "post-151");
     let view = rect(&rt, "thread-posts");
-    assert!(held[1] >= view[1] - 1.0 && held[1] < view[1] + view[3], "{held:?} in {view:?}");
+    assert!(
+        held[1] >= view[1] - 1.0 && held[1] < view[1] + view[3],
+        "{held:?} in {view:?}"
+    );
     // A refresh keeps the window.
     rt.update(|st, _| refresh(st, 500));
     until(&mut rt, |st| shown(st).is_some_and(|t| !t.reading));
@@ -110,7 +145,10 @@ fn older_posts_are_reached_when_the_newest_hundred_fit_the_view() {
         rt.frame(1.0 / 60.0);
     }
     assert!(has(&rt, "post-130") && has(&rt, "post-31"));
-    assert!(has(&rt, "post-1"), "the view is at the top, so the rest is shown");
+    assert!(
+        has(&rt, "post-1"),
+        "the view is at the top, so the rest is shown"
+    );
 }
 
 #[test]
@@ -118,7 +156,9 @@ fn a_read_that_lands_after_the_thread_was_closed_and_opened_again_changes_nothin
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, 10);
     let stale: client::Thread = serde_json::from_str(&long(3)).unwrap();
-    let old = read(&mut rt, |st| (shown(st).unwrap().uid, shown(st).unwrap().seq));
+    let old = read(&mut rt, |st| {
+        (shown(st).unwrap().uid, shown(st).unwrap().seq)
+    });
     rt.update(move |st, tx| {
         crate::ui::back(st);
         open(st, KEPT.into(), 10, "Again".into());
@@ -126,9 +166,14 @@ fn a_read_that_lands_after_the_thread_was_closed_and_opened_again_changes_nothin
         let written = crate::ui::thread::menu::written(st, 10);
         landed(st, 10, old, Some(stale), written, tx);
         let t = find(st, 10).unwrap();
-        assert!(!matches!(&t.read, Read::Ready(th) if th.id == 500), "stale posts replaced the new screen's");
+        assert!(
+            !matches!(&t.read, Read::Ready(th) if th.id == 500),
+            "stale posts replaced the new screen's"
+        );
     });
-    until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && matches!(t.read, Read::Ready(_))));
+    until(&mut rt, |st| {
+        shown(st).is_some_and(|t| t.idle() && matches!(t.read, Read::Ready(_)))
+    });
     assert!(has(&rt, "post-18"));
 }
 
@@ -148,12 +193,18 @@ fn a_thread_opened_again_while_the_last_slides_out_reads() {
     rt.update(|st, _| {
         crate::ui::back(st);
         open(st, KEPT.into(), 10, "Again".into());
-        let threads = st.screens.iter().filter(|(_, s)| matches!(s, Screen::Thread(_))).count();
+        let threads = st
+            .screens
+            .iter()
+            .filter(|(_, s)| matches!(s, Screen::Thread(_)))
+            .count();
         assert_eq!(threads, 2, "the one sliding out is still held");
     });
     // Within the first few seconds: the schedule's own read comes at five, and is not it.
     let mut frames = 0;
-    while !read(&mut rt, |st| shown(st).is_some_and(|t| matches!(t.read, Read::Ready(_)))) {
+    while !read(&mut rt, |st| {
+        shown(st).is_some_and(|t| matches!(t.read, Read::Ready(_)))
+    }) {
         frames += 1;
         assert!(frames < 200, "the screen opened last never read");
         rt.frame(1.0 / 60.0);
@@ -165,7 +216,12 @@ fn a_thread_opened_again_while_the_last_slides_out_reads() {
 fn an_open_thread_reads_every_five_seconds() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, 10);
-    let reads = |fake: &Fake| fake.asked().iter().filter(|u| u.ends_with("/api/topics/10")).count();
+    let reads = |fake: &Fake| {
+        fake.asked()
+            .iter()
+            .filter(|u| u.ends_with("/api/topics/10"))
+            .count()
+    };
     let before = reads(&fake);
     rt.frame(2.0);
     rt.frame(2.0);
@@ -183,12 +239,28 @@ fn a_covered_thread_makes_no_requests() {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    let reads = |fake: &Fake| fake.asked().iter().filter(|u| u.ends_with("/api/topics/10")).count();
+    let reads = |fake: &Fake| {
+        fake.asked()
+            .iter()
+            .filter(|u| u.ends_with("/api/topics/10"))
+            .count()
+    };
     // A read is counted in `seq` the moment it is asked for, so no wait is needed.
     let seq = |rt: &mut Runtime<State>| {
         let mut n = 0;
         rt.update(|st, _| {
-            n = st.screens.iter().map(|(_, s)| s).filter_map(|s| if let Screen::Thread(t) = s { Some(t.seq) } else { None }).sum::<u64>()
+            n = st
+                .screens
+                .iter()
+                .map(|(_, s)| s)
+                .filter_map(|s| {
+                    if let Screen::Thread(t) = s {
+                        Some(t.seq)
+                    } else {
+                        None
+                    }
+                })
+                .sum::<u64>()
         });
         n
     };
@@ -218,7 +290,12 @@ fn a_thread_covered_with_a_read_out_reads_again_when_it_lands_on_top() {
     let mut rt = opened(&fake, PHONE, 10);
     rt.update(|st, _| {
         crate::ui::push(st, Screen::Stub(crate::ui::stub::Stub::new("Over")));
-        if let Some(Screen::Thread(t)) = st.screens.iter_mut().map(|(_, s)| s).find(|s| matches!(s, Screen::Thread(_))) {
+        if let Some(Screen::Thread(t)) = st
+            .screens
+            .iter_mut()
+            .map(|(_, s)| s)
+            .find(|s| matches!(s, Screen::Thread(_)))
+        {
             t.reading = true;
         }
     });
