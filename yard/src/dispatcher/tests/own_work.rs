@@ -188,6 +188,7 @@ fn host_checks_keep_ordinary_work_off_only_while_queued_or_running() {
         host: "mac".into(),
         paths: Vec::new(),
         command: "true".into(),
+        after: None,
     });
     rig.fill("rh2");
     let plain = rig.ticket(&[]);
@@ -333,6 +334,7 @@ fn persisted_remote_host_check_waits_keep_ordinary_work_off() {
                 host: "mac".into(),
                 paths: Vec::new(),
                 command: "true".into(),
+                after: None,
             });
         rig.fill("rh2");
         let plain = rig.ticket(&[]);
