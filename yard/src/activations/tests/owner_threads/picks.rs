@@ -59,6 +59,38 @@ fn a_pick_changed_mid_run_leaves_that_runs_trouble_and_hand_up_alone() {
 }
 
 #[test]
+fn a_post_sent_mid_run_moves_by_the_runs_starting_pick_and_says_a_changed_one() {
+    for (was, then, runs) in [
+        ("auto", "haiku", SONNET),
+        ("haiku", "auto", HAIKU),
+        ("auto", "auto", SONNET),
+    ] {
+        let mut h = threads();
+        let (root, id) = opened(&h);
+        settle(&h, id);
+        pick(&h, root, was, "auto");
+        h.post(OWNER, ROLE, PostKind::Post, Some(root));
+        let id = started(&h, runs);
+        let question = inner_question(&mut h, id, root);
+        pick(&h, root, then, "auto");
+        let told = |post: PostKind, to: i64| {
+            h.post(OWNER, ROLE, post, Some(to));
+            let [send] = h.store.pending_sends().unwrap().try_into().unwrap();
+            h.store.answer_send(send.id, harness::Sent::Sent).unwrap();
+            crate::sends::as_sent(&h.config.jobs.briefs, &send.text)
+        };
+        let answer = told(PostKind::Answer, question);
+        assert_eq!(moves(&h).is_empty(), was != "auto", "{was} to {then}");
+        let repicked = answer.contains("a following run takes this");
+        assert_eq!(repicked, was != then, "{was} to {then}: {answer}");
+        // The move is not itself a change of the pick.
+        let plain = told(PostKind::Post, root);
+        let repicked = plain.contains("a following run takes this");
+        assert_eq!(repicked, was != then, "{was} to {then}: {plain}");
+    }
+}
+
+#[test]
 fn auto_after_a_normal_run_stays_there_and_before_one_goes_on_from_start() {
     for (first, then) in [("opus", NORMAL), ("haiku", SONNET)] {
         let h = threads();

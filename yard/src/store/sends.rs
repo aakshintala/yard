@@ -606,14 +606,15 @@ impl Store {
                     // For a run on another model, what needs the normal one
                     // is not its to take: one normal-model run follows,
                     // however the send and the run end.
-                    // A thread the owner picked a model for is not moved.
-                    if self.hand_over(activation.id)?.wake_model
-                        && !self.thread_picked(activation.id)?
+                    // A run that started on the owner's pick is not moved.
+                    let moved = self.hand_over(activation.id)?.wake_model
+                        && !self.run_picked(activation.id)?
                         && (self.moves_on_owner_post(activation.id, post)?
-                            || self.post_needs_normal_model(post.id, &activation.role)?)
-                    {
-                        self.conn
-                            .execute("UPDATE sends SET hand_over = 1 WHERE id = ?1", [send])?;
+                            || self.post_needs_normal_model(post.id, &activation.role)?);
+                    // Read before the move below is recorded. A changed
+                    // pick's line is sent in place of the hand-over's.
+                    let repick = self.repicks(activation.id, post)?;
+                    if moved {
                         self.conn.execute(
                             "UPDATE activations SET to_normal = 1 WHERE id = ?1",
                             [activation.id],
@@ -621,7 +622,8 @@ impl Store {
                         self.move_session_to_normal(activation.id)?;
                         // In an owner's thread this is the move.
                         self.record_run_move(activation.id, "required")?;
-                    } else if self.repicks(activation.id, post)? {
+                    }
+                    if repick {
                         self.conn.execute(
                             "UPDATE sends SET hand_over = 1, repick = 1 WHERE id = ?1",
                             [send],
@@ -630,6 +632,9 @@ impl Store {
                             "UPDATE activations SET repick = 1 WHERE id = ?1",
                             [activation.id],
                         )?;
+                    } else if moved {
+                        self.conn
+                            .execute("UPDATE sends SET hand_over = 1 WHERE id = ?1", [send])?;
                     } else {
                         sent.push((send, activation.id, activation.again));
                     }

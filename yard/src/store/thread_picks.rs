@@ -125,15 +125,6 @@ impl Store {
         Ok(self.run_picks(id)?.is_some_and(|picks| picks.picked))
     }
 
-    /// Whether the owner's pick of run `id`'s covered thread now names a
-    /// model, which is what a message sent into the run goes by.
-    pub fn thread_picked(&self, id: i64) -> Result<bool, StoreError> {
-        match (self.run_picks(id)?, self.owner_thread_of(id)?) {
-            (Some(_), Some(root)) => Ok(self.thread_pick(root)?.0 != "auto"),
-            _ => Ok(false),
-        }
-    }
-
     /// Whether `post`, sent to running run `id`, is the owner's message in
     /// its covered thread and the thread's pick is no longer what the run is
     /// on, or an earlier message said so: one run on the pick takes it.
@@ -157,6 +148,12 @@ impl Store {
                 false => picks.auto.clone(),
             })
         };
+        // A run that started on `auto` and is still on it had no model
+        // picked away from it: a move during the run is not a change.
+        if model == "auto" && !picks.picked {
+            let on = |base: &String| row.model == Some(at_effort(base, &effort));
+            return Ok(!on(&picks.auto) && !on(&picks.opus));
+        }
         let base = match model.as_str() {
             "auto" => auto()?,
             "haiku" => picks.haiku.clone().unwrap_or_else(|| picks.opus.clone()),
