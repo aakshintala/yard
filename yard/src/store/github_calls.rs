@@ -302,6 +302,57 @@ mod tests {
     }
 
     #[test]
+    fn usage_counts_exclude_old_calls_and_handouts_and_order_groups() {
+        let (store, clock) = store();
+        let mut old = call("/old", Some(200));
+        old.caller = Some("old".into());
+        old.ticket = Some(TicketId(99));
+        store.record_github_call(&old).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let mut boundary = call("/boundary", Some(304));
+        boundary.caller = Some("beta".into());
+        boundary.ticket = Some(TicketId(2));
+        store.record_github_call(&boundary).unwrap();
+        clock.advance(Duration::from_secs(3600));
+        for (caller, ticket, status) in [
+            ("beta", 2, Some(200)),
+            ("alpha", 1, Some(200)),
+            ("alpha", 1, Some(200)),
+            ("gamma", 3, Some(200)),
+            ("gamma", 3, Some(304)),
+            ("aardvark", 4, Some(200)),
+        ] {
+            let mut request = call("/new", status);
+            request.caller = Some(caller.into());
+            request.ticket = Some(TicketId(ticket));
+            store.record_github_call(&request).unwrap();
+        }
+        let mut handout = call("/token", Some(200));
+        handout.method = "gh-token".into();
+        handout.caller = Some("handout".into());
+        handout.ticket = Some(TicketId(88));
+        store.record_github_call(&handout).unwrap();
+        assert_eq!(
+            serde_json::to_value(store.github_usage_counts(false).unwrap()).unwrap(),
+            serde_json::json!([
+                {"name":"alpha", "charged":2, "unchanged":0, "unanswered":0},
+                {"name":"beta", "charged":1, "unchanged":1, "unanswered":0},
+                {"name":"gamma", "charged":1, "unchanged":1, "unanswered":0},
+                {"name":"aardvark", "charged":1, "unchanged":0, "unanswered":0}
+            ])
+        );
+        assert_eq!(
+            serde_json::to_value(store.github_usage_counts(true).unwrap()).unwrap(),
+            serde_json::json!([
+                {"name":"1", "charged":2, "unchanged":0, "unanswered":0},
+                {"name":"2", "charged":1, "unchanged":1, "unanswered":0},
+                {"name":"3", "charged":1, "unchanged":1, "unanswered":0},
+                {"name":"4", "charged":1, "unchanged":0, "unanswered":0}
+            ])
+        );
+    }
+
+    #[test]
     fn route_counts_are_sql_grouped_ordered_and_only_last_hour_requests() {
         let (store, clock) = store();
         store.record_github_call(&call("/old", Some(200))).unwrap();
