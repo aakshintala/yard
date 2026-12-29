@@ -1,8 +1,8 @@
 //! Prevent a resumed ticket from losing, reordering or double-counting work.
 use super::*;
-use crate::ticket_state::values::Cause;
+use crate::ticket_state::values::{Cause, ReviewKind};
 use crate::ticket_state::{Event, Facts};
-use crate::types::{CommitSha, FindingId, JobId, TicketId};
+use crate::types::{CommitSha, FindingId, JobId, ReviewId, TicketId};
 
 #[test]
 fn point_edits_preserve_order_and_reinsertion_gets_a_new_position() {
@@ -221,6 +221,69 @@ fn growing_finding_members_match_the_full_fold_after_each_prefix() {
     let mut events = Vec::new();
     let mut causes = KeyedMembers::default();
     let mut evidence = KeyedMembers::default();
+    let mut raised = KeyedMembers::default();
+    // Literal expectations are independent of Facts::raise: the reference
+    // fold shares that helper and cannot catch a wrong key on its own.
+    for (index, (kind, node, findings, expected)) in [
+        (
+            ReviewKind::Behaviour,
+            "behaviour_review",
+            vec![1, 2],
+            vec![("behaviour_review", 1), ("behaviour_review", 2)],
+        ),
+        (
+            ReviewKind::Code,
+            "code_review",
+            vec![2, 3],
+            vec![
+                ("behaviour_review", 1),
+                ("behaviour_review", 2),
+                ("code_review", 3),
+            ],
+        ),
+        (
+            ReviewKind::Behaviour,
+            "behaviour_review",
+            vec![1, 4],
+            vec![
+                ("behaviour_review", 1),
+                ("behaviour_review", 2),
+                ("code_review", 3),
+                ("behaviour_review", 4),
+            ],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let findings: Vec<_> = findings.into_iter().map(FindingId).collect();
+        for finding in &findings {
+            insert_once(&mut raised, *finding, node.to_string());
+        }
+        events.push(Event::Reviewed {
+            job: JobId(index as i64 + 1),
+            review: ReviewId(index as i64 + 1),
+            commit: CommitSha("head".into()),
+            findings,
+            kind,
+            causes: Vec::new(),
+            node: Some(node.into()),
+        });
+        let facts = Facts::fold(&events);
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|(node, id)| (node.to_string(), FindingId(id)))
+            .collect();
+        assert_eq!(facts.raised_under, expected, "review prefix {}", index + 1);
+        assert_eq!(
+            raised
+                .ordered()
+                .into_iter()
+                .map(|(id, node)| (node, id))
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
     // Include repeated keys, changing causes and evidence, and a reopen. The
     // independent legacy fold is also checked by Facts::fold at each prefix.
     for round in 0..3 {
@@ -243,6 +306,14 @@ fn growing_finding_members_match_the_full_fold_after_each_prefix() {
             let facts = Facts::fold(&events);
             assert_eq!(causes.ordered(), facts.causes);
             assert_eq!(
+                raised
+                    .ordered()
+                    .into_iter()
+                    .map(|(id, node)| (node, id))
+                    .collect::<Vec<_>>(),
+                facts.raised_under
+            );
+            assert_eq!(
                 evidence.ordered(),
                 facts
                     .evidence
@@ -259,6 +330,14 @@ fn growing_finding_members_match_the_full_fold_after_each_prefix() {
             let facts = Facts::fold(&events);
             assert_eq!(causes.ordered(), facts.causes);
             assert_eq!(
+                raised
+                    .ordered()
+                    .into_iter()
+                    .map(|(id, node)| (node, id))
+                    .collect::<Vec<_>>(),
+                facts.raised_under
+            );
+            assert_eq!(
                 evidence.ordered(),
                 facts
                     .evidence
@@ -271,8 +350,11 @@ fn growing_finding_members_match_the_full_fold_after_each_prefix() {
             events.push(Event::TicketReopened { by: "role".into() });
             causes.clear();
             evidence.clear();
+            raised.clear();
             let facts = Facts::fold(&events);
             assert_eq!(causes.ordered(), facts.causes);
+            assert!(raised.ordered().is_empty());
+            assert!(facts.raised_under.is_empty());
             assert!(evidence.ordered().is_empty());
             assert!(facts.evidence.is_empty());
         }
