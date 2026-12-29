@@ -521,10 +521,44 @@ mod tests {
     #[test]
     fn provider_measures_use_a_fixed_number_of_statements() {
         use crate::ports::job_runner::JobKind;
-        use crate::store::testing::{count_operation, store, ticket};
+        use crate::store::testing::{store, ticket};
         use serde_json::json;
+        use std::ffi::{c_int, c_uint, c_void};
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let (mut store, _) = store();
+        // SQLITE_TRACE_STMT fires on every execution, including reuse of a
+        // prepared statement; the operation counter only counts preparations.
+        unsafe extern "C" fn statement(
+            _: c_uint,
+            context: *mut c_void,
+            _: *mut c_void,
+            _: *mut c_void,
+        ) -> c_int {
+            unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::Relaxed);
+            0
+        }
+        let measure = |store: &Store| {
+            let executions = AtomicUsize::new(0);
+            let db = unsafe { store.conn.handle() };
+            unsafe {
+                assert_eq!(
+                    rusqlite::ffi::sqlite3_trace_v2(
+                        db,
+                        rusqlite::ffi::SQLITE_TRACE_STMT,
+                        Some(statement),
+                        (&executions as *const AtomicUsize).cast_mut().cast(),
+                    ),
+                    rusqlite::ffi::SQLITE_OK
+                );
+            }
+            let result = store.provider_measures(Timestamp(0));
+            unsafe {
+                rusqlite::ffi::sqlite3_trace_v2(db, 0, None, std::ptr::null_mut());
+            }
+            (result.unwrap(), executions.load(Ordering::Relaxed))
+        };
+
+        let (store, _) = store();
         let id = ticket(&store, "picks", &[]).id;
         let run = store.start_run(id, "host").unwrap();
         let seed = |store: &Store, n| {
@@ -540,21 +574,12 @@ mod tests {
             }
         };
         seed(&store, 10);
-        let counter = count_operation(&mut store);
-        assert_eq!(
-            store.provider_measures(Timestamp(0)).unwrap()[0].started,
-            10
-        );
-        let small = counter.taken();
-        drop(counter);
+        let (small_result, small) = measure(&store);
+        assert_eq!(small_result[0].started, 10);
         seed(&store, 90);
-        let counter = count_operation(&mut store);
-        assert_eq!(
-            store.provider_measures(Timestamp(0)).unwrap()[0].started,
-            100
-        );
-        let big = counter.taken();
-        assert_eq!(small.selects, big.selects, "{small:?} vs {big:?}");
+        let (big_result, big) = measure(&store);
+        assert_eq!(big_result[0].started, 100);
+        assert_eq!(small, big, "10 picks: {small}, 100 picks: {big}");
     }
 
     /// Section 5's measures from a store with known picks, fallbacks,
