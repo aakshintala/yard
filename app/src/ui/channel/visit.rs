@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::Tx;
 
-use super::direct::{self, Item};
+use super::{direct, rows};
 use super::{Channel, Place, Read, State, find};
 use crate::client::topics::{self, Row};
 use crate::client::{Fetch, ReadError};
@@ -94,7 +94,7 @@ pub(super) enum Scroll {
 
 /// The thread or message at the top of a list scrolled up from its foot, and where its top is
 /// from the list's.
-fn top(c: &Channel) -> Option<(u64, f32)> {
+pub(super) fn top(c: &Channel) -> Option<(u64, f32)> {
     match c.restore {
         Some(Scroll::At(id, dy)) => return Some((id, dy)),
         Some(Scroll::Foot) => return None,
@@ -105,16 +105,10 @@ fn top(c: &Channel) -> Option<(u64, f32)> {
         return None;
     }
     let [_, view, _, _] = c.view?;
-    direct::merged(&c.rows, &c.messages)
-        .into_iter()
-        .map(|item| match item {
-            Item::Thread(r) => r.id,
-            Item::Message(p) => p.id,
-        })
-        .find_map(|id| {
-            let [_, y, _, h] = *c.rects.get(&id)?;
-            (y + h > view).then_some((id, y - view))
-        })
+    rows::ids(c).filter(|id| c.near.contains(id)).find_map(|id| {
+        let [_, y, _, h] = *c.rects.get(&id)?;
+        (y + h > view).then_some((id, y - view))
+    })
 }
 
 /// The id a reader scrolled up is at.
@@ -195,7 +189,7 @@ pub(super) fn scroll(st: &mut State, tx: &mut Tx) -> bool {
     let Some(c) = find(st) else {
         return false;
     };
-    let Some(view) = c.view.filter(|_| c.laid > 0) else {
+    if c.view.is_none() || c.laid == 0 {
         return false;
     };
     match c.restore {
@@ -206,11 +200,11 @@ pub(super) fn scroll(st: &mut State, tx: &mut Tx) -> bool {
             direct::check(st);
         }
         Some(Scroll::At(id, dy)) => {
-            let (Some([at, _]), Some(&[_, y, _, _])) = (c.reach.get(), c.rects.get(&id)) else {
+            let Some(key) = rows::key(c, id) else {
                 return false;
             };
             c.restore = None;
-            tx.scroll_to_instant("channel-list", 0.0, (at + y - view[1] - dy).max(0.0));
+            tx.scroll_to_anchor(rune::ScrollAnchor::new(key, f64::from(-dy)));
         }
     }
     true

@@ -540,6 +540,9 @@ impl Facts {
                     facts.head = Some(commit.clone());
                 }
                 Event::Built { commit, .. } => {
+                    // A build can write new code even after earlier reviews.
+                    // Unlike a clean merge of main, that code needs review.
+                    facts.clear_reviews();
                     facts.build_refresh_pending = false;
                     facts.answering = None;
                     facts.rerun_unchanged = false;
@@ -799,6 +802,32 @@ impl Facts {
                 // A repair of a repaired merge's check is that merge's one
                 // grant: a failure after it parks as the merge's (D-241-1).
                 Event::CheckRepaired { job, commit, .. } => {
+                    let before = facts.head.clone();
+                    let waiting = facts.fix_unverified;
+                    if let Some(before) = before
+                        && before != *commit
+                        && (waiting || !facts.reviewed_nodes.is_empty())
+                    {
+                        if !waiting {
+                            facts.fix_base = Some(before.clone());
+                            facts.fix_report = None;
+                            facts.fix_findings.clear();
+                            facts.fix_unclaimed.clear();
+                            facts.fix_evidence_notes.clear();
+                            facts.fix_claims.clear();
+                            facts.unquoted.clear();
+                            facts.ci_fix_verify = None;
+                        }
+                        let checks = facts.check_failed.as_ref()
+                            .map(|failure| failure.tests.clone())
+                            .unwrap_or_default();
+                        facts.ci_fix_verify.get_or_insert_with(|| CiFixVerify {
+                            from: before,
+                            alone: !waiting,
+                            fixes: Vec::new(),
+                        }).fixes.push((*job, checks));
+                        facts.fix_unverified = true;
+                    }
                     facts.answering = None;
                     facts.settle_owed();
                     facts.rerun_unchanged = false;
@@ -809,12 +838,7 @@ impl Facts {
                         facts.placed_repaired = true;
                     }
                     facts.check_failed = None;
-                    // A repair after the findings were judged (on a merge
-                    // of main before a rerun) is code no review read, so
-                    // both run again, as after a commit by hand.
-                    if !facts.fix_unverified {
-                        facts.clear_reviews();
-                    }
+                    // Prior readings stand; the scoped verify reads the repair.
                 }
                 Event::WorktreeMoved { commit } => {
                     facts.settle_owed();

@@ -285,16 +285,15 @@ fn a_waiting_ci_fix_keeps_its_base_over_a_repair_and_another_ci_fix() {
         node: None,
     });
     events.push(checked("r1"));
-    assert_eq!(
-        owed(&events),
-        Some((sha("c1"), ci_verify("c1", true, &[4])))
-    );
+    let mut expected = ci_verify("c1", true, &[4]);
+    expected
+        .fixes
+        .push((JobId(5), vec!["widgets::a".to_string()]));
+    assert_eq!(owed(&events), Some((sha("c1"), expected.clone())));
     assert_eq!(at(&events, None), Position::Run(Step::Verify));
     events.extend([ci_failed("r1", false), fixed_ci(6, "f2", 2)]);
-    assert_eq!(
-        owed(&events),
-        Some((sha("c1"), ci_verify("c1", true, &[4, 6])))
-    );
+    expected.fixes.push((JobId(6), vec!["check-1".to_string()]));
+    assert_eq!(owed(&events), Some((sha("c1"), expected)));
 }
 
 fn failed_check(commit: &str) -> Event {

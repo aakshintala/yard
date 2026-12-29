@@ -1212,17 +1212,15 @@ impl Store {
         Ok(ids)
     }
 
-    /// Open, unmerged tickets with a job that actually started, grouped by
-    /// repo. The caller excludes the currently parked tickets.
-    pub(crate) fn work_in_progress(
-        &self,
-        parked: &[super::Park],
-    ) -> Result<BTreeMap<String, usize>, StoreError> {
+    /// Every open ticket with a job that actually started since it was last
+    /// reopened: its id, repo and whether it has merged since.
+    pub(crate) fn job_started(&self) -> Result<Vec<(TicketId, String, bool)>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT t.id, t.repo FROM tickets t
+            "SELECT t.id, t.repo,
+                    EXISTS (SELECT 1 FROM events e WHERE e.ticket_id = t.id AND e.name = 'merge.done'
+                        AND e.seq > COALESCE((SELECT MAX(seq) FROM events WHERE ticket_id = t.id AND name = 'ticket.reopened'), 0))
+             FROM tickets t
              WHERE t.state = 'open'
-               AND NOT EXISTS (SELECT 1 FROM events e WHERE e.ticket_id = t.id AND e.name = 'merge.done'
-                   AND e.seq > COALESCE((SELECT MAX(seq) FROM events WHERE ticket_id = t.id AND name = 'ticket.reopened'), 0))
                AND EXISTS (SELECT 1 FROM runs r JOIN jobs j ON j.run_id = r.id
                    WHERE r.ticket_id = t.id
                      AND COALESCE(r.after_seq, 0) >= COALESCE((SELECT MAX(seq) FROM events WHERE ticket_id = t.id AND name = 'ticket.reopened'), 0)
@@ -1230,12 +1228,20 @@ impl Store {
                           AND (j.log IS NULL OR substr(j.log, 1, length(?1)) != ?1))))",
         )?;
         let rows = statement.query_map(params![super::NOT_STARTED], |row| {
-            Ok((TicketId(row.get(0)?), row.get::<_, String>(1)?))
+            Ok((TicketId(row.get(0)?), row.get(1)?, row.get(2)?))
         })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Open, unmerged tickets with a job that actually started, grouped by
+    /// repo. The caller excludes the currently parked tickets.
+    pub(crate) fn work_in_progress(
+        &self,
+        parked: &[super::Park],
+    ) -> Result<BTreeMap<String, usize>, StoreError> {
         let mut counts = BTreeMap::new();
-        for row in rows {
-            let (id, repo) = row?;
-            if !parked.iter().any(|park| park.ticket == id) {
+        for (id, repo, merged) in self.job_started()? {
+            if !merged && !parked.iter().any(|park| park.ticket == id) {
                 *counts.entry(repo).or_insert(0) += 1;
             }
         }

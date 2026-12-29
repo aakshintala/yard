@@ -16,13 +16,13 @@ use crate::ui::{Screen, State};
 
 /// What the write marks read: posts up to `post`, and unread marks up to `mark`.
 #[derive(Clone, Copy)]
-pub(super) struct Through {
+pub(in crate::ui) struct Through {
     post: u64,
     mark: u64,
 }
 
 /// The newest post any row of the Inbox's read holds, and the newest mark that read saw.
-pub(super) fn through(unread: &[Unread]) -> Option<Through> {
+pub(in crate::ui) fn through(unread: &[Unread]) -> Option<Through> {
     let post = unread.iter().filter_map(|u| u.last_id).max()?;
     let mark = unread.iter().map(|u| u.mark).max().unwrap_or(0);
     Some(Through { post, mark })
@@ -68,6 +68,15 @@ pub(super) fn unread_heading(through: Option<Through>, d: &Dismissing, mac: bool
                 .pb(4.0)
                 .key("inbox-read-all-line")
         }))
+}
+
+pub(in crate::ui) fn recent_control(through: Option<Through>, d: &Dismissing, k: &Kit) -> El {
+    let Some(through) = through else { return el() };
+    col().child(crate::ui::wrapping("Mark all read".into(), k, |b| {
+        b.variant(ButtonVariant::Ghost).disabled(d.writes.reading_all)
+            .on_press(move |st: &mut State| read_all(st, through))
+    }).min_h(44.0).key("recent-mark-all-read"))
+    .children(d.writes.read_all_line.as_ref().map(|line| text(line.clone()).font(k.ty.small).color(k.c.danger.fg).wrap()))
 }
 
 /// Sends the write, unless one is out. It and its answer are `State`'s, as a dismissal's are.
@@ -125,6 +134,7 @@ fn settled(st: &mut State, through: Through, answer: Result<(), WriteError>) {
                     rows.retain(later);
                 }
             }
+            super::super::recent::sync_inbox(st);
             home::refresh(st);
         }
         Err(e) => st.dismissals.read_all_line = Some(e.line()),

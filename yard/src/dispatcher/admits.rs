@@ -271,6 +271,11 @@ pub fn admission(
             }));
         }
     }
+    // The global limit holds a ticket with no job started yet, a claimed one
+    // too (order.md section 3, Work in progress limits new starts).
+    if !closing && let Some(why) = wip::held(store, config, shared, &ticket)? {
+        return Ok(Err(why));
+    }
     // A row that does not parse is an error for the ticket, not a skipped
     // row: the brake must not read a partial record (t-1090).
     let about = Facts::fold(&crate::conductor::event_read::strict(&events)?).ci_fix_note(&[]);
