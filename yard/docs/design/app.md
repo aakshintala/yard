@@ -285,6 +285,24 @@ Untested on a real Linux desktop: opening a file or picture, saving a picture, d
 
 **Today (t-2554).** The web app opens straight on Home with the invented garden-journal showcase in `app/showcase/`, without an address or sign-in screen or a connection to Yard. Its fixed epoch times shift together once at startup so the newest is two minutes before then. Console fixtures are test-only and are not included in the web build. An unavailable read is refused with 501 and "This isn't part of the demo."; writes, uploads and sign-in calls are refused with 501 and "This is a demo, so nothing is sent." Controls remain visible and typed text stays after a refusal. Settings do not persist across reloads. By default, `app/build-web.sh` makes the release bundle with Rune's `jspi` off. CI builds a quick bundle on pull requests; PRs changing the build script, app Cargo manifest or lockfile, or app workflow build the release bundle instead, as do pushes to main. Main also builds a quick bundle to warm its dependency cache. On a push to main, the release bundle that passed `web-test.mjs` is kept 30 days as the workflow artifact `yard-web` (t-2538); pull requests upload nothing. CI opens whichever bundle it selected in headless Chrome, waits for the showcase Home and checks that a console fixture sentence is absent (`app/web-test.mjs`). Release-only faults in other changes can therefore reach main. Safari, Firefox and a real GPU have not run this bundle.
 
+The planned web-only factory timeline, public-figure exporter, exact field
+allowlist, owner approvals and withdrawal rules are in [Showcase](showcase.md).
+The invented day remains the default; that design adds no connection to Yard
+and changes no native app behaviour.
+
+Measured on 2026-12-28 from main at `b618f37c`, in headless Chrome 158 on Linux,
+with no GPU (CPU drawing) and other work running on the machine:
+
+| What | Result |
+|---|---|
+| Download, gzip | 8.56 MB |
+| Start to a drawn Home, local server, 3 runs | 739 to 782 ms |
+| The same at an emulated 20 Mbit/s and 40 ms delay, 1 run | 4.5 s |
+| Memory of the page's process | about 270 MB, against 103 to 127 MB for a blank page |
+
+Not measured: a real GPU, Safari, a real phone, and scrolling a long list.
+These supplied measurements describe that bundle, not the planned timeline.
+
 The rest of this section is the trial. The unchanged app did not build for `wasm32-unknown-unknown`: `getrandom` 0.2 and 0.4 have no browser backend selected, and `aws-lc-sys`, which `ureq` brings in, is C that does not compile there. The app's own code was never reached.
 
 With the stubs below it builds and draws the sample data in headless Chromium 161 and Firefox 162. Both drew with Rune's CPU fallback by default. Chromium also drew with WebGPU on a software adapter (SwiftShader), only with the fallback forced off and flags for a software Vulkan. Firefox offered no adapter. Safari and every real GPU are untried.
