@@ -1230,12 +1230,15 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT t.id, t.repo FROM tickets t
              WHERE t.state = 'open'
-               AND NOT EXISTS (SELECT 1 FROM events e WHERE e.ticket_id = t.id AND e.name = 'merge.done')
+               AND NOT EXISTS (SELECT 1 FROM events e WHERE e.ticket_id = t.id AND e.name = 'merge.done'
+                   AND e.seq > COALESCE((SELECT MAX(seq) FROM events WHERE ticket_id = t.id AND name = 'ticket.reopened'), 0))
                AND EXISTS (SELECT 1 FROM runs r JOIN jobs j ON j.run_id = r.id
-                   WHERE r.ticket_id = t.id AND
-                   (j.handle IS NOT NULL OR (j.state IS NOT NULL AND (j.log IS NULL OR j.log NOT LIKE 'not started: %'))))",
+                   WHERE r.ticket_id = t.id
+                     AND COALESCE(r.after_seq, 0) >= COALESCE((SELECT MAX(seq) FROM events WHERE ticket_id = t.id AND name = 'ticket.reopened'), 0)
+                     AND (j.handle IS NOT NULL OR (j.state IS NOT NULL AND j.reason IS NOT 'not started'
+                          AND (j.log IS NULL OR substr(j.log, 1, length(?1)) != ?1))))",
         )?;
-        let rows = statement.query_map([], |row| {
+        let rows = statement.query_map(params![super::NOT_STARTED], |row| {
             Ok((TicketId(row.get(0)?), row.get::<_, String>(1)?))
         })?;
         let mut counts = BTreeMap::new();

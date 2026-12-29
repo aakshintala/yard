@@ -3,7 +3,7 @@
 use super::*;
 use crate::config::Config;
 use crate::ports::clock::{Clock, fake::FakeClock};
-use crate::ports::job_runner::JobKind;
+use crate::ports::job_runner::{JobKind, JobState, Usage};
 use crate::store::testing::new_ticket;
 use crate::types::Timestamp;
 
@@ -37,14 +37,51 @@ fn status_counts_started_unparked_work_and_reads_the_live_global_limit() {
     let unstarted = create("example/widgets");
     let run = store.start_run(unstarted, "box").unwrap();
     store.new_job(run, unstarted, JobKind::Build).unwrap();
+    let prefix_only = create("example/widgets");
+    let run = store.start_run(prefix_only, "box").unwrap();
+    let job = store.new_job(run, prefix_only, JobKind::Build).unwrap();
+    // Older records can have the prefix without the newer reason marker.
+    store
+        .finish_job_using(
+            job.id,
+            JobState::Failed,
+            "not started: no slot",
+            None,
+            &Usage {
+                failure: Some("other".into()),
+                ..Usage::default()
+            },
+        )
+        .unwrap();
+    let reason_only = create("example/widgets");
+    let run = store.start_run(reason_only, "box").unwrap();
+    let job = store.new_job(run, reason_only, JobKind::Build).unwrap();
+    store
+        .finish_job_using(
+            job.id,
+            JobState::Failed,
+            "runner unavailable",
+            None,
+            &Usage {
+                failure: Some("not started".into()),
+                ..Usage::default()
+            },
+        )
+        .unwrap();
+    let finished = create("example/widgets");
+    let run = store.start_run(finished, "box").unwrap();
+    let job = store.new_job(run, finished, JobKind::Build).unwrap();
+    store
+        .finish_job(job.id, JobState::Succeeded, "completed", None)
+        .unwrap();
     start(a);
     start(b);
     let (value, text) = status(&config, &clock, &shared).unwrap();
     assert_eq!(
         value["work_in_progress"],
-        json!({"total": 2, "limit": null, "repos": {"example/widgets": 1, "example/other": 1}})
+        json!({"total": 3, "limit": null, "repos": {"example/widgets": 2, "example/other": 1}})
     );
-    assert!(text.contains("work in progress: 2, limit unset"));
+    assert!(text.contains("work in progress: 3, limit unset"));
     assert!(
         crate::settings::set(&config, &store, "started_limit", Some("0"), "admin", "test").is_err()
     );
@@ -62,24 +99,39 @@ fn status_counts_started_unparked_work_and_reads_the_live_global_limit() {
         .unwrap();
     assert_eq!(
         status(&config, &clock, &shared).unwrap().0["work_in_progress"]["total"],
-        1
+        2
     );
     store
         .append_event(a, "unparked", &json!({"by":"admin"}))
         .unwrap();
     assert_eq!(
         status(&config, &clock, &shared).unwrap().0["work_in_progress"]["total"],
-        2
+        3
     );
     store.append_event(b, "merge.done", &json!({})).unwrap();
     assert_eq!(
         status(&config, &clock, &shared).unwrap().0["work_in_progress"]["total"],
-        1
+        2
     );
     store.close_ticket(a).unwrap();
     assert_eq!(
         status(&config, &clock, &shared).unwrap().0["work_in_progress"]["total"],
-        0
+        1
+    );
+    store.close_ticket(b).unwrap();
+    assert!(store.reopen_sighted(a, "test", finished).unwrap());
+    assert!(store.reopen_sighted(b, "test", finished).unwrap());
+    assert_eq!(
+        status(&config, &clock, &shared).unwrap().0["work_in_progress"]["total"],
+        1,
+        "old runs do not count after reopening"
+    );
+    start(a);
+    start(b);
+    assert_eq!(
+        status(&config, &clock, &shared).unwrap().0["work_in_progress"]["total"],
+        3,
+        "new runs count even after an earlier merge"
     );
     crate::settings::set(&config, &store, "started_limit", None, "admin", "test").unwrap();
     assert!(status(&config, &clock, &shared).unwrap().0["work_in_progress"]["limit"].is_null());
