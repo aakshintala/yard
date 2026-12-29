@@ -1935,10 +1935,21 @@ fn on_the_mac_a_right_click_on_a_post_offers_forward_and_opens_the_picker() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, WIDE, 90);
     let [x, y, w, h] = rect(&rt, "acts-91");
+    rt.secondary_down(x + w / 2.0, y + h / 2.0 - 9.0);
+    rt.secondary_up(x + w / 2.0, y + h / 2.0 - 9.0);
+    frames(&mut rt, 2);
+    assert!(has(&rt, "menu-forward"), "no Forward: {:?}", keys(&rt));
+    let drawing = crate::ui_tests::drawing(&mut rt);
+    let working = drawing
+        .lines()
+        .find(|line| line.starts_with("thread-working "))
+        .unwrap();
+    assert!(working.ends_with("ink=#606060"), "{working}");
+    press(&mut rt, Key::Escape);
+    frames(&mut rt, 2);
     rt.secondary_down(x + w / 2.0, y + h / 2.0);
     rt.secondary_up(x + w / 2.0, y + h / 2.0);
     frames(&mut rt, 2);
-    assert!(has(&rt, "menu-forward"), "no Forward: {:?}", keys(&rt));
     crate::ui_tests::compare(&mut rt, "mac-post-menu");
     crate::ui_tests::tap(&mut rt, "menu-forward");
     frames(&mut rt, 2);
