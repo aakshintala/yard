@@ -177,7 +177,7 @@ impl Conductor<'_> {
                                 worktree,
                                 main,
                                 paths,
-                                Vec::new(),
+                                (Vec::new(), Vec::new()),
                             )?;
                             return Ok(());
                         }
@@ -225,6 +225,134 @@ impl Conductor<'_> {
             .job_producer(job)?
             .or_else(|| self.job_node(ticket, facts, step, Brief::Build));
         Ok(self.append(ticket.id, &Event::Built { job, commit, node })?)
+    }
+
+    /// Recover a clean, saved multi-merge repair rejected by the old validator
+    /// before a role's placement at check. Never replace work made since it.
+    pub(super) fn recover_placed_merge(
+        &self,
+        ticket: TicketId,
+        facts: &Facts,
+        worktree: &Worktree,
+        head: &CommitSha,
+    ) -> Result<bool, ConductorError> {
+        if facts.placed.as_deref() != Some("check")
+            || facts.merge_repair.is_some()
+            || self.git.changed(worktree)?
+        {
+            return Ok(false);
+        }
+        let events = self.store.events(ticket)?;
+        let Some(placement) = events
+            .iter()
+            .rposition(|event| event.name == "ticket.placed")
+        else {
+            return Ok(false);
+        };
+        let jobs = self.store.jobs(ticket)?;
+        let after = facts.placed_after.unwrap_or_else(|| {
+            jobs.iter()
+                .filter(|job| job.started_at <= events[placement].at)
+                .map(|job| job.id)
+                .max()
+                .unwrap_or(JobId(0))
+        });
+        if jobs.iter().any(|job| job.id > after) {
+            return Ok(false);
+        }
+        let Some(job) = jobs.iter().rev().find(|job| job.id <= after) else {
+            return Ok(false);
+        };
+        if job.kind != JobKind::Fix || job.state != Some(JobState::Succeeded) {
+            return Ok(false);
+        }
+        let Some(park) = events[..placement]
+            .iter()
+            .rposition(|event| event.name == "parked")
+        else {
+            return Ok(false);
+        };
+        let report = &events[park].payload;
+        if report["reason"] != "merge_conflict"
+            || !report["seen"]
+                .as_str()
+                .is_some_and(|seen| seen.contains("the repair made no merge commit"))
+            || events[park + 1..placement]
+                .iter()
+                .any(|event| event.name != "unparked")
+        {
+            return Ok(false);
+        }
+        let Some(start) = events[..park]
+            .iter()
+            .rev()
+            .find(|event| event.name == "merge.repair_started")
+        else {
+            return Ok(false);
+        };
+        let Some(main) = start.payload["main"].as_str() else {
+            return Ok(false);
+        };
+        let Some(saved) = events[..park]
+            .iter()
+            .rev()
+            .find(|event| event.name == WIP_SAVED && event.payload["after_job"] == job.id.0)
+            .and_then(|event| event.payload["commit"].as_str())
+        else {
+            return Ok(false);
+        };
+        let saved = CommitSha(saved.to_string());
+        let main = CommitSha(main.to_string());
+        let Some((merge, _, true)) = self.repair_lineage(worktree, head, &main, &saved)? else {
+            return Ok(false);
+        };
+        let current = self.git.current_head(worktree)?;
+        if current != *head && current != saved {
+            return Ok(false);
+        }
+        let first = self.merge_resolved(worktree, &merge)?;
+        let (conflicted, differs, added, dropped) = match first {
+            Some(Event::MergeResolved {
+                conflicted,
+                differs,
+                added,
+                dropped,
+                ..
+            }) => (conflicted, differs, added, dropped),
+            _ => (Vec::new(), Vec::new(), 0, 0),
+        };
+        let resolved = Event::MergeResolved {
+            commit: saved.clone(),
+            conflicted,
+            differs,
+            added,
+            dropped,
+            full: Some(super::super::measure::Full::MultipleMerges),
+            skipped: None,
+            merge_commit: Some(merge.clone()),
+            follow_ups: self.git.follow_up(worktree, &merge, &saved)?.commits,
+        };
+        let files: Vec<String> = start.payload["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|file| file.as_str().map(str::to_owned))
+            .collect();
+        self.git.reset_keep(worktree, &saved)?;
+        if !self.git.conflict_markers(worktree, &files)?.is_empty() {
+            self.git.reset_keep(worktree, head)?;
+            return Ok(false);
+        }
+        // A moved head invalidates earlier reviews. Full reviews cover every
+        // repair resolution, including merges the old park could not record.
+        self.append_merge_resolved(
+            ticket,
+            Event::WorktreeMoved { commit: saved },
+            Some(resolved),
+            Vec::new(),
+            None,
+        )?;
+        Ok(true)
     }
 
     /// Take dirty work only once, before any job after a check placement.
@@ -942,7 +1070,14 @@ impl Conductor<'_> {
                 return Ok(());
             }
             MergeMain::Conflict { main, paths } => {
-                self.start_merge_repair(ticket.id, step, worktree, main, paths, Vec::new())?;
+                self.start_merge_repair(
+                    ticket.id,
+                    step,
+                    worktree,
+                    main,
+                    paths,
+                    (Vec::new(), Vec::new()),
+                )?;
                 return Ok(());
             }
             // The ruling's merge of main found main already in the
@@ -1550,6 +1685,13 @@ impl Conductor<'_> {
             group_check::section(failure, check_only.is_some(), ticket.fixes_main)
         }) {
             Some(section) => format!("{brief}\n\n{section}"),
+            None => brief,
+        };
+        let brief = match failed_check {
+            Some(failure) => match self.host_failure_note(ticket.id, failure)? {
+                Some(note) => format!("{brief}\n\n{note}"),
+                None => brief,
+            },
             None => brief,
         };
         let round = facts.fixes + 1;

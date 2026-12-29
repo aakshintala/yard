@@ -1488,6 +1488,45 @@ fn a_rerooted_merge_repair_with_no_conflict_left_ends_without_a_job() {
     }
 }
 
+/// A local check's failure survives every result of repeating the merge in a
+/// newly created worktree, so a later repeat does not waste another check.
+#[test]
+fn a_rerooted_local_check_merge_keeps_its_failures() {
+    for merge in [
+        MergeMain::Conflict {
+            main: sha("main1"),
+            paths: vec!["src/widget.rs".into()],
+        },
+        MergeMain::Merged(sha("main1")),
+        MergeMain::UpToDate,
+    ] {
+        let world = World::new();
+        let ticket = stop_merge_repair_for(&world, true);
+        reroot(&world, ticket, "c1");
+        world.git.set_merge_main(merge.clone());
+        let report = world.run(ticket);
+        assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+        let events = world.store.events(ticket).unwrap();
+        let name = if matches!(merge, MergeMain::Conflict { .. }) {
+            "merge.repair_started"
+        } else {
+            "wait_ci.merged_main_before_rerun"
+        };
+        let event = events
+            .iter()
+            .rev()
+            .find(|event| event.name == name)
+            .unwrap();
+        assert_eq!(
+            event.payload["check_failed"],
+            serde_json::json!(["scan:hermetic"])
+        );
+        if name == "merge.repair_started" {
+            assert_eq!(events.iter().filter(|event| event.name == name).count(), 2);
+        }
+    }
+}
+
 /// The next pass finds the worktree gone and gets one at `commit`.
 fn reroot(world: &World, ticket: TicketId, commit: &str) {
     let mut worktree = world.git.worktree(REPO, ticket).unwrap();
@@ -1527,13 +1566,33 @@ fn stopped_merge_repair(node: Option<&str>, rerooted: Option<&str>) {
 
 /// A ticket whose merge repair was stopped by a role and that is unparked.
 fn stop_merge_repair(world: &World) -> TicketId {
-    let ticket = ci_failed_after_main_moved(world);
-    conflict_against(world, 1);
+    stop_merge_repair_for(world, false)
+}
+
+fn stop_merge_repair_for(world: &World, local: bool) -> TicketId {
+    let ticket = if local {
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        world.jobs.script_text(
+            JobKind::Check,
+            JobState::Failed,
+            local_failure(&["scan:hermetic"], &[]),
+            "repo-checks.sh: failed: scan:hermetic\n",
+        );
+        ticket
+    } else {
+        ci_failed_after_main_moved(world)
+    };
+    if !local {
+        conflict_against(world, 1);
+    }
     world
         .jobs
         .script(JobKind::Fix, JobState::Failed, JobOutput::None);
     let repairing = std::cell::Cell::new(false);
     let started = |kind| {
+        if local && kind == JobKind::Check {
+            conflict_against(world, 1);
+        }
         repairing.set(kind == JobKind::Fix);
         Ok(())
     };

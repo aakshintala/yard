@@ -264,6 +264,9 @@ pub struct Repo {
     /// hold alone: main is still red by `main_checks`, alerts, orders its
     /// fix first and lets a head that fails only main's checks wait
     /// `main_red`. Default `true`.
+    /// Optional cap on open ticket PRs before new tickets stop starting.
+    #[serde(default, deserialize_with = "open_pr_limit")]
+    pub(crate) open_pr_limit: Option<u32>,
     #[serde(default = "default_red_main_holds_merges")]
     pub red_main_holds_merges: bool,
     /// What a check that failed and passed its rerun counts as (repos.md
@@ -462,6 +465,15 @@ impl Repo {
             after_secs: self.fix_cancel_after_secs,
             max_fraction: self.fix_cancel_max_fraction,
         }
+    }
+}
+
+fn open_pr_limit<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<u32>, D::Error> {
+    use serde::Deserialize;
+    use serde::de::Error;
+    match Option::<u32>::deserialize(de)? {
+        Some(0) => Err(D::Error::custom("open_pr_limit must be at least 1")),
+        value => Ok(value),
     }
 }
 

@@ -14,7 +14,8 @@ use crate::store::{NewToken, Store};
 use crate::testing::TempDir;
 
 /// The keys a role sets alone.
-const ALONE: [&str; 15] = [
+const ALONE: [&str; 16] = [
+    "open_pr_limit",
     "pr_title",
     "commit_message",
     "overlap_wait_minutes",
@@ -284,6 +285,7 @@ fn a_role_sets_and_clears_its_own_repos_keys_and_the_next_use_reads_them() {
         ("overlap_wait_minutes", "7"),
         ("failure_group_hours", "3"),
         ("share_milestones", "[\"beta\"]"),
+        ("open_pr_limit", "2"),
         ("share_percent", "40"),
     ] {
         let key = format!("{WIDGETS}.{field}");
@@ -294,6 +296,7 @@ fn a_role_sets_and_clears_its_own_repos_keys_and_the_next_use_reads_them() {
     assert_eq!(after.overlap_wait_minutes, 7);
     assert_eq!(after.failure_group_hours, 3);
     assert_eq!(after.share_milestones, ["beta"]);
+    assert_eq!(after.open_pr_limit, Some(2));
     assert_eq!(after.share_percent, 40);
     for field in [
         "pr_title",
@@ -301,6 +304,7 @@ fn a_role_sets_and_clears_its_own_repos_keys_and_the_next_use_reads_them() {
         "overlap_wait_minutes",
         "failure_group_hours",
         "share_milestones",
+        "open_pr_limit",
         "share_percent",
     ] {
         world

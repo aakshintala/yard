@@ -88,6 +88,7 @@ Operating settings, the whole list:
 | `repos.<name>.close_issue` | The file's | `"always"`, `"merged"` or `"never"` |
 | `repos.<name>.split_lines`, `repos.<name>.merge_method` | The file's | As config load checks them |
 | `repos.<name>.alert_workflows` | The file's | A whole TOML array of inline tables, checked as config load checks it |
+| `repos.<name>.open_pr_limit` | The file's, or unset | At least 1. Caps open ticket PRs before new starts; the lower of this and the lane count is in force at the next tick (order.md section 3) |
 | `repos.<name>.share_percent` | 0 | 0 to 90. The share, as a percentage of the lanes the repo's tickets hold; 0, or an empty list above, is no share |
 
 `[limits]` and `console.stuck_minutes` are new keys; today their values are constants. A key joins this list by a change to this page.
@@ -110,7 +111,7 @@ For `repos.<name>.*`, the role must own the repo (`role` names it), irrespective
 
 | Group | Keys and bounds |
 |---|---|
-| Alone | `pr_title`, `commit_message`, `overlap_wait_minutes`, `failure_group_hours`, `ci_start_minutes`, `fix_cancel_after_secs`, `share_milestones`, `share_percent`, `pull_requests.labels`, `split_lines`, `merge_method`, `close_issue`, `file_flake_tickets`, `merge_skip_repeat`, `alert_workflows` |
+| Alone | `open_pr_limit`, `pr_title`, `commit_message`, `overlap_wait_minutes`, `failure_group_hours`, `ci_start_minutes`, `fix_cancel_after_secs`, `share_milestones`, `share_percent`, `pull_requests.labels`, `split_lines`, `merge_method`, `close_issue`, `file_flake_tickets`, `merge_skip_repeat`, `alert_workflows` |
 | Alone, unless it drops an entry | `deep_paths`; exact strings, preserving every entry of the file's list, with or without a decision. Dropping a file entry is the chief's to change in the file |
 | Ratified decision | `pull_requests.draft`, `pull_requests.draft_checks` |
 | Refused | Every other repo key, including `milestones`, `required_checks`, `added_checks`, `review`, `merge_approval`, `no_ci` and check commands |

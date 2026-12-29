@@ -24,6 +24,8 @@ pub enum Full {
     Binary,
     /// It adds or removes a line in a file matching `merge_always_full`.
     AlwaysFull,
+    /// More than one merge needs the full branch review to read all resolutions.
+    MultipleMerges,
 }
 
 impl Full {
@@ -35,6 +37,7 @@ impl Full {
             Full::Dropped => "it dropped more lines than the limit",
             Full::Binary => "a conflicted file is binary",
             Full::AlwaysFull => "it changed a file whose every change is reviewed in full",
+            Full::MultipleMerges => "the repair merged main more than once",
         }
     }
 }
