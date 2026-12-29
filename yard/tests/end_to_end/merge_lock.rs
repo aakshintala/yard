@@ -1204,8 +1204,8 @@ fn a_merge_check_that_fails_on_the_merge_with_main_sends_the_build_back_with_its
     assert_eq!(builds.len(), 2);
     let repair = builds[1].repair.as_ref().expect("a repair");
     assert!(repair.tests.is_empty());
-    // The repaired head is checked, pushed, waits on CI and is reviewed
-    // again before it merges, and the merge check runs on it too.
+    // The repaired head is checked, pushed, waits on CI and gets a scoped
+    // verify before it merges, and the merge check runs on it too.
     assert_eq!(merge_checks(&world).len(), 2);
     assert_eq!(world.git.pushed(), [sha("c1"), sha("c2")]);
     let after = record
@@ -1214,7 +1214,8 @@ fn a_merge_check_that_fails_on_the_merge_with_main_sends_the_build_back_with_its
         .unwrap();
     let rest = &record[after..];
     assert!(rest.contains(&"wait_ci.done".to_string()), "{rest:?}");
-    assert!(rest.contains(&"review.done".to_string()), "{rest:?}");
+    assert!(rest.contains(&"verify.done".to_string()), "{rest:?}");
+    assert!(!rest.contains(&"review.done".to_string()), "{rest:?}");
     assert!(rest.contains(&"merge.done".to_string()), "{rest:?}");
 }
 

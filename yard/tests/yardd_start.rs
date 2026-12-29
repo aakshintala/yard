@@ -619,22 +619,39 @@ fn yardd_refuses_to_start_on_a_pipeline_that_would_park_an_open_ticket() {
         })
         .unwrap()
         .id;
-    let reviewed = serde_json::json!({
-        "job": 1, "review": 1, "commit": "c1", "findings": [], "kind": "behaviour",
-        "causes": [], "node": "behaviour_review", "outcome": "approved"
-    });
-    store
-        .append_event(ticket, "review.done", &reviewed)
-        .unwrap();
+    // A placement at the review node the pipeline no longer has still parks.
+    let placed = yard::conductor::Event::TicketPlaced {
+        node: "behaviour_review".to_string(),
+        by: "role".to_string(),
+        decision: "D-1-1".to_string(),
+        after_job: None,
+    };
+    let (name, payload) = placed.to_record().unwrap();
+    store.append_event(ticket, &name, &payload).unwrap();
 
-    let out = hermetic::command(env!("CARGO_BIN_EXE_yardd"))
+    let child = hermetic::command(env!("CARGO_BIN_EXE_yardd"))
         .arg("--config")
         .arg(dir.join("yard.toml"))
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
-    assert!(!out.status.success());
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let mut refused = Daemon(child);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = refused.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "yardd started despite the removed placement"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(&mut refused.0.stderr.take().unwrap(), &mut stderr).unwrap();
+    assert!(!status.success());
     assert!(stderr.contains("--accept-pipeline-parks"), "{stderr}");
     assert!(
         stderr.contains(

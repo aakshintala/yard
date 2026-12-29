@@ -145,7 +145,12 @@ impl Helpers {
         if answer.outcome != "installed" {
             return;
         }
-        let Some(id) = answer.id.clone() else { return };
+        let Some(id) = answer.id.as_deref() else {
+            return;
+        };
+        // A previous order's fallback install answers under a request id,
+        // but the deploy waits for the order's id.
+        let id = id.strip_suffix("-install").unwrap_or(id).to_string();
         let mut inner = self.lock();
         inner.installs.retain(|(_, at), _| at != host);
         inner.installs.insert((id, host.to_string()), Some(answer));
@@ -252,6 +257,11 @@ impl Helpers {
             let (id, host) = &key;
             let asked = shared.helpers.ask_host(&shared.workers, host, &order);
             let mut inner = shared.helpers.lock();
+            // A reconnect may already have reported a completed install.
+            // An older in-flight request must not overwrite or remove it.
+            if !matches!(inner.installs.get(&key), Some(None)) {
+                return;
+            }
             match asked {
                 Ok(last) => {
                     inner.installs.insert(key, Some(last));

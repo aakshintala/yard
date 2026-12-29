@@ -13,8 +13,7 @@ use serde_json::{Value, json};
 use super::{Store, StoreError};
 use crate::types::Timestamp;
 
-/// The name admin's values are stored under.
-pub(crate) const ADMIN: &str = "admin";
+pub(crate) use crate::ticket_state::values::ADMIN;
 
 /// Whether a value `by` set is held: admin's, or the owner's from the
 /// console, which a role cannot change and admin and the owner can.

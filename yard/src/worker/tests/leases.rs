@@ -684,6 +684,7 @@ fn a_registration_removes_the_check_worktree_of_a_closed_ticket_checked_on_the_h
             host: "lane-host".to_string(),
             paths: vec![crate::config::Glob::parse("app/**").unwrap()],
             command: "true".to_string(),
+            after: None,
         });
     let listener = Listener {
         config: crate::config::Live::from(config.clone()),

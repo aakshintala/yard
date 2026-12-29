@@ -9,7 +9,7 @@
 use rusqlite::params;
 
 use super::{Store, StoreError};
-use crate::conductor::{Event, Facts, Shape, place};
+use crate::ticket_state::{Event, Facts, Shape, place};
 use crate::types::{TicketId, Timestamp};
 
 /// An open ticket's round alert.
