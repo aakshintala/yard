@@ -29,6 +29,12 @@ fn check_machines_defaults_and_validation() {
     assert!(parse(&(credential + check)).is_ok());
     for invalid in [
         check.to_string(),
+        check.replace("rental = \"boat\"\n", ""),
+        account.replace("key_path = \"keys/boat\"\n", "") + check,
+        account.replace(
+            "key_path = \"keys/boat\"",
+            "key_path = \"keys/boat\"\ntypo = 1",
+        ) + check,
         account.to_owned() + &check.replace("rental = \"boat\"", "rental = \"missing\""),
         account.to_owned() + &check.replace("monthly_limit_usd = 25.5\n", ""),
         account.to_owned() + &check.replace("25.5", "0.0"),
