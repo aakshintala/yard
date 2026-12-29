@@ -15,6 +15,7 @@
 //! Select draws none: a click on a row there chooses it.
 
 mod read_all;
+pub(super) use read_all::{through as read_through, recent_control};
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -164,6 +165,7 @@ pub(super) fn sync(st: &mut State) {
         let d = match s {
             Screen::Needs(n) => &mut n.dismiss,
             Screen::Home(h) => &mut h.dismiss,
+            Screen::Recent(r) => &mut r.dismiss,
             _ => continue,
         };
         if d.writes != *writes {
@@ -857,16 +859,18 @@ pub(super) fn latest_entry(
                 .gap(gap)
                 .child(header)
                 .children(needs_you.then(|| {
-                    el().key(format!("recent-needs-you-{id}"))
-                        .px(6.0)
-                        .py(1.0)
-                        .radius(4.0)
-                        .fill(k.c.warning.bg)
-                        .child(
-                            text("needs you")
-                                .font(k.ty.small_medium)
-                                .color(k.c.warning.fg),
-                        )
+                    row().child(
+                        el().key(format!("recent-needs-you-{id}"))
+                            .px(6.0)
+                            .py(1.0)
+                            .radius(4.0)
+                            .fill(k.c.warning.bg)
+                            .child(
+                                text("needs you")
+                                    .font(k.ty.small_medium)
+                                    .color(k.c.warning.fg),
+                            ),
+                    )
                 }))
                 .child(two_lines(
                     text(latest.text.clone())

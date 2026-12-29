@@ -127,12 +127,20 @@ fn opening_faults(split: &Value) -> Vec<String> {
 }
 
 impl Store {
-    /// The `split_lines` of `repo`, or the default.
-    pub(crate) fn split_lines(&self, repo: &str) -> u32 {
-        self.split_lines
+    /// The `split_lines` in force for `repo`, or the default.
+    pub(crate) fn split_lines(&self, repo: &str) -> Result<u32, StoreError> {
+        if let Some(file) = &self.split_config {
+            let config = crate::settings::in_force_shared(file, self)?;
+            return Ok(config
+                .repos
+                .get(repo)
+                .map_or(crate::config::DEFAULT_SPLIT_LINES, |repo| repo.split_lines));
+        }
+        Ok(self
+            .split_lines
             .get(repo)
             .copied()
-            .unwrap_or(crate::config::DEFAULT_SPLIT_LINES)
+            .unwrap_or(crate::config::DEFAULT_SPLIT_LINES))
     }
 
     /// Whether `ticket` is a slice: a `ticket.split` on its record lists it
@@ -166,9 +174,10 @@ impl Store {
         let form = &handoff.form;
         let repo = self.ticket(ticket)?.repo;
         // No estimate at all is as unchecked as an oversized one.
+        let limit = self.split_lines(&repo)?;
         let over = form["estimate"]
             .as_u64()
-            .is_none_or(|lines| lines > u64::from(self.split_lines(&repo)));
+            .is_none_or(|lines| lines > u64::from(limit));
         let split = &form["split"];
         let given = !split.is_null() && split.as_array().is_none_or(|items| !items.is_empty());
         Ok(over && !given && !self.is_slice(ticket)?)

@@ -561,6 +561,33 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// Paths to inspect for markers after a repair. A resumed merge records no
+    /// paths so that its unsaved generated files are not replaced. Recreate
+    /// its conflict list from the repair merge's parents only for judgment.
+    pub(super) fn repair_marker_paths(
+        &self,
+        worktree: &Worktree,
+        merge: &CommitSha,
+        files: &[String],
+    ) -> Result<Vec<String>, PortError> {
+        if !files.is_empty() {
+            return Ok(files.to_vec());
+        }
+        let parents = self.git.parents(worktree, merge)?;
+        let [ours, theirs] = &parents[..] else {
+            return Err(PortError::Failed {
+                port: "git",
+                message: format!("repair merge {merge} does not have two parents"),
+            });
+        };
+        let paths = self.git.merge_tree(worktree, ours, theirs)?.conflicted;
+        let generated = self.generated_files(&paths);
+        Ok(paths
+            .into_iter()
+            .filter(|path| !generated.contains(path))
+            .collect())
+    }
+
     /// [`Conductor::append_merge`] with the `merge.resolved` already worked
     /// out by [`Conductor::merge_resolved`].
     pub(super) fn append_merge_resolved(
@@ -595,19 +622,22 @@ impl Conductor<'_> {
         worktree: &Worktree,
         commit: &CommitSha,
     ) -> Result<Option<Event>, ConductorError> {
-        self.merge_resolved_to(worktree, commit, commit)
+        self.merge_resolved_to(worktree, commit, commit, false)
     }
 
     /// [`Conductor::merge_resolved`] of `merge` with the job's commits after
     /// it up to `head` (t-802): their diff from the merge adds its lines to
     /// the counts, and the event names `head` with `merge` as its
     /// `merge_commit`. With `head` the merge itself, the same as
-    /// `merge_resolved`.
+    /// `merge_resolved`. With `after_clean_repeat`, a conflict repair of a
+    /// ticket whose latest reviews were a clean repeat, the repo's
+    /// `merge_skip_repeat` may leave it to the `merge` review.
     pub(super) fn merge_resolved_to(
         &self,
         worktree: &Worktree,
         merge: &CommitSha,
         head: &CommitSha,
+        after_clean_repeat: bool,
     ) -> Result<Option<Event>, ConductorError> {
         let resolution = self.git.resolution(worktree, merge)?;
         let follow_up = match head == merge {
@@ -622,13 +652,16 @@ impl Conductor<'_> {
             None => Resolution::default(),
         };
         let measured = measure(&resolution, &follow_up.files, &self.settings().merge());
+        let (full, skipped) =
+            measured.after_repeat(after_clean_repeat && self.settings().merge_skip_repeat());
         Ok(Some(Event::MergeResolved {
             commit: head.clone(),
             conflicted: resolution.conflicted,
             differs: resolution.differs,
             added: measured.added,
             dropped: measured.dropped,
-            full: measured.full,
+            full,
+            skipped,
             merge_commit: (head != merge).then(|| merge.clone()),
             follow_ups: follow_up.commits,
         }))

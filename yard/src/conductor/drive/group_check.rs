@@ -15,6 +15,9 @@ const CHECK_FIXES: u32 = 2;
 /// as a failed check's repair is given.
 const CHECK_LOG_LINES: usize = 200;
 
+/// What a fix sent straight from a failed check is told first.
+pub const RERUN_FIRST_BRIEF: &str = "rerun-first.md";
+
 impl Conductor<'_> {
     /// Record the failed check of a group's member and go on to the other
     /// members: main is merged, waited for or blamed only at the group's end
@@ -76,6 +79,7 @@ impl Conductor<'_> {
         facts: &Facts,
         worktree: &Worktree,
         failure: &CheckFailed,
+        alone: bool,
     ) -> Result<bool, Halt> {
         let Some(main) = failure.compared.as_ref().filter(|main| !main.ruled) else {
             return Ok(false);
@@ -89,9 +93,18 @@ impl Conductor<'_> {
             .any(|job| job.kind == JobKind::Fix && job.id > failure.job);
         let failures = &main.failures;
         let output = output_of(failure, main);
+        let direct = !started && !main.mains && facts.check_direct == Some(failure.job);
+        if direct && facts.check_to_fix != Some(failure.job) {
+            let event = Event::CheckToFix { job: failure.job };
+            self.append(ticket.id, &event)?;
+            // The fix is briefed from facts that hold it.
+            return Ok(true);
+        }
         let no_merge = started
-            || self.local_fix_first(ticket, &output, &read_report(&failure.log))
-            || check_repeat::no_merge_fixes(failures)
+            || (!direct
+                && (!alone
+                    || self.local_fix_first(ticket, &output, &read_report(&failure.log))
+                    || check_repeat::no_merge_fixes(failures)))
             || !check_repeat::repeated(facts, &failure.commit, failures).is_empty()
             || check_repeat::unnamed_too_often(facts, failures);
         if !no_merge
@@ -105,6 +118,10 @@ impl Conductor<'_> {
             )?
         {
             return Ok(true);
+        }
+        // A fix with findings still runs, whatever the check's failure is.
+        if !alone {
+            return Ok(false);
         }
         if main.mains {
             if !suspects(&output).is_empty()
@@ -148,6 +165,40 @@ impl Conductor<'_> {
             }));
         }
         Ok(false)
+    }
+}
+
+impl Conductor<'_> {
+    /// Whether a fix that left the head as it was ends `failure` with no full
+    /// check: it went straight to the fix, its log said what failed, so the
+    /// job could run that again, and CI covers on this host what the failed
+    /// check never reached.
+    pub(super) fn passes_unchanged(&self, facts: &Facts, failure: &CheckFailed) -> bool {
+        let mut named = failure.tests.clone();
+        named.extend(failure.running.iter().flatten().cloned());
+        facts.check_to_fix == Some(failure.job)
+            && (!named.is_empty()
+                || check_repeat::is_named(&check_repeat::log_failures(&read_report(&failure.log))))
+            && self.settings().ci_covers_check_on().contains(&self.host)
+    }
+
+    /// `brief`, telling a fix sent straight from the check to run what failed
+    /// first.
+    pub(super) fn with_rerun_first(
+        &self,
+        facts: &Facts,
+        failure: &CheckFailed,
+        brief: String,
+    ) -> Result<String, Halt> {
+        if facts.check_to_fix != Some(failure.job) {
+            return Ok(brief);
+        }
+        let text = self.settings().briefs().fill(RERUN_FIRST_BRIEF, &[]);
+        let text = text.map_err(|message| PortError::Failed {
+            port: "briefs",
+            message,
+        })?;
+        Ok(format!("{brief}\n\n{}", text.trim_end()))
     }
 }
 

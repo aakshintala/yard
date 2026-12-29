@@ -35,6 +35,10 @@ pub struct FakeGit {
     /// Every commit saved to the wip ref, oldest first.
     saved: RefCell<Vec<CommitSha>>,
     commit_messages: RefCell<Vec<String>>,
+    /// Copies a repair leaves: path and whether yard owns unchanged bytes.
+    repair_copies: RefCell<Vec<(String, bool)>>,
+    /// Earlier work still readable after a successful repair.
+    aside_copies: RefCell<Vec<String>>,
     /// How many of the next `save_wip` calls fail, as a push the remote
     /// refuses.
     fail_wip: Cell<u32>,
@@ -180,6 +184,8 @@ pub struct FakeGit {
     merges: RefCell<HashMap<CommitSha, Vec<CommitSha>>>,
     /// The paths whose content at the head holds conflict markers.
     markers: RefCell<Vec<String>>,
+    /// Committed marker paths, carried down first-parent history.
+    marker_commits: RefCell<HashMap<CommitSha, Vec<String>>>,
     /// Merges of main whose tree a role changed by hand: git's own merge of
     /// the parents gives another tree.
     by_hand: RefCell<Vec<CommitSha>>,
@@ -314,6 +320,8 @@ impl FakeGit {
             pushed: RefCell::new(Vec::new()),
             saved: RefCell::new(Vec::new()),
             commit_messages: RefCell::new(Vec::new()),
+            repair_copies: RefCell::new(Vec::new()),
+            aside_copies: RefCell::new(Vec::new()),
             fail_wip: Cell::new(0),
             keeps_refused: Cell::new(false),
             wip_error: RefCell::new(None),
@@ -384,6 +392,7 @@ impl FakeGit {
             repair: Cell::new(FakeRepair::Merged),
             merges: RefCell::new(HashMap::new()),
             markers: RefCell::new(Vec::new()),
+            marker_commits: RefCell::new(HashMap::new()),
             by_hand: RefCell::new(Vec::new()),
             missing: RefCell::new(Vec::new()),
             scratched: RefCell::new(Vec::new()),
@@ -467,6 +476,19 @@ impl FakeGit {
     /// Every commit `save_wip` pushed to the wip ref, oldest first.
     pub fn wip_saves(&self) -> Vec<CommitSha> {
         self.saved.borrow().clone()
+    }
+
+    /// Leave a repair copy. Only an unchanged copy yard recorded may be
+    /// moved aside; edited and user-owned files still prevent a clean repair.
+    pub fn leave_repair_copy(&self, path: &str, unchanged_owned: bool) {
+        self.repair_copies
+            .borrow_mut()
+            .push((path.to_string(), unchanged_owned));
+    }
+
+    /// The saved work retained outside the worktree after a repair.
+    pub fn set_aside_copies(&self) -> Vec<String> {
+        self.aside_copies.borrow().clone()
     }
 
     /// Read `worktree_diff` and save `save_wip` from `worktree`, a real
@@ -1145,11 +1167,14 @@ impl FakeGit {
             self.conflicted
                 .borrow_mut()
                 .insert(merge.clone(), paths.clone());
-            *self.head.borrow_mut() = Some(merge);
+            *self.head.borrow_mut() = Some(merge.clone());
             *self.merging.borrow_mut() = None;
             // A repaired merge of main brings main's workflow files too.
             self.workflow_behind.borrow_mut().clear();
             if repair == FakeRepair::Markers {
+                self.marker_commits
+                    .borrow_mut()
+                    .insert(merge, paths.clone());
                 *self.markers.borrow_mut() = paths;
             }
             return false;
@@ -1364,16 +1389,27 @@ impl Git for FakeGit {
         Ok(Some(worktree))
     }
 
-    /// Clean, with no tree: a fake has none.
+    /// A fake merge reports the conflicts of a finished merge with the same
+    /// parents, without changing the worktree.
     fn merge_tree(
         &self,
         _worktree: &Worktree,
-        _ours: &CommitSha,
-        _theirs: &CommitSha,
+        ours: &CommitSha,
+        theirs: &CommitSha,
     ) -> Result<MergeTree, PortError> {
+        let merges = self.merges.borrow();
+        let conflicted = self.conflicted.borrow();
+        let paths = merges
+            .iter()
+            .find_map(|(commit, parents)| {
+                (parents.as_slice() == [ours.clone(), theirs.clone()])
+                    .then(|| conflicted.get(commit).cloned())
+                    .flatten()
+            })
+            .unwrap_or_default();
         Ok(MergeTree {
             tree: String::new(),
-            conflicted: Vec::new(),
+            conflicted: paths,
         })
     }
 
@@ -1636,6 +1672,16 @@ impl Git for FakeGit {
             .any(|absent| absent == path))
     }
 
+    fn set_aside_saved_copies(&self, _worktree: &Worktree) -> Result<(), PortError> {
+        self.repair_copies.borrow_mut().retain(|(path, owned)| {
+            if *owned {
+                self.aside_copies.borrow_mut().push(path.clone());
+            }
+            !owned
+        });
+        Ok(())
+    }
+
     fn changed(&self, _worktree: &Worktree) -> Result<bool, PortError> {
         let mut moves = self.moves_on_changed.borrow_mut();
         if let Some((call, head)) = moves.take() {
@@ -1648,7 +1694,16 @@ impl Git for FakeGit {
         if let Some(dirty) = self.dirty.get() {
             return Ok(dirty);
         }
-        Ok(self.changed_now())
+        let changed = self.changed_now();
+        if !self.repair_copies.borrow().is_empty() {
+            // Keep the underlying clean repair clean for the read after its
+            // copies are set aside; the copies themselves are the only dirt.
+            if !changed {
+                self.unchanged.set(self.unchanged.get() + 1);
+            }
+            return Ok(true);
+        }
+        Ok(changed)
     }
 
     fn commit(&self, _worktree: &Worktree, message: &str) -> Result<CommitSha, PortError> {
@@ -1917,6 +1972,12 @@ impl Git for FakeGit {
         if let Some((git, real)) = self.real_merge.borrow().as_ref() {
             git.merge_main(real)?;
         }
+        if let Some((_, main, _)) = self.merging.borrow().as_ref() {
+            return Ok(MergeMain::Conflict {
+                main: main.clone(),
+                paths: Vec::new(),
+            });
+        }
         if self.merge_main_after.get() > 0 {
             self.merge_main_after.set(self.merge_main_after.get() - 1);
             return Ok(MergeMain::UpToDate);
@@ -2012,7 +2073,23 @@ impl Git for FakeGit {
 
     fn reset(&self, _worktree: &Worktree, to: &CommitSha) -> Result<(), PortError> {
         *self.merging.borrow_mut() = None;
-        self.markers.borrow_mut().clear();
+        let mut commit = Some(to.clone());
+        let saved = self.marker_commits.borrow();
+        let parents = self.parents.borrow();
+        let merges = self.merges.borrow();
+        let mut markers = Vec::new();
+        while let Some(sha) = commit {
+            if let Some(paths) = saved.get(&sha) {
+                markers = paths.clone();
+                break;
+            }
+            commit = parents.get(&sha).cloned().or_else(|| {
+                merges
+                    .get(&sha)
+                    .and_then(|parents| parents.first().cloned())
+            });
+        }
+        *self.markers.borrow_mut() = markers;
         self.uncommitted.borrow_mut().clear();
         *self.head.borrow_mut() = Some(to.clone());
         Ok(())

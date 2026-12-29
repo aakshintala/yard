@@ -14,7 +14,7 @@ use crate::store::{NewToken, Store};
 use crate::testing::TempDir;
 
 /// The keys a role sets alone.
-const ALONE: [&str; 15] = [
+const ALONE: [&str; 16] = [
     "open_pr_limit",
     "pr_title",
     "commit_message",
@@ -29,6 +29,7 @@ const ALONE: [&str; 15] = [
     "merge_method",
     "close_issue",
     "file_flake_tickets",
+    "merge_skip_repeat",
     "alert_workflows",
 ];
 
@@ -63,7 +64,7 @@ const REFUSED: &str = "
     rerun_failed_checks pull_requests
     second_review second_review.check_paths second_review.paths
     second_review.role
-    ci_covers_check_on skip_check_after_ci_failed
+    ci_covers_check_on skip_check_after_ci_failed fix_before_full_check
     lanes host_for_label mac_checks builds build_mem_gb build_free_gb
     test_mem_gb test_free_gb receipt_days pipeline ticket_template pr_template
     briefs job_build_dir cache_max_gb park_clean park_clean_after
