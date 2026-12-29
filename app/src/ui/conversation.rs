@@ -17,8 +17,12 @@ pub(crate) fn hm(at: i64) -> String {
 /// A thread event is a centered line rather than a message from an author.
 pub(crate) fn event(p: &Post, k: &Kit) -> El {
     col().key(format!("post-{}", p.id)).w_full().py(4.0).child(
-        text(p.text.clone()).font(k.ty.small).color(k.c.text_faint)
-            .wrap().w_full().align(Align::Center),
+        text(p.text.clone())
+            .font(k.ty.small)
+            .color(k.c.text_faint)
+            .wrap()
+            .w_full()
+            .align(Align::Center),
     )
 }
 
