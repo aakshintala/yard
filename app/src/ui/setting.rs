@@ -418,7 +418,7 @@ fn menu_trigger(s: &Setting, label: String, key: &str, disabled: bool, k: &Kit) 
         false => press(Button::new(label)).build(k),
     }
     .key(s.id(key));
-    let trigger = Menu::new(&s.id("setting-menu")).trigger(button).open(false).build_trigger(k);
+    let trigger = Menu::new(s.id("setting-menu")).trigger(button).open(false).build_trigger(k);
     match s.row {
         true => trigger.w_full().min_w(0.0),
         false => trigger,
@@ -664,7 +664,7 @@ pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
     };
     let to = s.target();
     let close = to.clone();
-    let mut menu = Menu::new(&s.id("setting-menu")).open(true).on_close(move |st: &mut State| {
+    let mut menu = Menu::new(s.id("setting-menu")).open(true).on_close(move |st: &mut State| {
         if let Some(s) = held_by(st, &close) {
             s.menu = false;
         }
