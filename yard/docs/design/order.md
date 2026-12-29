@@ -205,8 +205,10 @@ A role runs `gh` as `yard gh --repo <owner/name> -- <gh args>`. It reads
 ends reports each request's method, path, status and rate headers, never its
 query, body or token. A body can look like the trace, so from the first
 request only what follows the last request's end is shown, when `gh` ends:
-words `gh` printed between requests are dropped. A body made to imitate both
-a request's end and the next one's start could still add a false row. A row's caller is `gh <actor> A-<activation>` (no
+words `gh` printed between requests are dropped. A later request's start
+counts only when its time falls between the request before it and now, so a
+body holding an old trace adds no row; one that guesses the time of this run
+still could. A row's caller is `gh <actor> A-<activation>` (no
 `A-` for a session that is no activation), its route keeps only known path
 words (`{x}` for the rest), and it has no ticket. A report that fails leaves
 `gh`'s result alone. A `gh` run another way, or a `yard gh` killed before

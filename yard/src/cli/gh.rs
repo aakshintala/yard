@@ -5,6 +5,7 @@
 
 use std::io::{BufRead, Write};
 use std::process::Stdio;
+use std::time::Instant;
 
 use super::*;
 
@@ -43,8 +44,10 @@ struct Trace {
     part: Part,
     current: Option<GhRequest>,
     done: Vec<GhRequest>,
-    /// Whether a request has begun.
-    begun: bool,
+    /// The first request's clock time and when it was read.
+    first: Option<(Option<i64>, Instant)>,
+    /// The clock time of the latest request.
+    last: Option<i64>,
     held: Vec<u8>,
 }
 
@@ -53,7 +56,7 @@ impl Trace {
     fn take(&mut self, raw: &[u8]) -> bool {
         let line = String::from_utf8_lossy(raw);
         if self.line(line.trim_end()) {
-            if self.begun {
+            if self.first.is_some() {
                 self.held.extend_from_slice(raw);
                 return false;
             }
@@ -66,14 +69,16 @@ impl Trace {
     /// Whether `line` is outside the trace.
     fn line(&mut self, line: &str) -> bool {
         // Only between requests: inside one, this is a body's line.
-        if matches!(self.part, Part::Outside) && line.starts_with("* Request at ") {
+        if matches!(self.part, Part::Outside)
+            && let Some(at) = line.strip_prefix("* Request at ")
+            && self.starts(clock(at))
+        {
             self.finish();
             self.part = Part::Request;
-            self.begun = true;
             return false;
         }
         // Also when outside: an earlier such line was a body's.
-        if self.begun && line.starts_with("* Request took ") {
+        if self.first.is_some() && line.starts_with("* Request took ") {
             self.finish();
             self.part = Part::Outside;
             return false;
@@ -115,9 +120,41 @@ impl Trace {
         false
     }
 
+    /// Whether a `* Request at` line stamped `at` begins a request. A body
+    /// can hold such a line, with an old trace's time or an invented one,
+    /// so after the first it must fall between the latest request and now.
+    fn starts(&mut self, at: Option<i64>) -> bool {
+        let real = match self.first {
+            None => {
+                self.first = Some((at, Instant::now()));
+                true
+            }
+            Some((first, read)) => matches!(
+                (at, self.last, first),
+                (Some(at), Some(last), Some(first))
+                    if last <= at && at <= first + read.elapsed().as_secs() as i64 + 1
+            ),
+        };
+        if real {
+            self.last = at;
+        }
+        real
+    }
+
     fn finish(&mut self) {
         self.done.extend(self.current.take());
     }
+}
+
+/// The seconds a trace's `YYYY-MM-DD HH:MM:SS…` stamp reads, counted from
+/// an arbitrary day; only differences mean anything.
+fn clock(stamp: &str) -> Option<i64> {
+    let number = |from: usize, to: usize| stamp.get(from..to)?.parse::<i64>().ok();
+    let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
+    let year = if month < 3 { year - 1 } else { year };
+    let month = (month + 9) % 12;
+    let days = 365 * year + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + day;
+    Some(((days * 24 + number(11, 13)?) * 60 + number(14, 16)?) * 60 + number(17, 19)?)
 }
 
 /// Run `gh` with `args` and `token`, its stdin and stdout the caller's, then
@@ -234,10 +271,16 @@ mod tests {
 < X-Ratelimit-Resource: core
 
 a plain-text body
-* Request at SECRET
-> DELETE /SECRET HTTP/1.1
 * Request took SECRET
+* Request at 2020-01-01 00:00:00 +0000 UTC
+> DELETE /forged HTTP/1.1
+< HTTP/2.0 200 OK
 SECRET
+
+* Request took 1ms
+* Request at 2026-12-29 08:00:00.5 +0000 UTC
+> GET /user HTTP/1.1
+< HTTP/2.0 200 OK
 
 * Request took 1ms
 a word from gh
@@ -265,7 +308,7 @@ exit 3"#;
         );
         assert_eq!(
             sent.into_inner(),
-            r#"[{"method":"POST","path":"/repos/o/r/issues/7","status":201,"remaining":41,"limit":5000,"reset":99999,"resource":"core"}]"#
+            r#"[{"method":"POST","path":"/repos/o/r/issues/7","status":201,"remaining":41,"limit":5000,"reset":99999,"resource":"core"},{"method":"GET","path":"/user","status":200,"remaining":null,"limit":null,"reset":null,"resource":null}]"#
         );
         let _ = std::fs::remove_file(ran);
     }
