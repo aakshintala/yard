@@ -1201,6 +1201,82 @@ impl LiveGit {
         }
     }
 
+    /// Repair a corrupt lane index only after Git reports an index format error.
+    /// Keep the original under a unique name, even across repeated repairs.
+    pub(super) fn repair_index(&self, path: &Path) -> Result<(), PortError> {
+        let args = ["ls-files", "--stage"];
+        let output = self.run(path, &args)?;
+        if output.success {
+            return Ok(());
+        }
+        let corrupt = [
+            "index file smaller than expected",
+            "index file corrupt",
+            "bad index file",
+            "bad signature",
+            "bad index version",
+            "unknown index entry format",
+        ];
+        if !corrupt
+            .iter()
+            .any(|message| output.stderr.contains(message))
+        {
+            return Err(failed(format!(
+                "{}: {}",
+                path.display(),
+                output.failure(&args)
+            )));
+        }
+        let index = self.git(
+            path,
+            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        )?;
+        let index = PathBuf::from(index);
+        let mut n = 0u32;
+        let backup = loop {
+            let backup = index.with_file_name(format!("index.yard-corrupt-{n}"));
+            match fs::hard_link(&index, &backup) {
+                Ok(()) => break backup,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    n = n.checked_add(1).ok_or_else(|| {
+                        failed(format!(
+                            "{}: no index backup name available",
+                            path.display()
+                        ))
+                    })?;
+                }
+                Err(error) => {
+                    return Err(failed(format!(
+                        "{}: cannot preserve index: {error}",
+                        path.display()
+                    )));
+                }
+            }
+        };
+        fs::remove_file(&index).map_err(|error| {
+            failed(format!(
+                "{}: cannot move index aside: {error}",
+                path.display()
+            ))
+        })?;
+        if let Err(error) = self.git(path, &["reset", "--quiet", "HEAD"]) {
+            // Leave the corrupt index in place for the next attempt, too.
+            let _ = fs::remove_file(&index);
+            let _ = fs::hard_link(&backup, &index);
+            return Err(failed(format!(
+                "{}: cannot rebuild index (saved at {}): {error}",
+                path.display(),
+                backup.display()
+            )));
+        }
+        eprintln!(
+            "yard git: rebuilt unreadable index in {}; old index saved at {}",
+            path.display(),
+            backup.display()
+        );
+        Ok(())
+    }
+
     /// [`Git::worktree`], and with `restore` false [`Git::fresh_worktree`]:
     /// the ticket's [`wip_ref`] is then never read, so work a move gave up
     /// does not come back.
@@ -1215,6 +1291,7 @@ impl LiveGit {
         let Worktree { path, branch } = self.located(&relative, ticket);
 
         if path.exists() {
+            self.repair_index(&path)?;
             let current = self.git(&path, &["symbolic-ref", "--short", "HEAD"])?;
             if current != branch {
                 return Err(failed(format!(
