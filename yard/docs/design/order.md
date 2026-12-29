@@ -74,6 +74,12 @@ What the order does not touch:
 
 There is no ageing: a `low` ticket, or a `normal` one with no milestone, can wait as long as work ahead of it keeps arriving.
 
+### Sharing free lanes between repos
+
+Milestone ranks compare tickets only within their own repo. For tickets that are not a red main's fix, urgent, leading as started or placed, or marked for a host, the dispatcher takes the next ticket from the repo using the fewest lanes across all hosts. The count uses the lane cap's definition, including lanes admitted earlier in this tick; a ticket refused a lane is passed over without adding to the count. On a tie the repo whose next ticket has the lowest id goes first. The repo's own milestone and priority order, including its milestone share, chooses its ticket. Protected tickets keep their existing places, and reserved lanes still apply at admission. A running ticket is never displaced. With only one repo, its order is unchanged.
+
+The count is across hosts rather than per host because an unplaced ticket has no host until admission. It balances overall lane use without predicting a placement; a ticket that cannot run on a host does not hold its lane empty. `yard ticket ready` remains a host-independent per-repo ordering, not a promise of cross-repo admission order.
+
 ### A ticket marked for a host goes first there
 
 A host that takes unmarked work (`only_marked = false`) serves its marked tickets first (DECISION-1102-1, t-1102). A ticket marked `host:<name>` can run nowhere else, while unmarked work can.
@@ -82,6 +88,12 @@ A host that takes unmarked work (`only_marked = false`) serves its marked ticket
 - No slot is kept free for marked work. While a marked ticket waits for a slot on H that it fits, H starts no new unmarked work of its level or below needing that kind of slot, so the next one that frees goes to the marked ticket. Running work is never stopped.
 - With no marked ticket waiting, unmarked work fills H as before.
 - A ticket passed over for this waits `outranked` with key `marked` for a lane or job slot, and a build waits `build_slot` with cause `marked` (worker.md section 6b).
+
+### Ordinary work on a host with work of its own
+
+On a host named by any repo's `host_checks`, or whose kind any repo's `host_for_label` names, an ordinary ticket is one neither marked for that host nor labelled for its kind. While the host has work of its own of at least the ordinary ticket's effective priority, do not place the ordinary ticket there or move it there after a lane, job or build-slot wait. An effective-urgent ticket and a red main's fix are exempt. A ticket already placed there is unchanged.
+
+Work of its own means a ticket marked or labelled for it that is ready, waiting for a lane, job slot or build slot there, or running a job or check there; or a host check running there or waiting for a build slot there. A parked, held, blocked, CI-waiting or merge-waiting ticket does not count. A ticket kept off the host with no other host free says so in its wait detail. With no such work, ordinary tickets use its lanes and build slots as before; no build slot is kept empty by this rule. Other hosts are unchanged.
 
 ### A share of lanes for some milestones
 
@@ -92,7 +104,7 @@ Milestone rank alone would leave every other milestone waiting while the top one
 - The share orders only tickets that are no red main's fix, not `urgent`, and not leading as started. A ticket marked for a host keeps its place too.
 - On the set's turn its tickets go first, then the others; else the others first, then the set. Inside the set, bugs go before other tickets, then the order above. A ticket's milestone is its effective one; a ticket with none is one of the others.
 - The turn is worked out again after each ticket let in. A ticket refused a lane is passed over as ever, so no lane stands empty for the share, and no running ticket is stopped.
-- Between repos nothing changes: a repo's tickets only swap among the places they already hold in the order.
+- The share swaps tickets only within their own repo; the cross-repo lane rule chooses the repo.
 - A ticket passed over for one the share put ahead of it waits as `outranked` by `share` (worker.md section 6b).
 
 `yard ticket ready` lists this order by the same function the dispatcher uses: from the lanes held now, each ticket listed takes a lane and none ends, and the turn is worked out each time, so at 25% about one set ticket in four is near the top. It reads no hosts: a ticket no free host can take is passed over when the time comes. With `yardd` down, `yard --direct ticket ready` counts lanes from the claims in the store, as `yardd` does when it starts. `yard milestone list` shows, for each repo with a share, the names, the percentage, the lanes the set and the repo hold, and any name that is no milestone of the repo.

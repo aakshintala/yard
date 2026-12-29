@@ -111,6 +111,9 @@ pub(crate) fn brief_files() -> Vec<String> {
             crate::briefs::ROLE_NAMES_FILE,
             crate::briefs::CHEAPER_RUN_FILE,
             crate::briefs::HAND_OVER_MESSAGE_FILE,
+            crate::briefs::PICKED_RUN_FILE,
+            crate::briefs::REPICK_MESSAGE_FILE,
+            crate::briefs::REPICKED_FILE,
             crate::briefs::HANDED_UP_FILE,
             crate::briefs::HANDED_UP_WHY_FILE,
             crate::briefs::HANDED_UP_MESSAGES_FILE,
@@ -230,6 +233,12 @@ fn clear_below_check(
         .map_or(crate::gauges::LANES_DISK_MIN_FREE_GB, |disk| {
             disk.min_free_gb
         });
+    clear_below_against(name, clear_below_gb, floor)
+}
+
+/// The note when `clear_below_gb` is under the lanes disk's `floor`: it
+/// clears at the floor instead, so the lower value has no effect.
+fn clear_below_against(name: String, clear_below_gb: u64, floor: u64) -> Check {
     let note = (clear_below_gb < floor).then(|| {
         format!(
             "clear_below_gb of {clear_below_gb} GB is below the lanes disk's {floor} GB floor, \
@@ -243,21 +252,78 @@ fn clear_below_check(
     }
 }
 
-/// [`clear_below_check`] for each host that runs in process, from its
-/// `[hosts.<name>]`. A worker's host takes its values from `worker.toml`,
-/// which `yard doctor --worker` reads ([`worker_checks`]).
-fn clear_below_checks(config: &Config) -> Vec<Check> {
+/// The check of a worker's host, from the reading yardd holds of it in its
+/// status: the value in effect is `[hosts.<name>] clear_below_gb` when `set`,
+/// else the worker's `clear_below_gb` in that reading; the floor is the lanes
+/// disk's `min_free_gb` the worker reports, not yardd's own config, which
+/// does not read it. A reading that is missing or unreadable is not checked,
+/// and the note says why; no other floor is substituted.
+fn worker_clear_below_check(
+    name: String,
+    host: &str,
+    set: Option<u64>,
+    status: &Result<serde_json::Value, String>,
+) -> Check {
+    let not_checked = |why: String| Check {
+        name: name.clone(),
+        problem: None,
+        note: Some(format!("not checked: {why}")),
+    };
+    let status = match status {
+        Ok(status) => status,
+        Err(error) => return not_checked(format!("yardd's status is unavailable: {error}")),
+    };
+    let entry = status["hosts"]
+        .as_array()
+        .and_then(|hosts| hosts.iter().find(|entry| entry["name"] == host));
+    let Some(entry) = entry else {
+        return not_checked(format!("yardd's status names no host {host}"));
+    };
+    if entry["connected"] != true {
+        return not_checked("its worker is not connected".to_string());
+    }
+    let gauges = &entry["guards"]["gauges"];
+    if gauges.is_null() {
+        return not_checked(format!("yardd holds no reading from {host}'s worker yet"));
+    }
+    let reading = match serde_json::from_value::<crate::gauges::Gauges>(gauges.clone()) {
+        Ok(reading) => reading,
+        Err(error) => {
+            return not_checked(format!("yardd's reading of {host} is unreadable: {error}"));
+        }
+    };
+    let Some(lanes) = reading.lanes_disk() else {
+        return not_checked(format!("{host}'s reading names no lanes disk"));
+    };
+    clear_below_against(
+        name,
+        set.unwrap_or(reading.clear_below_gb),
+        lanes.min_free_gb,
+    )
+}
+
+/// [`clear_below_check`] for each host whose value is in effect here: a
+/// host that runs in process, from its `[hosts.<name>]`, and each worker's
+/// host, from its reading ([`worker_clear_below_check`]). A worker's host
+/// whose `[hosts.<name>]` sets none takes its value from the worker's
+/// reading, and `yard doctor --worker`, run on the worker, checks its
+/// `worker.toml` alone ([`worker_checks`]).
+fn clear_below_checks(config: &Config, status: &Result<serde_json::Value, String>) -> Vec<Check> {
     config
         .hosts
         .iter()
-        .filter(|(name, _)| !config.remote(name))
         .map(|(name, host)| {
-            clear_below_check(
-                format!("[hosts.{name}] clear_below_gb"),
-                &host.disks,
-                &config.worktrees,
-                host.clear_below_gb,
-            )
+            let check = format!("[hosts.{name}] clear_below_gb");
+            match config.remote(name) {
+                true => worker_clear_below_check(check, name, host.clear_below_gb, status),
+                false => clear_below_check(
+                    check,
+                    &host.disks,
+                    &config.worktrees,
+                    host.clear_below_gb
+                        .unwrap_or_else(crate::gauges::default_clear_below_gb),
+                ),
+            }
         })
         .collect()
 }
@@ -302,7 +368,7 @@ pub(crate) fn all_checks(config: &Config) -> Vec<Check> {
     ));
     checks.push(job_api_check(config));
     checks.extend(roles::checks(config, Path::new("/etc/yard-update.json")));
-    checks.extend(clear_below_checks(config));
+    checks.extend(clear_below_checks(config, &status));
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.credential_config = config.source.clone();
     git.credential_socket = true;

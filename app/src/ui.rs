@@ -96,7 +96,9 @@ pub(crate) mod attach;
 pub(crate) mod bar;
 pub(crate) mod card;
 pub(crate) mod cards;
+mod code;
 pub(crate) mod compose;
+mod conversation;
 mod destination_picker;
 mod dialog_surface;
 mod display_names;
@@ -117,7 +119,6 @@ mod nav;
 mod new_thread;
 mod notify;
 mod owner_cards;
-#[allow(dead_code)] // Store is connected to navigation in the next slice.
 mod page_cache;
 mod pause;
 mod phone_box;
@@ -350,6 +351,8 @@ pub struct State {
     pub(crate) keychain: Credentials,
     /// The sign-in sheet.
     pub(crate) signin: signin::SignIn,
+    /// The channel and Direct pages left, for the session.
+    pages: page_cache::Cache,
     pub(crate) enrol: enrol::Enrol,
     /// What a gesture lands in when its image has closed under it.
     spare_zoom: StageZoom,
@@ -364,6 +367,8 @@ pub struct State {
     attached: Option<PathBuf>,
     /// A line over the window, and the clock when it goes.
     notice: Option<(String, f64)>,
+    /// The code blocks that show their check (`code`).
+    code_copied: Vec<code::Copied>,
     /// The built-in console host, while the moved-console notice offers it (`moved`).
     pub(crate) moved: Option<String>,
     /// This device's notifications: the permission and the address sent.
@@ -460,11 +465,13 @@ impl State {
             passkey: platform::passkey(handle.as_ref()),
             keychain,
             signin: signin::SignIn::default(),
+            pages: page_cache::Cache::default(),
             enrol: enrol::Enrol::default(),
             pictures: crate::pictures::dir(prefs.path()),
             ended: crate::ended::dir(prefs.path()),
             attached: attach::dir(prefs.path()),
             notice: None,
+            code_copied: Vec::new(),
             moved,
             notify: notify::Status::default(),
             boxed: None,
@@ -601,6 +608,12 @@ impl State {
             _ => None,
         };
         let entries = self.nav.entries().to_vec();
+        let session = (!self.signin.ended()).then(|| signin::signed(self));
+        for (i, screen) in &mut self.screens {
+            if let Screen::Channel(c) = screen {
+                channel::visit::left(&mut self.pages, c, entries.contains(i), session);
+            }
+        }
         self.screens
             .retain(|(i, _)| entries.contains(i) || leaving == Some(*i));
         if !self
@@ -635,6 +648,7 @@ pub(crate) fn shown(st: &mut State, visible: bool, tx: &mut Tx) {
         notify::refresh(st);
         home::foreground(st);
     }
+    channel::gate(st);
     channel::direct::check(st);
 }
 
@@ -670,6 +684,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= system::retry(st, now, tx);
     changed |= answers::reveal(st, tx);
     changed |= search::tick(st, now, tx);
+    channel::gate(st);
     changed |= channel::uncover(st);
     changed |= channel::dwell(st, now, tx);
     changed |= channel::seek(st, tx);
@@ -738,6 +753,12 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if let Some(due) = st.due {
         tx.wake_at(due);
+    }
+    let shown = st.code_copied.len();
+    st.code_copied.retain(|c| now < c.until);
+    changed |= st.code_copied.len() != shown;
+    for c in &st.code_copied {
+        tx.wake_at(c.until);
     }
     match &st.notice {
         Some((_, until)) if now >= *until => {

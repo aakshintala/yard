@@ -214,14 +214,23 @@ impl JobRunner for LiveJobRunner {
         if self.dir(key).join(TIMED_OUT).exists() {
             return self.time_out(key).map(Some);
         }
-        let left = self.time_left(key)?;
-        let timeout = left.map_or(timeout, |left| timeout.min(left));
+        let timeout = if read(&self.dir(key).join("exit"))?.is_some() {
+            timeout
+        } else {
+            self.time_left(key)?
+                .map_or(timeout, |left| timeout.min(left))
+        };
         let ended = match self.ended_record(key, timeout)? {
             None => None,
             Some(Err(state)) => return Ok(Some(state)),
             Some(Ok(record)) => Some(record),
         };
         let Some(record) = ended else {
+            // A recorded exit means execution ended; only cleanup is pending.
+            // Its deadline must not turn the already recorded outcome into a timeout.
+            if read(&self.dir(key).join("exit"))?.is_some() {
+                return Ok(None);
+            }
             return match self.time_left(key)? {
                 Some(Duration::ZERO) => self.time_out(key).map(Some),
                 _ => Ok(None),

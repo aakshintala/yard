@@ -197,6 +197,7 @@ mod thread_moves;
 mod thread_picks;
 #[cfg(test)]
 pub(crate) use thread_moves::ThreadMove;
+pub(crate) use thread_picks::RunPicks;
 mod tickets;
 mod tokens;
 mod tools;
@@ -413,6 +414,9 @@ pub struct Store {
     /// The asker, while the post being written is the note that closes its
     /// question ([`Store::close_with_note`]).
     closing_note: std::cell::RefCell<Option<String>>,
+    /// The pick the post being written came with ([`Store::with_pick`]).
+    // Boxed: callers hold a `Store` on the stack, up to clippy's frame limit.
+    pending_pick: std::cell::RefCell<Option<thread_picks::PendingPick>>,
     /// Set while an owner's own post queues activations (`caused_by`).
     owner_wake: std::cell::Cell<bool>,
     /// Who takes each park: from config in `yardd` and the CLI.
@@ -708,6 +712,7 @@ impl Store {
             no_standing: std::cell::Cell::new(false),
             answer_follows: Default::default(),
             closing_note: Default::default(),
+            pending_pick: Default::default(),
             owner_wake: Default::default(),
             routing: ParkRouting::default(),
             hints: Default::default(),
