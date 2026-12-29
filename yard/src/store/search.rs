@@ -544,7 +544,7 @@ impl Store {
     /// statement, enforces the deadline. A statement past it is abandoned
     /// and its result is never read. A lookup that fails is
     /// counted, as one that returned no rows.
-    fn query_within(&self, sql: &str, time: Duration) -> Result<QueryRows, StoreError> {
+    pub(crate) fn query_within(&self, sql: &str, time: Duration) -> Result<QueryRows, StoreError> {
         let reader = self.lookup_reader("query")?;
         let path = self
             .conn

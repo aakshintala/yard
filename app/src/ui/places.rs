@@ -45,7 +45,7 @@ impl Spot {
     }
 
     /// The same for two screens of one place: a channel by its slug, not the name it is shown by.
-    fn key(&self) -> String {
+    pub(super) fn key(&self) -> String {
         match self {
             Spot::Channel(Place::Channel(topics::Channel::General, _)) => "general".into(),
             Spot::Channel(Place::Channel(topics::Channel::Work(slug), _)) => format!("work:{slug}"),
@@ -172,6 +172,32 @@ fn reveal(st: &mut State) -> bool {
     drop_behind(st, uid);
     st.places.scroll = Some((uid, Some(y)));
     true
+}
+
+/// Finds a retained thread for the completion of one of its writes.
+pub(super) fn kept_thread(st: &mut State, id: u64, uid: u64) -> Option<&mut thread::Thread> {
+    st.places.kept.values_mut().find_map(|s| match s {
+        Screen::Thread(t) if t.id == id && t.uid() == uid => Some(t),
+        _ => None,
+    })
+}
+
+/// A successful Mark unread closes the screen that was kept while its write was out.
+pub(super) fn forget_unread(st: &mut State, id: u64) {
+    st.places
+        .kept
+        .retain(|_, s| !matches!(s, Screen::Thread(t) if t.id == id && t.left));
+}
+
+/// A refused Mark unread lets a retained screen read again.
+pub(super) fn unread_stayed(st: &mut State, id: u64) {
+    for s in st.places.kept.values_mut() {
+        if let Screen::Thread(t) = s
+            && t.id == id
+        {
+            t.left = false;
+        }
+    }
 }
 
 /// Takes the open thread off the stack and keeps it for the place in the main column, or

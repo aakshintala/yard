@@ -59,6 +59,7 @@ pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
     display_names::set(home::nav_now(st));
     mark::set_retired(home::nav_now(st));
     post_actions::show(st);
+    super::code::show(st);
     // Text follows the device's text size times the app's own (app.md, Accessibility, Text size).
     let device_scale = cx.system_text_scale();
     text_size::set_plain(st.device.text_size as f32 / 100.0);
@@ -77,7 +78,6 @@ pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
     let width = cx.window_size().0 - left - right;
     st.width.set(width);
     thread::menu::window(width);
-    tables::window(width);
     let height = cx.window_size().1 - top - bottom.max(cx.keyboard_inset());
     let device = Device {
         pane: [width, height],
@@ -124,6 +124,27 @@ pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
     let body = match attach::notice_view(st, &k) {
         Some(notice) => body.child(notice),
         None => body,
+    };
+    let body = if st.updating > 0 {
+        body.child(
+            col().pin(Some(16.0), None, Some(16.0), Some(24.0)).child(
+                text(crate::client::updating::LINE)
+                    .w_full()
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .wrap()
+                    .min_w(0.0)
+                    .px(14.0)
+                    .py(10.0)
+                    .radius(10.0)
+                    .fill(k.c.bg_deep)
+                    .border(1.0, k.c.border_muted)
+                    .role("status")
+                    .key("updating"),
+            ),
+        )
+    } else {
+        body
     };
     let mut layer = Vec::new();
     if !full && band > 0.0 {

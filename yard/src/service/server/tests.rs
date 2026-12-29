@@ -405,7 +405,7 @@ fn a_token_gh_token_issued_is_redacted_from_a_pr_body_the_conductor_sends() {
         .find(|sent| sent.line == "PATCH /repos/example/widgets/pulls/7")
         .unwrap();
     let body: Value = serde_json::from_str(&patch.body).unwrap();
-    assert_eq!(body["body"], "the job used [redacted] to push");
+    assert_eq!(body["body"], "the job used [secret removed] to push");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

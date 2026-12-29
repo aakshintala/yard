@@ -144,8 +144,8 @@ pub(crate) fn record_lane_stop(
 /// configured hosts, the only ones `host:<name>:free` may name.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UntilArg<'a> {
-    pub(crate) trigger: Option<&'a str>,
-    pub(crate) hosts: &'a [String],
+    pub trigger: Option<&'a str>,
+    pub hosts: &'a [String],
 }
 
 /// Set `new` on `ticket`, and what the stop's output says of it. For the

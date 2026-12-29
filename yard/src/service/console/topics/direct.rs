@@ -105,16 +105,14 @@ fn direct_snapshot(
             ))
         })
         .collect::<Result<_, StoreError>>()?;
-    let topics = roots
+    let threads = roots
         .into_iter()
-        .map(|root| {
-            let thread = match threads.remove(&root) {
-                Some(thread) => thread,
-                None => Thread::read(store, store.topic(root)?)?,
-            };
-            thread_summary_with(store, roles, &thread, Some(&jobs))
+        .map(|root| match threads.remove(&root) {
+            Some(thread) => Ok(thread),
+            None => Thread::read(store, store.topic(root)?),
         })
         .collect::<Result<Vec<_>, StoreError>>()?;
+    let topics = topic_rows(store, roles, &threads, Some(&jobs))?;
     Ok(Some(json!({
         // Installed apps read `standing`, `threads` and `marked`; all are always empty.
         "role": role, "standing": null,
