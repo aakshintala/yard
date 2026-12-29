@@ -471,13 +471,22 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
             })
         }
         (None, Some(id), _) => {
-            let mut topic = store.topic(*id)?;
+            let (mut topic, newest) = match after {
+                Some(above) => store.topic_after(*id, *above)?,
+                None => {
+                    let topic = store.topic(*id)?;
+                    let newest = topic
+                        .replies
+                        .last()
+                        .map_or(topic.root.id, |post| post.id.max(topic.root.id));
+                    (topic, newest)
+                }
+            };
             store.mark_close_notes(&mut topic.replies)?;
             let ids: Vec<i64> = std::iter::once(&topic.root)
                 .chain(&topic.replies)
                 .map(|post| post.id)
                 .collect();
-            let newest = ids.iter().copied().max().unwrap_or(topic.root.id);
             // `--after` shows only the posts above it; 0 is the whole thread.
             // The posts shown are the ones picked up and given their files.
             let above = after.unwrap_or(0);
