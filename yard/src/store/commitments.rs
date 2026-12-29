@@ -21,17 +21,19 @@ mod ci_ended;
 mod main_green;
 mod reminders;
 mod run_ended;
+mod shipped;
 mod time;
 mod trigger;
 
 pub use ci_ended::CiEnd;
+pub use shipped::{ReleaseTarget, ReleaseWait};
 pub use time::{
     age_words, days_from_civil, format_at, format_stamp, parse_at, parse_day, parse_stamp,
     stamp_before,
 };
 pub(super) use time::{civil_from_days, file_stamp, parse_file_stamp};
 use trigger::Repeating;
-pub use trigger::{CommitmentState, Trigger};
+pub use trigger::{CommitmentState, Counts, Trigger};
 
 use super::posts::check_sender;
 use super::{
@@ -55,6 +57,7 @@ pub const TRIGGER_FORMS: &str = "ticket:<id>:closed, ticket:<id>:merged, \
      post:<kind>:<ticket>, topic:<id>:closed, live:<ticket>, job:<id>:ended, \
      ticket:<id>:job_ended, ticket:<id>:ci_ended, main:<owner>/<name>:green:<sha>, \
      run:<owner>/<name>:<run id>:ended, \
+     release:<ticket>, release:<ticket>:prerelease, release:<ticket>:nightly, \
      host:<name>:free, deploy:done, at:<YYYY-MM-DDTHH:MM>[Z], \
      in:<n>m, in:<n>h, in:<n>d";
 
@@ -302,9 +305,10 @@ impl Store {
         if let Some(why) = self.removed_role(role)? {
             return Err(StoreError::Board(why));
         }
-        // A ticket is live after it closes: `live:` checks its own.
+        // A ticket is live and released after it closes: `live:` and
+        // `release:` check their own.
         if let Some(id) = trigger.ticket()
-            && !matches!(trigger, Trigger::Live(_))
+            && !matches!(trigger, Trigger::Live(_) | Trigger::Released { .. })
         {
             let ticket = self.ticket(id)?;
             if ticket.state == TicketState::Closed {
@@ -842,6 +846,11 @@ impl Store {
             if matches!(trigger, Ok(Trigger::Live(_))) && self.merged(ticket)? {
                 continue;
             }
+            // A release comes after the close; one closed unmerged is told
+            // by the dispatcher's next read (`shipped.rs`).
+            if matches!(trigger, Ok(Trigger::Released { .. })) {
+                continue;
+            }
             let closed = matches!(trigger, Ok(Trigger::Closed(_)));
             if keep_closed && closed {
                 continue;
@@ -955,41 +964,7 @@ impl Store {
             return Ok(None);
         }
         let at = self.now();
-        let post = self.insert_post(Post {
-            id: 0,
-            at,
-            sender: YARDD.to_string(),
-            addressee: commitment.role.clone(),
-            kind: PostKind::Due,
-            // A commitment on a topic or a kind of post names no ticket: the
-            // due post is about the one the matching post is about.
-            ticket: commitment.ticket.or(about),
-            reply_to: None,
-            body: super::headed(
-                &format!(
-                    "{} has owed a reply here for {}",
-                    commitment.role,
-                    age_words(at.0 - commitment.created_at.0)
-                ),
-                &format!(
-                    "{}: {}\ntrigger: {}\n{matched}",
-                    commitment.name(),
-                    commitment.text,
-                    super::shown_trigger(&commitment.trigger)
-                ),
-            ),
-            topic: None,
-            tags: Vec::new(),
-            fyi: Vec::new(),
-            decision: None,
-            detail: None,
-            card: None,
-            card_text: None,
-            card_answer: None,
-            turn: true,
-            revision: 1,
-            edited: false,
-        })?;
+        let post = self.post_due(commitment, matched, about, at)?;
         let state = match commitment.repeat {
             true => CommitmentState::Open,
             false => CommitmentState::Fired,
@@ -1025,6 +1000,52 @@ impl Store {
             self.activate_on_fire(&commitment.role, subject, post.ticket)?;
         }
         Ok(Some(post))
+    }
+
+    /// Write the `due` post of `commitment` at `at`, changing nothing of the
+    /// commitment itself.
+    fn post_due(
+        &self,
+        commitment: &Commitment,
+        matched: &str,
+        about: Option<TicketId>,
+        at: Timestamp,
+    ) -> Result<Post, StoreError> {
+        self.insert_post(Post {
+            id: 0,
+            at,
+            sender: YARDD.to_string(),
+            addressee: commitment.role.clone(),
+            kind: PostKind::Due,
+            // A commitment on a topic or a kind of post names no ticket: the
+            // due post is about the one the matching post is about.
+            ticket: commitment.ticket.or(about),
+            reply_to: None,
+            body: super::headed(
+                &format!(
+                    "{} has owed a reply here for {}",
+                    commitment.role,
+                    age_words(at.0 - commitment.created_at.0)
+                ),
+                &format!(
+                    "{}: {}\ntrigger: {}\n{matched}",
+                    commitment.name(),
+                    commitment.text,
+                    super::shown_trigger(&commitment.trigger)
+                ),
+            ),
+            topic: None,
+            tags: Vec::new(),
+            fyi: Vec::new(),
+            decision: None,
+            detail: None,
+            card: None,
+            card_text: None,
+            card_answer: None,
+            turn: true,
+            revision: 1,
+            edited: false,
+        })
     }
 }
 

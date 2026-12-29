@@ -3,6 +3,9 @@
 use super::*;
 use crate::ports::github::reader::reading;
 
+/// The most pages of 100 releases one `release:` wait reads.
+const RELEASE_PAGES: u32 = 10;
+
 impl LiveGitHub {
     /// A PR already open for the branch takes the request's title and body in
     /// one call: an earlier pass may have died with an edit unsaid.
@@ -1350,6 +1353,68 @@ impl GitHub for LiveGitHub {
             .into_iter()
             .map(|run| run.read(&what))
             .collect()
+    }
+
+    fn releases(&self, repo: &str) -> Result<Vec<super::super::Release>, PortError> {
+        #[derive(Deserialize)]
+        struct Listed {
+            tag_name: String,
+            draft: bool,
+            prerelease: bool,
+            published_at: Option<String>,
+        }
+        let what = "list the releases";
+        let mut releases = Vec::new();
+        for page in 1..=RELEASE_PAGES {
+            let listed: Vec<Listed> = self
+                .call(
+                    App::Agents,
+                    repo,
+                    "GET",
+                    "/repos/{owner}/{repo}/releases",
+                    &format!("/repos/{repo}/releases?per_page=100&page={page}"),
+                    None,
+                )?
+                .expect_ok(what)?
+                .json(what)?;
+            let full = listed.len() == 100;
+            for release in listed.into_iter().filter(|release| !release.draft) {
+                let at = release.published_at.as_deref();
+                releases.push(super::super::Release {
+                    published_at: at.and_then(crate::store::parse_stamp),
+                    tag: release.tag_name,
+                    prerelease: release.prerelease,
+                });
+            }
+            if !full {
+                break;
+            }
+        }
+        Ok(releases)
+    }
+
+    fn tag_contains(&self, repo: &str, tag: &str, commit: &str) -> Result<bool, PortError> {
+        #[derive(Deserialize)]
+        struct Compared {
+            status: String,
+        }
+        let what = format!("compare {commit} with the tag {tag}");
+        let compared: Compared = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/compare/{basehead}",
+                &format!(
+                    "/repos/{repo}/compare/{}...{}?per_page=1",
+                    path_part(commit),
+                    path_part(tag)
+                ),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        Ok(matches!(compared.status.as_str(), "ahead" | "identical"))
     }
 
     fn workflow_run(

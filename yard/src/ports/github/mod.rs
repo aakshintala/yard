@@ -515,6 +515,23 @@ pub trait GitHub {
         })
     }
 
+    /// The repo's published releases, drafts left out, for a `release:`
+    /// wait. An adapter that cannot read them fails.
+    fn releases(&self, _repo: &str) -> Result<Vec<Release>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "releases",
+        })
+    }
+
+    /// Whether `commit` is an ancestor of, or is, the commit `tag` names.
+    fn tag_contains(&self, _repo: &str, _tag: &str, _commit: &str) -> Result<bool, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "tag_contains",
+        })
+    }
+
     /// The runs of pull requests in progress on runners, with their
     /// workflows' median times. An adapter that cannot say lists none.
     fn active_runs(&self, _repo: &str) -> Result<Vec<ActiveRun>, PortError> {

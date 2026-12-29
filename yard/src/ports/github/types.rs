@@ -151,6 +151,15 @@ pub struct RunAttempt {
     pub attempt: u32,
 }
 
+/// One published release, as [`GitHub::releases`](super::GitHub::releases)
+/// lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    pub tag: String,
+    pub prerelease: bool,
+    pub published_at: Option<Timestamp>,
+}
+
 /// One run of a named workflow, at its newest attempt, as
 /// [`GitHub::workflow_runs`](super::GitHub::workflow_runs) lists it (order.md, Amendment 2026-12-09).
 #[derive(Debug, Clone, PartialEq, Eq)]

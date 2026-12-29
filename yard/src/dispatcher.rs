@@ -76,6 +76,7 @@ mod backup;
 mod ci_ends;
 mod main_waits;
 mod run_waits;
+mod shipped;
 pub(crate) use backup::BackupRuns;
 pub(crate) use backup::{Made as BackupMade, now as backup_now};
 mod fit;

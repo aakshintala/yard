@@ -167,6 +167,16 @@ impl Lanes for LiveLanes {
         Ok(live.code_host.workflow_run(repo, run)?)
     }
 
+    fn releases(&self, repo: &str) -> Result<Vec<crate::ports::github::Release>, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.code_host.releases(repo)?)
+    }
+
+    fn tag_contains(&self, repo: &str, tag: &str, commit: &str) -> Result<bool, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.code_host.tag_contains(repo, tag, commit)?)
+    }
+
     fn main_reading(&self, repo: &str) -> crate::ports::github::MainReading {
         match live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens) {
             Ok(live) => live.code_host.main_reading(repo),

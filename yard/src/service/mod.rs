@@ -704,6 +704,21 @@ impl Shared {
 
 /// What the service runs passes and reads main through. The live one wires
 /// the real adapters from the config; tests use the fakes.
+/// The lanes' GitHub reads, for a `release:` wait.
+pub(crate) struct LaneReleases<'a>(pub(crate) &'a dyn Lanes);
+
+impl crate::conductor::Releases for LaneReleases<'_> {
+    type Error = ConductorError;
+
+    fn releases(&self, repo: &str) -> Result<Vec<crate::ports::github::Release>, ConductorError> {
+        self.0.releases(repo)
+    }
+
+    fn tag_contains(&self, repo: &str, tag: &str, commit: &str) -> Result<bool, ConductorError> {
+        self.0.tag_contains(repo, tag, commit)
+    }
+}
+
 /// The live git and GitHub [`Lanes::move_ports`] gives.
 pub(crate) type MovePorts = (Box<dyn Git>, Box<dyn crate::ports::github::GitHub>);
 
@@ -764,6 +779,22 @@ pub trait Lanes: Send + Sync {
         Err(ConductorError::Port(PortError::NotImplemented {
             port: "github",
             operation: "workflow_run",
+        }))
+    }
+
+    /// A repo's published releases, for a `release:` wait.
+    fn releases(&self, _repo: &str) -> Result<Vec<crate::ports::github::Release>, ConductorError> {
+        Err(ConductorError::Port(PortError::NotImplemented {
+            port: "github",
+            operation: "releases",
+        }))
+    }
+
+    /// Whether the tag's history holds the commit, for a `release:` wait.
+    fn tag_contains(&self, _repo: &str, _tag: &str, _commit: &str) -> Result<bool, ConductorError> {
+        Err(ConductorError::Port(PortError::NotImplemented {
+            port: "github",
+            operation: "tag_contains",
         }))
     }
 

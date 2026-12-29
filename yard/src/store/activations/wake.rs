@@ -66,7 +66,8 @@ impl WakeOn {
                 Trigger::At(_)
                 | Trigger::TopicClosed(_)
                 | Trigger::MainGreen { .. }
-                | Trigger::RunEnded { .. },
+                | Trigger::RunEnded { .. }
+                | Trigger::Released { .. },
             )
             | Err(_) => Err(bad()),
             Ok(trigger) => Ok(WakeOn::Trigger(trigger)),
