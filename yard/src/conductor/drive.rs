@@ -843,14 +843,65 @@ impl Conductor<'_> {
                 } => match self.overlap_holds(ticket.id, step)? {
                     Some(position) => position,
                     None if step == Step::WaitCi => {
-                        match self.park_ci_missing(ticket.id, &facts, mergeable)? {
-                            Some(report) => {
+                        match self.park_ci_missing(ticket, &facts, mergeable, &mut located) {
+                            Ok((Some(report), _)) => {
                                 return Ok(Report {
                                     outcome: Outcome::Park(report),
                                     alerts,
                                 });
                             }
-                            None => derived.position,
+                            Ok((None, true)) => Position::Run(Step::MergeMain),
+                            Ok((None, false)) => derived.position,
+                            Err(Halt::Superseded) => continue,
+                            Err(Halt::Park(report)) => Position::Park(report),
+                            Err(Halt::Parked(report)) => {
+                                return Ok(Report {
+                                    outcome: Outcome::Park(report),
+                                    alerts,
+                                });
+                            }
+                            Err(Halt::Wait(step, on)) => {
+                                return Ok(Report {
+                                    outcome: Outcome::Wait { step, on },
+                                    alerts,
+                                });
+                            }
+                            Err(Halt::Error(ConductorError::Port(PortError::HostDown {
+                                host,
+                            }))) => {
+                                return Ok(Report {
+                                    outcome: Outcome::Wait {
+                                        step,
+                                        on: Wait::HostDown(host),
+                                    },
+                                    alerts,
+                                });
+                            }
+                            Err(Halt::Error(ConductorError::Port(PortError::NoTools { host }))) => {
+                                return Ok(Report {
+                                    outcome: Outcome::Wait {
+                                        step,
+                                        on: Wait::NoTools(host),
+                                    },
+                                    alerts,
+                                });
+                            }
+                            Err(Halt::Error(ConductorError::Port(PortError::RateLimited {
+                                port,
+                                wait,
+                                held_by,
+                                ..
+                            }))) => {
+                                return Ok(Report {
+                                    outcome: Outcome::Wait {
+                                        step,
+                                        on: limited(port, wait, held_by),
+                                    },
+                                    alerts,
+                                });
+                            }
+                            Err(Halt::Error(error)) => return Err(error),
+                            Err(Halt::Running) => return Err(NO_MEMBER),
                         }
                     }
                     None => derived.position,

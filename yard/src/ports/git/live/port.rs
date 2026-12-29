@@ -152,6 +152,10 @@ impl Git for LiveGit {
         self.make_worktree(repo, ticket, false)
     }
 
+    fn job_worktree_path(&self, repo: &str, job: i64) -> Result<PathBuf, PortError> {
+        Ok(self.job_located(&repo_path(repo)?, job).path)
+    }
+
     fn job_worktree(&self, repo: &str, job: i64, base: &str) -> Result<Worktree, PortError> {
         self.make_job_worktree(repo, job, base)
     }
@@ -577,6 +581,21 @@ impl Git for LiveGit {
 
     fn push_empty(&self, worktree: &Worktree, on: &CommitSha) -> Result<EmptyPush, PortError> {
         self.push_empty_commit(worktree, on)
+    }
+
+    fn conflicts_with_main(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<bool, PortError> {
+        let path = &worktree.path;
+        let _clone = self.lock_clone_of(worktree)?;
+        self.git(path, &["fetch", "--quiet", REMOTE, &self.main])?;
+        let main = CommitSha(format!("refs/remotes/{REMOTE}/{}", self.main));
+        Ok(!self
+            .merge_tree(worktree, commit, &main)?
+            .conflicted
+            .is_empty())
     }
 
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError> {

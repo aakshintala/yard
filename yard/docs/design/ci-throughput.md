@@ -58,6 +58,8 @@ The status's description names what was forgiven: "passed; 2 tests known failing
 
 After a CI rerun, only an original failure absent from the head's latest verdict failures and forgiven list is a flake sighting; a forgiven failure neither files nor reopens a flake ticket. Log-derived names are compared to verdict identities by their bare test name. With `flake = "fail"`, a rerun with a passing test still parks, but one whose named failures all remain forgiven passes without a flake park. Without a verdict, reruns keep their existing behavior.
 
+A failed job whose log names no test is sighted and filed as `job:<workflow>/<job>`, except an aggregate job that failed only because a job it needs did not succeed, when that job is named in the same attempt. yard reads this from the aggregate's log: every step with an error either lists needed results (`tests: cancelled`), each failed or cancelled one named; or is `merge-parts.py` reporting only named parts (or the missing list of a named `build`); or is the quarantine check finding no test list after that. Any other error keeps the job filed: the lint or root checks it runs itself, a problem in merging complete reports, a report missing from a part that succeeded, or a log that cannot be read.
+
 ### What "main fails now" means
 
 main's failing tests are read the way order.md section 4 reads main ("Which run decides main"), test by test from main's runs' JUnit reports, by the same identity. A test is on the list when it failed on main's newest decided head. When main's newest head is still running, the last decided head's list stands.

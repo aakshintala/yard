@@ -29,6 +29,8 @@ pub(crate) struct Fake {
     /// Pictures, by path with its query.
     pictures: Mutex<HashMap<String, Vec<u8>>>,
     written: Mutex<Vec<(Method, String, Vec<u8>)>>,
+    /// Holds writes before they are recorded, to model a delayed sender.
+    before_write: (Mutex<bool>, Condvar),
     /// Paths a write needs signing for: sent plain, it is refused 401 `challenge_required`.
     signing: Mutex<Vec<String>>,
     /// Every challenge asked for: the request body, and the answer to each.
@@ -100,6 +102,7 @@ impl Fake {
             bodies: Mutex::default(),
             pictures: Mutex::default(),
             written: Mutex::default(),
+            before_write: (Mutex::new(false), Condvar::new()),
             signing: Mutex::default(),
             challenges: Mutex::default(),
             challenge: Mutex::new(None),
@@ -269,6 +272,17 @@ impl Fake {
     /// else it never arrives. Either way the sender hears nothing.
     pub(crate) fn lose_writes(&self, stored: bool) {
         *self.lost.lock().unwrap() = Some(stored);
+    }
+
+    /// Holds writes before they reach the console.
+    pub(crate) fn hold_before_write(&self) {
+        *self.before_write.0.lock().unwrap() = true;
+    }
+
+    /// Lets writes reach the console.
+    pub(crate) fn release_before_write(&self) {
+        *self.before_write.0.lock().unwrap() = false;
+        self.before_write.1.notify_all();
     }
 
     /// Holds back the answer to every write, once it is recorded, until `release_writes`.
@@ -748,6 +762,11 @@ impl Fake {
             self.count_try();
             return Err(NoAnswer);
         }
+        let mut held = self.before_write.0.lock().unwrap();
+        while *held {
+            held = self.before_write.1.wait(held).unwrap();
+        }
+        drop(held);
         self.written
             .lock()
             .unwrap()

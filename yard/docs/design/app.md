@@ -215,7 +215,7 @@ The app has its own text size, on iPhone and the Mac, set in Settings, What you 
 
 ### Tables
 
-A table drawn from Markdown, wherever one is drawn (a thread, a channel entry, a Direct message and its Select text, a ticket, a session, a Markdown file, a question card, an answer, the standing report), fits its columns to the text's width in a window under 900 points. From 900 points it is drawn as Rune draws it (D-1709-1).
+A table drawn from Markdown, wherever one is drawn (a thread, a channel entry, a Direct message and its Select text, a ticket, a session, a Markdown file, a question card, an answer, the standing report), fits its columns to the text's width at every window width. A table whose content already fits keeps its natural width and its short cells stay on one line (D-1709-1, t-2247).
 
 | Step | Rule |
 |---|---|

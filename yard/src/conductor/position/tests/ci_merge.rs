@@ -355,6 +355,7 @@ fn repaired_merge(commit: &str) -> Vec<Event> {
             files: files.clone(),
             after_job: None,
             failed: Vec::new(),
+            check_failed: Vec::new(),
         },
         Event::MergeRepaired {
             job: JobId(8),
@@ -507,6 +508,7 @@ fn a_park_after_a_repair_ends_it_and_the_next_conflict_is_repaired_again() {
         files: vec!["src/lib.rs".to_string()],
         after_job: None,
         failed: Vec::new(),
+        check_failed: Vec::new(),
     });
     events.push(Event::Parked(ParkReport {
         step: Step::WaitCi,
@@ -664,6 +666,7 @@ fn a_ruling_on_a_merge_conflict_park_merges_current_main_onto_the_repaired_merge
         files: vec!["a".to_string()],
         after_job: None,
         failed: Vec::new(),
+        check_failed: Vec::new(),
     });
     let facts = Facts::fold(&events);
     assert!(!facts.merge_owed);
@@ -1049,6 +1052,7 @@ fn a_merge_repaired_for_a_ci_failure_keeps_the_failure_and_one_for_no_failure_ha
             files: vec!["src/lib.rs".to_string()],
             after_job: None,
             failed: failed.iter().map(|test| test.to_string()).collect(),
+            check_failed: vec!["scan:hermetic".to_string()],
         });
         events.push(Event::MergeRepaired {
             job: JobId(8),
@@ -1059,6 +1063,10 @@ fn a_merge_repaired_for_a_ci_failure_keeps_the_failure_and_one_for_no_failure_ha
         events
     };
     let events = started(&["a::t"]);
+    assert_eq!(
+        Facts::fold(&events).check_merged_failure,
+        Some((sha("r1"), vec!["scan:hermetic".to_string()]))
+    );
     let pushed = Facts::fold(&events).pushed.expect("a pushed head");
     assert_eq!(
         ci_merged_failure(&events),
@@ -1079,6 +1087,7 @@ fn a_repaired_merge_naming_no_failure_keeps_the_earlier_ci_failure() {
         files: vec!["docs/contracts.md".to_string()],
         after_job: None,
         failed: Vec::new(),
+        check_failed: Vec::new(),
     });
     events.push(Event::MergeRepaired {
         job: JobId(8),
