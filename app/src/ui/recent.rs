@@ -854,22 +854,46 @@ mod tests {
         fake.serve("/api/recent", page.to_string());
         let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
         fake.hold_next_read("/api/recent", page.to_string());
-        let asked = fake.asked().len();
+        let asked = fake
+            .asked()
+            .iter()
+            .filter(|url| url.ends_with("/api/recent"))
+            .count();
         rt.update(|st, _| {
             tick(st);
         });
-        until(&mut rt, |_| fake.asked().len() > asked);
+        until(&mut rt, |_| {
+            fake.asked()
+                .iter()
+                .filter(|url| url.ends_with("/api/recent"))
+                .count()
+                > asked
+        });
         click(&mut rt, "unread-11");
         until(&mut rt, |st| st.last.recent_written(KEPT, 11) > 0);
-        rt.update(|st, _| super::super::back(st));
+        // The held answer is old; a read started after the write must see the write.
+        page["topics"][3]["unread"] = false.into();
+        fake.serve("/api/recent", page.to_string());
+        // Keep a return refresh from masking the held answer before we inspect it.
+        fake.hold_reads("/api/recent");
         fake.release_next_read();
+        until(&mut rt, |st| {
+            st.screens
+                .iter()
+                .any(|(_, screen)| matches!(screen, Screen::Recent(r) if !r.busy))
+        });
+        rt.update(|st, _| super::super::back(st));
+        until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+        assert!(has(&rt, "unread-11"));
+        assert!(!has(&rt, "recent-unread-11"));
+        page["topics"][3]["last_id"] = 1000.into();
+        page["topics"][3]["unread"] = true.into();
+        fake.serve("/api/recent", page.to_string());
+        fake.release_reads();
         until(
             &mut rt,
             |st| matches!(st.top(), Screen::Recent(r) if !r.busy),
         );
-        assert!(!has(&rt, "recent-unread-11"));
-        page["topics"][3]["last_id"] = 1000.into();
-        fake.serve("/api/recent", page.to_string());
         rt.update(|st, _| {
             tick(st);
         });
