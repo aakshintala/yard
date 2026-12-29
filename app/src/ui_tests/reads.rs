@@ -104,20 +104,18 @@ fn reread(rt: &mut Runtime<State>) {
 
 #[test]
 fn a_failed_needs_you_read_is_not_an_empty_inbox() {
-    // Home under 900 points draws no Needs you; the Mac's Inbox row reads again instead of
-    // opening an empty list.
+    // Needs you shows the failure, not an empty list, and Try again reads it.
     let console = Console::new(unedited);
     console.fail(&["/api/needs-you"]);
     let mut rt = home_over(&console, WIDE);
-    tap(&mut rt, "needs-you");
+    crate::ui_tests::inbox(&mut rt);
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "needs-list"), "no list was read to open");
+    assert!(has(&rt, "needs-error"), "{:?}", texts(&rt));
     assert!(!texts(&rt).contains(&"Nothing needs you".to_owned()));
     // Trying again, with the console back, reads it.
     console.fail(&[]);
-    tap(&mut rt, "needs-you");
+    crate::ui_tests::click(&mut rt, "needs-try-again");
     until(&mut rt, |st| !ui::home::reading(st));
-    tap(&mut rt, "needs-you");
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "owed-2"), "{:?}", texts(&rt));
 }
@@ -128,20 +126,20 @@ fn a_needs_you_read_that_fails_later_keeps_the_last_list() {
     let mut rt = home_over(&console, WIDE);
     console.fail(&["/api/needs-you"]);
     reread(&mut rt);
-    tap(&mut rt, "needs-you");
+    crate::ui_tests::inbox(&mut rt);
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "owed-2") && !has(&rt, "needs-error"));
     assert!(!texts(&rt).contains(&"Nothing needs you".to_owned()));
     // The nav is read all the same: it is the read that must answer.
     let mut rt = home_over(&console, WIDE);
-    tap(&mut rt, "needs-you");
+    crate::ui_tests::inbox(&mut rt);
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "needs-list"), "never read, so nothing opens");
+    assert!(has(&rt, "needs-error"), "never read: {:?}", texts(&rt));
     console.fail(&[]);
     reread(&mut rt);
     console.fail(&["/api/needs-you"]);
     reread(&mut rt);
-    tap(&mut rt, "needs-you");
+    crate::ui_tests::inbox(&mut rt);
     rt.frame(1.0 / 60.0);
     assert!(
         has(&rt, "owed-2"),

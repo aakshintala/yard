@@ -64,7 +64,6 @@ screens! {
     Hidden: hidden,
     Home: home,
     Image: image,
-    Needs: needs,
     NewChannel: new_channel,
     NoPost: no_post,
     Notifications: notifications,
@@ -116,6 +115,7 @@ pub(crate) mod mark;
 mod measure;
 mod moved;
 mod nav;
+mod needs;
 mod new_thread;
 mod notify;
 mod owner_cards;
@@ -158,8 +158,6 @@ mod every_role_tests;
 mod find_lint_tests;
 #[cfg(test)]
 mod foot_tests;
-#[cfg(test)]
-mod inbox_tests;
 #[cfg(test)]
 mod places_tests;
 #[cfg(test)]
@@ -697,9 +695,6 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     if home::pulled(st) {
         changed |= home::pull_read(st);
     }
-    if home::inbox_pulled(st) {
-        changed |= home::pull_inbox_read(st);
-    }
     changed |= home::title_moved(st);
     // The browser test waits for this (`web-test.mjs`).
     #[cfg(target_arch = "wasm32")]
@@ -708,7 +703,6 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= channel::pulled(st);
     changed |= thread::pulled(st);
-    changed |= needs::pulled(st);
     changed |= recent::pulled(st);
     changed |= home::open_kept(st);
     match st.due {

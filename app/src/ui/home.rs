@@ -1,7 +1,7 @@
 //! Home: Channels, Direct and the "Yard" list (Tickets, System) under "Yard" and the
 //! health dot. Under 900 points it is a screen with the bottom bar, "Yard" as its large title, the
 //! Settings gear at its top right and the floating "+" for a new thread (console-api.md, "The
-//! phone, under 900px"); from 900 the same parts, with the search capsule and Inbox, are the left
+//! phone, under 900px"); from 900 the same parts, with the search capsule and Recent, are the left
 //! column, and the Mac opens on the place last open, or General (console-api.md, "The Mac's
 //! shell, from 900px"). The "+"
 //! opens the menu of places (`new_thread.rs`); System, a channel and a thread open as themselves.
@@ -15,7 +15,7 @@ use rune_kit::{Button, ButtonVariant, Kit, Spinner};
 
 use super::channel::{self, Place};
 use super::stub::Stub;
-use super::{Device, Screen, State, field, image, mark, needs, open_about, system_panel};
+use super::{Device, Screen, State, field, image, mark, open_about, system_panel};
 use crate::client::inbox::Unread;
 use crate::client::nav::{self, Nav};
 use crate::client::needs_you::NeedsYou;
@@ -26,7 +26,7 @@ use crate::profile;
 pub(super) mod reads;
 pub(crate) use reads::{EVERY, refresh};
 pub(super) use reads::{
-    foreground, inbox_pulled, pull_inbox_read, pull_read, pulled, tick, tick_nav, title_moved,
+    foreground, pull_inbox_read, pull_read, pulled, tick, tick_nav, title_moved,
 };
 mod rows;
 #[cfg(test)]
@@ -54,14 +54,10 @@ pub(crate) struct Home {
     misses: u32,
     /// The list's scroll offset, set as it scrolls: below zero is a pull past the top.
     pub(super) pull: Rc<Cell<f32>>,
-    /// The Mac Home Inbox pane's independent scroll offset.
-    pub(super) inbox_pull: Rc<Cell<f32>>,
     /// The large "Yard" is under the top, so the pill shows; set from `pull` each frame.
     pill: bool,
     /// A pull reads once, and again only after the list is back at the top.
     armed: bool,
-    /// Inbox's pull gesture is independently armed from Home's left-column list.
-    inbox_armed: bool,
     /// A read requested by a pull is still out.
     pub(super) busy: bool,
     /// A read requested from Inbox is still out; only Inbox draws its spinner.
@@ -70,15 +66,11 @@ pub(crate) struct Home {
     /// in a row, at launch or after one that landed; cleared by one that lands. It outlives a
     /// read that kept the last lists, and the Loading of a retry.
     down: bool,
-    /// Inbox was asked for before Needs you was read: it opens when that read lands.
-    want_inbox: bool,
     /// The Mac has opened the kept place, or General, beside the left column (once per launch).
     opened: bool,
     /// A frame has passed with the lists landed: the place opens on the frame after the one
     /// they land on, so Home is drawn with its own reads first.
     waited: bool,
-    /// Needs you's Dismiss, while the Mac's main column draws it from this read.
-    pub(super) dismiss: needs::Dismissing,
     /// The phone's Channels shows all, not six: "More channels" was pressed.
     more: bool,
     /// What Needs you's and Inbox's reads of this pass answered before the nav did.
@@ -127,17 +119,13 @@ impl Home {
             fails: 0,
             misses: 0,
             pull: Rc::default(),
-            inbox_pull: Rc::default(),
             pill: false,
             armed: true,
-            inbox_armed: true,
             busy: false,
             inbox_busy: false,
             down: false,
-            want_inbox: false,
             opened: false,
             waited: false,
-            dismiss: Default::default(),
             more: false,
             early: Early::default(),
             needs_pending: false,
@@ -186,13 +174,6 @@ pub(crate) fn reading(st: &State) -> bool {
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn settled(st: &State) -> bool {
     st.screens.iter().all(|(_, s)| !matches!(s, Screen::Home(h) if matches!(h.read, Read::Loading) || h.reading.is_some() || h.needs_pending || h.unread_pending))
-}
-
-/// Whether a pull read is still running.
-pub(super) fn pull_busy(st: &State) -> bool {
-    st.screens
-        .iter()
-        .any(|(_, s)| matches!(s, Screen::Home(h) if h.busy || h.inbox_busy))
 }
 
 /// The nav Home last read, when it has one.
@@ -465,7 +446,7 @@ fn header(home: &Home, narrow: Option<&Device>, k: &Kit) -> El {
 
 /// What a press on a row of a role's Direct conversation opens: the thread inside it that holds
 /// the post, else the conversation, scrolled to the post `last` when it is a top-level message
-/// (app.md, Inbox rows; t-1169).
+/// (app.md, Recent rows; t-1169).
 pub(super) fn open_direct(
     role: String,
     thread: Option<crate::client::inbox::DirectThread>,
@@ -488,41 +469,6 @@ pub(super) fn open_direct(
     }
 }
 
-/// Drops an Inbox tap still waiting on Home's read: the owner chose another tab, and the read
-/// landing must not move them off it.
-pub(super) fn cancel_inbox(st: &mut State) {
-    if let Some(home) = find(st) {
-        home.want_inbox = false;
-    }
-}
-
-/// Whether Inbox was asked for and opens once Home's read lands.
-pub(super) fn inbox_wanted(st: &mut State) -> bool {
-    find(st).is_some_and(|home| home.want_inbox)
-}
-
-/// Opens Inbox from Home's read. While Home is still reading, or has no read of Needs you, it
-/// reads again and opens Inbox when the read lands; a read that fails opens nothing.
-pub(crate) fn open_needs(st: &mut State) {
-    let Some(home) = find(st) else {
-        return;
-    };
-    let Read::Ready(lists) = &home.read else {
-        home.want_inbox = true;
-        return refresh(st);
-    };
-    let Some(n) = &lists.needs else {
-        home.want_inbox = true;
-        return refresh(st);
-    };
-    let (owed, nav) = (n.topics.clone(), lists.nav.clone());
-    let mut screen = needs::Needs::new(owed, nav);
-    screen.recorded = n.recorded_answers.clone();
-    screen.unread = lists.unread.clone();
-    screen.unread_pending = home.unread_pending;
-    super::open_place(st, Screen::Needs(screen));
-}
-
 /// Where the place last opened is kept between launches.
 const PLACE: &str = "place";
 
@@ -536,7 +482,6 @@ pub(super) fn keep_place(st: &mut State, screen: &Screen) {
             Place::Role(role) => format!("role:{role}"),
         },
         Screen::System(_) => "system".to_owned(),
-        Screen::Needs(_) => "inbox".to_owned(),
         Screen::Recent(_) => "recent".to_owned(),
         Screen::Tickets(_) => "tickets".to_owned(),
         _ => return,
@@ -564,7 +509,7 @@ pub(super) fn open_kept(st: &mut State) -> bool {
     let Read::Ready(lists) = &home.read else {
         return false;
     };
-    if home.opened || home.reading.is_some() || (kept == "inbox" && home.needs_pending) {
+    if home.opened || home.reading.is_some()  {
         return false;
     }
     if !home.waited {
@@ -589,13 +534,8 @@ pub(super) fn open_kept(st: &mut State) -> bool {
     };
     match kept.as_str() {
         "system" => super::system::open(st),
-        "recent" => super::recent::open(st),
-        "inbox" if lists.needs.is_some() => open_needs(st),
-        // Its read failed: show General for now, and keep Inbox as the place to open next time.
-        "inbox" => {
-            channel::open(st, general);
-            let _ = crate::prefs::set(&mut st.prefs, PLACE, &kept);
-        }
+        // Inbox was a place of its own; Recent has it now.
+        "recent" | "inbox" => super::recent::open(st),
         "tickets" => super::tickets::open(st),
         // Reports was a place of its own; it is System's tab now.
         "reports" => super::reports::open(st),
@@ -1096,28 +1036,44 @@ fn search_capsule(k: &Kit) -> El {
     )
 }
 
+/// The main column on the Mac before a place is picked: an empty card, saying while the lists
+/// are not in that they load or could not be read.
+pub(crate) fn view_main(home: &Home, k: &Kit, device: &Device) -> El {
+    let quiet = match home.read {
+        Read::Ready(_) => None,
+        Read::Loading => super::card::waiting(false, device, k),
+        Read::Failed => super::card::waiting(true, device, k),
+    };
+    let title = super::card::title("Yard", device, k).fit(k);
+    col()
+        .key("main-empty")
+        .w_full()
+        .h_full()
+        .child(super::card::bar(device).child(super::card::words(title, quiet)))
+}
+
 /// Home from 900 points: the left column (console-api.md, "The left column"). "Yard" and the
-/// health dot, the search capsule, Inbox with its count, Channels, Direct, the "Yard" rows, and
-/// the Settings gear and the "System at a glance" glyph at the foot. Inbox opens Needs you until Inbox is built.
+/// health dot, the search capsule, Recent with its count, Channels, Direct, the "Yard" rows, and
+/// the Settings gear and the "System at a glance" glyph at the foot.
 pub(crate) fn column(home: &Home, k: &Kit, device: &Device) -> El {
     let health = health_of(home);
     let body = match (not_ready(home, k), &home.read) {
         (None, Read::Ready(lists)) => {
             // The count is `nav.needs_you`: every Needs-you entry and the answers on their way
-            // (console-api.md, "Inbox"), not the topic rows alone.
+            // (console-api.md, "Needs you"), not the topic rows alone.
             let owed = lists.nav.needs_you as usize;
             let label = match owed {
-                0 => "Inbox".to_owned(),
-                n => format!("Inbox, {n}"),
+                0 => "Recent".to_owned(),
+                n => format!("Recent, {n}"),
             };
-            let mut inbox = press_row("needs-you".into(), label, open_needs).child(
-                text("Inbox")
+            let mut recent = press_row("recent".into(), label, super::recent::open).child(
+                text("Recent")
                     .font(k.ty.ui_medium)
                     .color(k.c.text_base)
                     .grow(1.0),
             );
             if owed > 0 {
-                inbox = inbox.child(
+                recent = recent.child(
                     text(owed.to_string())
                         .font(k.ty.small_medium)
                         .color(k.c.warning.fg),
@@ -1126,11 +1082,7 @@ pub(crate) fn column(home: &Home, k: &Kit, device: &Device) -> El {
             col()
                 .w_full()
                 .pb(16.0)
-                .child(inbox)
-                .child(
-                    press_row("recent".into(), "Recent".into(), super::recent::open)
-                        .child(text("Recent").font(k.ty.ui).color(k.c.text_base)),
-                )
+                .child(recent)
                 .child(channels(&lists.nav, None, k, !device.phone))
                 .child(direct(&lists.nav, k))
                 .child(yard(Some(lists), health, k))

@@ -78,7 +78,7 @@ fn home_draws_channels_direct_and_the_yard_list_at_390_and_1200() {
     let mut rt = home_ready(WIDE);
     assert!(has(&rt, "main") && !has(&rt, "home-bar") && !has(&rt, "rail"));
     for key in [
-        "needs-you",
+        "recent",
         "side-search",
         "home-tickets",
         "home-system",
@@ -208,7 +208,7 @@ fn needs_you_lists_every_owed_thread_and_a_row_opens_it() {
     let mut rt = home_owing(7, PHONE);
     assert!(!has(&rt, "owed-1"));
     inbox(&mut rt);
-    assert!(has(&rt, "needs") && !has(&rt, "home"));
+    assert!(has(&rt, "recent-page") && !has(&rt, "home"));
     assert!(has(&rt, "owed-1") && has(&rt, "owed-7"));
     tap(&mut rt, "owed-7");
     rt.frame(1.0 / 60.0);
@@ -219,14 +219,14 @@ fn needs_you_lists_every_owed_thread_and_a_row_opens_it() {
     assert_eq!(opened, Some(7), "owed-7 opens thread 7");
     assert_eq!(read(&mut rt, State::depth), 3);
 
-    // On the Mac the Inbox row opens the same list in the main column, over General.
+    // On the Mac Recent opens the same list in the main column, over General.
     let mut rt = home_owing(7, WIDE);
     until(&mut rt, |st| st.depth() > 1);
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "needs"));
-    tap(&mut rt, "needs-you");
+    assert!(!has(&rt, "recent-page"));
+    crate::ui_tests::inbox(&mut rt);
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "needs") && has(&rt, "owed-7"));
+    assert!(has(&rt, "recent-page") && has(&rt, "owed-7"));
 }
 
 #[test]
@@ -252,24 +252,24 @@ fn the_mac_keeps_the_list_beside_the_thread() {
     );
     // An owed thread goes to its home, the channel, with the thread beside it (D-1004-1).
     for _ in 0..600 {
-        if !has(&rt, "needs") {
+        if !has(&rt, "recent-needs-list") {
             break;
         }
         rt.frame(1.0 / 60.0);
     }
-    assert!(has(&rt, "rail") && has(&rt, "home") && !has(&rt, "needs"));
+    assert!(has(&rt, "rail") && has(&rt, "home") && !has(&rt, "recent-needs-list"));
     assert_eq!(rect(&rt, "side-card")[2], 560.0);
     compare(&mut rt, "home-1200-rail");
 
     // Another place picked on the left closes the thread (app.md, On the Mac).
     tap(&mut rt, "channel-general");
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "rail") && has(&rt, "home") && !has(&rt, "needs"));
+    assert!(!has(&rt, "rail") && has(&rt, "home") && !has(&rt, "recent-needs-list"));
     assert!(texts(&rt).contains(&"General".to_owned()));
     // Needs you kept no thread: the owed one went to its channel.
-    tap(&mut rt, "needs-you");
+    crate::ui_tests::inbox(&mut rt);
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "rail") && has(&rt, "needs"));
+    assert!(!has(&rt, "rail") && has(&rt, "recent-needs-list"));
 }
 
 /// The colours rendered at each text drawn inside its span of points across, one text each, as
@@ -605,17 +605,6 @@ fn a_sliver_of_a_text_under_the_header_is_told_from_one_mostly_showing() {
     assert!(sliver_below(text, 192.0));
     assert!(!sliver_below(text, 186.0));
     assert!(!sliver_below(text, 194.0));
-}
-
-#[test]
-fn t788_inbox_tab_is_not_the_stub() {
-    let mut rt = home_ready(PHONE);
-    tap(&mut rt, "bar-inbox");
-    rt.frame(1.0 / 60.0);
-    assert!(
-        shown_stub(&mut rt).is_none(),
-        "the Inbox tab opens the 'Not built yet' stub"
-    );
 }
 
 /// A drawing's colours count runs of one colour (t-949); they name the same two colours a count

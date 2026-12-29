@@ -2132,7 +2132,7 @@ mod tests {
         assert!(foot <= capsule_y);
         assert!(capsule_y - foot < 16.0, "right under them");
         assert!(capsule_h <= 36.0, "a capsule, not a row");
-        let [_, needs_y, _, _] = crate::ui_tests::rect(&rt, "needs-you");
+        let [_, needs_y, _, _] = crate::ui_tests::rect(&rt, "recent");
         assert!(capsule_y < needs_y);
     }
 

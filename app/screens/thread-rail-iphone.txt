@@ -42,11 +42,12 @@ phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#e0e0e0
 attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#e0e0e0 label="Attach"
 reply "" 68 728 302 34 bg=#e0e0e0 ink=#e0e0e0
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#e0e0e0
-bar-home "" 16 786 72 44 bg=#e0e0e0 ink=#e0e0e0 label="Home"
-bar-inbox "" 88 786 72 44 bg=#e0e0e0 ink=#e0e0e0 label="Inbox, 4 need you"
-bar-recent "" 159 786 72 44 bg=#e0e0e0 ink=#e0e0e0 label="Recent"
-bar-tickets "" 231 786 72 44 bg=#e0e0e0 ink=#e0e0e0 label="Tickets"
-bar-search "" 302 786 72 44 bg=#e0e0e0 ink=#e0e0e0 label="Search"
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Home"
+bar-recent "" 106 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#e0e0e0 ink=#e0e0e0
+bar-recent-count "" 161 785 16 16 bg=#e0e0e0 ink=#e0e0e0
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Tickets"
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Search"
 - "Thread details" 16 96 358 18 bg=#e0e0e0 ink=#202020
 rail-body "" 32 126 326 536 bg=#e0e0e0 ink=#202020
 - "Waiting on you" 32 126 326 14 bg=#e0e0e0 ink=#606060
