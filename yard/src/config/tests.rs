@@ -1349,6 +1349,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         merge_check: None,
         ci_covers_check_on: Vec::new(),
         skip_check_after_ci_failed: false,
+        fix_before_full_check: false,
         host_checks: Vec::new(),
         merge_method: Default::default(),
         migrations: None,

@@ -116,6 +116,7 @@ impl Conductor<'_> {
             false => brief,
         };
         let brief = self.with_answered_park(ticket.id, facts, brief)?;
+        let brief = self.with_rerun_first(facts, failure, brief)?;
         let brief = match host_note {
             Some(note) => format!("{brief}\n\n{note}"),
             None => brief,
@@ -209,6 +210,9 @@ impl Conductor<'_> {
         // the failure may have been the host's. A pass goes on; a failure
         // parks with no second repair (parks.md section 3a).
         let event = match commit == failure.commit {
+            true if self.passes_unchanged(facts, failure) => {
+                Event::CheckRerunPassed { job, commit }
+            }
             true => Event::CheckUnchanged { job, commit },
             false => Event::CheckRepaired {
                 job,
@@ -482,10 +486,16 @@ impl Conductor<'_> {
             {
                 commit = job;
             }
-            // Generated files are main's copy or written again: a drawing's
-            // own lines are not read as markers.
-            let markers = self.git.conflict_markers(worktree, &text)?;
             let merged = self.repair_lineage(worktree, head, main, &commit)?;
+            // Generated files are not read as markers. A resumed merge has
+            // no recorded paths, so reconstruct them without changing files.
+            let markers = match &merged {
+                Some((merge, _, _)) if pending.files.is_empty() => {
+                    let paths = self.repair_marker_paths(worktree, merge, &text)?;
+                    self.git.conflict_markers(worktree, &paths)?
+                }
+                _ => self.git.conflict_markers(worktree, &text)?,
+            };
             match merged {
                 None => Some(format!(
                     "the repair made no merge commit: the head {commit} is not a merge commit \

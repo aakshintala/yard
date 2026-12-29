@@ -1,30 +1,33 @@
 recent-page "" 0 28 320 474 bg=#e0e0e0 ink=#202020
 back "" 16 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
-recent-title "Recent" 68 42 236 21 bg=#e0e0e0 ink=#202020
-recent-list "" 0 76 320 426 bg=#e0e0e0 ink=#202020
-mark-owner "" 16 88 36 36 bg=#e0e0e0 ink=#202020
-- "Y" 30 100 8 12 bg=#e0e0e0 ink=#202020
-- "You" 62 88 23 20 bg=#e0e0e0 ink=#202020
-- "in #design" 89 93 149 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 12:48" 242 93 62 12 bg=#e0e0e0 ink=#808080
-unread-latest-14 "Channel reply" 62 110 242 20 bg=#e0e0e0 ink=#606060
-- "Replying to: Channel reply" 62 132 242 12 bg=#e0e0e0 ink=#606060
-- "Flywheel" 78 169 56 20 bg=#e0e0e0 ink=#202020
-- "in General" 138 174 101 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 12:48" 242 174 62 12 bg=#e0e0e0 ink=#808080
-unread-latest-13 "General message" 78 191 226 20 bg=#e0e0e0 ink=#202020
-- "Replying to: General message" 78 213 226 12 bg=#e0e0e0 ink=#606060
-- "Flywheel" 62 250 55 20 bg=#e0e0e0 ink=#202020
-- "Direct" 121 255 117 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 12:48" 242 255 62 12 bg=#e0e0e0 ink=#808080
-- "Direct reply" 62 272 242 20 bg=#e0e0e0 ink=#606060
-- "Replying to: Direct reply" 62 294 242 12 bg=#e0e0e0 ink=#606060
-mark-owner "" 16 331 36 36 bg=#e0e0e0 ink=#202020
-- "Y" 30 343 8 12 bg=#e0e0e0 ink=#202020
-- "You" 62 331 23 20 bg=#e0e0e0 ink=#202020
-- "Direct" 89 336 149 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 12:48" 242 336 62 12 bg=#e0e0e0 ink=#808080
-- "Direct message" 62 353 242 20 bg=#e0e0e0 ink=#606060
+recent-title "Recent" 68 42 47 21 bg=#e0e0e0 ink=#202020
+- "All" 28 92 13 12 bg=#e0e0e0 ink=#202020
+- "Unread 4" 73 92 48 12 bg=#e0e0e0 ink=#202020
+- "Mark all read" 211 88 81 20 bg=#e0e0e0 ink=#202020
+recent-list "" 0 120 320 382 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 132 36 36 bg=#e0e0e0 ink=#202020
+- "Y" 30 144 8 12 bg=#e0e0e0 ink=#202020
+- "You" 62 132 23 20 bg=#e0e0e0 ink=#202020
+- "in #design" 89 137 149 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 12:48" 242 137 62 12 bg=#e0e0e0 ink=#808080
+unread-latest-14 "Channel reply" 62 154 242 20 bg=#e0e0e0 ink=#606060
+- "Replying to: Channel reply" 62 176 242 12 bg=#e0e0e0 ink=#606060
+- "Flywheel" 78 213 56 20 bg=#e0e0e0 ink=#202020
+- "in General" 138 218 101 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 12:48" 242 218 62 12 bg=#e0e0e0 ink=#808080
+unread-latest-13 "General message" 78 235 226 20 bg=#e0e0e0 ink=#202020
+- "Replying to: General message" 78 257 226 12 bg=#e0e0e0 ink=#606060
+- "Flywheel" 62 294 55 20 bg=#e0e0e0 ink=#202020
+- "Direct" 121 299 117 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 12:48" 242 299 62 12 bg=#e0e0e0 ink=#808080
+- "Direct reply" 62 316 242 20 bg=#e0e0e0 ink=#606060
+- "Replying to: Direct reply" 62 338 242 12 bg=#e0e0e0 ink=#606060
+mark-owner "" 16 375 36 36 bg=#e0e0e0 ink=#202020
+- "Y" 30 387 8 12 bg=#e0e0e0 ink=#202020
+- "You" 62 375 23 20 bg=#e0e0e0 ink=#202020
+- "Direct" 89 380 149 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 12:48" 242 380 62 12 bg=#e0e0e0 ink=#808080
+- "Direct message" 62 397 242 20 bg=#e0e0e0 ink=#606060
 home-bar "" 0 502 320 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 510 58 44 bg=#e0e0e0 ink=#606060 label="Home"
 - "Home" 29 537 31 12 bg=#e0e0e0 ink=#606060
