@@ -2,13 +2,39 @@
 
 use super::*;
 use crate::ports::github::main_state_cache::{self, BaseReading};
+use crate::ticket_state::event::MainRedSnapshot;
 use std::sync::atomic::Ordering;
 
 /// One counted check a finished run of main failed.
+#[derive(Clone)]
 pub(super) struct FinishedFailure {
     pub(super) commit: CommitSha,
     check: String,
     pub(super) tests: Vec<String>,
+}
+
+/// Tell a pre-build merge repair about the test committed by diagnosis.
+fn with_pending_diagnosis_test(brief: String, facts: &Facts) -> String {
+    if !facts.build_refresh_pending || facts.diagnosis_built {
+        return brief;
+    }
+    let Some(Diagnosis::Confirmed {
+        test: Some(test),
+        test_patch: Some(_),
+        ..
+    }) = &facts.verdict
+    else {
+        return brief;
+    };
+    format!(
+        "{brief}\n\n## Expected diagnosis test failure\n\n\
+         The diagnosis added `{test}` and saw it fail; it is expected to fail until the build fixes the bug. \
+         Run the required checks and tests, including this test when they select it. \
+         If this test is the only failure apart from failures in code identical to main's, \
+         commit the merge and end `done`, naming this test in `traps`. \
+         Any other failure still requires `blocked` unless it meets the unfinished-work exception in the merge brief. \
+         Do not change or weaken the test."
+    )
 }
 
 impl Conductor<'_> {
@@ -35,6 +61,7 @@ impl Conductor<'_> {
         // A placement at `build` names the build job, even when a fix made
         // the head (t-912).
         let placed_build = facts.placed.as_deref() == Some("build") && !facts.placed_repaired;
+        let host_note = self.host_failure_note(ticket.id, failure)?;
         let kind = match (facts.head_job, &facts.answering) {
             (Some(JobKind::Fix), Some(_)) if placed_build => JobKind::Build,
             (Some(kind), _) => kind,
@@ -42,6 +69,9 @@ impl Conductor<'_> {
             // A repair placed on a head a clean merge of main made: no job
             // made it, and the placement's decision is the ruling (t-1037).
             (None, None) if failure.job == JobId(0) => JobKind::Fix,
+            // A host check's first failure on such a head: there is no
+            // earlier job to send back, and it is still fixed here.
+            (None, None) if host_note.is_some() => JobKind::Fix,
             // Its failure recorded, with no ruling yet (the park after it
             // was not recorded): park on it, so a ruling can start the fix.
             (None, None) => {
@@ -112,6 +142,11 @@ impl Conductor<'_> {
             false => brief,
         };
         let brief = self.with_answered_park(ticket.id, facts, brief)?;
+        let brief = self.with_rerun_first(facts, failure, brief)?;
+        let brief = match host_note {
+            Some(note) => format!("{brief}\n\n{note}"),
+            None => brief,
+        };
         let brief = format!("{brief}{}", self.known_flakes_note(&failure.tests)?);
         let spec = JobSpec {
             edit: false,
@@ -201,6 +236,9 @@ impl Conductor<'_> {
         // the failure may have been the host's. A pass goes on; a failure
         // parks with no second repair (parks.md section 3a).
         let event = match commit == failure.commit {
+            true if self.passes_unchanged(facts, failure) => {
+                Event::CheckRerunPassed { job, commit }
+            }
             true => Event::CheckUnchanged { job, commit },
             false => Event::CheckRepaired {
                 job,
@@ -229,11 +267,47 @@ impl Conductor<'_> {
         Ok(self.store.write_held(self.held(spec.ticket), || Ok(()))?)
     }
 
+    /// Identify the original repair merge and the newest main it contains.
+    pub(super) fn repair_lineage(
+        &self,
+        worktree: &Worktree,
+        head: &CommitSha,
+        main: &CommitSha,
+        commit: &CommitSha,
+    ) -> Result<Option<(CommitSha, CommitSha, bool)>, PortError> {
+        let mut at = commit.clone();
+        let mut newest_main = None;
+        loop {
+            match &self.git.parents(worktree, &at)?[..] {
+                [first, second] if first == head => {
+                    let valid = second == main || self.git.is_ancestor(worktree, main, second)?;
+                    return Ok(valid.then(|| {
+                        let multiple = newest_main.is_some();
+                        (
+                            at.clone(),
+                            newest_main.unwrap_or_else(|| second.clone()),
+                            multiple,
+                        )
+                    }));
+                }
+                [first, second]
+                    if self.git.merge_base(worktree, second)?.as_ref() == Some(second) =>
+                {
+                    newest_main.get_or_insert_with(|| second.clone());
+                    at = first.clone();
+                }
+                [only] if only != head => at = only.clone(),
+                _ => return Ok(None),
+            }
+        }
+    }
+
     /// Send the merge of main left in progress to a fix job with the merge
     /// brief, and judge the worktree it leaves: a clean tree whose head is a
-    /// merge commit of the head before and `main` or a later main, with no
-    /// conflict marker in the conflicted files, is recorded as
-    /// `merge.repaired` with the main it merged. Anything else
+    /// merge commit of the head before and `main` or a later main, followed
+    /// only by commits or merges of current main, with no conflict markers,
+    /// is recorded as `merge.repaired` with the newest main merged. Multiple
+    /// merges require full reviews. Anything else
     /// puts the worktree back at the head before and parks with
     /// `merge_conflict`. A pass that died while the job ran waits on that job,
     /// and one that died after it finished judges what it left: the job is
@@ -310,20 +384,21 @@ impl Conductor<'_> {
         // starts, or the merge when nothing conflicts any more.
         if pending.rerooted && finished.is_none() && !running {
             let failed = pending.failed.clone();
+            let check_failed = pending.check_failed.clone();
             if !self.merge_main_before_rerun(
                 ticket.id,
                 Step::MergeMain,
                 worktree,
                 head,
                 failed.clone(),
-                Vec::new(),
+                check_failed.clone(),
             )? {
                 // The head holds main already, as when the stopped job had
                 // committed the merge: nothing is left to repair.
                 let event = Event::MainMergedBeforeRerun {
                     commit: head.clone(),
                     failed,
-                    check_failed: Vec::new(),
+                    check_failed,
                     carried: false,
                 };
                 self.append(ticket.id, &event)?;
@@ -353,6 +428,20 @@ impl Conductor<'_> {
                     self.git.take_main(worktree, &generated_paths)?;
                 }
                 let brief = self.with_answered_park(ticket.id, facts, brief)?;
+                // The worktree is mid-merge, so git cannot tell the job what
+                // yard's check and review records say about the original head.
+                let checked = if facts.checked.as_ref() == Some(head) {
+                    "The pre-merge head passed yard's check."
+                } else {
+                    "The pre-merge head has not passed yard's check."
+                };
+                let reviewed = if facts.reviewed.is_empty() {
+                    "No reviews are recorded since the last review reset."
+                } else {
+                    "Reviews are recorded since the last review reset; do not use the unfinished-work exception."
+                };
+                let brief = format!("{brief}\n\n## The pre-merge branch\n\n{checked} {reviewed}");
+                let brief = with_pending_diagnosis_test(brief, facts);
                 let spec = JobSpec {
                     edit: false,
                     models: None,
@@ -424,9 +513,10 @@ impl Conductor<'_> {
                 None => None,
             };
             Some(context.unwrap_or_else(|| "the repair job failed".to_string()))
-        } else if self.git.changed(worktree)? {
-            Some("the repair left uncommitted changes".to_string())
         } else {
+            // Read dirtiness now, but judge it only after validating the merge.
+            // Cleanup may remove unchanged yard-owned copies, never job edits.
+            let changed = self.git.changed(worktree)?;
             let mut commit = self.git.current_head(worktree)?;
             // A pass that stopped after yard's renumber commit and before
             // the record of it left that commit as the head: the job's own
@@ -437,39 +527,40 @@ impl Conductor<'_> {
             {
                 commit = job;
             }
-            // Generated files are main's copy or written again: a drawing's
-            // own lines are not read as markers.
-            let markers = self.git.conflict_markers(worktree, &text)?;
-            // The job may merge a newer main than the one asked for: a second
-            // parent whose history holds `main` is accepted, whether or not
-            // it is still in main's history (main may have been force-pushed
-            // meanwhile), and it is the main recorded, since it is what the
-            // head contains (D-399-1). The job may commit after its merge,
-            // a format fix say: the first-parent history from the head
-            // reaches the merge through single-parent commits only (t-802).
-            let mut at = commit.clone();
-            let merged = loop {
-                match &self.git.parents(worktree, &at)?[..] {
-                    [first, second] => {
-                        break (first == head
-                            && (second == main
-                                || self.git.is_ancestor(worktree, main, second)?))
-                        .then(|| (at.clone(), second.clone()));
-                    }
-                    [only] if only != head => at = only.clone(),
-                    _ => break None,
+            let merged = self.repair_lineage(worktree, head, main, &commit)?;
+            // Generated files are not read as markers. A resumed merge has
+            // no recorded paths, so reconstruct them without changing files.
+            let markers = match &merged {
+                Some((merge, _, _)) if pending.files.is_empty() => {
+                    let paths = self.repair_marker_paths(worktree, merge, &text)?;
+                    self.git.conflict_markers(worktree, &paths)?
                 }
+                _ => self.git.conflict_markers(worktree, &text)?,
             };
             match merged {
+                None if changed => Some("the repair left uncommitted changes".to_string()),
                 None => Some(format!(
                     "the repair made no merge commit: the head {commit} is not a merge commit \
-                     of {head} and {main} or a later main, nor single-parent commits after one"
+                     of {head} and {main} or a later main, followed only by commits or \
+                     merges of current main"
                 )),
                 Some(_) if !markers.is_empty() => Some(format!(
                     "the repair left conflict markers in {}",
                     markers.join(", ")
                 )),
-                Some((merge, merged)) => {
+                Some(_)
+                    if {
+                        if changed {
+                            self.git.set_aside_saved_copies(worktree)?;
+                            self.git.changed(worktree)?
+                        } else {
+                            false
+                        }
+                    } =>
+                {
+                    Some("the repair left uncommitted changes".to_string())
+                }
+                Some((merge, merged, multiple_merges)) => {
                     // Measured on the job's merge and its commits after it,
                     // before yard's renumber of the branch's migrations
                     // amends the merge or lands on top (t-542, t-802).
@@ -479,16 +570,50 @@ impl Conductor<'_> {
                     // puts the job's head back, so the retry judges the job's
                     // own commits and renumbers again, the event with it.
                     let recorded = (|| -> Result<(), Halt> {
-                        let resolved = self
-                            .merge_resolved_to(worktree, &merge, &commit)?
-                            .map(|resolved| resolved_at(resolved, &head));
+                        let resolved = if multiple_merges {
+                            // A single resolution cannot describe each merge;
+                            // full reviews read the finished head instead.
+                            let first = self.merge_resolved(worktree, &merge)?;
+                            let (conflicted, differs, added, dropped) = match first {
+                                Some(Event::MergeResolved {
+                                    conflicted,
+                                    differs,
+                                    added,
+                                    dropped,
+                                    ..
+                                }) => (conflicted, differs, added, dropped),
+                                _ => (Vec::new(), Vec::new(), 0, 0),
+                            };
+                            Some(Event::MergeResolved {
+                                commit: head.clone(),
+                                conflicted,
+                                differs,
+                                added,
+                                dropped,
+                                full: Some(super::super::measure::Full::MultipleMerges),
+                                skipped: None,
+                                merge_commit: Some(merge.clone()),
+                                follow_ups: self.git.follow_up(worktree, &merge, &commit)?.commits,
+                            })
+                        } else {
+                            self.merge_resolved_to(
+                                worktree,
+                                &merge,
+                                &commit,
+                                facts.after_clean_repeat(),
+                            )?
+                            .map(|resolved| resolved_at(resolved, &head))
+                        };
                         let merge_commit = (merge != commit).then_some(merge);
                         let commit = head.clone();
-                        let (full, follow_ups) = match &resolved {
+                        let (full, skipped, follow_ups) = match &resolved {
                             Some(Event::MergeResolved {
-                                full, follow_ups, ..
-                            }) => (*full, follow_ups.clone()),
-                            _ => (None, Vec::new()),
+                                full,
+                                skipped,
+                                follow_ups,
+                                ..
+                            }) => (*full, *skipped, follow_ups.clone()),
+                            _ => (None, None, Vec::new()),
                         };
                         let mut repairs = facts.repairs.clone();
                         repairs.push(Repaired {
@@ -496,6 +621,7 @@ impl Conductor<'_> {
                             files: pending.files.clone(),
                             commit: commit.clone(),
                             full,
+                            skipped,
                             merge_commit,
                             follow_ups,
                         });
@@ -739,6 +865,29 @@ impl Conductor<'_> {
         Ok(Some(failures))
     }
 
+    /// The finished failures and main head at the start of a wait. Old
+    /// events without a snapshot continue to use the previous wait rule.
+    fn main_red_snapshot(&self, ticket: &Ticket) -> Result<Option<MainRedSnapshot>, PortError> {
+        let Some(runs) = self.finished_red(ticket)? else {
+            return Ok(None);
+        };
+        let reading = self.main_state(ticket)?;
+        let head = reading.head;
+        let green = reading.ci == BaseCi::Green;
+        let mut runs: Vec<_> = runs
+            .into_iter()
+            .map(|run| {
+                let mut attempts: Vec<_> =
+                    run.failed.iter().filter_map(|check| check.run).collect();
+                attempts.sort_by_key(|at| (at.run, at.attempt));
+                attempts.dedup();
+                (run.commit, run.run, attempts)
+            })
+            .collect();
+        runs.sort_by(|a, b| a.0.0.cmp(&b.0.0).then(a.1.cmp(&b.1)));
+        Ok(Some(MainRedSnapshot { head, green, runs }))
+    }
+
     /// The `check.main_red` of a check on `commit` that failed `tests`.
     pub(super) fn check_main_red(
         &self,
@@ -769,6 +918,7 @@ impl Conductor<'_> {
             what,
             tests,
             checks,
+            snapshot: self.main_red_snapshot(ticket)?,
         })
     }
 
@@ -788,12 +938,26 @@ impl Conductor<'_> {
                 None => running.then(|| "the checks still running on main".to_string()),
             });
         };
+        let original = failures.clone();
         let (tests, checks) = (&facts.main_red_tests, &facts.main_red_checks);
         failures.retain(|f| {
             f.tests.iter().any(|test| tests.contains(test))
                 || ((checks.is_empty() || checks.contains(&f.check))
                     && (tests.is_empty() || f.tests.is_empty()))
         });
+        if failures.is_empty() && !original.is_empty() {
+            let unchanged = match (&facts.main_red_snapshot, self.main_red_snapshot(ticket)?) {
+                (Some(before), Some(now)) => {
+                    before.head == now.head
+                        && before.runs == now.runs
+                        && (before.green || !now.green)
+                }
+                _ => false,
+            };
+            if unchanged {
+                failures = original;
+            }
+        }
         let Some(first) = failures.first() else {
             return Ok(None);
         };

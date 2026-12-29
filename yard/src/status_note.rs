@@ -16,9 +16,7 @@ use crate::store::{OWNER, PostKind, StatusNote, Store, status_slug};
 pub(crate) const PREAMBLE_FILE: &str = "status.md";
 pub(crate) const PREAMBLE_MAX_BYTES: usize = 6000;
 
-/// The facts pack's budget. Every line is cut to a few hundred bytes, and a
-/// pack past this leaves lines out in `status_notes/trim.rs`'s order.
-pub(crate) const PACK_MAX_BYTES: usize = 24_000;
+pub(crate) use crate::values::constants::PACK_MAX_BYTES;
 
 /// `briefs/status.md` from `[jobs] briefs`, filled for `note`.
 pub(crate) fn preamble(shared: &std::path::Path, note: &StatusNote) -> Result<String, String> {
@@ -82,6 +80,7 @@ pub(crate) fn build(
     Ok(Brief {
         parts,
         stable_bytes,
+        cache_bytes: None,
         lessons_applied: Vec::new(),
         lessons_left_out: Vec::new(),
         lessons_always: Vec::new(),

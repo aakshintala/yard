@@ -11,8 +11,7 @@ use std::path::{Path, PathBuf};
 const CRATE: &str = env!("CARGO_MANIFEST_DIR");
 
 /// The script run from `root` on `checks` (all when empty), with the lint
-/// binary this test built. A cargo that passes stands in for merge-check's
-/// clippy recheck: this tree's clippy is CI's to run.
+/// binary this test built. `true` stands in for the features check's cargo.
 fn script(root: &Path, checks: &[&str]) -> (bool, String) {
     let output = hermetic::command("sh")
         .arg(Path::new(CRATE).join("scripts/repo-checks.sh"))

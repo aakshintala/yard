@@ -4,79 +4,11 @@
 //! an unset route goes to the chief or to `[tickets] unknown_filer`'s role
 //! (D-1708-1), and a name that is not a configured role fails the load.
 
-use serde::de::Error as _;
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 
 use super::Config;
 
-/// One role or a list of roles, as an `[alerts]` key takes them. The first
-/// takes the alert; each of the others gets a copy, and the copy is closed
-/// with the alert. A role named twice counts once. Empty is a key the file
-/// leaves out, until the load fills it ([`Alerts::fill`]).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RoleList(Vec<String>);
-
-impl RoleList {
-    pub fn of(names: &[&str]) -> RoleList {
-        RoleList(names.iter().map(|name| name.to_string()).collect())
-    }
-
-    /// The role that takes the alert, or `""` for a key not filled.
-    pub(crate) fn first(&self) -> &str {
-        self.0.first().map_or("", String::as_str)
-    }
-
-    /// The roles sent the same.
-    pub(crate) fn rest(&self) -> &[String] {
-        self.0.get(1..).unwrap_or_default()
-    }
-
-    pub(crate) fn names(&self) -> &[String] {
-        &self.0
-    }
-
-    /// The list as the file writes it: a name alone, or an array of names.
-    pub(crate) fn value(&self) -> toml::Value {
-        match self.0.as_slice() {
-            [name] => toml::Value::String(name.clone()),
-            names => toml::Value::Array(names.iter().cloned().map(toml::Value::String).collect()),
-        }
-    }
-}
-
-impl PartialEq<&str> for RoleList {
-    fn eq(&self, other: &&str) -> bool {
-        self.0.len() == 1 && self.0[0] == *other
-    }
-}
-
-impl<'de> Deserialize<'de> for RoleList {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<RoleList, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum OneOrMany {
-            One(String),
-            Many(Vec<String>),
-        }
-        let listed = match OneOrMany::deserialize(deserializer)
-            .map_err(|_| D::Error::custom("a role's name or a list of role names"))?
-        {
-            OneOrMany::One(name) => vec![name],
-            OneOrMany::Many(names) => names,
-        };
-        // A role named twice takes one alert and one copy.
-        let mut names: Vec<String> = Vec::with_capacity(listed.len());
-        for name in listed {
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
-        if names.is_empty() {
-            return Err(D::Error::custom("an empty list names no role"));
-        }
-        Ok(RoleList(names))
-    }
-}
+pub use crate::values::authority::RoleList;
 
 /// `[alerts]` (console-api.md Amendment 15): the roles each alert and
 /// condition from `yardd` goes to, and how long it may go unanswered by its
@@ -182,14 +114,7 @@ impl Default for Alerts {
     }
 }
 
-/// What names the repo a condition is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RepoOf<'a> {
-    /// The repo itself, by name.
-    Repo(&'a str),
-    /// A ticket of the repo, by id.
-    Ticket(&'a str),
-}
+pub use crate::values::authority::RepoOf;
 
 impl Alerts {
     /// Send each alert whose key the file leaves out to `role`. The keys
@@ -205,7 +130,7 @@ impl Alerts {
             &mut self.github,
             &mut self.idle,
         ] {
-            if list.0.is_empty() {
+            if list.names().is_empty() {
                 *list = RoleList::of(&[role]);
             }
         }
@@ -245,7 +170,7 @@ impl Alerts {
     /// The roles condition `name` goes to, or `None` for a condition no
     /// key routes: the owner takes it. `repo_role` names the role of the
     /// repo a condition is about, which takes `main:<repo>`,
-    /// `release:<repo>`, `workflow:<repo>:...`, `ci:<repo>`, `stall:<ticket>`
+    /// `release:<repo>`, `merge-stall:<repo>`, `workflow:<repo>:...`, `ci:<repo>`, `stall:<ticket>`
     /// and `churn:<ticket>` when their key is unset.
     pub(crate) fn condition(
         &self,
@@ -263,6 +188,7 @@ impl Alerts {
             "ci" => return Some(of_repo(&self.ci, || repo_role(RepoOf::Repo(rest)))),
             "main" => return Some(of_repo(&self.main, || repo_role(RepoOf::Repo(rest)))),
             "release" => return Some(of_repo(&self.release, || repo_role(RepoOf::Repo(rest)))),
+            "merge-stall" => return Some(of_repo(&None, || repo_role(RepoOf::Repo(rest)))),
             "workflow" => {
                 let repo = rest.split(':').next().unwrap_or_default();
                 return Some(of_repo(&self.workflow_failed, || {
@@ -288,7 +214,7 @@ impl Alerts {
 /// The roles a repo's own alert goes to: its key's when set, else the
 /// repo's role alone.
 fn of_repo(key: &Option<RoleList>, repo_role: impl FnOnce() -> String) -> RoleList {
-    key.clone().unwrap_or_else(|| RoleList(vec![repo_role()]))
+    key.clone().unwrap_or_else(|| RoleList::of(&[&repo_role()]))
 }
 
 fn owner_after_minutes() -> u32 {

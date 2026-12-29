@@ -117,6 +117,11 @@ pub struct Repo {
     /// `ci_covers_check_on`.
     #[serde(default)]
     pub skip_check_after_ci_failed: bool,
+    /// A failed own check goes straight to the fix job, which first reruns
+    /// what failed (pipeline.md section 1). Off: main is merged and the
+    /// whole check runs again first.
+    #[serde(default)]
+    pub fix_before_full_check: bool,
     /// How GitHub merges this repo's PRs: `squash` (default) or `merge`
     /// (repos.md section 2). `rebase` and `queue` fail config load.
     #[serde(default)]
@@ -264,6 +269,9 @@ pub struct Repo {
     /// hold alone: main is still red by `main_checks`, alerts, orders its
     /// fix first and lets a head that fails only main's checks wait
     /// `main_red`. Default `true`.
+    /// Optional cap on open ticket PRs before new tickets stop starting.
+    #[serde(default, deserialize_with = "open_pr_limit")]
+    pub(crate) open_pr_limit: Option<u32>,
     #[serde(default = "default_red_main_holds_merges")]
     pub red_main_holds_merges: bool,
     /// What a check that failed and passed its rerun counts as (repos.md
@@ -276,6 +284,13 @@ pub struct Repo {
     /// Default `true`.
     #[serde(default = "default_file_flake_tickets")]
     pub file_flake_tickets: bool,
+    /// Whether, after a repeat of the code and behaviour reviews that found
+    /// nothing blocking, a conflict repair gets the `merge` review alone
+    /// unless it adds over 100 lines, holds a binary conflict or changes a
+    /// `merge_always_full` file (conductor-holes.md section 4). Default
+    /// `false`.
+    #[serde(default)]
+    pub merge_skip_repeat: bool,
     /// CI jobs that fail on purpose, each as `<workflow>/<job>`, the name
     /// after `job:` in a flake's: a failed one is never sighted and never
     /// files or reopens a flake ticket. It fails CI all the same.
@@ -455,6 +470,15 @@ impl Repo {
             after_secs: self.fix_cancel_after_secs,
             max_fraction: self.fix_cancel_max_fraction,
         }
+    }
+}
+
+fn open_pr_limit<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<u32>, D::Error> {
+    use serde::Deserialize;
+    use serde::de::Error;
+    match Option::<u32>::deserialize(de)? {
+        Some(0) => Err(D::Error::custom("open_pr_limit must be at least 1")),
+        value => Ok(value),
     }
 }
 
@@ -1093,8 +1117,7 @@ fn default_merge_full_review_lines() -> u32 {
     DEFAULT_MERGE_FULL_REVIEW_LINES
 }
 
-/// The default `split_lines`.
-pub(crate) const DEFAULT_SPLIT_LINES: u32 = 800;
+pub(crate) use crate::values::constants::DEFAULT_SPLIT_LINES;
 
 fn default_split_lines() -> u32 {
     DEFAULT_SPLIT_LINES

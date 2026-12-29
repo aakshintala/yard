@@ -9,22 +9,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use rusqlite::params;
-use serde::Serialize;
 use serde_json::Value;
 
 use super::{Held, NewPost, Store, StoreError};
 use crate::memory::PASS_HISTORY_LIMIT_BYTES;
-use crate::types::{TicketId, Timestamp};
+use crate::types::{RunId, TicketId, Timestamp};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct EventRow {
-    /// The event's place in the record. Later events have higher numbers.
-    pub seq: i64,
-    pub ticket: TicketId,
-    pub name: String,
-    pub payload: Value,
-    pub at: Timestamp,
-}
+pub use crate::ticket_state::values::EventRow;
 
 /// The histories one dispatcher pass has loaded, each with its text's size.
 #[derive(Default)]
@@ -36,6 +27,47 @@ pub(super) struct Histories {
 }
 
 impl Store {
+    /// Tickets whose latest placement on this host was followed by host loss.
+    pub fn forgotten_on(&self, host: &str) -> Result<Vec<TicketId>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT lost.ticket_id FROM events AS lost INDEXED BY events_host_lost
+             JOIN events AS placement ON placement.seq = (
+                 SELECT seq FROM events
+                 WHERE ticket_id = lost.ticket_id AND name IN ('placed', 'placement.moved')
+                 ORDER BY seq DESC LIMIT 1)
+             WHERE lost.name = 'parked' AND json_extract(lost.payload, '$.reason') = 'host_lost'
+               AND lost.seq > placement.seq
+               AND CASE placement.name WHEN 'placed' THEN json_extract(placement.payload, '$.host')
+                   ELSE json_extract(placement.payload, '$.to') END = ?1
+             ORDER BY lost.ticket_id",
+        )?;
+        Ok(stmt
+            .query_map([host], |row| Ok(TicketId(row.get(0)?)))?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Tickets ever moved off this host, except those currently placed on it.
+    pub fn moved_from(&self, host: &str) -> Result<Vec<TicketId>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT moved.ticket_id FROM events AS moved
+             WHERE moved.name = 'placement.moved' AND json_extract(moved.payload, '$.from') = ?1
+             AND NOT EXISTS (
+               SELECT 1 FROM events AS placement
+               WHERE placement.seq = (SELECT seq FROM events
+                   WHERE ticket_id = moved.ticket_id AND name IN ('placed', 'placement.moved')
+                   ORDER BY seq DESC LIMIT 1)
+                 AND CASE placement.name WHEN 'placed' THEN json_extract(placement.payload, '$.host')
+                     ELSE json_extract(placement.payload, '$.to') END = ?1
+                 AND NOT EXISTS (SELECT 1 FROM events AS lost WHERE lost.ticket_id = moved.ticket_id
+                     AND lost.name = 'parked' AND json_extract(lost.payload, '$.reason') = 'host_lost'
+                     AND lost.seq > placement.seq)
+             ) ORDER BY moved.ticket_id",
+        )?;
+        Ok(stmt
+            .query_map([host], |row| Ok(TicketId(row.get(0)?)))?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// Keep each history read from here on, up to
     /// [`PASS_HISTORY_LIMIT_BYTES`], until
     /// [`Store::drop_histories`]. A kept history is never stale: the record is
@@ -401,6 +433,18 @@ impl Store {
         )?)
     }
 
+    /// The `seq` of the latest event by which `ticket` left the merge step
+    /// without stopping, 0 for none.
+    pub(crate) fn last_merge_leave(&self, ticket: TicketId) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE ticket_id = ?1
+             AND name IN ('push.done', 'merge.done', 'merge.repair_started',
+                          'merge.overlap_wait', 'check.failed', 'worktree.moved')",
+            [ticket.0],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The tickets whose last worktree has not been removed, by id: one was
     /// made (`placed`, `claim.done` or `worktree.rerooted`) and no
     /// `after_merge.worktree_removed` has come since. Read from the partial
@@ -470,6 +514,28 @@ impl Store {
                 })
             })
             .collect()
+    }
+
+    /// The pass currently running for the ticket.
+    pub fn latest_pass(&self, ticket: TicketId) -> Result<RunId, StoreError> {
+        Ok(RunId(self.conn.query_row(
+            "SELECT id FROM runs WHERE ticket_id = ?1 ORDER BY id DESC LIMIT 1",
+            params![ticket.0],
+            |row| row.get(0),
+        )?))
+    }
+
+    /// Whether `before` is the immediately preceding pass of `ticket`.
+    pub fn consecutive_passes(
+        &self,
+        ticket: TicketId,
+        before: RunId,
+        current: RunId,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE id = ?2 AND ticket_id = ?1) AND NOT EXISTS(SELECT 1 FROM runs WHERE ticket_id = ?1 AND id > ?2 AND id < ?3)",
+            params![ticket.0, before.0, current.0], |row| row.get(0),
+        )?)
     }
 
     /// Every ticket's events from `since` on, oldest first.

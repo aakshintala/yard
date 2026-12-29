@@ -709,6 +709,7 @@ fn activation_cost_prints_the_github_budget_left_for_each_app() {
                 ticket: None,
                 actor: None,
                 outcome: None,
+                caller: None,
             })
             .unwrap();
     }
@@ -721,6 +722,34 @@ fn activation_cost_prints_the_github_budget_left_for_each_app() {
     assert_eq!(budget.len(), 2, "{}", out.text);
     assert!(budget[0].starts_with("GitHub API budget of App agents: 4320 requests left as of "));
     assert!(budget[1].starts_with("GitHub API budget of App switchyard: 77 requests left"));
+}
+
+/// roles.md section 6: `--threads` reads any span, ending at `--day`, and
+/// prints every move-up reason.
+#[test]
+fn activation_cost_by_thread_reads_a_past_span() {
+    let world = World::new("cost-threads");
+    let args = [
+        "activation",
+        "cost",
+        "--role",
+        "flywheel",
+        "--threads",
+        "--day",
+        "2026-12-07",
+    ];
+    let out = world.yard(&args).unwrap();
+    assert_eq!(
+        (&out.value["from"], &out.value["to"]),
+        (&"2026-12-01".into(), &"2026-12-07".into())
+    );
+    for line in [
+        "threads 0, cost $0.00, per thread mean - median -",
+        "moved up: 0 (- of threads): asked 0, corrected 0, required 0, repeated_error 0, run_failed 0",
+        "not tied to a thread: 0 runs, $0.00",
+    ] {
+        assert!(out.text.lines().any(|l| l == line), "{}", out.text);
+    }
 }
 
 /// roles.md section 3, "An activation delegates": `yard activation

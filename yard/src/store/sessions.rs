@@ -342,6 +342,11 @@ impl Store {
                 "UPDATE session_posts SET given_in = ?3 WHERE session = ?1 AND post = ?2",
                 params![session, post, activation],
             )?;
+            // Kept for good: the session's own rows are replaced and dropped.
+            self.conn.execute(
+                "INSERT OR IGNORE INTO run_posts (activation, post) VALUES (?1, ?2)",
+                params![activation, post],
+            )?;
         }
         Ok(())
     }
@@ -353,6 +358,12 @@ impl Store {
         activation: i64,
         unread: Option<u32>,
     ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM run_posts WHERE activation = ?1 AND post IN (
+                 SELECT post FROM session_posts WHERE given_in = ?1
+                 ORDER BY post DESC LIMIT ?2)",
+            params![activation, unread.map_or(-1, i64::from)],
+        )?;
         self.conn.execute(
             "UPDATE session_posts SET unread = 1 WHERE rowid IN (
                  SELECT rowid FROM session_posts WHERE given_in = ?1

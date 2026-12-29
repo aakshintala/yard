@@ -7,7 +7,6 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::ports::git::live::LiveGit;
-use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::live::{Harnesses, LiveConfig};
 use crate::ports::job_runner::supervise::LEASE_CHECK;
 
@@ -137,13 +136,15 @@ pub struct WorkerConfig {
     pub url: Option<String>,
     /// Optional: `true` for the review worker (identities.md ticket 6). It
     /// registers with `scope.review` under a `worker:review` token, asks
-    /// `url`, or else `socket`, for each review's fetch token, and its runner fetches each
-    /// review's head into a checkout under `worktrees`.
+    /// `socket` for each review's fetch token, and its runner fetches each
+    /// review's head into a checkout under `worktrees`. It must leave `url`
+    /// unset: `yardd` refuses this token over the network.
     #[serde(default)]
     pub(crate) review: bool,
     /// Optional, review worker only: `yardd`'s socket, which the worker asks
-    /// for each fetch token when `url` is unset. The worker's user is in the
-    /// socket's group; its runner's is not.
+    /// for each fetch token. A review worker must set it with `url` unset,
+    /// since `yardd` refuses its token over the network. The worker's user is
+    /// in the socket's group; its runner's is not.
     #[serde(default)]
     pub(crate) socket: Option<PathBuf>,
     /// Optional: where a review runner fetches a repo from, as
@@ -465,24 +466,4 @@ pub fn bare_root(path: &Path) -> Result<(), WorkerError> {
     Ok(())
 }
 
-/// The ticket a job key names: `t-<n>` from `t-<n>-<kind>-...`.
-pub fn key_ticket(key: &str) -> Option<&str> {
-    let rest = key.strip_prefix("t-")?;
-    let digits = rest
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(rest.len());
-    (digits > 0).then(|| &key[..2 + digits])
-}
-
-/// The job kind a store key names: `<kind>` from `t-<n>-<kind>-<ts>-<id>`.
-pub fn key_kind(key: &str) -> Option<JobKind> {
-    let ticket = key_ticket(key)?;
-    let rest = key[ticket.len()..].strip_prefix('-')?;
-    let (rest, id) = rest.rsplit_once('-')?;
-    let (kind, at) = rest.rsplit_once('-')?;
-    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
-    if !digits(id) || !digits(at) {
-        return None;
-    }
-    serde_json::from_value(serde_json::Value::String(kind.to_string())).ok()
-}
+pub use crate::values::job_key::{key_kind, key_ticket};

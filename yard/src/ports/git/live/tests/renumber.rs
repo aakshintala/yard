@@ -39,9 +39,7 @@ fn two_branches_at_one_version() -> (Sandbox, Worktree, CommitSha, CommitSha) {
 }
 
 /// The repo's own merge check (`scripts/merge-check.sh`) on `path`, with
-/// `CARGO` a stub that logs each run to `clippy.log` in the sandbox and
-/// passes: the hermetic PATH has no cargo, and the clippy recheck runs
-/// whenever main has moved past the head (t-626).
+/// `CARGO` is a stub that logs any unexpected invocation to `clippy.log`.
 fn merge_check(sandbox: &Sandbox, path: &Path) -> std::process::Output {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/merge-check.sh");
     let cargo = sandbox.root.join("cargo");
@@ -66,7 +64,7 @@ fn clippy_runs(sandbox: &Sandbox) -> Vec<String> {
         .collect()
 }
 
-/// t-632: a head built on main as it is gets no clippy recheck.
+/// A head built on main passes the migration check without running cargo.
 #[test]
 fn the_merge_check_skips_the_clippy_recheck_when_main_has_not_moved() {
     let sandbox = Sandbox::new();
@@ -88,7 +86,7 @@ fn the_merge_check_skips_the_clippy_recheck_when_main_has_not_moved() {
     );
     let said = String::from_utf8_lossy(&check.stdout);
     assert!(
-        said.contains("main has not moved past the head; no clippy recheck"),
+        said.contains("no two migrations share a version outside SHARED_VERSIONS"),
         "{said}"
     );
     assert_eq!(clippy_runs(&sandbox), Vec::<String>::new());
@@ -97,6 +95,34 @@ fn the_merge_check_skips_the_clippy_recheck_when_main_has_not_moved() {
 /// t-542: two branches each add a migration at one version. Once the
 /// first has merged, the second's merge of main renumbers its own after
 /// main's newest, in the merge commit, and the merge check passes.
+#[test]
+fn a_later_main_merge_renumbers_only_branch_migrations_on_top() {
+    let (sandbox, worktree, _, first_merge) = two_branches_at_one_version();
+    let main_file = format!("{MIGRATIONS}/202612111102_main.sql");
+    sandbox.push_to_main(
+        "newer main",
+        &main_file,
+        "CREATE TABLE main_new (id INTEGER);\n",
+    );
+    let MergeMain::Merged(second_merge) = sandbox.git.merge_main(&worktree).unwrap() else {
+        panic!("expected a second merge");
+    };
+
+    let done = sandbox
+        .git
+        .renumber_migrations(&worktree, &migrations_rule(), &first_merge)
+        .unwrap()
+        .expect("a renumber");
+    assert_eq!(done.renumbers.len(), 1);
+    assert_eq!(done.renumbers[0].from, "202612111100_second.sql");
+    assert_eq!(done.renumbers[0].to, "202612111103_second.sql");
+    assert!(worktree.path.join(main_file).exists());
+    assert_eq!(
+        sandbox.git.parents(&worktree, &done.commit).unwrap(),
+        [second_merge]
+    );
+}
+
 #[test]
 fn a_merge_of_main_renumbers_the_branchs_migration_that_shares_mains_version() {
     let (sandbox, worktree, mine, merged) = two_branches_at_one_version();
@@ -162,18 +188,8 @@ fn a_merge_of_main_renumbers_the_branchs_migration_that_shares_mains_version() {
         String::from_utf8_lossy(&check.stdout),
         String::from_utf8_lossy(&check.stderr)
     );
-    // Main moved past the branch's head, so the recheck ran clippy, once,
-    // in the worktree.
-    let runs = clippy_runs(&sandbox);
-    assert_eq!(runs.len(), 1, "{runs:?}");
-    assert_eq!(
-        runs[0],
-        format!(
-            "{} clippy --locked --all-targets -- -D warnings",
-            path.canonicalize().unwrap().display()
-        ),
-        "{runs:?}"
-    );
+    // The merge check does not compile, even after main moved.
+    assert!(clippy_runs(&sandbox).is_empty());
     // A second look finds nothing more to renumber.
     let again = sandbox
         .git

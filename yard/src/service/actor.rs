@@ -14,31 +14,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use crate::config::{BARE_TOKEN_ROLES, Config};
 use crate::store::{Store, StoreError, Token};
 
-/// Who a request runs as.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Actor {
-    /// The owner, proved by a passkey on the console. The socket never
-    /// resolves to it.
-    Owner,
-    /// The peer runs as yardd's own uid.
-    Admin,
-    /// A live token's identity: `role:surveyor`, `worker:mac`, `lane:t-1`.
-    Identity(String),
-    /// Another uid with no valid token. No rule counts it.
-    Uid(u32),
-}
-
-impl Actor {
-    /// The name records carry: a role's is its bare name.
-    pub(crate) fn name(&self) -> String {
-        match self {
-            Actor::Owner => crate::store::OWNER.to_string(),
-            Actor::Admin => "admin".to_string(),
-            Actor::Identity(name) => role_of(name).unwrap_or(name).to_string(),
-            Actor::Uid(uid) => format!("uid:{uid}"),
-        }
-    }
-}
+pub use crate::values::authority::Actor;
 
 /// The token a request presented.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,10 +47,7 @@ pub(crate) struct Caller {
     pub(crate) token: Presented,
 }
 
-/// The role an identity `role:<name>` names.
-pub(crate) fn role_of(identity: &str) -> Option<&str> {
-    identity.strip_prefix("role:")
-}
+pub(crate) use crate::values::authority::role_of;
 
 /// Resolve the caller: peer uid `own` is admin; otherwise a valid token's
 /// identity; otherwise `uid:<peer>`. A valid token is marked used. A row
@@ -154,7 +127,10 @@ pub(crate) fn resolve_bearer(
         Kind::of(&row.identity),
         Some(Kind::Lane | Kind::Worker | Kind::Reviewer | Kind::Helper | Kind::Owner)
     ) || row.activation_id.is_some();
-    let network = job && row.bind_uid.is_none() && row.live(store.now());
+    // The review worker's token is for the socket only (identities.md,
+    // section 1), so it is refused here whatever it is bound to.
+    let review_worker = row.identity == crate::store::REVIEW_WORKER;
+    let network = job && !review_worker && row.bind_uid.is_none() && row.live(store.now());
     if !network
         || !claim_holds(store, &row)?
         || !store.token_used(row.id, &format!("net:{from}"))?
@@ -615,6 +591,51 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// The review worker's token is for the socket only, so the network
+    /// refuses it; an ordinary worker's token is taken on both transports
+    /// (identities.md, section 1).
+    #[test]
+    fn the_review_worker_token_is_refused_over_the_network_and_taken_on_the_socket() {
+        use crate::cli::TokenCommand;
+        use crate::service::tokens::token_command;
+        use crate::store::testing::store;
+
+        let (store, _clock) = store();
+        let text = crate::config::testing::full("yard.db");
+        let config = Config::parse(&text, std::path::Path::new("")).unwrap();
+        let admin = Caller {
+            actor: Actor::Admin,
+            token: Presented::None,
+        };
+        let issue = |identity: &str| TokenCommand::Issue {
+            identity: identity.to_string(),
+            bind_uid: None,
+            expires_days: None,
+        };
+        let review = token_command(&issue("worker:review"), &admin, &store, &config).unwrap();
+        let review = review.text.trim().to_string();
+        let mac = token_command(&issue("worker:mac"), &admin, &store, &config).unwrap();
+        let mac = mac.text.trim().to_string();
+
+        assert!(
+            resolve_bearer(&store, &review, "10.0.0.2:1")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            resolve_bearer(&store, &mac, "10.0.0.2:1")
+                .unwrap()
+                .is_some()
+        );
+
+        let own = own_uid();
+        let peer = own + 1;
+        let caller = resolve(&store, &config, Some(&review), peer, own).unwrap();
+        assert_eq!(caller.actor, Actor::Identity("worker:review".to_string()));
+        let caller = resolve(&store, &config, Some(&mac), peer, own).unwrap();
+        assert_eq!(caller.actor, Actor::Identity("worker:mac".to_string()));
     }
 
     /// A session token bound to its role's account is accepted from that uid

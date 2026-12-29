@@ -1,5 +1,6 @@
 //! Starting `yardd`: its socket, its checks, and the threads it runs.
 
+use crate::ports::github::reader::reading;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -364,6 +365,13 @@ impl gate::HoldLedger for StoreHolds {
             .ok()
     }
 
+    fn left_merge(&self, ticket: crate::types::TicketId) -> Option<i64> {
+        Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| store.last_merge_leave(ticket))
+            .map_err(|error| eprintln!("yardd: reading whether {ticket} left merge: {error}"))
+            .ok()
+    }
+
     fn passed(&self, hold: &crate::store::SlotHold, now_ms: i64) -> bool {
         super::slot::deadline_passed(&self.config, hold, now_ms, now_ms)
     }
@@ -692,6 +700,7 @@ pub(super) fn start_deployer(current: &crate::config::Live, yard: &Path, shared:
     let deployer = tools::Deployer::new(current, shared.workers.clone()).with_pr_text(Box::new(
         move |repo, pr, sha| {
             let live = live_ports(&read_config.get(), &read_yard, Some(repo), &read_tokens).ok()?;
+            let _reading = reading("service::deploy_pr_text");
             let text = crate::ports::github::GitHub::merged_pr(
                 &live.code_host,
                 repo,

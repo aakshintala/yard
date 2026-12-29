@@ -4,20 +4,25 @@
 // CHROME names the browser when none of the usual commands is on PATH. No packages: it talks to the
 // browser's DevTools protocol itself.
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-// What only a drawn Home says, each from a different sample read: a work in `nav.json`'s sidebar
-// and a thread of the General channel beside it.
-const HOME = ["Fiber cutover", "The failing check is the socket test on Linux"];
+// The sidebar and General channel come from separate showcase reads. The channel draws each
+// thread's opening text, not its title, so that opening text proves General's read landed.
+const HOME = ["Orchard", "Each channel starts with one ticket now. This room holds the news for all three."];
 const DRAW_MS = 60_000;
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm" };
 
 const root = resolve(process.argv[2] ?? "");
 if (!process.argv[2]) throw new Error("usage: node web-test.mjs DIR");
+
+// The console's private test data must not ship in the public showcase bundle.
+if (readFileSync(join(root, "app_bg.wasm")).includes(Buffer.from("Running the eval against 22 small repos."))) {
+  throw new Error("console fixture data is embedded in the web bundle");
+}
 
 const chrome = [process.env.CHROME, "google-chrome", "chromium", "chromium-browser", "chrome-headless-shell"]
   .find((name) => name && spawnSync(name, ["--version"]).status === 0);
@@ -98,6 +103,8 @@ try {
   await call("Log.enable");
   await call("Inspector.enable");
   await call("Page.enable");
+  // The window flag above leaves the page 600 points tall in headless Chrome; the viewport is 1280 by 800.
+  await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await call("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
 
   // The app draws on a canvas; its accessibility mirror holds the words.
@@ -123,7 +130,11 @@ try {
   }
   if (process.env.SHOT) {
     const shot = await call("Page.captureScreenshot");
-    (await import("node:fs")).writeFileSync(process.env.SHOT, Buffer.from(shot.data, "base64"));
+    const png = Buffer.from(shot.data, "base64");
+    writeFileSync(process.env.SHOT, png);
+    // A PNG's header holds its width and height, as big-endian numbers at bytes 16 and 20.
+    const [width, height] = [png.readUInt32BE(16), png.readUInt32BE(20)];
+    if (width !== 1280 || height !== 800) errors.push(`the screenshot is ${width}x${height}, not 1280x800`);
   }
   if (errors.length === 0) console.log(`ok: the sample Home drew in ${drawn} ms with no error`);
 } finally {

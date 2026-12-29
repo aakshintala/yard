@@ -1,6 +1,8 @@
-//! Test-only reader for the invented showcase. The web sample still uses console fixtures.
+//! Invented showcase reads and their tests, shared by the web sample and tests.
 
-use crate::client::{self, Answer, Fetch, Method, NoAnswer};
+#[cfg(test)]
+use crate::client;
+use crate::client::{Answer, Fetch, Method, NoAnswer};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -55,6 +57,9 @@ const READS: &[(&str, &str)] = &[
     ("/api/topics/6", data!("topics/6")),
     ("/api/topics/7", data!("topics/7")),
     ("/api/topics/8", data!("topics/8")),
+    ("/api/topics/9", data!("topics/9")),
+    ("/api/topics/10", data!("topics/10")),
+    ("/api/topics/11", data!("topics/11")),
     ("/api/tickets", data!("tickets/list")),
     ("/api/tickets?state=closed", data!("tickets/closed")),
     (
@@ -125,9 +130,9 @@ fn times(value: &mut Value, delta: i64, newest: &mut i64) {
     }
 }
 
-struct Showcase(BTreeMap<&'static str, String>);
+pub(crate) struct Showcase(BTreeMap<&'static str, String>);
 impl Showcase {
-    fn new(now: i64) -> Self {
+    pub(crate) fn new(now: i64) -> Self {
         let mut reads: Vec<_> = READS
             .iter()
             .map(|(p, s)| (*p, serde_json::from_str::<Value>(s).unwrap()))
@@ -149,7 +154,11 @@ impl Showcase {
 
 impl Fetch for Showcase {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
-        let path = crate::fixtures::path(url);
+        let path = url
+            .splitn(4, '/')
+            .nth(3)
+            .map(|p| format!("/{p}"))
+            .unwrap_or_default();
         let (base, query) = path.split_once('?').unwrap_or((&path, ""));
         let params: BTreeMap<_, _> = query.split('&').filter_map(|p| p.split_once('=')).collect();
         let key = match base {
@@ -195,6 +204,7 @@ impl Fetch for Showcase {
     }
 }
 
+#[cfg(test)]
 const ORIGIN: &str = crate::sample::ORIGIN;
 
 #[test]
@@ -242,7 +252,17 @@ fn showcase_reads_and_links_match_screens() {
             count += 1;
         }
     }
-    assert_eq!(count, 8);
+    // General's threads are on the first screen: each is placed in no channel.
+    let general_page = topics::get(&s, ORIGIN, &topics::Channel::General, None).unwrap();
+    assert_eq!(general_page.topics.len(), 3);
+    for row in general_page.topics {
+        let thread = client::thread::get(&s, ORIGIN, row.id).unwrap();
+        assert_eq!(thread.id, row.id);
+        assert_eq!(thread.work, None);
+        assert_eq!(thread.title, row.title);
+        count += 1;
+    }
+    assert_eq!(count, 11);
     let waiting = client::thread::get(&s, ORIGIN, 1).unwrap();
     assert_eq!(waiting.owes, ["owner"]);
     assert!(waiting.posts[0].question.is_some());

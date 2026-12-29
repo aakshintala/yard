@@ -132,6 +132,10 @@ pub enum CacheCall {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", content = "args", rename_all = "snake_case")]
 pub enum JobGitCall {
+    /// Where `Worktree` would make the job's worktree; makes nothing.
+    Path {
+        repo: String,
+    },
     Worktree {
         repo: String,
         base: String,
@@ -194,6 +198,9 @@ pub enum GitCall {
         repo: String,
         branch: String,
     },
+    SetAsideSavedCopies {
+        worktree: Worktree,
+    },
     Changed {
         worktree: Worktree,
     },
@@ -218,6 +225,10 @@ pub enum GitCall {
     },
     SaveWip {
         worktree: Worktree,
+    },
+    ConflictsWithMain {
+        worktree: Worktree,
+        commit: CommitSha,
     },
     MergeMain {
         worktree: Worktree,
@@ -477,12 +488,14 @@ impl GitCall {
     /// The worktree the call works in, for the calls that take one.
     pub(crate) fn worktree(&self) -> Option<&Worktree> {
         match self {
-            GitCall::Changed { worktree }
+            GitCall::SetAsideSavedCopies { worktree }
+            | GitCall::Changed { worktree }
             | GitCall::Commit { worktree, .. }
             | GitCall::CommitPatch { worktree, .. }
             | GitCall::CurrentHead { worktree }
             | GitCall::Push { worktree, .. }
             | GitCall::SaveWip { worktree }
+            | GitCall::ConflictsWithMain { worktree, .. }
             | GitCall::MergeMain { worktree }
             | GitCall::AbortMerge { worktree }
             | GitCall::TakeMain { worktree, .. }

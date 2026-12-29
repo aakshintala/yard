@@ -320,6 +320,29 @@ fn a_move_from_a_saved_commit_relocates_from_the_saved_work() {
 }
 
 #[test]
+fn a_refused_merge_check_quotes_the_refusal() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let line = "scripts/check: FAIL (exit 75): not started: no room";
+    world.jobs.script(
+        JobKind::Check,
+        JobState::Succeeded,
+        super::check_failures::check_ended("0"),
+    );
+    world.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        super::check_failures::check_ended("exit 75"),
+        &format!("{line}\ncp: failed\n"),
+    );
+    let Outcome::Park(report) = drive_with(&world, &merge_checked(&world), ticket) else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert!(report.seen.contains(line), "{}", report.seen);
+}
+
+#[test]
 fn merge_check_slot_timeouts_wait_without_parking() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -1181,8 +1204,8 @@ fn a_merge_check_that_fails_on_the_merge_with_main_sends_the_build_back_with_its
     assert_eq!(builds.len(), 2);
     let repair = builds[1].repair.as_ref().expect("a repair");
     assert!(repair.tests.is_empty());
-    // The repaired head is checked, pushed, waits on CI and is reviewed
-    // again before it merges, and the merge check runs on it too.
+    // The repaired head is checked, pushed, waits on CI and gets a scoped
+    // verify before it merges, and the merge check runs on it too.
     assert_eq!(merge_checks(&world).len(), 2);
     assert_eq!(world.git.pushed(), [sha("c1"), sha("c2")]);
     let after = record
@@ -1191,7 +1214,8 @@ fn a_merge_check_that_fails_on_the_merge_with_main_sends_the_build_back_with_its
         .unwrap();
     let rest = &record[after..];
     assert!(rest.contains(&"wait_ci.done".to_string()), "{rest:?}");
-    assert!(rest.contains(&"review.done".to_string()), "{rest:?}");
+    assert!(rest.contains(&"verify.done".to_string()), "{rest:?}");
+    assert!(!rest.contains(&"review.done".to_string()), "{rest:?}");
     assert!(rest.contains(&"merge.done".to_string()), "{rest:?}");
 }
 

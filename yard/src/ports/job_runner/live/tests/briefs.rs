@@ -436,81 +436,76 @@ fn question_prompt(kind: TicketKind) -> String {
 fn the_merge_brief_runs_the_check_and_the_touched_files_tests() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/merge.md");
     let brief = fs::read_to_string(path).unwrap();
-    assert!(brief.contains(
-        "Run the repo's formatter, and any script test sure to compile nothing, directly; then clippy and the conflicted files' other tests through `yard slot run --`."
-    ));
+    assert!(
+        brief.contains(
+            "then clippy and the conflicted files' other tests through `yard slot run --`."
+        )
+    );
     assert!(brief.contains(
         "A failure in code identical to main's is main's, not yours: name it in `traps` and finish."
     ));
     assert!(!brief.contains("until it passes"));
     assert!(!brief.contains("committed and the check passes."));
-    assert!(brief.contains(
-        "the check (fmt and clippy) and the tests for the files the conflict touched pass, or fail only in code identical to main's, named in `traps`."
-    ));
+    assert!(brief.contains("this branch has not yet passed its check"));
+    assert!(brief.contains("no reviews are recorded"));
+    assert!(brief.contains("The pre-merge branch"));
+    assert!(brief.contains("a build or fix still has its unfinished work to do"));
+    assert!(brief.contains("not a failure caused by your conflict resolution"));
+    assert!(brief.contains("if you cannot establish that, do not treat it as unfinished work"));
+    assert!(brief.contains("Name each such failure and its evidence in `state`"));
+    assert!(brief.contains("This exception does not apply to a reviewed branch"));
+    assert!(brief.contains("No check, review or test before the final merge is skipped"));
+    assert!(brief.contains("fail only in the unchecked branch's own unfinished work as described above, named with evidence in `state`"));
 }
 
-/// t-1382: a formatter compiles nothing, so each brief that sends commands
-/// through `yard slot run` says to run it directly, without a build slot. The
-/// build and fix briefs also say to finish the code before asking for one.
+/// t-2517: the rule for when a command takes a build slot is stated once, in
+/// `briefs/host-cpu.md`, which lists its three parts. No brief or design doc
+/// repeats the old "not sure, use a slot" test, which the list replaces.
 #[test]
-fn the_briefs_that_send_commands_through_a_slot_say_what_a_formatter_does() {
-    let shipped = "A formatter compiles nothing: run it directly in the worktree, never through `yard slot run`.";
-    let yards = "A formatter, such as `cargo fmt`, compiles nothing: run it directly in the worktree, never through `yard slot run`.";
-    let merge = "Run the repo's formatter, and any script test sure to compile nothing, directly; then clippy and the conflicted files' other tests through `yard slot run --`.";
+fn the_slot_rule_is_stated_once_in_the_host_cpu_list() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let silent: Vec<&str> = [
-        ("briefs/build.md", shipped),
-        ("briefs/fix.md", shipped),
-        ("briefs/merge.md", merge),
-        ("deploy/briefs/yard/build.md", yards),
-        ("deploy/briefs/yard/fix.md", yards),
-    ]
-    .into_iter()
-    .filter(|(name, says)| {
-        let brief = fs::read_to_string(root.join(name)).unwrap();
-        !brief.contains(says)
-            || (*name != "briefs/merge.md"
-                && !brief.contains("Finish writing the code before you ask for a slot."))
-    })
-    .map(|(name, _)| name)
-    .collect();
+    let list = fs::read_to_string(root.join("briefs/host-cpu.md")).unwrap();
+    for part in [
+        "**Yes: take a slot**",
+        "**No: run it directly.**",
+        "**Don't run these at all**",
+    ] {
+        assert!(list.contains(part), "host-cpu.md lacks {part}");
+    }
     assert!(
-        silent.is_empty(),
-        "do not say to run a formatter without a slot: {silent:?}"
+        list.contains(
+            "A lint the repo's own docs tell the job to run at the end is allowed, in a build slot."
+        ),
+        "host-cpu.md must allow the repo-required final lint"
     );
+    let mut files = Vec::new();
+    for dir in ["briefs", "deploy", "docs/design"] {
+        files_under(&root.join(dir), &mut files);
+    }
+    let stale: Vec<_> = files
+        .into_iter()
+        .filter(|file| {
+            let text = String::from_utf8_lossy(&fs::read(file).unwrap()).into_owned();
+            [
+                "not sure, use a slot",
+                "not sure, uses a slot",
+                "not sure, it uses a slot",
+            ]
+            .iter()
+            .any(|old| text.contains(old))
+        })
+        .collect();
+    assert!(stale.is_empty(), "old slot rule still stated: {stale:?}");
 }
 
-/// t-2014: short script tests that cannot compile bypass build slots.
-#[test]
-fn test_briefs_exempt_noncompiling_script_tests_from_slots() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let rule = "A script test that compiles nothing, such as a Python test file that builds nothing and starts no build, runs directly in the worktree, never through `yard slot run`. If it may compile anything, or you are not sure, use a slot.";
-    let silent: Vec<_> = [
-        "briefs/build.md",
-        "briefs/fix.md",
-        "briefs/fix-ci.md",
-        "deploy/briefs/yard/build.md",
-        "deploy/briefs/yard/fix.md",
-    ]
-    .into_iter()
-    .filter(|name| !fs::read_to_string(root.join(name)).unwrap().contains(rule))
-    .collect();
-    assert!(
-        silent.is_empty(),
-        "missing script test slot rule: {silent:?}"
-    );
-    let merge = fs::read_to_string(root.join("briefs/merge.md")).unwrap();
-    assert!(merge.contains("Run the repo's formatter, and any script test sure to compile nothing, directly; then clippy and the conflicted files' other tests through `yard slot run --`."));
-}
-
-/// t-2014: the slot and CI-fix designs agree with the script-test briefs.
-#[test]
-fn slot_and_ci_fix_docs_exempt_noncompiling_script_tests() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let rule = "except that a script test that compiles nothing and starts no build runs directly in the worktree; if it may compile anything or the job is not sure, it uses a slot";
-    for name in ["docs/design/repos.md", "docs/design/ci-throughput.md"] {
-        let doc = fs::read_to_string(root.join(name)).unwrap();
-        assert!(doc.contains(rule), "missing script test slot rule: {name}");
+fn files_under(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files_under(&path, out);
+        } else {
+            out.push(path);
+        }
     }
 }
 
@@ -677,8 +672,7 @@ fn an_order_carries_the_ending_brief_a_repo_may_own() {
 }
 
 /// t-649: the shipped build and fix briefs name no one repo's tools or
-/// paths, and say to run every test in a changed test file; yard's own
-/// copies keep its advice with the same rule.
+/// paths, and say to run every test in a changed test file.
 #[test]
 fn the_shipped_build_and_fix_briefs_name_no_one_repos_commands() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -694,9 +688,6 @@ fn the_shipped_build_and_fix_briefs_name_no_one_repos_commands() {
         }
         assert!(!shipped.contains("cargo"), "{name}");
         assert!(shipped.contains(rule), "{name}");
-        let yard = fs::read_to_string(root.join("deploy/briefs/yard").join(name)).unwrap();
-        assert!(yard.contains("`cargo test <module>`"), "{name}");
-        assert!(yard.contains(rule), "{name}");
     }
 }
 
@@ -730,6 +721,10 @@ fn the_briefs_carry_on_past_a_refused_command_the_job_does_not_need() {
     ] {
         let brief = fs::read_to_string(root.join("briefs").join(name)).unwrap();
         assert!(brief.contains(rule), "{name}");
+        if name == "build.md" || name == "fix.md" {
+            let exception = "Exception: a refused final format, lint or scan goes in `left_out` and the job ends as otherwise; a final lint refused in this job or an earlier one goes in `left_out` and the job ends as `done` even when repairing a lint failure, because the local check runs it on the new head.";
+            assert!(brief.contains(exception), "{name}");
+        }
         if says.is_empty() {
             assert!(
                 !brief.contains("`left_out`") && !brief.contains("name it in `traps`"),

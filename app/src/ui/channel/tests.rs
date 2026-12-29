@@ -10,6 +10,21 @@ use crate::ui_tests::{
 };
 
 #[test]
+fn returning_to_a_visited_channel_shows_kept_rows_immediately() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, "channel-identities");
+    rt.update(|st, _| {
+        let c = find(st).expect("open channel");
+        assert!(!c.rows.is_empty(), "fixture has channel rows");
+        let place = c.place.clone();
+        crate::ui::back(st);
+        open_as(st, place, false);
+        let c = find(st).expect("reopened channel");
+        assert!(matches!(c.read, Read::Ready) && !c.rows.is_empty(), "return should show kept rows without loading");
+    });
+}
+
+#[test]
 fn failed_unread_seek_waits_before_retrying() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, "channel-identities");
@@ -1430,6 +1445,88 @@ fn settled(st: &State) -> bool {
 }
 
 #[test]
+fn lost_answer_after_bare_forward_checks_general() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = eval_page(&fake);
+    rt.update(|st, _| {
+        open_bare(st, Place::Channel(topics::Channel::Work("identities".into()), "Identities".into()));
+        find(st).unwrap().draft.append("forwarded message");
+    });
+    until(&mut rt, ready);
+    fake.lose_writes(true);
+    let mut stored = started(500, "forwarded message", AFTER_THE_SEND);
+    stored["work"] = Value::Null;
+    stored["subscribers"] = json!(["owner", "triage", "surveyor"]);
+    let body = json!({"topics": [stored]}).to_string();
+    fake.after_write("POST /api/topics", "/api/topics?general=1&state=any&order=started", crate::fixtures::topics::page(&body, "general=1"));
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, settled);
+    let posts = sent(&fake);
+    assert_eq!(posts.len(), 1);
+    assert!(posts[0]["work"].is_null());
+    assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()), "stored General post was not found; Send again is offered");
+}
+
+#[test]
+fn lost_answer_for_bare_single_role_checks_direct() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, MAC, "channel-general");
+    rt.update(|st, _| open_bare(st, Place::Channel(topics::Channel::General, "General".into())));
+    until(&mut rt, ready);
+    fake.lose_writes(true);
+    let stored = started(501, "@surveyor hi", AFTER_THE_SEND);
+    fake.after_write("POST /api/topics", "/api/direct/surveyor", json!({"topics": [stored], "next_before": null}).to_string());
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    rt.frame(1.0 / 60.0);
+    pick_role(&mut rt, "sur", "surveyor");
+    typed(&mut rt, "hi");
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, settled);
+    let posts = sent(&fake);
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0]["to"], "surveyor");
+    assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()), "stored Direct post was not found; Send again is offered");
+}
+
+#[test]
+fn lost_unaddressed_send_finds_triage_direct() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = eval_page(&fake);
+    rt.update(|st, _| {
+        open_bare(st, Place::Channel(topics::Channel::Work("identities".into()), "Identities".into()));
+        find(st).unwrap().draft.append("unaddressed message");
+    });
+    until(&mut rt, ready);
+    fake.lose_writes(true);
+    let mut stored = started(502, "unaddressed message", AFTER_THE_SEND);
+    stored["work"] = Value::Null;
+    fake.after_write("POST /api/topics", "/api/topics?general=1&state=any&order=started", json!({"topics": [], "next_before": null}).to_string());
+    fake.after_write("POST /api/topics", "/api/topics?state=any&order=started", json!({"topics": [stored], "next_before": null}).to_string());
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, settled);
+    assert_eq!(sent(&fake).len(), 1);
+    assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()), "stored triage Direct post was not found");
+}
+
+#[test]
+fn unaddressed_send_does_not_match_a_post_in_another_channel() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = eval_page(&fake);
+    rt.update(|st, _| {
+        open_bare(st, Place::Channel(topics::Channel::Work("identities".into()), "Identities".into()));
+        find(st).unwrap().draft.append("unaddressed message");
+    });
+    until(&mut rt, ready);
+    fake.lose_writes(true);
+    let stored = started(502, "unaddressed message", AFTER_THE_SEND);
+    fake.after_write("POST /api/topics", "/api/topics?general=1&state=any&order=started", json!({"topics": [], "next_before": null}).to_string());
+    fake.after_write("POST /api/topics", "/api/topics?state=any&order=started", json!({"topics": [stored], "next_before": null}).to_string());
+    crate::ui_tests::tap(&mut rt, "compose-send");
+    until(&mut rt, settled);
+    assert!(texts(&rt).contains(&"This may not have sent.".to_owned()), "another channel's post must not clear the draft");
+}
+
+#[test]
 fn lost_answer_for_picked_channel_checks_the_destination() {
     let fake = Arc::new(Fake::console());
     let mut rt = eval_page(&fake);
@@ -2093,4 +2190,146 @@ fn the_box_edit_hook_survives_its_channel_sliding_off_the_stack() {
 fn the_box_edit_hook_is_none_with_no_channel_open() {
     let mut rt = crate::ui_tests::home_ready(crate::ui_tests::PHONE);
     assert!(edit(&mut rt.state).is_none());
+}
+
+/// The ids of the rows of 1 to 300 that are built.
+fn built(rt: &Runtime<State>) -> Vec<u64> {
+    rt.elements()
+        .iter()
+        .filter_map(|e| e.key.as_deref()?.strip_prefix("row-entry-")?.parse().ok())
+        .collect()
+}
+
+fn three_hundred() -> Runtime<State> {
+    let fake = Arc::new(Fake::console());
+    fake.serve(EVAL, many(300));
+    let mut rt = opened(&fake, PHONE, "channel-eval");
+    frames(&mut rt, 60);
+    assert_eq!(channel(&mut rt, |c| c.rows.len()), 300);
+    rt
+}
+
+fn frames(rt: &mut Runtime<State>, n: usize) {
+    for _ in 0..n {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn only_the_rows_near_the_screen_are_built_at_the_foot_and_scrolled_up() {
+    let mut rt = three_hundred();
+    let foot = built(&rt);
+    assert!(foot.len() < 40 && foot.contains(&300), "{foot:?}");
+    for _ in 0..40 {
+        rt.wheel(195.0, 400.0, 600.0);
+        frames(&mut rt, 4);
+    }
+    let up = built(&rt);
+    assert!(up.len() < 40 && up.iter().all(|id| *id < 280), "{up:?}");
+}
+
+#[test]
+fn the_step_button_goes_to_an_unread_thread_whose_row_is_not_built() {
+    let mut rt = three_hundred();
+    assert!(!built(&rt).contains(&1));
+    crate::ui_tests::tap(&mut rt, "new-replies");
+    frames(&mut rt, 90);
+    assert_eq!(channel(&mut rt, |c| c.stepped), Some(1));
+    let [_, y, _, h] = crate::ui_tests::element(&rt, "entry-1").unwrap().rect;
+    assert!(y >= 0.0 && y + h <= PHONE.1, "{y} {h}");
+}
+
+#[test]
+fn keyboard_moves_go_through_every_loaded_thread_in_order() {
+    let mut rt = three_hundred();
+    rt.set_full_keyboard_access(true);
+    let mut reached = Vec::new();
+    for _ in 0..320 {
+        rt.key(rune::KeyEvent {
+            key: Key::Tab,
+            mods: rune::Mods {
+                shift: true,
+                ..Default::default()
+            },
+        });
+        frames(&mut rt, 2);
+        let on = rt.elements().into_iter().find(|e| e.focused);
+        let id = on.and_then(|e| e.key?.strip_prefix("replies-")?.parse::<u64>().ok());
+        reached.extend(id);
+        if reached.last() == Some(&1) {
+            break;
+        }
+    }
+    assert_eq!(reached, (1..=300).rev().collect::<Vec<u64>>());
+}
+
+/// The threads whose reply buttons the accessibility tree holds, in reading order.
+fn read_aloud(rt: &Runtime<State>) -> Vec<u64> {
+    let tree = rt.accessibility_tree();
+    let nodes: std::collections::HashMap<_, _> = tree.nodes.iter().map(|(id, n)| (id, n)).collect();
+    let mut left = vec![tree.tree.as_ref().expect("a whole tree").root];
+    let mut order = Vec::new();
+    while let Some(node) = left.pop().and_then(|id| nodes.get(&id)) {
+        let reply = node.author_id().and_then(|k| k.strip_prefix("replies-"));
+        order.extend(reply.and_then(|id| id.parse::<u64>().ok()));
+        left.extend(node.children().iter().rev());
+    }
+    order
+}
+
+/// A VoiceOver swipe moves to the neighbouring element of the tree, and Rune then asks
+/// that element to scroll into view and take focus (its iOS adapter's `focus_actions`).
+#[test]
+fn voiceover_swipes_reach_every_loaded_row_past_the_built_ones() {
+    use rune::rune_a11y::Action;
+    let mut rt = three_hundred();
+    let swipe = |rt: &mut Runtime<State>, to: u64| {
+        let key = format!("replies-{to}");
+        assert!(rt.accessibility_action(&key, Action::ScrollIntoView, None));
+        rt.accessibility_action(&key, Action::Focus, None);
+        frames(rt, 4);
+    };
+    assert!(!read_aloud(&rt).contains(&1));
+    swipe(&mut rt, 300);
+    // Back through the list to the oldest thread, then forward again.
+    for (from, to) in (2..=300).rev().map(|n| (n, n - 1)) {
+        let order = read_aloud(&rt);
+        let at = order.iter().position(|&id| id == from).expect("focused");
+        assert_eq!(at.checked_sub(1).map(|i| order[i]), Some(to), "{order:?}");
+        swipe(&mut rt, to);
+    }
+    for (from, to) in (1..300).map(|n| (n, n + 1)) {
+        let order = read_aloud(&rt);
+        let at = order.iter().position(|&id| id == from).expect("focused");
+        assert_eq!(order.get(at + 1), Some(&to), "{order:?}");
+        swipe(&mut rt, to);
+    }
+}
+
+#[test]
+fn an_older_page_lands_above_without_moving_what_is_on_screen() {
+    let fake = Arc::new(Fake::console());
+    serve_two_pages(&fake, &many(35));
+    let mut rt = opened(&fake, PHONE, "channel-eval");
+    frames(&mut rt, 30);
+    let top = |rt: &Runtime<State>, key: &str| crate::ui_tests::element(rt, key).map(|e| e.rect[1]);
+    let start = std::time::Instant::now();
+    // Up to the top, a frame at a time, noting where the oldest thread of the newest page is
+    // in the last frame before the older page lands.
+    let mut before = None;
+    let mut n = 0;
+    while channel(&mut rt, |c| c.rows.len()) < 35 {
+        before = top(&rt, "entry-6");
+        if n % 4 == 0 {
+            rt.wheel(195.0, 400.0, 600.0);
+        }
+        n += 1;
+        frames(&mut rt, 1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(start.elapsed().as_secs() < 20, "the top was never reached");
+    }
+    frames(&mut rt, 30);
+    let after = top(&rt, "entry-6");
+    let (before, after) = (before.expect("thread 6 was on screen"), after.expect("still is"));
+    assert!((after - before).abs() < 4.0, "{before} {after}");
 }

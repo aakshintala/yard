@@ -1,6 +1,7 @@
 //! The [`GitHub`] port on the live adapter.
 
 use super::*;
+use crate::ports::github::reader::reading;
 
 impl LiveGitHub {
     /// A PR already open for the branch takes the request's title and body in
@@ -112,12 +113,14 @@ impl GitHub for LiveGitHub {
         &self,
         repo: &str,
     ) -> Result<crate::ports::github::main_state_cache::BaseReading, PortError> {
+        let _reading = reading("base_reading");
         self.read_base_reading(repo)
     }
     fn main_run_cache(&self) -> Option<&crate::ports::github::main_run_cache::MainRunCache> {
         Some(&self.cache.0.main_verdict_runs)
     }
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
+        let _reading = reading("open_pr");
         if let Some(pr) = self.find_open_pr(request)? {
             self.update_pr(request, pr)?;
             self.label_pr(request, pr)?;
@@ -161,6 +164,7 @@ impl GitHub for LiveGitHub {
     /// then GraphQL's `markPullRequestReadyForReview`; REST has no call for
     /// it. A PR already ready gets only the first.
     fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        let _reading = reading("mark_ready");
         let what = format!("mark #{pr} ready");
         let pull: Pull = self
             .call(
@@ -294,6 +298,7 @@ impl GitHub for LiveGitHub {
             state: String,
             merged_at: Option<String>,
         }
+        let _reading = reading("pr_state");
         let what = format!("read #{pr}'s state");
         let pull: State = self
             .call(
@@ -314,6 +319,7 @@ impl GitHub for LiveGitHub {
     }
 
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
+        let _reading = reading("fetch_pr");
         let what = format!("read #{pr}");
         let pull: Pull = self
             .call(
@@ -398,6 +404,7 @@ impl GitHub for LiveGitHub {
         head: &CommitSha,
         squash: &Squash,
     ) -> Result<CommitSha, PortError> {
+        let _reading = reading("merge");
         let _moved = self.cache.0.main_state.forget_after(repo);
         #[derive(Deserialize)]
         struct Merged {
@@ -1121,10 +1128,12 @@ impl GitHub for LiveGitHub {
     }
 
     fn main_reading(&self, repo: &str) -> super::super::MainReading {
+        let _reading = reading("main_reading");
         self.read_main_reading(repo)
     }
 
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
+        let _reading = reading("base_ci");
         self.read_base_ci(repo)
     }
 
@@ -1196,6 +1205,7 @@ impl GitHub for LiveGitHub {
         commit: &CommitSha,
         pr: Option<PrNumber>,
     ) -> Result<Option<crate::ports::github::PrText>, PortError> {
+        let _reading = reading("merged_pr");
         #[derive(Deserialize)]
         struct Text {
             #[serde(default)]
@@ -1317,6 +1327,7 @@ impl GitHub for LiveGitHub {
         workflow: &str,
         branch: &str,
     ) -> Result<Vec<super::super::WorkflowRun>, PortError> {
+        let _reading = reading("workflow_runs");
         #[derive(Deserialize)]
         struct Runs {
             workflow_runs: Vec<ListedRun>,
@@ -1352,6 +1363,7 @@ impl GitHub for LiveGitHub {
         repo: &str,
         run: i64,
     ) -> Result<Option<super::super::WorkflowRun>, PortError> {
+        let _reading = reading("workflow_run");
         let what = format!("read run {run}");
         let answer = self.call(
             App::Agents,
@@ -1373,6 +1385,7 @@ impl GitHub for LiveGitHub {
         repo: &str,
         run: RunAttempt,
     ) -> Result<Vec<super::super::RunJob>, PortError> {
+        let _reading = reading("run_jobs");
         Ok(self
             .jobs(repo, run.run, run.attempt)?
             .into_iter()
@@ -1404,10 +1417,12 @@ impl GitHub for LiveGitHub {
         repo: &str,
         commit: &str,
     ) -> Result<Vec<super::super::CommitRun>, PortError> {
+        let _reading = reading("commit_runs");
         self.list_commit_runs(repo, commit)
     }
 
     fn open_prs(&self, repo: &str, base: &str) -> Result<Vec<super::super::OpenPull>, PortError> {
+        let _reading = reading("open_prs");
         self.list_open_prs(repo, base)
     }
 

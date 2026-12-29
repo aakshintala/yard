@@ -31,6 +31,7 @@ pub mod owner;
 pub(crate) mod pass;
 pub mod quick_check;
 pub(crate) mod reload;
+mod requests;
 pub(crate) mod roles_d;
 pub mod server;
 pub(crate) mod slot;
@@ -125,6 +126,7 @@ pub struct Shared {
     pub(crate) sizes: slot::SlotSizes,
     /// `yard wait` requests being answered now.
     pub waits: AtomicUsize,
+    requests: requests::Requests,
     /// The console's heavy reads being answered now.
     heavy: console::heavy::Reads,
     /// What the console answers at once, counted.
@@ -308,6 +310,11 @@ pub struct State {
     /// launch, before it admits. Memory only.
     #[serde(skip)]
     pub(crate) lane_wanted: BTreeSet<(String, String)>,
+    /// The repos with a ticket ready to start, which `started_limit` keeps
+    /// their minimum places for (order.md section 3). Set with `lane_wanted`.
+    /// Memory only.
+    #[serde(skip)]
+    pub(crate) place_wanted: BTreeSet<String>,
     /// The `NoModel` wait each ticket's last pass ended in, so it is told to
     /// the operator once, not on every pass.
     #[serde(skip)]
@@ -501,6 +508,7 @@ impl Shared {
             workers: Arc::new(Workers::default()),
             sizes: slot::SlotSizes::default(),
             waits: AtomicUsize::new(0),
+            requests: requests::Requests::default(),
             heavy: console::heavy::Reads::default(),
             places: console::places::Places::default(),
             tokens: TokenCache::default(),
@@ -881,6 +889,14 @@ pub trait Lanes: Send + Sync {
         Ok(())
     }
 
+    /// Free the build slot of each check that has ended with no pass of its
+    /// ticket running to read it (contracts.md, the merge step). Lanes that
+    /// start no job of their own have none. Called by the dispatcher's tick,
+    /// so no pass starts meanwhile.
+    fn free_ended_checks(&self, _shared: &Shared) -> Result<(), ServiceError> {
+        Ok(())
+    }
+
     /// Stop the ticket's unfinished jobs on this host through [`stop_jobs`],
     /// after yardd stopped the ticket, or only those under `keys`. Lanes
     /// that start no job of their own have none to stop.
@@ -1067,6 +1083,17 @@ pub trait Lanes: Send + Sync {
             port: "git",
             message: format!("this yardd has no git, so cannot read {ticket}'s commits"),
         }))
+    }
+
+    /// Whether `head` holds `commit` in its history, asked of the service
+    /// host's clone of `repo`. Lanes with no git know of none.
+    fn head_holds(
+        &self,
+        _repo: &str,
+        _commit: &crate::types::CommitSha,
+        _head: &crate::types::CommitSha,
+    ) -> Result<bool, ConductorError> {
+        Ok(false)
     }
 
     /// Delete the ref a close saved the ticket's work to, through the git of

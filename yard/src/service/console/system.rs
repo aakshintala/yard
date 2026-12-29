@@ -24,6 +24,11 @@ impl Console {
     ) -> Result<Value, crate::store::StoreError> {
         let state = self.shared.lock().clone();
         timing::mark("state lock");
+        let stalled = self
+            .shared
+            .tick
+            .stalled(self.clock.monotonic(), config.service.tick_secs)
+            .filter(|_| !state.paused);
         let run = store.yardd_run_now()?;
         let up_since = run.as_ref().map(|run| run.started_at.0);
         // A running job that started longer ago than `console.stuck_minutes`
@@ -34,7 +39,13 @@ impl Console {
         // has at most one open row, so a row is a ticket.
         let mut waits_on: std::collections::BTreeMap<(String, &str), usize> =
             std::collections::BTreeMap::new();
+        let mut ready_any_lane = 0usize;
         for wait in store.open_waits()? {
+            if wait.host.is_none()
+                && matches!(wait.reason.as_str(), "lane_cap" | "job_cap" | "outranked")
+            {
+                ready_any_lane += 1;
+            }
             let resource = match wait.reason.as_str() {
                 "lane_cap" => "lanes",
                 "build_slot" => "builds",
@@ -139,6 +150,7 @@ impl Console {
                 "lanes_busy": lanes.taking.len(),
                 "lanes_held_parked": lanes.held_parked.len(),
                 "lanes_released": lanes.released.len(),
+                "lanes_at_merge": lanes.at_merge.len(),
                 "builds": caps.builds,
                 "builds_busy": builds_busy,
                 "gauges": guards["gauges"],
@@ -177,6 +189,7 @@ impl Console {
                     "lanes_busy": 0,
                     "lanes_held_parked": 0,
                     "lanes_released": 0,
+                    "lanes_at_merge": 0,
                     "builds": 0,
                     "builds_busy": 0,
                     "past": [],
@@ -362,6 +375,7 @@ impl Console {
         timing::mark("backup and size");
         Ok(json!({
             "hosts": hosts,
+            "ready_any_lane": ready_any_lane,
             "repo_hosts": repo_hosts,
             "launching": {
                 "on": !state.paused,
@@ -370,6 +384,7 @@ impl Console {
                 "since": state.paused_since.map(|at| at.0),
             },
             "paused_repos": state.paused_repos_json(),
+            "stalled": stalled.map(|stall| json!({"since": stall.since.0, "step": stall.step})),
             "merging": merging,
             "stuck": stuck,
             "waiting": waiting,

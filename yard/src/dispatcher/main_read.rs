@@ -27,6 +27,22 @@ impl Dispatcher {
         }
     }
 
+    /// Keep a fake main read pending until its sender is dropped. This lets a
+    /// test exercise the stale-answer path without depending on scheduling.
+    #[cfg(test)]
+    pub(super) fn force_pending_main_reads(
+        &self,
+    ) -> Vec<mpsc::Sender<crate::ports::github::MainReading>> {
+        let mut senders = Vec::new();
+        for state in self.main_reads.borrow_mut().values_mut() {
+            let (send, recv) = mpsc::channel();
+            state.pending = Some(recv);
+            state.first = false;
+            senders.push(send);
+        }
+        senders
+    }
+
     #[cfg(test)]
     pub(super) fn force_first_main_reads(&self) {
         for state in self.main_reads.borrow_mut().values_mut() {

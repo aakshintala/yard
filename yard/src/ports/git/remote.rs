@@ -179,6 +179,10 @@ impl Git for RemoteGit {
         )
     }
 
+    fn job_worktree_path(&self, repo: &str, job: i64) -> Result<std::path::PathBuf, PortError> {
+        self.job_call(job, JobGitCall::Path { repo: repo.into() })
+    }
+
     fn push_job(
         &self,
         repo: &str,
@@ -285,6 +289,12 @@ impl Git for RemoteGit {
         self.call(ticket, GitCall::WorktreeOn { repo, branch })
     }
 
+    fn set_aside_saved_copies(&self, worktree: &Worktree) -> Result<(), PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::SetAsideSavedCopies {
+            worktree,
+        })
+    }
+
     fn changed(&self, worktree: &Worktree) -> Result<bool, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::Changed { worktree })
     }
@@ -345,6 +355,18 @@ impl Git for RemoteGit {
 
     fn save_wip(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::SaveWip { worktree })
+    }
+
+    fn conflicts_with_main(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<bool, PortError> {
+        let commit = commit.clone();
+        self.in_worktree(worktree, |worktree| GitCall::ConflictsWithMain {
+            worktree,
+            commit,
+        })
     }
 
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError> {

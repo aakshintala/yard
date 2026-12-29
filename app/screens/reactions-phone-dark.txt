@@ -13,6 +13,7 @@ mark-owner "" 16 142 28 28 bg=#404040 ink=#e0e0e0
 - "You" 54 142 24 20 bg=#000000 ink=#e0e0e0
 - "12:20" 84 146 28 12 bg=#000000 ink=#c0c0c0
 - "How long until the Touch ID prompt is gone?" 54 164 320 22 bg=#000000 ink=#e0e0e0
+tick-90 "" 54 560 8 8 bg=#000000 ink=#80c0e0 label="Picked up by Coordinator, 12:21"
 - "+1 1" 66 578 23 20 bg=#202020 ink=#e0e0e0
 - "Reply" 39 642 29 12 bg=#000000 ink=#e0e0e0
 - "Coordinator" 54 618 74 20 bg=#000000 ink=#e0e0e0

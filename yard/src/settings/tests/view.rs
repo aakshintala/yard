@@ -2,13 +2,14 @@
 
 use super::*;
 
-const NO_CONTROL: [&str; 12] = [
+const NO_CONTROL: [&str; 13] = [
     "share_milestones",
     "pr_title",
     "commit_message",
     "pull_requests.labels",
     "pull_requests.draft",
     "pull_requests.draft_checks",
+    "merge_skip_repeat",
     "split_lines",
     "merge_method",
     "close_issue",
@@ -101,6 +102,7 @@ fn every_operating_key_names_its_input_with_its_bound() {
         ("merge_lock_lease_secs", int(60, Some(600), "seconds")),
         ("store.wait_days", int(1, Some(90), "days")),
         ("store.github_call_days", int(1, None, "days")),
+        ("started_limit", int(1, None, "count")),
         ("dispatch_stop_after", int(2, Some(50), "count")),
         (
             "console.file_max_bytes",
@@ -137,6 +139,14 @@ fn every_operating_key_names_its_input_with_its_bound() {
         .collect();
     for name in &fixes {
         want.push((name, int(1, None, "seconds")));
+    }
+    let limits: Vec<String> = with
+        .repos
+        .keys()
+        .map(|repo| format!("repos.{repo}.open_pr_limit"))
+        .collect();
+    for name in &limits {
+        want.push((name, int(1, None, "count")));
     }
     let shares: Vec<String> = with
         .repos

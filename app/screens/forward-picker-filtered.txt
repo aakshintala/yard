@@ -57,7 +57,8 @@ mark-owner "" 317 482 28 28 bg=#a0a0a0 ink=#202020
 - "Y" 327 490 8 12 bg=#a0a0a0 ink=#202020
 - "You" 355 482 24 20 bg=#c0c0c0 ink=#202020
 - "12:30" 387 486 28 12 bg=#c0c0c0 ink=#606060
-- "Nothing has merged since noon. What's stuck?" 355 506 252 45 bg=#e0e0e0 ink=#202020
+- "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 506 252 45 bg=#e0e0e0 ink=#202020
+tick-70 "" 452 537 8 8 bg=#e0e0e0 ink=#e0e0e0 label="Picked up by Surveyor, 12:31"
 mark-owner "" 409 559 16 16 bg=#a0a0a0 ink=#202020
 - "Y" 413 561 8 12 bg=#a0a0a0 ink=#202020
 - "1 reply" 431 561 34 12 bg=#e0e0e0 ink=#204080
@@ -85,6 +86,7 @@ mark-owner "" 648 84 28 28 bg=#a0a0a0 ink=#202020
 - "You" 686 84 24 20 bg=#c0c0c0 ink=#202020
 - "12:20" 716 88 28 12 bg=#c0c0c0 ink=#606060
 - "How long until the Touch ID prompt is gone?" 686 106 490 22 bg=#c0c0c0 ink=#202020
+tick-90 "" 686 502 8 8 bg=#e0e0e0 ink=#e0e0e0 label="Picked up by Coordinator, 12:21"
 - "12:23" 766 564 28 12 bg=#c0c0c0 ink=#606060
 - "About two hours." 686 582 490 22 bg=#c0c0c0 ink=#202020
 reply "" 650 675 524 51 bg=#c0c0c0 ink=#606060

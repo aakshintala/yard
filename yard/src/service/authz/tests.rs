@@ -69,10 +69,14 @@ fn config() -> &'static Config {
 
 #[test]
 fn page_check_is_for_roles_owner_and_admin_only() {
-    let args = ["page", "check", "page.json"];
-    row(&args, &Fixed::default(), "yyyyy----");
-    assert!(always_applied(&command(&args)));
-    assert!(owner_token_may(&command(&args)));
+    for args in [
+        ["page", "check", "page.json"],
+        ["page", "fill", "page.json"],
+    ] {
+        row(&args, &Fixed::default(), "yyyyy----");
+        assert!(always_applied(&command(&args)));
+        assert!(owner_token_may(&command(&args)));
+    }
 }
 
 fn command(args: &[&str]) -> Command {
@@ -294,6 +298,7 @@ fn the_owner_token_runs_its_jobs_and_reads_and_writes_nothing_else() {
         &["token", "rotate"],
         &["ticket", "show", "t-1"],
         &["status"],
+        &["card", "check", "card.json"],
     ] {
         assert!(may(args), "{args:?}");
     }
@@ -305,6 +310,23 @@ fn the_owner_token_runs_its_jobs_and_reads_and_writes_nothing_else() {
     ] {
         assert!(!may(args), "{args:?}");
     }
+}
+
+#[test]
+fn owner_token_refuses_status_and_card_writes() {
+    let facts = holding();
+    let owner = Actor::Identity("owner".to_string());
+    let allowed: Vec<_> = [
+        &["status", "--role", "surveyor", "--doing", "working"][..],
+        &["card", "withdraw", "1", "--by", "surveyor", "--why", "moot"],
+    ]
+    .into_iter()
+    .filter(|args| authorize(&owner, &command(args), &facts, config()).is_ok())
+    .collect();
+    assert!(
+        allowed.is_empty(),
+        "owner token permitted writes: {allowed:?}"
+    );
 }
 
 /// harness.md section 2 (H6): a note to the lane is a role's or the

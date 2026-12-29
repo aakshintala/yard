@@ -1,15 +1,13 @@
-//! What the web build reads through: the console's made-up fixtures, and no Yard (app.md,
-//! "The web"). A read a fixture holds is answered from it; every other read, and every write,
-//! upload and sign-in call, is answered "not available yet".
+//! The web build's invented showcase and its polite refusals (app.md, "The web").
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[cfg(target_arch = "wasm32")]
 use rune::App;
 use rune::prefs::Prefs;
 
 use crate::client::{Answer, Bytes, Fetch, Method, NoAnswer};
-use crate::fixtures;
+use crate::showcase_tests::Showcase;
 use crate::ui::{self, Device, State};
 
 /// The address the web build's reads are asked of. No such host exists, and it is never saved:
@@ -18,33 +16,37 @@ pub(crate) const ORIGIN: &str = "https://sample.invalid";
 
 /// The refusal: 501, never 401, which would open sign-in.
 const STATUS: u16 = 501;
-const REFUSAL: &str = r#"{"ok":false,"error":"not_available","detail":"not available yet"}"#;
+const WRITE_REFUSAL: &str =
+    r#"{"ok":false,"error":"not_available","detail":"This is a demo, so nothing is sent."}"#;
+const READ_REFUSAL: &str =
+    r#"{"ok":false,"error":"not_available","detail":"This isn't part of the demo."}"#;
 
 fn refused() -> Result<Answer, NoAnswer> {
     Ok(Answer {
         status: STATUS,
-        body: REFUSAL.to_owned(),
+        body: WRITE_REFUSAL.to_owned(),
     })
 }
 
 /// The sample data's `Fetch`.
 pub(crate) struct Sample;
 
+impl Sample {
+    fn showcase() -> &'static Showcase {
+        static SHOWCASE: OnceLock<Showcase> = OnceLock::new();
+        SHOWCASE.get_or_init(|| Showcase::new(crate::profile::now_ms()))
+    }
+}
+
 impl Fetch for Sample {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
-        match fixtures::serve(&fixtures::path(url)) {
-            Some(body) => Ok(Answer {
-                status: 200,
-                body: body.to_owned(),
-            }),
-            None => refused(),
-        }
+        Self::showcase().get(url)
     }
 
     fn get_bytes(&self, _url: &str) -> Result<Bytes, NoAnswer> {
         Ok(Bytes {
             status: STATUS,
-            body: REFUSAL.as_bytes().to_vec(),
+            body: READ_REFUSAL.as_bytes().to_vec(),
         })
     }
 
@@ -84,36 +86,46 @@ pub(crate) fn prefs() -> Prefs {
 /// The app as the web build runs it.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn app() -> App<State> {
+    Sample::showcase();
     ui::app(Arc::new(Sample), prefs(), Device::this())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::nav;
-
-    fn assert_refused(answer: Result<Answer, NoAnswer>) {
+    fn assert_refused(answer: Result<Answer, NoAnswer>, detail: &str) {
         let answer = answer.expect("an answer");
-        assert_eq!((answer.status, answer.body.as_str()), (501, REFUSAL));
+        assert_eq!(answer.status, 501);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&answer.body).unwrap()["detail"],
+            detail
+        );
     }
 
     #[test]
-    fn a_read_with_a_fixture_answers_it_and_all_else_is_not_available_yet() {
+    fn showcase_reads_and_refusals() {
         let url = |path: &str| format!("{ORIGIN}{path}");
         let answer = Sample.get(&url("/api/nav")).expect("an answer");
-        assert_eq!((answer.status, answer.body.as_str()), (200, nav::NAV));
-        // A read a signed-in console alone gives: the sample needs no session.
+        assert_eq!(answer.status, 200);
+        assert!(answer.body.contains("Orchard"));
         assert_eq!(Sample.get_session(&url("/api/nav")).unwrap().status, 200);
 
-        assert_refused(Sample.get(&url("/api/no-such-read")));
-        assert_refused(Sample.send(Method::Post, &url("/api/topics"), b"{}"));
-        assert_refused(Sample.send(Method::Post, &url("/auth/challenge"), b"{}"));
-        assert_refused(Sample.send_signed(&url("/api/settings"), b"{}", "c-1"));
-        assert_refused(Sample.upload(&url("/api/files"), "a.png", b"a", &|_| {}));
+        assert_refused(
+            Sample.get(&url("/api/no-such-read")),
+            "This isn't part of the demo.",
+        );
+        for answer in [
+            Sample.send(Method::Post, &url("/api/topics"), b"{}"),
+            Sample.send(Method::Post, &url("/auth/challenge"), b"{}"),
+            Sample.send_signed(&url("/api/settings"), b"{}", "c-1"),
+            Sample.upload(&url("/api/files"), "a.png", b"a", &|_| {}),
+        ] {
+            assert_refused(answer, "This is a demo, so nothing is sent.");
+        }
         let bytes = Sample.get_bytes(&url("/api/files/1")).expect("an answer");
         assert_eq!(
             (bytes.status, bytes.body),
-            (501, REFUSAL.as_bytes().to_vec())
+            (501, READ_REFUSAL.as_bytes().to_vec())
         );
     }
 

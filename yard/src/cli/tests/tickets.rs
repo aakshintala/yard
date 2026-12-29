@@ -1934,18 +1934,15 @@ fn append_to_t1(world: &World, event: &Event) {
 fn pipeline_check_refuses_a_file_and_lists_the_tickets_it_would_park() {
     let world = World::new("pipeline-check");
     world.new_ticket("Work", &[]);
-    // t-1's last node done is the behaviour review, which the file's
-    // pipeline does not have.
+    // t-1 was placed at the behaviour review, which the file's pipeline
+    // does not have.
     append_to_t1(
         &world,
-        &Event::Reviewed {
-            node: None,
-            job: crate::types::JobId(1),
-            review: crate::types::ReviewId(1),
-            commit: crate::types::CommitSha("c1".to_string()),
-            findings: Vec::new(),
-            kind: crate::store::ReviewKind::Behaviour,
-            causes: Vec::new(),
+        &Event::TicketPlaced {
+            node: "behaviour_review".to_string(),
+            by: "role".to_string(),
+            decision: "D-1-1".to_string(),
+            after_job: None,
         },
     );
     let file = world.dir.join("pipeline.toml");
