@@ -311,16 +311,21 @@ impl Server {
         gone: &mut dyn FnMut() -> bool,
         accepted: &mut dyn FnMut(),
     ) -> (bool, Response, Option<JobId>) {
-        if let Some(refusal) = self.deploy_refusal(&request.command) {
-            return (true, refusal, None);
-        }
-        if let Some(released) = self.release(request, Some(bearer)) {
+        let refusal = self.deploy_refusal(&request.command);
+        if refusal.is_none()
+            && let Some(released) = self.release(request, Some(bearer))
+        {
             accepted();
             return (true, released, None);
         }
         let caller = self.authenticating(bearer, || {
-            Store::open_configured(&self.config.get(), self.clock.clone())
-                .and_then(|store| actor::resolve_bearer(&store, bearer, from))
+            if refusal.is_some() {
+                Store::open_read_only(&self.config.get().database, self.clock.clone())
+                    .and_then(|store| actor::resolve_bearer_unmarked(&store, bearer))
+            } else {
+                Store::open_configured(&self.config.get(), self.clock.clone())
+                    .and_then(|store| actor::resolve_bearer(&store, bearer, from))
+            }
         });
         let caller = match caller {
             Ok(Some(caller)) => caller,
@@ -332,6 +337,9 @@ impl Server {
             Err(error) => return (true, Response::Error(error.to_string().into()), None),
         };
         accepted();
+        if let Some(refusal) = refusal {
+            return (true, refusal, None);
+        }
         let word = command_word(&request.command);
         eprintln!(
             "yardd: {word} from {} over the network",
@@ -460,11 +468,14 @@ impl Server {
                 if let Some(activation) = activation.filter(|_| !deploying) {
                     let recorded = Store::open_configured(&self.config.get(), self.clock.clone())
                         .and_then(|store| {
-                            store.record_refusal(
-                                activation,
-                                &command_words(&request.command),
-                                &error,
-                            )
+                            if store.unconfirmed_deploy()?.is_none() {
+                                store.record_refusal(
+                                    activation,
+                                    &command_words(&request.command),
+                                    &error,
+                                )?;
+                            }
+                            Ok(())
                         });
                     if let Err(failed) = recorded {
                         eprintln!("yardd: recording A-{activation}'s refusal: {failed}");

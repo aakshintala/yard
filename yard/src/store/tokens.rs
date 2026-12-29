@@ -377,6 +377,27 @@ impl Store {
             .map(|(token, _)| token))
     }
 
+    /// The identity of token `id` if its expiry, claim and activation still
+    /// permit use. Unlike `token_used`, this validates without any mark or
+    /// rotation, including for a worker's refused command during a deploy.
+    pub(crate) fn usable_token_identity(&self, id: i64) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT identity FROM tokens WHERE id = ?1 AND revoked_at IS NULL
+                 AND (expires_at IS NULL OR expires_at > ?2) AND {}
+                 AND (activation_id IS NULL OR EXISTS (
+                     SELECT 1 FROM activations WHERE activations.id = tokens.activation_id
+                     AND activations.state = 'running'))",
+                    claim_lives("?2")
+                ),
+                params![id, self.now().0],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Record that token `id` was just used, from `from`, if it is still
     /// live, for a lane token its claim lives, and for an activation token the
     /// activation is `running`: `false`, and nothing recorded, when it is not.
@@ -393,21 +414,7 @@ impl Store {
         // mark in a store that an undo can replace. Worker traffic keeps
         // its existing deploy allowance, including held rotations.
         if super::deploys::unconfirmed(&tx)?.is_some() {
-            let identity = tx
-                .query_row(
-                    &format!(
-                        "SELECT identity FROM tokens WHERE id = ?1 AND revoked_at IS NULL
-                     AND (expires_at IS NULL OR expires_at > ?2) AND {}
-                     AND (activation_id IS NULL OR EXISTS (
-                         SELECT 1 FROM activations WHERE activations.id = tokens.activation_id
-                         AND activations.state = 'running'))",
-                        claim_lives("?2")
-                    ),
-                    params![id, now.0],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?;
-            match identity {
+            match self.usable_token_identity(id)? {
                 None => return Ok(false),
                 Some(identity) if !identity.starts_with("worker:") => return Ok(true),
                 Some(_) => {}

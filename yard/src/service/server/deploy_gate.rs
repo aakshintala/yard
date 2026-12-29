@@ -128,13 +128,13 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
             | ActivationCommand::List { .. }
             | ActivationCommand::Show { .. }
             | ActivationCommand::Cost { .. }
-            | ActivationCommand::CompactNote => true,
+            | ActivationCommand::CompactNote
+            | ActivationCommand::Restore => true,
             ActivationCommand::Resume
             | ActivationCommand::Start { .. }
             | ActivationCommand::Stop { .. }
             | ActivationCommand::HandUp { .. }
             | ActivationCommand::End { .. }
-            | ActivationCommand::Restore
             | ActivationCommand::Restored { .. } => false,
         },
         Command::Improve { command } => match command {
@@ -196,16 +196,15 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
         | Command::Caps(_)
         | Command::Set(_)
         | Command::Miss(_)
-        | Command::Find(_)
         | Command::GhToken(_) => false,
+        Command::Find(args) => args.only_reads(),
         Command::Decision { command } => match command {
             DecisionCommand::Record { .. }
             | DecisionCommand::Use { .. }
             | DecisionCommand::End { .. } => false,
         },
         Command::Park { command } => match command {
-            ParkCommand::Bundle { .. } => true,
-            ParkCommand::Move { .. } => false,
+            ParkCommand::Bundle { .. } | ParkCommand::Move { .. } => false,
         },
         Command::Diagnose { command } => match command {
             DiagnoseCommand::Again { .. } => false,
@@ -214,8 +213,13 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
             FindingCommand::Cause { .. } => false,
         },
         Command::Role { command } => match command {
-            RoleCommand::Mark { .. }
-            | RoleCommand::Picture { .. }
+            RoleCommand::Mark {
+                glyph,
+                colour,
+                list,
+                ..
+            } => *list || (glyph.is_none() && colour.is_none()),
+            RoleCommand::Picture { .. }
             | RoleCommand::Name { .. }
             | RoleCommand::Add { .. }
             | RoleCommand::Remove { .. } => false,

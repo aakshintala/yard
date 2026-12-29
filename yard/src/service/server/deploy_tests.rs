@@ -359,6 +359,9 @@ fn reads_answer_without_token_pickup_lookup_or_seen_marks_and_stop_still_works()
         ],
         &["query", "SELECT id FROM tickets"],
         &["search", "keep"],
+        &["role", "mark", "--role", "surveyor"],
+        &["role", "mark", "--list"],
+        &["find", "--uses"],
     ] {
         let response = read(words);
         assert!(
@@ -373,7 +376,43 @@ fn reads_answer_without_token_pickup_lookup_or_seen_marks_and_stop_still_works()
     }
     world.send(&["token", "list"]).unwrap();
     assert_eq!(crate::store::testing::dump(&store), before);
+    for words in [
+        &["token", "list"][..],
+        &["ticket", "show", "999999"],
+        &["query", "SELECT absent FROM tickets"],
+    ] {
+        let response = read(words);
+        let Response::Error(error) = response else {
+            panic!("{words:?} should fail")
+        };
+        assert_ne!(
+            error.code,
+            Some(FailureCode::Deploying),
+            "{words:?}: {error}"
+        );
+        assert_eq!(
+            crate::store::testing::dump(&store),
+            before,
+            "{words:?} recorded its refusal"
+        );
+    }
     store.confirm_deploy(world.deploy.id).unwrap();
+    assert!(matches!(
+        read(&["ticket", "show", "999999"]),
+        Response::Error(_)
+    ));
+    let refusals: i64 = rusqlite::Connection::open(&config.database)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM refusals WHERE activation = ?1",
+            [activation],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        refusals, 1,
+        "a failed read after keep still records its refusal"
+    );
     assert!(matches!(
         read(&["read", "--decisions", "--for", "surveyor"]),
         Response::Ok(_)

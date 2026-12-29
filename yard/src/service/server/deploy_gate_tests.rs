@@ -43,6 +43,7 @@ const ACCEPTED: &[&str] = &[
     "activation show",
     "activation cost",
     "activation compact-note",
+    "activation restore",
     "improve inputs",
     "ledger list",
     "job log",
@@ -61,7 +62,10 @@ const ACCEPTED: &[&str] = &[
     "card check",
     "flake list",
     "stats pipeline",
-    "park bundle",
+    "role mark",
+    "role mark list",
+    "find uses",
+    "find may",
 ];
 
 /// A value accepted by this argument's own parser; no command is executed
@@ -183,6 +187,16 @@ fn every_command_is_explicitly_accepted_or_refused_without_changing_the_store() 
         ("export", "export --topic 1"),
         ("status role", "status --role surveyor --doing work"),
         ("status note", "status --note example/widgets"),
+        ("role mark list", "role mark --list"),
+        (
+            "role mark glyph",
+            "role mark --role surveyor --glyph circle",
+        ),
+        (
+            "role mark colour",
+            "role mark --role surveyor --colour blue",
+        ),
+        ("find uses", "find --uses"),
     ] {
         commands.push((
             name.into(),
@@ -193,6 +207,26 @@ fn every_command_is_explicitly_accepted_or_refused_without_changing_the_store() 
             )
             .unwrap()
             .command,
+        ));
+    }
+    for (name, record) in [
+        ("find may", serde_json::Value::Null),
+        (
+            "find record",
+            serde_json::json!({
+                "session": null, "activation": null, "ticket": null, "repo": null,
+                "question": "question", "answer": "answer", "cost_micro_usd": null, "ms": 1, "sources": []
+            }),
+        ),
+    ] {
+        // Internal finder requests arrive serialized, not as CLI flags.
+        commands.push((
+            name.into(),
+            serde_json::from_value(serde_json::json!({"find": {
+                "question": null, "ticket": null, "repo": null, "uses": false,
+                "may": true, "record": record
+            }}))
+            .unwrap(),
         ));
     }
     let mut accepted: BTreeSet<_> = ACCEPTED.iter().copied().collect();
