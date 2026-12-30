@@ -352,6 +352,9 @@ pub(crate) fn all_checks(config: &Config) -> Vec<Check> {
             for (name, app) in [("agents", &github.agents), ("reviewer", &github.reviewer)] {
                 checks.push(key_check(name, app, &loaded));
             }
+            if github.outside.is_some() {
+                checks.push(outside_key_check(&loaded));
+            }
         }
         None => checks.push(Check {
             note: Some("not connected yet".to_string()),
@@ -1265,6 +1268,19 @@ fn key_check(
             )),
             ..Check::new(check, Ok(()))
         },
+    }
+}
+
+/// Unlike an App key, the outside key never fails doctor.
+fn outside_key_check(loaded: &dyn Fn() -> Result<Vec<String>, String>) -> Check {
+    let note = match loaded() {
+        Ok(keys) if keys.iter().any(|k| k == "outside") => "loaded",
+        Ok(_) => "not loaded; manual fallback available",
+        Err(_) => "cannot check: yardd is not answering; manual fallback available",
+    };
+    Check {
+        note: Some(note.into()),
+        ..Check::new("[github.outside] key_credential (optional)", Ok(()))
     }
 }
 

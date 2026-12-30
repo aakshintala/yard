@@ -1,5 +1,5 @@
-//! Immutable outside GitHub drafts and the owner's manual handoff.
-//! Edit for draft validation, exact approval and fallback; never posts to GitHub.
+//! Immutable outside GitHub drafts, approval, and durable posting fences.
+//! Edit for draft validation, exact approval and delivery records; network writes belong to the service.
 
 use super::{
     AnswerSubject, KeepItem, NewPost, OWNER, Post, PostKind, QuestionBody, Store, StoreError,
@@ -7,6 +7,11 @@ use super::{
 use serde::{Deserialize, Serialize};
 
 const TOPIC: &str = "Outside GitHub";
+const PENDING: &str = "Outside GitHub posting approved; awaiting one attempt.";
+const INTENT: &str = "Outside GitHub send intent recorded; this draft will not be retried.";
+const FINISHED: &str = "Outside GitHub posting attempt finished.";
+pub const UNCERTAIN: &str =
+    "May have been posted, look before asking again. Yard will not retry this draft.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutsideDraft {
@@ -35,7 +40,7 @@ impl OutsideDraft {
                 format!("Private explanation:\n{}", self.why.as_deref().unwrap_or_default())],
             "options": [
                 {"key": "A", "label": "Post it", "recommended": false,
-                 "body": ["Prepare the manual GitHub link or text to paste. Nothing is posted automatically."]},
+                 "body": ["Post this exact draft once if the optional owner key is available; otherwise prepare the manual GitHub link or text to paste."]},
                 {"key": "B", "label": "Don't post", "recommended": false,
                  "body": ["Do not prepare a post. A changed draft needs a new ask."]}
             ], "recommendation": "Read the whole draft and check the posting login before choosing."
@@ -72,7 +77,7 @@ impl OutsideDraft {
         })
     }
 
-    fn fallback(&self) -> String {
+    pub fn fallback(&self) -> String {
         if let Some(title) = &self.title {
             let query = url::form_urlencoded::Serializer::new(String::new())
                 .append_pair("title", title)
@@ -165,17 +170,7 @@ impl Store {
         if pieces.len() != 2 || !pieces.iter().all(|s| part(s)) || !part(&d.login) {
             return Err(bad("give a GitHub owner/name and login, not a URL"));
         }
-        if self
-            .routing
-            .repo_roles
-            .keys()
-            .any(|repo| repo.eq_ignore_ascii_case(&d.repo))
-            || self
-                .routing
-                .repo_triage
-                .keys()
-                .any(|repo| repo.eq_ignore_ascii_case(&d.repo))
-        {
+        if self.outside_repo_configured(&d.repo) {
             return Err(bad("configured repositories use the App, not outside asks"));
         }
         if d.title.as_ref().is_some_and(|s| s.trim().is_empty())
@@ -232,6 +227,14 @@ impl Store {
         Ok(())
     }
 
+    pub fn outside_repo_configured(&self, name: &str) -> bool {
+        self.routing
+            .repo_roles
+            .keys()
+            .chain(self.routing.repo_triage.keys())
+            .any(|repo| repo.eq_ignore_ascii_case(name))
+    }
+
     pub fn outside_approved(&self, root: i64) -> Result<bool, StoreError> {
         let question = self.post(root)?;
         if question.kind != PostKind::Question || !outside_question(&question.body) {
@@ -260,6 +263,13 @@ impl Store {
         if !self.approves(AnswerSubject::Topic(root), KeepItem::Credentials)? {
             return Ok(());
         }
+        // Old manual-only asks never acquire automatic-post authority on upgrade.
+        let automatic =
+            QuestionBody::parse(&question.body).ok() == QuestionBody::parse(&draft.question()).ok();
+        if self.routing.outside_posts && automatic {
+            self.topic_event(&question, None, PENDING.into())?;
+            return Ok(());
+        }
         self.new_post(&NewPost {
             sender: "yardd".into(),
             addressee: None,
@@ -268,6 +278,82 @@ impl Store {
             reply_to: Some(question.id),
             body: draft.fallback(),
         })?;
+        Ok(())
+    }
+
+    /// SQL selects only unfinished approved attempts, not the board's history.
+    pub fn outside_pending(&self, recovery: bool) -> Result<Vec<i64>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT p.topic FROM posts p WHERE p.kind = 'event' AND p.sender = 'yardd'
+             AND p.body = ?1 AND NOT EXISTS (SELECT 1 FROM posts f WHERE f.topic = p.topic
+               AND f.kind = 'event' AND f.sender = 'yardd' AND f.body = ?2)
+             AND (?3 OR NOT EXISTS (SELECT 1 FROM posts i WHERE i.topic = p.topic
+               AND i.kind = 'event' AND i.sender = 'yardd' AND i.body = ?4))",
+        )?;
+        let rows = stmt.query_map(
+            rusqlite::params![
+                if recovery { INTENT } else { PENDING },
+                FINISHED,
+                recovery,
+                INTENT
+            ],
+            |r| r.get(0),
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Commit before reaching the network. A competing sender cannot claim twice.
+    pub fn outside_claim(&self, root: i64) -> Result<Option<OutsideDraft>, StoreError> {
+        let tx = self.transaction()?;
+        let ready: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM posts WHERE topic = ?1 AND kind = 'event'
+             AND sender = 'yardd' AND body = ?2) AND NOT EXISTS(SELECT 1 FROM posts
+             WHERE topic = ?1 AND kind = 'event' AND sender = 'yardd' AND body IN (?3, ?4))",
+            rusqlite::params![root, PENDING, INTENT, FINISHED],
+            |r| r.get(0),
+        )?;
+        if !ready || !self.approves(AnswerSubject::Topic(root), KeepItem::Credentials)? {
+            return Ok(None);
+        }
+        let question = self.post(root)?;
+        let Some(draft) = OutsideDraft::from_body(&question.body) else {
+            return Ok(None);
+        };
+        self.topic_event(&question, None, INTENT.into())?;
+        tx.commit()?;
+        Ok(Some(draft))
+    }
+
+    /// The result and the asking role's wake-up are committed together.
+    pub fn outside_finish(&self, root: i64, body: String) -> Result<(), StoreError> {
+        let tx = self.transaction()?;
+        let finished: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM posts WHERE topic = ?1 AND kind = 'event'
+             AND sender = 'yardd' AND body = ?2)",
+            rusqlite::params![root, FINISHED],
+            |r| r.get(0),
+        )?;
+        if finished {
+            return Ok(());
+        }
+        let question = self.post(root)?;
+        let answer: i64 = self.conn.query_row(
+            "SELECT id FROM posts WHERE topic = ?1 AND kind = 'answer' AND sender = 'owner'
+             AND body = 'A. Post it' ORDER BY id LIMIT 1",
+            [root],
+            |r| r.get(0),
+        )?;
+        self.new_post(&NewPost {
+            sender: "yardd".into(),
+            addressee: None,
+            kind: PostKind::Post,
+            ticket: question.ticket,
+            reply_to: Some(root),
+            body,
+        })?;
+        self.topic_event(&question, None, FINISHED.into())?;
+        self.start_for_close_note(&self.post(answer)?, &question.sender)?;
+        tx.commit()?;
         Ok(())
     }
 }
