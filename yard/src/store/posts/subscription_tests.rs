@@ -206,8 +206,11 @@ fn a_post_starts_each_subscribed_role_but_its_writer_under_its_budget() {
             PostActivation::Starts("switchyard".into())
         ]
     );
-    // The owner's reply starts every subscribed role, flywheel too.
-    let owners = store.new_post(&reply(OWNER, root)).unwrap();
+    // The owner's reply starts the roles it tags, flywheel too (t-3019).
+    let everyone = names(&["flywheel", "surveyor", "switchyard"]);
+    let owners = store
+        .new_post_tagged(&reply(OWNER, root), &everyone)
+        .unwrap();
     assert_eq!(
         starts(&store, &owners),
         [
@@ -447,10 +450,10 @@ fn a_budget_given_while_activations_are_off_forgets_the_history_for_good() {
 
 #[test]
 fn a_failed_forgetting_is_an_error_not_a_budget_that_forgot() {
-    let dir = crate::testing::TempDir::new("forget", "routing");
+    let dir = crate::store::testing::TempDir::new("forget", "routing");
     let path = dir.join("yard.db");
     let _ = std::fs::remove_file(&path);
-    let clock = std::sync::Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock = std::sync::Arc::new(crate::values::clock::fake::FakeClock::new(Timestamp(1_000)));
     let store = Store::open(&path, clock.clone())
         .unwrap()
         .with_routing(routing());

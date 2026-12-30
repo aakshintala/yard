@@ -37,7 +37,6 @@ pub mod field;
 pub mod hidden;
 pub mod home;
 pub mod image;
-pub mod needs;
 pub mod new_channel;
 pub mod no_post;
 pub mod notifications;
@@ -94,7 +93,6 @@ screens! {
     Hidden: hidden,
     Home: home,
     Image: image,
-    Needs: needs,
     NewChannel: new_channel,
     NoPost: no_post,
     Notifications: notifications,
@@ -139,6 +137,7 @@ pub(crate) mod icons;
 mod last;
 mod layout;
 mod lines;
+mod link_cut;
 pub(crate) mod links;
 pub(crate) mod mac;
 mod mac_box;
@@ -147,6 +146,7 @@ mod measure;
 mod model_pick;
 mod moved;
 mod nav;
+mod needs;
 mod new_thread;
 mod notify;
 mod owner_cards;
@@ -194,8 +194,6 @@ mod every_role_tests;
 mod find_lint_tests;
 #[cfg(test)]
 mod foot_tests;
-#[cfg(test)]
-mod inbox_tests;
 #[cfg(test)]
 mod places_tests;
 #[cfg(test)]
@@ -387,7 +385,6 @@ pub struct State {
     /// The tab open on each ticket's page, by the ticket's id (`ticket/tabs.rs`).
     ticket_tabs: HashMap<String, ticket::Tab>,
     /// Ticket comments on their way, also before their thread exists.
-    comment_sends: HashSet<(String, String)>,
     /// System's open tab and fold.
     system_kept: system_tabs::Kept,
     /// Bumped by each reply sent.
@@ -603,7 +600,6 @@ impl State {
             going: HashMap::new(),
             card_writes: HashMap::new(),
             ticket_tabs: HashMap::new(),
-            comment_sends: HashSet::new(),
             system_kept: system_tabs::Kept::default(),
             sends: 0,
             saving: HashSet::new(),
@@ -767,9 +763,6 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     if home::pulled(st) {
         changed |= home::pull_read(st);
     }
-    if home::inbox_pulled(st) {
-        changed |= home::pull_inbox_read(st);
-    }
     changed |= home::title_moved(st);
     // The browser test waits for this (`web-test.mjs`).
     #[cfg(target_arch = "wasm32")]
@@ -778,7 +771,6 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= channel::pulled(st);
     changed |= thread::pulled(st);
-    changed |= needs::pulled(st);
     changed |= recent::pulled(st);
     changed |= home::open_kept(st);
     match st.due {

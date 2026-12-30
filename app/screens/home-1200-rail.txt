@@ -5,59 +5,90 @@ side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
 home-list "" 0 109 300 647 bg=#e0e0e0 ink=#202020
-needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
-- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+recent "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Recent, 4"
+- "Recent" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
-recent "" 0 145 300 36 bg=#e0e0e0 ink=#202020 label="Recent"
-- "Recent" 16 153 43 20 bg=#e0e0e0 ink=#202020
-- "Channels" 0 181 300 32 bg=#e0e0e0 ink=#808080
-- "General" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "Identities" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "Identities" 48 293 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 297 5 12 bg=#e0e0e0 ink=#202020
-- "Fiber cutover" 48 329 236 20 bg=#e0e0e0 ink=#202020
-- "Release notes" 48 365 236 20 bg=#e0e0e0 ink=#202020
-- "Flaky tests" 48 401 236 20 bg=#e0e0e0 ink=#202020
-- "Direct" 0 429 300 32 bg=#e0e0e0 ink=#808080
-working-coordinator "" 30 483 11 11 bg=#e0e0e0 ink=#008020
-- "Coordinator" 48 470 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 474 5 12 bg=#e0e0e0 ink=#202020
-idle-surveyor "" 30 521 11 11 bg=#e0e0e0 ink=#208040
-- "Surveyor" 48 508 236 20 bg=#e0e0e0 ink=#202020
-working-flywheel "" 30 559 11 11 bg=#e0e0e0 ink=#008020
-- "Flywheel" 48 546 236 20 bg=#e0e0e0 ink=#202020
-stuck-switchyard "" 30 597 11 11 bg=#e0e0e0 ink=#008060
-- "Switchyard" 48 584 236 20 bg=#e0e0e0 ink=#202020
-- "Design" 48 622 236 20 bg=#e0e0e0 ink=#202020
-- "Yard" 0 651 300 32 bg=#e0e0e0 ink=#808080
-home-tickets "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
-- "Tickets" 16 691 249 20 bg=#e0e0e0 ink=#202020
-- "11" 275 695 9 12 bg=#e0e0e0 ink=#606060
-home-system "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="System"
-- "System" 16 727 268 20 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 438 5 12 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
 side-settings "" 5 756 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 side-glance "" 49 756 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
 main "" 300 28 332 772 bg=#e0e0e0 ink=#202020
-channel "" 301 36 322 756 bg=#e0e0e0 ink=#202020
-- "#Eval" 317 52 45 21 bg=#e0e0e0 ink=#202020
-channel-counts "1 thread, 1 needs you" 370 56 109 12 bg=#e0e0e0 ink=#808080
-channel-shelf "" 511 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
-channel-list "" 301 89 322 506 bg=#e0e0e0 ink=#202020
-- "2 Dec" 447 484 30 12 bg=#e0e0e0 ink=#808080
-- "Reply" 324 537 29 12 bg=#e0e0e0 ink=#e0e0e0
-- "Coordinator" 355 508 74 20 bg=#e0e0e0 ink=#202020
-- "needs you" 443 512 55 12 bg=#e0e0e0 ink=#806000
-- "12:10" 511 512 26 12 bg=#e0e0e0 ink=#808080
-- "Create the 22 eval repos now?" 355 532 252 22 bg=#e0e0e0 ink=#202020
-- "Open thread" 365 563 65 12 bg=#e0e0e0 ink=#2080e0
-new-replies "" 337 101 137 24 bg=#e0e0e0 ink=#202020 label="1 unread thread"
-- "1 unread thread" 366 103 96 20 bg=#e0e0e0 ink=#202020
-- "Mark all read" 494 103 81 20 bg=#e0e0e0 ink=#202020
-compose "" 313 599 298 182 bg=#e0e0e0 ink=#202020
-compose-text "" 315 689 294 34 bg=#e0e0e0 ink=#808080
-compose-send "" 553 722 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
+recent-page "" 300 36 324 756 bg=#e0e0e0 ink=#202020
+recent-title "Recent" 316 48 57 21 bg=#e0e0e0 ink=#202020
+recent-filters "" 381 36 222 44 bg=#e0e0e0 ink=#202020
+recent-filter-all "" 381 36 37 44 bg=#e0e0e0 ink=#202020 label="All"
+- "All" 393 52 13 12 bg=#e0e0e0 ink=#202020
+recent-filter-unread "" 426 36 76 44 bg=#e0e0e0 ink=#202020 label="Unread 4"
+- "Unread" 438 52 38 12 bg=#e0e0e0 ink=#202020
+- "4" 482 52 7 12 bg=#e0e0e0 ink=#202020
+recent-filter-needs "" 510 36 94 44 bg=#202020 ink=#e0e0e0 label="Needs you 4"
+- "Needs you" 522 52 56 12 bg=#202020 ink=#e0e0e0
+- "4" 584 52 7 12 bg=#202020 ink=#e0e0e0
+needs-select "" 545 88 63 24 bg=#e0e0e0 ink=#202020 label="Select"
+- "Select" 557 90 39 20 bg=#e0e0e0 ink=#202020
+recent-needs-list "" 300 113 324 679 bg=#e0e0e0 ink=#202020
+confirm-D-131-1 "" 316 121 291 270 bg=#e0e0e0 ink=#202020
+- "May I rotate the deploy key for the docs repo?" 328 133 267 40 bg=#e0e0e0 ink=#202020
+- "Yes, rotate the deploy key." 328 181 267 22 bg=#e0e0e0 ink=#202020
+- "Covers" 328 211 96 60 bg=#e0e0e0 ink=#606060
+- "rotating the docs repo's deploy key, once. Keep list: credentials." 436 211 159 60 bg=#e0e0e0 ink=#202020
+- "Lasts" 328 279 96 20 bg=#e0e0e0 ink=#606060
+- "Once" 436 279 159 20 bg=#e0e0e0 ink=#202020
+- "Recorded by" 328 307 96 40 bg=#e0e0e0 ink=#606060
+- "Coordinator, said 2 Dec 11:30" 436 307 159 40 bg=#e0e0e0 ink=#202020
+confirm-D-131-1-yes "" 328 355 74 24 bg=#e0e0e0 ink=#202020 label="Confirm: Yes, rotate the deploy key."
+- "Confirm" 340 357 50 20 bg=#e0e0e0 ink=#202020
+confirm-D-131-1-no "" 410 355 116 24 bg=#e0e0e0 ink=#202020 label="Not what I said: Yes, rotate the deploy key."
+- "Not what I said" 422 357 92 20 bg=#e0e0e0 ink=#202020
+- "Dismiss" 564 453 41 12 bg=#e0e0e0 ink=#e0e0e0
+- "Switchyard" 362 417 68 20 bg=#e0e0e0 ink=#202020
+- "needs you" 444 422 55 12 bg=#e0e0e0 ink=#806000
+- "2 Dec 05:40" 509 422 64 12 bg=#e0e0e0 ink=#808080
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 362 443 211 40 bg=#e0e0e0 ink=#202020
+- "Replying to: May I install yardd as a systemd service on the box, so it starts at boot with no login?" 362 489 211 12 bg=#e0e0e0 ink=#606060
+- "Dismiss" 564 583 41 12 bg=#e0e0e0 ink=#e0e0e0
+- "Surveyor" 362 538 56 20 bg=#e0e0e0 ink=#202020
+- "Direct" 422 543 15 12 bg=#e0e0e0 ink=#606060
+- "needs you" 447 543 55 12 bg=#e0e0e0 ink=#806000
+- "2 Dec 13:35" 512 543 61 12 bg=#e0e0e0 ink=#808080
+- "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code." 362 564 211 40 bg=#e0e0e0 ink=#202020
+- "Replying to: When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 362 610 211 12 bg=#e0e0e0 ink=#606060
+- "About t-49: Renamed panes" 362 628 211 12 bg=#e0e0e0 ink=#606060
+- "Dismiss" 564 722 41 12 bg=#e0e0e0 ink=#e0e0e0
+swipe-215-content "" 300 659 323 138 bg=#e0e0e0 ink=#202020
+- "Flywheel" 362 677 56 20 bg=#e0e0e0 ink=#202020
+- "Direct" 422 682 16 12 bg=#e0e0e0 ink=#606060
+recent-needs-you-215 "" 441 681 67 14 bg=#e0e0e0 ink=#806000
+- "needs you" 447 682 55 12 bg=#e0e0e0 ink=#806000
+- "2 Dec 13:55" 512 682 61 12 bg=#e0e0e0 ink=#808080
+- "t-38 parked twice on the same step: merge conflict after updating from main." 362 703 211 40 bg=#e0e0e0 ink=#202020
+- "Replying to: t-38 parked twice on the same step: merge conflict after updating from main." 362 749 211 12 bg=#e0e0e0 ink=#606060
+- "About t-38: Split the panes" 362 767 211 12 bg=#e0e0e0 ink=#606060
 rail "" 632 28 568 772 bg=#e0e0e0 ink=#202020
 thread "" 632 36 560 756 bg=#e0e0e0 ink=#202020
 thread-bar "" 632 36 560 52 bg=#e0e0e0 ink=#202020

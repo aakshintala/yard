@@ -20,6 +20,7 @@
 //! The shared remover, token patterns and log rules live in
 //! `values::secret_removal`, re-exported here for existing callers.
 
+#[allow(unused_imports)] // Keep the former constant path.
 pub(crate) use crate::values::constants::KEEP_AFTER_CLOSE_DAYS;
 #[allow(unused_imports)] // preserve the former shared token-pattern path
 pub(crate) use crate::values::secret_removal::GITHUB_TOKEN;

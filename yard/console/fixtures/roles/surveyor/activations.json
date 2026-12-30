@@ -112,6 +112,18 @@
       "cache_write": 3,
       "end_reason": "settled",
       "id": "A-4",
+      "machines": {
+        "account_label": null,
+        "actual_generation": null,
+        "actual_host": null,
+        "blocking_reason": null,
+        "deliveries": [],
+        "delivery_state": null,
+        "generation": null,
+        "last_seen": null,
+        "selected_host": null,
+        "state": "ended"
+      },
       "resumed": false,
       "stable_hash": "0d2e5b7c",
       "started_at": 1796177600000,

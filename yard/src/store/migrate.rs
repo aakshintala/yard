@@ -11,17 +11,14 @@
 //! applied, refused or backed up. The schema itself lives in `migrations/`.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 use super::{
     MIGRATIONS, Store, StoreError, baseline, blocks, commitments, compress_copy,
-    pre_migration_copy_time, wal,
+    pre_migration_copy_time, ticket_state, wal,
 };
-use crate::config::Config;
-use crate::ports::clock::Clock;
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 /// The marker's name, beside the store file. The deploy helper looks for this
 /// exact name and is never updated with `yardd`.
@@ -39,9 +36,21 @@ pub(super) fn pending_at(path: &Path) -> Result<bool, StoreError> {
     migration_pending(&peek, MIGRATIONS, &baseline::squashes())
 }
 
-/// Run `open` with the marker beside `database` when a migration is pending,
-/// and leave no marker, not even an earlier start's, however it ends.
-pub(super) fn marking<T>(
+/// Whether a start of `yardd` on the store at `path` fills kept ticket state
+/// ([`ticket_state::fill_due`]).
+fn fill_at(path: &Path) -> Result<bool, StoreError> {
+    if !path.metadata().is_ok_and(|meta| meta.len() > 0) {
+        return Ok(false);
+    }
+    let peek = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    peek.busy_timeout(wal::BUSY_WAIT)?;
+    ticket_state::fill_due(&peek)
+}
+
+/// Run `open` with the marker beside `database` when a migration is pending
+/// or ticket state is to be filled, and leave no marker, not even an earlier
+/// start's, however it ends.
+pub(crate) fn marking<T>(
     database: &Path,
     open: impl FnOnce() -> Result<T, StoreError>,
 ) -> Result<T, StoreError> {
@@ -50,7 +59,7 @@ pub(super) fn marking<T>(
         path: marker.clone(),
         source,
     };
-    if pending_at(database)? {
+    if pending_at(database)? || fill_at(database)? {
         std::fs::File::create(&marker).map_err(failed)?;
     }
     let opened = open();
@@ -64,17 +73,6 @@ pub(super) fn marking<T>(
 }
 
 impl Store {
-    /// [`Store::open_configured`] as `yardd` starts: while it runs a pending
-    /// migration, the file `migrating` stands beside the store, so that the
-    /// deploy helper waits for the migration and not for a `yardd` that hangs
-    /// (`docs/design/worker.md`, section 9a). Called before the socket opens.
-    pub(crate) fn open_marking_migration(
-        config: &Config,
-        clock: Arc<dyn Clock>,
-    ) -> Result<Store, StoreError> {
-        marking(&config.database, || Store::open_configured(config, clock))
-    }
-
     pub(super) fn migrate(&self) -> Result<(), StoreError> {
         self.migrate_with(MIGRATIONS)
     }
@@ -355,6 +353,7 @@ pub(super) fn data_step(
             baseline::set_generation(tx, baseline::squashes().len())?;
             blocks::start_record(tx, now)
         }
+        "202612301202_ticket_state" => ticket_state::start_version(tx),
         _ => Ok(()),
     }
 }

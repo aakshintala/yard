@@ -130,7 +130,7 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
             | ActivationCommand::Cost { .. }
             | ActivationCommand::CompactNote
             | ActivationCommand::Restore => true,
-            ActivationCommand::Resume
+            ActivationCommand::Resume { .. }
             | ActivationCommand::Start { .. }
             | ActivationCommand::Stop { .. }
             | ActivationCommand::HandUp { .. }
@@ -145,7 +145,10 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
             LedgerCommand::Measure { .. } | LedgerCommand::Outcome { .. } => false,
         },
         Command::Job { command } => match command {
-            JobCommand::Log { .. } | JobCommand::Show { .. } | JobCommand::Output { .. } => true,
+            JobCommand::List { .. }
+            | JobCommand::Log { .. }
+            | JobCommand::Show { .. }
+            | JobCommand::Output { .. } => true,
             JobCommand::Stop { .. }
             | JobCommand::Retool { .. }
             | JobCommand::End { .. }
@@ -187,6 +190,7 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
         | Command::Adopt(_)
         | Command::Answer(_)
         | Command::Settle(_)
+        | Command::Outside { .. }
         | Command::Post(_)
         | Command::Edit(_)
         | Command::Resolve(_)
@@ -214,6 +218,7 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
             FindingCommand::Cause { .. } => false,
         },
         Command::Role { command } => match command {
+            RoleCommand::List | RoleCommand::Show { .. } => true,
             RoleCommand::Mark {
                 glyph,
                 colour,
@@ -223,7 +228,9 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
             RoleCommand::Picture { .. }
             | RoleCommand::Name { .. }
             | RoleCommand::Add { .. }
-            | RoleCommand::Remove { .. } => false,
+            | RoleCommand::Remove { .. }
+            | RoleCommand::Host { .. }
+            | RoleCommand::Move { .. } => false,
             RoleCommand::Charter { command } => match command {
                 CharterCommand::Apply { .. } => false,
             },
@@ -248,6 +255,10 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
         },
         Command::Backup { command } => match command {
             BackupCommand::Now => false,
+        },
+        Command::State { command } => match command {
+            StateCommand::Check => true,
+            StateCommand::Rebuild { .. } => false,
         },
         Command::Tools { command } => match command {
             ToolsCommand::Deploy { .. } => false,

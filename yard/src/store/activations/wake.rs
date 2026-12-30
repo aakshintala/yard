@@ -16,7 +16,7 @@ use crate::store::commitments::{Trigger, YARDD};
 use crate::store::lessons::{Subject, SubjectKind, Wake};
 use crate::store::posts::OWNER;
 use crate::store::{EventRow, Post, PostKind, Store, StoreError, Ticket, text};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// What the store needs of a role with `activations` on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -406,11 +406,18 @@ impl Store {
             return self.activate_in_park(&topic.root, post);
         }
         let all = topic.root.id == post.id && post.addressee == "all";
-        let extra =
-            (self.routing.starting.iter()).filter(|role| all && !topic.subscribers.contains(role));
+        let owner = self.owner_reply_goes_to(post)?;
+        let extra = (self.routing.starting.iter()).filter(|role| {
+            (all || owner.as_ref().is_some_and(|to| to.contains(role)))
+                && !topic.subscribers.contains(role)
+        });
         for role in topic.subscribers.iter().chain(extra) {
             if *role != post.sender && started != Some(role.as_str()) && startable(role) {
-                if post.fyi.contains(role) || !self.post_concerns(post, topic.root.id, role)? {
+                let goes = match &owner {
+                    Some(to) => to.contains(role),
+                    None => self.post_concerns(post, topic.root.id, role)?,
+                };
+                if post.fyi.contains(role) || !goes {
                     self.record_fyi_unstarted(post.id, role)?;
                     continue;
                 }
@@ -432,35 +439,20 @@ impl Store {
     /// A stand-up's topic starts only what the stand-up starts (section 4):
     /// its roles once each, then the chair, and an objection's one exchange.
     /// The owner's post there also starts, as an ordinary run, the roles it
-    /// tags and the role whose post it replies to, else the chair, before
-    /// and after the close (D-1511-1). One with no activations reads it in
-    /// its session's inbox.
+    /// goes to ([`Store::owner_reply_goes_to`]), before and after the close
+    /// (D-1511-1). One with no activations reads it in its session's inbox.
     fn activate_in_standup(&self, root: i64, post: &Post) -> Result<(), StoreError> {
-        if post.sender != OWNER
-            || post.kind != PostKind::Post
-            || self.attached_live(root)?.is_some()
-        {
+        if self.attached_live(root)?.is_some() {
             return Ok(());
         }
-        let replied = match post.reply_to {
-            Some(id) => Some(self.post(id)?.sender),
-            None => None,
+        let Some(to) = self.owner_reply_goes_to(post)? else {
+            return Ok(());
         };
-        let mut named: Vec<&str> = Vec::new();
-        for name in post.tags.iter().chain(&replied) {
-            if self.is_role(name) && !named.contains(&name.as_str()) {
-                named.push(name);
-            }
-        }
-        if named.is_empty() {
-            named.push(self.standup_chair());
-        }
-        for role in named {
-            // A role the post's `--fyi` names is not started, and no brief
-            // lists the post: a stand-up's posts never are (D-1464-1).
-            if self.activating(role).is_some() && !post.fyi.iter().any(|name| name == role) {
+        // No brief lists a stand-up's post (D-1464-1).
+        for role in to {
+            if self.activating(&role).is_some() {
                 let subject = Subject::of(SubjectKind::Topic, Some(root));
-                self.queue_activation(role, subject, None, false, YARDD)?;
+                self.queue_activation(&role, subject, None, false, YARDD)?;
             }
         }
         Ok(())
@@ -646,7 +638,7 @@ impl Store {
     pub(crate) fn park_topic(&self, event: &EventRow) -> Result<Option<i64>, StoreError> {
         let since = match crate::store::parks::stop_reason(&event.name, &event.payload) {
             Some(reason) => {
-                let events = self.events(event.ticket)?;
+                let events = self.events_named(event.ticket, &crate::store::parks::STOP_RECORDS)?;
                 crate::store::parks::run_since(&events, event, &reason)
             }
             None => event.at,

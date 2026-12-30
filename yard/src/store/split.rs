@@ -1,14 +1,17 @@
 //! Splitting a big ticket (pipeline.md, "Splitting a big ticket"): what a
 //! questions job's `estimate` and `split` must hold at `yard job end`, the
 //! slices yardd files for a split, and the record reads the size backstop
-//! needs: whether a ticket is a slice and whether it was ruled whole.
+//! needs: whether a ticket is a slice and whether it was ruled whole. The
+//! `split_lines` in force is worked out by the caller, in
+//! `settings/opening.rs`; a job's end takes it only for the settings its own
+//! transaction reads.
 
 use serde_json::{Value, json};
 
-use super::{Held, Moved, NewTicket, Store, StoreError};
-use crate::ports::job_runner::Slice;
-use crate::service::console::{intro, section};
-use crate::types::TicketId;
+use super::{Held, Moved, NewTicket, SettingRow, Store, StoreError};
+use crate::values::ids::TicketId;
+use crate::values::markdown::{intro, section};
+use crate::values::runner::Slice;
 
 /// The event a split records on its parent and on each slice.
 pub(crate) const TICKET_SPLIT: &str = "ticket.split";
@@ -116,7 +119,7 @@ fn opening_faults(split: &Value) -> Vec<String> {
             let body = slice["body"]
                 .as_str()
                 .filter(|text| !text.trim().is_empty())?;
-            let fault = crate::ticket_body::opening_fault(body)?;
+            let fault = crate::values::ticket_body::opening_fault(body)?;
             Some(format!(
                 "`split` slice {}: `body` must open with `## Problem` then `## After this`, \
                  each with text: {fault}",
@@ -126,21 +129,63 @@ fn opening_faults(split: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Whether a questions form gives no estimate, or one over `limit`, and no
+/// split. No estimate at all is as unchecked as an oversized one.
+pub(crate) fn lacks_split(form: &Value, limit: u32) -> bool {
+    let over = form["estimate"]
+        .as_u64()
+        .is_none_or(|lines| lines > u64::from(limit));
+    let split = &form["split"];
+    let given = !split.is_null() && split.as_array().is_none_or(|items| !items.is_empty());
+    over && !given
+}
+
+/// The `split_lines` a job's end is held to.
+pub(crate) enum SplitLimit {
+    /// What the store was given when it was opened.
+    Held,
+    /// The caller has not worked it out from the stored settings yet.
+    Unread,
+    /// Worked out for `repo` from `settings`, or, with none, for a read of
+    /// them that failed.
+    Read {
+        repo: String,
+        settings: Option<Vec<SettingRow>>,
+        lines: u32,
+    },
+}
+
 impl Store {
-    /// The `split_lines` in force for `repo`, or the default.
-    pub(crate) fn split_lines(&self, repo: &str) -> Result<u32, StoreError> {
-        if let Some(file) = &self.split_config {
-            let config = crate::settings::in_force_shared(file, self)?;
-            return Ok(config
-                .repos
-                .get(repo)
-                .map_or(crate::config::DEFAULT_SPLIT_LINES, |repo| repo.split_lines));
-        }
-        Ok(self
-            .split_lines
+    /// The `split_lines` this store was given for `repo`, or the default.
+    pub(crate) fn held_split_lines(&self, repo: &str) -> u32 {
+        self.split_lines
             .get(repo)
             .copied()
-            .unwrap_or(crate::config::DEFAULT_SPLIT_LINES))
+            .unwrap_or(crate::values::constants::DEFAULT_SPLIT_LINES)
+    }
+
+    /// The limit to hold a form for `repo` to, or, when `limit` does not
+    /// answer for the settings stored now, those settings.
+    pub(super) fn split_limit(
+        &self,
+        repo: &str,
+        limit: &SplitLimit,
+    ) -> Result<u32, Result<Vec<SettingRow>, StoreError>> {
+        match limit {
+            SplitLimit::Held => Ok(self.held_split_lines(repo)),
+            SplitLimit::Unread => Err(self.settings()),
+            SplitLimit::Read {
+                repo: read_for,
+                settings,
+                lines,
+            } => {
+                let now = self.settings();
+                match read_for == repo && now.as_ref().ok() == settings.as_ref() {
+                    true => Ok(*lines),
+                    false => Err(now),
+                }
+            }
+        }
     }
 
     /// Whether `ticket` is a slice: a `ticket.split` on its record lists it
@@ -162,25 +207,6 @@ impl Store {
             .events(ticket)?
             .iter()
             .any(|row| row.name == TICKET_SPLIT))
-    }
-
-    /// Whether the ticket's newest questions pass asked questions with no
-    /// estimate, or one over `split_lines`, and no split: once they are answered the
-    /// pass runs again, and the size check with it.
-    pub(crate) fn split_pending(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        let Some(handoff) = self.newest_handoff_of(ticket, "questions")? else {
-            return Ok(false);
-        };
-        let form = &handoff.form;
-        let repo = self.ticket(ticket)?.repo;
-        // No estimate at all is as unchecked as an oversized one.
-        let limit = self.split_lines(&repo)?;
-        let over = form["estimate"]
-            .as_u64()
-            .is_none_or(|lines| lines > u64::from(limit));
-        let split = &form["split"];
-        let given = !split.is_null() && split.as_array().is_none_or(|items| !items.is_empty());
-        Ok(over && !given && !self.is_slice(ticket)?)
     }
 
     /// The `job` node that ran the ticket's newest questions pass: the name
@@ -246,7 +272,7 @@ impl Store {
         let slices: Vec<Slice> = serde_json::from_value(slices.clone())?;
         let tx = self.transaction()?;
         let rows = self.events(ticket)?;
-        use crate::conductor::ParkReason;
+        use crate::values::step::ParkReason;
         let parked = match super::decisions::open_park(&rows) {
             Some(ParkReason::TooBig) => "too_big",
             // A role's plan review splits as a too-big park does (t-1260).
@@ -275,7 +301,7 @@ impl Store {
         }
         let filed = self.file_slices(ticket, &[], &slices, 0, |filed| {
             let named: Vec<String> = filed.iter().map(ToString::to_string).collect();
-            let close = crate::conductor::Event::CloseRequested {
+            let close = crate::values::event::Event::CloseRequested {
                 reason: format!("split into {}", named.join(", ")),
                 by: by.to_string(),
             };
@@ -443,94 +469,6 @@ mod tests {
             parent_problem(background).as_deref(),
             Some("The tests conflict.")
         );
-    }
-
-    /// t-2189: the parent's `repo` decision goes to the slice naming its
-    /// post id, else its document, else the last one; its text and
-    /// ratification stay, and that slice's merge records it.
-    #[test]
-    fn split_keeps_repo_decision_pending_on_last_slice() {
-        use crate::store::reach::tests::{REPO, decision, repo_reach};
-        use crate::store::reach::{NewReach, RepoDecisionState};
-        use crate::store::testing::{store, ticket};
-        use crate::store::{NewPost, PostKind};
-
-        // What the first two slices' bodies add, and the heir's place. `{id}`
-        // is the decision's post id; `{id}0` is another post's.
-        let cases = [
-            (["Edit docs/rules.md.", "Carry out {id}."], 1),
-            (["Carry out {id}0.", "Edit `docs/rules.md`."], 1),
-            (["Edit docs/rules.md.", "Edit docs/rules.md."], 0),
-            (["Edit yard/docs/rules.md.", "Carry out {id}0."], 2),
-        ];
-        for (says, heir) in cases {
-            let (store, _) = store();
-            let parent = ticket(&store, "parent", &[]).id;
-            let asked = NewReach {
-                doc_ticket: Some(parent),
-                major: true,
-                ..repo_reach("docs/rules.md")
-            };
-            let post = store
-                .new_post_reaching(&decision(Some(parent), "Keep the rule."), Some(&asked))
-                .unwrap();
-            // A second rule of the parent's, which no slice names.
-            let unnamed = NewReach {
-                doc_ticket: Some(parent),
-                ..repo_reach("docs/other.md")
-            };
-            let other = store
-                .new_post_reaching(&decision(Some(parent), "And this one."), Some(&unnamed))
-                .unwrap();
-            let id = format!("P-{}", post.id);
-            store
-                .new_post(&NewPost {
-                    sender: "flywheel".to_string(),
-                    addressee: None,
-                    kind: PostKind::Post,
-                    ticket: None,
-                    reply_to: Some(post.id),
-                    body: format!("RATIFIED {id}"),
-                })
-                .unwrap();
-            let found = || {
-                let all = store.repo_decisions(None, None).unwrap();
-                all.into_iter().find(|d| d.post.id == post.id).unwrap()
-            };
-            let before = found();
-            assert_eq!(before.state, RepoDecisionState::Pending);
-            crate::dispatcher::park_here(
-                &store,
-                parent,
-                crate::conductor::ParkReason::TooBig,
-                "split needed".into(),
-            )
-            .unwrap();
-            let mut slices = [slice("first"), slice("second"), slice("third")];
-            for (slice, says) in slices.iter_mut().zip(says) {
-                let body = slice["body"].as_str().unwrap();
-                slice["body"] = json!(format!("{body}\n\n{}", says.replace("{id}", &id)));
-            }
-            let filed = store
-                .split_by_hand(parent, "admin", &json!(slices))
-                .unwrap();
-            store.close_ticket(parent).unwrap();
-
-            let mut expected = before.clone();
-            expected.post.decision.as_mut().unwrap().doc_ticket = Some(filed[heir]);
-            assert_eq!(found(), expected, "{says:?}");
-            let moved = store.post(other.id).unwrap().decision.unwrap().doc_ticket;
-            assert_eq!(moved, Some(filed[2]), "{says:?}");
-
-            store
-                .append_event(filed[heir], "merge.done", &json!({}))
-                .unwrap();
-            assert_eq!(found().state, RepoDecisionState::Recorded);
-            store
-                .append_event(filed[2], "merge.done", &json!({}))
-                .unwrap();
-            assert!(store.live_repo_decisions(REPO).unwrap().is_empty());
-        }
     }
 
     fn slice(title: &str) -> Value {

@@ -99,7 +99,7 @@ In a repo with `ci_verdict` set, yardd posts `yard/ci` on every open PR against 
 
 ### Prerequisites
 
-The verdict is not turned on until both workflows run their tests with nextest, upload a JUnit report and the binary list from every test job whether it passed or failed.
+The verdict is not turned on until both workflows run their tests with nextest, upload a JUnit report and the binary list from every test job whether it passed or failed. Yard's CI nextest profiles terminate a test after five 60-second slow periods and record it as a JUnit failure; the other tests continue (repos.md).
 
 What each test job uploads, and how yardd finds it (D-858-1):
 
@@ -230,8 +230,9 @@ This live-state correction uses the t-2632 measurement report; the deployed
 configuration is not a tracked file in this repository.
 
 The `hermetic` repo-check also runs the literal-main scan directly on the
-current checkout's `yard/src`, before any compiled test can read a path from a
-previous build. It keeps the old test's exclusions and exceptions; the Rust
+current checkout's `yard/src` and `yard/values/src` (the `yard-values`
+crate; `yard/harness` is not scanned), before any compiled test can read a path
+from a previous build. It keeps the old test's exclusions and exceptions; the Rust
 test calls the same scanner. A rejected source file fails the lane check as
 `scan:hermetic`, and CI and merge checks run that same scan. This adds no
 server-test selection. The old source-test selection in the historical script

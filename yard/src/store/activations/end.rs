@@ -16,7 +16,7 @@ use crate::store::commitments::{CommitmentState, YARDD};
 use crate::store::lessons::{Subject, SubjectKind, Wake};
 use crate::store::posts::OWNER;
 use crate::store::{PostKind, Store, StoreError, TicketState, text};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 /// How an activation ended (section 3, "How an activation ends"; D-169-1, 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -427,7 +427,7 @@ impl Store {
     /// store, and what its job reported, in one transaction. An
     /// `unsettled`, `timeout` or `failed` end queues one restart (a
     /// `timeout` or `failed` one's resumes its session when it may,
-    /// `crate::activations`); a second in a row alerts `owner` instead. A `stopped` end starts
+    /// docs/design/roles.md, section 5); a second in a row alerts `owner` instead. A `stopped` end starts
     /// nothing. Another end with a new event on the subject while it ran
     /// queues a new activation.
     pub(crate) fn end_activation(
@@ -440,21 +440,27 @@ impl Store {
         // A post still on its way when the session ended was not read in
         // it: it starts the activation again as it would have
         // (`docs/design/harness.md` section 2).
-        if self.activation(id)?.state != ActivationState::Ended {
+        let current = self.activation_placement_current(id)?;
+        if current && self.activation(id)?.state != ActivationState::Ended {
             self.end_pending_sends(id)?;
         }
         let row = self.activation(id)?;
         if row.state == ActivationState::Ended {
             return Err(StoreError::Activation(format!("A-{id} has already ended")));
         }
-        let reason = match exit {
-            Exit::Stopped => EndReason::Stopped,
-            Exit::Timeout => EndReason::Timeout,
-            Exit::Compacted => EndReason::Compacted,
-            Exit::Interrupted => EndReason::Interrupted,
-            Exit::Job { succeeded } => self.end_reason(&row, succeeded)?,
+        let reason = match (current, exit) {
+            (false, _) => EndReason::Stopped,
+            (true, exit) => match exit {
+                Exit::Stopped => EndReason::Stopped,
+                Exit::Timeout => EndReason::Timeout,
+                Exit::Compacted => EndReason::Compacted,
+                Exit::Interrupted => EndReason::Interrupted,
+                Exit::Job { succeeded } => self.end_reason(&row, succeeded)?,
+            },
         };
-        self.activation_host_ended(reason, ended)?;
+        if current {
+            self.activation_host_ended_on(&self.activation_placement(id)?.host, reason, ended)?;
+        }
         let now = self.now();
         let figure = |value: Option<u64>| value.map(|value| value as i64);
         self.conn.execute(
@@ -480,6 +486,14 @@ impl Store {
                 figure(ended.last_context),
             ],
         )?;
+        // Retain late usage/logs as history, but never settle messages, end
+        // the replacement's conversation, retry or publish an old outcome.
+        if !current {
+            self.revoke_activation_tokens(id)?;
+            let row = self.activation(id)?;
+            tx.commit()?;
+            return Ok(row);
+        }
         // A model answers only once it has every message it was started with,
         // so a run that used tokens or ended well took them all. Of any
         // other that did not say, none is known to be read.
@@ -492,17 +506,18 @@ impl Store {
             None if answered => {}
             unread => self.end_owner_messages(id, unread)?,
         }
+        self.keep_placed_helpers(id)?;
         self.revoke_activation_tokens(id)?;
         // A stop stops the kept helpers too, so nothing waits for them.
         if reason == EndReason::Stopped {
             self.drop_kept(id)?;
         }
-        let run = crate::session_age::TranscriptSize::of_run(
+        let run = crate::values::transcript::TranscriptSize::of_run(
             ended.last_context,
             ended
                 .log
                 .as_deref()
-                .and_then(crate::session_age::transcript_bytes),
+                .and_then(crate::local_effects::transcript_bytes),
         );
         self.session_ended(row.session_id, now, run, row.resumed)?;
         let subject = row.subject()?;
@@ -820,6 +835,10 @@ impl Store {
         writes: Option<&[String]>,
     ) -> Result<(), StoreError> {
         let id = row.id;
+        let host = self.activation_placement(id)?.host;
+        if self.activations_held_on(&host)? {
+            return Ok(());
+        }
         let reason = text(&reason)?;
         let doing = self.subject_words(subject, row.ticket)?;
         let work = self.alert_work_of(subject, row.ticket)?;
@@ -832,7 +851,8 @@ impl Store {
                 })
                 .collect();
             let mut line = format!(
-                "Also failed twice on {doing}, not restarted: it ended {} both times.",
+                "Also failed twice on {doing} on {}, not restarted: it ended {} both times.",
+                crate::values::host_names::shown_host(&host),
                 crate::store::cards::ended_words(&reason)
             );
             if let Some(writes) = writes {
@@ -849,14 +869,16 @@ impl Store {
         let labels = crate::store::Labels::marks();
         let mut card = crate::store::cards::failed_twice_card(
             &row.role,
+            &host,
             doing,
             &reason,
             looker.as_deref(),
             &labels,
         );
         card.detail = Some(format!(
-            "activation A-{id} of {} on {subject} ended {reason} twice in a row",
-            labels.label(&row.role)
+            "activation A-{id} of {} on {} for {subject} ended {reason} twice in a row",
+            labels.label(&row.role),
+            crate::values::host_names::shown_host(&host)
         ));
         // The last stop of a compacted chain: one alert carries both the
         // failure and the writes (D-207-1).
@@ -885,7 +907,7 @@ impl Store {
             subject: Some(row.role.clone()),
             away: None,
         };
-        let post = self.raise_alert(raise)?;
+        let post = self.raise_alert_on(raise, &host)?;
         // A list too long for the detail goes on in the alert's topic, and
         // in each copy's (D-527-1).
         if let Some(post) = post {

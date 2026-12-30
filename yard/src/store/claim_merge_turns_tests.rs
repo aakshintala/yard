@@ -224,7 +224,7 @@ fn an_unread_check_keeps_its_turn_but_not_after_its_ticket_leaves_merge() {
             store
                 .finish_job(
                     job.id,
-                    crate::ports::job_runner::JobState::Succeeded,
+                    crate::values::runner::JobState::Succeeded,
                     "passed",
                     None,
                 )
@@ -285,7 +285,7 @@ fn a_ticket_keeps_its_turn_through_discarded_checks() {
         store
             .finish_job(
                 job.id,
-                crate::ports::job_runner::JobState::Failed,
+                crate::values::runner::JobState::Failed,
                 "discarded",
                 None,
             )
@@ -307,7 +307,7 @@ fn a_main_moved_with_no_yard_merge_gives_the_longest_waiter_its_turn() {
     let take = |id, lane: &str| store.take_merge_lock(repo, id, lane, lease).unwrap();
     let release = |id, lane: &str| store.release_merge_lock(repo, id, lane).unwrap();
     let main = |head: &str| {
-        let head = crate::types::CommitSha(head.to_string());
+        let head = crate::values::ids::CommitSha(head.to_string());
         store.note_main_head(repo, &head).unwrap()
     };
     assert_eq!(take(first, "f"), None);

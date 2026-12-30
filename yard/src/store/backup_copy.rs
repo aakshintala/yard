@@ -18,7 +18,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 use super::StoreError;
 
@@ -47,7 +47,7 @@ static COMPRESSOR: OnceLock<PathBuf> = OnceLock::new();
 /// Have every later [`compress_copy`] of this process compress in a child
 /// running this same binary, whose `main` answers [`COMPRESS_ARG`] with
 /// [`compress_main`]. zstd holds about 200 MB while it compresses, more than
-/// `yardd`'s own peak limit leaves room for (`crate::memory`).
+/// `yardd`'s own peak limit leaves room for ([`crate::values::constants::PEAK_LIMIT_MB`]).
 pub fn compress_in_a_child() -> std::io::Result<()> {
     // On Linux this link is the running binary even once a deploy has
     // replaced the file it was started from.
@@ -257,7 +257,7 @@ pub(crate) fn copy_schema(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::TempDir;
+    use crate::store::testing::TempDir;
 
     fn names(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(dir)

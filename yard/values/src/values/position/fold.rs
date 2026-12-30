@@ -13,18 +13,19 @@ mod collections;
 #[cfg(test)]
 mod reference;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// Retained event interpretation, including context not exposed as facts.
 /// No history or externally supplied review epoch is added by the transition.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EventState {
     pub facts: Facts,
     continuation: Continuation,
 }
 
 /// Park context survives intervening events until released or reopened.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct Continuation {
     last_park: Option<ParkReason>,
     park_step: Option<Step>,
@@ -41,6 +42,66 @@ impl Facts {
             [] => {}
             _ => self.unnamed_checks = 0,
         }
+    }
+
+    /// A command node passed on `commit`: one member a node and commit, so
+    /// running it again adds none.
+    fn command_passed(&mut self, node: &str, commit: &CommitSha) {
+        let fix = self.command_fixes;
+        let known = self
+            .commands
+            .iter_mut()
+            .find(|pass| pass.node == node && pass.commit == *commit);
+        match known {
+            Some(pass) => {
+                pass.since = if pass.fix == fix { pass.since + 1 } else { 1 };
+                pass.fix = fix;
+                pass.passes += 1;
+            }
+            None => self.commands.push(CommandPass {
+                node: node.to_string(),
+                commit: commit.clone(),
+                passes: 1,
+                fix,
+                since: 1,
+            }),
+        }
+    }
+
+    fn approved(&mut self, role: &str, head: &CommitSha) {
+        let known = |(by, at): &(String, CommitSha)| by == role && at == head;
+        if !self.approvals.iter().any(known) {
+            self.approvals.push((role.to_string(), head.clone()));
+        }
+    }
+
+    fn published(&mut self, commit: &CommitSha) {
+        if !self.pushed_all.contains(commit) {
+            self.pushed_all.push(commit.clone());
+        }
+    }
+
+    /// A plan was verified: the verdicts are kept as runs of one verdict.
+    fn plan_verified(&mut self, passed: bool) {
+        match self.plan_verdicts.last_mut() {
+            Some((last, count)) if *last == passed => *count += 1,
+            _ => self.plan_verdicts.push((passed, 1)),
+        }
+    }
+
+    pub(crate) fn plan_verdict_count(&self) -> usize {
+        self.plan_verdicts.iter().map(|(_, n)| *n as usize).sum()
+    }
+
+    /// The verdict of the `index`-th plan verify, from 0.
+    pub(crate) fn plan_verdict(&self, mut index: usize) -> Option<bool> {
+        for (passed, count) in &self.plan_verdicts {
+            if index < *count as usize {
+                return Some(*passed);
+            }
+            index -= *count as usize;
+        }
+        None
     }
 
     /// Whether the `second_review` node runs: the merge found the head due a
@@ -110,7 +171,7 @@ impl Facts {
         if self.placed.as_deref() == Some(node.unwrap_or("fix")) {
             self.placed_fixed = true;
         }
-        self.commands_before_fix = self.commands.len();
+        self.command_fixes += 1;
         self.check_before_fix = true;
     }
 
@@ -273,21 +334,47 @@ impl Facts {
     /// Replay from empty using the same transition available to retained facts.
     pub fn fold(events: &[Event]) -> Facts {
         let mut state = super::EventState::default();
+        #[cfg(test)]
+        let mut kept = super::kept::beside();
         for (index, event) in events.iter().enumerate() {
             state.advance(event);
+            // The reference replays the whole prefix, so checking every prefix
+            // of a history of thousands of events takes minutes.
             #[cfg(test)]
             {
-                assert_eq!(
-                    state.facts,
-                    Facts::reference_fold(&events[..=index]),
-                    "incremental fold differs at prefix {}",
-                    index + 1
-                );
+                let check = index < 200 || index + 1 == events.len();
+                if check {
+                    assert_eq!(
+                        state.facts,
+                        Facts::reference_fold(&events[..=index]),
+                        "incremental fold differs at prefix {}",
+                        index + 1
+                    );
+                }
+                // The kept rows take every event; only the comparison is skipped.
+                kept.step(event, &state, check);
             }
             #[cfg(not(test))]
             let _ = index;
         }
         state.facts
+    }
+}
+
+impl Event {
+    /// The node a run of which this event counts (`Facts::node_runs`).
+    pub(super) fn ran(&self) -> Option<&str> {
+        match self {
+            Event::Built { .. } => Some("build"),
+            Event::Diagnosed { .. } => Some("diagnose"),
+            Event::QuestionsAsked { .. } => Some("questions"),
+            Event::Planned { .. } => Some("plan"),
+            Event::PlanVerified { .. } => Some("plan-verify"),
+            Event::CommandFailed { node, .. } | Event::CommandPassed { node, .. } => {
+                Some(node.as_str())
+            }
+            _ => None,
+        }
     }
 }
 
@@ -328,18 +415,7 @@ impl EventState {
         if event.mark().is_some() {
             facts.last_done = Some(event.clone());
         }
-        let ran = match event {
-            Event::Built { .. } => Some("build"),
-            Event::Diagnosed { .. } => Some("diagnose"),
-            Event::QuestionsAsked { .. } => Some("questions"),
-            Event::Planned { .. } => Some("plan"),
-            Event::PlanVerified { .. } => Some("plan-verify"),
-            Event::CommandFailed { node, .. } | Event::CommandPassed { node, .. } => {
-                Some(node.as_str())
-            }
-            _ => None,
-        };
-        if let Some(ran) = ran {
+        if let Some(ran) = event.ran() {
             *facts.node_runs.entry(ran.to_string()).or_default() += 1;
         }
         let head = facts.head.clone();
@@ -354,7 +430,7 @@ impl EventState {
                 if crate::values::ticket::is_wip(name)
                     || matches!(
                         name.as_str(),
-                        "check_machine.reserved" | "check_machine.usage"
+                        "check_machine.reserved" | "check_machine.started" | "check_machine.usage"
                     )
                     || name == crate::values::ticket::BUILD_CLEARED
                     || name == crate::values::ticket::LANE_OVER_CAP
@@ -411,7 +487,7 @@ impl EventState {
                 if crate::values::ticket::is_wip(name)
                     || matches!(
                         name.as_str(),
-                        "check_machine.reserved" | "check_machine.usage"
+                        "check_machine.reserved" | "check_machine.started" | "check_machine.usage"
                     )
                     || name == crate::values::ticket::BUILD_CLEARED
                     || name == crate::values::ticket::LANE_OVER_CAP
@@ -473,7 +549,7 @@ impl EventState {
                     })
                 }
                 Event::PlanVerified { findings, .. } => {
-                facts.plan_verdicts.push(findings.is_empty());
+                facts.plan_verified(findings.is_empty());
                 facts.plan_findings = findings.clone();
             },
                 Event::TierRaised { to, .. } => facts.raised = Some(*to),
@@ -491,10 +567,10 @@ impl EventState {
                     });
                 }
                 Event::SecondReviewApproved { role, head } => {
-                    facts.approvals.push((role.clone(), head.clone()));
+                    facts.approved(role, head);
                 }
                 Event::SecondReviewCarried { role, to, .. } => {
-                    facts.approvals.push((role.clone(), to.clone()));
+                    facts.approved(role, to);
                 }
                 Event::Diagnosed {
                     report,
@@ -703,7 +779,7 @@ impl EventState {
                     }
                 }
                 Event::CommandPassed { commit, node, .. } => {
-                    facts.commands.push((node.clone(), commit.clone()));
+                    facts.command_passed(node, commit);
                     if facts.command_failed.as_ref() == Some(node) {
                         facts.check_failed = None;
                         facts.command_failed = None;
@@ -762,6 +838,9 @@ impl EventState {
                     // Findings open at a placement stay open: the review it
                     // runs again supersedes none of them.
                     facts.last_reviews.clear();
+                    // The newest placement of a node is owed every review an older
+                    // one of it is.
+                    facts.placed_reviews.retain(|placed| placed.node != *node);
                     facts.placed_reviews.push(PlacedReview {
                         node: node.clone(),
                         decision: decision.clone(),
@@ -784,13 +863,12 @@ impl EventState {
                     }
                     facts.placed_plan_base = (
                         facts.node_runs.get("plan").copied().unwrap_or(0),
-                        facts.plan_verdicts.len(),
+                        facts.plan_verdict_count(),
                     );
                     facts.last_done = None;
                     // A placement starts the walk afresh: a command it
                     // reaches runs again.
                     facts.commands.clear();
-                    facts.commands_before_fix = 0;
                     facts.park_releases = 0;
                     // A park at a `park` node the placement moves the ticket
                     // back past (a replan at `plan_review`, t-1260): the
@@ -911,7 +989,7 @@ impl EventState {
                 }
                 Event::Pushed { commit } => {
                     facts.pushed = Some(commit.clone());
-                    facts.pushed_all.push(commit.clone());
+                    facts.published(commit);
                     facts.head_past_merges(commit);
                 }
                 // The same tree as the head it replaced: the check and a
@@ -925,7 +1003,7 @@ impl EventState {
                             *held = Some(commit.clone());
                         }
                     }
-                    for (_, passed) in &mut facts.commands {
+                    for passed in facts.commands.iter_mut().map(|pass| &mut pass.commit) {
                         if passed == replaced {
                             *passed = commit.clone();
                         }
@@ -944,7 +1022,7 @@ impl EventState {
                     facts.checked = None;
                     facts.ci_passed = None;
                     facts.pushed = Some(commit.clone());
-                    facts.pushed_all.push(commit.clone());
+                    facts.published(commit);
                     facts.clear_reviews();
                     facts.end_repeats();
                     facts.head_past_merges(commit);
@@ -964,7 +1042,7 @@ impl EventState {
                 // head: its own push puts it on this one.
                 Event::MergeHeadMoved { from, commit, .. } => {
                     facts.pushed = Some(commit.clone());
-                    facts.pushed_all.push(commit.clone());
+                    facts.published(commit);
                     facts.head_past_merges(commit);
                     if facts.head.as_ref() == Some(from) {
                         facts.head = Some(commit.clone());
@@ -1382,7 +1460,7 @@ impl EventState {
                     facts.head_job = Some(JobKind::Fix);
                     facts.repaired = false;
                     facts.check_failed = None;
-                    facts.commands_before_fix = facts.commands.len();
+                    facts.command_fixes += 1;
                 }
                 Event::Fixed {
                     commit,

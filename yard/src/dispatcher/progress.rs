@@ -82,10 +82,9 @@ pub(crate) mod counts {
         add(|counts| counts.picks += 1);
     }
 
-    /// A connection to a store file was opened.
-    pub(crate) fn store_opened() {
-        add(|counts| counts.stores_opened += 1);
-    }
+    /// Explicit test support for simulating opened connections.
+    #[cfg(test)]
+    pub(crate) use crate::store::connection_counts::opened as store_opened;
 
     /// The merged config was built from the file and the stored values.
     pub(crate) fn config_built() {
@@ -94,7 +93,9 @@ pub(crate) mod counts {
 
     /// This thread's totals so far.
     pub(crate) fn now() -> Counts {
-        COUNTS.with(Cell::get)
+        let mut counts = COUNTS.with(Cell::get);
+        counts.stores_opened = crate::store::connection_counts::now();
+        counts
     }
 }
 

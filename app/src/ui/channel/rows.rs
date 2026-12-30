@@ -141,6 +141,7 @@ fn built(c: &Channel, row: &Row, k: &Kit, device: &Device) -> Option<El> {
                     Place::Role(role) => Some(role.as_str()),
                     _ => None,
                 },
+                (device.now)(),
             )
         }
         Row::Message(id) => {
@@ -149,7 +150,16 @@ fn built(c: &Channel, row: &Row, k: &Kit, device: &Device) -> Option<El> {
             let fold = c.threads.iter().find(|t| t.root == p.id);
             // Messages are read only from a standing topic, so it is set.
             let standing = c.standing.unwrap_or_default();
-            direct::message(p, fold, standing, newest, c, k, device.phone)
+            direct::message(
+                p,
+                fold,
+                standing,
+                newest,
+                c,
+                k,
+                device.phone,
+                (device.now)(),
+            )
         }
     })
 }

@@ -23,7 +23,7 @@ pub(crate) fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> 
     // Build each live thread once for both parts of the inbox.
     let all = live_threads(store)?;
     let by_root: HashMap<i64, &Thread> = all.iter().map(|t| (t.topic.root.id, t)).collect();
-    let jobs = store.running_activations()?;
+    let jobs = store.active_activations()?;
     let fill = needs_you_with(store, &all, &jobs)?;
     let mut owed = BTreeSet::new();
     let mut needs = Vec::new();
@@ -86,7 +86,7 @@ fn listed(thread: &Thread, owed: &BTreeSet<i64>) -> bool {
 pub(crate) fn mark(store: &Store, through: i64, view: Option<i64>) -> Result<usize, StoreError> {
     store.joined(|| {
         let all = live_threads(store)?;
-        let jobs = store.running_activations()?;
+        let jobs = store.active_activations()?;
         let fill = needs_you_with(store, &all, &jobs)?;
         let owed: BTreeSet<i64> = fill["topics"]
             .as_array()

@@ -13,13 +13,16 @@ use crate::ui_tests::{
     rect, runtime, texts, until,
 };
 
+mod activity;
 mod draft;
 mod edit;
 mod escape;
 mod files;
 mod images;
 mod read;
+mod recipients;
 mod saves;
+mod select;
 mod send;
 
 pub(crate) use images::{image_open, with_files};

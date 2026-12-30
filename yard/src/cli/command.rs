@@ -7,6 +7,11 @@ use super::*;
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
+    /// Ask the owner about an outside GitHub draft; never posts automatically.
+    Outside {
+        #[command(subcommand)]
+        command: OutsideCommand,
+    },
     /// Check a page without running its queries.
     Page {
         #[command(subcommand)]
@@ -280,6 +285,11 @@ pub enum Command {
     Backup {
         #[command(subcommand)]
         command: BackupCommand,
+    },
+    /// Check the kept ticket state against the events, or rebuild it.
+    State {
+        #[command(subcommand)]
+        command: StateCommand,
     },
     /// Deploy the tools repo to every worker. yardd only.
     Tools {

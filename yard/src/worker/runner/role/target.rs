@@ -11,6 +11,7 @@ use serde::Deserialize;
 
 use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::live::{Order, PolicyFiles};
+use crate::ports::job_runner::role::SLOT_GUARDS;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,10 +28,11 @@ impl TargetAccount {
     /// This socket is not a lane runner. Non-launch calls carry only keys in
     /// this account's private job namespace, never a caller-chosen path.
     pub(crate) fn call(&self, message: &crate::worker::protocol::Message) -> Result<(), String> {
-        use crate::worker::protocol::Message;
+        use crate::worker::protocol::{CacheCall, Message};
         let key = match message {
             Message::OpenRoleRelay { route, .. } => Some(&route.key),
-            Message::RoleLaunch { key, .. }
+            Message::RoleInventory { key, .. }
+            | Message::RoleLaunch { key, .. }
             | Message::Find { key, .. }
             | Message::Result { key, .. }
             | Message::Tokens { key, .. }
@@ -40,7 +42,13 @@ impl TargetAccount {
             | Message::Fetch { key, .. }
             | Message::Cancel { key, .. }
             | Message::Events { key, .. } => Some(key),
-            Message::Build { .. } | Message::Tool { .. } | Message::Jobs { .. } => None,
+            Message::Build { .. }
+            | Message::Tool { .. }
+            | Message::Jobs { .. }
+            | Message::Cache {
+                call: CacheCall::Guards,
+                ..
+            } => None,
             _ => return Err("target role runner refuses lane, git and unscoped calls".into()),
         };
         if let Some(key) = key {
@@ -153,8 +161,16 @@ impl TargetAccount {
         errors
     }
 
-    pub(crate) fn order(&self, role: &str, digest: &str, order: &Order) -> Result<Order, String> {
-        self.order_with(role, digest, order, protected)
+    /// The order to launch: the installed policy, and `state`, this runner's
+    /// state folder, as where the session's slot guards record themselves.
+    pub(crate) fn order(
+        &self,
+        role: &str,
+        digest: &str,
+        order: &Order,
+        state: &Path,
+    ) -> Result<Order, String> {
+        self.order_with(role, digest, order, state, protected)
     }
 
     fn order_with(
@@ -162,6 +178,7 @@ impl TargetAccount {
         role: &str,
         digest: &str,
         order: &Order,
+        state: &Path,
         check: impl Fn(&Path, bool) -> Result<(), String>,
     ) -> Result<Order, String> {
         if role != self.name {
@@ -204,6 +221,9 @@ impl TargetAccount {
         });
         order.auto_mode_settings = None;
         order.system = None;
+        order.env.retain(|(name, _)| name != SLOT_GUARDS);
+        let state = state.display().to_string();
+        order.env.push((SLOT_GUARDS.to_string(), state));
         Ok(order)
     }
 }
@@ -363,7 +383,9 @@ mod tests {
 
         fn order(&self, order: &Order) -> Result<Order, String> {
             self.target
-                .order_with("alpha", DIGEST, order, |p, d| self.check(p, d))
+                .order_with("alpha", DIGEST, order, &self.config.state, |p, d| {
+                    self.check(p, d)
+                })
         }
 
         fn startup(
@@ -398,6 +420,9 @@ mod tests {
         for kind in [JobKind::Activation, JobKind::Helper] {
             let mut input = f.order.clone();
             input.kind = kind;
+            // A caller's own value is replaced: the role's guards record where
+            // its runner lists them, or every `yard slot run` is refused.
+            input.env = vec![("YARD_SLOT_GUARDS".into(), "caller-chosen".into())];
             let mut expected = input.clone();
             expected.policy = Some(PolicyFiles {
                 settings: Some(f.target.policy.join(DIGEST).join("settings.json")),
@@ -405,6 +430,8 @@ mod tests {
             });
             expected.auto_mode_settings = None;
             expected.system = None;
+            let state = f.target.home.join("jobs").display().to_string();
+            expected.env = vec![("YARD_SLOT_GUARDS".into(), state)];
             assert_eq!(f.order(&input).unwrap(), expected);
         }
         for (name, original) in [("settings.json", "{}"), ("system.md", "charter")] {
@@ -454,12 +481,9 @@ mod tests {
         }
         assert!(
             f.target
-                .order_with("alpha", DIGEST, &f.order, |p, d| protected_by(
-                    p,
-                    d,
-                    f.uid.wrapping_add(1),
-                    &f.root
-                ))
+                .order_with("alpha", DIGEST, &f.order, &f.config.state, |p, d| {
+                    protected_by(p, d, f.uid.wrapping_add(1), &f.root)
+                })
                 .unwrap_err()
                 .contains("root-owned")
         );

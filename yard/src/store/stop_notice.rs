@@ -11,7 +11,7 @@ use super::events::EventRow;
 use super::handoffs::Handoff;
 use super::parks::park_headline;
 use super::{Labels, Store, StoreError};
-use crate::types::{JobId, TicketId};
+use crate::values::ids::{JobId, TicketId};
 
 /// The most bytes a `blocked` or `question` form's `summary` holds.
 pub(crate) const SUMMARY_MAX_BYTES: usize = 80;
@@ -55,8 +55,16 @@ impl Store {
         reason: &str,
         labels: &Labels,
     ) -> Result<StopBasis, StoreError> {
-        let events = self.events(row.ticket)?;
-        let before: Vec<&EventRow> = events.iter().filter(|e| e.seq < row.seq).collect();
+        // The newest of each is all that `stopping_handoff` and `reason_cause`
+        // look at.
+        let names = [
+            super::handoffs::JOB_ENDED,
+            "job.started",
+            "job.model_picked",
+            "job.stopped",
+        ];
+        let events = self.newest_named(row.ticket, &names, row.seq)?;
+        let before: Vec<&EventRow> = events.iter().collect();
         let job = self.stopping_handoff(&before)?;
         let branch = self.ticket(row.ticket)?.branch;
         let built = reason_cause(reason, row, &before, branch.as_deref(), labels);
@@ -263,7 +271,7 @@ fn other_cause(
         // written stopped at today's default.
         let factor = row.payload["factor"]
             .as_u64()
-            .unwrap_or(crate::config::Limits::DEFAULT.spend_factor.into());
+            .unwrap_or(crate::values::limits::Limits::DEFAULT.spend_factor.into());
         let limit = median * factor as f64;
         return Some((
             format!("reached its spending limit of ${limit:.2}"),
@@ -273,7 +281,7 @@ fn other_cause(
             ),
         ));
     }
-    if seen.contains(crate::conductor::rounds::PAST_MAX_ROUND) {
+    if seen.contains(crate::values::rounds::PAST_MAX_ROUND) {
         // Past the limit's max_round no unpark admits another round
         // (parks.md, "Lift a brake").
         return Some((
@@ -290,7 +298,7 @@ fn other_cause(
             .and_then(|rest| rest.split_whitespace().next())
             .and_then(|n| n.parse::<u32>().ok())
             .filter(|_| reason == "no_progress")
-            .unwrap_or(crate::conductor::rounds::STOP_AT);
+            .unwrap_or(crate::values::rounds::STOP_AT);
         return Some((format!("{n} rounds without progress"), seen.to_string()));
     }
     if reason == "head_moved" {

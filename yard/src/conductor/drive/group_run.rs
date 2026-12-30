@@ -244,7 +244,7 @@ impl Conductor<'_> {
             }
             let mut member = group.waiting.remove(at);
             if !member.has_job() {
-                let facts = Facts::fold(&self.events(ticket.id)?);
+                let facts = self.recorded_facts(ticket.id)?;
                 let shape = self.shape(ticket);
                 let due = shape.pipeline.group_due(shape, &facts);
                 let due = due.into_iter().find(|(_, node)| node.name == member.node);

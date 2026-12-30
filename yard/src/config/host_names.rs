@@ -24,12 +24,6 @@ pub(crate) fn publish(
     crate::values::host_names::publish(removed.chain(current));
 }
 
-/// Name `key` for a test of text written where no config is in hand.
-#[cfg(test)]
-pub(crate) fn name_for_test(key: &str, name: &str) {
-    crate::values::host_names::publish([(key.to_string(), Some(name.to_string()))]);
-}
-
 /// A `host:<key>[:<limit>]` condition name with the host as people see it;
 /// any other name as it is.
 pub(crate) fn shown_condition(name: &str) -> String {

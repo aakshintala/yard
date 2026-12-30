@@ -141,7 +141,7 @@ fn list_snapshot(store: &Store, roles: &[&str], query: &Query) -> Result<Value, 
         listed.sort_by_key(|thread| (thread.last().at, thread.topic.root.id));
         None
     };
-    let jobs = store.running_activations()?;
+    let jobs = store.active_activations()?;
     let topics = topic_rows(store, roles, &listed, Some(&jobs))?;
     let mut value = json!({"topics": topics, "next_before": next_before});
     if has_unread {

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use rusqlite::{Connection, OpenFlags};
 
 use super::{Store, StoreError};
-use crate::ports::clock::Clock;
+use crate::values::clock::Clock;
 
 fn connect(path: &Path) -> Result<Connection, StoreError> {
     let conn = Connection::open_with_flags(

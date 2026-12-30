@@ -234,6 +234,9 @@ pub(super) fn load_keys_in(config: &Config, dir: Option<&Path>) -> Result<Vec<St
             .map_err(|why| format!("[github.{name}] key {}: {why}", path.display()))?;
         loaded.push(name.to_string());
     }
+    if super::outside::key_in(config, dir).is_some() {
+        loaded.push("outside".into());
+    }
     Ok(loaded)
 }
 
@@ -381,6 +384,16 @@ impl gate::HoldLedger for StoreHolds {
     }
 
     fn expired(&self, hold: &crate::store::SlotHold) -> bool {
+        // A role session's hold has no slot directory, and its command is
+        // another account's, which its own guard stops at its timeout.
+        if hold.repo.is_empty() {
+            let none = crate::ports::job_runner::slots::Expired {
+                set_aside: None,
+                survivors: Vec::new(),
+                busy: false,
+            };
+            return record_expired(&self.config, hold, Some(&none));
+        }
         if self.runs_here(&hold.host) {
             let left = super::slot::expire_here(&self.config, hold);
             return record_expired(&self.config, hold, left.as_ref());
@@ -464,7 +477,7 @@ impl gate::HoldLedger for StoreHolds {
     }
 }
 
-/// Ask `hold`'s worker which guards run, and drop the hold when its guard is
+/// Ask `hold`'s runner ([`super::slot::guards_of`]) which guards run, and drop the hold when its guard is
 /// not named: the question goes out after the claim, so a running guard is in
 /// the answer. A worker that cannot say (not connected, an error, no
 /// listing) leaves the hold for the next sweep.
@@ -472,7 +485,7 @@ pub(crate) fn drop_if_unlisted(config: &Config, shared: &Shared, hold: &crate::s
     if shared.lock().awaiting.contains(&hold.host) {
         return;
     }
-    let Ok(listed) = super::slot::guards_on_worker(shared, &hold.host) else {
+    let Ok(listed) = super::slot::guards_of(config, shared, hold) else {
         return;
     };
     if listed.contains(&hold.key) {
@@ -610,6 +623,7 @@ pub fn main() -> Result<(), ServiceError> {
     // The one config in force, which every component reads at each use and
     // `yard config reload` replaces (`docs/design/settings.md`).
     let current = crate::config::Live::loaded(config.clone(), file);
+    super::outside::start(&current);
     let workers = shared.workers.clone();
     // The deployer runs whether or not `[tools]` is in the file now: it looks
     // at the config in force each time round, so a reload that adds or drops

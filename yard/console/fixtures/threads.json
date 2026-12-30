@@ -48,7 +48,8 @@
       "unread": true,
       "reactions": [],
       "activity": [],
-      "standup": null
+      "standup": null,
+      "role_machines": []
     },
     {
       "direct_role": null,
@@ -111,7 +112,8 @@
       "unread": true,
       "reactions": [],
       "activity": [],
-      "standup": null
+      "standup": null,
+      "role_machines": []
     },
     {
       "direct_role": null,
@@ -181,7 +183,25 @@
           "since": 1796208900000
         }
       ],
-      "standup": null
+      "standup": null,
+      "role_machines": [
+        {
+          "default_host": "box",
+          "generation": null,
+          "role": "flywheel",
+          "saved_override": null,
+          "selected_host": "box",
+          "sessions": []
+        },
+        {
+          "default_host": "box",
+          "generation": null,
+          "role": "surveyor",
+          "saved_override": null,
+          "selected_host": "box",
+          "sessions": []
+        }
+      ]
     },
     {
       "direct_role": null,
@@ -232,7 +252,8 @@
       "unread": false,
       "reactions": [],
       "activity": [],
-      "standup": null
+      "standup": null,
+      "role_machines": []
     },
     {
       "direct_role": null,
@@ -279,7 +300,8 @@
       "unread": false,
       "reactions": [],
       "activity": [],
-      "standup": null
+      "standup": null,
+      "role_machines": []
     },
     {
       "direct_role": null,
@@ -326,7 +348,8 @@
       "unread": false,
       "reactions": [],
       "activity": [],
-      "standup": null
+      "standup": null,
+      "role_machines": []
     },
     {
       "direct_role": null,
@@ -379,7 +402,8 @@
       "unread": false,
       "reactions": [],
       "activity": [],
-      "standup": null
+      "standup": null,
+      "role_machines": []
     },
     {
       "direct_role": null,
@@ -437,7 +461,8 @@
       "unread": true,
       "reactions": [],
       "activity": [],
-      "standup": null
+      "standup": null,
+      "role_machines": []
     },
     {
       "direct_role": null,
@@ -486,7 +511,8 @@
       "unread": false,
       "reactions": [],
       "activity": [],
-      "standup": null
+      "standup": null,
+      "role_machines": []
     },
     {
       "direct_role": null,
@@ -541,7 +567,8 @@
       "unread": false,
       "reactions": [],
       "activity": [],
-      "standup": null
+      "standup": null,
+      "role_machines": []
     },
     {
       "direct_role": null,
@@ -597,7 +624,17 @@
           "since": 1796215260000
         }
       ],
-      "standup": null
+      "standup": null,
+      "role_machines": [
+        {
+          "default_host": "box",
+          "generation": null,
+          "role": "design",
+          "saved_override": null,
+          "selected_host": "box",
+          "sessions": []
+        }
+      ]
     },
     {
       "direct_role": "coordinator",
@@ -676,7 +713,17 @@
           "since": 1796214240000
         }
       ],
-      "standup": null
+      "standup": null,
+      "role_machines": [
+        {
+          "default_host": "box",
+          "generation": null,
+          "role": "coordinator",
+          "saved_override": null,
+          "selected_host": "box",
+          "sessions": []
+        }
+      ]
     }
   ],
   "next_before": null,

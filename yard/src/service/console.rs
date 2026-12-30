@@ -1003,6 +1003,7 @@ mod post_edits;
 mod push;
 mod refs;
 pub(crate) mod reports;
+mod role_hosts;
 mod roles;
 mod rounds;
 mod sessions;
@@ -1025,10 +1026,12 @@ mod timing;
 #[cfg(test)]
 pub(crate) use tickets::step_text;
 /// Where a record puts a ticket, for the status note's running list.
+#[allow(unused_imports)] // Compatibility paths for shared position labels.
 pub(crate) use tickets::{doing_of, step_of};
 /// A body's text before `## Done when` and under a `## <name>` heading, for
 /// the store's split, which copies a parent's problem onto its slices (t-1250),
 /// and for the check of a body's opening parts.
+#[allow(unused_imports)] // Compatibility paths for shared markdown readers.
 pub(crate) use tickets::{heading, intro, section};
 pub(crate) mod topics;
 mod writes;

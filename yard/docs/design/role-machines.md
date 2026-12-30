@@ -28,9 +28,92 @@ kept-helper lifetime; persisted placement moves fence both role and helper
 grants. Service/worker bridge tests cover registered versus stale connections,
 frame forwarding, interleaved runner notifications, mapping checks and overload.
 Local and legacy shared-account roles remain unchanged. Relay installation and
-reconnection in the remote lifecycle await ticket 4. Tickets 4–7 remain unbuilt;
-no target placement is enabled. The chief's outside-yard repair session
+reconnection in the remote lifecycle await ticket 4. Ticket t-3024 builds
+slice 1 of ticket 4: a separate route-bound worker lifecycle namespace and an
+internal remote account-runner client. Saved launch marks retain the original
+route and policy digest; worker mapping/peer checks and durable runner route
+bindings refuse redirection, including stale generations. The existing supervisor
+keeps launches idempotent by key. Local direct sockets and shared-account roles
+remain unchanged. Focused fake-link and runner tests cover routing, retry,
+restart and refusals, including same-route resume and both directions of refused
+local/remote conversation transfer. Worker route fences bind only after runner
+acceptance. Remote sends validate at the runner but post as the trusted worker
+uid; supervisor acknowledgement waits have no turn-length deadline and close
+on link loss. The activation service still supplies no remote routes:
+remote placement remains disabled. Ticket t-3025 adds slice 2: route-scoped
+reconnect inventory recovers each saved job independently of lane inventory;
+missing links remain unknown rather than authorizing a second launch. Results,
+usage and bounded logs use the original saved route. Activation recovery retains
+running reservations and unacknowledged stops. Completion fences older placement
+generations: their log and usage remain history without settling messages,
+updating the conversation or starting a retry. Startup-failure streaks and holds
+are per execution host; existing resume/reload/restart still clear all holds,
+and `yard activation resume --host` (t-3058) one. Fake-link recovery tests lose
+the launch reply, reconnect without a configured route and recover one job with
+its usage and log; activation tests cover unknown and stop-pending recovery.
+Relay installation remains outstanding. Ticket t-3026 adds slice 3's durable
+message identifiers and acknowledgement reconciliation: the trusted worker
+journals each store delivery ID with its immutable route and exact message
+before posting, retains the supervisor acknowledgement across link loss and
+worker restart, and answers retries from that receipt without reposting.
+A claim without an acknowledgement stays pending/uncertain, including after
+job completion; it cannot silently rearm a message or authorize a second post.
+Fake-link tests disconnect after delivery and recover one message and its
+acknowledgement after recreating the worker. Tests also cover changed message
+or generation bindings and missing acknowledgements. Relay installation,
+tickets 5–7 and the selected tool's role support remain prerequisites; no
+target placement is enabled. The chief's outside-yard repair session
 remains outside this mechanism.
+
+Ticket t-2836 (ticket 5) builds the target readiness check and role-wide
+limits. For a role placed on another host, activation start asks that
+placement's account runner over its route for the tool, before launch. The
+answer comes from the role's own account; yardd's `PATH`, login and passes are
+not consulted. The run is held with the reason when the runner cannot be asked,
+the tool is missing or not logged in, its login check cannot start or does not
+finish, its version cannot be read, or no pass is
+kept for that host, account, policy digest, tool and version.
+`activation_check = []` drops the version and pass requirement only.
+`max_parallel` and `max_tokens_per_day` count the role on every host, and a
+plain helper on a placed host takes that host's build slot. A placed role's own
+session takes, waits for and frees its host's build slots over its relay route,
+naming itself to `yard slot run` by `YARD_SLOT_JOB`; a tool whose commands do
+not inherit the job's environment (Fiber) cannot yet. Such a session's guard
+is known to be running by its account runner listing it over that route, from
+the guards recorded in the runner's state folder (`contracts.md`); the worker's
+heartbeat listing does not decide it. Fake-runner,
+fake-link, relay and slot tests cover these. Not built: running the activation check
+on a target (until something records a pass there, a placed role is held unless
+the check is `[]`). The activation service still supplies no
+remote routes, so remote placement remains disabled.
+
+Ticket t-3058 (ticket 6, slice 1) builds the owner/admin controls:
+`yard role host`, `yard role move` and `yard activation resume --host`, and the
+signed console routes for the first two. A move is a durable request: it stays
+`stop pending` until the engine has confirmed the old session's and plain
+helpers' stops, and holds the thread's queued work meanwhile. Abandoning a lost
+machine fences its generation, revokes its credentials, warns on the thread and
+keeps late results as history. In-memory store, engine, permission and console
+tests cover these. contracts.md, "Placement commands and moves", has the rules
+as built. While remote placement is disabled the only target is the service's
+own machine, so a move brings back a thread placed when the service ran under
+another host name.
+
+Ticket t-3059 (ticket 6, slice 2) adds the role/thread, activation and session
+read projections and human/JSON command reads, including `yard role list/show`
+and `yard job list`. Selected placements remain separate from started immutable
+routes, pending/uncertain delivery and stop-pending states are explicit, helpers
+retain their own routes, and System/status show per-host members and holds.
+Activity post rows and Needs you/thread activity summaries carry per-role
+machine/delivery/blocking state; failed-twice alerts name the execution host.
+A recorded login/tool hold takes precedence over a generic remote-machine wait.
+Session machine metadata stays redacted for author-side job readers.
+Doctor accepts role/host selectors and reports unknown readiness rather than
+assuming a connected machine passed its account checks. Historical heartbeat
+information remains null when unavailable. Contracts, "Role machine reads",
+and console-api.md own the fields. In-memory store/API/command tests cover
+intended versus actual routes, pending delivery and independent host holds.
+Not built: the app's views (ticket 6, slice 3). Remote placement stays disabled.
 
 ## 1. Placement
 
@@ -159,7 +242,20 @@ and keep files/logs locally. yard commands fail closed while disconnected;
 mutating commands are not buffered for later replay. Owner messages remain
 pending and are reconciled against acknowledged delivery IDs after reconnect,
 so a message is not silently consumed or sent twice. An uncertain delivery is
-shown as such until reconciled. No second session for the subject starts while
+shown as such until reconciled. Each delivery uses its durable store send ID,
+scoped to the immutable job route; retries must carry the identical message.
+The trusted worker durably claims that ID before posting and records the
+supervisor's `sent`, `held` or `ended` acknowledgement before replying to yardd.
+The service link is checked before claiming; a claimed send proceeds to its
+post even if that link drops. It continues collecting the acknowledgement
+after service-link loss, but a requested worker restart interrupts the wait
+so an unbounded model turn cannot block the restart. A retry returns a recorded
+acknowledgement without posting again, including after worker restart. A claim
+without a receipt (for example a worker restart or crash while waiting for an
+acknowledgement) remains uncertain rather than being automatically replayed or
+reported delivered; reconnect alone cannot resolve an absent acknowledgement.
+Job completion does not settle an in-flight or uncertain send as undelivered.
+No second session for the subject starts while
 the first might live. Stop shows `stop pending` until that machine acknowledges
 termination. Revocation prevents yard writes but is not proof of process death.
 
@@ -220,6 +316,11 @@ including outstanding reservations and usage not yet reconciled. A remote role
 session and its plain helpers take no lane slot and no build slot. Building or
 testing requires `yard slot run` on the execution machine and consumes that
 machine's build slots, shared with lanes; it cannot borrow yardd's slots. A
+role session's slot stays held until its command ends, its session ends or its
+deadline passes. Its guard is recorded in its account runner's state folder and
+is running while that runner lists it: a guard killed outright is not listed and
+the slot comes back, and a runner that cannot be asked keeps the hold until the
+deadline. A
 slot/edit helper retains its explicit host/lane rules and shows that distinct
 host. Unknown active jobs keep reservations until reconciled or explicitly
 abandoned. A host with zero lanes may still run roles; zero build capacity
@@ -232,6 +333,15 @@ These are required surfaces, not a second set of placement rules. Read APIs
 return role default, saved override, effective host/account label, generation,
 actual job host, last seen, delivery state and blocking reason separately; an
 intended destination is never presented as where a process is running.
+
+Role-wide `placements` includes only threads with a queued/running activation
+or a pending move. Look these up from current work using its indexes, not by
+scanning historical placements. An idle thread retains its saved override in
+`thread_machines`. Host members use the running and per-role queued indexes;
+status reads members once per host. Human role, session and status commands
+print words, not machine JSON: sessions name selected host, actual host and
+state (no machine words for a job reader); status names each role, activation
+and state, and each helper job and state, omitting empty member lists.
 
 | Surface | Required information/control |
 |---|---|

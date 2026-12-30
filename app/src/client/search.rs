@@ -106,6 +106,8 @@ pub(crate) struct Topic {
     pub(crate) line: Line,
     pub(crate) last_at: i64,
     #[serde(default)]
+    pub(crate) activity: Vec<super::thread::Activity>,
+    #[serde(default)]
     pub(crate) in_title: bool,
 }
 

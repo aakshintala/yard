@@ -21,9 +21,9 @@ use std::time::UNIX_EPOCH;
 use rusqlite::{Connection, MAIN_DB, backup::Progress};
 
 use super::{Store, StoreError};
-use crate::ports::clock::Clock;
-use crate::ports::clock::fake::FakeClock;
-use crate::types::Timestamp;
+use crate::values::clock::Clock;
+use crate::values::clock::fake::FakeClock;
+use crate::values::ids::Timestamp;
 
 /// The clock the template is migrated at.
 const TEMPLATE_AT: Timestamp = Timestamp(0);
@@ -129,7 +129,7 @@ fn remove_others(dir: &Path, prefix: &str, current: &str) {
 
 /// A template for this process alone, when the shared one cannot be made.
 fn own() -> Option<PathBuf> {
-    let dir = crate::testing::temp_path("store-template");
+    let dir = crate::store::testing::temp_path("store-template");
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join("template.db");
     make(&path)?;
@@ -212,7 +212,7 @@ mod tests {
 
     #[test]
     fn a_store_from_the_template_holds_what_a_migrated_one_holds() {
-        let dir = crate::testing::TempDir::new("store-template", "same");
+        let dir = crate::store::testing::TempDir::new("store-template", "same");
         let now = Timestamp(1_000);
         let copied = dir.join("copied.db");
         drop(Store::open(&copied, Arc::new(FakeClock::new(now))).unwrap());
@@ -242,7 +242,7 @@ mod tests {
 
     #[test]
     fn seeding_puts_a_migrated_store_there_before_any_open_and_reuses_one_template() {
-        let dir = crate::testing::TempDir::new("store-template", "seeded");
+        let dir = crate::store::testing::TempDir::new("store-template", "seeded");
         let (first, second) = (dir.join("first.db"), dir.join("second.db"));
         assert!(seed(&first, Timestamp(1_000)));
         assert!(seed(&second, Timestamp(2_000)));
@@ -263,7 +263,7 @@ mod tests {
     #[test]
     fn a_store_from_the_template_is_the_openers_alone_and_in_wal() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = crate::testing::TempDir::new("store-template", "mode");
+        let dir = crate::store::testing::TempDir::new("store-template", "mode");
         let path = dir.join("yard.db");
         let store = Store::open(&path, Arc::new(FakeClock::new(Timestamp(5)))).unwrap();
         let mode: String = store
@@ -289,7 +289,7 @@ mod tests {
     #[test]
     fn a_template_already_made_is_not_migrated_again() {
         use std::os::unix::fs::MetadataExt;
-        let dir = crate::testing::TempDir::new("store-template", "made");
+        let dir = crate::store::testing::TempDir::new("store-template", "made");
         let path = dir.join("template.db");
         make(&path).unwrap();
         let first = std::fs::metadata(&path).unwrap();
@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn only_the_templates_of_other_builds_are_removed() {
-        let dir = crate::testing::TempDir::new("store-template", "others");
+        let dir = crate::store::testing::TempDir::new("store-template", "others");
         let keep = ["yard-1.template-2.db", "yard-1.template-2.db.9-0", "yard-1"];
         let gone = ["yard-1.template-1.db", "yard-1.template-1.db.9-0"];
         for name in keep.iter().chain(&gone) {
@@ -317,7 +317,7 @@ mod tests {
 
     #[test]
     fn a_store_in_memory_holds_what_a_migrated_one_holds() {
-        let dir = crate::testing::TempDir::new("store-template", "memory");
+        let dir = crate::store::testing::TempDir::new("store-template", "memory");
         let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_000)));
         let restored = in_memory(&clock).unwrap().unwrap();
         let migrated = dir.join("migrated.db");
@@ -332,7 +332,7 @@ mod tests {
 
     #[test]
     fn a_path_whose_directory_is_missing_is_still_refused() {
-        let dir = crate::testing::TempDir::new("store-template", "missing");
+        let dir = crate::store::testing::TempDir::new("store-template", "missing");
         let path = dir.join("no-such-dir/yard.db");
         assert!(Store::open(&path, Arc::new(FakeClock::new(Timestamp(5)))).is_err());
     }
@@ -344,12 +344,12 @@ mod tests {
         const CHILD: &str = "YARD_TEMPLATE_TEST_CHILD";
         const MARK: &str = "template at ";
         let ours = template().unwrap().display().to_string();
-        if crate::testing::opt_in(CHILD).is_some() {
+        if crate::store::testing::opt_in(CHILD).is_some() {
             println!("\n{MARK}{ours}");
             return;
         }
         let name = "store::template::tests::a_second_test_process_reuses_the_migrated_template";
-        let child = crate::testing::command(std::env::current_exe().unwrap())
+        let child = crate::store::testing::command(std::env::current_exe().unwrap())
             .args(["--exact", name, "--nocapture", "--test-threads=1"])
             .env(CHILD, "1")
             .output()

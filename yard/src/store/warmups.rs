@@ -9,7 +9,7 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::{Store, StoreError};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 /// A warm-up with no end recorded yet.
 #[derive(Debug, Clone, PartialEq, Eq)]

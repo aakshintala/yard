@@ -29,6 +29,7 @@ pub(crate) mod export;
 pub mod gauges;
 pub(crate) mod import;
 pub(crate) mod improve;
+pub mod local_effects;
 pub mod memory;
 pub mod pages;
 pub mod ports;
@@ -41,6 +42,8 @@ pub mod settings;
 pub(crate) mod standup;
 pub(crate) mod status_note;
 pub mod store;
+#[cfg(test)]
+mod store_integration;
 pub mod subjects;
 pub(crate) mod sync;
 pub mod templates;

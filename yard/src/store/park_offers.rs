@@ -7,7 +7,7 @@
 use super::cards::control;
 use super::workflow_edits::{PUSH_HELD, since_release};
 use super::{EventRow, Store, StoreError};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// The state of a ticket's open park, as the owner's card draws it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,7 +92,7 @@ impl ParkOffer {
                     "It cannot simply continue: the close's save changes a workflow, which \
                      needs the workflows permission. A holder of it pushes the commit to {} \
                      and then unparks.",
-                    crate::ports::git::closed_ref(ticket)
+                    crate::values::git::closed_ref(ticket)
                 ),
                 hand,
             ]),
@@ -114,7 +114,9 @@ impl ParkOffer {
 impl Store {
     /// [`ParkOffer::of`] the ticket's record.
     pub(crate) fn park_offer(&self, ticket: TicketId) -> Result<ParkOffer, StoreError> {
-        let rows = self.events(ticket)?;
+        let mut names = super::parks::STOP_RECORDS.to_vec();
+        names.extend([PUSH_HELD, "push.done"]);
+        let rows = self.events_named(ticket, &names)?;
         let offer = ParkOffer::of(ticket, &rows);
         // The held head already on the remote: the push is done, so a bare
         // continue records it and goes on; a send-back would not stop it.
@@ -201,7 +203,7 @@ mod tests {
     fn a_held_head_already_on_the_remote_offers_the_plain_continue() {
         let (store, _) = store();
         let heads: crate::store::BranchHeads =
-            std::sync::Arc::new(|_, _| Ok(Some(crate::types::CommitSha("c1".into()))));
+            std::sync::Arc::new(|_, _| Ok(Some(crate::values::ids::CommitSha("c1".into()))));
         let store = store.with_branch_heads(heads);
         let id = ticket(&store, "Fix it", &[]).id;
         let payload = json!({"commit": "c1", "branch": "b", "remote": "c0"});
@@ -251,7 +253,7 @@ mod tests {
     fn a_plain_unpark_of_a_held_push_names_the_missing_push() {
         let (store, _) = store();
         let heads: crate::store::BranchHeads =
-            std::sync::Arc::new(|_, _| Ok(Some(crate::types::CommitSha("c0".into()))));
+            std::sync::Arc::new(|_, _| Ok(Some(crate::values::ids::CommitSha("c0".into()))));
         let store = store.with_branch_heads(heads);
         let id = ticket(&store, "Fix it", &[]).id;
         let payload = json!({"commit": "c1", "branch": "b", "remote": "c0"});
@@ -273,7 +275,7 @@ mod tests {
     fn an_unpark_after_a_hand_push_records_the_sha_and_the_why() {
         let (store, _) = store();
         let heads: crate::store::BranchHeads =
-            std::sync::Arc::new(|_, _| Ok(Some(crate::types::CommitSha("c1".into()))));
+            std::sync::Arc::new(|_, _| Ok(Some(crate::values::ids::CommitSha("c1".into()))));
         let store = store.with_branch_heads(heads);
         let id = ticket(&store, "Fix it", &[]).id;
         let payload = json!({"commit": "c1", "branch": "b", "remote": "c0"});

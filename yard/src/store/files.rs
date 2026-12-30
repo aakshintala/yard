@@ -161,7 +161,7 @@ impl Default for FileLimits {
             max_bytes: 10 * 1_000_000,
             max_total: 5 * 1_000_000_000,
             kinds: FileKind::ALL.into_iter().collect(),
-            floor_bytes: crate::gauges::LANES_DISK_MIN_FREE_GB * 1_000_000_000,
+            floor_bytes: crate::values::constants::LANES_DISK_MIN_FREE_GB * 1_000_000_000,
         }
     }
 }
@@ -579,7 +579,7 @@ impl Store {
         }
         std::fs::create_dir_all(&dir).map_err(|error| io(&dir, error))?;
         #[cfg(not(test))]
-        let free = crate::gauges::free_bytes(&dir).unwrap_or(0);
+        let free = crate::local_effects::free_bytes(&dir).unwrap_or(0);
         #[cfg(test)]
         let free = tests::free_bytes(&dir).unwrap_or(0);
         if free.saturating_sub(unwritten + extra) < limits.floor_bytes {

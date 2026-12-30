@@ -159,6 +159,10 @@ impl Console {
                 "past": guards["past"],
                 "cpu_pressure": cpu_pressure,
                 "connected": connected,
+                "role_hold": store.role_host_hold(name)?,
+                "role_members": store.role_machine_members(name)?,
+                "last_seen": workers.last_ack(name),
+                "role_readiness": if name != &config.service.host { "remote placement disabled" } else { "local; see role holds and tool checks" },
                 "since": since,
                 "jobs": jobs.cap,
                 "jobs_busy": slots.jobs_in_use(),
@@ -223,6 +227,7 @@ impl Console {
             .get()
             .repos
             .iter()
+            .filter(|(_, settings)| !settings.access_only)
             .map(|(repo, settings)| {
                 // A red main holds merges only: work goes on. A red release
                 // run holds them too (order.md, Amendment 2026-12-09). A

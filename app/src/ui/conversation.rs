@@ -167,27 +167,37 @@ pub(crate) fn recipient_text(words: String, k: &Kit) -> El {
         .shrink()
 }
 
+/// Words for one active job; pick-ups alone are already shown by the tick.
+pub(crate) fn activity_line(a: &crate::client::thread::Activity, now: i64) -> Option<String> {
+    let state = match a.state.as_str() {
+        "working" => "is working",
+        "queued" => "is waiting to start",
+        _ => return None,
+    };
+    let minutes = now.saturating_sub(a.since).max(0) / 60_000;
+    Some(format!("{} {state}, {minutes} min", home::name(&a.role)))
+}
+
 /// Quiet live work at the foot of either view of a thread.
 pub(crate) fn activity(thread: &crate::client::thread::Thread, now: i64, k: &Kit) -> Option<El> {
     let lines: Vec<_> = thread
         .activity
         .iter()
-        .filter_map(|a| {
-            let state = match a.state.as_str() {
-                "working" => "is working",
-                "has_it" => "has it",
-                _ => return None,
-            };
-            let minutes = (now.saturating_sub(a.since).max(0) / 60_000) as u64;
-            Some(format!("{} {state}, {minutes} min", home::name(&a.role)))
-        })
+        .filter_map(|a| activity_line(a, now))
         .collect();
     (!lines.is_empty()).then(|| {
-        text(lines.join(" · "))
-            .font(k.ty.small)
-            .color(k.c.text_muted)
-            .wrap()
-            .key("thread-working")
+        col()
+            .w_full()
+            .pt(12.0)
+            .gap(8.0)
+            .child(el().w_full().h(1.0).fill(k.c.border_muted))
+            .child(
+                text(lines.join("\n"))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .wrap()
+                    .key("thread-working"),
+            )
     })
 }
 

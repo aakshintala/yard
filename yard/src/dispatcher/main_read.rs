@@ -89,9 +89,24 @@ impl Dispatcher {
     /// keeps what it had.
     pub(super) fn read_main(&self) {
         let mut states = self.main_reads.borrow_mut();
-        states.retain(|repo, _| self.config.repos.contains_key(repo));
+        states.retain(|repo, _| {
+            self.config
+                .repos
+                .get(repo)
+                .is_some_and(|settings| !settings.access_only)
+        });
         // Start every due read before waiting for any first read.
         for (repo, settings) in &self.config.repos {
+            if settings.access_only {
+                let mut shared = self.shared.lock();
+                shared.red.remove(repo);
+                shared.held.remove(repo);
+                drop(shared);
+                if let Err(error) = self.store.condition_close(&format!("main:{repo}")) {
+                    eprintln!("yardd: closing main condition of {repo}: {error}");
+                }
+                continue;
+            }
             let state = states.entry(repo.clone()).or_insert_with(|| ReadState {
                 branch: settings.base_branch.clone(),
                 last_start: None,
@@ -464,7 +479,7 @@ impl Dispatcher {
                 let idle = ticket.state == TicketState::Closed
                     || github_over
                     || unmarked
-                    || stopped(&self.store.history(id)?).is_some()
+                    || stopped(&self.store.lane_records(id)?).is_some()
                     || (main && ticket.fixes_main && !self.store.marked_earlier(&ticket)?)
                     || (main
                         && !closing.contains(&id)

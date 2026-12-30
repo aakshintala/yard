@@ -1,7 +1,7 @@
 //! Activations (`docs/design/roles.md`, sections 3, 5 and 8; ticket R5):
 //! the store queues one for each subject event of a role with `activations`
 //! on, in the transaction that writes the event; `yardd`'s engine
-//! (`crate::activations`) starts and ends them. Which queued ones may start,
+//! (docs/design/roles.md, section 5) starts and ends them. Which queued ones may start,
 //! how one ended and whether it starts again are decided here, from the
 //! store, so every rule reads the same rows the writes do.
 //!
@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use super::lessons::{Subject, SubjectKind, Wake};
 use super::posts::OWNER;
 use super::{PostKind, Store, StoreError, parsed};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 mod attach;
 mod concerns;
@@ -28,6 +28,8 @@ mod end;
 pub use end::{DECLARED_WHY_MAX, Declare, Declared, EndReason, Ended, Exit};
 mod wake;
 pub use wake::{Activating, WAKE_ON_FORMS, WakeOn};
+#[cfg(test)]
+mod reply_tests;
 #[cfg(test)]
 mod tests;
 
@@ -121,6 +123,10 @@ pub struct Activation {
     pub(crate) prompt_cache: Option<String>,
     /// This run's wake reason; older runs have none.
     pub(crate) wake_reason: Option<String>,
+    /// Why it is queued and may not start yet, when its tool holds it
+    /// (harness.md, "When a tool updates").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) held: Option<String>,
     pub(crate) tokens_out: Option<i64>,
     pub(crate) wall_ms: Option<i64>,
     pub(crate) cost_usd: Option<f64>,
@@ -143,13 +149,13 @@ pub struct Activation {
     /// The end it declared with `yard activation end`, the last one when
     /// it declared more than once (section 3; D-1156-1).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) declared: Option<Declared>,
+    pub(crate) declared: Option<Box<Declared>>,
     /// `yard activation end --waiting-on <ticket>`: the ticket its park
     /// waits on, and why. A clean exit ends it `waiting` while the park is
     /// parked, and that ticket's merge or close wakes the role on the park
     /// (section 3; D-1174-1).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) wait: Option<super::TicketWait>,
+    pub(crate) wait: Option<Box<super::TicketWait>>,
 }
 
 // A cost is read from JSON, which has no NaN.
@@ -180,7 +186,8 @@ const COLUMNS: &str = "id, role, subject_kind, subject_id, ticket, state, end_re
        WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
      (SELECT COUNT(*) - COUNT(jobs.tokens) FROM jobs \
        WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
-     pass_post, wait_ticket, wait_why, call1_input, call1_cache_read, call1_cache_write, prompt_cache, wake_reason";
+     pass_post, wait_ticket, wait_why, call1_input, call1_cache_read, call1_cache_write, prompt_cache, wake_reason, \
+     CASE WHEN state = 'queued' THEN held END";
 
 fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
     let kind: String = row.get(2)?;
@@ -242,6 +249,7 @@ fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
         call1_cache_write: row.get(50)?,
         prompt_cache: row.get(51)?,
         wake_reason: row.get(52)?,
+        held: row.get(53)?,
         tokens_out: row.get(32)?,
         wall_ms: row.get(33)?,
         cost_usd: row.get(34)?,
@@ -260,23 +268,23 @@ fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
             }
         },
         declared: match row.get::<_, Option<String>>(38)? {
-            Some(_) => Some(Declared {
+            Some(_) => Some(Box::new(Declared {
                 end: parsed(row, 38)?,
                 on: row.get(39)?,
                 why: row.get::<_, Option<String>>(40)?.unwrap_or_default(),
                 at: Timestamp(row.get::<_, Option<i64>>(41)?.unwrap_or_default()),
                 post: row.get(45)?,
-            }),
+            })),
             None => None,
         },
         wait: match (
             row.get::<_, Option<i64>>(46)?,
             row.get::<_, Option<String>>(47)?,
         ) {
-            (Some(ticket), Some(why)) => Some(super::TicketWait {
+            (Some(ticket), Some(why)) => Some(Box::new(super::TicketWait {
                 ticket: TicketId(ticket),
                 why,
-            }),
+            })),
             _ => None,
         },
     })
@@ -436,6 +444,15 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Queued and running activations for thread activity reads.
+    pub(crate) fn active_activations(&self) -> Result<Vec<Activation>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM activations WHERE state IN ('queued', 'running') ORDER BY id"
+        ))?;
+        let rows = statement.query_map([], row_activation)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// The tokens `role`'s activations have used today, in the owner's time
     /// zone: each one that ended today, by its reported total, and each running one, by its last
     /// reported figure ([`Store::record_running_tokens`]), whenever it
@@ -512,9 +529,6 @@ impl Store {
         &self,
         host: Option<&str>,
     ) -> Result<Vec<Activation>, StoreError> {
-        if self.activations_held()? {
-            return Ok(Vec::new());
-        }
         let tx = self.transaction()?;
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM activations WHERE state IN ('queued', 'running')
@@ -533,6 +547,15 @@ impl Store {
         let mut beside = std::collections::BTreeMap::<String, u32>::new();
         let mut startable = Vec::new();
         for row in rows {
+            if row.state == ActivationState::Queued
+                && self.activations_held_on(&self.activation_placement(row.id)?.host)?
+            {
+                continue;
+            }
+            // Its thread's old session might still run (role-machines.md 5).
+            if row.state == ActivationState::Queued && self.held_by_move(&row)? {
+                continue;
+            }
             if row.state == ActivationState::Queued
                 && let Some(host) = host
                 && self.activation_placement(row.id)?.host != host
@@ -735,6 +758,12 @@ impl Store {
     ) -> Result<Activation, StoreError> {
         let tx = self.transaction()?;
         let now = self.now();
+        // A move asked for since this row was picked holds it.
+        if self.held_by_move(&self.activation(id)?)? {
+            return Err(StoreError::Activation(format!(
+                "A-{id} waits for its thread's move to another machine"
+            )));
+        }
         let changed = self.conn.execute(
             "UPDATE activations SET state = 'running', started_at = ?2, seen_at = COALESCE(seen_at, ?2), key = ?3,
                  model = ?4, family = ?5, brief_bytes = ?6, stable_bytes = ?7, stable_hash = ?8,
@@ -856,6 +885,10 @@ impl Store {
         let mut count = 0;
         for row in rows.into_iter().filter(|row| row.role == role) {
             self.conn.execute(
+                "DELETE FROM role_move_stops WHERE activation = ?1",
+                [row.id],
+            )?;
+            self.conn.execute(
                 "UPDATE activations SET again = CASE WHEN stop_requested_at IS NULL THEN 0 ELSE again END,
                      stop_requested_at = COALESCE(stop_requested_at, ?2) WHERE id = ?1",
                 params![row.id, self.now().0],
@@ -878,6 +911,9 @@ impl Store {
     pub(crate) fn stop_activation(&self, id: i64) -> Result<Activation, StoreError> {
         let tx = self.transaction()?;
         let row = self.activation(id)?;
+        // A person's stop is an ordinary one, also after a move asked.
+        self.conn
+            .execute("DELETE FROM role_move_stops WHERE activation = ?1", [id])?;
         self.conn.execute(
             "DELETE FROM activation_role_restarts WHERE activation = ?1",
             [id],

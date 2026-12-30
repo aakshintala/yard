@@ -3,8 +3,8 @@
 //! installs these grants; placement remains disabled until the rollout gates.
 
 use super::*;
-use crate::config::{Config, Enforce};
-use crate::worker::protocol::RelayRoute;
+use crate::store::RoleMapping;
+use crate::values::relay::RelayRoute;
 
 impl Store {
     /// Stop revokes relay credentials immediately, before process death is
@@ -34,19 +34,19 @@ impl Store {
     /// Issue a short-lived activation or plain-helper grant. Helpers retain
     /// their own key and token; kept helpers do not die with their parent.
     /// The caller must have already stored the immutable activation route.
+    /// `enforced` is whether identities are enforced, `mapping` the route's
+    /// role as configured now.
     #[allow(dead_code)] // Installed by remote lifecycle, not by local launches.
     pub(crate) fn issue_relay_token(
         &self,
-        config: &Config,
+        enforced: bool,
+        mapping: &RoleMapping,
         route: &RelayRoute,
         hash: &str,
         expires_at: Timestamp,
     ) -> Result<Token, StoreError> {
         let tx = self.transaction()?;
-        if config.identity.enforce != Enforce::On
-            || expires_at.0 <= self.now().0
-            || !self.relay_route_lives(config, route)?
-        {
+        if !enforced || expires_at.0 <= self.now().0 || !self.relay_route_lives(mapping, route)? {
             return Err(StoreError::Activation(
                 "relay requires identity enforcement and a live, unchanged role route".into(),
             ));
@@ -94,10 +94,10 @@ impl Store {
     /// only: the authenticated worker and account runner must attest it.
     pub(crate) fn relay_route_lives(
         &self,
-        config: &Config,
+        mapping: &RoleMapping,
         route: &RelayRoute,
     ) -> Result<bool, StoreError> {
-        if !self.relay_route_matches(config, route)? {
+        if !self.relay_route_matches(mapping, route)? {
             return Ok(false);
         }
         let activation = self.activation(route.activation)?;
@@ -116,19 +116,15 @@ impl Store {
     /// after a stop or helper exit. Moves and account remapping still fence it.
     pub(crate) fn relay_route_matches(
         &self,
-        config: &Config,
+        mapping: &RoleMapping,
         route: &RelayRoute,
     ) -> Result<bool, StoreError> {
         let Some(saved) = self.role_route(route.activation)? else {
             return Ok(false);
         };
         let activation = self.activation(route.activation)?;
-        let role = config.role(&route.role);
-        let runner = role
-            .runner_socket()
-            .map(|p| p.to_string_lossy().into_owned());
-        let revision = serde_json::to_string(&(&role.account, &runner))?;
-        if config.grants(&route.role).is_none()
+        let revision = mapping.revision()?;
+        if !mapping.granted
             || activation.role != route.role
             || saved.placement.host != route.host
             || saved.placement.generation != route.generation
@@ -136,8 +132,8 @@ impl Store {
             || saved.runner.as_deref() != Some(&route.runner)
             || saved.mapping_revision != route.mapping_revision
             || revision != route.mapping_revision
-            || role.account.as_deref() != Some(&route.account)
-            || runner.as_deref() != Some(&route.runner)
+            || mapping.account.as_deref() != Some(&route.account)
+            || mapping.runner.as_deref() != Some(&route.runner)
         {
             return Ok(false);
         }

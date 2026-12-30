@@ -90,6 +90,8 @@ mod activation;
 mod args;
 mod board;
 pub(crate) mod command_forms;
+mod outside;
+pub use outside::OutsideCommand;
 mod post_edits;
 mod post_refs;
 mod report;
@@ -521,7 +523,8 @@ pub(crate) fn reads_only(command: &Command) -> bool {
         Command::Job { command } => {
             matches!(
                 command,
-                JobCommand::Show { .. }
+                JobCommand::List { .. }
+                    | JobCommand::Show { .. }
                     | JobCommand::Log { .. }
                     | JobCommand::Wait { .. }
                     | JobCommand::Output { .. }
@@ -529,6 +532,9 @@ pub(crate) fn reads_only(command: &Command) -> bool {
         }
         Command::Milestone { command } => matches!(command, MilestoneCommand::List { .. }),
         Command::Lesson { command } => matches!(command, LessonCommand::List { .. }),
+        Command::Role {
+            command: RoleCommand::List | RoleCommand::Show { .. },
+        } => true,
         Command::Role {
             command: RoleCommand::Mark { glyph, colour, .. },
         } => glyph.is_none() && colour.is_none(),
@@ -1180,6 +1186,9 @@ fn request_with_input(command: &Command, input: &mut dyn Read) -> Result<Request
         );
     }
     let file = match &mut command {
+        Command::Outside {
+            command: OutsideCommand::Ask { text_file, .. },
+        } => Some(text_file),
         Command::Ticket {
             command: TicketCommand::New(new),
         } => Some(&mut new.body_file),

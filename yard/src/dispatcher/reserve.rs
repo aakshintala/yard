@@ -128,6 +128,11 @@ impl Dispatcher {
             let ticket = self.store.ticket(*id)?;
             if !holding.contains(&ticket.repo)
                 || paused.contains_key(&ticket.repo)
+                || self
+                    .config
+                    .repos
+                    .get(&ticket.repo)
+                    .is_some_and(|repo| repo.access_only)
                 || stands_down(&self.store, *id, false)?
             {
                 continue;
@@ -160,7 +165,7 @@ impl Dispatcher {
             // pipeline's entries.
             let placed = match held_on {
                 Some(host) => Some(host.clone()),
-                None => pinned(&self.store.history(*id)?, &self.config),
+                None => pinned(&self.store.lane_records(*id)?, &self.config),
             };
             let rule = kinds::kind_rule(&self.config, &ticket);
             let hosts: Vec<String> = match placed {

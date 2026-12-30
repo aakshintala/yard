@@ -2,6 +2,7 @@
 //! claims a slot, runs its command, or manages its processes.
 
 use super::*;
+use crate::ports::job_runner::role::SLOT_GUARDS;
 
 /// The slot-wait cause recorded when preparation runs out of time.
 const PREPARE_CAUSE: &str = "prepare";
@@ -154,8 +155,8 @@ pub(super) enum Claimed {
 /// host's CPU pressure.
 const CPU_HELD_PAUSE: Duration = Duration::from_secs(2);
 
-/// The guard's claim: an answer saying the host is past its CPU ceiling
-/// ([`CPU_HELD`]), and no answer at all ([`CliError::Unreachable`]), are
+/// The guard's claim: host CPU pressure ([`CPU_HELD`]), no answer at all
+/// ([`CliError::Unreachable`]), a locked store, or an unfinished deploy is
 /// asked again every `pause` until yardd takes the claim, `gone` says the
 /// caller left, or `out_of_time`, given the reason, says the caller's cap has
 /// passed. Any other error, such as a refused token, ends it at once.
@@ -172,12 +173,15 @@ pub(super) fn claim_waiting(
             Ok(()) if out_of_time("the claim came after the cap") => return Claimed::OutOfTime,
             Ok(()) => return Claimed::Taken,
             Err(error)
-                if matches!(error, CliError::Unreachable(_))
+                if matches!(error, CliError::Unreachable(_) | CliError::Deploying(_))
                     || store_locked(&error)
                     || error.to_string().contains(CPU_HELD) =>
             {
                 if gone() {
                     return Claimed::Refused;
+                }
+                if matches!(error, CliError::Deploying(_)) {
+                    eprintln!("yard slot-guard: waiting for the deploy: {error}");
                 }
                 let text = error.to_string();
                 let why = match error {
@@ -260,7 +264,8 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
         .map_err(|error| format!("the slot's answer: {error}"))
         .and_then(|taken| {
             let repo = taken["repo"].as_str().unwrap_or_default().to_string();
-            worktrees_root(&repo).map_err(|error| error.to_string())
+            let role = std::env::var_os(SLOT_GUARDS).map(PathBuf::from);
+            guard_root(&repo, role, || worktrees_root(&repo))
         });
     let record = |pids: &[u32]| record_guard(&worktrees, &key, pids);
     // The slot's paths, under `job_build_dir` "slot" or "slot_copy", once the
@@ -444,7 +449,21 @@ fn record_prepare_wait(config: &std::ffi::OsStr, job: &str) {
     }
 }
 
-/// Write the guard file of `key` under the lane's worktrees root; whether it
+/// Where the guard of a slot for `repo` records itself: under the lane's
+/// worktrees root. A role session's slot has no repo, so its guard records
+/// under `role`, its account runner's state folder, wherever it is run from.
+pub(super) fn guard_root(
+    repo: &str,
+    role: Option<PathBuf>,
+    worktrees: impl FnOnce() -> Result<PathBuf, CliError>,
+) -> Result<PathBuf, String> {
+    match repo {
+        "" => role.ok_or_else(|| format!("a role session's guard needs {SLOT_GUARDS}")),
+        _ => worktrees().map_err(|error| error.to_string()),
+    }
+}
+
+/// Write the guard file of `key` under `worktrees` (see [`guard_root`]); whether it
 /// was written. A guard that cannot write it, or cannot find the root, is not
 /// one a restart can tell is running.
 pub(super) fn record_guard(worktrees: &Result<PathBuf, String>, key: &str, pids: &[u32]) -> bool {

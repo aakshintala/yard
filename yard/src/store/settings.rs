@@ -1,6 +1,6 @@
 //! Operating settings as `yard set` stores them (`docs/design/settings.md`):
 //! one row per key, and the store-wide `setting.changed` and
-//! `setting.ignored` events. What a value may be is `crate::settings`'s;
+//! `setting.ignored` events. What a value may be is the caller's;
 //! the store keeps the rows, the rule that admin's value is admin's, and
 //! the events, each written in the transaction that changes the row.
 //!
@@ -11,9 +11,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{Store, StoreError};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
-pub(crate) use crate::ticket_state::values::ADMIN;
+pub(crate) use crate::values::ticket::ADMIN;
 
 /// Whether a value `by` set is held: admin's, or the owner's from the
 /// console, which a role cannot change and admin and the owner can.

@@ -13,7 +13,7 @@ use super::super::{EventRow, Store, StoreError};
 #[cfg(test)]
 use super::HOLD_MAIN;
 use super::{HELD, Hold, TICKET_FIXES_MAIN, UNKNOWN_FILER, bad_why};
-use crate::types::{IssueNumber, TicketId, Timestamp};
+use crate::values::ids::{IssueNumber, TicketId, Timestamp};
 
 /// A hold as its row's key and date: kind, issue (0 unless an issue hold)
 /// and `until`.
@@ -48,9 +48,11 @@ impl Store {
     /// retain its claim, but must have no unfinished job. The check, hold and
     /// park release share a transaction so a claim cannot land between them.
     pub fn hold(&self, id: TicketId, hold: &Hold) -> Result<(), StoreError> {
-        let tx = self.transaction()?;
+        let tx = self.join()?;
         self.put_hold(id, hold)?;
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -59,9 +61,11 @@ impl Store {
     /// takes the reason it is set with, so no `why` clears it.
     pub fn hold_why(&self, id: TicketId, hold: &Hold, why: Option<&str>) -> Result<(), StoreError> {
         Self::check_why(id, why)?;
-        let tx = self.transaction()?;
+        let tx = self.join()?;
         self.put_hold_why(id, hold, why)?;
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -127,7 +131,7 @@ impl Store {
         if parked {
             self.append_event(
                 id,
-                crate::dispatcher::UNPARKED,
+                crate::values::constants::UNPARKED,
                 &serde_json::json!({"by": "yard ticket hold"}),
             )?;
         }
@@ -177,6 +181,16 @@ impl Store {
             }
         };
         Ok(())
+    }
+
+    /// Reasons for the active start holds, in the same order as `holds`.
+    pub(crate) fn hold_reasons(&self, id: TicketId) -> Result<Vec<Option<String>>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT why FROM holds WHERE ticket_id = ?1 AND (until IS NULL OR until > ?2)
+             ORDER BY CASE kind WHEN 'date' THEN 0 WHEN 'sighting' THEN 1 ELSE 2 END, issue",
+        )?;
+        let rows = statement.query_map(params![id.0, self.now().0], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The ticket's holds that have not ended: a date hold whose date the

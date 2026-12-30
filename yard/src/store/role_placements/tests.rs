@@ -1,16 +1,20 @@
 //! Placement tests prevent work moving on reload and a role widening its access.
 use super::*;
 use crate::store::{Activating, NewPost, PostKind, Started};
-use std::path::Path;
 
-fn setup() -> (Store, Config) {
-    let config = Config::parse(
-        &(crate::config::testing::only("yard.db", "flywheel") + "\n[roles.flywheel]\n"),
-        Path::new(""),
-    )
-    .unwrap();
+/// A store whose one role, `flywheel`, runs on the service's host.
+fn setup() -> (Store, RoleMapping) {
     let (mut store, _) = crate::store::testing::store();
-    let mut routing = config.park_routing();
+    let mut routing = crate::store::ParkRouting {
+        role_host: "lane-host".into(),
+        role_hosts: [("flywheel".into(), "lane-host".into())].into(),
+        roles: vec!["flywheel".into()],
+        set_up: vec!["flywheel".into()],
+        starting: vec!["flywheel".into()],
+        unknown_filer: "flywheel".into(),
+        triage: "flywheel".into(),
+        ..Default::default()
+    };
     routing.activating.insert(
         "flywheel".into(),
         Activating {
@@ -22,7 +26,12 @@ fn setup() -> (Store, Config) {
         },
     );
     store.set_routing(routing).unwrap();
-    (store, config)
+    let mapping = RoleMapping {
+        account: None,
+        runner: None,
+        granted: true,
+    };
+    (store, mapping)
 }
 
 fn thread(store: &Store) -> Subject {
@@ -74,7 +83,10 @@ fn migration_preserves_reply_threads_without_inventing_non_thread_placements() {
                     (6, 'flywheel', 'topic', '14', 'ended', 'stopped', 1);",
     )
     .unwrap();
-    conn.execute_batch(migrations[index].1).unwrap();
+    // The later ones too: the store reads the columns they add.
+    for (_, sql) in &migrations[index..] {
+        conn.execute_batch(sql).unwrap();
+    }
     let mut store = Store::bare(conn, template.clock.clone()).unwrap();
     // No placement is created for a reply id, a non-thread post or a NULL
     // subject. The migration keeps exactly the three actual thread roots.
@@ -240,35 +252,36 @@ fn only_owner_and_admin_can_set_placement_and_remote_is_never_a_fallback() {
 
 #[test]
 fn a_job_keeps_its_route_until_withdrawn_and_shared_account_stays_local() {
-    let (store, mut config) = setup();
+    let (store, mut mapping) = setup();
     let subject = thread(&store);
     let queued = store
         .start_activation("flywheel", subject, "owner")
         .unwrap();
-    store.bind_role_route(&queued, &config).unwrap();
+    store
+        .bind_role_route(&queued, &mapping, "lane-host")
+        .unwrap();
     let saved = store.role_route(queued.id).unwrap().unwrap();
     assert_eq!(saved.placement.host, "lane-host");
     assert_eq!(saved.account, None);
     assert_eq!(saved.runner, None);
     assert_eq!(saved.key, "t-0-activation-1000-1");
-    store.bind_role_route(&queued, &config).unwrap();
-    config
-        .roles
-        .as_mut()
-        .unwrap()
-        .get_mut("flywheel")
-        .unwrap()
-        .account = Some("different-role-account".into());
+    store
+        .bind_role_route(&queued, &mapping, "lane-host")
+        .unwrap();
+    mapping.account = Some("different-role-account".into());
     assert!(
         store
-            .bind_role_route(&queued, &config)
+            .bind_role_route(&queued, &mapping, "lane-host")
             .unwrap_err()
             .to_string()
             .contains("route changed")
     );
     assert_eq!(store.role_route(queued.id).unwrap(), Some(saved));
-    config.service.host = "elsewhere".into();
-    assert!(store.bind_role_route(&queued, &config).is_err());
+    assert!(
+        store
+            .bind_role_route(&queued, &mapping, "elsewhere")
+            .is_err()
+    );
     // Binding a route before launch must not prevent the normal withdrawal
     // of queued work when a live session takes over the thread.
     store.attach_topic(subject.id.unwrap(), "flywheel").unwrap();
@@ -277,33 +290,232 @@ fn a_job_keeps_its_route_until_withdrawn_and_shared_account_stays_local() {
 }
 
 #[test]
-fn config_accepts_local_defaults_and_refuses_unknown_or_remote_hosts() {
-    let base = crate::config::testing::only("yard.db", "flywheel");
-    for host in [None, Some("lane-host")] {
-        let key = host
-            .map(|host| format!("host = {host:?}\n"))
-            .unwrap_or_default();
-        Config::parse(&format!("{base}\n[roles.flywheel]\n{key}"), Path::new("")).unwrap();
+fn failure_alerts_use_the_execution_host_and_startability_uses_the_default_host() {
+    use crate::store::alerts::AlertKind;
+    use crate::store::{EndReason, Ended, Exit};
+    for held in ["remote", "lane-host"] {
+        let (mut store, _) = setup();
+        let mut routing = store.routing.clone();
+        routing
+            .activating
+            .get_mut("flywheel")
+            .unwrap()
+            .max_tokens_per_day = Some(1000);
+        store.set_routing(routing).unwrap();
+        store.set_runner_up(true);
+        store
+            .conn
+            .execute(
+                "UPDATE role_defaults SET host = 'remote' WHERE role = 'flywheel'",
+                [],
+            )
+            .unwrap();
+        assert!(store.can_start("flywheel").unwrap());
+        let subject = thread(&store);
+        let first = store
+            .start_activation("flywheel", subject, "owner")
+            .unwrap();
+        store
+            .mark_running(
+                first.id,
+                &Started {
+                    key: first.job_key(),
+                    ..Started::default()
+                },
+            )
+            .unwrap();
+        store
+            .end_activation(first.id, Exit::Timeout, &Ended::default())
+            .unwrap();
+        let retry = store
+            .startable_activations()
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        store
+            .mark_running(
+                retry.id,
+                &Started {
+                    key: retry.job_key(),
+                    ..Started::default()
+                },
+            )
+            .unwrap();
+        for _ in 0..3 {
+            store
+                .activation_host_ended_on(
+                    held,
+                    EndReason::Failed,
+                    &Ended {
+                        tokens: Some(0),
+                        ..Ended::default()
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(store.can_start("flywheel").unwrap(), held != "remote");
+        // Changing the default does not move an already-running activation.
+        store
+            .conn
+            .execute(
+                "UPDATE role_defaults SET host = 'lane-host' WHERE role = 'flywheel'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(store.can_start("flywheel").unwrap(), held != "lane-host");
+        store
+            .end_activation(retry.id, Exit::Timeout, &Ended::default())
+            .unwrap();
+        let alerts = store.open_alert_keys(AlertKind::ActivationFailed).unwrap();
+        assert_eq!(alerts.len(), usize::from(held != "remote"));
     }
-    let unknown = Config::parse(
-        &format!("{base}\n[roles.flywheel]\nhost = \"unknown\"\n"),
-        Path::new(""),
-    )
-    .unwrap_err();
-    assert!(unknown.to_string().contains("names no configured host"));
-    let remote = base.replace(
-        "[hosts.lane-host]",
-        "[hosts.remote]\nlanes = 0\nbuilds = 0\n\n[hosts.lane-host]",
-    );
-    let refused = Config::parse(
-        &format!("{remote}\n[roles.flywheel]\nhost = \"remote\"\n"),
-        Path::new(""),
-    )
-    .unwrap_err();
+}
+
+#[test]
+fn stale_generation_keeps_history_without_settling_or_retrying_the_subject() {
+    use crate::store::{ActivationState, EndReason, Ended, Exit};
+    let (store, mapping) = setup();
+    let subject = thread(&store);
+    let old = store
+        .start_activation("flywheel", subject, "owner")
+        .unwrap();
+    store.bind_role_route(&old, &mapping, "lane-host").unwrap();
+    store
+        .mark_running(
+            old.id,
+            &Started {
+                key: old.job_key(),
+                ..Started::default()
+            },
+        )
+        .unwrap();
+    assert!(store.activation_placement_current(old.id).unwrap());
+    let session = store.activation(old.id).unwrap().session_id.unwrap();
+    let post = subject.id.unwrap();
+    store
+        .record_post_deliveries(session, &[(post, 1)], true)
+        .unwrap();
+    store
+        .record_owner_messages(session, old.id, &[post])
+        .unwrap();
+    store
+        .session_turn_ended(
+            session,
+            crate::values::ids::Timestamp(42),
+            Some(crate::values::transcript::TranscriptSize {
+                tokens: 100,
+                estimated: false,
+            }),
+            false,
+        )
+        .unwrap();
+    // Fixture for a future explicit owner/admin abandonment; no move control
+    // is enabled by this slice. The immutable old snapshot remains unchanged.
+    store
+        .conn
+        .execute("UPDATE role_placements SET generation = 2", [])
+        .unwrap();
+    assert!(!store.activation_placement_current(old.id).unwrap());
+    let ended = store
+        .end_activation(
+            old.id,
+            Exit::Job { succeeded: true },
+            &Ended {
+                tokens: Some(12),
+                log: Some("late log".into()),
+                owner_unread: Some(1),
+                last_context: Some(900),
+                ..Ended::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(ended.end_reason, Some(EndReason::Stopped));
+    assert_eq!(ended.tokens, Some(12));
+    assert_eq!(ended.log.as_deref(), Some("late log"));
+    assert_eq!(store.posts_given(session).unwrap(), [post].into());
+    assert!(store.posts_unread(session).unwrap().is_empty());
+    let run_posts: Vec<i64> = store
+        .conn
+        .prepare("SELECT post FROM run_posts WHERE activation = ?1")
+        .unwrap()
+        .query_map([old.id], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(run_posts, vec![post]);
+    let conversation: (i64, i64, bool) = store.conn.query_row(
+        "SELECT last_ended_at, transcript_tokens, transcript_estimated FROM sessions WHERE id = ?1",
+        [session], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).unwrap();
+    assert_eq!(conversation, (42, 100, false));
     assert!(
-        refused
-            .to_string()
-            .contains("remote placement is not enabled"),
-        "{refused}"
+        store.startable_activations().unwrap().is_empty(),
+        "late result must not retry"
     );
+    let replacement = store
+        .start_activation("flywheel", subject, "owner")
+        .unwrap();
+    assert_eq!(
+        store
+            .activation_placement(replacement.id)
+            .unwrap()
+            .generation,
+        2
+    );
+    assert!(
+        store
+            .end_activation(old.id, Exit::Job { succeeded: true }, &Ended::default())
+            .is_err()
+    );
+    assert_eq!(
+        store.activation(replacement.id).unwrap().state,
+        ActivationState::Queued
+    );
+}
+
+#[test]
+fn a_broken_host_holds_only_its_queued_work_and_keeps_its_own_streak() {
+    use crate::store::{EndReason, Ended};
+    let (store, _) = setup();
+    let queued = store
+        .start_activation("flywheel", thread(&store), "owner")
+        .unwrap();
+    let failed = Ended {
+        tokens: Some(0),
+        ..Ended::default()
+    };
+    for _ in 0..3 {
+        store
+            .activation_host_ended_on("remote", EndReason::Failed, &failed)
+            .unwrap();
+        store
+            .activation_host_ended_on("lane-host", EndReason::Settled, &failed)
+            .unwrap();
+    }
+    assert!(store.activations_held_on("remote").unwrap());
+    assert!(!store.activations_held_on("lane-host").unwrap());
+    assert_eq!(
+        store
+            .startable_activations_on(Some("lane-host"))
+            .unwrap()
+            .iter()
+            .map(|row| row.id)
+            .collect::<Vec<_>>(),
+        vec![queued.id]
+    );
+    for _ in 0..3 {
+        store
+            .activation_host_ended_on("lane-host", EndReason::Failed, &failed)
+            .unwrap();
+    }
+    assert!(
+        store
+            .startable_activations_on(Some("lane-host"))
+            .unwrap()
+            .is_empty()
+    );
+    store.resume_activations().unwrap();
+    assert!(!store.activations_held_on("remote").unwrap());
+    assert!(!store.activations_held_on("lane-host").unwrap());
 }

@@ -5,14 +5,7 @@
 pub mod boat;
 pub mod fake;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Failure {
-    Refused(String),
-    Busy(Option<u64>),
-    Gone,
-    NoAnswer,
-}
-pub type Result<T> = std::result::Result<T, Failure>;
+pub use crate::values::rental::{Failure, Result};
 
 fn remaining(deadline: u64) -> Result<u64> {
     let now = std::time::SystemTime::now()
@@ -55,12 +48,7 @@ pub struct Make {
     /// Absolute Unix deadline in seconds; retries must not extend it.
     pub deadline: u64,
 }
-#[derive(Debug, Clone, PartialEq)]
-pub struct Limits {
-    pub hours_remaining: Option<f64>,
-    pub period_end: Option<String>,
-    pub hourly_dollars: Option<f64>,
-}
+pub use crate::values::rental::Limits;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandStatus {
     pub state: CommandState,

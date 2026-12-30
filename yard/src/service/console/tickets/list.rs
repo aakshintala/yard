@@ -1,5 +1,5 @@
-//! The ticket list and the System merge and phase counts, reading one ticket
-//! history at a time. Edit for their filtering, order, fields or memory use.
+//! The ticket list and the System merge and phase counts, from each ticket's
+//! kept state. Edit for their filtering, order, fields or memory use.
 
 use super::*;
 use std::cmp::Reverse;
@@ -137,7 +137,7 @@ pub(crate) fn list(store: &Store, filter: Filter) -> Result<Option<Value>, Store
             "hold_until": hold_until,
             "external": external(store, ticket)?,
             "blocked_by": read.blockers.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            "updated_at": read.rows.last().map_or(ticket.created_at.0, |row| row.at.0),
+            "updated_at": read.last_at.unwrap_or(ticket.created_at).0,
             "milestone_rank": rank,
             "repo_full": ticket.repo,
         });
@@ -273,9 +273,14 @@ pub(crate) fn open_figures(
     for read in read_open(store)? {
         let read = read?;
         let flight = read.group == Some(Group::Flight);
-        let parked = crate::store::last_record(&read.rows)
+        let parked = read
+            .record
+            .as_ref()
             .is_some_and(|last| STOPS.contains(&last.name.as_str()));
-        let started = !read.facts.merged && read.rows.iter().any(|row| row.name == "claim.done");
+        let started = !read.facts.merged
+            && !store
+                .newest_named(read.ticket.id, &["claim.done"], i64::MAX)?
+                .is_empty();
         if !(flight || started) {
             continue;
         }

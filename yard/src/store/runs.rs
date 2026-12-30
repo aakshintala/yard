@@ -7,8 +7,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{Held, Store, StoreError, parsed, text};
-use crate::ports::job_runner::{JobKind, JobModel, JobState, Usage};
-use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
+use crate::values::ids::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
+use crate::values::runner::{JobKind, JobModel, JobState, Usage};
 
 /// The log of a job ended because its host registered again without it.
 pub const LOST_ON_REGISTER: &str = "lost: the host lost the job: it restarted";
@@ -575,7 +575,7 @@ impl Store {
         Ok(sent.map(|ids| serde_json::from_str(&ids)).transpose()?)
     }
 
-    /// Take no verdict from `job` from now on: [`Store::end_job_with_form`]
+    /// Take no verdict from `job` from now on: `Store::end_job_with_form`
     /// refuses one, across a restart too. One it already recorded stands
     /// (t-1537).
     pub(crate) fn close_verdict(&self, job: JobId) -> Result<(), StoreError> {
@@ -1026,9 +1026,8 @@ impl Store {
     /// or a close stopped each, whether or not it has ended since.
     pub(crate) fn stopped_job_ids(&self, ticket: TicketId) -> Result<Vec<JobId>, StoreError> {
         Ok(self
-            .events(ticket)?
+            .events_named(ticket, &["job.stopped"])?
             .iter()
-            .filter(|row| row.name == "job.stopped")
             .filter_map(|row| row.payload["job"].as_i64().map(JobId))
             .collect())
     }
@@ -1036,9 +1035,8 @@ impl Store {
     /// The checks a placement ended (`check.superseded`).
     pub fn superseded_checks(&self, ticket: TicketId) -> Result<Vec<JobId>, StoreError> {
         Ok(self
-            .events(ticket)?
+            .events_named(ticket, &["check.superseded"])?
             .iter()
-            .filter(|row| row.name == "check.superseded")
             .filter_map(|row| row.payload["job"].as_i64().map(JobId))
             .collect())
     }
@@ -1086,9 +1084,9 @@ mod tests {
     fn a_jobs_lookup_and_its_event_are_one_transaction() {
         use std::sync::Arc;
 
-        use crate::ports::clock::SystemClock;
+        use crate::values::clock::SystemClock;
 
-        let path = crate::testing::temp_path("runs-stop.db");
+        let path = crate::store::testing::temp_path("runs-stop.db");
         let _ = std::fs::remove_file(&path);
         let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
         let id = ticket(&store, "work", &[]).id;

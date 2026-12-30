@@ -33,7 +33,11 @@ fn world(helper: bool) -> World {
         rusqlite::params![activation, config.service.host],
     );
     store
-        .bind_role_route(&store.activation(activation).unwrap(), &config)
+        .bind_role_route(
+            &store.activation(activation).unwrap(),
+            &config.role_mapping("flywheel"),
+            &config.service.host,
+        )
         .unwrap();
     let saved = store.role_route(activation).unwrap().unwrap();
     let mut route = RelayRoute {
@@ -56,7 +60,13 @@ fn world(helper: bool) -> World {
         route.key = job.key;
     }
     store
-        .issue_relay_token(&config, &route, &actor::hash(TOKEN), Timestamp(i64::MAX))
+        .issue_relay_token(
+            config.identity.enforce == crate::config::Enforce::On,
+            &config.role_mapping(&route.role),
+            &route,
+            &actor::hash(TOKEN),
+            Timestamp(i64::MAX),
+        )
         .unwrap();
     World {
         _dir: dir,
@@ -125,6 +135,50 @@ fn only_the_registered_live_link_can_execute_a_relay_command() {
         answer(&world, &registered, &request),
         Response::Error(_)
     ));
+}
+
+#[test]
+fn a_role_sessions_attested_route_takes_a_build_slot_on_its_host() {
+    let world = world(false);
+    // The world's improve activation may run no build (roles.md section 4).
+    crate::store::testing::execute(
+        &world.store,
+        "UPDATE activations SET subject_kind = 'due', subject_id = '1'",
+        [],
+    );
+    let (link, _peer) = connection(&world.route.host);
+    assert!(world.server.shared.workers.insert(link.clone()));
+    let slots = world.server.shared.slots(&world.route.host);
+    slots.set_cap(1);
+    let take = Command::Build(BuildCommand::Slot {
+        command: SlotCommand::Take {
+            job: world.route.key.clone(),
+            wait_ms: Some(0),
+            run: None,
+        },
+    });
+    let answered = answer(&world, &link, &command(&world.route, take));
+    assert!(
+        matches!(&answered, Response::Ok(out) if out.value["slot"] == 1),
+        "{answered:?}"
+    );
+    assert_eq!(slots.in_use(), 1);
+
+    let Response::Ok(taken) = answered else {
+        unreachable!()
+    };
+    let key = taken.value["key"].as_str().unwrap().to_string();
+    let claim = Command::Build(BuildCommand::Slot {
+        command: SlotCommand::Claim {
+            key: key.clone(),
+            pid: None,
+        },
+    });
+    for request in [claim, free(&key)] {
+        let answered = answer(&world, &link, &command(&world.route, request));
+        assert!(matches!(answered, Response::Ok(_)), "{answered:?}");
+    }
+    assert_eq!(slots.in_use(), 0);
 }
 
 fn hold(world: &World) -> String {

@@ -24,6 +24,9 @@ impl Generated {
 pub struct Repo {
     /// The branch lanes merge in and PRs are opened against.
     pub base_branch: String,
+    /// Grant the repo's role access without running factory automation.
+    #[serde(default)]
+    pub(crate) access_only: bool,
     /// The role that owns the repo: it takes every park of a ticket of the
     /// repo that no fixed route or role's `parks` list takes
     /// (`docs/design/parks.md`, section 2), and triages its imported issues
@@ -747,7 +750,7 @@ fn default_release_events() -> Vec<String> {
 impl Repo {
     /// Whether the dispatcher reads any workflow's runs for this repo.
     pub(crate) fn reads_runs(&self) -> bool {
-        self.release_hold.is_some() || !self.alert_workflows.is_empty()
+        !self.access_only && (self.release_hold.is_some() || !self.alert_workflows.is_empty())
     }
 
     /// Why `alert_workflows` cannot be used: an entry
@@ -1246,26 +1249,7 @@ pub(super) fn under(prefix: &str, path: &str) -> bool {
     true
 }
 
-/// One `[[repos."<owner>/<name>".environment_hints]]` entry: `hint` is added
-/// to the `seen` of a park whose text holds `pattern`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EnvironmentHint {
-    #[serde(deserialize_with = "not_empty")]
-    pub pattern: String,
-    #[serde(deserialize_with = "not_empty")]
-    pub hint: String,
-}
-
-fn not_empty<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    use serde::de::Error;
-    match String::deserialize(deserializer)? {
-        text if text.is_empty() => Err(D::Error::custom(
-            "an environment hint's pattern and hint may not be empty",
-        )),
-        text => Ok(text),
-    }
-}
+pub use crate::values::environment_hint::EnvironmentHint;
 
 /// The default `ci_start_minutes`, and the window for a repo not in the config.
 pub(crate) const DEFAULT_CI_START_MINUTES: u32 = 15;
@@ -1483,15 +1467,8 @@ impl Repo {
     }
 }
 
-/// The hints whose `pattern` is a case-sensitive substring of a park's text,
-/// in config order.
-pub(crate) fn environment_hints<'a>(hints: &'a [EnvironmentHint], text: &str) -> Vec<&'a str> {
-    hints
-        .iter()
-        .filter(|hint| text.contains(&hint.pattern))
-        .map(|hint| hint.hint.as_str())
-        .collect()
-}
+#[allow(unused_imports)] // Keep the former pure hint-selection path.
+pub(crate) use crate::values::environment_hint::environment_hints;
 
 /// Whether any of `paths` is under one of `deep_paths`. A prefix matches
 /// whole path components: `yard/src/store` covers `yard/src/store/mod.rs`,

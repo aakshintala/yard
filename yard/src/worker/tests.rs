@@ -289,6 +289,7 @@ fn check_order(lane: &Path) -> Order {
         prompt: None,
         model: None,
         check: Some(CheckOrder {
+            first: None,
             builds: None,
             build_threads: None,
             split: None,
@@ -1280,6 +1281,7 @@ mod results;
 mod review;
 mod role;
 mod role_jobs;
+mod role_lifecycle;
 mod rotation;
 mod seed;
 mod serving;
