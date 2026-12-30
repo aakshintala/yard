@@ -91,8 +91,8 @@ fn comment_at(n: i64, author: &str, body: &str, at: crate::types::Timestamp) -> 
     }
 }
 
-fn same(text: &str) -> String {
-    text.to_string()
+fn same(text: &str) -> Result<String, crate::ports::PortError> {
+    Ok(text.to_string())
 }
 
 /// A poll nothing pauses.
@@ -896,6 +896,7 @@ fn redacted<R>(github: &FakeCodeHost, run: impl FnOnce(&dyn GitHub) -> R) -> R {
     run(&crate::ports::github::redact::Redacting {
         code_host: github,
         redactor: &redactor,
+        failed: &|| {},
     })
 }
 
@@ -1347,6 +1348,7 @@ fn a_held_token_in_a_ticket_is_not_taken_for_an_edit_on_github() {
     let redacting = Redacting {
         code_host: &github,
         redactor: &redactor,
+        failed: &|| {},
     };
     let clean = |text: &str| redacting.clean(text);
     publish(&store, &config(), &redacting, REPO, &clean).unwrap();
@@ -1392,6 +1394,7 @@ fn github_tokens_are_removed_by_shape_as_well_as_by_value_in_synced_issues() {
     let redacting = Redacting {
         code_host: &code_host,
         redactor: &redactor,
+        failed: &|| {},
     };
     let clean = |text: &str| redacting.clean(text);
     publish(&store, &config(), &redacting, REPO, &clean).unwrap();
@@ -2165,6 +2168,7 @@ fn an_untouched_import_is_redacted_on_sync() {
     let redacting = Redacting {
         code_host: &github,
         redactor: &redactor,
+        failed: &|| {},
     };
     let clean = |text: &str| redacting.clean(text);
     crate::import::github(&store, &config(), &github, REPO, &[], false, "surveyor").unwrap();
@@ -2203,7 +2207,7 @@ fn an_issue_that_cannot_be_read_leaves_the_rest_of_an_import_redacted() {
     let (store, clock) = store();
     let github = FakeCodeHost::new();
     github.set_time(store.now());
-    let clean = |text: &str| text.replace("lid", "[redacted]");
+    let clean = |text: &str| Ok::<_, crate::ports::PortError>(text.replace("lid", "[redacted]"));
     // #98 is older than the import; #99 is part of it.
     import_secret(&store, &github, 98, false);
     clock.advance(std::time::Duration::from_secs(5));
@@ -2216,7 +2220,10 @@ fn an_issue_that_cannot_be_read_leaves_the_rest_of_an_import_redacted() {
     let failed = poll(&store, &config(), &github, REPO, &clean).unwrap_err();
 
     assert!(failed.to_string().contains("#99"), "{failed}");
-    assert_eq!(github.issue(IssueNumber(1)).unwrap().body, clean(SECRET));
+    assert_eq!(
+        github.issue(IssueNumber(1)).unwrap().body,
+        clean(SECRET).unwrap()
+    );
 }
 
 #[test]
@@ -2224,7 +2231,7 @@ fn a_stopped_poll_leaves_the_rest_of_an_import_to_the_next() {
     let (store, clock) = store();
     let github = FakeCodeHost::new();
     github.set_time(store.now());
-    let clean = |text: &str| text.replace("lid", "[redacted]");
+    let clean = |text: &str| Ok::<_, crate::ports::PortError>(text.replace("lid", "[redacted]"));
     clock.advance(std::time::Duration::from_secs(5));
     let began = store.now();
     import_secret(&store, &github, 1, true);
@@ -2239,17 +2246,20 @@ fn a_stopped_poll_leaves_the_rest_of_an_import_to_the_next() {
         asked.get() <= 2
     };
     super::poll(&store, &config(), &github, REPO, &clean, &twice).unwrap();
-    assert_eq!((body(1), body(2)), (clean(SECRET), SECRET.to_string()));
+    assert_eq!(
+        (body(1), body(2)),
+        (clean(SECRET).unwrap(), SECRET.to_string())
+    );
 
     poll(&store, &config(), &github, REPO, &clean).unwrap();
-    assert_eq!(body(2), clean(SECRET));
+    assert_eq!(body(2), clean(SECRET).unwrap());
 }
 
 #[test]
 fn a_redacted_import_nobody_edited_is_not_reported_as_replaced() {
     let (store, _clock) = store();
     let github = FakeCodeHost::new();
-    let clean = |text: &str| text.replace("lid", "[redacted]");
+    let clean = |text: &str| Ok::<_, crate::ports::PortError>(text.replace("lid", "[redacted]"));
     let mut imported = issue(1, "member", &["yard"]);
     imported.body = SECRET.to_string();
     github.add_issue(imported.clone());
@@ -2265,7 +2275,7 @@ fn a_redacted_import_nobody_edited_is_not_reported_as_replaced() {
     poll(&store, &config(), &github, REPO, &clean).unwrap();
     assert_eq!(
         github.issue(IssueNumber(1)).unwrap().body,
-        clean(SECRET),
+        clean(SECRET).unwrap(),
         "yard still writes the redacted text"
     );
     assert_eq!(replaced_notices(&store), 0);
@@ -2314,12 +2324,16 @@ fn replaced_notices(store: &Store) -> usize {
 fn a_redacted_import_nobody_edited_is_not_reported_on_poll() {
     let (store, _clock) = store();
     let github = FakeCodeHost::new();
-    let clean = |text: &str| text.replace("lid", "[redacted]");
+    let clean = |text: &str| Ok::<_, crate::ports::PortError>(text.replace("lid", "[redacted]"));
     imported_and_triaged(&store, &github);
     poll(&store, &config(), &github, REPO, &clean).unwrap();
     let written = github.issue(IssueNumber(1)).unwrap();
-    assert_eq!(written.title, clean("The lid sticks"), "title redacted");
-    assert_eq!(written.body, clean(SECRET), "body redacted");
+    assert_eq!(
+        written.title,
+        clean("The lid sticks").unwrap(),
+        "title redacted"
+    );
+    assert_eq!(written.body, clean(SECRET).unwrap(), "body redacted");
     assert!(
         store
             .archived_issue(REPO, IssueNumber(1))
@@ -2334,7 +2348,7 @@ fn a_redacted_import_nobody_edited_is_not_reported_on_poll() {
 fn a_redacted_import_edited_in_yard_is_published_without_a_notice() {
     let (store, _clock) = store();
     let github = FakeCodeHost::new();
-    let clean = |text: &str| text.replace("lid", "[redacted]");
+    let clean = |text: &str| Ok::<_, crate::ports::PortError>(text.replace("lid", "[redacted]"));
     let id = imported_and_triaged(&store, &github);
     let at = store.ticket(id).unwrap().revision;
     store
@@ -2367,7 +2381,7 @@ fn a_redacted_import_edited_in_yard_is_published_without_a_notice() {
 fn a_real_edit_of_a_redacted_import_is_kept_and_reported_once() {
     let (store, _clock) = store();
     let github = FakeCodeHost::new();
-    let clean = |text: &str| text.replace("lid", "[redacted]");
+    let clean = |text: &str| Ok::<_, crate::ports::PortError>(text.replace("lid", "[redacted]"));
     imported_and_triaged(&store, &github);
     github.edit_issue(IssueNumber(1), |issue| {
         issue.body = "Someone's real edit.".into()

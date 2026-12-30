@@ -208,7 +208,9 @@ impl Store {
                 .map(|tokens| tokens.held(self.now()))
                 .unwrap_or_default();
             let redactor = self.redactor.as_ref().unwrap_or(&known);
-            let (clean, masks) = redactor.redact_hosts_counted(text, &held, &issued, true);
+            let (clean, masks) = redactor
+                .redact_hosts_counted(text, &held, &issued, true)
+                .inspect_err(|_| self.remover_failed())?;
             if clean != text {
                 return Err(bad(&format!(
                     "private data: {}",

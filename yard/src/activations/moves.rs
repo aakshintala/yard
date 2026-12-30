@@ -32,11 +32,12 @@ pub(super) fn drive(store: &Store, jobs: &dyn JobRunner) -> Result<(), StoreErro
         };
         let ended = match handle {
             Some(handle) => {
-                if !matches!(jobs.wait_for(&handle, Duration::ZERO), Ok(Some(_))) {
+                let waited = store.heed_remover(jobs.wait_for(&handle, Duration::ZERO));
+                if !matches!(waited, Ok(Some(_))) {
                     continue;
                 }
                 match lost.activation {
-                    Some(_) => match super::read(jobs, &handle) {
+                    Some(_) => match super::read(store, jobs, &handle) {
                         Ok((ended, _)) => Some(ended),
                         Err(_) => continue,
                     },

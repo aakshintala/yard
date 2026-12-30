@@ -620,10 +620,11 @@ impl Store {
     /// topics no ticket is parked in ([`Store::resolve_stale_parks`]).
     pub(super) fn route_backfilled(&self) -> Result<(), StoreError> {
         self.resolve_stale_parks()?;
-        // The pattern is in the text, not bound, so that the index of the
-        // same condition serves it: it holds only the parks to route.
+        // The maintained open-root list excludes settled backfills, including
+        // ones resolved by the stale-park pass just above.
         let marked = format!(
-            "SELECT {COLUMNS} FROM posts r INDEXED BY posts_backfilled
+            "SELECT {COLUMNS} FROM open_park_roots o
+             CROSS JOIN posts r ON r.id = o.root
              WHERE r.kind = 'park' AND r.body LIKE '%{BACKFILLED}'
                AND NOT EXISTS (SELECT 1 FROM posts c
                                WHERE c.topic = r.id AND {CLOSES})"
@@ -1057,7 +1058,7 @@ impl Store {
             ticket,
             reply_to: topic,
             body: super::headed(
-                &self.keeping_hosts_of(YARDD, || self.redacted(headline)),
+                &self.keeping_hosts_of(YARDD, || self.redacted(headline))?,
                 body,
             ),
             topic,

@@ -1036,6 +1036,7 @@ impl Store {
                 && serde_json::from_str::<Value>(form_text)
                     .ok()
                     .map(|form| self.scanned(joined_form(form)))
+                    .transpose()?
                     .as_ref()
                     == Some(&handoff.form)
             {
@@ -1157,7 +1158,7 @@ impl Store {
         outcome: &str,
         form: &Value,
     ) -> Result<Handoff, StoreError> {
-        let form = &self.scanned(form.clone());
+        let form = &self.scanned(form.clone())?;
         let at = self.now();
         let id = self.conn.query_row(
             "INSERT INTO handoffs (job, ticket, node, outcome, form, at)
@@ -1347,19 +1348,22 @@ impl Store {
     }
 
     /// `value` with every string in it as the leak scan leaves it.
-    fn scanned(&self, value: Value) -> Value {
-        match value {
-            Value::String(text) => Value::String(self.redacted(&text)),
-            Value::Array(items) => {
-                Value::Array(items.into_iter().map(|item| self.scanned(item)).collect())
-            }
+    fn scanned(&self, value: Value) -> Result<Value, StoreError> {
+        Ok(match value {
+            Value::String(text) => Value::String(self.redacted(&text)?),
+            Value::Array(items) => Value::Array(
+                items
+                    .into_iter()
+                    .map(|item| self.scanned(item))
+                    .collect::<Result<_, _>>()?,
+            ),
             Value::Object(map) => Value::Object(
                 map.into_iter()
-                    .map(|(key, item)| (self.redacted(&key), self.scanned(item)))
-                    .collect(),
+                    .map(|(key, item)| Ok((self.redacted(&key)?, self.scanned(item)?)))
+                    .collect::<Result<_, StoreError>>()?,
             ),
             other => other,
-        }
+        })
     }
 }
 

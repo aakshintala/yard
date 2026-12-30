@@ -540,6 +540,7 @@ fn a_token_gh_token_issued_is_redacted_from_a_pr_body_the_conductor_sends() {
     let github = Redacting {
         code_host: &conductor,
         redactor: &redactor,
+        failed: &|| {},
     };
     github
         .set_pr_body(

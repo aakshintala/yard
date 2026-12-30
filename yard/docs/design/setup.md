@@ -1,8 +1,8 @@
 # Design: from one command to a chief who sets up yard
 
-Status: design. Built: starting without GitHub (section 8), the public release producer and Linux ARM artifacts (section 1), and, in `yard-setup base` (`deploy/setup/yard-setup`), steps 5a to 5f and the spare file of 5g, without the chief's parts. The remaining setup design is not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design. Built: starting without GitHub (section 8), the public release producer and Linux ARM artifacts (section 1), and, in `yard-setup` (`deploy/setup/yard-setup`), `base` steps 5a to 5f and the spare file of 5g without the chief's parts, plus `status` and lane Claude Code `login` as described below. The remaining setup design is not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
-Planned again since 2026-12-30: this setup design is for anyone to use, on Ubuntu first. What is built stays true.
+Planned again since 2026-12-30: this setup design is for anyone to use, on Ubuntu first, with a Mac as a possible sole home. The Mac setup is not built as a whole: the account installer and sleep advice are built (identities.md section 3). What is built stays true.
 
 A person runs one command. A short script installs yard, asks for admin rights once, asks which agent tool to use and logs it in. Then it opens a chat with the chief of staff, who interviews the person and finishes the setup with them. The same chief is there afterwards, for as long as yard is.
 
@@ -159,7 +159,7 @@ INSTALL.md stays as the guide for doing it by hand and for what the script does 
 
 ### Linux and a Mac
 
-Every step that differs is in this table and nowhere else in this document. How the Mac side works is identities.md section 3, "yardd's host (a Mac)". Commands elsewhere here are the Linux form.
+Every step that differs is in this table and nowhere else in this document. The Mac half is planned, not built as a whole; the account installer and sleep advice already exist. How the Mac side works is identities.md section 3, "yardd's host (a Mac)". Commands elsewhere here are the Linux form.
 
 | What | Linux | A Mac |
 |---|---|---|
@@ -278,7 +278,7 @@ Three things, and one that follows from the account:
 3. A resume of one named conversation.
 4. The login kept in a file or read from the environment, not only in a desktop's keyring.
 
-`chief-session` holds these four per tool and nothing else about them. This is not the harness layer (harness.md): the chief's chat is a person at a terminal, not a job. A tool may host the chief before yard has a driver for its jobs.
+`chief-session` holds these four per tool and nothing else about them. This is not the harness layer (harness.md): the chief's chat is a person at a terminal, not a job. A tool may host the chief before yard has a driver for its jobs. Codex, Pi and the other tool integrations in rows 9 to 13 of section 8 are planned, not built.
 
 **Help** means read in the installed program's own `--help` on 2026-12-24. **UNVERIFIED** means read in its documentation only, or elsewhere where said. No tool has hosted a chief yet, so every row is UNVERIFIED as a whole until its ticket has done it.
 
@@ -318,6 +318,8 @@ The chief leads and one step is open at a time. Each step ends when a command sa
 | 7 | Connect GitHub | To make one GitHub App of their own. Once per install | `yard-setup key github-app` checks the key against GitHub before it stores it; `yard doctor` shows the App |
 | 8 | The first repo | Which repo. Below | `yard doctor` shows the repo with no failure, and `yard status` lists it |
 | 9 | Start | "May I let yard start work?" | `yard status` no longer says launching is paused |
+
+The built Linux `yard-setup status` checks steps 1 and 2 on each run; it stores nothing. Steps 3 through 9 say `not built`. `--json` prints the same nine numbered steps and statuses. Without root it checks yard as the caller where the config and program are accessible, and marks the lane login inaccessible rather than claiming it failed; an inaccessible config or program is likewise marked. An unsuccessful available check says `ask`. The built `login` accepts only `yard-lane claude`, requires a terminal and root, refuses `SUDO_USER=yard-chief`, runs Claude's own interactive login as the lane, and says `Logged in.` only after its own status check succeeds. Tool status output is discarded, never printed.
 
 A step the person skips is recorded as skipped and listed at the end, with the words that bring it back. Steps 4 to 7 can be skipped. Step 8 needs 2, 3 and 7. Step 9 is the end of step 8, asked by itself. **Stopping after step 3 is a finished install**: yard runs, holds no repo and starts nothing.
 
@@ -645,7 +647,7 @@ In the order they are built. Paths are under `yard/` unless they start with `.gi
 | 12 | **Not built.** Grok Build | The same | 8 |
 | 13 | **Not built.** Antigravity | The same | 8 |
 
-Rows 9 to 13 each try the four needs of section 3 on Ubuntu and on a Mac, correct that tool's row, and add the tool to the script's list for the systems where it worked.
+Rows 9 to 13 are planned and not built. Each tries the four needs of section 3 on Ubuntu and on a Mac, corrects that tool's row, and adds the tool to the script's list for the systems where it worked.
 
 ### Starting `yardd` without GitHub
 
