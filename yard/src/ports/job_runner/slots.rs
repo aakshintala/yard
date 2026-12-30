@@ -2,6 +2,7 @@
 //! cache and the slot's own directory in it, and the `check_env`
 //! placeholders that name them.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -97,6 +98,7 @@ impl SlotPaths {
         // build's: an expiry of an earlier holder that arrives late finds
         // a marker that is not its own and leaves the directory alone.
         fs::write(group_file(&self.slot_dir), format!("0 - {}", now_ms()))?;
+        note_use(&self.slot_dir);
         Ok(over)
     }
 }
@@ -332,6 +334,7 @@ pub(crate) fn marked_by(slot_dir: &Path, group: u32, job: &str) -> bool {
 /// Remove `slot_dir`'s group file, when it still names `group`: a later
 /// build's is left alone.
 pub(crate) fn unmark_group(slot_dir: &Path, group: u32) {
+    note_use(slot_dir);
     if read_marker(slot_dir).is_some_and(|(marked, ..)| marked == group) {
         let _ = fs::remove_file(group_file(slot_dir));
     }
@@ -654,30 +657,158 @@ fn group_pids(group: libc::pid_t) -> Vec<i64> {
     }
 }
 
-/// Remove each set-aside slot directory under the caches in `worktrees`
-/// whose process group is gone; the directories removed.
-pub(crate) fn sweep_set_aside(worktrees: &Path) -> Vec<PathBuf> {
+/// How long after its last build a slot directory is removed.
+const UNUSED_AFTER: std::time::Duration = std::time::Duration::from_secs(3 * 24 * 60 * 60);
+
+/// How long a directory just made for a build is kept whatever its size: its
+/// hold may be newer than the list of holds a worker's sweep was sent.
+const JUST_MADE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// `<slot_dir>.used`: rewritten when a build starts and ends in the slot
+/// directory, whose own modification time a build's deeper writes leave alone.
+fn note_use(slot_dir: &Path) {
+    let file = beside(slot_dir, ".used");
+    if let Err(error) = fs::write(&file, now_ms().to_string()) {
+        eprintln!("yard: noting the use of {}: {error}", slot_dir.display());
+    }
+}
+
+/// How long since a build last used `slot_dir`: since the newest of the
+/// directory's, its use note's and its group file's modification times.
+fn unused_for(slot_dir: &Path) -> std::time::Duration {
+    [
+        slot_dir.to_path_buf(),
+        beside(slot_dir, ".used"),
+        group_file(slot_dir),
+    ]
+    .iter()
+    .filter_map(|path| fs::metadata(path).and_then(|meta| meta.modified()).ok())
+    .filter_map(|at| at.elapsed().ok())
+    .min()
+    .unwrap_or_default()
+}
+
+/// Each directory under each repo's cache in `worktrees`, with its repo as
+/// `<owner>/<name>` and its file name.
+fn cache_dirs(worktrees: &Path) -> Vec<(PathBuf, String, String)> {
     let read = |path: &Path| -> Vec<PathBuf> {
         fs::read_dir(path)
             .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
             .unwrap_or_default()
     };
-    let mut removed = Vec::new();
+    let name = |path: &Path| {
+        path.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    };
+    let mut dirs = Vec::new();
     for owner in read(&worktrees.join(".cache")) {
         for repo in read(&owner) {
-            for dir in read(&repo) {
-                let name = dir.file_name().unwrap_or_default().to_string_lossy();
-                if !name.starts_with("slot-") || !name.contains(".expired-") {
-                    continue;
-                }
-                let group = name
-                    .rsplit_once('-')
-                    .and_then(|(_, group)| group.parse::<libc::pid_t>().ok());
-                let gone = group.is_none_or(|group| group <= 1 || !alive(-group));
-                if gone && fs::remove_dir_all(&dir).is_ok() {
-                    removed.push(dir);
-                }
+            let repo_name = format!("{}/{}", name(&owner), name(&repo));
+            for dir in read(&repo).into_iter().filter(|dir| dir.is_dir()) {
+                let dir_name = name(&dir);
+                dirs.push((dir, repo_name.clone(), dir_name));
             }
+        }
+    }
+    dirs
+}
+
+/// The slot of a build directory named `slot-<n>` or `slot-<n>.g<k>`; `None`
+/// for any other name, a set-aside directory's and a test slot's included.
+fn slot_of(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix("slot-")?;
+    let (slot, generation) = match rest.split_once(".g") {
+        Some((slot, generation)) => (slot, Some(generation)),
+        None => (rest, None),
+    };
+    generation
+        .is_none_or(|k| k.parse::<u32>().is_ok())
+        .then(|| slot.parse().ok())?
+}
+
+/// Remove slot `slot`'s directory `dir` if, under the slot's lock, no command
+/// its group file names is running and `unwanted` still says so. A slot whose
+/// lock is taken is left. Whether it was removed.
+fn remove_idle(dir: &Path, slot: u32, unwanted: impl FnOnce() -> bool) -> bool {
+    let Some(cache) = dir.parent() else {
+        return false;
+    };
+    let aside = beside(dir, ".expired-unused-0");
+    {
+        let Ok(Some(_lock)) = lock_slot(cache, slot, std::time::Duration::ZERO) else {
+            return false;
+        };
+        let running = read_marker(dir).is_some_and(|(group, ..)| {
+            libc::pid_t::try_from(group).is_ok_and(|group| group > 1 && alive(-group))
+        });
+        // Renamed under the lock and deleted outside it, so a build taking
+        // the slot does not wait for the delete. An interrupted delete is
+        // finished by the next set-aside sweep.
+        if running || !unwanted() || fs::rename(dir, &aside).is_err() {
+            return false;
+        }
+        let _ = fs::remove_file(group_file(dir));
+        let _ = fs::remove_file(beside(dir, ".used"));
+    }
+    fs::remove_dir_all(&aside)
+        .inspect_err(|error| eprintln!("yard: removing {}: {error}", aside.display()))
+        .is_ok()
+}
+
+/// Remove, under the caches in `worktrees`, each set-aside slot directory
+/// whose process group is gone and each slot directory no build has used for
+/// [`UNUSED_AFTER`]; the directories removed.
+pub(crate) fn sweep_set_aside(worktrees: &Path) -> Vec<PathBuf> {
+    let mut removed = Vec::new();
+    for (dir, _, name) in cache_dirs(worktrees) {
+        let gone = if name.starts_with("slot-") && name.contains(".expired-") {
+            let group = name
+                .rsplit_once('-')
+                .and_then(|(_, group)| group.parse::<libc::pid_t>().ok());
+            group.is_none_or(|group| group <= 1 || !alive(-group))
+                && fs::remove_dir_all(&dir).is_ok()
+        } else {
+            slot_of(&name).is_some_and(|slot| {
+                unused_for(&dir) > UNUSED_AFTER
+                    && remove_idle(&dir, slot, || unused_for(&dir) > UNUSED_AFTER)
+            })
+        };
+        if gone {
+            removed.push(dir);
+        }
+    }
+    removed
+}
+
+/// Remove each slot directory under the caches in `worktrees` that is over its
+/// repo's cap in `caps` (GB, by `<owner>/<name>`) and whose slot no build
+/// holds, as `held` says when asked under the slot's lock; the directories
+/// removed.
+pub(crate) fn sweep_over_cap(
+    worktrees: &Path,
+    caps: &BTreeMap<String, u64>,
+    held: &dyn Fn(&str, u32) -> bool,
+) -> Vec<PathBuf> {
+    let mut removed = Vec::new();
+    for (dir, repo, name) in cache_dirs(worktrees) {
+        let (Some(slot), Some(cap)) = (slot_of(&name), caps.get(&repo)) else {
+            continue;
+        };
+        let just_made = || {
+            read_marker(&dir).is_some_and(|(group, _, made)| {
+                group == 0
+                    && made.is_some_and(|made| {
+                        now_ms().saturating_sub(made) < JUST_MADE.as_millis() as i64
+                    })
+            })
+        };
+        if !held(&repo, slot)
+            && dir_size(&dir) > cap.saturating_mul(GB)
+            && remove_idle(&dir, slot, || !just_made() && !held(&repo, slot))
+        {
+            removed.push(dir);
         }
     }
     removed
@@ -1066,6 +1197,66 @@ mod tests {
     }
 
     #[test]
+    fn the_sweep_removes_a_slot_directory_over_its_cap_and_keeps_one_under() {
+        let root = crate::testing::TempDir::new("slots", "sweep-cap");
+        let repo = Path::new("o/r");
+        let dirs: Vec<PathBuf> = [(1, "over"), (2, "")]
+            .map(|(slot, content)| {
+                let dir = SlotPaths::new(&root, repo, slot).slot_dir;
+                fs::create_dir_all(&dir).unwrap();
+                if !content.is_empty() {
+                    fs::write(dir.join("artifact"), content).unwrap();
+                }
+                dir
+            })
+            .into();
+        let caps = BTreeMap::from([("o/r".to_string(), 0)]);
+        assert_eq!(
+            sweep_over_cap(&root, &caps, &|_, _| false),
+            [dirs[0].clone()]
+        );
+        assert!(!dirs[0].exists() && dirs[1].exists());
+    }
+
+    #[test]
+    fn a_held_slot_directory_is_never_removed() {
+        let root = crate::testing::TempDir::new("slots", "sweep-held");
+        let paths = SlotPaths::new(&root, Path::new("o/r"), 1);
+        fs::create_dir_all(&paths.slot_dir).unwrap();
+        fs::write(paths.slot_dir.join("artifact"), "over").unwrap();
+        let old = std::time::SystemTime::now() - 2 * UNUSED_AFTER;
+        let age = || {
+            let times = fs::FileTimes::new().set_modified(old);
+            fs::File::open(&paths.slot_dir)
+                .unwrap()
+                .set_times(times)
+                .unwrap();
+        };
+        let caps = BTreeMap::from([("o/r".to_string(), 0)]);
+        let kept = |held: bool| {
+            age();
+            assert!(sweep_over_cap(&root, &caps, &|_, _| held).is_empty());
+            assert!(paths.slot_dir.exists());
+        };
+        // Held in yardd's ledger.
+        kept(true);
+        // Its guard is copying back: it has the slot's lock.
+        let lock = lock_slot(&paths.cache, 1, std::time::Duration::ZERO)
+            .unwrap()
+            .unwrap();
+        kept(false);
+        assert!(sweep_set_aside(&root).is_empty());
+        drop(lock);
+        // Its command runs, as the group file says.
+        // SAFETY: getpgrp takes nothing and only reads this process's group.
+        let group = unsafe { libc::getpgrp() }.try_into().unwrap();
+        mark_group(&paths.slot_dir, group, "1").unwrap();
+        kept(false);
+        assert!(sweep_set_aside(&root).is_empty());
+        assert!(paths.slot_dir.exists());
+    }
+
+    #[test]
     fn maintenance_removes_a_slot_cache_unused_for_three_days() {
         let root = crate::testing::TempDir::new("slots", "stale-cache");
         let paths = SlotPaths::new(&root, Path::new("o/r"), 1);
@@ -1076,7 +1267,10 @@ mod tests {
             .set_times(fs::FileTimes::new().set_modified(old))
             .unwrap();
         sweep_set_aside(&root);
-        assert!(!paths.slot_dir.exists(), "unused slot cache survived maintenance");
+        assert!(
+            !paths.slot_dir.exists(),
+            "unused slot cache survived maintenance"
+        );
     }
 
     #[test]

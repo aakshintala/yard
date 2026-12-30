@@ -113,6 +113,13 @@ pub enum CacheCall {
     /// `[String]`, or null when the host cannot say. The worker cannot enter the lane user's worktrees, so it
     /// asks the runner, which can.
     Guards,
+    /// Remove each slot directory over its repo's cap in `caps` (GB) whose
+    /// `(repo, slot)` is not in `held`; the reply is a `[String]`, the
+    /// directories removed.
+    Sweep {
+        caps: std::collections::BTreeMap<String, u64>,
+        held: Vec<(String, u32)>,
+    },
     /// Expire the build of `job` that held slot `slot` of `repo` past its
     /// deadline (D-848-1): kill its command's group, `group` when the slot
     /// holds no group file, and set its directory aside when a process is
