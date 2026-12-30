@@ -25,7 +25,7 @@ ticket-main "" 0 234 390 544 bg=#e0e0e0 ink=#202020
 ticket-builder "" 16 645 358 32 bg=#e0e0e0 ink=#202020 label="For the builder"
 - "For the builder" 16 649 335 23 under the shadow ink=#1a1c1fff
 - "Details" 16 705 56 23 bg=#c0c0c0 ink=#202020
-ticket-facts "" 16 736 358 286 under the bar
+ticket-facts "" 16 736 358 327 under the bar
 - "State" 16 745 112 22 bg=#c0c0c0 ink=#404040
 - "Running" 159 745 58 22 bg=#c0c0c0 ink=#202020
 - "Pull request" 16 786 112 22 under the bar
@@ -33,13 +33,18 @@ ticket-facts "" 16 736 358 286 under the bar
 - "Changes" 16 827 112 22 under the bar
 - "Files changed" 140 827 234 22 under the bar label="Files changed"
 - "Milestone" 16 868 112 22 empty
-- "Lanes" 140 868 234 22 empty label="Lanes"
+- "Lanes" 140 868 167 22 empty label="Lanes"
+ticket-change-milestone "Change" 319 868 55 22 empty label="Change Milestone"
 - "Review" 16 909 112 22 empty
 - "Standard, round 2, 1 open" 140 909 234 22 empty
-- "Labels" 16 950 112 22 empty
-- "improve" 140 950 234 22 empty label="improve"
-- "Filed" 16 991 112 22 empty
-- "2 Dec 05:40, by Flywheel" 140 991 234 22 empty
+- "Priority" 16 950 112 22 empty
+- "Normal" 140 950 167 22 empty
+ticket-change-priority "Change" 319 950 55 22 empty label="Change Priority"
+- "Labels" 16 991 112 22 empty
+- "improve" 140 991 167 22 empty label="improve"
+ticket-change-labels "Change" 319 991 55 22 empty label="Change Labels"
+- "Filed" 16 1032 112 22 empty
+- "2 Dec 05:40, by Flywheel" 140 1032 234 22 empty
 home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#604000
 bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#2060a0 label="Home"
 - "Home" 45 813 31 12 bg=#a0a0a0 ink=#2060a0
