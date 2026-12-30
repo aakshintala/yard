@@ -8,8 +8,8 @@ use serde_json::{Map, Value, json};
 
 use super::stop_notice::summary_fault;
 use super::{SettingRow, SplitLimit, Store, StoreError};
-use crate::ports::job_runner::JobKind;
-use crate::types::{JobId, TicketId, Timestamp};
+use crate::values::ids::{JobId, TicketId, Timestamp};
+use crate::values::runner::JobKind;
 
 /// The largest form `yard job end` takes, in bytes.
 pub(crate) const MAX_FORM_BYTES: usize = 16 * 1024;
@@ -362,10 +362,7 @@ pub(crate) fn validate(node: &str, outcome: &str, form_text: &str) -> Result<Val
 /// A `[forms.<name>]` of config as a form: its own fields, each text, and the
 /// fields a `question` or `blocked` end carries. A field that is `required`
 /// is filled with a `done`. Leaks its names: config loads once.
-pub(crate) fn configured_form(
-    name: &str,
-    spec: &crate::conductor::pipeline_load::FormSpec,
-) -> Form {
+pub(crate) fn configured_form(name: &str, spec: &crate::values::pipeline_load::FormSpec) -> Form {
     fn leak(text: &str) -> &'static str {
         Box::leak(text.to_string().into_boxed_str())
     }

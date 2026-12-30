@@ -8,7 +8,6 @@
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 
-use ring::digest::{SHA256, digest};
 use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::config::{BARE_TOKEN_ROLES, Config};
@@ -210,14 +209,7 @@ pub(crate) fn resolve_without_token(peer: u32, own: u32) -> Caller {
     }
 }
 
-/// SHA-256 of a token, as lowercase hex: what the store keeps.
-pub fn hash(token: &str) -> String {
-    digest(&SHA256, token.as_bytes())
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
+pub use crate::local_effects::hash;
 
 /// A new token of `kind`: `yard_<kind>_` and 32 random bytes in base32.
 pub fn generate(kind: Kind) -> Result<String, ring::error::Unspecified> {
@@ -309,11 +301,7 @@ fn host_name(host: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-/// yardd's own effective uid.
-pub fn own_uid() -> u32 {
-    // SAFETY: geteuid takes nothing and cannot fail.
-    unsafe { libc::geteuid() }
-}
+pub use crate::local_effects::own_uid;
 
 /// The effective uid of the process at the other end of `stream`.
 #[cfg(target_os = "linux")]

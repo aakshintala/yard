@@ -27,7 +27,7 @@ use super::posts::row_post;
 use super::reach::RepoDecision;
 use super::shown_at;
 use super::{Post, Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// The first bytes of a decision's text a refusal lists.
 const LISTED_MAX: usize = 200;

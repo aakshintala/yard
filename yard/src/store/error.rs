@@ -4,7 +4,7 @@
 //! with. Re-exported from `store/mod.rs` as `crate::store::StoreError`.
 
 use super::{Post, commitments, lessons};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -86,7 +86,7 @@ pub enum StoreError {
     #[error("finding {finding} is not an open finding of ticket {ticket}")]
     NotOpen {
         ticket: TicketId,
-        finding: crate::types::FindingId,
+        finding: crate::values::ids::FindingId,
     },
     #[error("{reason}")]
     Refused { ticket: TicketId, reason: String },

@@ -12,8 +12,8 @@ use super::trim::{Kind, Line, Reason, Section, Why};
 use super::{LINE_MAX, REPEATS, one_line};
 use crate::store::flakes::TICKET_REOPENED;
 use crate::store::{EventRow, Store, StoreError, TicketState, last_record};
-use crate::types::{TicketId, Timestamp};
 use crate::values::check_report::log_failures;
+use crate::values::ids::{TicketId, Timestamp};
 use crate::values::position_labels::{doing_of, step_of};
 use crate::values::{Event, Facts};
 

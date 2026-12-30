@@ -288,29 +288,7 @@ fn free_gb(path: &Path) -> Option<u64> {
     free_bytes(path).map(|bytes| bytes / 1_000_000_000)
 }
 
-/// Free space on the disk holding `path`, in bytes, as an unprivileged
-/// process can use it. A path not made yet is read at its nearest parent
-/// that exists, the disk it will be made on; any other failure is `None`.
-pub(crate) fn free_bytes(path: &Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let mut probe = path;
-    let stat = loop {
-        let c_path = std::ffi::CString::new(probe.as_os_str().as_bytes()).ok()?;
-        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-        // SAFETY: `c_path` is a NUL-terminated string and `stat` a writable
-        // statvfs the call fills.
-        if unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) } == 0 {
-            break stat;
-        }
-        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::NotFound {
-            return None;
-        }
-        probe = probe
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())?;
-    };
-    Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
-}
+pub(crate) use crate::local_effects::free_bytes;
 
 #[cfg(target_os = "linux")]
 fn memory() -> Option<Memory> {

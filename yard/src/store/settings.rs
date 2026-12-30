@@ -11,9 +11,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{Store, StoreError};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
-pub(crate) use crate::ticket_state::values::ADMIN;
+pub(crate) use crate::values::ticket::ADMIN;
 
 /// Whether a value `by` set is held: admin's, or the owner's from the
 /// console, which a role cannot change and admin and the owner can.

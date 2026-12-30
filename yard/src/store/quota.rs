@@ -5,8 +5,8 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::{Store, StoreError};
-use crate::ports::job_runner::QuotaView;
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
+use crate::values::runner::QuotaView;
 
 /// One provider's reading.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -456,7 +456,7 @@ impl Store {
         let mut merged_clean = 0;
         for (ticket, seq) in &last {
             let mut clean = false;
-            for event in self.events(crate::types::TicketId(*ticket))? {
+            for event in self.events(crate::values::ids::TicketId(*ticket))? {
                 if event.seq <= *seq {
                     continue;
                 }

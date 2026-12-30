@@ -6,8 +6,8 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 use super::{Store, StoreError};
-use crate::ports::rental::{self, Limits};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
+use crate::values::rental::{self, Limits};
 
 /// `{key, machine, max_seconds, hourly_dollars, dollars}`. The key is a job
 /// key, globally unique. Dollars cover the entire possible rental lifetime,

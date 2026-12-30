@@ -254,13 +254,7 @@ fn shown_pace(pace: i64) -> String {
     format!("{}.{:02}", pace / 100, pace % 100)
 }
 
-/// The model id of an entry's name, `<model>[:<effort>]`, effort left out.
-pub(crate) fn model_id(name: &str) -> &str {
-    match name.rsplit_once(':') {
-        Some((id, "low" | "medium" | "high" | "xhigh" | "max")) => id,
-        _ => name,
-    }
-}
+pub(crate) use crate::values::model_name::model_id;
 
 /// Why an entry of a family that wrote the change may not run a review,
 /// behaviour or verify job.

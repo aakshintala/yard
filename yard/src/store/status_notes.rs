@@ -21,7 +21,7 @@ use super::parks::{Park, park_headline};
 use super::posts::{OWNER, Post, PostKind, QuestionBody};
 use super::works::NewWork;
 use super::{Store, StoreError, Subject, SubjectKind};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 use crate::values::text::{cut, when};
 
 mod cost;

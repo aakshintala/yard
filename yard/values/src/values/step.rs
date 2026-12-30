@@ -360,6 +360,31 @@ pub struct ParkReport {
     pub logs: Vec<String>,
 }
 
+/// Pure hint assembly on a passive park report.
+pub trait ParkReportHints {
+    fn with_hints(self, hints: &[crate::values::environment_hint::EnvironmentHint]) -> ParkReport;
+}
+
+impl ParkReportHints for ParkReport {
+    /// Add matching hints in input order, each text once. Match the original
+    /// `seen`, before adding any hint; call once on a newly built report.
+    fn with_hints(
+        mut self,
+        hints: &[crate::values::environment_hint::EnvironmentHint],
+    ) -> ParkReport {
+        let mut added: Vec<&str> = Vec::new();
+        for hint in crate::values::environment_hint::environment_hints(hints, &self.seen) {
+            if !added.contains(&hint) {
+                added.push(hint);
+            }
+        }
+        for hint in added {
+            self.seen = format!("{}\n{hint}", self.seen);
+        }
+        self
+    }
+}
+
 /// What running a step, or a whole pass of the conductor, comes to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {

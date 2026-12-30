@@ -29,7 +29,7 @@ use serde::Serialize;
 mod ticket_ids;
 
 use super::{Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// The rows a search returns unless told otherwise.
 pub(crate) const SEARCH_LIMIT: usize = 50;

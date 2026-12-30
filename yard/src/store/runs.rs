@@ -7,8 +7,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{Held, Store, StoreError, parsed, text};
-use crate::ports::job_runner::{JobKind, JobModel, JobState, Usage};
-use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
+use crate::values::ids::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
+use crate::values::runner::{JobKind, JobModel, JobState, Usage};
 
 /// The log of a job ended because its host registered again without it.
 pub const LOST_ON_REGISTER: &str = "lost: the host lost the job: it restarted";

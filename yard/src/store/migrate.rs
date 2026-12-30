@@ -18,7 +18,7 @@ use super::{
     MIGRATIONS, Store, StoreError, baseline, blocks, commitments, compress_copy,
     pre_migration_copy_time, wal,
 };
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 /// The marker's name, beside the store file. The deploy helper looks for this
 /// exact name and is never updated with `yardd`.
