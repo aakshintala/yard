@@ -35,9 +35,9 @@ pub(crate) mod tick;
 mod unsure;
 mod view;
 
-use view::{cut, posts};
 pub(crate) use view::view;
 pub(super) use view::{at, tick_mark};
+use view::{cut, posts};
 
 pub(super) use post_link::fade;
 pub(crate) use post_link::open_at;
@@ -742,7 +742,12 @@ fn land(
     if let Some(role) = thread.direct_role() {
         mention::direct_read(t, role);
     }
-    t.more.retain(|id| !thread.posts.iter().any(|p| p.id == *id && cut(&p.text).is_none()));
+    t.more.retain(|id| {
+        !thread
+            .posts
+            .iter()
+            .any(|p| p.id == *id && cut(&p.text).is_none())
+    });
     t.read = Read::Ready(Box::new(thread));
     if let Some(post) = first {
         show(t, post);
@@ -760,7 +765,11 @@ fn show(t: &mut Thread, post: u64) {
         t.more.insert(post);
         return;
     };
-    if thread.posts.iter().any(|p| p.id == post && cut(&p.text).is_some()) {
+    if thread
+        .posts
+        .iter()
+        .any(|p| p.id == post && cut(&p.text).is_some())
+    {
         t.more.insert(post);
     }
     if let Some(folded) = standup::apart(thread, post) {
