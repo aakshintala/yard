@@ -66,6 +66,8 @@ mod group_checks;
 mod group_parallel;
 #[path = "end_to_end/hand_verdicts.rs"]
 mod hand_verdicts;
+#[path = "end_to_end/saved_named.rs"]
+mod saved_named;
 use crate::hermetic;
 #[path = "end_to_end/host_checks.rs"]
 mod host_checks;
