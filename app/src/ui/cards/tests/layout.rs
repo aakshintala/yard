@@ -26,6 +26,22 @@ fn picked(rt: &mut Runtime<State>) -> Option<(u64, String)> {
 }
 
 #[test]
+fn a_picked_option_preserves_the_card_border() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, TALL, 10);
+    let [x, y, _, h] = rect(&rt, "option-18-B");
+    let pixel = |rt: &mut Runtime<State>| {
+        let (w, _, rgba) = rt.capture_subtree_pixels("kit-root").unwrap().to_rgba().unwrap();
+        let index = (((y + h / 2.0) * 2.0) as u32 * w + (x * 2.0) as u32) as usize * 4;
+        rgba[index..index + 3].to_vec()
+    };
+    let before = pixel(&mut rt);
+    click(&mut rt, "pick-18-B");
+    let after = pixel(&mut rt);
+    assert_eq!(before, after, "picking the option must not paint over the border");
+}
+
+#[test]
 fn a_second_press_on_an_option_clears_the_pick() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, TALL, 10);
