@@ -1,16 +1,20 @@
 //! Placement tests prevent work moving on reload and a role widening its access.
 use super::*;
 use crate::store::{Activating, NewPost, PostKind, Started};
-use std::path::Path;
 
-fn setup() -> (Store, Config) {
-    let config = Config::parse(
-        &(crate::config::testing::only("yard.db", "flywheel") + "\n[roles.flywheel]\n"),
-        Path::new(""),
-    )
-    .unwrap();
+/// A store whose one role, `flywheel`, runs on the service's host.
+fn setup() -> (Store, RoleMapping) {
     let (mut store, _) = crate::store::testing::store();
-    let mut routing = config.park_routing();
+    let mut routing = crate::store::ParkRouting {
+        role_host: "lane-host".into(),
+        role_hosts: [("flywheel".into(), "lane-host".into())].into(),
+        roles: vec!["flywheel".into()],
+        set_up: vec!["flywheel".into()],
+        starting: vec!["flywheel".into()],
+        unknown_filer: "flywheel".into(),
+        triage: "flywheel".into(),
+        ..Default::default()
+    };
     routing.activating.insert(
         "flywheel".into(),
         Activating {
@@ -22,7 +26,12 @@ fn setup() -> (Store, Config) {
         },
     );
     store.set_routing(routing).unwrap();
-    (store, config)
+    let mapping = RoleMapping {
+        account: None,
+        runner: None,
+        granted: true,
+    };
+    (store, mapping)
 }
 
 fn thread(store: &Store) -> Subject {
@@ -243,35 +252,36 @@ fn only_owner_and_admin_can_set_placement_and_remote_is_never_a_fallback() {
 
 #[test]
 fn a_job_keeps_its_route_until_withdrawn_and_shared_account_stays_local() {
-    let (store, mut config) = setup();
+    let (store, mut mapping) = setup();
     let subject = thread(&store);
     let queued = store
         .start_activation("flywheel", subject, "owner")
         .unwrap();
-    store.bind_role_route(&queued, &config).unwrap();
+    store
+        .bind_role_route(&queued, &mapping, "lane-host")
+        .unwrap();
     let saved = store.role_route(queued.id).unwrap().unwrap();
     assert_eq!(saved.placement.host, "lane-host");
     assert_eq!(saved.account, None);
     assert_eq!(saved.runner, None);
     assert_eq!(saved.key, "t-0-activation-1000-1");
-    store.bind_role_route(&queued, &config).unwrap();
-    config
-        .roles
-        .as_mut()
-        .unwrap()
-        .get_mut("flywheel")
-        .unwrap()
-        .account = Some("different-role-account".into());
+    store
+        .bind_role_route(&queued, &mapping, "lane-host")
+        .unwrap();
+    mapping.account = Some("different-role-account".into());
     assert!(
         store
-            .bind_role_route(&queued, &config)
+            .bind_role_route(&queued, &mapping, "lane-host")
             .unwrap_err()
             .to_string()
             .contains("route changed")
     );
     assert_eq!(store.role_route(queued.id).unwrap(), Some(saved));
-    config.service.host = "elsewhere".into();
-    assert!(store.bind_role_route(&queued, &config).is_err());
+    assert!(
+        store
+            .bind_role_route(&queued, &mapping, "elsewhere")
+            .is_err()
+    );
     // Binding a route before launch must not prevent the normal withdrawal
     // of queued work when a live session takes over the thread.
     store.attach_topic(subject.id.unwrap(), "flywheel").unwrap();
@@ -365,12 +375,12 @@ fn failure_alerts_use_the_execution_host_and_startability_uses_the_default_host(
 #[test]
 fn stale_generation_keeps_history_without_settling_or_retrying_the_subject() {
     use crate::store::{ActivationState, EndReason, Ended, Exit};
-    let (store, config) = setup();
+    let (store, mapping) = setup();
     let subject = thread(&store);
     let old = store
         .start_activation("flywheel", subject, "owner")
         .unwrap();
-    store.bind_role_route(&old, &config).unwrap();
+    store.bind_role_route(&old, &mapping, "lane-host").unwrap();
     store
         .mark_running(
             old.id,
@@ -508,36 +518,4 @@ fn a_broken_host_holds_only_its_queued_work_and_keeps_its_own_streak() {
     store.resume_activations().unwrap();
     assert!(!store.activations_held_on("remote").unwrap());
     assert!(!store.activations_held_on("lane-host").unwrap());
-}
-
-#[test]
-fn config_accepts_local_defaults_and_refuses_unknown_or_remote_hosts() {
-    let base = crate::config::testing::only("yard.db", "flywheel");
-    for host in [None, Some("lane-host")] {
-        let key = host
-            .map(|host| format!("host = {host:?}\n"))
-            .unwrap_or_default();
-        Config::parse(&format!("{base}\n[roles.flywheel]\n{key}"), Path::new("")).unwrap();
-    }
-    let unknown = Config::parse(
-        &format!("{base}\n[roles.flywheel]\nhost = \"unknown\"\n"),
-        Path::new(""),
-    )
-    .unwrap_err();
-    assert!(unknown.to_string().contains("names no configured host"));
-    let remote = base.replace(
-        "[hosts.lane-host]",
-        "[hosts.remote]\nlanes = 0\nbuilds = 0\n\n[hosts.lane-host]",
-    );
-    let refused = Config::parse(
-        &format!("{remote}\n[roles.flywheel]\nhost = \"remote\"\n"),
-        Path::new(""),
-    )
-    .unwrap_err();
-    assert!(
-        refused
-            .to_string()
-            .contains("remote placement is not enabled"),
-        "{refused}"
-    );
 }

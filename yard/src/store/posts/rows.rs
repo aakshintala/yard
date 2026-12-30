@@ -522,6 +522,9 @@ impl Store {
     /// routing, with those of its thread's subscribers, as they are now,
     /// that the post concerns ([`Store::post_concerns`]).
     pub(crate) fn post_activations(&self, post: &Post) -> Result<Vec<PostActivation>, StoreError> {
+        if self.outside_silent(post)? {
+            return Ok(Vec::new());
+        }
         let thread = match post.topic {
             Some(root) => Some(root),
             None => self.is_root(post)?.then_some(post.id),
@@ -712,6 +715,11 @@ impl Store {
     /// as a body does; the text form is derived from what is stored.
     pub(crate) fn put_card(&self, post: Post, file: &str) -> Result<Post, StoreError> {
         let refuse = |why: String| Err(StoreError::Board(format!("--card: {why}")));
+        if super::super::outside::outside_question(&post.body) {
+            return refuse(
+                "an outside draft has immutable Post it / Don't post options, not a card".into(),
+            );
+        }
         let by_lane = self
             .caller
             .as_deref()

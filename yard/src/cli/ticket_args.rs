@@ -562,7 +562,7 @@ pub struct SearchArgs {
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
-#[command(group(clap::ArgGroup::new("text").required(true).multiple(true).args(["title", "body_file", "work", "labels", "summary", "visible"])))]
+#[command(group(clap::ArgGroup::new("text").required(true).multiple(true).args(["title", "body_file", "labels", "summary", "visible"])))]
 pub struct EditArgs {
     #[arg(value_parser = parse_ticket)]
     pub(crate) ticket: TicketId,
@@ -592,11 +592,6 @@ pub struct EditArgs {
     /// started with; the next job reads the new text.
     #[arg(long)]
     pub(crate) running: bool,
-    /// Put the ticket in this piece of work, by slug (console-api.md,
-    /// Amendment 13). Alone, it changes no text and needs no --at.
-    #[arg(long)]
-    #[serde(default)]
-    pub(crate) work: Option<String>,
     /// A label to add, free text such as `area:console`. Repeat for
     /// each. Alone, it changes no text and needs no --at.
     #[arg(long = "label")]
@@ -765,11 +760,6 @@ pub struct NewArgs {
     #[arg(long)]
     #[serde(default)]
     pub(crate) diagnose_first: bool,
-    /// The piece of work the ticket belongs to, by slug (console-api.md,
-    /// Amendment 13). An unknown slug is refused and nothing is filed.
-    #[arg(long)]
-    #[serde(default)]
-    pub(crate) work: Option<String>,
     /// A label to give it, free text such as `area:console`. Repeat for
     /// each.
     #[arg(long = "label")]

@@ -1298,3 +1298,28 @@ fn activation_show_prints_a_sweep_batchs_member_count_and_cost() {
         shown.text
     );
 }
+
+#[test]
+fn activation_resume_command_clears_the_streak_and_hold() {
+    let (store, _) = crate::store::testing::store();
+    let config = crate::config::Config::parse(
+        &crate::config::testing::full("yard.db"),
+        std::path::Path::new(""),
+    )
+    .unwrap();
+    let command = crate::cli::Command::Activation {
+        command: crate::cli::ActivationCommand::Resume,
+    };
+    crate::store::testing::activation_failed_to_start(&store);
+    crate::store::testing::activation_failed_to_start(&store);
+    let output = crate::cli::execute_store(&command, &store, &config, &mut "".as_bytes()).unwrap();
+    assert_eq!(output.value, serde_json::json!({"resumed": true}));
+    assert_eq!(output.text, "Activations resumed");
+    crate::store::testing::activation_failed_to_start(&store);
+    assert!(!store.activations_held().unwrap());
+    crate::store::testing::activation_failed_to_start(&store);
+    crate::store::testing::activation_failed_to_start(&store);
+    assert!(store.activations_held().unwrap());
+    crate::cli::execute_store(&command, &store, &config, &mut "".as_bytes()).unwrap();
+    assert!(!store.activations_held().unwrap());
+}
