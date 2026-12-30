@@ -1,0 +1,35 @@
+back "" 16 2 44 44 bg=#c0c0c0 ink=#202020 label="Back"
+- "t-38" 68 18 254 12 bg=#c0c0c0 ink=#404040
+ticket-put-shelf "" 330 2 44 44 bg=#c0c0c0 ink=#202020 label="Put on shelf"
+- "Ready list skips tickets whose claim lease expired" 16 48 358 58 bg=#e0e0e0 ink=#202020
+ticket-block "" 16 118 358 126 bg=#e0e0e0 ink=#202020
+ticket-tabs "" 16 244 358 48 bg=#e0e0e0 ink=#e0e0e0 label="Ticket"
+ticket-tab-overview "" 16 252 70 32 bg=#e0e0e0 ink=#e0e0e0 label="Overview"
+ticket-tab-activity "" 90 252 72 32 bg=#e0e0e0 ink=#e0e0e0 label="Activity 3"
+ticket-tab-decisions "" 166 252 81 32 bg=#e0e0e0 ink=#e0e0e0 label="Decisions 1"
+ticket-tab-runs "" 251 252 46 32 bg=#e0e0e0 ink=#e0e0e0 label="Runs"
+ticket-main "" 0 292 390 486 bg=#e0e0e0 ink=#e0e0e0
+ticket-builder "" 16 445 358 32 bg=#e0e0e0 ink=#e0e0e0 label="For the builder"
+ticket-facts "" 16 536 358 286 under the bar
+ticket-change-milestone "Change" 319 668 55 22 bg=#e0e0e0 ink=#e0e0e0 label="Change Milestone"
+ticket-change-priority "Change" 319 709 55 22 bg=#e0e0e0 ink=#e0e0e0 label="Change Priority"
+ticket-change-labels "Change" 319 750 55 22 bg=#e0e0e0 ink=#e0e0e0 label="Change Labels"
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Home"
+bar-recent "" 106 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#e0e0e0 ink=#e0e0e0
+bar-recent-count "" 161 785 16 16 bg=#e0e0e0 ink=#e0e0e0
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#202020 label="Tickets"
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#202020 label="Search"
+- "Hold" 16 84 358 18 bg=#e0e0e0 ink=#202020
+ticket-action-date "" 16 114 358 20 bg=#e0e0e0 ink=#202020 label="Don't start until a date"
+- "Don't start until a date" 40 114 136 20 bg=#e0e0e0 ink=#202020
+ticket-action-merge "" 16 146 358 37 bg=#e0e0e0 ink=#202020 label="Don't merge"
+- "Don't merge" 40 146 308 20 bg=#e0e0e0 ink=#202020
+- "It's built and reviewed, then waits until you remove the hold" 40 172 308 11 bg=#e0e0e0 ink=#606060
+- "Date (YYYY-MM-DD)" 16 191 358 12 bg=#e0e0e0 ink=#606060
+ticket-action-input "" 16 211 358 28 bg=#e0e0e0 ink=#c0c0c0
+ticket-action-cancel "" 246 808 67 24 bg=#e0e0e0 ink=#202020 label="Cancel"
+- "Cancel" 258 810 43 20 bg=#e0e0e0 ink=#202020
+ticket-action-save "" 321 808 53 24 bg=#e0e0e0 ink=#a0a0a0 label="Hold"
+- "Hold" 333 810 29 20 bg=#e0e0e0 ink=#a0a0a0
