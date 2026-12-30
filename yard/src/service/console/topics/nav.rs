@@ -120,7 +120,7 @@ pub(crate) fn nav(
             let last_at = store.work_last(work.id)?;
             Ok(json!({
                 "slug": work.slug, "name": work.name,
-                "kind": if work.keeper.is_some() { "stream" } else { "work" },
+                "kind": "work",
                 "scope": work.scope, "keeper": work.keeper,
                 "open": counts.open, "needs_you": counts.owed, "waiting": counts.waiting,
                 "unread": if work.hidden { 0 } else { counts.unread }, "hidden": work.hidden,
