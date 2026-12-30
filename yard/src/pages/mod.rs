@@ -42,12 +42,20 @@ pub struct QueryColumn {
     pub column: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Trend {
+    Values(Vec<f64>),
+    Query(QueryColumn),
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stat {
     pub label: String,
     pub value: Figure,
     pub hint: Option<String>,
     pub format: Option<Format>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trend: Option<Trend>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -74,6 +82,13 @@ pub struct BarFrom {
     pub name: String,
     pub value: String,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum BarSource {
+    Single(BarFrom),
+    Stacked(LineFrom),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LineFrom {
@@ -182,7 +197,9 @@ pub enum Part {
         label: Option<String>,
         horizontal: Option<bool>,
         bars: Option<Vec<Bar>>,
-        from: Option<BarFrom>,
+        labels: Option<Vec<String>>,
+        series: Option<Vec<Series>>,
+        from: Option<BarSource>,
         format: Option<Format>,
     },
     LineChart {
@@ -462,6 +479,18 @@ fn validate_parts(
                 }
                 size(items.len(), 1, 8, &format!("{p}.items"), out);
                 for (j, item) in items.iter().enumerate() {
+                    match &item.trend {
+                        Some(Trend::Values(values)) => {
+                            size(values.len(), 0, 64, &format!("{p}.items[{j}].trend"), out)
+                        }
+                        Some(Trend::Query(q)) => query(
+                            &q.query,
+                            &format!("{p}.items[{j}].trend.query"),
+                            queries,
+                            out,
+                        ),
+                        None => (),
+                    }
                     if let Figure::Query(q) = &item.value {
                         query(
                             &q.query,
@@ -472,13 +501,50 @@ fn validate_parts(
                     }
                 }
             }
-            Part::BarChart { bars, from, .. } => {
-                source(bars.is_some(), from.is_some(), &p, out);
+            Part::BarChart {
+                bars,
+                labels,
+                series,
+                from,
+                ..
+            } => {
+                let stacked = labels.is_some() || series.is_some();
+                source(bars.is_some() || stacked, from.is_some(), &p, out);
+                if bars.is_some() && stacked {
+                    out.push(refusal(&p, "provide bars or labels and series, not both"));
+                }
                 if let Some(bars) = bars {
                     size(bars.len(), 1, 64, &format!("{p}.bars"), out);
                 }
+                if stacked && (labels.is_none() || series.is_none()) {
+                    out.push(refusal(&p, "labels and series are required together"));
+                }
+                if let Some(labels) = labels {
+                    size(labels.len(), 0, 64, &format!("{p}.labels"), out);
+                }
+                if let Some(series) = series {
+                    size(series.len(), 1, 8, &format!("{p}.series"), out);
+                    for (j, s) in series.iter().enumerate() {
+                        let at = format!("{p}.series[{j}].values");
+                        size(s.values.len(), 0, 64, &at, out);
+                        if labels.as_ref().is_some_and(|l| l.len() != s.values.len()) {
+                            out.push(refusal(&at, "values must match labels"));
+                        }
+                        if s.values.iter().any(|v| *v < 0.0) {
+                            out.push(refusal(&at, "stacked values must be nonnegative"));
+                        }
+                    }
+                }
                 if let Some(f) = from {
-                    query(&f.query, &format!("{p}.from.query"), queries, out);
+                    match f {
+                        BarSource::Single(f) => {
+                            query(&f.query, &format!("{p}.from.query"), queries, out)
+                        }
+                        BarSource::Stacked(f) => {
+                            query(&f.query, &format!("{p}.from.query"), queries, out);
+                            size(f.series.len(), 1, 8, &format!("{p}.from.series"), out);
+                        }
+                    }
                 }
             }
             Part::LineChart {
@@ -764,6 +830,83 @@ mod tests {
         assert!(!one_select("SELECT 1 -- '\n; SELECT 2 -- '"));
         assert!(one_select("SELECT 1; /* '; SELECT 2 */ -- done"));
         assert!(!one_select("SELECT 1 /* ' */; SELECT 2"));
+    }
+    #[test]
+    fn stacked_bars_check_forms_and_limits() {
+        let page = |part: serde_json::Value| {
+            serde_json::json!({"v":1,"title":"x","queries":{"q":"SELECT 1"},"parts":[part]})
+                .to_string()
+        };
+        let good = serde_json::json!({"type":"bar_chart","id":"b","labels":["Mon","Tue"],"series":[{"name":"A","values":[1,2]}]});
+        let parsed = parse(page(good.clone()).as_bytes()).unwrap();
+        assert!(plain_text(&parsed).unwrap().contains("A: 1 | 2"));
+        let query = serde_json::json!({"type":"bar_chart","id":"b","from":{"query":"q","label":"day","series":[{"name":"A","column":"a"}]}});
+        assert!(
+            plain_text(&parse(page(query.clone()).as_bytes()).unwrap())
+                .unwrap()
+                .contains("Filled by query: q")
+        );
+        let mut cases = Vec::new();
+        let mut x = good.clone();
+        x["bars"] = serde_json::json!([{ "name":"a", "value":1 }]);
+        cases.push(x);
+        let mut x = good.clone();
+        x["from"] = query["from"].clone();
+        cases.push(x);
+        let mut x = good.clone();
+        x.as_object_mut().unwrap().remove("labels");
+        cases.push(x);
+        let mut x = good.clone();
+        x["series"][0]["values"] = serde_json::json!([1]);
+        cases.push(x);
+        let mut x = good.clone();
+        x["series"][0]["values"] = serde_json::json!([1, -1]);
+        cases.push(x);
+        let mut boundary = good.clone();
+        boundary["labels"] = serde_json::json!(vec!["d"; 64]);
+        boundary["series"][0]["values"] = serde_json::json!(vec![1; 64]);
+        assert!(parse(page(boundary.clone()).as_bytes()).is_ok());
+        let mut too_many_labels = boundary.clone();
+        too_many_labels["labels"] = serde_json::json!(vec!["d"; 65]);
+        too_many_labels["series"][0]["values"] = serde_json::json!(vec![1; 65]);
+        let errors = parse(page(too_many_labels).as_bytes()).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.path == "parts[0].labels" && e.reason.contains("64 items")),
+            "{errors:?}"
+        );
+        let mut too_many_values = boundary;
+        too_many_values["series"][0]["values"] = serde_json::json!(vec![1; 65]);
+        let errors = parse(page(too_many_values).as_bytes()).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.path == "parts[0].series[0].values" && e.reason.contains("64 items")),
+            "{errors:?}"
+        );
+        let mut many_series = query.clone();
+        many_series["from"]["series"] =
+            serde_json::json!(vec![serde_json::json!({"name":"A","column":"a"}); 8]);
+        assert!(parse(page(many_series.clone()).as_bytes()).is_ok());
+        many_series["from"]["series"] =
+            serde_json::json!(vec![serde_json::json!({"name":"A","column":"a"}); 9]);
+        let errors = parse(page(many_series).as_bytes()).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.path == "parts[0].from.series" && e.reason.contains("8 items")),
+            "{errors:?}"
+        );
+        let mut x = good.clone();
+        x["series"] = serde_json::json!(vec![serde_json::json!({"name":"a","values":[1,2]}); 9]);
+        cases.push(x);
+        let mut x = query.clone();
+        x["from"]["series"] = serde_json::json!([]);
+        cases.push(x);
+        for bad in cases {
+            assert!(parse(page(bad.clone()).as_bytes()).is_err(), "{bad}");
+        }
     }
     #[test]
     fn limits_and_unknown_properties() {

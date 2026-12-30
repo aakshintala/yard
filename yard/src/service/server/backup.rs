@@ -33,18 +33,26 @@ pub(super) fn now(
         lines.push("nothing was pushed: no [service] backup_push destination is set".to_string());
     }
     for push in &pushes {
+        let kind = if push.hourly { " (hourly)" } else { "" };
         lines.push(match &push.error {
-            None => format!("{}: pushed", push.destination),
+            None => format!("{}{kind}: pushed", push.destination),
             // A tool's error runs over several lines; a destination has one.
             Some(error) => {
                 let why: Vec<_> = error.lines().map(str::trim).collect();
-                format!("{}: failed: {}", push.destination, why.join(" ").trim())
+                format!(
+                    "{}{kind}: failed: {}",
+                    push.destination,
+                    why.join(" ").trim()
+                )
             }
         });
     }
     let rows: Vec<_> = pushes
         .iter()
-        .map(|push| json!({"destination": push.destination, "ok": push.ok, "error": push.error}))
+        .map(|push| {
+            json!({"destination": push.destination, "hourly": push.hourly,
+                "ok": push.ok, "error": push.error})
+        })
         .collect();
     Ok(Output {
         value: json!({"backup": name, "pushes": rows}),

@@ -35,6 +35,7 @@ pub(crate) mod tick;
 mod unsure;
 mod view;
 
+pub(in crate::ui) use view::conversation;
 pub(crate) use view::view;
 pub(super) use view::{at, tick_mark};
 use view::{cut, posts};
@@ -267,7 +268,7 @@ pub(super) fn keep_notes(st: &mut State, id: u64) {
 /// had none (Loading, or Failed) would else keep none, and its `@` list would be empty (t-1155).
 /// A nav that names no role, configured or retired, does not replace one that names some.
 pub(in crate::ui) fn nav_landed(st: &mut State, origin: &str, nav: &Nav) {
-    for (_, s) in st.screens.iter_mut() {
+    for (_, s) in st.conversation_screens_mut() {
         if let Screen::Thread(t) = s
             && t.origin == origin
             && (nav.names_a_role() || roles(t.nav.as_ref()).is_empty())
@@ -279,22 +280,23 @@ pub(in crate::ui) fn nav_landed(st: &mut State, origin: &str, nav: &Nav) {
 
 /// The thread's open screen, wherever it is in the stack: not one sliding out of it.
 pub(super) fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
-    let open = st.nav.entries().to_vec();
-    st.screens
-        .iter_mut()
+    let host = st
+        .nav
+        .entries()
+        .iter()
         .rev()
-        .filter(|(i, _)| open.contains(i))
-        .find_map(|(_, s)| match s {
-            Screen::Thread(t) if t.id == id => Some(t),
-            _ => None,
-        })
+        .copied()
+        .find(|host| matches!(st.conversation_at(*host), Screen::Thread(t) if t.id == id))?;
+    st.conversation_screens_mut().find_map(|(i, s)| match s {
+        Screen::Thread(t) if *i == host && t.id == id => Some(t),
+        _ => None,
+    })
 }
 
 /// [`find`] for the screen `uid` only.
 pub(super) fn find_uid(st: &mut State, id: u64, uid: u64) -> Option<&mut Thread> {
     let open = st.nav.entries().to_vec();
-    st.screens
-        .iter_mut()
+    st.conversation_screens_mut()
         .filter(|(i, _)| open.contains(i))
         .find_map(|(_, s)| match s {
             Screen::Thread(t) if t.id == id && t.uid == uid => Some(t),
@@ -338,14 +340,14 @@ fn open_with(
 ) {
     // A role's sheet opened from the thread stands in its place: whatever opens takes that place.
     super::places::drop_sheet(st);
-    if let Screen::Thread(t) = st.top()
+    if let Screen::Thread(t) = st.conversation_top()
         && t.id == id
         && (find.is_some() || goto.is_some())
     {
         let uid = t.uid();
         super::places::drop_behind(st, uid);
     }
-    if let Screen::Thread(t) = st.top_mut()
+    if let Screen::Thread(t) = st.conversation_top_mut()
         && t.id == id
     {
         if find.is_some() || goto.is_some() {
@@ -355,6 +357,20 @@ fn open_with(
         }
         return;
     }
+    let thread = build(st, origin, id, title, find, goto);
+    super::open_thread(st, Screen::Thread(thread));
+    refresh(st, id);
+}
+
+/// Restore conversation state without opening a screen; another host can own it too.
+pub(in crate::ui) fn build(
+    st: &mut State,
+    origin: String,
+    id: u64,
+    title: String,
+    find: Option<Find>,
+    goto: Option<u64>,
+) -> Thread {
     let nav = home::nav(st).cloned();
     let key = draft_key(&origin, id);
     let kept = crate::prefs::get::<String>(&st.prefs, &key).unwrap_or_default();
@@ -429,22 +445,21 @@ fn open_with(
         edit_next: None,
     };
     edit::restore(st, &mut thread);
-    super::open_thread(st, Screen::Thread(thread));
-    refresh(st, id);
+    thread
 }
 
 /// Command-R (D-307-1, point 5): the reply box quotes the thread's last post, and takes focus.
 /// The root is no post to answer (console-api.md, The root), so a thread of one post is answered
 /// whole. A post selected by the owner is not offered yet: the app has no selection.
 pub(super) fn quote_last(st: &mut State, tx: &mut Tx) {
-    let Screen::Thread(t) = st.top() else {
+    let Screen::Thread(t) = st.conversation_top() else {
         return;
     };
     let id = t.id;
     if edit::blocked(st, id, tx) {
         return focus_reply(st, tx);
     }
-    let Screen::Thread(t) = st.top_mut() else {
+    let Screen::Thread(t) = st.conversation_top_mut() else {
         return;
     };
     if let Read::Ready(thread) = &t.read {
@@ -462,7 +477,7 @@ pub(super) fn quote_last(st: &mut State, tx: &mut Tx) {
 /// Puts the cursor in the open thread's reply box. On iPhone the box is a line standing for the
 /// field until it is the focused one, so the card is asked for first (`phone_box`).
 pub(super) fn focus_reply(st: &mut State, tx: &mut Tx) {
-    if let (true, Screen::Thread(t)) = (st.device.phone, st.top()) {
+    if let (true, Screen::Thread(t)) = (st.device.phone, st.conversation_top()) {
         st.boxed = Some(Target::Reply(t.id));
     }
     // Under 900 points Rune's stack drops a focus asked for as a page opens: name the box too.
@@ -504,7 +519,7 @@ pub(super) fn add_quote(st: &mut State, id: u64, post: u64, quote: &str) {
 pub(super) fn pulled(st: &mut State) -> bool {
     let open = st.nav.entries().to_vec();
     let id = open.iter().rev().find_map(|id| {
-        st.screens.iter().find_map(|(screen_id, s)| {
+        st.conversation_screens().find_map(|(screen_id, s)| {
             (*screen_id == *id)
                 .then_some(match s {
                     Screen::Thread(t) => Some(t.id),
@@ -699,7 +714,8 @@ pub(super) fn edit_when_read(st: &mut State, id: u64, post: u64, tx: &mut Tx) {
 /// Begins the edit chosen on a channel entry or a Direct message, once its thread is read and
 /// still on top.
 fn edit_chosen(st: &mut State, id: u64, tx: &mut Tx) {
-    if !matches!(st.top(), Screen::Thread(t) if t.id == id && matches!(t.read, Read::Ready(_))) {
+    if !matches!(st.conversation_top(), Screen::Thread(t) if t.id == id && matches!(t.read, Read::Ready(_)))
+    {
         return;
     }
     if let Some(post) = find(st, id).and_then(|t| t.edit_next.take()) {
@@ -814,7 +830,7 @@ fn title_hit(t: &Thread) -> bool {
 /// Reads the thread on top again every [`EVERY`] seconds, unless its last read has not landed. A
 /// thread another screen covers is not read (console-api.md, Refresh).
 pub(super) fn tick(st: &mut State) -> bool {
-    let id = match st.top() {
+    let id = match st.conversation_top() {
         Screen::Thread(t) if !t.reading => t.id,
         _ => return false,
     };
@@ -825,7 +841,7 @@ pub(super) fn tick(st: &mut State) -> bool {
 /// The thread on top was kept for a place gone back to, or carried to one: it reads at once,
 /// with a read out or not, and its schedule starts from now (console-api.md, Refresh).
 pub(super) fn reread(st: &mut State) {
-    let Screen::Thread(t) = st.top_mut() else {
+    let Screen::Thread(t) = st.conversation_top_mut() else {
         return;
     };
     t.covered = false;
@@ -839,14 +855,14 @@ pub(super) fn reread(st: &mut State) {
 /// a read started.
 pub(super) fn uncover(st: &mut State) -> bool {
     let top = *st.nav.top();
-    for (i, screen) in st.screens.iter_mut() {
+    for (i, screen) in st.conversation_screens_mut() {
         if let Screen::Thread(t) = screen
             && *i != top
         {
             t.covered = true;
         }
     }
-    let id = match st.top_mut() {
+    let id = match st.conversation_top_mut() {
         Screen::Thread(t) if t.covered => {
             if t.reading {
                 // A read out may predate the cover: stay covered, so the next frame after it
@@ -886,7 +902,7 @@ fn drawn(t: &Thread) -> u64 {
 /// stand-up's head is above its window, so there every older post shows, under the head, and the
 /// head is what keeps its place.
 pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
-    let Screen::Thread(t) = st.top_mut() else {
+    let Screen::Thread(t) = st.conversation_top_mut() else {
         return false;
     };
     let Read::Ready(thread) = &t.read else {
@@ -1008,15 +1024,23 @@ pub(super) fn sendable(nav: Option<&Nav>, edit: &TextEdit) -> String {
 
 /// The draft of thread `id`, or a spare one when the thread has closed under an edit.
 pub(super) fn draft(st: &mut State, id: u64) -> &mut TextEdit {
+    let host = st
+        .nav
+        .entries()
+        .iter()
+        .rev()
+        .copied()
+        .find(|host| matches!(st.conversation_at(*host), Screen::Thread(t) if t.id == id));
     let State {
         screens,
+        hosted_conversations,
         spare,
-        nav,
         ..
     } = st;
-    screens
+    hosted_conversations
         .iter_mut()
-        .filter(|(i, _)| nav.entries().contains(i))
+        .chain(screens.iter_mut())
+        .filter(|(i, _)| host == Some(*i))
         .find_map(|(_, s)| match s {
             Screen::Thread(t) if t.id == id => Some(&mut t.draft),
             _ => None,

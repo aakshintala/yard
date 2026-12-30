@@ -250,6 +250,11 @@ impl Conductor<'_> {
         host_check: Option<&str>,
     ) -> Result<Option<Box<Running>>, Halt> {
         let now = member.is_some() || (step == Step::Merge && spec.kind == JobKind::Check);
+        if let Some(others) = self.others
+            && others.yields(spec.ticket)?
+        {
+            return Err(Halt::Wait(step, Wait::Moving));
+        }
         let turn = self.continue_slot_wait(step, spec, now)?;
         let kind = spec.kind;
         let node = member.filter(|_| matches!(kind, JobKind::Review | JobKind::Behaviour));
@@ -328,11 +333,21 @@ impl Conductor<'_> {
                 // read, and no other starts, a retry included.
                 let blockable = step != Step::AfterMerge;
                 let held = self.held(spec.ticket);
-                let reserved = match read {
-                    Some(read) => self
-                        .store
-                        .reserve_review_job(held, run, kind, node, read, blockable),
-                    None => self.store.reserve_job(held, run, kind, blockable).map(Some),
+                // Asked again here, with no note made until the job is
+                // reserved: one made since the ask above would be missed.
+                let reserved = {
+                    let _noting = self.others.and_then(|others| others.hold_notes());
+                    if let Some(others) = self.others
+                        && others.yields(spec.ticket)?
+                    {
+                        return Err(Halt::Wait(step, Wait::Moving));
+                    }
+                    match read {
+                        Some(read) => self
+                            .store
+                            .reserve_review_job(held, run, kind, node, read, blockable),
+                        None => self.store.reserve_job(held, run, kind, blockable).map(Some),
+                    }
                 };
                 let reserved = match reserved {
                     Err(StoreError::Blocked { by, .. }) => {
@@ -904,7 +919,7 @@ impl Conductor<'_> {
     }
 
     /// Whether the failed `job` hit its provider's limit: its output matches
-    /// one of `[quota] limit_patterns` or its provider's. When it did, the
+    /// a configured pattern or the observed Cursor out-of-usage message. When it did, the
     /// provider is marked `depleted` until the reset the message gives, or
     /// `[quota] backoff_minutes` from now when it gives none or one already
     /// past (`docs/design/models.md`, section 2). A job that ran on no
@@ -928,6 +943,7 @@ impl Conductor<'_> {
         // written is no output; one that cannot be read is an error, not a
         // job that hit no limit.
         let mut reset = None;
+        let mut cursor_limit = false;
         for path in std::iter::once(&result.log).chain(&result.errors) {
             let bytes = match std::fs::read(path) {
                 Ok(bytes) => bytes,
@@ -937,12 +953,14 @@ impl Conductor<'_> {
                     return Err(ConductorError::JobOutput { path, source }.into());
                 }
             };
-            reset = quota.limit(&provider, &String::from_utf8_lossy(&bytes));
+            let output = String::from_utf8_lossy(&bytes);
+            reset = quota.limit(&provider, &output);
             if reset.is_some() {
                 break;
             }
+            cursor_limit |= output.contains("Increase limits for faster responses: You're out of usage. Switch to Auto, or increase your limit to continue.");
         }
-        let Some(reset) = reset else {
+        let Some(reset) = reset.or(cursor_limit.then_some(None)) else {
             return Ok(false);
         };
         let now = self.store.now();

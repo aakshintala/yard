@@ -110,6 +110,20 @@ fn fill_parts(parts: &mut [Value], results: &Results) -> Result<(), String> {
                         })()?;
                         item["value"] = result;
                     }
+                    if item["trend"].is_object() {
+                        let source = &item["trend"];
+                        let rows = rows(results, field(source, "query")?)?;
+                        let column = col(rows, field(source, "column")?)?;
+                        if rows.rows.len() > 64 {
+                            return Err("trend exceeds 64 points".into());
+                        }
+                        let values = rows
+                            .rows
+                            .iter()
+                            .map(|row| number(&row[column]))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        item["trend"] = json!(values);
+                    }
                     Ok(item)
                 })
                 .collect::<Result<Vec<_>, String>>();
@@ -146,7 +160,7 @@ fn fill_source(
     let rows = rows(results, field(source, "query")?)?;
     let mut out = serde_json::Map::new();
     match kind {
-        "bar_chart" => {
+        "bar_chart" if source.get("name").and_then(Value::as_str).is_some() => {
             if rows.rows.len() > 64 {
                 return Err("chart exceeds 64 points".into());
             }
@@ -159,7 +173,7 @@ fn fill_source(
                 .collect::<Result<Vec<_>, String>>()?;
             out.insert("bars".into(), json!(bars));
         }
-        "line_chart" => {
+        "line_chart" | "bar_chart" => {
             if rows.rows.len() > 64 {
                 return Err("chart exceeds 64 points".into());
             }
@@ -178,7 +192,13 @@ fn fill_source(
                     let values = rows
                         .rows
                         .iter()
-                        .map(|r| number(&r[c]))
+                        .map(|r| {
+                            let value = number(&r[c])?;
+                            if kind == "bar_chart" && value.as_f64().is_some_and(|v| v < 0.0) {
+                                return Err(String::from("stacked values must be nonnegative"));
+                            }
+                            Ok(value)
+                        })
                         .collect::<Result<Vec<_>, _>>()?;
                     Ok(json!({"name":field(s,"name")?,"values":values}))
                 })

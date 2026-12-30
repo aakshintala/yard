@@ -76,7 +76,7 @@ pub(super) fn catch_up(
 pub(in crate::ui) fn gate(st: &mut State) {
     let on = super::unread::drawn(st) && !st.hidden;
     let top = find(st).map(|c| Arc::clone(&c.shown));
-    for (_, screen) in &st.screens {
+    for (_, screen) in st.conversation_screens() {
         if let super::super::Screen::Channel(c) = screen {
             let is_top = top.as_ref().is_some_and(|t| Arc::ptr_eq(t, &c.shown));
             c.shown.store(on && is_top, Ordering::Relaxed);

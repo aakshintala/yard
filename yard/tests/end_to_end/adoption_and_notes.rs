@@ -150,7 +150,7 @@ fn a_build_job_that_ended_with_no_done_event_is_taken_and_not_run_again() {
     assert_eq!(built.payload["commit"], "B");
 }
 
-struct QuestionsLeaveWork<'a>(&'a World);
+struct QuestionsLeaveWork<'a>(&'a World, Option<&'a str>);
 
 impl JobRunner for QuestionsLeaveWork<'_> {
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
@@ -178,6 +178,12 @@ impl JobRunner for QuestionsLeaveWork<'_> {
         let index: usize = job.0.strip_prefix("job-").unwrap().parse().unwrap();
         if started[index - 1].kind == JobKind::Questions {
             self.0.git.set_head(sha("questions-work"));
+            if let Some(edit) = self.1 {
+                self.0
+                    .store
+                    .append_event(started[index - 1].ticket, edit, &serde_json::json!({}))
+                    .unwrap();
+            }
         }
         self.0.jobs.result(job)
     }
@@ -185,17 +191,19 @@ impl JobRunner for QuestionsLeaveWork<'_> {
 
 #[test]
 fn questions_work_committed_before_an_empty_build_counts() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    world.git.track_changes();
-    let runner = QuestionsLeaveWork(&world);
-    let report = world.conductor_over("lane-a", &runner).run(ticket).unwrap();
+    for edit in [None, Some("ticket.edited"), Some("ticket.body_changed")] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        world.git.track_changes();
+        let runner = QuestionsLeaveWork(&world, edit);
+        let report = world.conductor_over("lane-a", &runner).run(ticket).unwrap();
 
-    assert!(
-        !matches!(report.outcome, Outcome::Park(ref park) if park.reason == ParkReason::NothingBuilt),
-        "{report:?}"
-    );
-    assert!(world.record(ticket).contains(&"build.done".to_string()));
+        assert!(
+            !matches!(report.outcome, Outcome::Park(ref park) if park.reason == ParkReason::NothingBuilt),
+            "{edit:?}: {report:?}"
+        );
+        assert!(world.record(ticket).contains(&"build.done".to_string()));
+    }
 }
 
 #[test]
