@@ -392,9 +392,11 @@ fn a_parked_ticket_has_unpark_and_answer_and_move_to_a_role_in_more() {
     crate::ui::icons::assert_glyph(&rt, "ticket-more", "More");
     click(&mut rt, "ticket-more");
     assert!(has(&rt, "ticket-move"));
-    // A ticket in flight has no buttons.
-    let rt = opened(&fake, PHONE, "t-44");
-    assert!(!has(&rt, "ticket-unpark") && !has(&rt, "ticket-answer") && !has(&rt, "ticket-more"));
+    // A ticket in flight has no park actions, but still offers title/text editing.
+    let mut rt = opened(&fake, PHONE, "t-44");
+    assert!(!has(&rt, "ticket-unpark") && !has(&rt, "ticket-answer") && has(&rt, "ticket-more"));
+    click(&mut rt, "ticket-more");
+    assert!(has(&rt, "ticket-edit") && !has(&rt, "ticket-move"));
 }
 
 #[test]

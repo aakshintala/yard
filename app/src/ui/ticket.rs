@@ -13,6 +13,7 @@
 mod activity;
 pub(super) mod comments;
 mod decisions;
+pub(super) mod edit;
 mod head;
 mod overview;
 mod runs;
@@ -45,6 +46,7 @@ pub(crate) struct Ticket {
     taker: String,
     /// ⋯ is open, showing Move to a role.
     more: bool,
+    edit: Option<edit::Editor>,
     /// What the last write from the page's sheets said.
     pub(crate) line: Option<String>,
     /// A Stop was accepted and the read still shows the ticket running: "Stopping…" until a read
@@ -149,6 +151,7 @@ fn open_as(st: &mut State, id: String, card: bool, decision: Option<String>) {
         open: Vec::new(),
         taker: String::new(),
         more: false,
+        edit: None,
         line: None,
         stopping: false,
         warning: None,
