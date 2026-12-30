@@ -224,12 +224,20 @@ fn closed_and_old_servers_hide_actions_and_running_job_warns_before_close() {
             }
             _ => {
                 d["group"] = json!("flight");
+                d["pr"] = json!(5302);
             }
         });
         if mode == "running" {
             fake.serve(
                 "/api/tickets/t-38/sessions",
                 r#"{"runs":[{"id":1,"kind":"build","started_at":1796200000000}]}"#,
+            );
+            fake.answer_each(
+                "/api/tickets/t-38/close",
+                &[
+                    (409, r#"{"error":"confirm","detail":["The running job will stop","The open PR will close"]}"#),
+                    (200, r#"{"ok":true,"text":"Close requested"}"#),
+                ],
             );
         }
         let mut rt = opened(&fake, PHONE, "t-38");
@@ -243,8 +251,17 @@ fn closed_and_old_servers_hide_actions_and_running_job_warns_before_close() {
                 &rt,
                 "This stops the running build. Its work so far is saved."
             ));
+            typed(&mut rt, "ticket-action-input", "Keep this note");
             click(&mut rt, "ticket-action-save");
-            assert_eq!(sent(&fake, "close")[0]["confirm"], true);
+            assert_eq!(sent(&fake, "close")[0]["confirm"], false);
+            assert!(shows(&rt, "The running job will stop"));
+            assert!(shows(&rt, "The open PR will close"));
+            assert!(shows(&rt, "Keep this note"));
+            click(&mut rt, "ticket-action-confirm");
+            assert_eq!(
+                sent(&fake, "close")[1],
+                json!({"reason":"wont-do","text":"Keep this note","confirm":true})
+            );
         }
     }
 }

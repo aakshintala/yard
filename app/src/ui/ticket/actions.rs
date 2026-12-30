@@ -126,7 +126,8 @@ fn save(st: &mut State, confirmed: bool) {
             {
                 return;
             }
-            let mut body = json!({"reason": f.selected, "text": f.input.text, "confirm": confirmed || f.running});
+            let mut body =
+                json!({"reason": f.selected, "text": f.input.text, "confirm": confirmed});
             if f.selected == "duplicate" {
                 body["into"] = json!(f.into.text.trim());
             }
