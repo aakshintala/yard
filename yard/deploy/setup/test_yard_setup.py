@@ -10,6 +10,7 @@ package or service is touched.
 import hashlib
 import json
 import os
+import pty
 from pathlib import Path
 import shutil
 import signal
@@ -164,7 +165,9 @@ elif name == "sleep":
 elif name == "yard-cli":
     assert os.environ.get("YARD_CONFIG") == root + "/etc/yard/yard.toml" or args[0] == "check-perms"
     user = os.environ.get("FAKE_USER", "root")
-    assert user == ("root" if args[0] == "check-perms" else "yard"), (user, args)
+    assert user == ("root" if args[0] == "check-perms" or os.environ.get("FAKE_UID") == "1000" else "yard"), (user, args)
+    if data.get("permission_denied") and user == "root":
+        sys.exit("Permission denied")
     if "yardd.service" not in data["active"] or data.get("no_answer"):
         sys.exit("yardd is not answering")
     token_file = root + "/var/lib/yard-worker/worker.token"
@@ -174,6 +177,9 @@ elif name == "yard-cli":
     if args == ["status"]:
         print(f"launching: {'paused: set up' if data.get('paused') else 'on'}")
         print(f"host home: {'connected' if connected else 'not connected'}; lanes 0 of 2")
+    elif args == ["config", "check"]:
+        if data.get("bad_config"):
+            sys.exit(1)
     elif args == ["token", "list"]:
         for number, _ in enumerate(data["tokens"]):
             print(f"{number}\tworker:home\t-\t-\t-\t-\t-")
@@ -624,8 +630,78 @@ class SetupTests(unittest.TestCase):
 
     def test_other_subcommands_are_refused_by_name(self):
         self.refused("no subcommand upgrade", args=("upgrade",))
-        self.refused("status is not built yet", args=("status",))
-        self.refused("login is not built yet", args=("login", "yard-lane", "claude"))
+        self.refused("unsupported account yard-chief", args=("login", "yard-chief", "claude"))
+        self.refused("unsupported tool other", args=("login", "yard-lane", "other"))
+        self.refused("requires a terminal", args=("login", "yard-lane", "claude"))
+        self.refused("usage", args=("status", "--bad"))
+
+    def claude_fake(self):
+        tool = self.path("/usr/local/bin/claude")
+        tool.write_text(f'''#!{sys.executable}
+import json, os, sys
+assert os.environ["FAKE_USER"] == "yard-lane"
+assert os.environ["HOME"] == os.environ["YARD_SETUP_TEST_ROOT"] + "/var/lib/yard-lane"
+data = json.load(open(os.environ["FAKE_STORE"]))
+if sys.argv[1:] == ["auth", "status"]:
+    print("secret status output")
+    sys.exit(not data.get("logged_in"))
+assert sys.argv[1:] == ["auth", "login"]
+print("Interactive login")
+sys.exit(data.get("login_fails", False))
+''')
+        tool.chmod(0o755)
+
+    def terminal_login(self, **env):
+        master, slave = pty.openpty()
+        try:
+            return subprocess.run(
+                ["sh", str(SCRIPT), "login", "yard-lane", "claude"],
+                stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                cwd=self.temp, env={"PATH": f"{self.fakes}:/usr/bin:/bin",
+                "YARD_SETUP_TEST_ROOT": str(self.root), "FAKE_STORE": str(self.store),
+                "FAKE_LOG": str(self.log), **env})
+        finally:
+            os.close(master)
+            os.close(slave)
+
+    def test_status_checks_fresh_state_and_json_without_secrets(self):
+        self.base()
+        self.claude_fake()
+        self.set_data(logged_in=True)
+        result = self.run_setup("status", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        steps = json.loads(result.stdout)["steps"]
+        self.assertEqual([step["status"] for step in steps], ["done", "done"] + ["not built"] * 7)
+        self.assertNotIn("secret", result.stdout)
+        self.set_data(no_worker=True, logged_in=False)
+        text = self.run_setup("status").stdout
+        self.assertIn("[ask] 1 Yard runs", text)
+        self.assertIn("[ask] 2 The lanes", text)
+        self.set_data(no_worker=False, bad_config=True)
+        self.assertIn("[ask] 1 Yard runs", self.run_setup("status").stdout)
+        unprivileged = self.run_setup("status", "--json", FAKE_UID="1000")
+        self.assertEqual(json.loads(unprivileged.stdout)["steps"][1]["status"], "inaccessible")
+        self.set_data(bad_config=False, permission_denied=True)
+        denied = self.run_setup("status", "--json", FAKE_UID="1000")
+        self.assertEqual(json.loads(denied.stdout)["steps"][0]["status"], "inaccessible")
+
+    def test_login_requires_verified_status_and_refuses_chief(self):
+        self.base()
+        self.claude_fake()
+        refused = self.terminal_login(SUDO_USER="yard-chief")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("yard-chief", refused.stderr)
+        failed = self.terminal_login()
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertNotIn("Logged in.", failed.stdout)
+        self.assertNotIn("secret", failed.stdout + failed.stderr)
+        self.set_data(logged_in=True)
+        success = self.terminal_login()
+        self.assertEqual(success.returncode, 0, success.stderr)
+        self.assertIn("Logged in.", success.stdout)
+        self.assertNotIn("secret", success.stdout + success.stderr)
+        self.set_data(login_fails=True)
+        self.assertNotEqual(self.terminal_login().returncode, 0)
 
     def test_another_commit_installed_is_refused(self):
         self.base()

@@ -11,8 +11,9 @@ use rusqlite::{OptionalExtension, params};
 
 use super::failures::Repeat;
 use super::{LINE_MAX, WEEK_MS, one_line, park_says};
-use crate::store::parks::{Park, run_start, stop_reason};
+use crate::store::parks::{Park, STOP_RECORDS, is_stop_event};
 use crate::store::{CommitmentState, OWNER, Store, StoreError, Subject, SubjectKind};
+use crate::values::constants::STOPS;
 use crate::values::ids::Timestamp;
 use crate::values::text::when;
 
@@ -239,26 +240,19 @@ impl Store {
     /// or replaced by a stop with another reason: the stop it was set with
     /// (the first after `set_seq`, or else the newest one then) must be one
     /// of this park, with no release since.
-    fn until_waits(&self, park: &Park) -> Result<bool, StoreError> {
+    pub(in crate::store) fn until_waits(&self, park: &Park) -> Result<bool, StoreError> {
         let Some(set) = self.pending_until_seq(park.ticket)? else {
             return Ok(false);
         };
         if !self.park_still_parked(park.ticket, set)? {
             return Ok(false);
         }
-        let events = self.events(park.ticket)?;
-        let is_stop =
-            |event: &&crate::store::EventRow| stop_reason(&event.name, &event.payload).is_some();
-        let Some(last) = events.iter().rev().find(is_stop) else {
+        let Some(stop) = self.kept_stop(park.ticket)? else {
             return Ok(true);
         };
-        let with = events
-            .iter()
-            .filter(|event| event.seq > set)
-            .find(is_stop)
-            .or_else(|| events.iter().rev().find(is_stop));
-        let start = run_start(&events, last, &park.reason);
-        Ok(with.is_some_and(|stop| stop.seq >= start.seq))
+        let after = self.first_named(park.ticket, &STOPS, set)?;
+        let with = after.map_or(stop.row.seq, |(seq, _)| seq);
+        Ok(with >= stop.since_seq)
     }
 
     /// Whether `park` waits on an open question to the owner on its ticket,
@@ -337,35 +331,22 @@ impl Store {
     /// of the park before it, or its own start when it replaced a park that
     /// nothing released.
     fn waits_from(&self, park: &Park) -> Result<WaitsFrom, StoreError> {
-        let events = self.events(park.ticket)?;
-        let is_stop =
-            |event: &crate::store::EventRow| stop_reason(&event.name, &event.payload).is_some();
-        let Some(last) = events.iter().rev().find(|event| is_stop(event)) else {
+        let Some(stop) = self.kept_stop(park.ticket)? else {
             return Ok(WaitsFrom {
                 seq: 0,
                 at: park.since,
             });
         };
-        let start = run_start(&events, last, &park.reason);
-        let before = events.iter().rev().find(|event| {
-            event.seq < start.seq
-                && (is_stop(event)
-                    || crate::values::constants::RELEASES.contains(&event.name.as_str()))
-        });
-        let from = match before {
-            Some(event) if is_stop(event) => Some(start),
-            other => other,
+        let before = self
+            .newest_named(park.ticket, &STOP_RECORDS, stop.since_seq)?
+            .pop();
+        let (seq, at) = match before {
+            // A park that replaced one nothing released starts its own waits.
+            Some(event) if is_stop_event(&event.name) => (stop.since_seq, stop.since),
+            Some(release) => (release.seq, release.at),
+            None => (0, Timestamp(0)),
         };
-        Ok(from.map_or(
-            WaitsFrom {
-                seq: 0,
-                at: Timestamp(0),
-            },
-            |event| WaitsFrom {
-                seq: event.seq,
-                at: event.at,
-            },
-        ))
+        Ok(WaitsFrom { seq, at })
     }
 
     /// Whether `activation` is a preparation run, not a note.

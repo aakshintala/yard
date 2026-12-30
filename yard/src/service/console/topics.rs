@@ -682,8 +682,16 @@ fn visit_threads(
 /// expired permissions not yet seen, and the Direct threads. Each read
 /// builds it once and applies its own rule to it (t-1189).
 fn live_threads(store: &Store) -> Result<Vec<Thread>, StoreError> {
-    let mut threads = store
-        .live_topics()?
+    read_live_threads(store, store.live_topics()?)
+}
+
+/// A Direct read needs only threads on that role's page.
+fn live_direct_threads(store: &Store, role: &str) -> Result<Vec<Thread>, StoreError> {
+    read_live_threads(store, store.live_direct_topics(role)?)
+}
+
+fn read_live_threads(store: &Store, topics: Vec<Topic>) -> Result<Vec<Thread>, StoreError> {
+    let mut threads = topics
         .into_iter()
         .map(|topic| Thread::read(store, topic))
         .collect::<Result<Vec<_>, _>>()?;
