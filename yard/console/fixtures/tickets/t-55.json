@@ -1,5 +1,10 @@
 {
   "after": "A selection runs across wrapped lines as one line.",
+  "body": "",
+  "hold": null,
+  "holds": [],
+  "repo_milestones": [],
+  "repo_labels": [],
   "blocked_by": [],
   "blocks": [
     {

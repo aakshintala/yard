@@ -1,5 +1,10 @@
 {
   "after": "Every event reaches the store once, oldest first, after an outage.",
+  "body": "\n\n## Done when\n\n- A Mac conductor buffers events while yardd is unreachable\n- Buffered events replay oldest first when it returns\n- No event is written twice\n",
+  "hold": null,
+  "holds": [],
+  "repo_milestones": [],
+  "repo_labels": [],
   "blocked_by": [],
   "blocks": [],
   "decisions": [
