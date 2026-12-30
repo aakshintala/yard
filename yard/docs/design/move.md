@@ -1,6 +1,6 @@
 # Design: moving a repo's tickets onto yard
 
-Status: proposal. Items marked UNVERIFIED are claims nobody has checked. The section "Open" lists what this document does not settle.
+Status: proposal. For any repo whose tickets live as GitHub issues run by older tools. One repo's own plan (its dates, first tickets and settings) is not here: it is with whoever runs that move. Items marked UNVERIFIED are claims nobody has checked. The section "Open" lists what this document does not settle.
 
 ## The problem
 

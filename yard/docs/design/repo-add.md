@@ -1,6 +1,6 @@
 # Adding a repo
 
-Status: design, 2026-12-25 (t-1994, D-1994-1). Nothing here is built; until it is, `deploy/INSTALL.md` has the steps by hand. The repo-add journey in `tests/restarts/journeys.rs` uses the existing config and restart path, not the proposed commands. Written against `410d7c3da`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design (t-1994, D-1994-1). Nothing here is built; until it is, `deploy/INSTALL.md` has the steps by hand. The repo-add journey in `tests/restarts/journeys.rs` uses the existing config and restart path, not the proposed commands. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
 Not planned since 2026-12-25: yard is built only for its owner. What is not built here is kept for reference; what is built stays true. The unbuilt repo addition design is not planned.
 
@@ -183,7 +183,7 @@ Step 8 calls steps 1 to 8 of section 1; step 9 of the interview is `yard repo on
 
 - **One command that does everything.** Half of the parts are the person's, on GitHub or with root, and a run that stops in the middle has to be read part by part anyway.
 - **A stored checklist.** It would say `done` for a clone someone deleted.
-- **Root for `yardd`, through a helper that runs what the chief queues.** setup.md rejects it for setup, for the same reason: text from a repo would be one step from root.
+- **Root for `yardd`, through a helper that runs what the chief queues.** Text from a repo would be one step from root (setup.md).
 - **Turning a repo on first and fixing the rest later.** The first ticket would park on a missing tool, and the owner would meet yard by its failures.
 - **Yard sets the ruleset itself.** It needs the App to have admin rights on the repo, which could then also remove the rule.
 - **Guessing `no_ci` at run time.** A CI outage would look like a repo with none.
