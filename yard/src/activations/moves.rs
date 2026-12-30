@@ -36,7 +36,7 @@ pub(super) fn drive(store: &Store, jobs: &dyn JobRunner) -> Result<(), StoreErro
                     continue;
                 }
                 match lost.activation {
-                    Some(_) => match super::read(jobs, &handle) {
+                    Some(_) => match super::read(store, jobs, &handle) {
                         Ok((ended, _)) => Some(ended),
                         Err(_) => continue,
                     },

@@ -997,7 +997,7 @@ impl Store {
             ticket,
             reply_to: topic,
             body: super::headed(
-                &self.keeping_hosts_of(YARDD, || self.redacted(headline)),
+                &self.keeping_hosts_of(YARDD, || self.redacted(headline))?,
                 body,
             ),
             topic,

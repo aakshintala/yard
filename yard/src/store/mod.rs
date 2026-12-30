@@ -36,6 +36,7 @@ mod builds;
 pub mod cards;
 mod check_machines;
 mod check_sightings;
+mod remover_alert;
 pub use check_machines::{
     CHECK_MACHINE_RESERVED, CHECK_MACHINE_STARTED, CHECK_MACHINE_USAGE, CheckMachineReservation,
     CheckMachineResult, CheckMachineRun, CheckMachineStart, CheckMachineUsage, NO_RESULT_LIMIT,
@@ -253,8 +254,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use remover_alert::StoreTx;
 use rusqlite::types::Type;
-use rusqlite::{Connection, Row, Transaction, TransactionBehavior};
+use rusqlite::{Connection, Row};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -479,6 +481,9 @@ pub struct Store {
     /// set where yardd writes a post for a caller that may have asked
     /// for one.
     held: Option<crate::values::tokens::LiveTokens>,
+    /// The secret remover could not be built and the chief is not told yet
+    /// ([`Store::remover_failed`]).
+    remover_alert_due: std::cell::Cell<bool>,
     /// The hosts whose claims (`run@<host>`) take only tickets marked for
     /// them whose text came from inside the team (identities.md section 3).
     /// [`Store::claim`] holds a claim to it inside its transaction. Empty
@@ -762,6 +767,7 @@ impl Store {
             pipelines: None,
             redactor: None,
             held: None,
+            remover_alert_due: Default::default(),
             only_marked: Default::default(),
             local_hosts: Default::default(),
             branch_heads: None,
@@ -789,17 +795,14 @@ impl Store {
 
     /// A transaction that takes the write lock at once, so a check followed by
     /// a write inside it is atomic.
-    fn transaction(&self) -> Result<Transaction<'_>, StoreError> {
-        Ok(Transaction::new_unchecked(
-            &self.conn,
-            TransactionBehavior::Immediate,
-        )?)
+    fn transaction(&self) -> Result<StoreTx<'_>, StoreError> {
+        StoreTx::begin(self)
     }
 
     /// A transaction, or `None` inside the caller's, which then commits or
     /// rolls back the work with its own: a signed console write runs the
     /// write in the transaction that consumes its challenge.
-    fn join(&self) -> Result<Option<Transaction<'_>>, StoreError> {
+    fn join(&self) -> Result<Option<StoreTx<'_>>, StoreError> {
         match self.conn.is_autocommit() {
             true => Ok(Some(self.transaction()?)),
             false => Ok(None),

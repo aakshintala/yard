@@ -482,7 +482,7 @@ fn launch_with_token(
         failed_first: Vec::new(),
         compare_base: false,
     };
-    let handle = match jobs.start(&helper.key, &spec) {
+    let handle = match store.heed_remover(jobs.start(&helper.key, &spec)) {
         Ok(handle) => handle,
         Err(error) => {
             let reason = format!("failed: it could not start: {error}");
@@ -647,7 +647,9 @@ fn record_helper(
     state: JobState,
     cancelled: Option<&str>,
 ) -> Result<Helper, String> {
-    let result = jobs.result(handle).map_err(|error| error.to_string())?;
+    let result = store
+        .heed_remover(jobs.result(handle))
+        .map_err(|error| error.to_string())?;
     let reason = match (state, cancelled) {
         (_, Some(why)) => Some(format!("{CANCELLED}{why}")),
         (JobState::Succeeded, None) => None,

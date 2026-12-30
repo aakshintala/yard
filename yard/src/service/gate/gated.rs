@@ -492,7 +492,8 @@ impl JobRunner for Gated<'_> {
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
         self.launch(key, spec, self.queue, &filled, |spec, route| {
-            self.jobs.resume_routed(key, from, spec, prompt, route)
+            self.store
+                .heed_remover(self.jobs.resume_routed(key, from, spec, prompt, route))
         })
     }
 
@@ -505,7 +506,8 @@ impl JobRunner for Gated<'_> {
     ) -> Result<JobHandle, PortError> {
         self.launch(key, spec, self.queue, fill, |spec, route| {
             let news = spec.lane.news.as_deref().unwrap_or_default();
-            self.jobs.resume_routed(key, from, spec, news, route)
+            self.store
+                .heed_remover(self.jobs.resume_routed(key, from, spec, news, route))
         })
     }
 
@@ -590,7 +592,7 @@ impl JobRunner for Gated<'_> {
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
         match check_machines::key_of(&job.0) {
             Some(_) => check_machines::result(self.store, job),
-            None => self.jobs.result(job),
+            None => self.store.heed_remover(self.jobs.result(job)),
         }
     }
 }
@@ -1022,10 +1024,11 @@ impl Gated<'_> {
         spec: &JobSpec,
         route: Option<bool>,
     ) -> Result<JobHandle, PortError> {
-        match check_machines::rerun(self.store, spec)? {
+        let started = match check_machines::rerun(self.store, spec)? {
             Some(first) => self.jobs.rerun_check(key, spec, &first),
             None => self.jobs.start_routed(key, spec, route),
-        }
+        };
+        self.store.heed_remover(started)
     }
 
     /// Offer the waiting check `spec` to `machines`. One that is sent leaves

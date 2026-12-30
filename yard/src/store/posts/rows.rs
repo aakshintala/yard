@@ -172,8 +172,9 @@ impl Store {
 
     /// `text` as the redactor leaves it, with the yard tokens this store
     /// issued and the GitHub tokens yardd holds now; unchanged when the
-    /// store has no redactor.
-    pub(in crate::store) fn redacted(&self, text: &str) -> String {
+    /// store has no redactor. When the text cannot be cleaned it is an
+    /// error, which refuses the write, and the chief is alerted.
+    pub(in crate::store) fn redacted(&self, text: &str) -> Result<String, StoreError> {
         match &self.redactor {
             Some(redactor) => {
                 let held = self
@@ -181,7 +182,7 @@ impl Store {
                     .as_ref()
                     .map(|tokens| tokens.held(self.now()))
                     .unwrap_or_default();
-                let (redacted, masks) = redactor.redact_hosts_counted(
+                let cleaned = redactor.redact_hosts_counted(
                     text,
                     &held,
                     &|word| {
@@ -192,12 +193,13 @@ impl Store {
                     },
                     !self.keep_hosts.get(),
                 );
+                let (redacted, masks) = cleaned.inspect_err(|_| self.remover_failed())?;
                 let mut all = self.masks.get();
                 all.add(masks);
                 self.masks.set(all);
-                redacted
+                Ok(redacted)
             }
-            None => text.to_string(),
+            None => Ok(text.to_string()),
         }
     }
 
@@ -212,9 +214,9 @@ impl Store {
     /// each text field is redacted as decoded, since a JSON escape can hide
     /// a secret in the serialized text, and a redacted path can eat its
     /// closing quote.
-    pub(super) fn redacted_body(&self, kind: PostKind, body: &str) -> String {
+    pub(super) fn redacted_body(&self, kind: PostKind, body: &str) -> Result<String, StoreError> {
         if self.redactor.is_none() {
-            return body.to_string();
+            return Ok(body.to_string());
         }
         let parsed = match kind {
             PostKind::Question => QuestionBody::parse(body).ok(),
@@ -223,40 +225,44 @@ impl Store {
         let Some(question) = parsed else {
             return self.redacted(body);
         };
-        let each = |lines: &[String]| -> Vec<String> {
+        let each = |lines: &[String]| -> Result<Vec<String>, StoreError> {
             lines.iter().map(|line| self.redacted(line)).collect()
         };
         let redacted = QuestionBody {
-            topic: self.redacted(&question.topic),
+            topic: self.redacted(&question.topic)?,
             keep_list: question.keep_list,
-            title: self.redacted(&question.title),
-            context: each(&question.context),
+            title: self.redacted(&question.title)?,
+            context: each(&question.context)?,
             options: question
                 .options
                 .iter()
-                .map(|option| QuestionOption {
-                    key: self.redacted(&option.key),
-                    label: self.redacted(&option.label),
-                    recommended: option.recommended,
-                    body: each(&option.body),
-                    for_: option.for_.as_deref().map(each),
-                    against: option.against.as_deref().map(each),
+                .map(|option| {
+                    Ok(QuestionOption {
+                        key: self.redacted(&option.key)?,
+                        label: self.redacted(&option.label)?,
+                        recommended: option.recommended,
+                        body: each(&option.body)?,
+                        for_: option.for_.as_deref().map(each).transpose()?,
+                        against: option.against.as_deref().map(each).transpose()?,
+                    })
                 })
-                .collect(),
-            recommendation: self.redacted(&question.recommendation),
+                .collect::<Result<_, StoreError>>()?,
+            recommendation: self.redacted(&question.recommendation)?,
             diffs: question
                 .diffs
                 .iter()
-                .map(|diff| QuestionDiff {
-                    path: self.redacted(&diff.path),
-                    text: self.redacted(&diff.text),
-                    shown: diff.shown,
+                .map(|diff| {
+                    Ok(QuestionDiff {
+                        path: self.redacted(&diff.path)?,
+                        text: self.redacted(&diff.text)?,
+                        shown: diff.shown,
+                    })
                 })
-                .collect(),
+                .collect::<Result<_, StoreError>>()?,
         };
         match redacted == question {
-            true => body.to_string(),
-            false => serde_json::to_string(&redacted).unwrap_or_else(|_| self.redacted(body)),
+            true => Ok(body.to_string()),
+            false => serde_json::to_string(&redacted).or_else(|_| self.redacted(body)),
         }
     }
 
@@ -276,16 +282,32 @@ impl Store {
     /// one only when `roots`.
     fn insert_row(&self, post: Post, roots: bool) -> Result<Post, StoreError> {
         let (body, detail) = self.keeping_hosts_of(&post.sender, || {
-            (
-                self.redacted_body(post.kind, &post.body),
-                post.detail.as_deref().map(|detail| self.redacted(detail)),
-            )
-        });
-        let post = fitted(Post {
-            body,
-            detail,
-            ..post
-        });
+            Ok::<_, StoreError>((
+                self.redacted_body(post.kind, &post.body)?,
+                post.detail
+                    .as_deref()
+                    .map(|detail| self.redacted(detail))
+                    .transpose()?,
+            ))
+        })?;
+        self.insert_clean(
+            Post {
+                body,
+                detail,
+                ..post
+            },
+            roots,
+        )
+    }
+
+    /// [`Store::insert_row`] for a post whose text is clean already: through
+    /// the redactor, or fixed words of yard's own.
+    pub(in crate::store) fn insert_clean(
+        &self,
+        post: Post,
+        roots: bool,
+    ) -> Result<Post, StoreError> {
+        let post = fitted(post);
         let decision = post.decision.as_ref();
         let id: i64 = self.conn.query_row(
             "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc,
@@ -750,7 +772,7 @@ impl Store {
         let card = super::super::QuestionCard::parse_file(file)
             .map_err(|why| StoreError::Board(format!("--card: {why}")))?;
         let file: serde_json::Value = serde_json::from_str(file)?;
-        let stored = self.redacted_strings(card.stored(&file));
+        let stored = self.redacted_strings(card.stored(&file))?;
         let text = super::super::QuestionCard::parse_stored(&stored)
             .map_err(|why| StoreError::Board(format!("--card: once redacted, {why}")))?
             .text_form();
@@ -772,7 +794,7 @@ impl Store {
         post: i64,
         answer: serde_json::Value,
     ) -> Result<(), StoreError> {
-        let answer = self.redacted_strings(answer);
+        let answer = self.redacted_strings(answer)?;
         self.conn.execute(
             "UPDATE posts SET card_answer = ?2 WHERE id = ?1",
             params![post, answer.to_string()],
@@ -781,20 +803,22 @@ impl Store {
     }
 
     /// `value` with every string in it, not its keys, through the redactor.
-    fn redacted_strings(&self, value: serde_json::Value) -> serde_json::Value {
+    fn redacted_strings(&self, value: serde_json::Value) -> Result<serde_json::Value, StoreError> {
         use serde_json::Value;
-        match value {
-            Value::String(text) => Value::String(self.redacted(&text)),
-            Value::Array(list) => {
-                Value::Array(list.into_iter().map(|v| self.redacted_strings(v)).collect())
-            }
+        Ok(match value {
+            Value::String(text) => Value::String(self.redacted(&text)?),
+            Value::Array(list) => Value::Array(
+                list.into_iter()
+                    .map(|v| self.redacted_strings(v))
+                    .collect::<Result<_, _>>()?,
+            ),
             Value::Object(map) => Value::Object(
                 map.into_iter()
-                    .map(|(key, v)| (key, self.redacted_strings(v)))
-                    .collect(),
+                    .map(|(key, v)| Ok((key, self.redacted_strings(v)?)))
+                    .collect::<Result<_, StoreError>>()?,
             ),
             other => other,
-        }
+        })
     }
 }
 

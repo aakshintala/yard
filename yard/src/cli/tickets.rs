@@ -727,6 +727,7 @@ pub(super) fn run_pass(
     let github = Redacting {
         code_host: env.code_host,
         redactor: &redactor,
+        failed: &|| store.remover_failed(),
     };
     // This path hears no worker: the hosts a diagnosis may name are read
     // from the config alone.
