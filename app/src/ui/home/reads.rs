@@ -272,6 +272,7 @@ fn reread(st: &mut State) {
                 if home.down && !matches!(home.read, Read::Ready(_)) {
                     home.read = Read::Failed;
                 }
+                super::super::recent::sync_inbox(st);
             }
         }
     });
@@ -304,6 +305,7 @@ fn needs_landed(st: &mut State, got: Option<NeedsYou>) {
     finish_pull(home);
     let Read::Ready(lists) = &mut home.read else {
         home.early.needs = Some(got);
+        super::super::recent::sync_inbox(st);
         return;
     };
     if let Some(n) = got {
@@ -323,6 +325,7 @@ fn unread_landed(st: &mut State, got: Option<inbox::Inbox>) {
     finish_pull(home);
     let Read::Ready(lists) = &mut home.read else {
         home.early.unread = Some(got);
+        super::super::recent::sync_inbox(st);
         return;
     };
     if let Some(inbox) = got {

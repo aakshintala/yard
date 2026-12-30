@@ -138,7 +138,11 @@ pub(super) fn sync_inbox(st: &mut State) {
         )),
         _ => None,
     };
-    let (unread_pending, needs_pending) = (home.unread_pending, home.needs_pending);
+    // Before any read has landed, a list's own answer is drawn only once the nav's lands, so
+    // each is still being read while Home is loading.
+    let waiting = matches!(home.read, home::Read::Loading);
+    let unread_pending = home.unread_pending || waiting;
+    let needs_pending = home.needs_pending || waiting;
     let since = st.last.recent_inbox_serial();
     let inbox_landed = st.last.recent_inbox_landed();
     for (_, screen) in &mut st.screens {
@@ -663,7 +667,16 @@ fn unread(r: &Recent, k: &Kit, wide: bool) -> Vec<El> {
         } else {
             "Unread could not be read."
         };
-        return vec![needs::quiet(message, k)];
+        let mut rows = vec![needs::quiet(message, k)];
+        if !r.unread_pending {
+            rows.push(
+                Button::new("Retry")
+                    .on_press(home::refresh)
+                    .build(k)
+                    .key("recent-unread-retry"),
+            );
+        }
+        return rows;
     }
     let mut rows = Vec::new();
     for (i, (u, needs_you)) in unread_rows(r).iter().enumerate() {
@@ -680,14 +693,16 @@ fn unread(r: &Recent, k: &Kit, wide: bool) -> Vec<El> {
 }
 
 /// The rows Needs you's entries draw from: the Inbox's, and for a thread it gives no row,
-/// Recent's own read where that is as new as the entry.
+/// Recent's own read where that is as new as the entry: the refresh a scrolled list holds back
+/// (`Recent::pending`) first, then the page drawn.
 fn needs_rows(r: &Recent, owed: &[Owed]) -> Vec<Unread> {
     let mut rows = r.needs_threads.clone();
     for t in owed {
         if rows.iter().any(|u| u.id == t.id) {
             continue;
         }
-        let held = r.page.iter().flat_map(|p| &p.topics).find(|row| {
+        let reads = r.pending.iter().chain(&r.page);
+        let held = reads.flat_map(|p| &p.topics).find(|row| {
             row.thread.id == t.id && row.thread.last_id >= t.last_id
         });
         if let Some(row) = held {
@@ -1290,6 +1305,52 @@ mod tests {
         let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
         click(&mut rt, "recent-filter-unread");
         assert!(texts(&rt).contains(&"Unread could not be read.".to_owned()));
+        fake.fail_reads("/api/inbox", None);
+        click(&mut rt, "recent-unread-retry");
+        until(&mut rt, |st| {
+            matches!(st.top(), Screen::Recent(r) if r.unread.is_some())
+        });
+        assert!(!texts(&rt).contains(&"Unread could not be read.".to_owned()));
+    }
+
+    #[test]
+    fn a_first_home_read_that_fails_under_recent_leaves_loading() {
+        // The nav fails last, then first.
+        for held in [&["/api/nav"][..], &["/api/needs-you", "/api/inbox"]] {
+            let fake = Arc::new(Fake::console());
+            fake.fail_reads("/api/", Some(500));
+            let mut rt = runtime(&fake, kept(KEPT), PHONE);
+            // All but the last of the failures after which Home says yard is down.
+            for _ in 0..2 {
+                rt.update(|st, _| home::refresh(st));
+                until(&mut rt, |st| home_settled(st));
+            }
+            fake.hold_reads(held[0]);
+            for path in &held[1..] {
+                fake.hold_reads_also(path);
+            }
+            rt.update(|st, _| {
+                home::refresh(st);
+                open(st);
+            });
+            click(&mut rt, "recent-filter-unread");
+            // What is not held has failed.
+            for _ in 0..60 {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                rt.frame(1.0 / 60.0);
+            }
+            assert!(texts(&rt).contains(&"Loading".to_owned()), "{held:?}");
+            fake.release_reads();
+            until(&mut rt, |st| home_settled(st));
+            rt.frame(1.0 / 60.0);
+            assert!(
+                texts(&rt).contains(&"Unread could not be read.".to_owned()),
+                "{held:?}: {:?}",
+                texts(&rt)
+            );
+            click(&mut rt, "recent-filter-needs");
+            assert!(has(&rt, "needs-try-again"), "{held:?}: {:?}", texts(&rt));
+        }
     }
 
     #[test]
@@ -1421,6 +1482,19 @@ mod tests {
         fake.serve("/api/recent", page.to_string());
         let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
         click(&mut rt, "recent-filter-needs");
+        assert!(has(&rt, "recent-unread-2"), "the unread dot");
+        assert!(texts(&rt).contains(&"Design".to_owned()), "{:?}", texts(&rt));
+
+        // A refresh held back while the list is scrolled is read the same.
+        rt.update(|st, _| {
+            let Some((_, Screen::Recent(r))) = st.screens.last_mut() else {
+                panic!("Recent")
+            };
+            r.pending = r.page.take();
+            // Scrolled, so the held page is not drawn yet.
+            r.offset.set(50.0);
+        });
+        rt.frame(1.0 / 60.0);
         assert!(has(&rt, "recent-unread-2"), "the unread dot");
         assert!(texts(&rt).contains(&"Design".to_owned()), "{:?}", texts(&rt));
     }
