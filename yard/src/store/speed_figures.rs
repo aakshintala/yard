@@ -218,8 +218,8 @@ impl Store {
         })
     }
 
-    /// Save the figures of each whole day since the last one saved (the last
-    /// whole day when none ever was, or the first that has requests), drop
+    /// Save the figures of each whole day since the last one saved (when none
+    /// ever was, since the oldest sample, request or job still held), drop
     /// what is past keeping, and tell yard's role of a slowdown: in one
     /// transaction, so at most one post a day. The saved rows are what marks a
     /// day done.
@@ -233,8 +233,22 @@ impl Store {
             let saved = day_of("SELECT MAX(day) FROM speed_figures WHERE source = 'service'")?;
             let first = match saved {
                 Some(number) => number + 1,
-                None => day_of("SELECT MIN(day) FROM request_days")?
-                    .map_or(today - 1, |number| number.min(today - 1)),
+                // Never saved: from the oldest day anything is left of.
+                None => {
+                    let oldest: Option<i64> = self.conn.query_row(
+                        "SELECT MIN(at) FROM (SELECT MIN(at) AS at FROM yardd_samples
+                         UNION ALL SELECT MIN(ended_at) FROM jobs)",
+                        [],
+                        |row| row.get(0),
+                    )?;
+                    [
+                        oldest.map(|at| self.day_of(Timestamp(at)).number),
+                        day_of("SELECT MIN(day) FROM request_days")?,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .fold(today - 1, i64::min)
+                }
             }
             .max(today - KEPT_DAYS);
             if first >= today {

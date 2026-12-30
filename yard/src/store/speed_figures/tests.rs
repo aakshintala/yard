@@ -178,6 +178,32 @@ fn every_day_missed_while_down_is_taken() {
 }
 
 #[test]
+fn the_first_save_reaches_back_to_the_oldest_sample_or_job() {
+    let rig = Rig::new();
+    rig.store
+        .conn
+        .execute(
+            "INSERT INTO jobs (kind, key, started_at, ended_at, caller)
+             VALUES ('build', 'b', ?1, ?2, 'flywheel')",
+            params![START, START + 60_000],
+        )
+        .unwrap();
+    rig.pass(DAY_MS);
+    rig.samples(3, 7.0);
+    // Never saved and no requests; down across two midnights.
+    rig.pass(2 * DAY_MS);
+    rig.store.save_speed_figures().unwrap();
+
+    let trends = rig.store.speed_trends().unwrap();
+    let days = |name: &str| -> Vec<Option<f64>> {
+        let trend = trends.iter().find(|t| t.name == name).unwrap();
+        trend.days.iter().map(|d| d.value).collect()
+    };
+    assert_eq!(days("service.cpu_percent.median"), [None, Some(7.0), None]);
+    assert_eq!(days("job.build.count"), [Some(1.0)]);
+}
+
+#[test]
 fn jobs_are_counted_and_timed_by_kind_on_the_day_they_ended() {
     let rig = Rig::new();
     let job = |key: &str, kind: &str, ended: i64, secs: i64| {
