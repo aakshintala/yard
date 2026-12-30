@@ -775,6 +775,15 @@ impl JobRunner for RoleRouter {
         self.at(key)?.runner().start(key, spec)
     }
 
+    fn rerun_check(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        first: &super::CheckRerun,
+    ) -> Result<JobHandle, PortError> {
+        self.at(key)?.runner().rerun_check(key, spec, first)
+    }
+
     /// A session the account's runner never ran is resumed by its harness
     /// session's id: its saved conversation was copied to the role's home.
     fn resume(

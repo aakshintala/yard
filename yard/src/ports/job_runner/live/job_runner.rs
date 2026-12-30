@@ -371,14 +371,20 @@ impl JobRunner for LiveJobRunner {
         if kind == JobKind::Check {
             let AfterRerun {
                 mut failed,
-                flaky,
+                mut flaky,
                 log,
             } = self.after_rerun(key)?;
-            let log = match self
+            let remote_first = self
                 .recorded_order(key)?
                 .and_then(|order| order.check)
-                .and_then(|check| check.first)
-            {
+                .and_then(|check| check.first);
+            // A machine failure is not a local flake. Only the local attempt's
+            // exit may drive flake policy or a local FlakeSeen sighting.
+            if remote_first.is_some() {
+                flaky.clear();
+            }
+            let remote = remote_first.is_some();
+            let log = match remote_first {
                 Some(first) => {
                     let local =
                         read(&self.dir(&rerun_key(key)).join("stdout"))?.unwrap_or_default();
@@ -419,7 +425,12 @@ impl JobRunner for LiveJobRunner {
                     .cloned()
                     .collect(),
             };
-            let exit = read(&dir.join("exit"))?
+            let exit_dir = if remote {
+                self.dir(&rerun_key(key))
+            } else {
+                dir.clone()
+            };
+            let exit = read(&exit_dir.join("exit"))?
                 .unwrap_or_default()
                 .trim()
                 .to_string();

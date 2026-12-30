@@ -33,6 +33,8 @@ fn a_check_goes_to_a_machine_only_when_every_slot_is_taken_and_its_next_runs_her
         assert_eq!(gate.wait_for(&handle, POLL).unwrap(), None);
         assert_eq!(jobs.slots.lock().unwrap().len(), 1);
         assert_eq!((slots.in_use(), slots.queued()), (1, 0));
+        assert!(!slots.waiting_tickets().0.contains(&spec.ticket));
+        assert!(slots.ticket_wait_age(spec.ticket).is_none());
         // A new conductor finds the run by its key.
         assert_eq!(gate.find(&there).unwrap(), Some(handle.clone()));
 
@@ -51,12 +53,14 @@ fn a_check_goes_to_a_machine_only_when_every_slot_is_taken_and_its_next_runs_her
             Some(JobState::Failed)
         );
         assert!(gate.recorded_lost(&handle));
-        assert!(slots.ticket_wait_age(spec.ticket).unwrap() >= Duration::from_secs(60));
+        assert!(slots.ticket_wait_age(spec.ticket).is_none());
         let restarted = BuildSlots::new(1);
         check_machines::restore_wait(&rig.store, &restarted, &spec).unwrap();
         assert!(restarted.ticket_wait_age(spec.ticket).unwrap() >= Duration::from_secs(60));
         // Still full: the same head is not sent again, but waits here.
         assert!(gate.start("again", &spec).is_err());
+        assert!(slots.ticket_wait_age(spec.ticket).unwrap() >= Duration::from_secs(60));
+        assert!(slots.waiting_tickets().0.contains(&spec.ticket));
         jobs.end(&here);
         gate.wait(&JobHandle(here)).unwrap();
         gate.start("again", &spec).unwrap();

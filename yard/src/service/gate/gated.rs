@@ -1032,6 +1032,7 @@ impl Gated<'_> {
         let offer = offer.inspect_err(|_| self.slots.free_build(key))?;
         if matches!(offer, Offer::Sent(_)) {
             self.slots.free_key_reason(key, "sent to a check machine");
+            self.slots.forget_ticket_place(spec.ticket);
             if let Err(error) = self.store.wait_end(spec.ticket) {
                 eprintln!("yardd: ending {}'s wait: {error}", spec.ticket);
             }

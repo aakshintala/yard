@@ -25,7 +25,42 @@ fn a_named_remote_failure_uses_the_local_rerun_and_base_verdict() {
             write_report(if local_pass { PASSED } else { FAILED }, local_pass),
         );
         config.check_tests = Some(setup.script("rerun.sh", &script));
-        let runner = LiveJobRunner::new(config);
+        let runner = LiveJobRunner::new(config.clone());
+        // Exercise the same wrappers a real ticket pass uses. A wrapper's
+        // default rerun_check would silently launch the forbidden whole check.
+        let service_config =
+            crate::config::Config::parse(&crate::config::testing::full("yard.db"), &setup.root)
+                .unwrap();
+        let live = crate::config::Live::from(service_config.clone());
+        let build = |_: &crate::config::Config| -> Result<Box<dyn JobRunner>, crate::conductor::ConductorError> {
+            let role = crate::ports::job_runner::role::RoleRouter {
+                home: LiveJobRunner::new(config.clone()),
+                send_mid_run: false,
+                accounts: Default::default(),
+                role_of: Box::new(|_| Ok(None)),
+                remote: Default::default(),
+                workers: None,
+            };
+            Ok(Box::new(crate::ports::job_runner::placed::PlacedRouter {
+                home: Box::new(role),
+                placed: vec![],
+                edits: None,
+            }))
+        };
+        let fresh = crate::service::pass::FreshJobs::new(
+            &live,
+            &build,
+            std::sync::Arc::new(service_config),
+        )
+        .unwrap();
+        let store =
+            crate::store::Store::in_memory(std::sync::Arc::new(crate::ports::clock::SystemClock))
+                .unwrap();
+        let routed = crate::ports::job_runner::remote::ReviewRouter {
+            lanes: &fresh,
+            review: crate::ports::job_runner::fake::FakeJobRunner::new(),
+            store: &store,
+        };
         let spec = JobSpec {
             worktree: lane,
             ..setup.spec(JobKind::Check)
@@ -35,9 +70,9 @@ fn a_named_remote_failure_uses_the_local_rerun_and_base_verdict() {
             report: FAILED.into(),
         };
         let key = "t-3-check-1-1";
-        let job = runner.rerun_check(key, &spec, &first).unwrap();
+        let job = routed.rerun_check(key, &spec, &first).unwrap();
         assert_eq!(
-            runner.wait_for(&job, MINUTE).unwrap(),
+            routed.wait_for(&job, MINUTE).unwrap(),
             Some(if local_pass {
                 JobState::Succeeded
             } else {
@@ -48,7 +83,7 @@ fn a_named_remote_failure_uses_the_local_rerun_and_base_verdict() {
             fs::read_to_string(runner.dir(&rerun_key(key)).join("exit")),
             fs::read_to_string(runner.dir(&rerun_key(key)).join("test-report.xml")),
         );
-        let result = runner.result(&job).unwrap();
+        let result = routed.result(&job).unwrap();
         let combined = fs::read_to_string(&result.log).unwrap();
         assert!(combined.contains("remote failure log"), "{combined}");
         assert!(combined.contains("local-rerun"), "{combined}");
@@ -56,6 +91,7 @@ fn a_named_remote_failure_uses_the_local_rerun_and_base_verdict() {
             failed,
             failed_on_base,
             flaky,
+            exit,
             ..
         } = result.output
         else {
@@ -64,7 +100,11 @@ fn a_named_remote_failure_uses_the_local_rerun_and_base_verdict() {
         if local_pass {
             assert!(failed.is_empty());
             assert!(failed_on_base.is_empty());
-            assert_eq!(flaky, ["widgets::a"]);
+            // These are exactly the fields local_flakes consults: neither
+            // named local sightings nor the synthetic check-wide flake apply.
+            assert!(flaky.is_empty());
+            assert_eq!(exit, "0");
+            assert_eq!(result.usage.failure, None);
             assert!(!runner.dir(&base_key(key)).join("lock").exists());
         } else {
             assert_eq!(failed, ["widgets::a"]);
