@@ -917,6 +917,15 @@ impl Store {
         ))
     }
 
+    /// Run `write` with the post it writes quoting `quoted`, saved before
+    /// anything reads whom the post goes to.
+    pub(crate) fn with_quote<T>(&self, quoted: Option<i64>, write: impl FnOnce() -> T) -> T {
+        let was = self.quoting.replace(quoted);
+        let out = write();
+        self.quoting.set(was);
+        out
+    }
+
     /// Record that `post` quotes `quoted` (console-cards.md, A quoted post):
     /// the writer chose it, with `yard post --quote` or the owner's Reply
     /// control. Refused, writing nothing, when `post` is in no thread, or
