@@ -73,7 +73,7 @@ tick-13 "" 271 -1185 8 8 empty label="Picked up by Design, 11:21\nPicked up by S
 - "Design" 54 -2 43 20 cut by the top
 - "12:06" 103 2 28 12 bg=#e0e0e0 ink=#e0e0e0
 question-18 "" 54 20 320 621 bg=#e0e0e0 ink=#202020
-- "Design asks you" 70 36 288 12 bg=#e0e0e0 ink=#808080
+- "Design asks you" 70 36 288 12 bg=#e0e0e0 ink=#a0a0a0
 - "Keep the touch off, given the browser gap?" 70 52 288 52 bg=#e0e0e0 ink=#202020
 - "An agent that drives a signed-in browser can click approve." 70 116 288 45 bg=#e0e0e0 ink=#202020
 pick-18-A "" 70 176 288 78 bg=#e0e0e0 ink=#202020 label="Keep it off, and use the console in a browser no agent drives"

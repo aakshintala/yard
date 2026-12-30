@@ -35,10 +35,15 @@ fn elapsed_time_advances_while_the_thread_is_open() {
 
 #[test]
 fn activity_drawings_at_phone_and_wide_widths() {
-    for (size, name) in [
-        (PHONE, "thread-activity-phone"),
-        ((1280.0, 720.0), "thread-activity-wide"),
-    ] {
+    // On the phone the question's first line has scrolled up behind the header, so its place holds
+    // the foot of the header's own glyphs, which the Mac and Linux shade differently (`#a0a0a0`
+    // and `#808080`). Each host has its own exact drawing.
+    let phone = if cfg!(target_os = "linux") {
+        "thread-activity-phone-linux"
+    } else {
+        "thread-activity-phone"
+    };
+    for (size, name) in [(PHONE, phone), ((1280.0, 720.0), "thread-activity-wide")] {
         let fake = Arc::new(Fake::console());
         let mut thread: Value =
             serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap())
