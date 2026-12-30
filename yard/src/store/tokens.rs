@@ -12,8 +12,10 @@ use serde_json::Value;
 
 use super::commitments::YARDD;
 use super::{Store, StoreError};
-use crate::config::BARE_TOKEN_ROLES;
 use crate::types::{TicketId, Timestamp};
+use crate::values::authority::BARE_TOKEN_ROLES;
+
+mod relay;
 
 /// A token's row, without its hash.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

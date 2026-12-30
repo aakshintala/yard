@@ -18,8 +18,31 @@ target runner checks its own account and the service peer uid, refuses another
 role or policy digest and lane/git calls, and drops inherited login environment.
 Legacy local runner configuration remains unchanged. Installer tests use fake
 OS account/service commands; native administrator probes remain a required
-pre-rollout check, not evidence of a production deployment. Tickets 3–7 remain
-unbuilt; no target placement is enabled. The chief's outside-yard repair session
+pre-rollout check, not evidence of a production deployment. Ticket 3 adds the
+route-bound CLI grant and relay transport foundation: direct socket/TCP use of
+relay tokens is refused, account-runner sockets check the peer uid, the worker
+uses protected role mappings and its live host link, and service authorization
+checks the live job and immutable route with enforcement on. In-memory tests
+cover intended commands, wrong host/uid/generation, expiry/revocation, stop and
+kept-helper lifetime; persisted placement moves fence both role and helper
+grants. Service/worker bridge tests cover registered versus stale connections,
+frame forwarding, interleaved runner notifications, mapping checks and overload.
+Local and legacy shared-account roles remain unchanged. Relay installation and
+reconnection in the remote lifecycle await ticket 4. Ticket t-3024 builds
+slice 1 of ticket 4: a separate route-bound worker lifecycle namespace and an
+internal remote account-runner client. Saved launch marks retain the original
+route and policy digest; worker mapping/peer checks and durable runner route
+bindings refuse redirection, including stale generations. The existing supervisor
+keeps launches idempotent by key. Local direct sockets and shared-account roles
+remain unchanged. Focused fake-link and runner tests cover routing, retry,
+restart and refusals, including same-route resume and both directions of refused
+local/remote conversation transfer. Worker route fences bind only after runner
+acceptance. Remote sends validate at the runner but post as the trusted worker
+uid; supervisor acknowledgement waits have no turn-length deadline and close
+on link loss. The activation service still supplies no remote routes:
+remote placement remains disabled. Reconnect inventory, relay installation,
+message acknowledgement/reconciliation and per-host holds remain later slices
+of ticket 4; tickets 5–7 remain unbuilt. No target placement is enabled. The chief's outside-yard repair session
 remains outside this mechanism.
 
 ## 1. Placement
@@ -88,7 +111,11 @@ the same live route, and are revoked at stop, move or account remapping. Helpers
 have their own job-bound tokens and route, including kept helpers whose lifetime
 already outlasts the activation. The runner sets `YARD_URL` to its relay socket;
 no session receives a worker token, SSH key to yardd's host or database access.
-Original caller identity and activation remain in the audit record.
+Original caller identity and activation remain in the audit record. The existing
+slot-guard cleanup exception survives retirement: only through the same attested
+relay with enforcement on and an unchanged placement/account mapping, a helper's
+retired token may free its own job's slots. It permits no other command and is
+never accepted directly on the Unix socket or TCP bearer API.
 
 A stolen activation token alone is useless off this route or from another uid.
 Code already running as that role account can use it for every command allowed

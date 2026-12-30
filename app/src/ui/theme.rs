@@ -10,7 +10,7 @@
 
 use rune::color::{srgb_decode, srgb_encode};
 use rune::prefs::Prefs;
-use rune::{Color, ColorScheme, El, StatusBarStyle, SystemChrome, Tx, text};
+use rune::{Color, ColorScheme, El, StatusBarStyle, SystemChrome, TextStyle, Tx, text};
 use rune_kit::{
     Kit, PaletteFocus, PaletteSeed, RadioGroup, RadioItem, SegmentedControl, SegmentedMetrics,
     StateColors, legible_on_all,
@@ -63,6 +63,19 @@ const STATE_TEXT: f32 = 4.5;
 /// or [`DARK`].
 pub(crate) fn kit(dark: bool) -> Kit {
     if dark { DARK.kit() } else { light() }
+}
+
+/// Page typography, scaled with the kit like the rest of the app.
+pub(crate) fn page_title(k: &Kit) -> TextStyle {
+    k.text(TextStyle::new(22.0, 600.0).lh(28.0))
+}
+
+pub(crate) fn page_heading(k: &Kit) -> TextStyle {
+    k.text(TextStyle::new(18.0, 600.0).lh(24.0))
+}
+
+pub(crate) fn page_number(k: &Kit) -> TextStyle {
+    k.text(TextStyle::new(28.0, 600.0).lh(34.0))
 }
 
 /// Rune's neutral light, but a switch that is off has the grey of a control that is off: the

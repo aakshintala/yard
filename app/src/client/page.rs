@@ -96,6 +96,13 @@ pub(crate) struct BarFrom {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum BarSource {
+    Single(BarFrom),
+    Stacked(LineFrom),
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
 pub(crate) struct LineFrom {
@@ -215,6 +222,16 @@ pub(crate) enum Part {
         label: Option<String>,
         horizontal: Option<bool>,
         bars: Option<Vec<Bar>>,
+        labels: Option<Vec<String>>,
+        series: Option<Vec<Series>>,
+        from: Option<BarSource>,
+        format: Option<Format>,
+        error: Option<String>,
+    },
+    DonutChart {
+        id: String,
+        label: Option<String>,
+        slices: Option<Vec<Bar>>,
         from: Option<BarFrom>,
         format: Option<Format>,
         error: Option<String>,
@@ -412,6 +429,7 @@ impl Checker<'_> {
             let p = format!("{path}[{i}]");
             if let Part::Fold { id: name, .. }
             | Part::BarChart { id: name, .. }
+            | Part::DonutChart { id: name, .. }
             | Part::LineChart { id: name, .. }
             | Part::Table { id: name, .. }
             | Part::Diff { id: name, .. }
@@ -459,11 +477,73 @@ impl Checker<'_> {
                     _ => return Err(format!("{p}: provide items, or a filled part's error")),
                 },
                 Part::BarChart {
-                    bars, from, error, ..
+                    bars,
+                    labels,
+                    series,
+                    from,
+                    error,
+                    ..
                 } => {
-                    self.source(bars.is_some(), from.is_some(), error.is_some(), &p)?;
+                    let stacked = labels.is_some() || series.is_some();
+                    self.source(
+                        bars.is_some() || stacked,
+                        from.is_some(),
+                        error.is_some(),
+                        &p,
+                    )?;
+                    if bars.is_some() && stacked {
+                        return Err(format!("{p}: provide bars or labels and series, not both"));
+                    }
                     if let Some(bars) = bars {
                         size(bars.len(), least, 64, &format!("{p}.bars"))?;
+                    }
+                    if stacked && (labels.is_none() || series.is_none()) {
+                        return Err(format!("{p}: labels and series are required together"));
+                    }
+                    if let Some(labels) = labels {
+                        size(labels.len(), 0, 64, &format!("{p}.labels"))?;
+                    }
+                    if let Some(series) = series {
+                        size(series.len(), 1, 8, &format!("{p}.series"))?;
+                        for (j, s) in series.iter().enumerate() {
+                            let at = format!("{p}.series[{j}].values");
+                            size(s.values.len(), 0, 64, &at)?;
+                            if labels.as_ref().is_some_and(|l| l.len() != s.values.len()) {
+                                return Err(format!("{at}: values must match labels"));
+                            }
+                            if s.values.iter().any(|v| *v < 0.0) {
+                                return Err(format!("{at}: stacked values must be nonnegative"));
+                            }
+                        }
+                    }
+                    if let Some(f) = from {
+                        match f {
+                            BarSource::Single(f) => {
+                                self.query(&f.query, &format!("{p}.from.query"))?
+                            }
+                            BarSource::Stacked(f) => {
+                                self.query(&f.query, &format!("{p}.from.query"))?;
+                                size(f.series.len(), 1, 8, &format!("{p}.from.series"))?;
+                            }
+                        }
+                    }
+                }
+                Part::DonutChart {
+                    slices,
+                    from,
+                    error,
+                    ..
+                } => {
+                    self.source(slices.is_some(), from.is_some(), error.is_some(), &p)?;
+                    if let Some(slices) = slices {
+                        size(slices.len(), 0, 8, &format!("{p}.slices"))?;
+                        for (j, slice) in slices.iter().enumerate() {
+                            if !slice.value.is_finite() || slice.value < 0.0 {
+                                return Err(format!(
+                                    "{p}.slices[{j}].value: value must be finite and nonnegative"
+                                ));
+                            }
+                        }
                     }
                     if let Some(f) = from {
                         self.query(&f.query, &format!("{p}.from.query"))?;

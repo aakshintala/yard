@@ -256,6 +256,48 @@ mod tests {
     };
     use crate::types::CommitSha;
 
+    #[test]
+    fn answer_delivery_ignores_other_tickets_decision_history() {
+        fn cost(history: i64) -> (usize, usize) {
+            let (mut store, clock) = store();
+            let current = ticket(&store, "current", &[]).id;
+            let other = ticket(&store, "other", &[]).id;
+            execute(
+                &store,
+                "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<?1)
+                 INSERT INTO decisions (ticket_id,n,kind,text,at,recorded_by,said_at,life)
+                 SELECT ?2,x,'owner_session','Yes',1,'surveyor',1,'once' FROM n",
+                rusqlite::params![history, other.0],
+            );
+            store
+                .record_owner_said(&crate::store::OwnerSaid {
+                    ticket: Some(current),
+                    topic: None,
+                    text: "Yes",
+                    recorded_by: "surveyor",
+                    said_at: store.now(),
+                })
+                .unwrap();
+            assert_eq!(store.holding_decisions(current).unwrap().0.len(), 1);
+            clock.advance(Duration::from_secs(1));
+            let job = running(&store, current, JobKind::Build);
+            let work = crate::store::testing::count_work(&mut store);
+            for _ in 0..3 {
+                queue_ticket_sends(&store).unwrap();
+            }
+            assert!(store.sends_for(&job.key).unwrap().is_empty());
+            work.taken()
+        }
+        let small = cost(1_000);
+        let large = cost(10_000);
+        eprintln!("delivery work: {small:?} -> {large:?}");
+        assert_eq!(small.0, large.0);
+        assert!(
+            large.1 <= small.1 * 12 / 10 + 1,
+            "small={small:?}, large={large:?}"
+        );
+    }
+
     /// A running `kind` job of `ticket` whose brief was built now.
     fn running(store: &Store, ticket: TicketId, kind: JobKind) -> Job {
         let run = store.start_run(ticket, "lane-host").unwrap();

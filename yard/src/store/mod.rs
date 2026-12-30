@@ -51,6 +51,7 @@ pub use decision_life::{
 };
 mod decisions;
 mod host_label;
+mod host_placement;
 pub(crate) use host_label::HostAsk;
 mod deploys;
 pub use deploys::{Deploy, DeployStep, Ending as DeployEnding, HostCaps, Stop as DeployStop};
@@ -101,6 +102,8 @@ pub(crate) mod major;
 mod marks;
 mod merge_holds;
 mod migrate;
+use crate::ports::github::redact::KnownConfig;
+
 #[cfg(test)]
 use migrate::back_up_before_folding;
 pub(crate) use migrate::check_backup;
@@ -441,7 +444,8 @@ pub struct Store {
     /// Who takes each park: from config in `yardd` and the CLI.
     routing: ParkRouting,
     /// Each repo's `environment_hints`, added to the park of its tickets.
-    hints: std::collections::BTreeMap<String, Vec<crate::config::EnvironmentHint>>,
+    hints:
+        std::collections::BTreeMap<String, Vec<crate::values::environment_hint::EnvironmentHint>>,
     /// The `[forms.<name>]` of config: what a job node's configured form
     /// checks a `yard job end` against.
     forms: std::collections::BTreeMap<String, crate::conductor::pipeline_load::FormSpec>,
@@ -501,7 +505,7 @@ pub struct Store {
     caller_job: Option<String>,
     /// The `[quota]` keys a condition's detail reads readings with: their
     /// floors and how old a feed reading may be (models.md section 3).
-    quota: crate::config::Quota,
+    quota: crate::values::quota::Quota,
     /// `[owner] once_days`: how long a topic's `once` record, or a pending
     /// one, holds from when it was written.
     once_days: i64,

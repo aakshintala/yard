@@ -19,7 +19,13 @@ fn found(state: ExternalState) -> ExternalIssue {
 }
 
 fn world(name: &str) -> World {
-    let world = World::new(name);
+    let world = World::on(
+        name,
+        &testing::full("yard.db").replace(
+            "[repos.\"example/widgets\"]\n",
+            "[repos.\"example/widgets\"]\nsighting_logins = [\"tester\"]\n",
+        ),
+    );
     world.new_ticket("Work", &[]);
     for name in ["other/tool#7", "other/tool#8"] {
         world
@@ -52,6 +58,22 @@ fn baselines(world: &World) -> Vec<(i64, String)> {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap()
+}
+
+#[test]
+fn sighting_refusal_precedes_external_read_and_writes() {
+    let world = World::new("external-sighting-refused");
+    world.new_ticket("Work", &[]);
+    let before = world.store.events(TicketId(1)).unwrap().len();
+    let error = world
+        .yard(&["ticket", "hold", "t-1", "--sighting", "--external", ISSUE])
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("sighting_logins"), "{error}");
+    assert!(world.code_host.external_reads().is_empty());
+    assert!(world.store.holds(TicketId(1)).unwrap().is_empty());
+    assert_eq!(external(&world), json!([]));
+    assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
 }
 
 #[test]

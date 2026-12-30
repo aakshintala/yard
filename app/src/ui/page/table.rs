@@ -195,7 +195,11 @@ fn lines(
     out
 }
 
-impl<S: 'static> Draw<'_, S> {
+impl<S: 'static, F, G> Draw<'_, S, F, G>
+where
+    F: for<'a> Fn(&'a S) -> &'a super::PageView + Copy + 'static,
+    G: for<'a> Fn(&'a mut S) -> &'a mut super::PageView + Copy + 'static,
+{
     pub(super) fn table(&self, part: &Part, at: &str) -> El {
         let Part::Table {
             columns,

@@ -3445,7 +3445,21 @@ dependencies = [
  "webauthn-rs",
  "webpki-roots",
  "yaml-rust2",
+ "yard-values",
  "zstd",
+]
+
+[[package]]
+name = "yard-values"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "toml",
+ "yaml-rust2",
 ]
 
 [[package]]
