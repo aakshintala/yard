@@ -10,7 +10,11 @@
   "direct_role": "switchyard",
   "direct_split": true,
   "effort_pick": null,
+  "for": [
+    "owner"
+  ],
   "from": "switchyard",
+  "fyi": [],
   "headline": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
   "id": 2,
   "keep_list": true,
@@ -41,6 +45,10 @@
       "edited": false,
       "files": [],
       "folded": false,
+      "for": [
+        "owner"
+      ],
+      "fyi": [],
       "headline": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
       "id": 2,
       "kind": "question",

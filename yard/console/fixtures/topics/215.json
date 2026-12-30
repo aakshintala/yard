@@ -10,7 +10,11 @@
   "direct_role": "flywheel",
   "direct_split": true,
   "effort_pick": null,
+  "for": [
+    "owner"
+  ],
   "from": "flywheel",
+  "fyi": [],
   "headline": "t-38 parked twice on the same step: merge conflict after updating from main.",
   "id": 215,
   "keep_list": false,
@@ -41,6 +45,10 @@
       "edited": false,
       "files": [],
       "folded": false,
+      "for": [
+        "owner"
+      ],
+      "fyi": [],
       "headline": "t-38 parked twice on the same step: merge conflict after updating from main.",
       "id": 215,
       "kind": "alert",
