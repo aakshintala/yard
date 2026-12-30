@@ -10,9 +10,9 @@ import sys
 PREFIX = "yard-page-measure "
 
 
-def valid_number(value):
+def valid_number(value, nonnegative=True):
     return (isinstance(value, (int, float)) and not isinstance(value, bool)
-            and math.isfinite(value) and value >= 0)
+            and math.isfinite(value) and (not nonnegative or value >= 0))
 
 
 def figure(output, event):
@@ -36,7 +36,8 @@ def figure(output, event):
                     return None
                 for interval in intervals:
                     if (not isinstance(interval, dict)
-                            or not all(valid_number(interval.get(key)) for key in ("ms", "offset"))):
+                            or not valid_number(interval.get("ms"))
+                            or not valid_number(interval.get("offset"), nonnegative=False)):
                         return None
                 values.append(value)
             else:
