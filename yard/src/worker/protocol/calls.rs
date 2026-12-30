@@ -223,6 +223,9 @@ pub enum GitCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         own_last_push: Option<CommitSha>,
     },
+    WipTree {
+        worktree: Worktree,
+    },
     SaveWip {
         worktree: Worktree,
     },
@@ -500,6 +503,7 @@ impl GitCall {
             | GitCall::CommitPatch { worktree, .. }
             | GitCall::CurrentHead { worktree }
             | GitCall::Push { worktree, .. }
+            | GitCall::WipTree { worktree }
             | GitCall::SaveWip { worktree }
             | GitCall::ConflictsWithMain { worktree, .. }
             | GitCall::MergeMain { worktree }

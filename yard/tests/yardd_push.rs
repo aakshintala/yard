@@ -79,10 +79,13 @@ fn answer(mut stream: TcpStream) {
     let (status, json) = if line.contains("/access_tokens") {
         (
             "201 Created",
-            r#"{"token":"ghs_app","expires_at":"2099-01-01T00:00:00Z"}"#,
+            r#"{"token":"ghs_app","expires_at":"2099-01-01T00:00:00Z", "permissions": {"metadata": "read"}}"#,
         )
     } else if line.contains("/installation") {
-        ("200 OK", r#"{"id":7,"app_slug":"agents"}"#)
+        (
+            "200 OK",
+            r#"{"id":7,"app_slug":"agents", "permissions": {"contents": "write"}}"#,
+        )
     } else {
         ("404 Not Found", "{}")
     };

@@ -968,7 +968,7 @@ fn redactor(
     }
     let home = std::env::var("HOME").ok();
     session_log::Redactor::new(&picked.session_log, secrets, home)
-        .map_err(|e| invalid(format!("[session_log] remove: {e}")))
+        .map_err(|_| io::Error::other(crate::values::redact::RemoverFailed))
 }
 
 fn now_ms() -> i64 {
@@ -1477,6 +1477,24 @@ fn harness_spec(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_remover_that_cannot_be_built_is_told_apart_from_a_failed_job() {
+        let order: Order = serde_json::from_value(json!({
+            "kind": "build", "worktree": "/", "findings": [],
+            "harness": {"name": "fiber", "program": "never-started", "model": "example/role", "idle_secs": 300, "tool_idle_secs": 1800},
+        }))
+        .unwrap();
+        let mut picked = order.harness.clone().unwrap();
+        picked.session_log.remove = vec!["(".to_string()];
+        let error = redactor(&order, &picked).err().unwrap();
+        assert!(
+            error
+                .get_ref()
+                .is_some_and(|inner| inner.is::<crate::values::redact::RemoverFailed>()),
+            "{error}"
+        );
+    }
 
     /// t-2562: at the default 300 s, the spec `run` builds for a Fiber job
     /// waits 360 s of silence and the stop note names that window; another

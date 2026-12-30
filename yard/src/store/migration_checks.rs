@@ -14,7 +14,7 @@ use super::MIGRATIONS;
 /// A table a migration drops on purpose lists each of its columns.
 const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[
     (
-        "202612301203_closed_order",
+        "202612302000_closed_order",
         "closed_unstamped",
         "ticket_id",
         "Replaced by the derived closed_order table, backfilled from tickets and events.",
@@ -35,7 +35,7 @@ const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[
 
 /// Tables a migration deletes rows from on purpose: `(migration, table, why)`.
 const DELETED_ROWS: &[(&str, &str, &str)] = &[(
-    "202612301203_closed_order",
+    "202612302000_closed_order",
     "closed_unstamped",
     "Replaced by closed_order, backfilled from tickets and events.",
 )];
