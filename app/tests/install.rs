@@ -1361,6 +1361,8 @@ fn the_run_scripts_record_the_commit_in_the_bundle() {
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
         let out = Command::new("bash")
             .arg(dir.join(script))
+            // The fake build output lives in this test's target, not the build slot's.
+            .env_remove("CARGO_TARGET_DIR")
             .env("PATH", path)
             .env("UDID", "stand-in")
             .env("NO_GUI", "1")
