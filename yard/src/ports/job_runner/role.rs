@@ -97,12 +97,49 @@ pub(crate) struct RoleJobRunner<'a> {
     send_mid_run: bool,
 }
 
-impl RoleJobRunner<'_> {
+impl RoleAccount {
+    /// Read one batch through the job's immutable runner mark.
+    pub(crate) fn marked_events(
+        dir: &Path,
+        key: &str,
+        from: u64,
+    ) -> Result<(crate::worker::protocol::EventLines, bool), PortError> {
+        check_key(key)?;
+        let runner = read_mark(&dir.join(MARK))?
+            .ok_or_else(|| failed("the job has no runner mark".to_string()))?
+            .to;
+        let value = |call| match runner.ask(call)? {
+            Message::Reply { ok, .. } => Ok(ok),
+            other => Err(failed(format!("unexpected reply: {other:?}"))),
+        };
+        // Observe the end before reading EOF. Otherwise a job could append
+        // its last lines and end between the read and the end check, and we
+        // would certify a log that is missing those lines.
+        let ended = if dir.join("exit").is_file() {
+            true
+        } else {
+            let end: Option<Ended> = serde_json::from_value(value(Message::Result {
+                id: 0,
+                key: key.to_string(),
+            })?)
+            .map_err(|error| failed(format!("runner result: {error}")))?;
+            end.is_some()
+        };
+        let lines = serde_json::from_value(value(Message::Events {
+            id: 0,
+            key: key.to_string(),
+            from,
+            max: crate::worker::LOG_BATCH,
+        })?)
+        .map_err(|error| failed(format!("runner events: {error}")))?;
+        Ok((lines, ended))
+    }
+
     fn name(&self) -> String {
         format!(
             "the runner of account {} at {}",
-            self.to.account,
-            self.to.socket.display()
+            self.account,
+            self.socket.display()
         )
     }
 
@@ -113,11 +150,10 @@ impl RoleJobRunner<'_> {
     /// A connection to the runner, once its process is seen to be the
     /// account's.
     fn connect(&self) -> Result<UnixStream, PortError> {
-        let Some((uid, _)) = crate::accounts::user(&self.to.account) else {
+        let Some((uid, _)) = crate::accounts::user(&self.account) else {
             return Err(self.unreachable("this host has no such user"));
         };
-        let stream =
-            UnixStream::connect(&self.to.socket).map_err(|error| self.unreachable(error))?;
+        let stream = UnixStream::connect(&self.socket).map_err(|error| self.unreachable(error))?;
         match peer_ids(stream.as_raw_fd()) {
             Some((peer, _)) if peer == uid => Ok(stream),
             _ => Err(self.unreachable("another user listens on the socket")),
@@ -175,6 +211,16 @@ impl RoleJobRunner<'_> {
                 return Err(self.unreachable("its answer is too long"));
             }
         }
+    }
+}
+
+impl RoleJobRunner<'_> {
+    fn name(&self) -> String {
+        self.to.name()
+    }
+
+    fn ask(&self, call: Message) -> Result<Message, PortError> {
+        self.to.ask(call)
     }
 
     /// The value a plain reply to `call` carries.
@@ -506,7 +552,7 @@ impl JobRunner for RoleJobRunner<'_> {
         }
         let socket = self.to.socket.with_extension("send").join(&job.0);
         if !socket.exists() {
-            self.connect()?;
+            self.to.connect()?;
         }
         builtin::post(&socket, text)
             .and_then(builtin::Posted::answer)

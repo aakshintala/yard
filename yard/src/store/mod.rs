@@ -163,6 +163,7 @@ pub(crate) mod second_review;
 mod sends;
 mod service;
 mod session_log;
+mod session_log_complete;
 mod session_read;
 mod shelf;
 mod stale_quarantine;

@@ -164,10 +164,15 @@ impl Dispatcher {
     /// stays for a later tick, and a parked ticket is open, so its
     /// directories stay.
     pub(super) fn keep_session_log(&self) {
+        self.keep_role_logs();
         let state = &self.config.jobs.state;
         if let Ok(dirs) = std::fs::read_dir(state) {
             for dir in dirs.flatten() {
                 let key = dir.file_name().to_string_lossy().into_owned();
+                if dir.path().join("runner").is_file() {
+                    // The role's home is accessible only through its runner.
+                    continue;
+                }
                 let whole = match self.read_local_log(&key, &dir.path()) {
                     Ok(whole) => whole,
                     Err(error) => {
@@ -175,6 +180,10 @@ impl Dispatcher {
                         continue;
                     }
                 };
+                if whole && let Err(error) = self.store.complete_session_log(&key) {
+                    eprintln!("yardd: recording the whole session log of {key}: {error}");
+                    continue;
+                }
                 if whole
                     && self.ticket_closed(&key)
                     && !dir.path().join("outputs").exists()
@@ -186,6 +195,9 @@ impl Dispatcher {
                     self.log_read.borrow_mut().remove(&key);
                 }
             }
+        }
+        if let Err(error) = self.store.alert_missing_session_logs() {
+            eprintln!("yardd: checking for missing session logs: {error}");
         }
         if let Err(error) = self
             .store
