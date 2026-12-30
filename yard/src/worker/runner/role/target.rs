@@ -27,7 +27,7 @@ impl TargetAccount {
     /// This socket is not a lane runner. Non-launch calls carry only keys in
     /// this account's private job namespace, never a caller-chosen path.
     pub(crate) fn call(&self, message: &crate::worker::protocol::Message) -> Result<(), String> {
-        use crate::worker::protocol::Message;
+        use crate::worker::protocol::{CacheCall, Message};
         let key = match message {
             Message::OpenRoleRelay { route, .. } => Some(&route.key),
             Message::RoleInventory { key, .. }
@@ -41,7 +41,13 @@ impl TargetAccount {
             | Message::Fetch { key, .. }
             | Message::Cancel { key, .. }
             | Message::Events { key, .. } => Some(key),
-            Message::Build { .. } | Message::Tool { .. } | Message::Jobs { .. } => None,
+            Message::Build { .. }
+            | Message::Tool { .. }
+            | Message::Jobs { .. }
+            | Message::Cache {
+                call: CacheCall::Guards,
+                ..
+            } => None,
             _ => return Err("target role runner refuses lane, git and unscoped calls".into()),
         };
         if let Some(key) = key {

@@ -1,6 +1,6 @@
 //! Route-bound lifecycle calls, separate from the lane worker namespace.
 
-use super::{Message, RelayRoute};
+use super::{CacheCall, Message, RelayRoute};
 
 /// Refuse calls outside one saved role job. Recovery inventories each saved
 /// route separately; the lane inventory never includes these remote jobs.
@@ -55,8 +55,13 @@ pub(crate) fn role_call(route: &RelayRoute, call: &Message) -> Result<(), String
         {
             key
         }
-        // The preflight of a role's tool names no job: the route says whose.
-        Message::Tool { .. } => &route.key,
+        // The preflight of a role's tool and the listing of its own slot
+        // guards name no job: the route says whose.
+        Message::Tool { .. }
+        | Message::Cache {
+            call: CacheCall::Guards,
+            ..
+        } => &route.key,
         _ => return Err("role lifecycle refuses lane, git and unscoped calls".into()),
     };
     if key != &route.key {

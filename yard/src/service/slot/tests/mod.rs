@@ -3,6 +3,7 @@
 
 mod expire;
 mod restart;
+mod role;
 
 use super::*;
 use crate::ports::job_runner::JobKind;
@@ -571,20 +572,59 @@ fn placed_role_live_guard_survives_worker_listing() {
     let host = "second";
     shared.slots(host).set_cap(1);
     let job = "t-0-activation-0-1";
-    let holder = Holder::Role { key: job.to_string(), host: host.to_string() };
-    let taken = take(&config, &store, &shared, holder.clone(), job, Duration::ZERO, &mut never()).unwrap().value;
+    let holder = Holder::Role {
+        key: job.to_string(),
+        host: host.to_string(),
+    };
+    let taken = take(
+        &config,
+        &store,
+        &shared,
+        holder.clone(),
+        job,
+        Duration::ZERO,
+        &mut never(),
+    )
+    .unwrap()
+    .value;
     let key = taken["key"].as_str().unwrap();
-    claim(&config, &store, &shared, holder, key, Some(std::process::id())).unwrap();
-    store.keep_slot_hold(&crate::store::SlotHold {
-        key: key.to_string(), host: host.to_string(), ticket: None, repo: String::new(),
-        slot: 1, builds: None, mem_mb: 0, disk_gb: 0, until_ms: Some(i64::MAX),
-        claim_by_ms: Some(i64::MAX), guard_pid: None, started_ms: None,
-    }).unwrap();
-    store.claim_slot_hold(key, Some(i64::from(std::process::id()))).unwrap();
+    claim(
+        &config,
+        &store,
+        &shared,
+        holder,
+        key,
+        Some(std::process::id()),
+    )
+    .unwrap();
+    store
+        .keep_slot_hold(&crate::store::SlotHold {
+            key: key.to_string(),
+            host: host.to_string(),
+            ticket: None,
+            repo: String::new(),
+            slot: 1,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: Some(i64::MAX),
+            claim_by_ms: Some(i64::MAX),
+            guard_pid: None,
+            started_ms: None,
+        })
+        .unwrap();
+    store
+        .claim_slot_hold(key, Some(i64::from(std::process::id())))
+        .unwrap();
     clock.advance(Duration::from_secs(10));
     let listed = store.now().0;
-    super::super::dead_holds::drop_dead_holds(&store, &shared, &config, host, &[], (&[], listed)).unwrap();
-    assert_eq!(shared.slots(host).number(key), Some(1), "a live role guard lost its slot");
+    super::super::dead_holds::drop_dead_holds(&store, &shared, &config, host, &[], (&[], listed))
+        .unwrap();
+    assert_eq!(
+        shared.slots(host).number(key),
+        Some(1),
+        "a live role guard lost its slot"
+    );
 }
 
 /// The reproduction of t-1224: `yard slot run -- true` from a helper
