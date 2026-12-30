@@ -1,6 +1,10 @@
 # Design on paper: a Work OS on yard's coordination layer
 
-Status: a paper exercise. Nothing here is built, and this document files no tickets. It tests one claim: that yard is two things, a coordination layer any domain can use and a factory app for writing software, and that a second app can be written against the first with no change to it. Every place the Work OS needs something the coordination layer does not give is listed in section 7. That list is the input to deciding where coordination is built next.
+Status: a paper exercise.
+Nothing here is built, and this document files no tickets.
+It tests one claim: that yard is two things, a coordination layer any domain can use and a factory app for writing software, and that a second app can be written against the first with no change to it.
+Every place the Work OS needs something the coordination layer does not give is listed in section 7.
+That list is the input to deciding where coordination is built next.
 
 ## 1. The two halves of yard
 
@@ -15,19 +19,27 @@ Status: a paper exercise. Nothing here is built, and this document files no tick
 | The self-improvement run (roles.md section 4) | Models per pipeline step (models.md) |
 | The console and the phone app as the owner's place to read and answer (console-api.md, app.md) | |
 
-The left column holds about the parts a Work OS needs. The right column is what it replaces with its own.
+The left column holds about the parts a Work OS needs.
+The right column is what it replaces with its own.
 
 ## 2. What a Work OS is for
 
-"Work" here means any kind: a job, a house to keep up, a family's admin. Sections 2 to 6 take one case, one person's work in a job that is not writing code; section 6a takes a second, an assistant two people share. The first case is one person's work: mail and chat that ask for things, meetings, documents to write and review, commitments to other people, projects that run for months, and recurring duties such as a weekly report. Today the person is the only thing that holds all of it. The Work OS holds it with roles, and asks the person only for what needs them.
+"Work" here means any kind: a job, a house to keep up, a family's admin.
+Sections 2 to 6 take one case, one person's work in a job that is not writing code; section 6a takes a second, an assistant two people share.
+The first case is one person's work: mail and chat that ask for things, meetings, documents to write and review, commitments to other people, projects that run for months, and recurring duties such as a weekly report.
+Today the person is the only thing that holds all of it.
+The Work OS holds it with roles, and asks the person only for what needs them.
 
 What it does, by example:
 
-- A request arrives by mail: "can you review the plan by Thursday". A role makes it a piece of work with a due date, drafts the reply that accepts it, and asks the owner before sending.
-- Thursday morning the piece of work is not done. A role posts in its thread with the document's open comments and a draft of the review.
+- A request arrives by mail: "can you review the plan by Thursday".
+  A role makes it a piece of work with a due date, drafts the reply that accepts it, and asks the owner before sending.
+- Thursday morning the piece of work is not done.
+  A role posts in its thread with the document's open comments and a draft of the review.
 - Before each meeting, a role posts what the meeting is about, what was decided last time and what the owner owes the people in it.
 - Every Friday a role drafts the weekly report from the week's closed work and posts it for the owner to edit and send.
-- A message from someone outside the team asks for a document. A role asks the owner whether it may be shared, every time.
+- A message from someone outside the team asks for a document.
+  A role asks the owner whether it may be shared, every time.
 
 ## 3. The app in four parts
 
@@ -44,7 +56,9 @@ An app gives the coordination layer four things and nothing else.
 | Project | open, closed | The owner closes it. It holds the other kinds as its pieces |
 | Recurring duty | (none: each run is a Commitment) | Each run's Commitment is done |
 
-A kind names its states and its check. A check is a rule the app gives that a piece of work must pass before it closes: "a sent reply exists in the thread", "the document's state in the docs system is final". The factory's check is CI and review; the rule that work cannot close until its check holds is the platform's.
+A kind names its states and its check.
+A check is a rule the app gives that a piece of work must pass before it closes: "a sent reply exists in the thread", "the document's state in the docs system is final".
+The factory's check is CI and review; the rule that work cannot close until its check holds is the platform's.
 
 ### 3.2 Connectors
 
@@ -56,7 +70,9 @@ A kind names its states and its check. A check is a rule the app gives that a pi
 | Documents | A comment on a document the owner owns or reviews; a state change | Read, comment, draft (behind approval) |
 | Tracker | A task assigned to the owner in the team's tracker | Read; update its status (behind approval) |
 
-A connector does two things: it turns an outside event into a post on the board, on the thread of the piece of work it belongs to or as a new one for triage; and it gives roles tools to act outside. The tools are Fiber's (an extension or an MCP server). Turning events into posts is the part the coordination layer has no place for today (section 7, gap 1).
+A connector does two things: it turns an outside event into a post on the board, on the thread of the piece of work it belongs to or as a new one for triage; and it gives roles tools to act outside.
+The tools are Fiber's (an extension or an MCP server).
+Turning events into posts is the part the coordination layer has no place for today (section 7, gap 1).
 
 ### 3.3 Roles
 
@@ -71,7 +87,8 @@ The owner's keep list for this app: sending anything to anyone, except a reply i
 
 ### 3.4 Permission rules
 
-The factory's rules are per command: a role may run `yard ticket edit`, may not merge past red CI. A Work OS needs rules per kind of action and per recipient:
+The factory's rules are per command: a role may run `yard ticket edit`, may not merge past red CI.
+A Work OS needs rules per kind of action and per recipient:
 
 | Action | Inside the owner's team | Outside |
 |---|---|---|
@@ -95,21 +112,30 @@ Each "ask first" is a question card that carries the exact text and recipients, 
 
 ## 5. What it does not use
 
-The ticket pipeline, GitHub sync, worktrees, checks run on a host, lanes, review rounds and park reasons. None of these is replaced by a Work OS version: a request needs no build step. The parts of coordination that today refer to tickets by name (a thread's link to its ticket, the `ticket` field of a post, park cards) are the factory's use of a piece of work, and the Work OS uses a piece of work directly (section 7, gap 2).
+The ticket pipeline, GitHub sync, worktrees, checks run on a host, lanes, review rounds and park reasons.
+None of these is replaced by a Work OS version: a request needs no build step.
+The parts of coordination that today refer to tickets by name (a thread's link to its ticket, the `ticket` field of a post, park cards) are the factory's use of a piece of work, and the Work OS uses a piece of work directly (section 7, gap 2).
 
 ## 6. A separate deployment
 
-A Work OS holds an employer's data. It runs as its own deployment: its own store, its own keys, its own models (at API rates, so on Fiber rather than a subscription harness), with nothing shared with the factory's deployment. The coordination layer must therefore run more than once on one machine, with nothing that assumes one deployment per user: no fixed socket path, no fixed state directory, no fixed port (gap 5).
+A Work OS holds an employer's data.
+It runs as its own deployment: its own store, its own keys, its own models (at API rates, so on Fiber rather than a subscription harness), with nothing shared with the factory's deployment.
+The coordination layer must therefore run more than once on one machine, with nothing that assumes one deployment per user: no fixed socket path, no fixed state directory, no fixed port (gap 5).
 
 ## 6a. A second case: an assistant two people share
 
-Two people who run a household together share one assistant: bills and renewals, repairs and the people who do them, the calendar of the house and of each of them, school and travel. Each also keeps things the other does not see. This case adds what the first did not have: more than one person.
+Two people who run a household together share one assistant: bills and renewals, repairs and the people who do them, the calendar of the house and of each of them, school and travel.
+Each also keeps things the other does not see.
+This case adds what the first did not have: more than one person.
 
 What it does, by example:
 
-- A renewal notice arrives. A role makes it a piece of work for both, finds two quotes, and asks whichever of the two answers first; the other sees the answer in the thread.
-- A repair needs someone home on Tuesday. A role asks both, books the slot the first one free gives, and tells the other.
-- One of them asks the assistant to plan a birthday for the other. That thread, its work and what the roles remember of it are hidden from the other person.
+- A renewal notice arrives.
+  A role makes it a piece of work for both, finds two quotes, and asks whichever of the two answers first; the other sees the answer in the thread.
+- A repair needs someone home on Tuesday.
+  A role asks both, books the slot the first one free gives, and tells the other.
+- One of them asks the assistant to plan a birthday for the other.
+  That thread, its work and what the roles remember of it are hidden from the other person.
 - A payment above a set amount needs both to approve; below it either one may.
 
 What it adds to the four parts:
@@ -123,7 +149,8 @@ What it adds to the four parts:
 
 ## 7. The gaps
 
-What the Work OS needs that the coordination layer does not give today. Each names where yard has it tangled with the factory, or does not have it.
+What the Work OS needs that the coordination layer does not give today.
+Each names where yard has it tangled with the factory, or does not have it.
 
 | # | Gap | Where yard stands | Where it belongs |
 |---|---|---|---|
@@ -138,17 +165,28 @@ What the Work OS needs that the coordination layer does not give today. Each nam
 | 9 | Privacy between people: a thread, a piece of work and a role's memory of it seen by one person only, and nothing read there reaching anyone who may not see it | Every thread is the owner's to read; nothing hides a thread from a person, since there is only one | Coordination, with Fiber keeping memory apart. The rule this case found: a session is bound to an audience, the set of people who may see what it works on, and whatever crosses to a wider audience needs the approval of the person whose private matter it is. Design document 1 must apply the rule to every way in and out: board threads and memory, connector reads (one person's mail or calendar) and connector acts (a mail, a comment, a calendar change). "One session per person" is not enough: a role acting for one person reads a private thread and then posts in a shared one from the same context |
 | 10 | Acting for whom: a send or an approval made on one person's behalf, with that person's account and recorded as theirs | Every outward act is the factory's own (its GitHub App); the owner's answers are recorded as the owner's | Coordination records it; the connector picks the account |
 
-Gaps 1, 2 and 4 are the coordination layer's line with apps. Gap 3 is mostly Fiber's, and needs one addition there: grants scoped by arguments. Gaps 5 to 7 are smaller and could be built for the factory first, since the factory gains from each. Gaps 8 to 10 come from the shared case. They are the largest change: yard has assumed one person from its first design, in its identities, its console and every card.
+Gaps 1, 2 and 4 are the coordination layer's line with apps.
+Gap 3 is mostly Fiber's, and needs one addition there: grants scoped by arguments.
+Gaps 5 to 7 are smaller and could be built for the factory first, since the factory gains from each.
+Gaps 8 to 10 come from the shared case.
+They are the largest change: yard has assumed one person from its first design, in its identities, its console and every card.
 
 ## 8. What this says about the line
 
-The four parts of section 3 were enough to describe the one-person Work OS. Nothing in it needed a change to how threads, roles, decisions or sessions work, and cards gain one kind, the edited draft (gap 6). The shared case does need changes there: a thread and a session seen by one person only, and a card that one, either or both people must answer (gaps 8 and 9). What it needed was hooks: for events in (gap 1), for the app's own kinds of work (gap 2), and for the app's own permission rules (gap 3, held in Fiber). The line between coordination and the factory is in the right place. The work is to make those hooks, to widen threads, cards and sessions from one person to several, then to write the factory itself in the four parts, which proves the line by moving the ticket pipeline from coordination's core into an app.
+The four parts of section 3 were enough to describe the one-person Work OS.
+Nothing in it needed a change to how threads, roles, decisions or sessions work, and cards gain one kind, the edited draft (gap 6).
+The shared case does need changes there: a thread and a session seen by one person only, and a card that one, either or both people must answer (gaps 8 and 9).
+What it needed was hooks: for events in (gap 1), for the app's own kinds of work (gap 2), and for the app's own permission rules (gap 3, held in Fiber).
+The line between coordination and the factory is in the right place.
+The work is to make those hooks, to widen threads, cards and sessions from one person to several, then to write the factory itself in the four parts, which proves the line by moving the ticket pipeline from coordination's core into an app.
 
-Rejected: treating the Work OS as a second factory with different ticket kinds. A request is not a ticket with a different label: it has no build step, its check is outside any repo, and its actions go to people.
+Rejected: treating the Work OS as a second factory with different ticket kinds.
+A request is not a ticket with a different label: it has no build step, its check is outside any repo, and its actions go to people.
 
 ## Design documents to come
 
-Coordination is proven in yard first and built again in Fiber later, to Fiber's standards, once it has shown what it must be. Each row below is one design document still to write; a row that covers several gaps does so because they change the same parts and are built together.
+Coordination is proven in yard first and built again in Fiber later, to Fiber's standards, once it has shown what it must be.
+Each row below is one design document still to write; a row that covers several gaps does so because they change the same parts and are built together.
 
 | Order | Design document | Gaps | Where |
 |---|---|---|---|

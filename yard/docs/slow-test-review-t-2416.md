@@ -2,23 +2,20 @@
 
 ## Scope and timing source
 
-The ticket supplies the complete scope: ranks 1–50 of `yard-junit-linux`
-from green main run **52014833556**, head **750bda11befc**, with the tests
-and groups assigned to t-2301 through t-2305 already excluded. Ten tests
-remain. The ranks below are the original ranks, not a new top ten. No
-artifact lookup or timing extrapolation is needed.
+The ticket supplies the complete scope: ranks 1–50 of `yard-junit-linux` from green main run **52014833556**, head **750bda11befc**, with the tests and groups assigned to t-2301 through t-2305 already excluded.
+Ten tests remain.
+The ranks below are the original ranks, not a new top ten.
+No artifact lookup or timing extrapolation is needed.
 
-Times are the supplied CI observations, not local benchmarks. Only the
-listed tests were considered for removal. A covering test must catch the
-same fault, not just exercise the same function. Permission, credential,
-data-loss and migration tests require an exact duplicate to be removed.
+Times are the supplied CI observations, not local benchmarks.
+Only the listed tests were considered for removal.
+A covering test must catch the same fault, not just exercise the same function.
+Permission, credential, data-loss and migration tests require an exact duplicate to be removed.
 
 ## Decisions
 
-Names are relative to the `yard` library binary except rank 41, which is
-in the `service` integration-test binary. Each retained test is its own
-coverage for the distinguishing fault; the coverage column names related
-coverage and explains why it is not a replacement.
+Names are relative to the `yard` library binary except rank 41, which is in the `service` integration-test binary.
+Each retained test is its own coverage for the distinguishing fault; the coverage column names related coverage and explains why it is not a replacement.
 
 | Rank | Test | Seconds | Decision | Fault caught; covering test or nearest related coverage | Seconds saved |
 |---|---|---:|---|---|---:|
@@ -33,37 +30,30 @@ coverage and explains why it is not a replacement.
 | 46 | `dispatcher::tests::backup_files::starting_a_push_does_not_wait_for_the_file_sync` | 10.1 | Kept | Starting a push synchronously blocks the dispatcher on file sync. `a_push_started_after_a_skipped_sync_takes_the_files_too` checks eventual file contents, not whether `start_push` returns before a blocked reader is released. | 0 |
 | 47 | `store::tests::openers_that_race_to_upgrade_leave_a_copy_from_before_the_upgrade` | 9.5 | Kept | Concurrent upgrade openers take multiple backups or back up already-upgraded data. `a_pending_migration_is_preceded_by_a_copy_that_the_old_list_opens` has one opener; it is not an exact duplicate of the migration race. | 0 |
 
-**Total observed test time removed: 17.8 seconds per run.** This is summed
-test duration, not a prediction of parallel CI wall-clock savings. No
-product code, fixtures or shared helpers are changed. The removed test's
-setup is entirely local; there are no newly unused helpers.
+**Total observed test time removed: 17.8 seconds per run.**
+This is summed test duration, not a prediction of parallel CI wall-clock savings.
+No product code, fixtures or shared helpers are changed.
+The removed test's setup is entirely local; there are no newly unused helpers.
 
 ## Deletion proof
 
-The stress test samples 2,000 handovers, hoping a lane-count read lands
-between two independently locked snapshots. The retained lock test calls
-`host_lanes_between` and probes the state lock after each of its three
-reads. It fails deterministically if the lock becomes available between
-claims and running marks. The retained step test checks the one-lane
-handover's exact sequence, including the empty interval.
+The stress test samples 2,000 handovers, hoping a lane-count read lands between two independently locked snapshots.
+The retained lock test calls `host_lanes_between` and probes the state lock after each of its three reads.
+It fails deterministically if the lock becomes available between claims and running marks.
+The retained step test checks the one-lane handover's exact sequence, including the empty interval.
 
-The scratch mutation drops `state` after collecting claims, calls the
-existing `between()` hook with the lock free, then reacquires `state`
-before collecting running tickets. This is the split-snapshot regression
-the removed stress test guards. The scratch copy is outside the repository;
-the shipping implementation is unchanged. Running
-`cargo test --lib dispatcher::tests::harness_waits::a_lane_count_holds_the_state_lock_across_all_its_reads -- --exact`
-in the mutated scratch copy **failed**, with one test run and the assertion
-`the state lock was free at read 1` at `harness_waits.rs:345`. This is a
-product-code mutation, not a weakened assertion or a simulated failure.
+The scratch mutation drops `state` after collecting claims, calls the existing `between()` hook with the lock free, then reacquires `state` before collecting running tickets.
+This is the split-snapshot regression the removed stress test guards.
+The scratch copy is outside the repository; the shipping implementation is unchanged.
+Running `cargo test --lib dispatcher::tests::harness_waits::a_lane_count_holds_the_state_lock_across_all_its_reads -- --exact` in the mutated scratch copy **failed**, with one test run and the assertion `the state lock was free at read 1` at `harness_waits.rs:345`.
+This is a product-code mutation, not a weakened assertion or a simulated failure.
 
 ## Passing validation and retained-test timings
 
-All builds and tests below ran through `yard slot run`. In the shipping
-worktree, `cargo test -p yard --lib dispatcher::tests::` passed **373 tests**
-in **20.93 s**, including every remaining test in the edited file and its
-child modules. No tests were ignored. `cargo fmt --check` and
-`git diff --check` also pass.
+All builds and tests below ran through `yard slot run`.
+In the shipping worktree, `cargo test -p yard --lib dispatcher::tests::` passed **373 tests** in **20.93 s**, including every remaining test in the edited file and its child modules.
+No tests were ignored.
+`cargo fmt --check` and `git diff --check` also pass.
 
 Separate exact runs of the two covering tests passed:
 
@@ -72,8 +62,7 @@ Separate exact runs of the two covering tests passed:
 | `a_lane_count_holds_the_state_lock_across_all_its_reads` | 0.06 s | 0.710 s |
 | `a_lane_count_at_each_step_of_a_handover_to_a_resumed_waiter_counts_one_lane` | 0.04 s | 0.490 s |
 
-Each used `cargo test -p yard --lib <full test name> -- --exact`. These
-local observations confirm the retained coverage is fast, but are not
-same-host CI benchmarks against the supplied 17.8 s artifact timing.
-Both covering tests already existed and ran in CI; no replacement test
-cost is added. Slot-queue time and compilation time are not test duration.
+Each used `cargo test -p yard --lib <full test name> -- --exact`.
+These local observations confirm the retained coverage is fast, but are not same-host CI benchmarks against the supplied 17.8 s artifact timing.
+Both covering tests already existed and ran in CI; no replacement test cost is added.
+Slot-queue time and compilation time are not test duration.

@@ -3,239 +3,158 @@
 ## Result and scope
 
 Design-and-pieces fallback, audited at `80a0b52d2` on 28 December 2026.
-The owner approved proceeding with the split in **P-20476**. Measurements
-still guide the cuts: a missed limit goes to yard's role to choose different
-cuts, rather than cancelling the split.
-**Do not extract store in one PR.** This is not just a move of row types:
-`Store` owns configured opening, a settings cache, loaded pipelines, live
-GitHub token state and branch-head callbacks. Reads interpret conductor
-history, and tests call service and CLI operations. Moving the four named
-modules wholesale would recreate the same large compile or a dependency
-cycle. Separating these responsibilities changes interfaces in independently
-sensitive paths (migration backup, redaction, park release and job completion).
+The owner approved proceeding with the split in **P-20476**.
+Measurements still guide the cuts: a missed limit goes to yard's role to choose different cuts, rather than cancelling the split.
+**Do not extract store in one PR.**
+This is not just a move of row types: `Store` owns configured opening, a settings cache, loaded pipelines, live GitHub token state and branch-head callbacks.
+Reads interpret conductor history, and tests call service and CLI operations.
+Moving the four named modules wholesale would recreate the same large compile or a dependency cycle.
+Separating these responsibilities changes interfaces in independently sensitive paths (migration backup, redaction, park release and job completion).
 They need separate reviews before a mechanical crate move.
 
 No CI, check or test-selection changes are authorized by this design.
-Packaging the closed shared-values leaf adds its Cargo workspace member; normal
-workspace discovery continues to run its moved tests without a new filter.
-The first slice (t-2955) lowers shared identities, clocks, passive runner/git/
-GitHub records, port errors, reference names, role/permission vocabulary,
-job-key parsing and shared constants into `src/values/`, with old-path
-re-exports. `Cause`/`Causes` and the model-pin record move with runner results
-and quota inputs; runner request assembly stays upstairs. Config integration
-tests stay with config; self-contained value tests move with their definitions.
-Event payloads and their remaining passive closure now live in `values` too
-(t-2956): events, steps/waits/parks, evidence notes, merge-reset `Full`, and
-shared ticket rows/review kinds/event constants. Both the `ticket_state` and
-conductor paths remain re-exports of the same definitions. Park hint assembly
-and configured merge measurement stay above the leaf. The event serialization
-tests move unchanged to `values/event/tests.rs`; the moved modules and tests
-import only values and external libraries. Redaction and token holdings now live below storage and the GitHub adapter
-(t-2957): `values::redact` takes explicit secrets, paths and hosts, and
-`values::secret_removal` owns the shared secret shapes and log rules. Config
-assembly and GitHub write wrappers stay upstairs. `values::tokens` owns the
-shared cache primitive and its live holdings; the adapter specializes its
-opaque state parameter for HTTP/workflow caches. Storage retains only a clone
-of the live holdings, never a snapshot, and redacts at the final write boundary.
-Old redaction paths re-export the same definitions; the old adapter TokenCache
-path specializes the same lower primitive, not a copied definition.
-The current head already places some ticket values
-under `ticket_state`; those are not evidence that the whole leaf is closed.
-The pipeline/round slice (t-2997) lowers the schema, built-in order, labels,
-round values and pure pipeline/form loader and validation into `values`.
-The old `ticket_state::pipeline`, `ticket_state::rounds` and
-`conductor::pipeline_load` paths retain the same definitions. History walking
-stays in `ticket_state`; repo selection, model-family checks and the
-store-backed open-ticket scan stay in `conductor::pipeline_load`. Their tests
-stay upstairs; schema, loader and round expectations move with the rules.
-The compact-window minimum is shared with config, not copied. Release still
-resolves the ticket's current configured pipeline in
-`Store::current_max_round`, so raising its maximum releases an old park just
-as before; no validation error or acknowledgement rule changes.
-The history slice (t-2998) now lowers `position` (including Facts/fold and
-`members_at`), ordered member operations, review supersession, group park
-interpretation and the pipeline history walk into `values`. The fold and walk
-remain one implementation with their schema and round semantics; former
-`ticket_state` and conductor paths re-export the same definitions. Shape takes
-the already-lowered Limits, labels, kind and pipeline values, and placement
-reads only folded facts and passive PR values. Event decoding already lives
-in `values::event::Event::from_row`; strict StoreError conversion and lenient
-logging/drop counts now live in `store::event_read` (t-3045), with the conductor
-path re-exporting the same readers. Pure fold,
-member, supersession and walk tests move with their rules; the placement tests
-stay at their existing paths, including the store-backed verify scenario.
-The final interpretation slice (t-2999) lowers canonical failure identity and
-matching and pure workflow assessment, including its existing tests. Old
-conductor paths re-export the same definitions. Permission questions, held-push
-transactions and execution remain in their original owners. Shared values now
-build as `yard-values` in `yard/values/`, with only external dependencies and no
-yard dependency, including dev-dependencies. `yard::values` and the older
-module paths remain compatibility exports; there is no copied interpretation.
-The audit covers absolute and relative imports, tests, build inputs and inherent
-implementations attached outside the leaf. Host display-name storage is passive
-and lower; config still publishes explicit name changes only when in force.
-The application build version remains in yard. Config-dependent pipeline,
-redactor and hint assembly use application-owned extension traits, rather than
-illegal inherent implementations on external types or callbacks into yard.
-Shared pipeline examples and fake-clock/token helpers remain available to the
-application's existing tests without a dev cycle or feature-selection change.
-The passive configuration-input slice (t-3032) lowers `Quota` (including
-provider policy, defaults and pure pattern validation) and `EnvironmentHint`
-into `yard-values`. Config retains the same type re-exports and parsing
-checks. Store now names the lower quota/hint, RepoOf, bare-token authority,
-Limits and shared split/workflow defaults directly. SQL freshness/floor checks,
-selector resolution and transactional permissions stay in store. Configured
-opening, effective-settings caching and routing assembly remain for later slices.
+Packaging the closed shared-values leaf adds its Cargo workspace member; normal workspace discovery continues to run its moved tests without a new filter.
+The first slice (t-2955) lowers shared identities, clocks, passive runner/git/ GitHub records, port errors, reference names, role/permission vocabulary, job-key parsing and shared constants into `src/values/`, with old-path re-exports.
+`Cause`/`Causes` and the model-pin record move with runner results and quota inputs; runner request assembly stays upstairs.
+Config integration tests stay with config; self-contained value tests move with their definitions.
+Event payloads and their remaining passive closure now live in `values` too (t-2956): events, steps/waits/parks, evidence notes, merge-reset `Full`, and shared ticket rows/review kinds/event constants.
+Both the `ticket_state` and conductor paths remain re-exports of the same definitions.
+Park hint assembly and configured merge measurement stay above the leaf.
+The event serialization tests move unchanged to `values/event/tests.rs`; the moved modules and tests import only values and external libraries.
+Redaction and token holdings now live below storage and the GitHub adapter (t-2957): `values::redact` takes explicit secrets, paths and hosts, and `values::secret_removal` owns the shared secret shapes and log rules.
+Config assembly and GitHub write wrappers stay upstairs.
+`values::tokens` owns the shared cache primitive and its live holdings; the adapter specializes its opaque state parameter for HTTP/workflow caches.
+Storage retains only a clone of the live holdings, never a snapshot, and redacts at the final write boundary.
+Old redaction paths re-export the same definitions; the old adapter TokenCache path specializes the same lower primitive, not a copied definition.
+The current head already places some ticket values under `ticket_state`; those are not evidence that the whole leaf is closed.
+The pipeline/round slice (t-2997) lowers the schema, built-in order, labels, round values and pure pipeline/form loader and validation into `values`.
+The old `ticket_state::pipeline`, `ticket_state::rounds` and `conductor::pipeline_load` paths retain the same definitions.
+History walking stays in `ticket_state`; repo selection, model-family checks and the store-backed open-ticket scan stay in `conductor::pipeline_load`.
+Their tests stay upstairs; schema, loader and round expectations move with the rules.
+The compact-window minimum is shared with config, not copied.
+Release still resolves the ticket's current configured pipeline in `Store::current_max_round`, so raising its maximum releases an old park just as before; no validation error or acknowledgement rule changes.
+The history slice (t-2998) now lowers `position` (including Facts/fold and `members_at`), ordered member operations, review supersession, group park interpretation and the pipeline history walk into `values`.
+The fold and walk remain one implementation with their schema and round semantics; former `ticket_state` and conductor paths re-export the same definitions.
+Shape takes the already-lowered Limits, labels, kind and pipeline values, and placement reads only folded facts and passive PR values.
+Event decoding already lives in `values::event::Event::from_row`; strict StoreError conversion and lenient logging/drop counts now live in `store::event_read` (t-3045), with the conductor path re-exporting the same readers.
+Pure fold, member, supersession and walk tests move with their rules; the placement tests stay at their existing paths, including the store-backed verify scenario.
+The final interpretation slice (t-2999) lowers canonical failure identity and matching and pure workflow assessment, including its existing tests.
+Old conductor paths re-export the same definitions.
+Permission questions, held-push transactions and execution remain in their original owners.
+Shared values now build as `yard-values` in `yard/values/`, with only external dependencies and no yard dependency, including dev-dependencies.
+`yard::values` and the older module paths remain compatibility exports; there is no copied interpretation.
+The audit covers absolute and relative imports, tests, build inputs and inherent implementations attached outside the leaf.
+Host display-name storage is passive and lower; config still publishes explicit name changes only when in force.
+The application build version remains in yard.
+Config-dependent pipeline, redactor and hint assembly use application-owned extension traits, rather than illegal inherent implementations on external types or callbacks into yard.
+Shared pipeline examples and fake-clock/token helpers remain available to the application's existing tests without a dev cycle or feature-selection change.
+The passive configuration-input slice (t-3032) lowers `Quota` (including provider policy, defaults and pure pattern validation) and `EnvironmentHint` into `yard-values`.
+Config retains the same type re-exports and parsing checks.
+Store now names the lower quota/hint, RepoOf, bare-token authority, Limits and shared split/workflow defaults directly.
+SQL freshness/floor checks, selector resolution and transactional permissions stay in store.
+Configured opening, effective-settings caching and routing assembly remain for later slices.
 
-The routing/form slice (t-3033) moves Alerts, Questions, Standup and Sweep,
-including their defaults and pure fallback rules, into `yard-values::routing`.
-Config keeps its former type paths as re-exports and retains parsing, role
-validation and configured routing conversion. PipelineSetting and pure
-kind selection now live beside the lower pipeline loader; the former
-conductor paths and LoadedConfig method forward to those same definitions.
-Storage accepts FormInputs (loaded forms/pipelines, per-repo choices and split
-limits) and per-repo hint values. The compatible Store builders accepting
-Config are implemented in `config::store_inputs`, not in storage. Routing
-refusals, role-default synchronization, budgeted-post cleanup and backfills
-stay in store, as do SQL checks and transactions. Existing integration and
-invariant tests remain in place without weakened assertions. Configured
-opening and effective-settings caching remain for the final assembly slice.
+The routing/form slice (t-3033) moves Alerts, Questions, Standup and Sweep, including their defaults and pure fallback rules, into `yard-values::routing`.
+Config keeps its former type paths as re-exports and retains parsing, role validation and configured routing conversion.
+PipelineSetting and pure kind selection now live beside the lower pipeline loader; the former conductor paths and LoadedConfig method forward to those same definitions.
+Storage accepts FormInputs (loaded forms/pipelines, per-repo choices and split limits) and per-repo hint values.
+The compatible Store builders accepting Config are implemented in `config::store_inputs`, not in storage.
+Routing refusals, role-default synchronization, budgeted-post cleanup and backfills stay in store, as do SQL checks and transactions.
+Existing integration and invariant tests remain in place without weakened assertions.
+Configured opening and effective-settings caching remain for the final assembly slice.
 
-The opening slice (t-3034) moves configured assembly to `settings/opening.rs`,
-which holds `Store::open_configured`, `open_marking_migration`, `split_lines`,
-`split_pending` and `end_job_with_form` under their former names. The store
-keeps two plain steps: `open_shared` takes the share of the lock, sets the
-role names, then backs up and migrates; `settle_opening` does the backfills,
-the old alerts and the milestones once the opener has installed routing and
-the other options. The last-successful settings fallback is `settings::force`'s
-own state. It sits in an opaque slot of the store (`kept_by_opener`), so every
-reader of one store shares it and the store names no type of it.
-A job's end is held to the `split_lines` in force at its transaction. The
-store reads the setting rows there and takes a `SplitLimit` only when it was
-worked out from the same rows; otherwise it writes nothing and hands the rows
-back, and `settings/opening.rs` works the limit out and tries again. A role's
-account mapping reaches storage as `RoleMapping`. Tests of configured opening
-and settings first moved beside that code. The configured-opening scenarios
-now live in `store_integration` (t-3055, mapped below); store-local tests stay
-with literal inputs. Store now names nothing in `config` or `settings`, tests included.
+The opening slice (t-3034) moves configured assembly to `settings/opening.rs`, which holds `Store::open_configured`, `open_marking_migration`, `split_lines`, `split_pending` and `end_job_with_form` under their former names.
+The store keeps two plain steps: `open_shared` takes the share of the lock, sets the role names, then backs up and migrates; `settle_opening` does the backfills, the old alerts and the milestones once the opener has installed routing and the other options.
+The last-successful settings fallback is `settings::force`'s own state.
+It sits in an opaque slot of the store (`kept_by_opener`), so every reader of one store shares it and the store names no type of it.
+A job's end is held to the `split_lines` in force at its transaction.
+The store reads the setting rows there and takes a `SplitLimit` only when it was worked out from the same rows; otherwise it writes nothing and hands the rows back, and `settings/opening.rs` works the limit out and tries again.
+A role's account mapping reaches storage as `RoleMapping`.
+Tests of configured opening and settings first moved beside that code.
+The configured-opening scenarios now live in `store_integration` (t-3055, mapped below); store-local tests stay with literal inputs.
+Store now names nothing in `config` or `settings`, tests included.
 
-The admission/history slice of piece 4 (t-3045) puts reviewer, build-slot and
-job-slot classification on the shared runner values, with the conductor and
-service function paths re-exporting the same definitions. `values::admission`
-owns lane standing and wait classification; `store::admission` reads its facts
-in the original order, with the same short circuits, and supplies the shared
-rule. Dispatcher admission and factory reports use this one store reader;
-launching, capacities and scheduling remain in dispatcher. Placement, forgotten
-hosts, saved-work boundaries, rerooting, resume age and stop/release history
-readers live in `values::admission_history`, with old dispatcher paths retained.
+The admission/history slice of piece 4 (t-3045) puts reviewer, build-slot and job-slot classification on the shared runner values, with the conductor and service function paths re-exporting the same definitions.
+`values::admission` owns lane standing and wait classification; `store::admission` reads its facts in the original order, with the same short circuits, and supplies the shared rule.
+Dispatcher admission and factory reports use this one store reader; launching, capacities and scheduling remain in dispatcher.
+Placement, forgotten hosts, saved-work boundaries, rerooting, resume age and stop/release history readers live in `values::admission_history`, with old dispatcher paths retained.
 Store uses the lower event vocabulary directly in the affected readers.
-`store::event_read` owns strict StoreError conversion and the one lenient
-logging/drop counter, including the unchanged reader tests; the former conductor
-path re-exports it. Decision/DecisionKind, Amendment and the pure decision-to-
-amendment conversion live in `values::decision`; SQL recording, ratification,
-release and send scheduling stay in their existing owners. Decision field
-visibility is public across the crate boundary; serde shapes are unchanged.
-No transaction or branch-head lookup moves: workflow release still observes
-before its transaction and rechecks the held head inside it. Remaining render,
-file-space, transcript and open-count edges belong to the later piece-4 slices;
-cross-layer tests stay for piece 5. No tests or check selections are weakened.
-The inventory on fetched main `12a6071c4` finds 287 named upward references
-(`git grep` with the inventory pattern); the final worktree scan finds 238.
-The all-`crate::` scans find 1,504 on that main and 1,519 in this worktree:
-the moved store readers and their imports add local/lower references while
-removing 49 named upward lines. New values modules import only values and
-external libraries; their relative imports were inspected too.
+`store::event_read` owns strict StoreError conversion and the one lenient logging/drop counter, including the unchanged reader tests; the former conductor path re-exports it.
+Decision/DecisionKind, Amendment and the pure decision-to- amendment conversion live in `values::decision`; SQL recording, ratification, release and send scheduling stay in their existing owners.
+Decision field visibility is public across the crate boundary; serde shapes are unchanged.
+No transaction or branch-head lookup moves: workflow release still observes before its transaction and rechecks the held head inside it.
+Remaining render, file-space, transcript and open-count edges belong to the later piece-4 slices; cross-layer tests stay for piece 5.
+No tests or check selections are weakened.
+The inventory on fetched main `12a6071c4` finds 287 named upward references (`git grep` with the inventory pattern); the final worktree scan finds 238.
+The all-`crate::` scans find 1,504 on that main and 1,519 in this worktree: the moved store readers and their imports add local/lower references while removing 49 named upward lines.
+New values modules import only values and external libraries; their relative imports were inspected too.
 
-The text/report slice (t-3046) lowers exact text escaping, byte cuts, headings,
-enum words and local-time display into `values::text`; ticket section readers
-and opening checks live in `values::{markdown,ticket_body}`. Pure position
-labels live in `values::position_labels`, and failed-check log summaries and
-scan parsing live in `values::{check_report,scans}`. Their old brief, CLI,
-console, ticket-body, store time and conductor paths re-export the same
-implementations. The record renderers `repo_entry` and `met_line` belong in
-`store::render`: they consume store records but perform no queries or brief
-assembly. Store now imports these lower definitions and the existing lower
-pack limit directly. Configured assembly, console requests, report queries,
-transactions and branch-head checks are unchanged. Existing output, budget,
-parsing and refusal tests remain; pure ticket-body and scan tests move with
-their definitions. No tests or check selections are weakened.
-The inventory repeated on fetched main `7d346080b` finds 239 named upward
-references and 1,525 total `crate::` references in store. This worktree finds
-238 and 1,528 respectively. The new values modules, including tests and
-relative imports, depend only on values and external libraries. File-space,
-transcript and open-count edges remain for the last piece-4 slice; cross-layer
-test references remain for piece 5.
+The text/report slice (t-3046) lowers exact text escaping, byte cuts, headings, enum words and local-time display into `values::text`; ticket section readers and opening checks live in `values::{markdown,ticket_body}`.
+Pure position labels live in `values::position_labels`, and failed-check log summaries and scan parsing live in `values::{check_report,scans}`.
+Their old brief, CLI, console, ticket-body, store time and conductor paths re-export the same implementations.
+The record renderers `repo_entry` and `met_line` belong in `store::render`: they consume store records but perform no queries or brief assembly.
+Store now imports these lower definitions and the existing lower pack limit directly.
+Configured assembly, console requests, report queries, transactions and branch-head checks are unchanged.
+Existing output, budget, parsing and refusal tests remain; pure ticket-body and scan tests move with their definitions.
+No tests or check selections are weakened.
+The inventory repeated on fetched main `7d346080b` finds 239 named upward references and 1,525 total `crate::` references in store.
+This worktree finds 238 and 1,528 respectively.
+The new values modules, including tests and relative imports, depend only on values and external libraries.
+File-space, transcript and open-count edges remain for the last piece-4 slice; cross-layer test references remain for piece 5.
 
-The final effect/compatibility slice (t-3047) puts free-space observation,
-process uid, the unchanged token hash and transcript file observation in
-`local_effects`, below both storage and application adapters. Passive transcript
-accounting, allocator samples, rental limits/failures, relay routes and model-name
-parsing live in values. Store imports all shared records, event vocabulary and
-limits directly from their lower owners; the old paths re-export the same items,
-including `sends::REPICKED` (U+001F). Pure park-hint matching and assembly take
-explicit lower EnvironmentHint inputs in values; config keeps parsing and input
-assembly, with its former matching path retained. Authorization, SQL freshness
-checks and disk-floor refusals stay in store. The thread-local connection counter
-belongs to store; dispatcher diagnostics read it, and tests can explicitly add
-an observation. There is no production instrumentation callback upward.
-Branch-head observation still precedes the transaction; the held-head/history
-recheck remains inside it, with no network work in the transaction. Existing
-file-floor, session, report, workflow-release and caller tests remain unchanged.
-The repeated scans on fetched main `7111ddef5` find 238 named upward references
-and 1,529 all-`crate::` lines. Before formatting this slice finds 159 and 1,532:
-all remaining upward paths are in test code, listed below. Production imports
-only store, values, local_effects and external libraries. Grouped imports,
-relative imports, and production code following test-module declarations were
-also inspected; no blanket Store trait or higher-layer callback was added.
+The final effect/compatibility slice (t-3047) puts free-space observation, process uid, the unchanged token hash and transcript file observation in `local_effects`, below both storage and application adapters.
+Passive transcript accounting, allocator samples, rental limits/failures, relay routes and model-name parsing live in values.
+Store imports all shared records, event vocabulary and limits directly from their lower owners; the old paths re-export the same items, including `sends::REPICKED` (U+001F).
+Pure park-hint matching and assembly take explicit lower EnvironmentHint inputs in values; config keeps parsing and input assembly, with its former matching path retained.
+Authorization, SQL freshness checks and disk-floor refusals stay in store.
+The thread-local connection counter belongs to store; dispatcher diagnostics read it, and tests can explicitly add an observation.
+There is no production instrumentation callback upward.
+Branch-head observation still precedes the transaction; the held-head/history recheck remains inside it, with no network work in the transaction.
+Existing file-floor, session, report, workflow-release and caller tests remain unchanged.
+The repeated scans on fetched main `7111ddef5` find 238 named upward references and 1,529 all-`crate::` lines.
+Before formatting this slice finds 159 and 1,532: all remaining upward paths are in test code, listed below.
+Production imports only store, values, local_effects and external libraries.
+Grouped imports, relative imports, and production code following test-module declarations were also inspected; no blanket Store trait or higher-layer callback was added.
 
-No store crate split has yet been built or measured. [compile-memory.md](compile-memory.md)
-retains the supplied Linux baseline and explicitly marks the unbuilt comparison. This design
-supersedes only the single-store preparation step of that study, not the
-full test-selection design in [crates.md](crates.md).
+No store crate split has yet been built or measured.
+[compile-memory.md](compile-memory.md) retains the supplied Linux baseline and explicitly marks the unbuilt comparison.
+This design supersedes only the single-store preparation step of that study, not the full test-selection design in [crates.md](crates.md).
 
 ## Boundary to build
 
-Use a small `yard-values` leaf for shared values and pure interpretation;
-initially introduce its modules in the existing library, then package it
-without changing behaviour. It owns IDs, persisted/wire DTOs, Clock, pipeline
-schema, and pure ticket-history interpretation. It may depend on external
-libraries, never on yard, store, adapters, config parsing or orchestration.
-Old paths re-export the same definitions, not copies. It is the contracts
-role of crates.md, not permission to move live implementations into a leaf.
+Use a small `yard-values` leaf for shared values and pure interpretation; initially introduce its modules in the existing library, then package it without changing behaviour.
+It owns IDs, persisted/wire DTOs, Clock, pipeline schema, and pure ticket-history interpretation.
+It may depend on external libraries, never on yard, store, adapters, config parsing or orchestration.
+Old paths re-export the same definitions, not copies.
+It is the contracts role of crates.md, not permission to move live implementations into a leaf.
 
-The first measured `yard-store` may retain one Store and one database. It
-owns SQL, migrations, locking, atomic checks, local file storage and pure
-store-specific rendering. It depends on values and external libraries only.
-It must not depend on yard even as a dev-dependency. Application assembly,
-config conversion and effectful lookups stay in yard. This is a temporary
-memory experiment, not the permanent umbrella import prohibited before test
-selection by crates.md section 2. Board/factory/ops remain the later target;
-this ticket authorizes no selection and no database or transaction split.
+The first measured `yard-store` may retain one Store and one database.
+It owns SQL, migrations, locking, atomic checks, local file storage and pure store-specific rendering.
+It depends on values and external libraries only.
+It must not depend on yard even as a dev-dependency.
+Application assembly, config conversion and effectful lookups stay in yard.
+This is a temporary memory experiment, not the permanent umbrella import prohibited before test selection by crates.md section 2.
+Board/factory/ops remain the later target; this ticket authorizes no selection and no database or transaction split.
 
-Pure history interpretation must take values, not a Store or callback into
-the conductor. Where the current pure modules accept `Ticket`/`EventRow`,
-move their data definitions down with them or use a lossless input record;
-keep SQL conversion in store. Do not copy the placement algorithm. Keep
-`Facts::fold`, `place` and `members_at` together with their pipeline semantics,
-including unknown/old-event handling. Their existing tests move unchanged.
-The size and dependencies of this closure are a reason for the fallback,
-not evidence that the proposed leaf meets a memory budget.
+Pure history interpretation must take values, not a Store or callback into the conductor.
+Where the current pure modules accept `Ticket`/`EventRow`, move their data definitions down with them or use a lossless input record; keep SQL conversion in store.
+Do not copy the placement algorithm.
+Keep `Facts::fold`, `place` and `members_at` together with their pipeline semantics, including unknown/old-event handling.
+Their existing tests move unchanged.
+The size and dependencies of this closure are a reason for the fallback, not evidence that the proposed leaf meets a memory budget.
 
 ## Reference inventory and cuts
 
-Paths below are relative to `yard/src/`; consumers are witnesses, not an
-exhaustive list of occurrences. Each row names the referenced symbols,
-including names in grouped imports. Variants and constructors follow their
-type. Test-only uses are included: a dev cycle still prevents extraction.
+Paths below are relative to `yard/src/`; consumers are witnesses, not an exhaustive list of occurrences.
+Each row names the referenced symbols, including names in grouped imports.
+Variants and constructors follow their type.
+Test-only uses are included: a dev cycle still prevents extraction.
 Rustdoc-only links follow the new owner but are not executable edges.
 
-Reproduce the lexical inventory with
-`rg -n 'crate::(conductor|ports|dispatcher|config)' yard/src/store` and
-`rg -n 'crate::' yard/src/store` for the additional closure. Inspect grouped
-imports and module re-exports as well as fully qualified calls. These scans
-are navigation aids, not a compiler-proven dependency graph; repeat on each
-piece's actual head. Relative `super` imports inside store stay internal;
-`standing.rs`'s test reaches the library test helper and must be redirected.
+Reproduce the lexical inventory with `rg -n 'crate::(conductor|ports|dispatcher|config)' yard/src/store` and `rg -n 'crate::' yard/src/store` for the additional closure.
+Inspect grouped imports and module re-exports as well as fully qualified calls.
+These scans are navigation aids, not a compiler-proven dependency graph; repeat on each piece's actual head.
+Relative `super` imports inside store stay internal; `standing.rs`'s test reaches the library test helper and must be redirected.
 
 ### Conductor
 
@@ -253,13 +172,11 @@ piece's actual head. Relative `super` imports inside store stay internal;
 | `workflow_edits`, `refused_for_workflows` | `workflow_question.rs` tests, `status_notes/pack_tests.rs`: move pure classification/formatting with workflow values if self-contained; tests involving the live conductor stay in yard with the same assertions. |
 | `ConductorError::Missing` | Done in t-3055: the stop-jobs scenarios live in `store_integration/park_until.rs`; store-local stale-snapshot protection stays in store. |
 
-`event.rs` itself imports `EvidenceNote`, `measure::Full`, git `Worktree`,
-GitHub `RunAttempt`, runner `Description`/`Diagnosis`/`JobKind`, store
-`Cause`/`Causes`/`EventRow`/`ReviewKind` and IDs. These are the first closure
-of the Event move, not a license to import evidence collection or measurement
-execution. Lower their passive representations and move conversions to their
-callers. `step.rs` also needs the `PrWait` value. `pipeline_load.rs` needs
-`ReviewKind`, `TicketKind`, rounds Limit and pipeline Brief/Node/Session/When.
+`event.rs` itself imports `EvidenceNote`, `measure::Full`, git `Worktree`, GitHub `RunAttempt`, runner `Description`/`Diagnosis`/`JobKind`, store `Cause`/`Causes`/`EventRow`/`ReviewKind` and IDs.
+These are the first closure of the Event move, not a license to import evidence collection or measurement execution.
+Lower their passive representations and move conversions to their callers.
+`step.rs` also needs the `PrWait` value.
+`pipeline_load.rs` needs `ReviewKind`, `TicketKind`, rounds Limit and pipeline Brief/Node/Session/When.
 Prove this leaf has no reverse imports before packaging it.
 
 ### Dispatcher
@@ -299,18 +216,13 @@ Prove this leaf has no reverse imports before packaging it.
 | `DEFAULT_SPLIT_LINES`, `DEFAULT_WORKFLOW_DIFF_MAX_LINES`, `Limits::DEFAULT` | `split.rs`, `parks/routing.rs`, `stop_notice.rs`: lower shared defaults/Limits with pipeline values, avoiding duplicate defaults. |
 | `route_check::reasons`, `testing::{ROLES, full, only, parse}` | `parks/tests.rs`, `conditions.rs`, `dispatch_stops.rs`, `roles.rs`, `host_serving.rs`, `role_sheet/tests.rs` and configured-open tests: config's route-completeness tests stay with config/assembly; store fixtures take explicit valid routing. Preserve the exhaustive reason check in its new owner. Done in t-3034. |
 
-Configured opening must keep this order: acquire the database share; supply
-configured roles before migration; lock/copy/migrate; read effective settings;
-validate/install routing; install forms, hints, redaction and other options;
-backfill routing, alert old records, seed milestones. t-3034 built this:
-`settings/opening.rs` holds the order, the last-successful settings fallback
-stays shared across reads, and the lock, backup, marker and migration
-primitives stay below the boundary.
+Configured opening must keep this order: acquire the database share; supply configured roles before migration; lock/copy/migrate; read effective settings; validate/install routing; install forms, hints, redaction and other options; backfill routing, alert old records, seed milestones.
+t-3034 built this: `settings/opening.rs` holds the order, the last-successful settings fallback stays shared across reads, and the lock, backup, marker and migration primitives stay below the boundary.
 
 ## Other upward edges that would still block the crate
 
-The four requested modules are not the whole cut. The following are in the
-same source tree and must be assigned before claiming independence.
+The four requested modules are not the whole cut.
+The following are in the same source tree and must be assigned before claiming independence.
 
 | Reference | Witness and disposition |
 |---|---|
@@ -331,197 +243,111 @@ same source tree and must be assigned before claiming independence.
 
 ### Reference closure after t-3056
 
-The t-3056 worktree has zero `crate::(conductor|ports|dispatcher|config)`
-matching lines, including tests, versus 150 at pre-edit ticket head
-`ce5aabe743f39f74560c125f35840fffdc6b90ec`. All-`crate::` counts are 1,463
-versus 1,491. The supplied local main `2ba109b1851b95a7aa2177af309b86890004e154`
-still gives 87 and 247 respectively. These are lexical counts, not a
-compiler-proven graph. Grouped imports and relative imports were inspected:
-`standing.rs`'s `super::super::testing` resolves to store's own support.
-Executable references now name store, values or the already-lowered
-`local_effects`; the other matches are a milestone test's Rust source literal
-and two historical SQL comments about push binding.
+The t-3056 worktree has zero `crate::(conductor|ports|dispatcher|config)` matching lines, including tests, versus 150 at pre-edit ticket head `ce5aabe743f39f74560c125f35840fffdc6b90ec`.
+All-`crate::` counts are 1,463 versus 1,491.
+The supplied local main `2ba109b1851b95a7aa2177af309b86890004e154` still gives 87 and 247 respectively.
+These are lexical counts, not a compiler-proven graph.
+Grouped imports and relative imports were inspected: `standing.rs`'s `super::super::testing` resolves to store's own support.
+Executable references now name store, values or the already-lowered `local_effects`; the other matches are a milestone test's Rust source literal and two historical SQL comments about push binding.
 
-All test-only references listed below are now cleared: store-local fixtures
-use the lower definitions directly; 13 orchestration/parser scenarios moved
-to yard's `store_integration`. Rental tests use literal limits with unchanged
-fake defaults. Shared decision/reach fixtures live in `store::testing`, with
-compatibility exports from the old store test-helper path.
+All test-only references listed below are now cleared: store-local fixtures use the lower definitions directly; 13 orchestration/parser scenarios moved to yard's `store_integration`.
+Rental tests use literal limits with unchanged fake defaults.
+Shared decision/reach fixtures live in `store::testing`, with compatibility exports from the old store test-helper path.
 
-Store support includes the dependency-free `src/testing/hermetic.rs` source
-directly; callers use `store::testing`, never yard's `testing`. Yard's own
-`testing` re-exports that same module so it is compiled once in this library.
-At extraction,
-move this source and `build_env_allow.rs` into crate-neutral dev-only support
-shared by yard and store (source inclusion suffices), keeping one implementation
-and no yard dev-dependency. Package `local_effects` below yard with store as
-planned in t-3047 and keep yard's compatibility exports. No application
-operation is hidden behind a test-support callback.
+Store support includes the dependency-free `src/testing/hermetic.rs` source directly; callers use `store::testing`, never yard's `testing`.
+Yard's own `testing` re-exports that same module so it is compiled once in this library.
+At extraction, move this source and `build_env_allow.rs` into crate-neutral dev-only support shared by yard and store (source inclusion suffices), keeping one implementation and no yard dev-dependency.
+Package `local_effects` below yard with store as planned in t-3047 and keep yard's compatibility exports.
+No application operation is hidden behind a test-support callback.
 
 #### Historical test-only references after t-3047
 
-Paths here are relative to `yard/src/store/`. These references were deliberately
-retained for piece 5 and are cleared by t-3055/t-3056, with assertions intact;
-files without a `tests` suffix used the paths only inside test modules or
-test-only support. The scans above reproduce current lines, not this historical
-list. Compatibility references also had to be redirected before extraction.
+Paths here are relative to `yard/src/store/`.
+These references were deliberately retained for piece 5 and are cleared by t-3055/t-3056, with assertions intact; files without a `tests` suffix used the paths only inside test modules or test-only support.
+The scans above reproduce current lines, not this historical list.
+Compatibility references also had to be redirected before extraction.
 
 - `cli`: `park_until/tests.rs`.
-- `conductor`: `decisions.rs`, `finding_causes.rs`, `handoffs.rs`, `lessons.rs`,
-  `merge_holds.rs`, `park_until/tests.rs`, `parks/tests.rs`, `reviews.rs`,
-  `split.rs`, `status_notes/{pack_tests,tests}.rs`, `tokens.rs`,
-  `workflow_question.rs`.
+- `conductor`: `decisions.rs`, `finding_causes.rs`, `handoffs.rs`, `lessons.rs`, `merge_holds.rs`, `park_until/tests.rs`, `parks/tests.rs`, `reviews.rs`, `split.rs`, `status_notes/{pack_tests,tests}.rs`, `tokens.rs`, `workflow_question.rs`.
 - `config`: `session_log_complete.rs`.
-- `dispatcher`: `commitments/tests/repeating.rs`, `merge_holds.rs`,
-  `park_until/tests.rs`, `parks/tests.rs`, `split.rs`, `tokens.rs`.
-- `gauges`: `files/tests.rs`; `memory`: `events.rs`;
-  `session_age`: `role_placements/tests.rs`; `worker`: `waits/tests.rs`.
-- `improve`: `parks/tests.rs`; `push`: `search.rs`;
-  `sends`: `board_memory_tests.rs`, `sends.rs`.
-- `service`: `board_memory_tests.rs`, `parks/tests.rs`, `pause.rs`,
-  `posts/tests.rs`, `testing.rs`, `work/tests.rs`.
-- `ports`: `activation_host.rs`, `activations/reply_tests.rs`,
-  `alerts/{batches/tests,writes_list}.rs`, `baseline/tests.rs`, `blocks/tests.rs`,
-  `board_memory_tests.rs`, `builds/tests.rs`, `check_machines/tests.rs`,
-  `claim_merge_turns_tests.rs`, `claims.rs`, `commitments/count.rs`,
-  `conditions.rs`, `days/tests.rs`, `decisions.rs`, `fact_triggers.rs`,
-  `factory.rs`, `failure_groups.rs`, `files/tests.rs`, `filings.rs`,
-  `finding_causes.rs`, `finds/tests.rs`, `github_calls.rs`, `handoffs.rs`,
-  `handoffs/sent_tests.rs`, `helpers.rs`, `host_serving.rs`, `improve.rs`,
-  `lessons.rs`, `major.rs`, `merge_holds.rs`, `milestones/tests.rs`,
-  `park_until/tests.rs`, `parks/tests.rs`, `pipeline_stats/tests.rs`,
-  `posts/{edits/tests,subscription_tests,tests,thread_tests}.rs`, `quota.rs`,
-  `reactions/tests.rs`, `read_only/tests.rs`, `receipts.rs`,
-  `report_figures/tests.rs`, `review_trust.rs`, `reviews.rs`,
-  `role_names/tests.rs`, `role_sheet/tests.rs`, `rounds.rs`, `runs.rs`,
-  `search.rs`, `sends.rs`, `service.rs`, `session_log.rs`,
-  `session_log_complete.rs`, `severity.rs`, `shelf/tests.rs`, `stale_parks.rs`,
-  `stale_parks/backup/tests.rs`, `stale_quarantine.rs`, `standing_reports.rs`,
-  `status_notes/{pack_tests,prep_tests,tests}.rs`, `stop_notice/tests.rs`,
-  `testing.rs`, `tests.rs`, `tickets/tests.rs`, `waits/tests.rs`, `work/tests.rs`,
-  `work_edit.rs`, `workflow_edits/tests.rs`, `workflow_question.rs`.
-- `types`: `activation_host.rs`, `alerts/batches/tests.rs`, `baseline/tests.rs`,
-  `board_memory_tests.rs`, `builds/tests.rs`, `check_machines/tests.rs`,
-  `claim_merge_turns_tests.rs`, `commitments/count.rs`, `conditions.rs`,
-  `decisions.rs`, `files/tests.rs`, `filings.rs`, `finding_causes.rs`,
-  `finds/tests.rs`, `handoffs.rs`, `handoffs/sent_tests.rs`, `helpers.rs`,
-  `improve.rs`, `major.rs`, `milestones/tests.rs`, `park_offers.rs`,
-  `park_until/tests.rs`, `parks/tests.rs`, `pipeline_stats/tests.rs`,
-  `posts/tests.rs`, `quota.rs`, `report_figures/tests.rs`,
-  `role_placements/tests.rs`, `rounds.rs`, `search.rs`, `service.rs`,
-  `session_log_complete.rs`, `severity.rs`, `shelf/{place/tests,tests}.rs`,
-  `slots.rs`, `stale_parks.rs`, `stale_parks/backup/tests.rs`,
-  `status_notes/tests.rs`, `stop_notice/tests.rs`, `testing.rs`, `work/tests.rs`,
-  `work_edit.rs`, `works.rs`.
-- Library `testing`: `activation_host.rs`, `alerts/batches/tests.rs`,
-  `backup_copy.rs`, `baseline/tests.rs`, `blocks/tests.rs`,
-  `check_machines/tests.rs`, `claims.rs`, `commitments/count.rs`,
-  `days/tests.rs`, `factory.rs`, `files/tests.rs`, `filings.rs`, `improve.rs`,
-  `lessons.rs`, `major/repo_rule_tests.rs`, `milestones/tests.rs`,
-  `posts/{edits/tests,subscription_tests,tests}.rs`, `quota.rs`,
-  `read_only/tests.rs`, `role_names/tests.rs`, `runs.rs`, `search.rs`,
-  `service.rs`, `session_log_complete.rs`, `severity.rs`, `shelf/tests.rs`,
-  `stale_parks.rs`, `stale_parks/backup/tests.rs`, `standing_reports.rs`,
-  `status_notes/pack_tests.rs`, `store_lock/tests.rs`, `template.rs`, `tests.rs`,
-  `tickets/order.rs`, `wal.rs`, `work/tests.rs`, `work_edit.rs`,
-  `workflow_edits/tests.rs`. `standing.rs` also reaches it through
-  `super::super::testing` rather than a `crate::` path.
+- `dispatcher`: `commitments/tests/repeating.rs`, `merge_holds.rs`, `park_until/tests.rs`, `parks/tests.rs`, `split.rs`, `tokens.rs`.
+- `gauges`: `files/tests.rs`; `memory`: `events.rs`; `session_age`: `role_placements/tests.rs`; `worker`: `waits/tests.rs`.
+- `improve`: `parks/tests.rs`; `push`: `search.rs`; `sends`: `board_memory_tests.rs`, `sends.rs`.
+- `service`: `board_memory_tests.rs`, `parks/tests.rs`, `pause.rs`, `posts/tests.rs`, `testing.rs`, `work/tests.rs`.
+- `ports`: `activation_host.rs`, `activations/reply_tests.rs`, `alerts/{batches/tests,writes_list}.rs`, `baseline/tests.rs`, `blocks/tests.rs`, `board_memory_tests.rs`, `builds/tests.rs`, `check_machines/tests.rs`, `claim_merge_turns_tests.rs`, `claims.rs`, `commitments/count.rs`, `conditions.rs`, `days/tests.rs`, `decisions.rs`, `fact_triggers.rs`, `factory.rs`, `failure_groups.rs`, `files/tests.rs`, `filings.rs`, `finding_causes.rs`, `finds/tests.rs`, `github_calls.rs`, `handoffs.rs`, `handoffs/sent_tests.rs`, `helpers.rs`, `host_serving.rs`, `improve.rs`, `lessons.rs`, `major.rs`, `merge_holds.rs`, `milestones/tests.rs`, `park_until/tests.rs`, `parks/tests.rs`, `pipeline_stats/tests.rs`, `posts/{edits/tests,subscription_tests,tests,thread_tests}.rs`, `quota.rs`, `reactions/tests.rs`, `read_only/tests.rs`, `receipts.rs`, `report_figures/tests.rs`, `review_trust.rs`, `reviews.rs`, `role_names/tests.rs`, `role_sheet/tests.rs`, `rounds.rs`, `runs.rs`, `search.rs`, `sends.rs`, `service.rs`, `session_log.rs`, `session_log_complete.rs`, `severity.rs`, `shelf/tests.rs`, `stale_parks.rs`, `stale_parks/backup/tests.rs`, `stale_quarantine.rs`, `standing_reports.rs`, `status_notes/{pack_tests,prep_tests,tests}.rs`, `stop_notice/tests.rs`, `testing.rs`, `tests.rs`, `tickets/tests.rs`, `waits/tests.rs`, `work/tests.rs`, `work_edit.rs`, `workflow_edits/tests.rs`, `workflow_question.rs`.
+- `types`: `activation_host.rs`, `alerts/batches/tests.rs`, `baseline/tests.rs`, `board_memory_tests.rs`, `builds/tests.rs`, `check_machines/tests.rs`, `claim_merge_turns_tests.rs`, `commitments/count.rs`, `conditions.rs`, `decisions.rs`, `files/tests.rs`, `filings.rs`, `finding_causes.rs`, `finds/tests.rs`, `handoffs.rs`, `handoffs/sent_tests.rs`, `helpers.rs`, `improve.rs`, `major.rs`, `milestones/tests.rs`, `park_offers.rs`, `park_until/tests.rs`, `parks/tests.rs`, `pipeline_stats/tests.rs`, `posts/tests.rs`, `quota.rs`, `report_figures/tests.rs`, `role_placements/tests.rs`, `rounds.rs`, `search.rs`, `service.rs`, `session_log_complete.rs`, `severity.rs`, `shelf/{place/tests,tests}.rs`, `slots.rs`, `stale_parks.rs`, `stale_parks/backup/tests.rs`, `status_notes/tests.rs`, `stop_notice/tests.rs`, `testing.rs`, `work/tests.rs`, `work_edit.rs`, `works.rs`.
+- Library `testing`: `activation_host.rs`, `alerts/batches/tests.rs`, `backup_copy.rs`, `baseline/tests.rs`, `blocks/tests.rs`, `check_machines/tests.rs`, `claims.rs`, `commitments/count.rs`, `days/tests.rs`, `factory.rs`, `files/tests.rs`, `filings.rs`, `improve.rs`, `lessons.rs`, `major/repo_rule_tests.rs`, `milestones/tests.rs`, `posts/{edits/tests,subscription_tests,tests}.rs`, `quota.rs`, `read_only/tests.rs`, `role_names/tests.rs`, `runs.rs`, `search.rs`, `service.rs`, `session_log_complete.rs`, `severity.rs`, `shelf/tests.rs`, `stale_parks.rs`, `stale_parks/backup/tests.rs`, `standing_reports.rs`, `status_notes/pack_tests.rs`, `store_lock/tests.rs`, `template.rs`, `tests.rs`, `tickets/order.rs`, `wal.rs`, `work/tests.rs`, `work_edit.rs`, `workflow_edits/tests.rs`.
+  `standing.rs` also reaches it through `super::super::testing` rather than a `crate::` path.
 
-Build-time inputs also cross the proposed directory boundary:
-`mod.rs` includes generated `OUT_DIR/migrations.rs`; `baseline.rs` includes
-`migrations/replaced.txt`; baseline tests include historical SQL/rows and
-use the historical database; `marks.rs` includes `console/marks.json`.
-Move migration generation to the owning crate's build script with sorted
-names and rerun inputs intact. Keep fixtures and marks at explicit paths,
-update CARGO_MANIFEST_DIR assumptions, packaging and source-scanning tests.
+Build-time inputs also cross the proposed directory boundary: `mod.rs` includes generated `OUT_DIR/migrations.rs`; `baseline.rs` includes `migrations/replaced.txt`; baseline tests include historical SQL/rows and use the historical database; `marks.rs` includes `console/marks.json`.
+Move migration generation to the owning crate's build script with sorted names and rerun inputs intact.
+Keep fixtures and marks at explicit paths, update CARGO_MANIFEST_DIR assumptions, packaging and source-scanning tests.
 No schema edit or migration squash is part of extraction.
 
 ## Pieces to file, in dependency order
 
-These are proposed ticket scopes, not tickets created by this job. Each
-lands with all existing CI tests; none enables reduced checks.
+These are proposed ticket scopes, not tickets created by this job.
+Each lands with all existing CI tests; none enables reduced checks.
 
-1. **Lower shared records and primitives.** IDs, runner/git/GitHub DTOs,
-   event payload closure, Clock, role/permission vocabulary, job-key parsing,
-   shared constants, redaction core and token cache. Retain old-path
-   re-exports. Prove serialization, masking newly held tokens, token binding,
-   reference names and clock behaviour with existing owner tests. Update
-   contracts.md and defining comments when definitions move.
-2. **Lower pure ticket interpretation.** Pipeline schema/loader, rounds,
-   Event decoding, Facts/placement/group membership, failure identity and
-   workflow assessment. Remove their own imports of Config/Store/adapters
-   using the passive input values from piece 1. Run every moved test file
-   and affected park/review/job-end tests; preserve legacy-event handling,
-   configured max-round release and status-note output. Package the closed
-   values leaf only after the reverse-import audit passes.
-3. **Separate configured assembly from storage.** Introduce explicit open
-   options and routing/forms/hints/quota inputs. Move configured opening,
-   effective-settings cache and config conversion into yard. Preserve the
-   migration/backup/marker sequence above and all configured-open/reload
-   tests. Run migration, store-lock, settings and routing tests in their
-   owners. Do not move the SQL checks or the write transaction upstairs.
-4. **Remove residual policy/render/effect edges.** Share admission/history
-   readers and JobKind classifications, lower text/markdown/file-space
-   helpers, isolate transcript observation, remove dispatcher open-count
-   instrumentation. Keep BranchHeads' existing pre-transaction observation
-   and transactional held-head recheck; don't introduce network work inside
-   a transaction. Exercise workflow release, file-floor, session and report
-   tests, including refusal paths. No blanket Store trait or callbacks into
-   a higher module to disguise an edge.
-5. **Separate test ownership and extract/measure store.** Move cross-layer
-   tests to yard and store-local tests/support to the crate, accounting for
-   every old full test name and new binary identity. Move migrations and
-   build inputs; re-export public paths. Update CI/local executable discovery,
-   nextest/archive inputs, quarantine and source-tree guards so every test
-   still runs, including privileged reruns if their owning binary changes.
+1. **Lower shared records and primitives.**
+   IDs, runner/git/GitHub DTOs, event payload closure, Clock, role/permission vocabulary, job-key parsing, shared constants, redaction core and token cache.
+   Retain old-path re-exports.
+   Prove serialization, masking newly held tokens, token binding, reference names and clock behaviour with existing owner tests.
+   Update contracts.md and defining comments when definitions move.
+2. **Lower pure ticket interpretation.**
+   Pipeline schema/loader, rounds, Event decoding, Facts/placement/group membership, failure identity and workflow assessment.
+   Remove their own imports of Config/Store/adapters using the passive input values from piece 1.
+   Run every moved test file and affected park/review/job-end tests; preserve legacy-event handling, configured max-round release and status-note output.
+   Package the closed values leaf only after the reverse-import audit passes.
+3. **Separate configured assembly from storage.**
+   Introduce explicit open options and routing/forms/hints/quota inputs.
+   Move configured opening, effective-settings cache and config conversion into yard.
+   Preserve the migration/backup/marker sequence above and all configured-open/reload tests.
+   Run migration, store-lock, settings and routing tests in their owners.
+   Do not move the SQL checks or the write transaction upstairs.
+4. **Remove residual policy/render/effect edges.**
+   Share admission/history readers and JobKind classifications, lower text/markdown/file-space helpers, isolate transcript observation, remove dispatcher open-count instrumentation.
+   Keep BranchHeads' existing pre-transaction observation and transactional held-head recheck; don't introduce network work inside a transaction.
+   Exercise workflow release, file-floor, session and report tests, including refusal paths.
+   No blanket Store trait or callbacks into a higher module to disguise an edge.
+5. **Separate test ownership and extract/measure store.**
+   Move cross-layer tests to yard and store-local tests/support to the crate, accounting for every old full test name and new binary identity.
+   Move migrations and build inputs; re-export public paths.
+   Update CI/local executable discovery, nextest/archive inputs, quarantine and source-tree guards so every test still runs, including privileged reruns if their owning binary changes.
    No root/two-user filter may silently match zero tests.
-   Then measure both test compiles and all edit cases below. If a limit is
-   missed, report it to yard's role to choose different cuts; the owner's
-   approval to split stands.
+   Then measure both test compiles and all edit cases below.
+   If a limit is missed, report it to yard's role to choose different cuts; the owner's approval to split stands.
 
-Each piece must leave the library buildable; temporary re-exports point down,
-never back up. Tests move, not disappear or become mock-call assertions.
-Before piece 5 compare platform-specific test inventories, including ignored
-and quarantined identities, through an explicit old-to-new map. Normal CI,
-local check and privilege reruns retain their current obligations.
+Each piece must leave the library buildable; temporary re-exports point down, never back up.
+Tests move, not disappear or become mock-call assertions.
+Before piece 5 compare platform-specific test inventories, including ignored and quarantined identities, through an explicit old-to-new map.
+Normal CI, local check and privilege reruns retain their current obligations.
 
 ## Yard-owned integration tests (t-3055)
 
-The first slice of piece 5 moves 24 tests into `src/store_integration/`,
-compiled only by yard's existing library test program (`yard`, `src/lib.rs`).
-The storage crate is not extracted in this slice; compilation measurements,
-crate packaging and executable discovery stay with the later slices.
-Configured-opening tests already lived beside settings after t-3034; they now
-share this explicit yard-owned boundary with opening/migration refusal and
-service-facing scenarios. Every assertion remains, including read-count hooks,
-remote-delivery refusal and concurrent placement semantics.
+The first slice of piece 5 moves 24 tests into `src/store_integration/`, compiled only by yard's existing library test program (`yard`, `src/lib.rs`).
+The storage crate is not extracted in this slice; compilation measurements, crate packaging and executable discovery stay with the later slices.
+Configured-opening tests already lived beside settings after t-3034; they now share this explicit yard-owned boundary with opening/migration refusal and service-facing scenarios.
+Every assertion remains, including read-count hooks, remote-delivery refusal and concurrent placement semantics.
 
-`store::testing::{connection, connection_mut}` is test-only fixture access
-for deliberate row setup and SQLite accounting hooks, not a production SQL API.
-The migration-opening fixtures discover the last migration from the fresh
-database rather than reaching into the private compiled migration list. The
-store-local stale-snapshot test keeps its assertions and seeds a parked event
-directly; it tests transactional settlement, not dispatcher placement. All six
-dispatcher/CLI orchestration and park-clock scenarios retain their real calls
-in yard. Store-only migration/backup/folding invariants remain in store.
-Actor hash/uid test references now use the same lower `local_effects` definitions
-rather than their service re-exports. No production definition is copied.
+`store::testing::{connection, connection_mut}` is test-only fixture access for deliberate row setup and SQLite accounting hooks, not a production SQL API.
+The migration-opening fixtures discover the last migration from the fresh database rather than reaching into the private compiled migration list.
+The store-local stale-snapshot test keeps its assertions and seeds a parked event directly; it tests transactional settlement, not dispatcher placement.
+All six dispatcher/CLI orchestration and park-clock scenarios retain their real calls in yard.
+Store-only migration/backup/folding invariants remain in store.
+Actor hash/uid test references now use the same lower `local_effects` definitions rather than their service re-exports.
+No production definition is copied.
 
-Repeated lexical scans of local main `2ba109b1851b95a7aa2177af309b86890004e154`
-found 87 named-upward and 247 all-`crate::` matching lines before this slice
-(`git grep -n -E 'crate::(conductor|ports|dispatcher|config)' main -- yard/src/store`
-and `git grep -n 'crate::' main -- yard/src/store`). These are line counts,
-not compiler-proven edges. Repeated scans at this slice's head find no executable `config`, `service`,
-`cli`, `improve`, `push` or `sends` references in store; the two push-binding
-SQL comments are historical, not imports. The residual inventory above is
-the earlier audit, not the current count: its relocated consumers are now
-owned by this section. Remaining conductor/dispatcher compatibility paths
-refer to already-lowered values or separate store-local fixtures.
+Repeated lexical scans of local main `2ba109b1851b95a7aa2177af309b86890004e154` found 87 named-upward and 247 all-`crate::` matching lines before this slice (`git grep -n -E 'crate::(conductor|ports|dispatcher|config)' main -- yard/src/store` and `git grep -n 'crate::' main -- yard/src/store`).
+These are line counts, not compiler-proven edges.
+Repeated scans at this slice's head find no executable `config`, `service`, `cli`, `improve`, `push` or `sends` references in store; the two push-binding SQL comments are historical, not imports.
+The residual inventory above is the earlier audit, not the current count: its relocated consumers are now owned by this section.
+Remaining conductor/dispatcher compatibility paths refer to already-lowered values or separate store-local fixtures.
 
-All names below remain in the same binary; none is ignored, quarantined or
-privileged, and no CI/local-check filter names these old identities. No CI or
-local-check change is needed. Run `cargo test --lib store_integration::`
-for all 24. Rows give full old and new names (not just suffixes).
+All names below remain in the same binary; none is ignored, quarantined or privileged, and no CI/local-check filter names these old identities.
+No CI or local-check change is needed.
+Run `cargo test --lib store_integration::` for all 24.
+Rows give full old and new names (not just suffixes).
 
 | Old test name | New test name |
 |---|---|
@@ -552,40 +378,31 @@ for all 24. Rows give full old and new names (not just suffixes).
 
 ## Remaining test ownership and inventory (t-3056)
 
-The second slice moves 13 tests to yard-owned `store_integration`, retaining
-all assertions and real dispatcher/conductor/parser calls. Store-local tests
-now import lower values instead of compatibility paths through higher layers.
+The second slice moves 13 tests to yard-owned `store_integration`, retaining all assertions and real dispatcher/conductor/parser calls.
+Store-local tests now import lower values instead of compatibility paths through higher layers.
 The 37 yard integration tests and 1,438 store-local tests pass separately.
 No production behaviour, CI selection or local-check selection changes here.
 Crate extraction, binary discovery changes and measurements belong to t-3057.
 
-[The full identity map](store-test-identities.tsv) records all 1,475 current
-store and store-integration tests, including unchanged identities, with old
-and new test programs. The 24 tests from t-3055 already had their new names
-at this slice's start; the preceding table preserves their earlier names.
-Every test still belongs to yard's `src/lib.rs` library test program. Only
-the following 13 identities change in this slice. During extraction t-3057
-must update the store rows' program and module prefixes and verify the map
-against both compiled inventories, not infer coverage from a module filter.
+[The full identity map](store-test-identities.tsv) records all 1,475 current store and store-integration tests, including unchanged identities, with old and new test programs.
+The 24 tests from t-3055 already had their new names at this slice's start; the preceding table preserves their earlier names.
+Every test still belongs to yard's `src/lib.rs` library test program.
+Only the following 13 identities change in this slice.
+During extraction t-3057 must update the store rows' program and module prefixes and verify the map against both compiled inventories, not infer coverage from a module filter.
 
-Static source inspection found no platform-gated or `#[ignore]` tests under
-store or these integration modules: these same identities apply on Linux and
-macOS. `backup_copy` has a platform-dependent executable lookup, not a test
-identity gate. This host verified the compiled Linux list; no macOS execution
-is claimed. Store template's child-process opt-in keeps the same identity and
-runs through its parent test. Its hardcoded exact self-filter
-`store::template::tests::a_second_test_process_reuses_the_migrated_template`
-must follow that test's module prefix at extraction.
+Static source inspection found no platform-gated or `#[ignore]` tests under store or these integration modules: these same identities apply on Linux and macOS.
+`backup_copy` has a platform-dependent executable lookup, not a test identity gate.
+This host verified the compiled Linux list; no macOS execution is claimed.
+Store template's child-process opt-in keeps the same identity and runs through its parent test.
+Its hardcoded exact self-filter `store::template::tests::a_second_test_process_reuses_the_migrated_template` must follow that test's module prefix at extraction.
 
-The quarantine directories currently contain no entries. Neither the 13 old
-names nor the moved tests are named by CI, nextest or local-check filters.
-The normal library run and local module selection include them under their
-new names. Root reruns select `cli::doctor::` and `ports::job_runner::live::`;
-the two-user reruns select the two exact worker confined/role tests and the
-separate `lane_uid` program. Those identities, platform gates and privilege
-obligations are unchanged and outside the store move. No root or two-user
-filter is redirected or allowed to match zero by this slice. At extraction,
-retain those yard binaries and recheck quarantine and executable discovery.
+The quarantine directories currently contain no entries.
+Neither the 13 old names nor the moved tests are named by CI, nextest or local-check filters.
+The normal library run and local module selection include them under their new names.
+Root reruns select `cli::doctor::` and `ports::job_runner::live::`; the two-user reruns select the two exact worker confined/role tests and the separate `lane_uid` program.
+Those identities, platform gates and privilege obligations are unchanged and outside the store move.
+No root or two-user filter is redirected or allowed to match zero by this slice.
+At extraction, retain those yard binaries and recheck quarantine and executable discovery.
 
 | Old test name | New test name |
 |---|---|
@@ -605,38 +422,31 @@ retain those yard binaries and recheck quarantine and executable discovery.
 
 ## Measurement protocol and decision gate
 
-Run the experiment on one host/toolchain/profile before and after; the
-supplied Linux `82b4d5eb3` figure is historical context, not a Mac baseline.
-Use the host's build slot for every compilation, in the foreground. Prepare
-external dependencies once. Record actual commit, compiler, target, profile,
-feature resolution, incremental setting, Cargo parallelism and command.
-Use a fresh job-local target directory for each cold workspace-artifact
-case, with the same dependency-cache preparation on both sides; do not wipe
-shared targets. Record largest rustc RSS and wall time separately, and total
-Cargo wall time for the combined path. A wrapper's high-water RSS alone does
-not identify which test crate peaked. On Linux use per-process time records;
-on the Mac report time's byte units explicitly and don't combine platforms.
+Run the experiment on one host/toolchain/profile before and after; the supplied Linux `82b4d5eb3` figure is historical context, not a Mac baseline.
+Use the host's build slot for every compilation, in the foreground.
+Prepare external dependencies once.
+Record actual commit, compiler, target, profile, feature resolution, incremental setting, Cargo parallelism and command.
+Use a fresh job-local target directory for each cold workspace-artifact case, with the same dependency-cache preparation on both sides; do not wipe shared targets.
+Record largest rustc RSS and wall time separately, and total Cargo wall time for the combined path.
+A wrapper's high-water RSS alone does not identify which test crate peaked.
+On Linux use per-process time records; on the Mac report time's byte units explicitly and don't combine platforms.
 
-Before splitting, measure `yard --lib` cold and rebuild after a comment in
-`src/lib.rs`, then after a comment in a store implementation. After splitting,
-measure store and remaining yard test compiles cold, then combined rebuilds
-after a comment in yard and after a comment in store. Restore each comment
-and return to a warm unchanged build before the next case. State whether
-linking and dependency recompilation are included. Repeat paired cases to
-show shared-host noise; report individual observations, not just a best run.
+Before splitting, measure `yard --lib` cold and rebuild after a comment in `src/lib.rs`, then after a comment in a store implementation.
+After splitting, measure store and remaining yard test compiles cold, then combined rebuilds after a comment in yard and after a comment in store.
+Restore each comment and return to a warm unchanged build before the next case.
+State whether linking and dependency recompilation are included.
+Repeat paired cases to show shared-host noise; report individual observations, not just a best run.
 Run tests separately from `--no-run` compile timing so execution isn't counted.
 
-Require store's own test compile below **3 GB** (3,000,000,000 bytes; also
-report GiB), and no measured one-line path over **1.20 times** its same-host
-unsplit wall time. A store edit must include recompilation of dependants:
-measuring only store would conceal the likely regression. Also report the
-remaining library's peak even if it still exceeds the budget. If either gate
-fails, publish the figures and ask yard's role to choose different cuts; it
-does not cancel the owner-approved split. No automatic ports extraction. All tests
-remain mandatory regardless of the benchmark result.
+Require store's own test compile below **3 GB** (3,000,000,000 bytes; also report GiB), and no measured one-line path over **1.20 times** its same-host unsplit wall time.
+A store edit must include recompilation of dependants: measuring only store would conceal the likely regression.
+Also report the remaining library's peak even if it still exceeds the budget.
+If either gate fails, publish the figures and ask yard's role to choose different cuts; it does not cancel the owner-approved split.
+No automatic ports extraction.
+All tests remain mandatory regardless of the benchmark result.
 
-**Ports decision now: do not file an extraction ticket yet.** There is no
-measured split gain. Reconsider only after piece 5 passes both limits and
-shows the remaining library still needs a cut. First audit ports' own upward
-closure; its estimated 2.2 GiB is not evidence. The test-selection approval
-and profitability gates in crates.md remain separate from this memory gate.
+**Ports decision now: do not file an extraction ticket yet.**
+There is no measured split gain.
+Reconsider only after piece 5 passes both limits and shows the remaining library still needs a cut.
+First audit ports' own upward closure; its estimated 2.2 GiB is not evidence.
+The test-selection approval and profitability gates in crates.md remain separate from this memory gate.

@@ -1,31 +1,26 @@
 # Crate split: read-only history replay
 
-Companion to [crates.md](crates.md), section 6. Every percentage below is an
-**estimate of test count**, not measured runtime or a prediction of wall time.
-The denominator is 8,660 literal `#[test]` attributes in the current source,
-including platform-gated tests; it is not a nextest inventory. Both stages
-include the always-on binary smoke/restart modules and support tests.
+Companion to [crates.md](crates.md), section 6.
+Every percentage below is an **estimate of test count**, not measured runtime or a prediction of wall time.
+The denominator is 8,660 literal `#[test]` attributes in the current source, including platform-gated tests; it is not a nextest inventory.
+Both stages include the always-on binary smoke/restart modules and support tests.
 
-Window: (2026-12-20 21:06:53Z, 2026-12-27 21:06:53Z], first-parent commits
-reachable from `9b4ebfa44f6acd25912a4c4c3f7ebc448f206292`. These 652
-landings include squash merges and direct main commits; no PR API was read.
+Window: (2026-12-20 21:06:53Z, 2026-12-27 21:06:53Z], first-parent commits reachable from `9b4ebfa44f6acd25912a4c4c3f7ebc448f206292`.
+These 652 landings include squash merges and direct main commits; no PR API was read.
 The 455 landings touching `yard/src` or `yard/tests` are included, not sampled.
-A mixed or unknown path, selection/build input, migration, app change, or
-documentation path takes the full fallback, even when a future docs-only
-rule could safely skip it. Historical deleted/unrecognized modules do too.
+A mixed or unknown path, selection/build input, migration, app change, or documentation path takes the full fallback, even when a future docs-only rule could safely skip it.
+Historical deleted/unrecognized modules do too.
 
-First = the **optional checks-packaging pilot**, all production code still
-monolithic. This candidate is rejected as the first savings gate: only one
-landing is independently eligible. It is not scheduled by default, and these
-figures do not authorize a quiet window or fourteen-day measurement campaign.
-A production pilot must pass the separate read-only preflight in crates.md
-and publish its own intermediate-graph replay before filing its move.
+First = the **optional checks-packaging pilot**, all production code still monolithic.
+This candidate is rejected as the first savings gate: only one landing is independently eligible.
+It is not scheduled by default, and these figures do not authorize a quiet window or fourteen-day measurement campaign.
+A production pilot must pass the separate read-only preflight in crates.md and publish its own intermediate-graph replay before filing its move.
 Final = the proposed reverse dependency closure, not a module-filter scheme.
-Percentages count ordinary workspace test attributes, not extra root/two-user
-executions; those privileged reruns stay always on and keep a separate
-inventory through each move. Their unchanged costs must enter minute estimates.
+Percentages count ordinary workspace test attributes, not extra root/two-user executions; those privileged reruns stay always on and keep a separate inventory through each move.
+Their unchanged costs must enter minute estimates.
 Roots are intended crate owners, not a claim these crates already exist.
-`fallback` overrides all roots. Rounding is to one decimal point.
+`fallback` overrides all roots.
+Rounding is to one decimal point.
 
 | Landed commit | First, estimate % | Final, estimate % | Roots or full fallback |
 |---|---:|---:|---|

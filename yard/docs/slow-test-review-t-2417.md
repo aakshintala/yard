@@ -1,12 +1,9 @@
 # Slow-test duplicate review: t-2417
 
-The scope is the list the ticket gives: ranks 51-100 of `yard-junit-linux`
-from main run 52014833556 (head 750bda11befc), without the tests t-2301
-through t-2305 change. Seconds are those CI timings. The rules are those of
-`slow-test-review-t-2416.md`: a covering test must catch the same fault, and
-permission, credential, data-loss, merge-rule and migration tests go only for
-an exact duplicate. A kept row rests on reading the test and searching for
-related ones, not on a mutation.
+The scope is the list the ticket gives: ranks 51-100 of `yard-junit-linux` from main run 52014833556 (head 750bda11befc), without the tests t-2301 through t-2305 change.
+Seconds are those CI timings.
+The rules are those of `slow-test-review-t-2416.md`: a covering test must catch the same fault, and permission, credential, data-loss, merge-rule and migration tests go only for an exact duplicate.
+A kept row rests on reading the test and searching for related ones, not on a mutation.
 
 | Rank | Test | Seconds | Decision | Fault caught; covering test or why none | Seconds saved |
 |---|---|---:|---|---|---:|
@@ -47,10 +44,7 @@ Two tests deleted, saving 15.9 seconds of CI test time per run.
 
 Each was run on a copy of the tree with the product code broken.
 
-- `OLD_RECORDS_PENDING` reading `decisions NOT INDEXED`: rank 54 fails with
-  `(0, 0) grew to (0, 10)` thousand steps.
-- `fire_due` comparing `fire_at < now` for `<=`: the store's time-trigger test
-  fails, `left: 0, right: 1`.
+- `OLD_RECORDS_PENDING` reading `decisions NOT INDEXED`: rank 54 fails with `(0, 0) grew to (0, 10)` thousand steps.
+- `fire_due` comparing `fire_at < now` for `<=`: the store's time-trigger test fails, `left: 0, right: 1`.
 - The tick not calling `fire_due`: rank 63 fails, `left: 0, right: 3`.
-- The tick firing repeating commitments but no one-shot: rank 63 fails on the
-  one-shot's count, `left: 0, right: 1`.
+- The tick firing repeating commitments but no one-shot: rank 63 fails on the one-shot's count, `left: 0, right: 1`.

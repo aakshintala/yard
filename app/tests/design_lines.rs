@@ -66,8 +66,11 @@ fn every_line_the_address_field_shows_is_in_the_design() {
     // Only the typed-address item counts, not other text that happens to hold the words.
     let item = DESIGN
         .lines()
-        .find(|l| l.contains("The typed address:"))
-        .expect("app.md has no typed-address item");
+        .skip_while(|l| !l.contains("The typed address:"))
+        .take_while(|l| !l.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(!item.is_empty(), "app.md has no typed-address item");
     for line in lines {
         assert!(
             item.contains(&format!("\"{line}")),

@@ -1,12 +1,11 @@
 # Inventory: the files and functions of each spread job
 
-Companion to [layers.md](layers.md), section 4. A snapshot at `a911f22ff9c6`,
-made by the script below; it is not kept up to date.
+Companion to [layers.md](layers.md), section 4.
+A snapshot at `a911f22ff9c6`, made by the script below; it is not kept up to date.
 
-For each search, the script reads every non-test Rust file under `yard/src`,
-skips lines that start with `//`, and names the last `fn` above each match.
-Paths are relative to `yard/src`. Run it from the repo root as
-`python3 -I inventory.py '<search>' ['<only paths matching>']`.
+For each search, the script reads every non-test Rust file under `yard/src`, skips lines that start with `//`, and names the last `fn` above each match.
+Paths are relative to `yard/src`.
+Run it from the repo root as `python3 -I inventory.py '<search>' ['<only paths matching>']`.
 
 ```python
 import collections, os, re, sys
@@ -33,18 +32,14 @@ for folder, below, files in os.walk('yard/src'):
 
 What it can get wrong:
 
-- It is a text search. A match outside any function, after one, is put under
-  the function before it.
+- It is a text search.
+  A match outside any function, after one, is put under the function before it.
 - A few names are tests kept in the same file as the code.
-- A search for a function's name finds others of the same name. In B, `holds`
-  in the gate, slots, tickets, templates and tool checks, `owned` and `caller`
-  in `service/slot.rs`, `admit` in the dispatcher, and `refusal` in pages, the
-  worker and the console's role hosts are not permission checks. In E,
-  `choose` in the dispatcher and in the two `role_hosts` files picks a machine,
-  not a model.
+- A search for a function's name finds others of the same name.
+  In B, `holds` in the gate, slots, tickets, templates and tool checks, `owned` and `caller` in `service/slot.rs`, `admit` in the dispatcher, and `refusal` in pages, the worker and the console's role hosts are not permission checks.
+  In E, `choose` in the dispatcher and in the two `role_hosts` files picks a machine, not a model.
 - In C, a key's readers are shown for three ordinary keys, not for all.
-- In H, the table of implementations lists type names, not functions, and
-  `OrdersChecks` is a test's.
+- In H, the table of implementations lists type names, not functions, and `OrdersChecks` is a test's.
 
 ## A. A command, from its words to its rows
 
@@ -636,8 +631,7 @@ search: \b(PlacedRouter|RoleJobRunner|RoleRouter|ReviewRouter|RemoteJobRunner|Fr
 
 ## I. A ticket's next step
 
-**Callers of the selector, designed in t-3205
-([#5056](https://github.com/aakshintala/yard/issues/5056))** (6 files).
+**Callers of the selector, designed in t-3205 ([#5056](https://github.com/aakshintala/yard/issues/5056))** (6 files).
 
 ```text
 search: position::next_step|[^_a-z.]next_step\(

@@ -1,261 +1,186 @@
 # Defensive access audit: callers, untrusted text and secrets
 
-Audit, 2026-12-27. A snapshot: it is not kept up to date.
+Audit, 2026-12-27.
+A snapshot: it is not kept up to date.
 
 Inspected commit: `9bb21e3ea2037cad22a3d04eb0aa2e7268b018f5`.
 All source citations and both permission matrices refer to that commit.
-Scope is the owner's yard, including its existing workers and native app;
-not other users, other code hosts or rented machines.
+Scope is the owner's yard, including its existing workers and native app; not other users, other code hosts or rented machines.
 
-This is a source-only defensive snapshot, not a penetration test or an
-assertion about the live deployment. **Shown** means the cited source path or
-an existing test was read; **suspected** means the impact or effectiveness
-still needs the evidence specified here. A suspected claim remains unresolved,
-not implicitly safe. No build, lint, test, build slot, live-store read,
-live-settings read or GitHub query was used. Only this document changes.
+This is a source-only defensive snapshot, not a penetration test or an assertion about the live deployment.
+**Shown** means the cited source path or an existing test was read; **suspected** means the impact or effectiveness still needs the evidence specified here.
+A suspected claim remains unresolved, not implicitly safe.
+No build, lint, test, build slot, live-store read, live-settings read or GitHub query was used.
+Only this document changes.
 
 ## Ten highest-priority findings, worst potential harm first
 
-The order considers possible harm first, then breadth and confidence. It does
-not turn deployment-dependent risks into confirmed live vulnerabilities.
-Stable labels F1–F16 let the matrices keep referring to the same finding even
-when its priority changes. Each explanation below follows the defensive
-boundary, not a working attack. No finding of present outsider access was
-established; source-level risk alone does not establish public reachability.
+The order considers possible harm first, then breadth and confidence.
+It does not turn deployment-dependent risks into confirmed live vulnerabilities.
+Stable labels F1–F16 let the matrices keep referring to the same finding even when its priority changes.
+Each explanation below follows the defensive boundary, not a working attack.
+No finding of present outsider access was established; source-level risk alone does not establish public reachability.
 
 1. **F1 — Service-account isolation is the foundation of every permission.**
-   **Shown boundary; suspected live exposure.** A process sharing the service
-   uid is resolved as Admin before its token is considered
-   (`yard/src/service/actor.rs:82`); direct mode also depends on OS access,
-   not the command matrix (`yard/src/cli.rs:1594`). Consequently a job running
-   under that account could affect the whole store rather than its ticket.
-   Defensive trace: check launch account separation, then socket peer identity,
-   then store/config/key file permissions. `identities.md:19` recognizes this
-   boundary. Smallest fix: complete and verify the existing uid/file isolation,
-   rather than adding a token check over an owner-readable database. Proof:
-   trusted operator evidence from `yard check-perms`, `yard doctor` and launch
-   account/mode inspection, with names and credentials removed, plus a temporary
-   job-user/socket fixture that resolves the job as its own identity rather than
-   Admin and refuses service credential/store files; no live probe was run here.
+   **Shown boundary; suspected live exposure.**
+   A process sharing the service uid is resolved as Admin before its token is considered (`yard/src/service/actor.rs:82`); direct mode also depends on OS access, not the command matrix (`yard/src/cli.rs:1594`).
+   Consequently a job running under that account could affect the whole store rather than its ticket.
+   Defensive trace: check launch account separation, then socket peer identity, then store/config/key file permissions.
+   `identities.md:19` recognizes this boundary.
+   Smallest fix: complete and verify the existing uid/file isolation, rather than adding a token check over an owner-readable database.
+   Proof: trusted operator evidence from `yard check-perms`, `yard doctor` and launch account/mode inspection, with names and credentials removed, plus a temporary job-user/socket fixture that resolves the job as its own identity rather than Admin and refuses service credential/store files; no live probe was run here.
 2. **F2 — Legacy permission refusals can still allow the operation.**
-   **Shown mechanism; suspected live exposure.** Authorization can reject a
-   legacy request, off/warn can log it, and dispatch can continue
-   (`yard/src/service/server.rs:678`). The on-mode matrix therefore does not
-   describe that deployment's effective powers. This is documented migration
-   behavior (`identities.md:210`), not an undocumented bypass. Defensive trace:
-   establish isolation prerequisites, read effective enforcement mode, then
-   compare a refused legacy operation across modes. Smallest fix: complete the
-   prerequisites and finish the enforcement transition. Proof: a service
-   fixture for the same refused operation in off/warn/on, plus redacted operator
-   evidence of the live mode. Do not change the live mode merely to audit it.
+   **Shown mechanism; suspected live exposure.**
+   Authorization can reject a legacy request, off/warn can log it, and dispatch can continue (`yard/src/service/server.rs:678`).
+   The on-mode matrix therefore does not describe that deployment's effective powers.
+   This is documented migration behavior (`identities.md:210`), not an undocumented bypass.
+   Defensive trace: establish isolation prerequisites, read effective enforcement mode, then compare a refused legacy operation across modes.
+   Smallest fix: complete the prerequisites and finish the enforcement transition.
+   Proof: a service fixture for the same refused operation in off/warn/on, plus redacted operator evidence of the live mode.
+   Do not change the live mode merely to audit it.
 3. **F16 — An activation's role token is retained in its recorded environment.**
-   **Shown persistence; suspected disclosure to another principal.** Activation
-   preparation puts the role token in `order.env`
-   (`yard/src/ports/job_runner/live/launch.rs:131`). Input persistence clears
-   `order.token` and the review fetch token but serializes the remaining order,
-   including that environment (`yard/src/ports/job_runner/live.rs:1221`). Thus
-   the comment promising an environment-only token does not cover this path.
-   A retained job order becomes sensitive credential material; account/directory
-   separation and revocation determine its actual exposure and useful lifetime.
-   Defensive trace: follow activation preparation, recorded inputs and launch
-   reconstruction separately; do not assume clearing one token field clears all
-   copies. Smallest fix: carry the activation credential separately in memory,
-   apply it only at spawn and omit it from recorded environment values. Proof:
-   a synthetic activation's order contains no token value, its intended child
-   still authenticates, and a restart never revives a credential from disk.
+   **Shown persistence; suspected disclosure to another principal.**
+   Activation preparation puts the role token in `order.env` (`yard/src/ports/job_runner/live/launch.rs:131`).
+   Input persistence clears `order.token` and the review fetch token but serializes the remaining order, including that environment (`yard/src/ports/job_runner/live.rs:1221`).
+   Thus the comment promising an environment-only token does not cover this path.
+   A retained job order becomes sensitive credential material; account/directory separation and revocation determine its actual exposure and useful lifetime.
+   Defensive trace: follow activation preparation, recorded inputs and launch reconstruction separately; do not assume clearing one token field clears all copies.
+   Smallest fix: carry the activation credential separately in memory, apply it only at spawn and omit it from recorded environment values.
+   Proof: a synthetic activation's order contains no token value, its intended child still authenticates, and a restart never revives a credential from disk.
 4. **F11 — Clean session events do not mean clean job logs or later prompts.**
    **Shown storage and prompt paths; suspected actual secret disclosure.**
-   Model errors are appended to raw stderr and final text goes to `record.json`
-   (`yard/src/ports/job_runner/builtin.rs:556`, `:619`); the runner copies final
-   text into its `text` log (`yard/src/ports/job_runner/live/job_runner.rs:472`).
-   Check output is written directly to files
-   (`yard/src/ports/job_runner/supervise.rs:491`). Repair briefs can read that
-   output back (`yard/src/ports/job_runner/live/record.rs:215`). A credential
-   printed by a child could therefore persist and reach a later model even
-   though the structured session event is scrubbed. Defensive trace: distinguish
-   raw files from events, follow the result reader, then the repair prompt.
-   Smallest fix: scrub text at persistence and prompt ingress, preserving raw
-   diagnostics only in an explicitly protected operator channel if needed.
-   Proof: a synthetic secret printed by a fake harness/check is absent from
-   stderr, result text and the next repair brief while useful diagnostics stay.
+   Model errors are appended to raw stderr and final text goes to `record.json` (`yard/src/ports/job_runner/builtin.rs:556`, `:619`); the runner copies final text into its `text` log (`yard/src/ports/job_runner/live/job_runner.rs:472`).
+   Check output is written directly to files (`yard/src/ports/job_runner/supervise.rs:491`).
+   Repair briefs can read that output back (`yard/src/ports/job_runner/live/record.rs:215`).
+   A credential printed by a child could therefore persist and reach a later model even though the structured session event is scrubbed.
+   Defensive trace: distinguish raw files from events, follow the result reader, then the repair prompt.
+   Smallest fix: scrub text at persistence and prompt ingress, preserving raw diagnostics only in an explicitly protected operator channel if needed.
+   Proof: a synthetic secret printed by a fake harness/check is absent from stderr, result text and the next repair brief while useful diagnostics stay.
 5. **F12 — Model processes can inherit more environment than their job needs.**
-   **Shown inheritance; suspected live credential excess.** Model supervisor
-   construction adds/removes selected variables rather than clearing all of them
-   (`yard/src/ports/job_runner/live/runner.rs:333`); the Claude child similarly
-   overlays its environment (`yard/harness/src/process.rs:54`), and spawn adds
-   no further clearing (`yard/harness/src/lib.rs:658`). The new finder also
-   inherits its caller's environment after removing selected session variables
-   (`yard/src/cli/find.rs:410`). This is not proof that an unrelated secret is
-   present, but such a secret would be available to the process and its tools.
-   Defensive trace: enumerate required provider/job variables, inspect the
-   launch boundary, then check a synthetic child's visible environment.
-   Smallest fix: explicit per-kind allowlists that retain required provider
-   authentication without copying unrelated operator credentials. Proof: an
-   inert extra secret is absent from model/finder children, while their intended
-   credential and token-file workflows continue to work.
-   **Since t-2733, partly closed.** A model job's supervisor, the harness
-   processes yard starts and the `yard find` child get only the lists in
-   `yard/harness/src/env.rs` (`harness.md`, "A job's environment"). Fiber sessions stay open: a session still gets
-   whatever its hub's environment holds, which yard neither limits nor tests.
+   **Shown inheritance; suspected live credential excess.**
+   Model supervisor construction adds/removes selected variables rather than clearing all of them (`yard/src/ports/job_runner/live/runner.rs:333`); the Claude child similarly overlays its environment (`yard/harness/src/process.rs:54`), and spawn adds no further clearing (`yard/harness/src/lib.rs:658`).
+   The new finder also inherits its caller's environment after removing selected session variables (`yard/src/cli/find.rs:410`).
+   This is not proof that an unrelated secret is present, but such a secret would be available to the process and its tools.
+   Defensive trace: enumerate required provider/job variables, inspect the launch boundary, then check a synthetic child's visible environment.
+   Smallest fix: explicit per-kind allowlists that retain required provider authentication without copying unrelated operator credentials.
+   Proof: an inert extra secret is absent from model/finder children, while their intended credential and token-file workflows continue to work.
+   **Since t-2733, partly closed.**
+   A model job's supervisor, the harness processes yard starts and the `yard find` child get only the lists in `yard/harness/src/env.rs` (`harness.md`, "A job's environment").
+   Fiber sessions stay open: a session still gets whatever its hub's environment holds, which yard neither limits nor tests.
 6. **F13 — Posts and GitHub output do not have a universal password scrubber.**
-   **Shown coverage limit; suspected actual disclosure.** The outbound redactor
-   learns configured key/token values, held installation tokens and issued yard
-   tokens. Posts and GitHub text now use the shared job-output secret remover,
-   `session_log::Redactor::remove_output` (the counted variant for notices),
-   for known values of at least 8 characters and built-in token shapes,
-   including provider API keys, Bearer values, PEM and AWS keys. Removed
-   values read `[secret removed]`; host/path masks remain separate. An
-   unknown password or an encoded secret remains outside this protection.
-   Already saved logs are not rewritten and the pass keeps no unredacted copy. A model may
-   repeat such text into a post, brief or public PR. Defensive trace: identify
-   the secret's source, determine which redactor knows it, then check the exact
-   output surface; a redacted post is not proof of a redacted archive or file.
-   Smallest fix: prohibit secrets in free text and propagate the necessary
-   secret inventory to common output boundaries, with explicit structured
-   secret fields excluded from content. Proof: fake password/provider-key
-   values are removed from decoded posts, handoffs and GitHub fields without
-   corrupting their structure. No real password should be used for that proof.
+   **Shown coverage limit; suspected actual disclosure.**
+   The outbound redactor learns configured key/token values, held installation tokens and issued yard tokens.
+   Posts and GitHub text now use the shared job-output secret remover, `session_log::Redactor::remove_output` (the counted variant for notices), for known values of at least 8 characters and built-in token shapes, including provider API keys, Bearer values, PEM and AWS keys.
+   Removed values read `[secret removed]`; host/path masks remain separate.
+   An unknown password or an encoded secret remains outside this protection.
+   Already saved logs are not rewritten and the pass keeps no unredacted copy.
+   A model may repeat such text into a post, brief or public PR.
+   Defensive trace: identify the secret's source, determine which redactor knows it, then check the exact output surface; a redacted post is not proof of a redacted archive or file.
+   Smallest fix: prohibit secrets in free text and propagate the necessary secret inventory to common output boundaries, with explicit structured secret fields excluded from content.
+   Proof: fake password/provider-key values are removed from decoded posts, handoffs and GitHub fields without corrupting their structure.
+   No real password should be used for that proof.
 7. **F14 — Outside text is model context, not a safely isolated instruction tier.**
-   **Shown data flow; suspected model-induced unauthorized action.** Imports
-   record outside authorship (`yard/src/import.rs:906`); comments are attributed
-   in triage notices (`yard/src/sync.rs:760`); ticket text is inserted into lane
-   briefs (`yard/src/conductor/drive/forms.rs:76`). Markdown headings, fences,
-   fixed-marker escaping and byte caps do not enforce an LLM trust boundary.
-   Harm would arise if a model treated source material as permission to act;
-   this audit does not demonstrate such an action. Defensive trace: preserve
-   provenance at ingestion, retain it through prompt assembly, and rely on
-   command/OS checks for authority rather than instructions in the text.
-   Smallest fix: consistently mark outside excerpts as data and retain their
-   origin through summaries; do not widen the receiving job's capabilities.
-   Proof: inert hostile-looking prose remains an attributed data block in
-   fresh/resumed/repair briefs, cannot forge structural markers, and never
-   changes the caller's deterministic authorization result.
+   **Shown data flow; suspected model-induced unauthorized action.**
+   Imports record outside authorship (`yard/src/import.rs:906`); comments are attributed in triage notices (`yard/src/sync.rs:760`); ticket text is inserted into lane briefs (`yard/src/conductor/drive/forms.rs:76`).
+   Markdown headings, fences, fixed-marker escaping and byte caps do not enforce an LLM trust boundary.
+   Harm would arise if a model treated source material as permission to act; this audit does not demonstrate such an action.
+   Defensive trace: preserve provenance at ingestion, retain it through prompt assembly, and rely on command/OS checks for authority rather than instructions in the text.
+   Smallest fix: consistently mark outside excerpts as data and retain their origin through summaries; do not widen the receiving job's capabilities.
+   Proof: inert hostile-looking prose remains an attributed data block in fresh/resumed/repair briefs, cannot forge structural markers, and never changes the caller's deterministic authorization result.
 8. **F4 — GitHub containment also depends on live installation and main rules.**
-   **Shown requested scope; suspected deployment gap.** Shared authorization
-   selects the repo and permissions (`yard/src/service/authz.rs:931`, `:1003`);
-   a token is then minted for that repository
-   (`yard/src/ports/github/live/request.rs:191`). An overbroad installation or
-   weak main protection could increase the harm of a privileged credential
-   leak. Defensive trace: compare requested permissions, effective installation
-   scope and protected-main requirements in identities section 5. Smallest fix:
-   verify and narrow those existing controls. Proof: redacted owner-supplied
-   effective App permissions/rulesets and synthetic narrow-credential tests,
-   never a token dump or live push experiment.
+   **Shown requested scope; suspected deployment gap.**
+   Shared authorization selects the repo and permissions (`yard/src/service/authz.rs:931`, `:1003`); a token is then minted for that repository (`yard/src/ports/github/live/request.rs:191`).
+   An overbroad installation or weak main protection could increase the harm of a privileged credential leak.
+   Defensive trace: compare requested permissions, effective installation scope and protected-main requirements in identities section 5.
+   Smallest fix: verify and narrow those existing controls.
+   Proof: redacted owner-supplied effective App permissions/rulesets and synthetic narrow-credential tests, never a token dump or live push experiment.
 9. **F5 — Review-worker bearer admission exceeds the documented transport.**
-   **Shown transport mismatch; suspected live exposure.** The identity is
-   documented socket-only (`identities.md:19`), issuance need not bind that
-   worker to a uid (`yard/src/service/tokens.rs:49`), and the bearer resolver
-   accepts live unbound Worker credentials (`yard/src/service/actor.rs:141`,
-   `:279`). Narrow worker command/receipt checks still apply: this is not Admin.
-   Defensive trace: compare issuance binding with transport resolution before
-   considering command scope. Smallest fix: refuse this identity on bearer
-   transport and enforce its intended issuance binding. Proof: a synthetic
-   unbound review credential refuses bearer resolution while ordinary workers
-   and valid socket review requests retain their different permissions. Actual
-   token existence and network reachability need operator evidence.
+   **Shown transport mismatch; suspected live exposure.**
+   The identity is documented socket-only (`identities.md:19`), issuance need not bind that worker to a uid (`yard/src/service/tokens.rs:49`), and the bearer resolver accepts live unbound Worker credentials (`yard/src/service/actor.rs:141`, `:279`).
+   Narrow worker command/receipt checks still apply: this is not Admin.
+   Defensive trace: compare issuance binding with transport resolution before considering command scope.
+   Smallest fix: refuse this identity on bearer transport and enforce its intended issuance binding.
+   Proof: a synthetic unbound review credential refuses bearer resolution while ordinary workers and valid socket review requests retain their different permissions.
+   Actual token existence and network reachability need operator evidence.
 10. **F3 — An owner-token status read can select a role-status write in off/warn.**
-    **Shown conditional excess.** The owner allowlist tests absence of `note`,
-    not absence of `role` (`yard/src/service/authz.rs:1109`); CLI dispatch treats
-    a role target as a write (`yard/src/cli.rs:2017`). Claimed-name checking
-    refuses it in on mode but off/warn may continue
-    (`yard/src/service/server/checks.rs:444`,
-    `yard/src/service/server.rs:678`). This contradicts the all-mode read-only
-    promise (`identities.md:29`), without establishing passkey escalation.
-    Defensive trace: separate plain status from role/note variants, check the
-    owner allowlist, then compare all modes. Smallest fix: require both `role`
-    and `note` absent for this read. Proof: the owner-token role-status write
-    changes no row under any mode, while its plain status read still succeeds.
+    **Shown conditional excess.**
+    The owner allowlist tests absence of `note`, not absence of `role` (`yard/src/service/authz.rs:1109`); CLI dispatch treats a role target as a write (`yard/src/cli.rs:2017`).
+    Claimed-name checking refuses it in on mode but off/warn may continue (`yard/src/service/server/checks.rs:444`, `yard/src/service/server.rs:678`).
+    This contradicts the all-mode read-only promise (`identities.md:29`), without establishing passkey escalation.
+    Defensive trace: separate plain status from role/note variants, check the owner allowlist, then compare all modes.
+    Smallest fix: require both `role` and `note` absent for this read.
+    Proof: the owner-token role-status write changes no row under any mode, while its plain status read still succeeds.
 
 ## Other findings retained from the permission review
 
-These are below the top ten, not dropped or silently cleared. Their stable
-labels are used by the matrices. They need the fixes and proving fixtures
-specified below; no live state was used to settle them.
+These are below the top ten, not dropped or silently cleared.
+Their stable labels are used by the matrices.
+They need the fixes and proving fixtures specified below; no live state was used to settle them.
 
 **F6 — The owner-token card allowlist includes a write variant.**
-   **Shown admission; suspected reachable excess.** `Card(_)` is accepted as a
-   whole (`yard/src/service/authz.rs:1110`), including withdraw. Withdrawal is a
-   write, but the store requires the caller to be the sender of a waiting root
-   question addressed to the owner (`yard/src/store/posts/topics.rs:966`). It is
-   not established that an owner token can reach such a qualifying question.
-   Smallest fix: enumerate Card Check alone in the read allowlist. Proof:
-   owner-token withdrawal is refused before store mutation in every mode, while
-   ordinary role withdrawal retains its sender guard. Establish reachability
-   with a fixture, not a live-store experiment.
+**Shown admission; suspected reachable excess.**
+`Card(_)` is accepted as a whole (`yard/src/service/authz.rs:1110`), including withdraw.
+Withdrawal is a write, but the store requires the caller to be the sender of a waiting root question addressed to the owner (`yard/src/store/posts/topics.rs:966`).
+It is not established that an owner token can reach such a qualifying question.
+Smallest fix: enumerate Card Check alone in the read allowlist.
+Proof: owner-token withdrawal is refused before store mutation in every mode, while ordinary role withdrawal retains its sender guard.
+Establish reachability with a fixture, not a live-store experiment.
 **F7 — A slot helper gets fewer reads than the general helper wording suggests.**
-   **Shown narrow policy; suspected documentation mismatch.** A helper passes
-   `reads_only`, then still meets the ordinary command table: board, files,
-   journal, SQL and session reads are refused. The existing test expressly
-   expects these refusals (`yard/src/service/authz/tests.rs:1681`). The phrase
-   “it permits reads” (`identities.md:261`) can instead suggest all reads.
-   The result is a helper unable to obtain some context, not demonstrated excess
-   authority. Smallest remedy: specify the narrow read set; do not widen it
-   silently. Proof: preserve the existing helper read/write admission test and
-   add service coverage only for any deliberately changed boundary.
+**Shown narrow policy; suspected documentation mismatch.**
+A helper passes `reads_only`, then still meets the ordinary command table: board, files, journal, SQL and session reads are refused.
+The existing test expressly expects these refusals (`yard/src/service/authz/tests.rs:1681`).
+The phrase “it permits reads” (`identities.md:261`) can instead suggest all reads.
+The result is a helper unable to obtain some context, not demonstrated excess authority.
+Smallest remedy: specify the narrow read set; do not widen it silently.
+Proof: preserve the existing helper read/write admission test and add service coverage only for any deliberately changed boundary.
 **F8 — The owner token lacks some reads granted to roles.**
-   **Shown missing admission relative to the broad read promise.** Entry reads,
-   topic list, deploy pick/status and job show have role read paths but no
-   owner-token allowlist entry (`yard/src/service/authz.rs:1089`,
-   `yard/src/service/authz.rs:578`, `yard/src/service/authz.rs:672`,
-   `yard/src/service/authz.rs:751`). The owner cannot obtain them with that
-   credential despite `identities.md:29` promising “the reads a role token has.”
-   Smallest fix: reconcile each read explicitly; never allow an entire mixed
-   read/write enum. Proof: request each agreed read using the owner token and
-   retain refusal tests for its sibling writes.
+**Shown missing admission relative to the broad read promise.**
+Entry reads, topic list, deploy pick/status and job show have role read paths but no owner-token allowlist entry (`yard/src/service/authz.rs:1089`, `yard/src/service/authz.rs:578`, `yard/src/service/authz.rs:672`, `yard/src/service/authz.rs:751`).
+The owner cannot obtain them with that credential despite `identities.md:29` promising “the reads a role token has.”
+Smallest fix: reconcile each read explicitly; never allow an entire mixed read/write enum.
+Proof: request each agreed read using the owner token and retain refusal tests for its sibling writes.
 **F9 — A worker cannot use the documented held-ticket slot permission.**
-   **Shown missing permission.** The identities table gives workers `slot run`
-   for held work (`identities.md:84`), but authorization admits only lane,
-   reviewer and helper, and slot caller construction has no worker holder
-   (`yard/src/service/authz.rs:555`, `yard/src/service/slot.rs:282`). A worker
-   cannot exercise that CLI capability even with a live held claim. Smallest
-   remedy: reconcile worker-mediated versus job-token slot ownership before
-   adding any permission. Proof: a held-worker request follows the agreed
-   contract and an unrelated worker never takes another job's slot.
+**Shown missing permission.**
+The identities table gives workers `slot run` for held work (`identities.md:84`), but authorization admits only lane, reviewer and helper, and slot caller construction has no worker holder (`yard/src/service/authz.rs:555`, `yard/src/service/slot.rs:282`).
+A worker cannot exercise that CLI capability even with a live held claim.
+Smallest remedy: reconcile worker-mediated versus job-token slot ownership before adding any permission.
+Proof: a held-worker request follows the agreed contract and an unrelated worker never takes another job's slot.
 **F10 — Restart-role permission does not implement a restart.**
-    **Shown missing capability, not a security bypass.** Admin or a role passes
-    admission; a configured role reaches a handler that always reports nothing
-    running (`yard/src/service/server.rs:1084`). This falls short of the restart
-    row in `identities.md:107`. Smallest fix: connect the operation to activation
-    cancellation/restart, respecting that row, or explicitly retire the promise.
-    Proof: restarting a running fixture changes its observable run, while an
-    unknown or idle role keeps its documented refusal. The console also admits
-    the owner's one-use restart request but always returns 409 after checking
-    the role name (**shown**, `yard/src/service/console/actions.rs:316`); its
-    fix and proof must cover both transports, not just the CLI.
+**Shown missing capability, not a security bypass.**
+Admin or a role passes admission; a configured role reaches a handler that always reports nothing running (`yard/src/service/server.rs:1084`).
+This falls short of the restart row in `identities.md:107`.
+Smallest fix: connect the operation to activation cancellation/restart, respecting that row, or explicitly retire the promise.
+Proof: restarting a running fixture changes its observable run, while an unknown or idle role keeps its documented refusal.
+The console also admits the owner's one-use restart request but always returns 409 after checking the role name (**shown**, `yard/src/service/console/actions.rs:316`); its fix and proof must cover both transports, not just the CLI.
 
 
 **F15 — Activation HTTP reads and log-reader privacy differ.**
-**Shown admission difference; suspected unintended disclosure.** The console comparison below preserves the distinction between ordinary role-readable activation views (`yard/src/service/console.rs:935`, `yard/src/service/console.rs:848`, `yard/src/service/console/files.rs:136`) and caller-scoped session/journal reads (`yard/src/store/session_read.rs:76`, `yard/src/store/journal.rs:237`). A metadata route must not be assumed to inherit the log reader. Smallest fix: explicitly decide which fields share the reader policy, then apply that policy at the common response boundary. Proof: a two-role synthetic activation fixture checks metadata, brief, journal and session results separately; no live private history is needed.
+**Shown admission difference; suspected unintended disclosure.**
+The console comparison below preserves the distinction between ordinary role-readable activation views (`yard/src/service/console.rs:935`, `yard/src/service/console.rs:848`, `yard/src/service/console/files.rs:136`) and caller-scoped session/journal reads (`yard/src/store/session_read.rs:76`, `yard/src/store/journal.rs:237`).
+A metadata route must not be assumed to inherit the log reader.
+Smallest fix: explicitly decide which fields share the reader policy, then apply that policy at the common response boundary.
+Proof: a two-role synthetic activation fixture checks metadata, brief, journal and session results separately; no live private history is needed.
 
 ## Scope and evidence notation
 
 All command source citations below are repo-relative at the inspected commit above.
-Within the
-matrices, `authz:N` abbreviates **`yard/src/service/authz.rs:N`**. The citation in
-a row applies to every cell, together with the shared gates below. A row's
-`shown` claim is about the authorization branch read, not a successful live run.
-Where completion has not been traced, it is explicitly **suspected** and needs
-the downstream check or fixture named in the scope ledger.
+Within the matrices, `authz:N` abbreviates **`yard/src/service/authz.rs:N`**.
+The citation in a row applies to every cell, together with the shared gates below.
+A row's `shown` claim is about the authorization branch read, not a successful live run.
+Where completion has not been traced, it is explicitly **suspected** and needs the downstream check or fixture named in the scope ledger.
 
-- **A**: allowed by shared authorization, subject to normal validation and the
-  downstream scope ledger. Not a promise that any supplied object is valid.
-- **R**: refused. **T**: own ticket; **H**: worker's held claim (after merge for
-  close); **S**: own job/slot; **M**: own role's memory or identity;
-  **J**: session reader's permitted history; **P**: park's taker;
-  **C**: chief only; **X**: activation/chief/owner helper-caller restrictions;
-  **E**: entry's scope rule; **Q**: store reader's guarded lookup;
-  **B**: board ownership/protection rule; **W**: channel/placement rule;
-  **F**: file ownership rule; **D**: decision rule; **L**: stand-up chair;
-  **G**: configured repo/credential grant; **V**: own activation.
-- **N** in the console-owner column: no CLI credential for that actor, not a
-  refusal of the corresponding HTTP operation. See the separate console matrix.
+- **A**: allowed by shared authorization, subject to normal validation and the downstream scope ledger.
+  Not a promise that any supplied object is valid.
+- **R**: refused.
+  **T**: own ticket; **H**: worker's held claim (after merge for close); **S**: own job/slot; **M**: own role's memory or identity; **J**: session reader's permitted history; **P**: park's taker; **C**: chief only; **X**: activation/chief/owner helper-caller restrictions; **E**: entry's scope rule; **Q**: store reader's guarded lookup; **B**: board ownership/protection rule; **W**: channel/placement rule; **F**: file ownership rule; **D**: decision rule; **L**: stand-up chair; **G**: configured repo/credential grant; **V**: own activation.
+- **N** in the console-owner column: no CLI credential for that actor, not a refusal of the corresponding HTTP operation.
+  See the separate console matrix.
 - **!**: admission exceeds what has been shown reachable; see finding F6.
 
-The matrix is for **enforce on**, valid live credentials and ordinary configured
-roles. This is an audit assumption, not an assertion about the live deployment.
-Off/warn is a separate overlay, not an implicit claim that every R holds
-in those modes. A role's activation token is a Role with activation scope, not a
-seventh token kind; subject overlays can reduce its permissions further.
+The matrix is for **enforce on**, valid live credentials and ordinary configured roles.
+This is an audit assumption, not an assertion about the live deployment.
+Off/warn is a separate overlay, not an implicit claim that every R holds in those modes.
+A role's activation token is a Role with activation scope, not a seventh token kind; subject overlays can reduce its permissions further.
 
 ## Caller resolution and transports
 
@@ -272,57 +197,38 @@ seventh token kind; subject overlays can reduce its permissions further.
 | OT: Owner token | Unbound identity `owner`, not passkey Owner | Socket/bearer; explicit allowlist in every mode | shown: `yard/src/service/tokens.rs:34`, authz:1089 |
 | U: Unauthenticated uid | No accepted credential and peer is not service uid | Refused in on mode; migration exceptions below | shown: `yard/src/service/actor.rs:202`, authz:158 |
 
-Token metadata contains identity, binding, expiry, scope and activation id;
-ordinary token-list rows do not contain the stored hash
-(**shown**, `yard/src/store/tokens.rs:20`). Expiry/revocation and role existence
-are checked at resolution. Reviewer/helper running-job and lane claim checks
-are not interchangeable (**shown**, `yard/src/service/actor.rs:176`).
+Token metadata contains identity, binding, expiry, scope and activation id; ordinary token-list rows do not contain the stored hash (**shown**, `yard/src/store/tokens.rs:20`).
+Expiry/revocation and role existence are checked at resolution.
+Reviewer/helper running-job and lane claim checks are not interchangeable (**shown**, `yard/src/service/actor.rs:176`).
 
 ### Shared request checks
 
-1. **Shown:** socket peer credentials are kernel-derived, not command arguments
-   (`yard/src/service/actor.rs:328`). Bearer resolution accepts unbound job,
-   worker or owner credentials and the activation exception, not an arbitrary
-   role token (`yard/src/service/actor.rs:145`). No network Admin is synthesized.
-2. **Shown:** reserved sender claims are refused before default names are filled
-   (`yard/src/service/server/checks.rs:19`). Caller names replace/fill command
-   attribution; an explicit claimed identity is compared against the actor,
-   with enumerated Admin exceptions (`yard/src/service/server.rs:378`,
-   `yard/src/service/server.rs:636`, `yard/src/service/server/checks.rs:334`).
+1. **Shown:** socket peer credentials are kernel-derived, not command arguments (`yard/src/service/actor.rs:328`).
+   Bearer resolution accepts unbound job, worker or owner credentials and the activation exception, not an arbitrary role token (`yard/src/service/actor.rs:145`).
+   No network Admin is synthesized.
+2. **Shown:** reserved sender claims are refused before default names are filled (`yard/src/service/server/checks.rs:19`).
+   Caller names replace/fill command attribution; an explicit claimed identity is compared against the actor, with enumerated Admin exceptions (`yard/src/service/server.rs:378`, `yard/src/service/server.rs:636`, `yard/src/service/server/checks.rs:334`).
    `--by`, `--from`, `--holder` are not interchangeable credentials.
-3. **Shown:** retired credentials are refused; bad credentials and old commands
-   are affected by enforcement mode (`yard/src/service/server.rs:491`,
-   `yard/src/service/server.rs:545`). Reviewer/owner allowlists, helper refusals,
-   lane priority/fixes-main/host/post restrictions and new-command checks are
-   hard (`yard/src/service/server.rs:590`, authz:1219).
-4. **Shown:** improve and stand-up subject fences apply in on mode; status-note
-   activation restrictions apply independently of mode
-   (`yard/src/service/server.rs:557`). Activation metadata is passed into the
-   caller-aware store (`yard/src/service/server/commands.rs:62`).
-5. **Shown:** file paths named for daemon-side opening are refused before
-   execution; clients transfer text/bytes instead
-   (`yard/src/service/server/checks.rs:65`, `yard/src/service/server.rs:690`).
+3. **Shown:** retired credentials are refused; bad credentials and old commands are affected by enforcement mode (`yard/src/service/server.rs:491`, `yard/src/service/server.rs:545`).
+   Reviewer/owner allowlists, helper refusals, lane priority/fixes-main/host/post restrictions and new-command checks are hard (`yard/src/service/server.rs:590`, authz:1219).
+4. **Shown:** improve and stand-up subject fences apply in on mode; status-note activation restrictions apply independently of mode (`yard/src/service/server.rs:557`).
+   Activation metadata is passed into the caller-aware store (`yard/src/service/server/commands.rs:62`).
+5. **Shown:** file paths named for daemon-side opening are refused before execution; clients transfer text/bytes instead (`yard/src/service/server/checks.rs:65`, `yard/src/service/server.rs:690`).
    CLI-local paths remain subject to the caller's OS authority.
-6. **Shown:** confirmed-deploy fencing blocks listed external-effect commands
-   (`yard/src/service/server/checks.rs:486`). It is another gate, not a grant.
-7. **Shown:** transaction-time authorization guard is supplied in on mode
-   (`yard/src/service/server/commands.rs:95`). Fact lookup failures refuse the
-   scoped grant (authz:199), rather than treating missing facts as ownership.
-8. **Shown:** a special pre-admission release accepts a known expired/revoked
-   token only to free its own slot, matching identity/scope
-   (`yard/src/service/server.rs:439`, `yard/src/service/slot.rs:395`). This is a
-   cleanup exception, not general continued access after revocation.
-9. **Shown:** request limits are 1 MiB, 128 connections and bounded request/
-   response times (`yard/src/service/server.rs:70`). These are transport limits,
-   not evidence that all sensitive output is redacted.
+6. **Shown:** confirmed-deploy fencing blocks listed external-effect commands (`yard/src/service/server/checks.rs:486`).
+   It is another gate, not a grant.
+7. **Shown:** transaction-time authorization guard is supplied in on mode (`yard/src/service/server/commands.rs:95`).
+   Fact lookup failures refuse the scoped grant (authz:199), rather than treating missing facts as ownership.
+8. **Shown:** a special pre-admission release accepts a known expired/revoked token only to free its own slot, matching identity/scope (`yard/src/service/server.rs:439`, `yard/src/service/slot.rs:395`).
+   This is a cleanup exception, not general continued access after revocation.
+9. **Shown:** request limits are 1 MiB, 128 connections and bounded request/ response times (`yard/src/service/server.rs:70`).
+   These are transport limits, not evidence that all sensitive output is redacted.
 
 ## Command matrix
 
-The inventory is the public command enum (`yard/src/cli.rs:252`) and its
-subcommand enums (`yard/src/cli/args.rs:160`,
-`yard/src/cli/ticket_args.rs:11`, plus the named CLI modules below).
-Each leaf writing or revealing service data has a row; mixed read/write flags
-have separate rows. Local-only commands and OS-level entry points follow it.
+The inventory is the public command enum (`yard/src/cli.rs:252`) and its subcommand enums (`yard/src/cli/args.rs:160`, `yard/src/cli/ticket_args.rs:11`, plus the named CLI modules below).
+Each leaf writing or revealing service data has a row; mixed read/write flags have separate rows.
+Local-only commands and OS-level entry points follow it.
 Aliases do not create a new authority boundary.
 
 ### Tickets and conductor controls — shown admission
@@ -428,12 +334,10 @@ Aliases do not create a new authority boundary.
 | flake list | N | A | A | A | A | A | R | A | A | R | authz:335 |
 | pipeline check --against-open | N | A | A | R | R | R | R | R | R | R | authz:318 |
 
-Status --role is admitted broadly by the command table but its configured-role
-target must also equal the caller's name (`yard/src/service/server/checks.rs:444`).
-The row shows the effective on-mode result: only the named role can write its
-status. Even Admin cannot claim a configured role through this form in on mode;
-there is no status-specific Admin attribution exception. Off/warn changes that
-result, as finding F3 explains.
+Status --role is admitted broadly by the command table but its configured-role target must also equal the caller's name (`yard/src/service/server/checks.rs:444`).
+The row shows the effective on-mode result: only the named role can write its status.
+Even Admin cannot claim a configured role through this form in on mode; there is no status-specific Admin attribution exception.
+Off/warn changes that result, as finding F3 explains.
 
 ### Board, files and role identity — shown admission
 
@@ -531,8 +435,7 @@ result, as finding F3 explains.
 
 V means an activation-bound token, not simply an administrator supplying its id.
 The Admin V cells therefore do not grant ordinary Admin an activation identity.
-Likewise M on activation brief captures the journal restriction, not a claim that
-all activation metadata is role-private.
+Likewise M on activation brief captures the journal restriction, not a claim that all activation metadata is role-private.
 
 ### Credentials — shown admission
 
@@ -548,17 +451,15 @@ all activation metadata is role-private.
 | push rotate | N | A | R | R | R | R | R | R | R | R | authz:989 |
 | gh-token | N | G | G | G | G | G | R | R | R | R | authz:931; permission/scoping ledger below |
 
-Token rotate's Admin A does not rotate an unspecified token: the handler needs a
-valid presented Role, Worker or Owner token. Issue/list/revoke always require
-Admin (`yard/src/service/tokens.rs:34`). Only Role, Worker and Owner kinds can be
-issued by that command; lane/reviewer/helper credentials are minted internally.
+Token rotate's Admin A does not rotate an unspecified token: the handler needs a valid presented Role, Worker or Owner token.
+Issue/list/revoke always require Admin (`yard/src/service/tokens.rs:34`).
+Only Role, Worker and Owner kinds can be issued by that command; lane/reviewer/helper credentials are minted internally.
 
 ## Downstream scope ledger
 
-These checks supplement every corresponding matrix cell. **Shown** below means
-the named restriction was read in the execution path. Restrictions labelled
-**suspected** are not asserted as effective until the indicated remaining trace
-or fixture settles them; admission evidence alone is insufficient.
+These checks supplement every corresponding matrix cell.
+**Shown** below means the named restriction was read in the execution path.
+Restrictions labelled **suspected** are not asserted as effective until the indicated remaining trace or fixture settles them; admission evidence alone is insufficient.
 
 | Scope | Restriction and evidence | Evidence still needed |
 |---|---|---|
@@ -591,22 +492,17 @@ or fixture settles them; admission evidence alone is insufficient.
 
 ## Off/warn overlay and local authority
 
-**Shown:** `always_applied` is an explicit list, not “all commands that write”
-(authz:1219). It includes credential management, jobs, operations/deploy, config,
-review, checks, settings, roles, files, journals, SQL/history reads and newer
-writes. Legacy ticket changes and other unlisted operations can log a refusal
-and continue (`yard/src/service/server.rs:678`). Helper identity refusals remain
-hard even for such legacy operations. Reviewer and owner allowlists are hard
-before that loop; finding F3 is a misclassified allowed variant, not the absence
-of the owner gate. Bad-token migration behavior is not proof that bearer access
-works without a token: bearer resolution has its own gate.
+**Shown:** `always_applied` is an explicit list, not “all commands that write” (authz:1219).
+It includes credential management, jobs, operations/deploy, config, review, checks, settings, roles, files, journals, SQL/history reads and newer writes.
+Legacy ticket changes and other unlisted operations can log a refusal and continue (`yard/src/service/server.rs:678`).
+Helper identity refusals remain hard even for such legacy operations.
+Reviewer and owner allowlists are hard before that loop; finding F3 is a misclassified allowed variant, not the absence of the owner gate.
+Bad-token migration behavior is not proof that bearer access works without a token: bearer resolution has its own gate.
 
 The commands below do not gain service data just because they parse locally.
-The local/direct paths depend on OS permissions and the client delegated filter;
-backup reads additionally authenticate a live role token against the copy.
-**Shown dispatch**, **suspected complete OS confinement** without deployment
-evidence. These are separate authority boundaries, not grants from the service
-matrix.
+The local/direct paths depend on OS permissions and the client delegated filter; backup reads additionally authenticate a live role token against the copy.
+**Shown dispatch**, **suspected complete OS confinement** without deployment evidence.
+These are separate authority boundaries, not grants from the service matrix.
 
 | Local command/mode | All caller/token kinds | Check / data boundary |
 |---|---|---|
@@ -627,133 +523,97 @@ matrix.
 | bench run | Local Python program/process authority | `yard/src/main.rs:79`; **suspected** complete file/subprocess data-flow |
 | supervise / slot-guard / migrate-copy | Internal process entry points; OS boundary, not public service commands | `yard/src/main.rs:39`; **suspected** dedicated internal-protocol review |
 
-**Shown:** `YARD_DELEGATED` is a client read/write filter, not proof of a principal
-(`yard/src/cli.rs:802`). Its checks run before direct/backup and token lookup.
-A real helper token also meets server enforcement; an environment variable alone
-must not be counted as isolation from OS-readable files or other processes.
+**Shown:** `YARD_DELEGATED` is a client read/write filter, not proof of a principal (`yard/src/cli.rs:802`).
+Its checks run before direct/backup and token lookup.
+A real helper token also meets server enforcement; an environment variable alone must not be counted as isolation from OS-readable files or other processes.
 
 ## Comparison with owning documents
 
 ### Excess permissions
 
 - **Shown, conditional:** finding F3 contradicts `identities.md:29` in off/warn.
-  The public summary is limited to a role-status write misclassified as a read;
-  no claim of passkey/keep-list escalation follows from it.
-- **Shown, conditional:** finding F5 permits an unbound review-worker token on
-  bearer transport despite the socket-only identity row. This is distinct from
-  the documented network exception for activation-bound role credentials.
-- **Suspected:** finding F6 admits a card write contrary to that same owner-token
-  promise. The sender-qualified reachable state has not been established.
-- **Shown policy drift; intended permission unresolved:** lane bare unpark
-  includes `merge_refused` in addition to the five reasons in the identities
-  command table (`yard/docs/design/identities.md:95`, authz:88).
-  `yard/docs/design/parks.md:124` assigns merge_refused to the repo role, but
-  assignment of a taker alone does not settle whether a lane may lift it.
-  Smallest resolution is to compare the merge-refused pipeline contract before
-  widening or removing access; a service fixture should hold lane identity,
-  own ticket and reason constant. This is not labelled a live bypass.
-- **Not counted as excess:** off/warn legacy behavior itself is explicitly
-  documented in identities section 2. Owner-session answers by roles are
-  explicitly authorized by section 4a (`yard/docs/design/identities.md:826`),
-  including recording attribution and keep-list confirmation rules. They are
-  not equivalent to a signed console answer.
+  The public summary is limited to a role-status write misclassified as a read; no claim of passkey/keep-list escalation follows from it.
+- **Shown, conditional:** finding F5 permits an unbound review-worker token on bearer transport despite the socket-only identity row.
+  This is distinct from the documented network exception for activation-bound role credentials.
+- **Suspected:** finding F6 admits a card write contrary to that same owner-token promise.
+  The sender-qualified reachable state has not been established.
+- **Shown policy drift; intended permission unresolved:** lane bare unpark includes `merge_refused` in addition to the five reasons in the identities command table (`yard/docs/design/identities.md:95`, authz:88).
+  `yard/docs/design/parks.md:124` assigns merge_refused to the repo role, but assignment of a taker alone does not settle whether a lane may lift it.
+  Smallest resolution is to compare the merge-refused pipeline contract before widening or removing access; a service fixture should hold lane identity, own ticket and reason constant.
+  This is not labelled a live bypass.
+- **Not counted as excess:** off/warn legacy behavior itself is explicitly documented in identities section 2.
+  Owner-session answers by roles are explicitly authorized by section 4a (`yard/docs/design/identities.md:826`), including recording attribution and keep-list confirmation rules.
+  They are not equivalent to a signed console answer.
 
 ### Missing permissions / capabilities
 
-- **Shown:** worker held-ticket `slot run` is absent (finding F9), compared with
-  `yard/docs/design/identities.md:84`. Both admission and slot caller construction
-  refuse it, so this is not merely one misleading error message.
-- **Shown:** broad owner-token role-read promise versus omitted entry reads,
-  topic list, deploy pick/status and job show (finding F8). Read permission must
-  be reconciled per leaf, not by granting mixed enums.
-- **Shown:** the broad “Admin can do everything the CLI does except record an
-  owner answer” wording (`yard/docs/design/identities.md:19`) has further code
-  exceptions: Admin cannot run helper jobs (explicitly amended at line 31),
-  write role picture/name, apply a charter, write a journal, or update a role's
-  status under on-mode claimed-name enforcement. The matrix records these
-  rather than treating Admin as an unrestricted token. Some are explicit
-  owner-only or role-only safeguards, not recommendations to widen access.
-- **Shown implementation, suspected wording gap:** helper read policy is narrower
-  than the generic text in identities section 2 and roles helper discussion;
-  the admission test deliberately confirms the narrow policy (finding F7).
+- **Shown:** worker held-ticket `slot run` is absent (finding F9), compared with `yard/docs/design/identities.md:84`.
+  Both admission and slot caller construction refuse it, so this is not merely one misleading error message.
+- **Shown:** broad owner-token role-read promise versus omitted entry reads, topic list, deploy pick/status and job show (finding F8).
+  Read permission must be reconciled per leaf, not by granting mixed enums.
+- **Shown:** the broad “Admin can do everything the CLI does except record an owner answer” wording (`yard/docs/design/identities.md:19`) has further code exceptions: Admin cannot run helper jobs (explicitly amended at line 31), write role picture/name, apply a charter, write a journal, or update a role's status under on-mode claimed-name enforcement.
+  The matrix records these rather than treating Admin as an unrestricted token.
+  Some are explicit owner-only or role-only safeguards, not recommendations to widen access.
+- **Shown implementation, suspected wording gap:** helper read policy is narrower than the generic text in identities section 2 and roles helper discussion; the admission test deliberately confirms the narrow policy (finding F7).
 - **Shown:** restart-role always returns an error after admission (finding F10).
-- **Shown intentional distinction, not a missing command:** identities' worker
-  ticket-new row says flake/host tickets, but code explains that the conductor
-  files those internally because CLI new cannot establish purpose (authz:222).
+- **Shown intentional distinction, not a missing command:** identities' worker ticket-new row says flake/host tickets, but code explains that the conductor files those internally because CLI new cannot establish purpose (authz:222).
   Do not repair this by granting arbitrary worker ticket creation.
 
 ### Agreements and remaining comparison limits
 
-- **Shown agreement:** `roles.md:1521` own-role journals and chief-only
-  outside-activation add match the journal checks; `roles.md:1591` lookup
-  identity-table exclusion and guarded views match the SQL path.
-- **Shown agreement:** contracts' author-only protected post edits match
-  `yard/src/store/posts/edits.rs:43`. Revision conflict and ownership are store
-  restrictions, not merely the broad shared board grant.
-- **Shown agreement:** contracts' per-repo pause replacement is deliberately
-  different from global setter protection (`yard/docs/contracts.md:179`).
-- **Shown agreement at admission, suspected full completion:** repo-role settings,
-  second-review approvals, charter ratifier separation and helper ownership have
-  downstream checks, listed above. The remaining traces are not silently marked
-  safe by the table's A cells.
-- **Not present in the command enum:** repo-add/repo-policy draft commands are
-  marked not built in identities. Their absence is not a false refusal in an
-  implemented CLI. This snapshot does not evaluate future multi-user or rental rules.
+- **Shown agreement:** `roles.md:1521` own-role journals and chief-only outside-activation add match the journal checks; `roles.md:1591` lookup identity-table exclusion and guarded views match the SQL path.
+- **Shown agreement:** contracts' author-only protected post edits match `yard/src/store/posts/edits.rs:43`.
+  Revision conflict and ownership are store restrictions, not merely the broad shared board grant.
+- **Shown agreement:** contracts' per-repo pause replacement is deliberately different from global setter protection (`yard/docs/contracts.md:179`).
+- **Shown agreement at admission, suspected full completion:** repo-role settings, second-review approvals, charter ratifier separation and helper ownership have downstream checks, listed above.
+  The remaining traces are not silently marked safe by the table's A cells.
+- **Not present in the command enum:** repo-add/repo-policy draft commands are marked not built in identities.
+  Their absence is not a false refusal in an implemented CLI.
+  This snapshot does not evaluate future multi-user or rental rules.
 
 ## Console HTTP matrix
 
-Console citations in this section use the inspected commit above. Abbreviations
-are repo-relative: `http:N` = `yard/src/service/console.rs:N`; `pk:N`,
-`wr:N`, `act:N`, `file:N`, `push:N`, `sess:N`, `set:N` respectively mean
-`yard/src/service/console/{passkey,writes,actions,files,push,sessions,settings}.rs:N`.
-The O/A/R/L/W/RW/RJ/HJ/OT/U columns retain the caller kinds above. O now means
-an established owner console session, cookie or bearer, not possession of a
-passkey without signing in. R means a **running activation's** role bearer;
-ordinary bound role credentials cannot resolve over HTTP. Admin has no HTTP
-peer-uid identity. Someone with Admin OS authority can obtain other credentials,
-but that is not an Admin grant in this matrix. No off/warn overlay widens the
-console session gates; `/v1/command` retains the command overlay.
+Console citations in this section use the inspected commit above.
+Abbreviations are repo-relative: `http:N` = `yard/src/service/console.rs:N`; `pk:N`, `wr:N`, `act:N`, `file:N`, `push:N`, `sess:N`, `set:N` respectively mean `yard/src/service/console/{passkey,writes,actions,files,push,sessions,settings}.rs:N`.
+The O/A/R/L/W/RW/RJ/HJ/OT/U columns retain the caller kinds above.
+O now means an established owner console session, cookie or bearer, not possession of a passkey without signing in.
+R means a **running activation's** role bearer; ordinary bound role credentials cannot resolve over HTTP.
+Admin has no HTTP peer-uid identity.
+Someone with Admin OS authority can obtain other credentials, but that is not an Admin grant in this matrix.
+No off/warn overlay widens the console session gates; `/v1/command` retains the command overlay.
 
 ### Shared checks and cell meanings — shown
 
-- **G**, all routes except command: accepted Host first (`http:519`), then
-  bearer precedence over cookie (`http:507`). Non-read cookie requests require
-  accepted Origin; no CORS preflight is granted (`http:558`, `pk:630`). Bearer
-  requests skip Origin, not authentication. On non-API-read, non-session-log
-  paths an explicitly supplied bearer must be a live console session (`http:530`,
-  `pk:420`), even for otherwise public assets/auth routes. Thus public A cells
-  mean an anonymous request or no incompatible Authorization header.
-- **B**, ordinary GET/HEAD `/api/` reads: live owner session or resolved Role
-  bearer (`http:545`, `pk:438`). Other valid token kinds get 403; missing or
-  invalid credentials get 401. No token in a cookie acts as a role credential.
-  HEAD uses the GET authorization and construction path but emits no body
-  (`http:580`). Every A is admission, not guaranteed object existence.
-- **S**, session-tier writes: G plus live console session and configured passkey
-  support (`http:622`, `pk:475`). Tokens cannot substitute for that session.
-  **K**, one-use tier: S plus request/session-bound challenge; with signed writes
-  on, a fresh verified assertion is required; off, a one-use challenge still is
-  (`pk:500`). Consumption and write share the transaction (`pk:235`, `http:1158`).
-  Neither a passkey alone nor a session alone satisfies K. The tier is selected
-  from path/body/stored question, not a client declaration (`pk:333`).
-- **J**, session-log reads: independently resolve owner session or bearer, pass
-  actor and job scope into the store (`sess:104`); store reader policy applies
-  (`yard/src/store/session_read.rs:157`). Owner/owner token see all; role excludes
-  other roles' standing DMs; lane requires an author-side job on its own ticket,
-  excludes outside/review runs and filters events/tool results (`session_read.rs`
-  in that directory, lines 56, 119, 201). Worker/reviewer/helper identities refuse.
-- **P**, public credential bootstrap, not general authority: G plus the proof
-  specified in the row. U can attempt it but succeeds only with that proof.
-  **R** always means refused for that credential alone; the row/shared citation
-  covers every cell. Public assets do not confer private data access.
-- Shared bounds: head/body and deadlines (`http:46`, `http:356`), separate command,
-  request and heavy-read caps (`http:445`); unknown API writes get 404 before
-  credentials (`http:524`), unknown reads still meet B, unsupported methods get
-  405 (`http:733`). `/api/test/write` is test-only (`http:635`), not production.
+- **G**, all routes except command: accepted Host first (`http:519`), then bearer precedence over cookie (`http:507`).
+  Non-read cookie requests require accepted Origin; no CORS preflight is granted (`http:558`, `pk:630`).
+  Bearer requests skip Origin, not authentication.
+  On non-API-read, non-session-log paths an explicitly supplied bearer must be a live console session (`http:530`, `pk:420`), even for otherwise public assets/auth routes.
+  Thus public A cells mean an anonymous request or no incompatible Authorization header.
+- **B**, ordinary GET/HEAD `/api/` reads: live owner session or resolved Role bearer (`http:545`, `pk:438`).
+  Other valid token kinds get 403; missing or invalid credentials get 401.
+  No token in a cookie acts as a role credential.
+  HEAD uses the GET authorization and construction path but emits no body (`http:580`).
+  Every A is admission, not guaranteed object existence.
+- **S**, session-tier writes: G plus live console session and configured passkey support (`http:622`, `pk:475`).
+  Tokens cannot substitute for that session.
+  **K**, one-use tier: S plus request/session-bound challenge; with signed writes on, a fresh verified assertion is required; off, a one-use challenge still is (`pk:500`).
+  Consumption and write share the transaction (`pk:235`, `http:1158`).
+  Neither a passkey alone nor a session alone satisfies K.
+  The tier is selected from path/body/stored question, not a client declaration (`pk:333`).
+- **J**, session-log reads: independently resolve owner session or bearer, pass actor and job scope into the store (`sess:104`); store reader policy applies (`yard/src/store/session_read.rs:157`).
+  Owner/owner token see all; role excludes other roles' standing DMs; lane requires an author-side job on its own ticket, excludes outside/review runs and filters events/tool results (`session_read.rs` in that directory, lines 56, 119, 201).
+  Worker/reviewer/helper identities refuse.
+- **P**, public credential bootstrap, not general authority: G plus the proof specified in the row.
+  U can attempt it but succeeds only with that proof.
+  **R** always means refused for that credential alone; the row/shared citation covers every cell.
+  Public assets do not confer private data access.
+- Shared bounds: head/body and deadlines (`http:46`, `http:356`), separate command, request and heavy-read caps (`http:445`); unknown API writes get 404 before credentials (`http:524`), unknown reads still meet B, unsupported methods get 405 (`http:733`).
+  `/api/test/write` is test-only (`http:635`), not production.
 
 ### Reads, assets, bootstrap and command transport
 
-All rows are **shown admission**. Ordinary read handlers use an unscoped store
-(`http:1248`); this table does not silently claim caller filtering inside them.
+All rows are **shown admission**.
+Ordinary read handlers use an unscoped store (`http:1248`); this table does not silently claim caller filtering inside them.
 Grouped GET/HEAD spelling denotes two methods of the same route, not two grants.
 
 | Method and route | O | A | R | L | W | RW | RJ | HJ | OT | U | Shared / route-specific check |
@@ -809,14 +669,11 @@ Grouped GET/HEAD spelling denotes two methods of the same route, not two grants.
 
 ### Console writes
 
-Every row below is **shown admission**: O has the indicated tier; **each of
-A/R/L/W/RW/RJ/HJ/OT/U is R** by G/S/K above, except the explicitly public blocked
-report. This factored nine-column vector applies separately to every row; it
-is not an inference from CLI permissions. Store completion is **suspected**
-unless stated below: settle with the named handler's store checks and a fixture
-for the intended object/state. This avoids marking all downstream scope safe
-merely because owner admission was read. `wr:110` inventories the write paths;
-`http:648–731` dispatches methods, including DELETE variants.
+Every row below is **shown admission**: O has the indicated tier; **each of A/R/L/W/RW/RJ/HJ/OT/U is R** by G/S/K above, except the explicitly public blocked report.
+This factored nine-column vector applies separately to every row; it is not an inference from CLI permissions.
+Store completion is **suspected** unless stated below: settle with the named handler's store checks and a fixture for the intended object/state.
+This avoids marking all downstream scope safe merely because owner admission was read.
+`wr:110` inventories the write paths; `http:648–731` dispatches methods, including DELETE variants.
 
 | Method and route | O | A/R/L/W/RW/RJ/HJ/OT/U | Route-specific check or downstream ledger |
 |---|---|---|---|
@@ -870,47 +727,33 @@ merely because owner admission was read. `wr:110` inventories the write paths;
 
 ### Console policy comparison: separate excess and missing lists
 
-- **Excess — suspected comparison, not established bypass:** activation readers
-  use owner-oriented ordinary HTTP views, including Direct, inbox and files
-  (`http:935`, `http:848`, `file:136`), unlike caller-aware CLI/session readers.
-  `console-api.md:46` explicitly permits activation reads; the narrower private
-  standing-session rule is implemented in J (`contracts.md:154`; roles' lookup
-  discussion at `roles.md:1589` is also caller-scoped). Determine whether any returned field is meant to be
-  private to another role before calling this an excess permission. Settle by
-  tracing Direct/search/settings serializers against identities section 4a and
-  roles' standing-topic policy, with two synthetic role fixtures. No outsider
-  reachability or exposed secret is claimed; the secret inventory below distinguishes persistence from disclosure.
-- **Excess — no new shown policy mismatch:** public assets/auth bootstrap are
-  not authorization to act as owner; enrolment needs its separate code, login
-  needs its proof, and the blocked-report exception changes only telemetry.
-  Session-tier settings/passkey removal and off-mode approvals are documented
-  (`identities.md:672`, `console-api.md:817`), not silently upgraded to signed.
-- **Missing — shown:** console restart-role is admitted but never implemented
-  (`act:316`), extending finding F10 against `identities.md:107` to HTTP.
-- **Missing — intentional, not a recommended widening:** owner token is refused
-  ordinary HTTP reads/writes but accepted as All in J; its documented role-like
-  reads are CLI permissions, not console Owner equivalence (`identities.md:29`,
-  `pk:438`, `sess:104`). Admin/ordinary role tokens have no HTTP identity grant;
-  activation exception must be kept distinct (`identities.md:227,235`).
-- **Agreement / limits:** owner answer and K require console session proof,
-  unlike socket attribution (`identities.md:19,661`); protected post edits reuse
-  author/revision store enforcement (`contracts.md:317`, `wr:847`). Stop/restart
-  external effects retain deploy fencing (`act:145`); unpark rechecks workflow
-  state (`http:1158`). These gates do not establish every downstream store rule.
-  No live origin, proxy, signed-writes value, session lifetime or credential
-  inventory was inspected. Ask the owner for redacted effective values and
-  forwarding/isolation evidence; never infer internet exposure from a listener.
+- **Excess — suspected comparison, not established bypass:** activation readers use owner-oriented ordinary HTTP views, including Direct, inbox and files (`http:935`, `http:848`, `file:136`), unlike caller-aware CLI/session readers.
+  `console-api.md:46` explicitly permits activation reads; the narrower private standing-session rule is implemented in J (`contracts.md:154`; roles' lookup discussion at `roles.md:1589` is also caller-scoped).
+  Determine whether any returned field is meant to be private to another role before calling this an excess permission.
+  Settle by tracing Direct/search/settings serializers against identities section 4a and roles' standing-topic policy, with two synthetic role fixtures.
+  No outsider reachability or exposed secret is claimed; the secret inventory below distinguishes persistence from disclosure.
+- **Excess — no new shown policy mismatch:** public assets/auth bootstrap are not authorization to act as owner; enrolment needs its separate code, login needs its proof, and the blocked-report exception changes only telemetry.
+  Session-tier settings/passkey removal and off-mode approvals are documented (`identities.md:672`, `console-api.md:817`), not silently upgraded to signed.
+- **Missing — shown:** console restart-role is admitted but never implemented (`act:316`), extending finding F10 against `identities.md:107` to HTTP.
+- **Missing — intentional, not a recommended widening:** owner token is refused ordinary HTTP reads/writes but accepted as All in J; its documented role-like reads are CLI permissions, not console Owner equivalence (`identities.md:29`, `pk:438`, `sess:104`).
+  Admin/ordinary role tokens have no HTTP identity grant; activation exception must be kept distinct (`identities.md:227,235`).
+- **Agreement / limits:** owner answer and K require console session proof, unlike socket attribution (`identities.md:19,661`); protected post edits reuse author/revision store enforcement (`contracts.md:317`, `wr:847`).
+  Stop/restart external effects retain deploy fencing (`act:145`); unpark rechecks workflow state (`http:1158`).
+  These gates do not establish every downstream store rule.
+  No live origin, proxy, signed-writes value, session lifetime or credential inventory was inspected.
+  Ask the owner for redacted effective values and forwarding/isolation evidence; never infer internet exposure from a listener.
 
 
 ### Finder addition at the inspected commit
 
-**Shown:** `find` checks service admission before local model work; internal record and list use the same caller identity, and ordinary callers list only their own uses (`yard/src/cli.rs:1044`, `yard/src/cli/find.rs:96`, `yard/src/store/finds.rs:88`). The question is passed on stdin, the clone source check confines file references, and the result record is not a new read credential. Actual harness tool enforcement and child environment confinement remain **suspected**, with inert fixtures specified in the flow inventory.
+**Shown:** `find` checks service admission before local model work; internal record and list use the same caller identity, and ordinary callers list only their own uses (`yard/src/cli.rs:1044`, `yard/src/cli/find.rs:96`, `yard/src/store/finds.rs:88`).
+The question is passed on stdin, the clone source check confines file references, and the result record is not a new read credential.
+Actual harness tool enforcement and child environment confinement remain **suspected**, with inert fixtures specified in the flow inventory.
 
 ## External-text inventory: source to sink
 
-This inventory covers the identified Yard ingress families, not the internal
-behavior of an independently installed model harness. **Shown** here means the
-named source-to-sink assembly was read, not that a model obeys a trust label.
+This inventory covers the identified Yard ingress families, not the internal behavior of an independently installed model harness.
+**Shown** here means the named source-to-sink assembly was read, not that a model obeys a trust label.
 For each row, authority still comes from the caller matrix and OS boundary.
 
 | Input and route | Sinks, quoting and limits | Evidence and remaining proof |
@@ -929,10 +772,10 @@ For each row, authority still comes from the caller matrix and OS boundary.
 
 ## Secret inventory: source to persistence, prompts and transmission
 
-This is an inventory of identified paths, not a claim that every stored byte is
-secret-free. Arbitrary passwords may be present in any user/model text; no
-source inspection can enumerate unknown live values. A protection marked
-**shown** applies to that boundary only. F11–F13 and F16 identify the main gaps.
+This is an inventory of identified paths, not a claim that every stored byte is secret-free.
+Arbitrary passwords may be present in any user/model text; no source inspection can enumerate unknown live values.
+A protection marked **shown** applies to that boundary only.
+F11–F13 and F16 identify the main gaps.
 
 | Secret source / surface | What the code shows | Unsettled exposure and defensive proof |
 |---|---|---|
@@ -954,128 +797,95 @@ source inspection can enumerate unknown live values. A protection marked
 
 ## Saved job output protection (t-2819)
 
-This section describes the implementation added after the audit snapshot above;
-its F11 evidence remains a record of the earlier code, not a claim of a live leak.
+This section describes the implementation added after the audit snapshot above; its F11 evidence remains a record of the earlier code, not a claim of a live leak.
 
-`ports::job_runner::output::Redactor` is the boundary for newly saved check
-stdout/stderr, model stderr and final records/text, and output quoted in repair
-briefs. Its matching comes from `session_log::Redactor::remove_output`, using the
-session logger's built-in GitHub, API-key, Bearer, private-key and AWS shapes,
-plus Yard's token shape. An exact known value of at least eight bytes is removed
-wherever found; shorter values are left alone. Each removal reads
-`[secret removed]`, leaving surrounding diagnostics and failed-test names.
+`ports::job_runner::output::Redactor` is the boundary for newly saved check stdout/stderr, model stderr and final records/text, and output quoted in repair briefs.
+Its matching comes from `session_log::Redactor::remove_output`, using the session logger's built-in GitHub, API-key, Bearer, private-key and AWS shapes, plus Yard's token shape.
+An exact known value of at least eight bytes is removed wherever found; shorter values are left alone.
+Each removal reads `[secret removed]`, leaving surrounding diagnostics and failed-test names.
 Posts and GitHub retain their existing redaction behavior in this slice.
 
-The inventory includes secret-named values in the supervisor's environment,
-the model order's environment and dedicated job token. The live runner also
-loads configured credential files through its credential-config path when
-available and includes its own lane token. It sends that inventory to the
-supervisor over stdin, never through argv, a recorded order or a scratch file.
-Only a supervisor explicitly started with `--output-secrets-stdin` reads that
-inventory; the model, formatter and their children inherit no inventory-input
-mode from the supervisor.
-Tokens fetched or issued with a recognized token shape are caught by shape even
-when they were not in that initial inventory. The inventory is a snapshot, not
-an assertion that every secret held elsewhere in yardd reaches a worker.
+The inventory includes secret-named values in the supervisor's environment, the model order's environment and dedicated job token.
+The live runner also loads configured credential files through its credential-config path when available and includes its own lane token.
+It sends that inventory to the supervisor over stdin, never through argv, a recorded order or a scratch file.
+Only a supervisor explicitly started with `--output-secrets-stdin` reads that inventory; the model, formatter and their children inherit no inventory-input mode from the supervisor.
+Tokens fetched or issued with a recognized token shape are caught by shape even when they were not in that initial inventory.
+The inventory is a snapshot, not an assertion that every secret held elsewhere in yardd reaches a worker.
 
-A check's output is drained through pipes, not connected to log files. Each
-stream is buffered in memory until EOF, including across arbitrary writes, then
-scrubbed before its first disk write. Merged stderr shares stdout's pipe and
-ordering. Each stream has a 16 MiB cap: over it, the stream is still drained but
-its entire output is replaced with an explicit omission notice; no unsafe
-partial secret prefix is saved. A pipe still held open after command cleanup
-is also replaced with an omission notice rather than holding the job open
-forever; after cleanup, draining has a one-second bound and 100 ms idle limit.
+A check's output is drained through pipes, not connected to log files.
+Each stream is buffered in memory until EOF, including across arbitrary writes, then scrubbed before its first disk write.
+Merged stderr shares stdout's pipe and ordering.
+Each stream has a 16 MiB cap: over it, the stream is still drained but its entire output is replaced with an explicit omission notice; no unsafe partial secret prefix is saved.
+A pipe still held open after command cleanup is also replaced with an omission notice rather than holding the job open forever; after cleanup, draining has a one-second bound and 100 ms idle limit.
 This delays check-log visibility until the command tree closes its output.
-Timeout, lease-loss and cleanup notes are saved after the buffered child output,
-so they remain in the tail quoted by repair briefs. JSON and JSON-lines are
-decoded, their string values and keys scrubbed, and serialized again; a numeric
-value that matches a secret becomes a JSON string containing the removal marker,
-while other numbers keep their numeric type. Model records are scrubbed as
-values, so removed quotes or newlines cannot corrupt their structure. A failing
-formatter's diagnostic is scrubbed with the job's environment/token inventory
-before it is saved in `format`, stderr or the final text.
+Timeout, lease-loss and cleanup notes are saved after the buffered child output, so they remain in the tail quoted by repair briefs.
+JSON and JSON-lines are decoded, their string values and keys scrubbed, and serialized again; a numeric value that matches a secret becomes a JSON string containing the removal marker, while other numbers keep their numeric type.
+Model records are scrubbed as values, so removed quotes or newlines cannot corrupt their structure.
+A failing formatter's diagnostic is scrubbed with the job's environment/token inventory before it is saved in `format`, stderr or the final text.
 
-Repair output is scrubbed before line/excerpt selection and its section is
-scrubbed again after filling. Already saved logs are not rewritten, including
-when an old log is quoted in a repair brief. No raw disk copy is created by this
-boundary. It does not sanitize arbitrary output attachments, provider-native
-session files, source files or logs a child independently writes. Unknown
-passwords without a recognized shape, encoded/transformed secrets and values
-learned after the snapshot without a known shape are not covered. This is
-secret removal, not prompt-injection protection or permission enforcement.
+Repair output is scrubbed before line/excerpt selection and its section is scrubbed again after filling.
+Already saved logs are not rewritten, including when an old log is quoted in a repair brief.
+No raw disk copy is created by this boundary.
+It does not sanitize arbitrary output attachments, provider-native session files, source files or logs a child independently writes.
+Unknown passwords without a recognized shape, encoded/transformed secrets and values learned after the snapshot without a known shape are not covered.
+This is secret removal, not prompt-injection protection or permission enforcement.
 
 ## Snapshot reconciliation and follow-up evidence
 
-**Shown:** the command matrix originally anchored at
-`22d1b7ce3a380883d0840188412a65e05d26d345` and console matrix originally anchored at
-`5ff28ec9314b7d54a4cecfd498c49b63b24a6799` were compared with the inspected commit
-at the top. Existing citations were relocated using unchanged source-line
-anchors, then the changed authorization branch was read. Console admission
-rules retained their behavior; source-line movement is not a policy change.
-The added `find` command is now inventoried: role/Admin/owner admission,
-hard all-mode checking, local model work, caller-owned records and source-path
-checking. Search/query retain the same admission; their branch now also names
-Find (`yard/src/service/authz.rs:885`). Session search's shared reader and SQL
-filters were read (`yard/src/store/session_read.rs:327`), resolving that earlier
-trace question. Activation brief code now lives in its own module.
+**Shown:** the command matrix originally anchored at `22d1b7ce3a380883d0840188412a65e05d26d345` and console matrix originally anchored at `5ff28ec9314b7d54a4cecfd498c49b63b24a6799` were compared with the inspected commit at the top.
+Existing citations were relocated using unchanged source-line anchors, then the changed authorization branch was read.
+Console admission rules retained their behavior; source-line movement is not a policy change.
+The added `find` command is now inventoried: role/Admin/owner admission, hard all-mode checking, local model work, caller-owned records and source-path checking.
+Search/query retain the same admission; their branch now also names Find (`yard/src/service/authz.rs:885`).
+Session search's shared reader and SQL filters were read (`yard/src/store/session_read.rs:327`), resolving that earlier trace question.
+Activation brief code now lives in its own module.
 
-This completes the static coverage inventory, not the proof of every suspected
-runtime property. Matrix cells name shared admission and downstream restrictions;
-where deeper completion, concurrency or deployment evidence is missing, the
-ledger deliberately retains **suspected** and specifies the remaining trace or
-fixture. No suspicion was silently promoted to a fact or an effective grant.
+This completes the static coverage inventory, not the proof of every suspected runtime property.
+Matrix cells name shared admission and downstream restrictions; where deeper completion, concurrency or deployment evidence is missing, the ledger deliberately retains **suspected** and specifies the remaining trace or fixture.
+No suspicion was silently promoted to a fact or an effective grant.
 
 Additional operator evidence requests, beyond those below:
 
-- Are retained activation orders inaccessible to jobs outside that role, and
-  how long do their role credentials remain useful? Supply modes/lifetime
-  summaries, never an order or token dump (F16).
-- Which secret-bearing variable names are supplied to model/finder/check
-  children, and which raw/provider logs, backups and prompt files are retained?
+- Are retained activation orders inaccessible to jobs outside that role, and how long do their role credentials remain useful?
+  Supply modes/lifetime summaries, never an order or token dump (F16).
+- Which secret-bearing variable names are supplied to model/finder/check children, and which raw/provider logs, backups and prompt files are retained?
   Supply names/purposes and retention/access rules, not values (F11–F13).
 - What proxy/listener/TLS and viewer resource-host settings are effective?
-  Confirm bearer/cookie transport and sandbox policy with redacted settings;
-  no reachability or browser experiment was made here.
-- What pinned harness, Rune and native sign-in implementations determine web
-  result provenance, external-link schemes and persisted session storage?
+  Confirm bearer/cookie transport and sandbox policy with redacted settings; no reachability or browser experiment was made here.
+- What pinned harness, Rune and native sign-in implementations determine web result provenance, external-link schemes and persisted session storage?
   Inspect their source or inert fixtures before upgrading those suspicions.
 
 ## Questions needing unavailable evidence
 
-These are audit evidence requests, not build-blocking design questions. No live
-store/settings or GitHub access was attempted.
+These are audit evidence requests, not build-blocking design questions.
+No live store/settings or GitHub access was attempted.
 
-1. What enforce mode is live, and which migration/isolation prerequisites are
-   complete? The owner can supply redacted config values and doctor/check-perms
-   output; never a token, key or full sensitive configuration.
-2. Do every role, lane, reviewer and helper actually run under the intended uid,
-   with no read/write access to the live store, service credentials or protected
-   settings? Provide account-role/mode results, not personal account names.
-3. Are live role and review-worker tokens correctly uid-bound, and are completed
-   job/claim tokens revoked? Provide aggregate lifetime/binding evidence from a
-   trusted operator, not rows containing hashes or credentials. Is an unbound
-   review-worker credential present and able to reach the bearer API?
-4. What are the agents/review Apps' effective installation scopes and repository
-   main rulesets? Is the review-trust fence enabled only with its receipt/isolation
-   prerequisites? No live GitHub evidence is available to this lane.
-5. Does a reachable stored question satisfy owner-token card withdrawal's sender
-   condition? Settle with a synthetic fixture, not by examining private posts.
-6. Which omitted owner-token reads are intended to follow the broad role-read
-   promise? Resolve explicitly when filing fixes; the audit grants nothing.
-7. Does the detailed merge-refused pipeline rule intentionally authorize lane
-   unpark in addition to assigning the repo role as taker? The table discrepancy
-   alone does not establish an unintended permission.
+1. What enforce mode is live, and which migration/isolation prerequisites are complete?
+   The owner can supply redacted config values and doctor/check-perms output; never a token, key or full sensitive configuration.
+2. Do every role, lane, reviewer and helper actually run under the intended uid, with no read/write access to the live store, service credentials or protected settings?
+   Provide account-role/mode results, not personal account names.
+3. Are live role and review-worker tokens correctly uid-bound, and are completed job/claim tokens revoked?
+   Provide aggregate lifetime/binding evidence from a trusted operator, not rows containing hashes or credentials.
+   Is an unbound review-worker credential present and able to reach the bearer API?
+4. What are the agents/review Apps' effective installation scopes and repository main rulesets?
+   Is the review-trust fence enabled only with its receipt/isolation prerequisites?
+   No live GitHub evidence is available to this lane.
+5. Does a reachable stored question satisfy owner-token card withdrawal's sender condition?
+   Settle with a synthetic fixture, not by examining private posts.
+6. Which omitted owner-token reads are intended to follow the broad role-read promise?
+   Resolve explicitly when filing fixes; the audit grants nothing.
+7. Does the detailed merge-refused pipeline rule intentionally authorize lane unpark in addition to assigning the repo role as taker?
+   The table discrepancy alone does not establish an unintended permission.
 
 ## Validation and handoff
 
 - Static source/document inspection only; no builds, lint, tests or build slots.
   Finding-specific proving fixtures above are proposals, not executed checks.
-- Only this snapshot changes. No product behavior, owning design, index or test
-  was changed, and no fix ticket was filed. The yard role owns follow-up.
-- No present outsider access was established. This is not proof that none
-  exists. If later evidence establishes an externally actionable finding,
-  publish only “one finding held back” and keep operational detail out of the
-  repository and PR, in the job's private result instead.
+- Only this snapshot changes.
+  No product behavior, owning design, index or test was changed, and no fix ticket was filed.
+  The yard role owns follow-up.
+- No present outsider access was established.
+  This is not proof that none exists.
+  If later evidence establishes an externally actionable finding, publish only “one finding held back” and keep operational detail out of the repository and PR, in the job's private result instead.
 - The PR handoff repeats the ten ranked findings with their confidence limits.
   Live-store/settings/GitHub questions remain evidence requests, not blockers.

@@ -1,8 +1,11 @@
 # Settings audit: what is in use, what might change, what can be fixed
 
-Status: a historical audit of the keys accepted on 2026-12-27 (t-2358). Since the audit, t-2560 removed the three group 3 keys: ticket titles are fixed at 80 characters, the wake floor at 2 seconds capped at `tick_secs`, and the verification brief at `verify`. Those keys are now refused as unknown; the tables retain the audit-time counts and references.
+Status: a historical audit of the keys accepted on 2026-12-27 (t-2358).
+Since the audit, t-2560 removed the three group 3 keys: ticket titles are fixed at 80 characters, the wake floor at 2 seconds capped at `tick_secs`, and the verification brief at `verify`.
+Those keys are now refused as unknown; the tables retain the audit-time counts and references.
 
-436 keys. Each row of the tables below is one line.
+436 keys.
+Each row of the tables below is one line.
 
 | Group | Meaning | Lines |
 |---|---|---|
@@ -13,7 +16,9 @@ Status: a historical audit of the keys accepted on 2026-12-27 (t-2358). Since th
 
 ## Group 3, by lines removed
 
-Only 3 keys qualify, so all are listed, not ten. A key stays in group 2 whenever unsure. The lines listed are those deleted, under `yard/src`; a line that only changes to use the constant is not counted.
+Only 3 keys qualify, so all are listed, not ten.
+A key stays in group 2 whenever unsure.
+The lines listed are those deleted, under `yard/src`; a line that only changes to use the constant is not counted.
 
 | Key | Product lines | Which | Test lines | Which |
 |---|---|---|---|---|
@@ -24,9 +29,11 @@ Only 3 keys qualify, so all are listed, not ten. A key stays in group 2 whenever
 ## How to read the rows
 
 - A table repeated per host, repo, step, node, role, provider or entry counts once; `<name>`, `<step>`, `<node>` and `[]` stand for any.
-- A role's keys are the same in `[roles.<name>]` of `yard.toml` and in `roles.d/<name>.toml`, so they have one row. A row under "model entries" also covers the entries of a role's `model`, `wake_models` and `owner_threads`.
+- A role's keys are the same in `[roles.<name>]` of `yard.toml` and in `roles.d/<name>.toml`, so they have one row.
+  A row under "model entries" also covers the entries of a role's `model`, `wake_models` and `owner_threads`.
 - The worker's file has its own rows, written `worker.<key>`.
-- "Read by" is relative to `yard/src/` and names one reader. Line numbers are those of 2026-12-27.
+- "Read by" is relative to `yard/src/` and names one reader.
+  Line numbers are those of 2026-12-27.
 - Keys the code refuses by name (`[owner] permission_wait_secs` and `permission_open`, a role's `effort`, `[jobs] delegate`) are not accepted and have no row.
 
 ## Top level
@@ -556,7 +563,8 @@ Only 3 keys qualify, so all are listed, not ten. A key stays in group 2 whenever
 
 ### Parsed and never read
 
-No code uses these values, though `yardd` loads them. It holds the `limits` keys to their bounds and shows them in `yard settings`.
+No code uses these values, though `yardd` loads them.
+It holds the `limits` keys to their bounds and shows them in `yard settings`.
 
 | Key | What is in force instead |
 |---|---|

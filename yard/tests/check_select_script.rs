@@ -141,7 +141,14 @@ fn gated_parts_follow_their_paths() {
         chosen(&["yard/console/enrol.js"]),
         ["console", "lib service::", "test console_contract"]
     );
-    assert_eq!(chosen(&["yard/docs/design/console-api.md"]), ["console"]);
+    for path in [
+        "yard/docs/design/console-api.md",
+        "yard/docs/design/app.md",
+        "yard/docs/design/console-api/read-board.md",
+        "yard/docs/design/app/toolkit.md",
+    ] {
+        assert_eq!(chosen(&[path]), ["console"], "{path}");
+    }
     assert_eq!(chosen(&["yard/eval/measure.py"]), ["eval"]);
     for path in [
         "yard/deploy/yard-update.py",
