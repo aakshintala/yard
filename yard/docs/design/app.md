@@ -30,7 +30,7 @@ Nothing the app draws sits under the window's own controls. On the Mac every scr
 
 ## The toolkit
 
-Rune has no release. The app pins one commit of its `dev` branch, with the patch entries Rune's README lists at the same commit. The 2026-12-30 move pins `56c687a6f1a81f1fe42cc8d2e5c9df35c66566d0`; Rune's Rust version remains 1.99.1. A bump of the pin is its own pull request. It carries the changes the bump forces, such as a call Rune renamed, and no other change to the app.
+Rune has no release. The app pins one commit of its `dev` branch, with the patch entries Rune's README lists at the same commit. The 2026-12-30 move pins `0fd8df2c22868b647138cae634ff9f9911ac6344`; Rune's Rust version remains 1.99.1. A bump of the pin is its own pull request. It carries the changes the bump forces, such as a call Rune renamed, and no other change to the app.
 
 yard pins the Rust version the app pins, in `yard/rust-toolchain.toml` and `app/rust-toolchain.toml`. A pin move that changes the version changes both files and carries the fixes yard needs on the new one. A check (`yard/scripts/repo-checks.sh toolchain`) fails when the two files differ.
 
