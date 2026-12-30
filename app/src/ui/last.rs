@@ -51,6 +51,11 @@ impl Last {
             .map(|(at, _, sys)| (*at, sys.as_ref()))
     }
 
+    /// The order of the successful read kept for this origin.
+    pub(super) fn system_serial(&self, origin: &str) -> Option<u64> {
+        self.system.get(origin).map(|(_, serial, _)| *serial)
+    }
+
     /// Order reads even when two requests start in the same clock millisecond.
     pub(super) fn start_system(&mut self) -> u64 {
         self.system_started += 1;

@@ -570,6 +570,82 @@ fn a_failed_prefetch_is_not_retried_until_open_and_retry_works_without_a_kept_re
 }
 
 #[test]
+fn prefetch_waits_for_restore_and_homes_first_lists() {
+    use crate::client::{Answer, Fetch, NoAnswer};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Condvar, Mutex};
+
+    struct RestoreGate {
+        fake: Arc<Fake>,
+        restoring: AtomicBool,
+        system_reads: AtomicUsize,
+        release: (Mutex<bool>, Condvar),
+    }
+    impl Fetch for RestoreGate {
+        fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
+            if url.ends_with("/api/system") {
+                self.system_reads.fetch_add(1, Ordering::SeqCst);
+            }
+            self.fake.get(url)
+        }
+        fn set_token(&self, origin: &str, token: Option<String>) {
+            self.restoring.store(true, Ordering::SeqCst);
+            let released = self.release.0.lock().unwrap();
+            let _ = self
+                .release
+                .1
+                .wait_timeout_while(released, std::time::Duration::from_secs(10), |r| !*r)
+                .unwrap();
+            self.fake.set_token(origin, token);
+        }
+    }
+    let fake = console(SYSTEM);
+    let nav = crate::client::nav::get(&*fake, KEPT).unwrap();
+    fake.require_session("session");
+    fake.require_reader();
+    fake.hold_reads("/api/needs-you");
+    fake.hold_reads_also("/api/inbox");
+    let gate = Arc::new(RestoreGate {
+        fake: fake.clone(),
+        restoring: AtomicBool::new(false),
+        system_reads: AtomicUsize::new(0),
+        release: (Mutex::new(false), Condvar::new()),
+    });
+    let mut rt = runtime(&fake, rune::prefs::Prefs::memory(), WIDE);
+    let fetch = gate.clone();
+    rt.update(move |st, _| {
+        st.prefs.set("origin", KEPT).unwrap();
+        st.keychain
+            .write(&super::signin::service(KEPT), KEPT, b"session")
+            .unwrap();
+        st.fetch = fetch;
+        super::reset(st, Screen::Home(home::Home::ready(KEPT.into(), nav)));
+        super::signin::restore(st);
+    });
+    until(&mut rt, |_| gate.restoring.load(Ordering::SeqCst));
+    settle(&mut rt);
+    assert_eq!(
+        gate.system_reads.load(Ordering::SeqCst),
+        0,
+        "no System read before restore"
+    );
+    *gate.release.0.lock().unwrap() = true;
+    gate.release.1.notify_all();
+    until(&mut rt, |_| fake.blocked() == 2);
+    settle(&mut rt);
+    assert_eq!(
+        gate.system_reads.load(Ordering::SeqCst),
+        0,
+        "wait for Home's lists"
+    );
+    fake.release_reads();
+    until(&mut rt, |st| st.last.system(KEPT).is_some());
+    assert_eq!(gate.system_reads.load(Ordering::SeqCst), 1);
+    tap(&mut rt, "side-glance");
+    assert!(has(&rt, "panel-fuel") && !has(&rt, "panel-loading"));
+}
+
+#[test]
 fn prefetch_requires_a_signed_in_home_and_an_address() {
     let fake = console(SYSTEM);
     let mut rt = runtime(&fake, rune::prefs::Prefs::memory(), WIDE);
@@ -584,6 +660,46 @@ fn prefetch_requires_a_signed_in_home_and_an_address() {
     until(&mut rt, |st| st.signin.ended());
     settle(&mut rt);
     assert!(!fake.asked().iter().any(|u| u.ends_with("/api/system")));
+}
+
+#[test]
+fn a_later_page_read_clears_panel_failure_and_restores_its_schedule() {
+    let fake = console(SYSTEM);
+    let mut rt = home_on(&fake, WIDE);
+    until(&mut rt, |st| st.last.system(KEPT).is_some());
+    rt.update(|st, _| super::system::open(st));
+    until(&mut rt, page_settled);
+    rt.update(|st, _| st.device.now = || NOW + 60_000);
+    fake.fail_reads("/api/system", Some(500));
+    open(&mut rt, "side-glance");
+    assert!(has(&rt, "panel-retry") && has(&rt, "panel-as-of"));
+    fake.fail_reads("/nothing", None);
+    fake.serve("/api/system", PAUSED);
+    rt.update(|st, _| super::system::refresh(st));
+    until(&mut rt, page_settled);
+    settle(&mut rt);
+    assert!(says(&rt, "paused"));
+    assert!(!has(&rt, "panel-retry") && !has(&rt, "panel-as-of"));
+    let before = fake
+        .asked()
+        .iter()
+        .filter(|u| u.ends_with("/api/system"))
+        .count();
+    fake.hold_reads("/api/system");
+    rt.update(|st, _| st.device.now = || NOW + 120_000);
+    rt.frame(1.0 / 60.0);
+    let watch = fake.clone();
+    until(&mut rt, move |_| {
+        watch
+            .asked()
+            .iter()
+            .filter(|u| u.ends_with("/api/system"))
+            .count()
+            > before
+    });
+    assert!(has(&rt, "panel-as-of"));
+    fake.release_reads();
+    until(&mut rt, |st| st.system_panel.landed());
 }
 
 #[test]

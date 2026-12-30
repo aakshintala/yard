@@ -92,6 +92,10 @@ impl SignIn {
     pub(super) fn ended(&self) -> bool {
         self.ended
     }
+
+    pub(super) fn restoring(&self) -> bool {
+        self.restoring
+    }
 }
 
 /// A session is given, as a sign-in that comes back does.

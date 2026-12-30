@@ -30,7 +30,8 @@ pub(super) struct Open {
     shown: bool,
     sheet: SheetState,
     reading: bool,
-    failed: bool,
+    /// The origin and request order of the most recent failed panel read.
+    failed: Option<(String, u64)>,
     prefetch_started: bool,
 }
 
@@ -65,7 +66,6 @@ fn toggle(st: &mut State, tx: &mut Tx) {
     }
     st.system_panel.shown = true;
     drop(st.system_panel.sheet.open_at(SheetDetent::Large));
-    st.system_panel.failed = false;
     if stale(st) {
         refresh(st);
     }
@@ -105,21 +105,41 @@ fn stale(st: &State) -> bool {
         .is_none_or(|(at, _)| (st.device.now)().saturating_sub(at) >= MAX_AGE)
 }
 
+/// A failure matters only until a later successful read of the same origin lands.
+fn failed(st: &State) -> bool {
+    let Some((origin, serial)) = &st.system_panel.failed else {
+        return false;
+    };
+    st.kept().unwrap_or_default() == *origin
+        && st
+            .last
+            .system_serial(origin)
+            .is_none_or(|kept| kept < *serial)
+}
+
 /// One background read after Home's first lists have landed, never retried here.
 pub(super) fn prefetch(st: &mut State) {
-    if st.system_panel.prefetch_started || st.signin.ended() || st.kept().is_none() {
+    if st.system_panel.prefetch_started
+        || st.system_panel.reading
+        || st.signin.restoring()
+        || st.signin.ended()
+        || st.kept().is_none()
+    {
         return;
     }
-    st.system_panel.prefetch_started = true;
-    if stale(st) {
-        refresh(st);
+    if !stale(st) || refresh(st) {
+        st.system_panel.prefetch_started = true;
     }
 }
 
 /// Wake at the exact expiry while open, and do nothing on a schedule when closed.
 pub(super) fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
-    if !st.system_panel.shown || st.system_panel.reading || st.system_panel.failed {
-        return false;
+    let cleared = st.system_panel.failed.is_some() && !failed(st);
+    if cleared {
+        st.system_panel.failed = None;
+    }
+    if !st.system_panel.shown || st.system_panel.reading || failed(st) {
+        return cleared;
     }
     if stale(st) {
         refresh(st);
@@ -129,18 +149,18 @@ pub(super) fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         let remaining = (MAX_AGE - (st.device.now)().saturating_sub(at)).max(0);
         tx.wake_at(now + remaining as f64 / 1000.0);
     }
-    false
+    cleared
 }
 
 /// Start at most one panel or prefetch read. Closing does not cancel it.
-fn refresh(st: &mut State) {
+fn refresh(st: &mut State) -> bool {
     if st.system_panel.reading {
-        return;
+        return false;
     }
-    st.system_panel.failed = false;
     let Some(origin) = st.kept() else {
-        st.system_panel.failed = true;
-        return;
+        let serial = st.last.start_system();
+        st.system_panel.failed = Some((String::new(), serial));
+        return false;
     };
     st.system_panel.reading = true;
     let at = (st.device.now)();
@@ -148,25 +168,32 @@ fn refresh(st: &mut State) {
     let requested = origin.clone();
     let work = move |fetch: &dyn crate::client::Fetch| client::get(fetch, &requested).ok();
     let done_origin = origin.clone();
-    if !super::run(st, work, move |st, answer, _| {
+    let started = super::run(st, work, move |st, answer, _| {
         landed(st, &done_origin, at, serial, answer)
-    }) {
+    });
+    if !started {
         landed(st, &origin, at, serial, None);
     }
+    started
 }
 
 fn landed(st: &mut State, origin: &str, at: i64, serial: u64, answer: Option<client::System>) {
     st.system_panel.reading = false;
     if st.kept().as_deref() != Some(origin) {
-        st.system_panel.failed = false;
         return;
     }
     match answer {
-        Some(sys) => {
-            st.last.keep_system(origin, at, serial, &sys);
-            st.system_panel.failed = false;
+        Some(sys) => st.last.keep_system(origin, at, serial, &sys),
+        None => {
+            if st
+                .system_panel
+                .failed
+                .as_ref()
+                .is_none_or(|(old_origin, old_serial)| old_origin != origin || *old_serial < serial)
+            {
+                st.system_panel.failed = Some((origin.to_owned(), serial));
+            }
         }
-        None => st.system_panel.failed = true,
     }
 }
 
@@ -550,7 +577,7 @@ pub(super) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
                     .focusable(true)
                     .max_h(tallest)
                     .scroll(ScrollSpec::default())
-                    .child(body(kept, panel.failed, now, k)),
+                    .child(body(kept, failed(st), now, k)),
             )
             .build_overlay(k, layer);
         return;
@@ -569,7 +596,7 @@ pub(super) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
                 .focusable(true)
                 .px(16.0)
                 .pb(16.0)
-                .child(body(kept, panel.failed, now, k)),
+                .child(body(kept, failed(st), now, k)),
         )
         .build(k, cx, layer);
 }
