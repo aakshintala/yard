@@ -211,10 +211,14 @@ impl Engine {
                 }
                 Fetched::Gone if waited < HOST_GONE => gone = true,
                 Fetched::Gone => why.push(format!(
-                    "{host} has no worker connected; `--without {host}` leaves it out"
+                    "{} has no worker connected; `--without {host}` leaves it out",
+                    crate::config::shown_host(&host)
                 )),
                 Fetched::No(reason) => {
-                    why.push(format!("{host} did not fetch the build: {reason}"));
+                    why.push(format!(
+                        "{host} did not fetch the build: {reason}",
+                        host = crate::config::shown_host(&host)
+                    ));
                 }
             }
         }
@@ -492,7 +496,10 @@ impl Engine {
                 "\n\n{}",
                 warnings
                     .into_iter()
-                    .map(|(host, reason)| format!("{host}: {reason}"))
+                    .map(|(host, reason)| format!(
+                        "{host}: {reason}",
+                        host = crate::config::shown_host(&host)
+                    ))
                     .collect::<Vec<_>>()
                     .join("\n")
             )
@@ -601,7 +608,10 @@ pub(super) fn not_back(config: &Config, shared: &Shared, deploy: &Deploy) -> Vec
         .into_iter()
         .filter_map(|host| {
             if shared.workers.get(&host).is_none() {
-                return Some(format!("{host} to come back on the new build"));
+                return Some(format!(
+                    "{host} to come back on the new build",
+                    host = crate::config::shown_host(&host)
+                ));
             }
             if host == config.service.host {
                 return None;
@@ -611,10 +621,12 @@ pub(super) fn not_back(config: &Config, shared: &Shared, deploy: &Deploy) -> Vec
                 Some(last) => Some(format!(
                     "{host} to install the new build, which its update helper ended as `{}`: {}",
                     last.outcome,
-                    last.why()
+                    last.why(),
+                    host = crate::config::shown_host(&host)
                 )),
                 None => Some(format!(
-                    "the update helper on {host} to say that the new build is installed"
+                    "the update helper on {host} to say that the new build is installed",
+                    host = crate::config::shown_host(&host)
                 )),
             }
         })

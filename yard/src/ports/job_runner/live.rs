@@ -789,6 +789,9 @@ pub struct ReviewOrder {
     /// is fetched by its sha. `None`, in older orders: the sha alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wip_ref: Option<String>,
+    /// A kept, unpublished head, as a base64 git bundle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<String>,
     /// Whether a push already carried `commit` to its branch. When it did
     /// not, the head is only on `wip_ref`: a missing ref, or one at another
     /// commit, fails the order as a host error and the sha is never
@@ -1070,6 +1073,13 @@ pub struct LiveJobRunner {
     /// The worker's own environment as a test gives it, for the bare
     /// `check_env` entries of a model job; [`process_env`] outside a test.
     own_env: fn(&str) -> Option<OsString>,
+}
+
+impl LiveJobRunner {
+    /// Git on yardd's host, which holds refused workflow saves.
+    pub(crate) fn home_git(&self) -> &LiveGit {
+        &self.git
+    }
 }
 
 /// Lane tokens in memory, by job key.

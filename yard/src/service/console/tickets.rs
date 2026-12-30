@@ -13,7 +13,7 @@ mod words;
 
 pub(crate) use detail::one;
 pub(super) use detail::threads;
-pub(crate) use list::{Filter, list, merging, waiting};
+pub(crate) use list::{Filter, list, open_figures, waiting};
 
 pub(super) use words::park_reason;
 use words::{derived, doing, park_words, position};
@@ -338,7 +338,7 @@ pub(crate) fn running(
         "title": read.ticket.title,
         "group": group(store, &read.ticket)?,
         "step": doing(&read),
-        "host": host,
+        "host": crate::config::shown_host(host),
         "since": since.0,
         "stuck": stuck,
     }))

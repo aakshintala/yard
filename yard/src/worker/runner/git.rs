@@ -402,6 +402,7 @@ impl Runner {
 fn git_command(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> std::process::Command {
     let mut command = std::process::Command::new("git");
     command
+        .args(["-c", "core.fsync=committed", "-c", "core.fsyncMethod=batch"])
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -476,6 +477,10 @@ mod tests {
         // The runner's command does not.
         let ours = git_command(&home, &["config", "--get", "core.hooksPath"], &[]);
         assert_eq!(ask(ours), "");
+        let fsync = git_command(&home, &["config", "--get", "core.fsync"], &[]);
+        assert_eq!(ask(fsync).trim(), "committed");
+        let method = git_command(&home, &["config", "--get", "core.fsyncMethod"], &[]);
+        assert_eq!(ask(method).trim(), "batch");
         let _ = fs::remove_dir_all(&home);
     }
 }
