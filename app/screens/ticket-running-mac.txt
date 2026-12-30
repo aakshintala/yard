@@ -43,46 +43,46 @@ back "" 316 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "Replay a Mac lane's events after a network break" 412 56 255 12 bg=#e0e0e0 ink=#808080
 ticket-put-shelf "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
 - "Replay a Mac lane's events after a network break" 340 89 712 29 bg=#e0e0e0 ink=#202020
-ticket-block "" 340 130 712 58 bg=#e0e0e0 ink=#202020
-- "Review round 2 on mac" 375 142 602 20 bg=#e0e0e0 ink=#202020
-- "Started 2 Dec 13:30" 375 164 602 12 bg=#e0e0e0 ink=#606060
-- "Stop" 999 144 29 20 bg=#e0e0e0 ink=#202020
-ticket-tabs "" 340 188 712 48 bg=#e0e0e0 ink=#202020 label="Ticket"
-ticket-tab-overview "" 340 196 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
-- "Overview" 350 206 50 12 bg=#e0e0e0 ink=#202020
-ticket-tab-activity "" 414 196 72 32 bg=#e0e0e0 ink=#202020 label="Activity 5"
-- "Activity" 424 206 39 12 bg=#e0e0e0 ink=#202020
-- "5" 469 206 7 12 bg=#e0e0e0 ink=#606060
-ticket-tab-decisions "" 489 196 83 32 bg=#e0e0e0 ink=#202020 label="Decisions 2"
-- "Decisions" 499 206 51 12 bg=#e0e0e0 ink=#202020
-- "2" 556 206 7 12 bg=#e0e0e0 ink=#606060
-ticket-tab-runs "" 577 196 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
-- "Runs" 587 206 26 12 bg=#e0e0e0 ink=#202020
-ticket-main "" 300 236 792 476 bg=#e0e0e0 ink=#202020
-- "What changes" 340 256 118 23 bg=#e0e0e0 ink=#202020
-- "Every event reaches the store once, oldest first, after an outage." 340 287 712 22 bg=#e0e0e0 ink=#202020
-- "Problem" 340 337 68 23 bg=#e0e0e0 ink=#202020
-- "A Mac conductor loses its events while yardd is unreachable." 340 368 712 22 bg=#e0e0e0 ink=#202020
-- "Done when" 340 418 93 23 bg=#e0e0e0 ink=#202020
-- "0 of 3" 441 418 612 22 bg=#e0e0e0 ink=#606060
-- "A Mac conductor buffers events while yardd is unreachable" 363 449 689 22 bg=#e0e0e0 ink=#202020
-- "Buffered events replay oldest first when it returns" 363 479 689 22 bg=#e0e0e0 ink=#202020
-- "No event is written twice" 363 509 689 22 bg=#e0e0e0 ink=#202020
-ticket-builder "" 340 559 712 32 bg=#e0e0e0 ink=#202020 label="For the builder"
-- "For the builder" 340 563 689 23 bg=#e0e0e0 ink=#202020
-- "Details" 340 619 56 23 bg=#e0e0e0 ink=#202020
-ticket-facts "" 340 650 712 286 bg=#e0e0e0 ink=#202020
-- "State" 340 659 112 22 bg=#e0e0e0 ink=#606060
-- "Running" 483 659 58 22 bg=#e0e0e0 ink=#202020
-- "Pull request" 340 700 112 22 bg=#e0e0e0 ink=#606060
-- "#49" 464 700 588 22 bg=#e0e0e0 ink=#202020 label="#49"
-- "Changes" 340 741 112 22 empty
-- "Files changed" 464 741 588 22 empty label="Files changed"
-- "Milestone" 340 782 112 22 empty
-- "Lanes" 464 782 588 22 empty label="Lanes"
-- "Review" 340 823 112 22 empty
-- "Standard, round 2, 1 open" 464 823 588 22 empty
-- "Labels" 340 864 112 22 empty
-- "improve" 464 864 588 22 empty label="improve"
-- "Filed" 340 905 112 22 empty
-- "2 Dec 05:40, by Flywheel" 464 905 588 22 empty
+ticket-block "" 340 130 712 68 bg=#e0e0e0 ink=#202020
+- "Review round 2 on mac" 375 142 548 20 bg=#e0e0e0 ink=#202020
+- "Started 2 Dec 13:30" 375 164 548 12 bg=#e0e0e0 ink=#606060
+- "Stop" 945 144 29 20 bg=#e0e0e0 ink=#202020
+ticket-tabs "" 340 198 712 48 bg=#e0e0e0 ink=#202020 label="Ticket"
+ticket-tab-overview "" 340 206 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 350 216 50 12 bg=#e0e0e0 ink=#202020
+ticket-tab-activity "" 414 206 72 32 bg=#e0e0e0 ink=#202020 label="Activity 5"
+- "Activity" 424 216 39 12 bg=#e0e0e0 ink=#202020
+- "5" 469 216 7 12 bg=#e0e0e0 ink=#606060
+ticket-tab-decisions "" 489 206 83 32 bg=#e0e0e0 ink=#202020 label="Decisions 2"
+- "Decisions" 499 216 51 12 bg=#e0e0e0 ink=#202020
+- "2" 556 216 7 12 bg=#e0e0e0 ink=#606060
+ticket-tab-runs "" 577 206 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
+- "Runs" 587 216 26 12 bg=#e0e0e0 ink=#202020
+ticket-main "" 300 246 792 466 bg=#e0e0e0 ink=#202020
+- "What changes" 340 266 118 23 bg=#e0e0e0 ink=#202020
+- "Every event reaches the store once, oldest first, after an outage." 340 297 712 22 bg=#e0e0e0 ink=#202020
+- "Problem" 340 347 68 23 bg=#e0e0e0 ink=#202020
+- "A Mac conductor loses its events while yardd is unreachable." 340 378 712 22 bg=#e0e0e0 ink=#202020
+- "Done when" 340 428 93 23 bg=#e0e0e0 ink=#202020
+- "0 of 3" 441 428 612 22 bg=#e0e0e0 ink=#606060
+- "A Mac conductor buffers events while yardd is unreachable" 363 459 689 22 bg=#e0e0e0 ink=#202020
+- "Buffered events replay oldest first when it returns" 363 489 689 22 bg=#e0e0e0 ink=#202020
+- "No event is written twice" 363 519 689 22 bg=#e0e0e0 ink=#202020
+ticket-builder "" 340 569 712 32 bg=#e0e0e0 ink=#202020 label="For the builder"
+- "For the builder" 340 573 689 23 bg=#e0e0e0 ink=#202020
+- "Details" 340 629 56 23 bg=#e0e0e0 ink=#202020
+ticket-facts "" 340 660 712 286 bg=#e0e0e0 ink=#202020
+- "State" 340 669 112 22 bg=#e0e0e0 ink=#606060
+- "Running" 483 669 58 22 bg=#e0e0e0 ink=#202020
+- "Pull request" 340 710 112 22 cut by the foot ink=#606369ff
+- "#49" 464 710 588 22 cut by the foot ink=#1a1c1fff label="#49"
+- "Changes" 340 751 112 22 empty
+- "Files changed" 464 751 588 22 empty label="Files changed"
+- "Milestone" 340 792 112 22 empty
+- "Lanes" 464 792 588 22 empty label="Lanes"
+- "Review" 340 833 112 22 empty
+- "Standard, round 2, 1 open" 464 833 588 22 empty
+- "Labels" 340 874 112 22 empty
+- "improve" 464 874 588 22 empty label="improve"
+- "Filed" 340 915 112 22 empty
+- "2 Dec 05:40, by Flywheel" 464 915 588 22 empty
