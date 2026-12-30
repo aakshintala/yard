@@ -88,7 +88,10 @@ fn a_fix_ci_brief_keeps_an_early_nextest_assertion() {
     let fixes = jobs_of(&world, JobKind::Fix);
     assert_eq!(fixes.len(), 1);
     assert!(fixes[0].brief.contains("later output"));
-    assert!(fixes[0].brief.contains("golden drawing differs"), "assertion missing from fix_ci brief");
+    assert!(
+        fixes[0].brief.contains("golden drawing differs"),
+        "assertion missing from fix_ci brief"
+    );
 }
 
 #[test]
