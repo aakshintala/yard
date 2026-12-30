@@ -1094,13 +1094,20 @@ fn make_dir(dir: &Path) -> io::Result<()> {
 /// thread, once it can be. A socket that cannot be made, such as for a path
 /// too long for one, is noted in `supervise.log`: the runner then stops the
 /// job by its session, as for a check, and no message reaches it.
-fn listen(dir: &Path, path: &Path, handle: &Handle, senders: Senders, refused: &Arc<AtomicU32>) {
+fn bind_listener(
+    path: &Path,
+    bind: impl FnOnce(&Path) -> io::Result<UnixListener>,
+) -> io::Result<UnixListener> {
     let _ = fs::remove_file(path);
-    let bound = UnixListener::bind(path).and_then(|listener| {
+    bind(path).and_then(|listener| {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
         Ok(listener)
-    });
+    })
+}
+
+fn listen(dir: &Path, path: &Path, handle: &Handle, senders: Senders, refused: &Arc<AtomicU32>) {
+    let bound = bind_listener(path, |binding| UnixListener::bind(binding));
     let listener = match bound {
         Ok(listener) => listener,
         Err(error) => {
@@ -1477,6 +1484,34 @@ fn harness_spec(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn send_socket_is_not_published_before_it_listens() {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        use std::os::unix::ffi::OsStrExt;
+        let root = crate::testing::TempDir::new("builtin", "socket-publish");
+        let path = root.join("t-0-build-1");
+        let listener = bind_listener(&path, |binding| {
+            // Pause the bind between the kernel's bind and listen calls.
+            let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+            assert!(fd >= 0);
+            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            use std::os::fd::AsRawFd;
+            let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+            addr.sun_family = libc::AF_UNIX as _;
+            let bytes = binding.as_os_str().as_bytes();
+            assert!(bytes.len() < addr.sun_path.len());
+            for (slot, byte) in addr.sun_path.iter_mut().zip(bytes) {
+                *slot = *byte as _;
+            }
+            assert_eq!(unsafe { libc::bind(fd.as_raw_fd(), &addr as *const _ as *const libc::sockaddr, std::mem::size_of_val(&addr) as _) }, 0);
+            assert!(!path.exists(), "sender can see a socket that is not listening");
+            assert_eq!(unsafe { libc::listen(fd.as_raw_fd(), 8) }, 0);
+            Ok(UnixListener::from(fd))
+        }).unwrap();
+        assert!(UnixStream::connect(&path).is_ok());
+        drop(listener);
+    }
 
     #[test]
     fn a_remover_that_cannot_be_built_is_told_apart_from_a_failed_job() {
