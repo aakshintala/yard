@@ -1,14 +1,17 @@
 //! Splitting a big ticket (pipeline.md, "Splitting a big ticket"): what a
 //! questions job's `estimate` and `split` must hold at `yard job end`, the
 //! slices yardd files for a split, and the record reads the size backstop
-//! needs: whether a ticket is a slice and whether it was ruled whole.
+//! needs: whether a ticket is a slice and whether it was ruled whole. The
+//! `split_lines` in force is worked out by the caller, in
+//! `settings/opening.rs`; a job's end takes it only for the settings its own
+//! transaction reads.
 
 use serde_json::{Value, json};
 
-use super::{Held, Moved, NewTicket, Store, StoreError};
+use super::{Held, Moved, NewTicket, SettingRow, Store, StoreError};
 use crate::ports::job_runner::Slice;
-use crate::service::console::{intro, section};
 use crate::types::TicketId;
+use crate::values::markdown::{intro, section};
 
 /// The event a split records on its parent and on each slice.
 pub(crate) const TICKET_SPLIT: &str = "ticket.split";
@@ -116,7 +119,7 @@ fn opening_faults(split: &Value) -> Vec<String> {
             let body = slice["body"]
                 .as_str()
                 .filter(|text| !text.trim().is_empty())?;
-            let fault = crate::ticket_body::opening_fault(body)?;
+            let fault = crate::values::ticket_body::opening_fault(body)?;
             Some(format!(
                 "`split` slice {}: `body` must open with `## Problem` then `## After this`, \
                  each with text: {fault}",
@@ -126,21 +129,63 @@ fn opening_faults(split: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Whether a questions form gives no estimate, or one over `limit`, and no
+/// split. No estimate at all is as unchecked as an oversized one.
+pub(crate) fn lacks_split(form: &Value, limit: u32) -> bool {
+    let over = form["estimate"]
+        .as_u64()
+        .is_none_or(|lines| lines > u64::from(limit));
+    let split = &form["split"];
+    let given = !split.is_null() && split.as_array().is_none_or(|items| !items.is_empty());
+    over && !given
+}
+
+/// The `split_lines` a job's end is held to.
+pub(crate) enum SplitLimit {
+    /// What the store was given when it was opened.
+    Held,
+    /// The caller has not worked it out from the stored settings yet.
+    Unread,
+    /// Worked out for `repo` from `settings`, or, with none, for a read of
+    /// them that failed.
+    Read {
+        repo: String,
+        settings: Option<Vec<SettingRow>>,
+        lines: u32,
+    },
+}
+
 impl Store {
-    /// The `split_lines` in force for `repo`, or the default.
-    pub(crate) fn split_lines(&self, repo: &str) -> Result<u32, StoreError> {
-        if let Some(file) = &self.split_config {
-            let config = crate::settings::in_force_shared(file, self)?;
-            return Ok(config
-                .repos
-                .get(repo)
-                .map_or(crate::config::DEFAULT_SPLIT_LINES, |repo| repo.split_lines));
-        }
-        Ok(self
-            .split_lines
+    /// The `split_lines` this store was given for `repo`, or the default.
+    pub(crate) fn held_split_lines(&self, repo: &str) -> u32 {
+        self.split_lines
             .get(repo)
             .copied()
-            .unwrap_or(crate::config::DEFAULT_SPLIT_LINES))
+            .unwrap_or(crate::values::constants::DEFAULT_SPLIT_LINES)
+    }
+
+    /// The limit to hold a form for `repo` to, or, when `limit` does not
+    /// answer for the settings stored now, those settings.
+    pub(super) fn split_limit(
+        &self,
+        repo: &str,
+        limit: &SplitLimit,
+    ) -> Result<u32, Result<Vec<SettingRow>, StoreError>> {
+        match limit {
+            SplitLimit::Held => Ok(self.held_split_lines(repo)),
+            SplitLimit::Unread => Err(self.settings()),
+            SplitLimit::Read {
+                repo: read_for,
+                settings,
+                lines,
+            } => {
+                let now = self.settings();
+                match read_for == repo && now.as_ref().ok() == settings.as_ref() {
+                    true => Ok(*lines),
+                    false => Err(now),
+                }
+            }
+        }
     }
 
     /// Whether `ticket` is a slice: a `ticket.split` on its record lists it
@@ -162,25 +207,6 @@ impl Store {
             .events(ticket)?
             .iter()
             .any(|row| row.name == TICKET_SPLIT))
-    }
-
-    /// Whether the ticket's newest questions pass asked questions with no
-    /// estimate, or one over `split_lines`, and no split: once they are answered the
-    /// pass runs again, and the size check with it.
-    pub(crate) fn split_pending(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        let Some(handoff) = self.newest_handoff_of(ticket, "questions")? else {
-            return Ok(false);
-        };
-        let form = &handoff.form;
-        let repo = self.ticket(ticket)?.repo;
-        // No estimate at all is as unchecked as an oversized one.
-        let limit = self.split_lines(&repo)?;
-        let over = form["estimate"]
-            .as_u64()
-            .is_none_or(|lines| lines > u64::from(limit));
-        let split = &form["split"];
-        let given = !split.is_null() && split.as_array().is_none_or(|items| !items.is_empty());
-        Ok(over && !given && !self.is_slice(ticket)?)
     }
 
     /// The `job` node that ran the ticket's newest questions pass: the name

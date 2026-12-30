@@ -12,6 +12,16 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class WebBuild(unittest.TestCase):
+    def test_ci_nextest_stops_overlong_tests(self):
+        # A hung test must not make a broken check appear to pass.
+        for workspace in ('yard', 'app'):
+            with self.subTest(workspace=workspace):
+                config = tomllib.loads((ROOT / workspace / '.config/nextest.toml').read_text())
+                ci = config['profile']['ci']
+                self.assertEqual(ci['slow-timeout'], {'period': '60s', 'terminate-after': 5})
+                self.assertFalse(ci['fail-fast'])
+                self.assertEqual(ci['junit']['path'], 'junit.xml')
+
     def test_live_build_does_not_block_other_tests(self):
         config = tomllib.loads((ROOT / 'app/.config/nextest.toml').read_text())
         self.assertNotIn('scripts', config['profile']['ci'])
@@ -24,6 +34,16 @@ class WebBuild(unittest.TestCase):
         self.assertIn('test(/^the_bundle_names_its_icon_and_holds_it$/)', live['filter'])
         self.assertIn('test(/^the_mac_bundle_holds_a_dark_icon$/)', live['filter'])
         self.assertEqual(live['priority'], 100)
+        # Neither CI suite may put a cold yard build inside a test's timeout.
+        workflow = (ROOT / '.github/workflows/app.yml').read_text()
+        for job in (workflow.split('  app:\n', 1)[1].split('  platform-scope:', 1)[0],
+                    re.split(r'\n  [\w-]+:', workflow.split('  platform:\n', 1)[1], maxsplit=1)[0]):
+            steps = re.split(r'\n(?=      - )', job)
+            build = next(i for i, step in enumerate(steps) if 'run: time python3 .config/live-build.py' in step)
+            suite = next(i for i, step in enumerate(steps) if 'cargo nextest run --locked' in step)
+            self.assertLess(build, suite)
+            if 'steps.scope.outputs.skip' in steps[suite]:
+                self.assertIn("if: steps.scope.outputs.skip != 'true'", steps[build])
 
     def test_profiles(self):
         with tempfile.TemporaryDirectory() as tmp:

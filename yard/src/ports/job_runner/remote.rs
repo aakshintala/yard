@@ -1196,6 +1196,15 @@ impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
         self.by_key(&job.0).compactions_confirmed(job, ended)
     }
 
+    fn send_durable(
+        &self,
+        job: &JobHandle,
+        delivery: i64,
+        text: &str,
+    ) -> Result<harness::Sent, PortError> {
+        self.by_key(&job.0).send_durable(job, delivery, text)
+    }
+
     fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
         self.by_key(&job.0).send(job, text)
     }

@@ -1858,7 +1858,7 @@ pub(super) mod tests {
             [
                 "home-bar",
                 "bar-home",
-                "bar-inbox",
+                "bar-recent",
                 "bar-tickets",
                 "bar-search",
             ]
@@ -1882,13 +1882,13 @@ pub(super) mod tests {
         assert!(has(&rt, "channel"));
         assert_eq!(bar(&rt), [true; 5], "a channel");
         // Inbox leaves the thread for Inbox, Tickets for its list.
-        for tab in ["bar-inbox", "bar-tickets"] {
+        for tab in ["bar-recent", "bar-tickets"] {
             rt.update(|st, _| super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
             until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
             assert_eq!(bar(&rt), [true; 5], "a thread");
             click(&mut rt, tab);
             let opened = match rt.state.top() {
-                Screen::Needs(_) => tab == "bar-inbox",
+                Screen::Recent(_) => tab == "bar-recent",
                 Screen::Tickets(_) => tab == "bar-tickets",
                 _ => false,
             };
@@ -2153,7 +2153,7 @@ pub(super) mod tests {
             ));
             // Picking another place closes the thread: it belongs to the place it was beside
             // (D-1004-1).
-            rt.update(|st, _| super::super::home::open_needs(st));
+            rt.update(|st, _| crate::ui::recent::open_needs(st));
             rt.frame(1.0 / 60.0);
             assert!(!has(&rt, "rail") && !has(&rt, "settings"), "{how}");
             assert!(read(&mut rt, |st| !matches!(st.top(), Screen::Thread(_))));

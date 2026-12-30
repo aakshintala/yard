@@ -2,7 +2,7 @@ use serde_json::json;
 
 use super::*;
 use crate::store::cards::Card;
-use crate::store::testing::{store, ticket};
+use crate::store::testing::{open_park_roots, stale_root, store, ticket};
 use crate::store::{NewPost, OWNER, ParkRouting};
 
 fn park(store: &Store, id: TicketId, reason: &str, seen: &str) -> EventRow {
@@ -334,14 +334,14 @@ fn taker(store: &Store, id: TicketId, row: &EventRow) -> String {
     root.addressee
 }
 
-/// Every reason a park is filed for: each `ParkReason`, as the config's
-/// route check lists them, not a list kept here (a reason added to the
-/// enum is tested at once). `spend.stopped` is an event of its own, parked
+/// Every reason a park is filed for: each `ParkReason`, not a list
+/// kept here (a reason added to the enum is tested at once). `spend.stopped` is an event of its own, parked
 /// by the test apart.
 fn reasons() -> Vec<String> {
-    crate::config::route_check::reasons()
-        .into_iter()
-        .filter(|reason| reason != "spend.stopped")
+    crate::conductor::ParkReason::ALL
+        .iter()
+        .map(|reason| serde_json::to_value(reason).unwrap())
+        .map(|name| name.as_str().unwrap().to_string())
         .collect()
 }
 
@@ -352,7 +352,7 @@ fn reasons() -> Vec<String> {
 #[test]
 fn each_reason_parks_to_its_repos_role() {
     let mut routed = routing(&["alpha", "beta", "hosts", "keys"], &["keys"], &[]);
-    routed.alerts.host = crate::config::RoleList::of(&["hosts"]);
+    routed.alerts.host = crate::values::authority::RoleList::of(&["hosts"]);
     routed.repo_roles = [
         ("example/a".to_string(), "alpha".to_string()),
         ("example/b".to_string(), "beta".to_string()),
@@ -1383,30 +1383,6 @@ fn t941_status_counts_one_open_park_per_open_ticket() {
     assert_eq!(tickets, vec![open]);
 }
 
-/// The open park threads of `ticket`: a park opens none now, so these are
-/// threads an old store holds (t-697).
-fn open_park_roots(store: &Store, ticket: TicketId) -> i64 {
-    store
-        .conn
-        .query_row(
-            &format!(
-                "SELECT COUNT(*) FROM posts r WHERE r.kind = 'park' AND r.ticket = ?1
-                   AND r.id IN (SELECT root FROM topic_roots)
-                   AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})"
-            ),
-            [ticket.0],
-            |row| row.get(0),
-        )
-        .unwrap()
-}
-
-/// An open park thread on `ticket`, as an old store holds.
-fn stale_root(store: &Store, ticket: TicketId) {
-    store
-        .old_park_thread(ticket, "flywheel", &[], "stopped in build: older")
-        .unwrap();
-}
-
 #[test]
 fn t941_a_ticket_parked_unparked_and_parked_again_shows_once() {
     let (store, _) = store();
@@ -1544,56 +1520,6 @@ fn t941_a_ticket_unparked_before_the_repair_is_not_parked() {
     assert_eq!(tickets, vec![parked]);
 }
 
-/// Opening the store, with no call of the pass, repairs a dirty store, and
-/// opening it again writes nothing.
-#[test]
-fn t941_opening_the_store_resolves_stale_parks_once() {
-    let dir = crate::testing::TempDir::new("parks", "t941-open");
-    let dir = dir.to_path_buf();
-    std::fs::create_dir_all(dir.join("backups")).unwrap();
-    let file =
-        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
-    let clock: std::sync::Arc<dyn crate::ports::clock::Clock> = std::sync::Arc::new(
-        crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1_000)),
-    );
-    let (closed, twice, released, live) = {
-        let store = Store::open_configured(&file, clock.clone()).unwrap();
-        let closed = ticket(&store, "closed", &[]).id;
-        store.close_ticket(closed).unwrap();
-        stale_root(&store, closed);
-        let twice = ticket(&store, "twice", &[]).id;
-        park(&store, twice, "ci_failed", "red");
-        stale_root(&store, twice);
-        stale_root(&store, twice);
-        let released = unparked_with_open_roots(&store, "released", 1);
-        let live = ticket(&store, "live", &[]).id;
-        park(&store, live, "job_failed", "again");
-        assert_eq!(open_park_roots(&store, closed), 1);
-        assert_eq!(open_park_roots(&store, twice), 2);
-        assert_eq!(open_park_roots(&store, released), 1);
-        (closed, twice, released, live)
-    };
-
-    let store = Store::open_configured(&file, clock.clone()).unwrap();
-    assert_eq!(open_park_roots(&store, closed), 0);
-    assert_eq!(open_park_roots(&store, twice), 1);
-    assert_eq!(open_park_roots(&store, released), 0);
-    assert_eq!(open_park_roots(&store, live), 0);
-    let tickets: Vec<_> = store.parks().unwrap().iter().map(|p| p.ticket).collect();
-    assert_eq!(tickets, vec![twice, live]);
-    let posts = |store: &Store| -> i64 {
-        store
-            .conn
-            .query_row("SELECT COUNT(*) FROM posts", [], |row| row.get(0))
-            .unwrap()
-    };
-    let before = posts(&store);
-    drop(store);
-
-    let again = Store::open_configured(&file, clock).unwrap();
-    assert_eq!(posts(&again), before);
-}
-
 /// What every open of the store looks for, with nothing to find, costs the
 /// same however many parks, threads, posts and answers the store holds
 /// (t-1989).
@@ -1614,46 +1540,6 @@ fn a_store_opens_clean_at_the_same_cost_when_it_is_larger() {
         large.0 <= small.0 + 1 && large.1 <= small.1 + 1,
         "(parks, old records) in thousands of steps: {small:?} grew to {large:?}"
     );
-}
-
-/// A park from before parks had takers gets its taker at the next open, and
-/// the open after that writes nothing.
-#[test]
-fn opening_the_store_routes_a_backfilled_park_once() {
-    let dir = crate::testing::TempDir::new("parks", "t1989-routed");
-    let dir = dir.to_path_buf();
-    std::fs::create_dir_all(dir.join("backups")).unwrap();
-    let file =
-        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
-    let clock: std::sync::Arc<dyn crate::ports::clock::Clock> = std::sync::Arc::new(
-        crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1_000)),
-    );
-    let read = |store: &Store, root: i64| -> (String, String) {
-        store
-            .conn
-            .query_row(
-                "SELECT addressee, body FROM posts WHERE id = ?1",
-                [root],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap()
-    };
-    let (id, root, taker) = {
-        let store = Store::open_configured(&file, clock.clone()).unwrap();
-        let id = ticket(&store, "old", &[]).id;
-        park(&store, id, "ci_failed", "red");
-        let taker = store.park_taker("ci_failed", id).unwrap();
-        let body = format!("stopped in build: red\n\n{BACKFILLED}");
-        let root = store.old_park_thread(id, "nobody", &[], &body).unwrap();
-        (id, root, taker)
-    };
-    let routed = (taker, format!("stopped in build: red\n\n{ROUTED}"));
-    assert_ne!(routed.0, "nobody");
-    for _ in 0..2 {
-        let store = Store::open_configured(&file, clock.clone()).unwrap();
-        assert_eq!(read(&store, root), routed);
-        assert_eq!(open_park_roots(&store, id), 1);
-    }
 }
 
 /// The migration lists the park threads an old store left open, and no

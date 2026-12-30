@@ -304,7 +304,20 @@ impl Driver {
                 rules: false,
                 hooks: false,
             },
-            Driver::Grok | Driver::Antigravity => RoleCapabilities {
+            // Seen on 2.0.25 (`docs/design/harness.md`, "What a role needs
+            // from its tool"): its reviewer refused a call unattended, and
+            // takes no rules of ours.
+            Driver::Grok => RoleCapabilities {
+                reviewer: true,
+                compaction: Compaction::Unseen,
+                resume_by_id: true,
+                clean_start: true,
+                environment: true,
+                system_text: true,
+                rules: false,
+                hooks: false,
+            },
+            Driver::Antigravity => RoleCapabilities {
                 reviewer: false,
                 compaction: Compaction::Unseen,
                 resume_by_id: true,
@@ -537,14 +550,14 @@ mod role_capability_tests {
             Driver::Fiber.role_capabilities().compaction,
             Compaction::Reported
         );
-        for driver in [Driver::Grok, Driver::Antigravity] {
+        for (driver, seen) in [(Driver::Grok, true), (Driver::Antigravity, false)] {
             let capabilities = driver.role_capabilities();
             assert_eq!(capabilities.compaction, Compaction::Unseen);
             assert!(capabilities.resume_by_id);
             assert!(capabilities.system_text);
-            assert!(!capabilities.reviewer);
-            assert!(!capabilities.clean_start);
-            assert!(!capabilities.environment);
+            assert_eq!(capabilities.reviewer, seen);
+            assert_eq!(capabilities.clean_start, seen);
+            assert_eq!(capabilities.environment, seen);
             assert!(!capabilities.rules);
             assert!(!capabilities.hooks);
         }
@@ -627,7 +640,8 @@ mod role_capability_tests {
     }
 }
 
-/// How Claude Code starts an activation ([`Spec::startup`]).
+/// How an activation is started ([`Spec::startup`]). Claude Code takes every
+/// field; Grok Build takes only the fact that it is set.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Startup {
     /// One request and no more: a single turn, and no session file kept

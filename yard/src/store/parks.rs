@@ -10,7 +10,14 @@ pub use routing::ParkRouting;
 
 use crate::ticket_state::step::ParkReportHints;
 
-use crate::conductor::pipeline_load::LoadedConfig;
+/// Validated form and pipeline inputs, assembled without configuration parsing in storage.
+#[derive(Debug, Clone)]
+pub struct FormInputs {
+    pub loaded: crate::values::pipeline_load::Loaded,
+    pub pipelines:
+        std::collections::BTreeMap<String, Option<crate::values::pipeline_load::PipelineSetting>>,
+    pub split_lines: std::collections::BTreeMap<String, u32>,
+}
 
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -83,7 +90,7 @@ fn after_one_of(event: &EventRow, reviewers: &[i64]) -> bool {
 fn save_record<'a>(jobs: &[Job], events: &'a [EventRow]) -> SaveRecord<'a> {
     let reviewers: Vec<i64> = jobs
         .iter()
-        .filter(|job| crate::conductor::is_reviewer(job.kind))
+        .filter(|job| crate::values::runner::is_reviewer(job.kind))
         .map(|job| job.id.0)
         .collect();
     let last_job = jobs
@@ -95,16 +102,16 @@ fn save_record<'a>(jobs: &[Job], events: &'a [EventRow]) -> SaveRecord<'a> {
     // The old `wip.saved` stays void only for the jobs that had ended by the
     // move: a job that ended since was never given up, so it needs its own
     // save.
-    let given_up = crate::dispatcher::saved_given_up(events)
+    let given_up = crate::values::admission_history::saved_given_up(events)
         && events
             .iter()
             .rev()
-            .find(|event| event.name == crate::dispatcher::PLACEMENT_MOVED)
+            .find(|event| event.name == crate::values::constants::PLACEMENT_MOVED)
             .and_then(|event| event.payload["after_job"].as_i64())
             .is_none_or(|after| last_job.is_some_and(|job| job <= after));
     let last_wip = events.iter().rev().find(|event| {
         (is_wip(&event.name) && !after_one_of(event, &reviewers))
-            || (event.name == crate::dispatcher::PLACEMENT_MOVED
+            || (event.name == crate::values::constants::PLACEMENT_MOVED
                 && event.payload["after_job"].is_i64()
                 && event.payload["saved"] != "branch")
     });
@@ -141,7 +148,7 @@ pub fn open_stop(events: &[EventRow]) -> Option<usize> {
         .rposition(|event| stop_reason(&event.name, &event.payload).is_some())?;
     let released = events[stop + 1..]
         .iter()
-        .any(|event| crate::dispatcher::RELEASES.contains(&event.name.as_str()));
+        .any(|event| crate::values::constants::RELEASES.contains(&event.name.as_str()));
     (!released).then_some(stop)
 }
 
@@ -184,7 +191,7 @@ pub fn is_annotation(name: &str) -> bool {
         "ticket.notes",
         "ticket.priority",
         SECOND_REVIEW_APPROVED,
-        crate::dispatcher::PLACEMENT_MOVED,
+        crate::values::constants::PLACEMENT_MOVED,
         super::TICKET_NOT_HARNESS,
         super::TICKET_RUN_MARKED,
         super::TICKET_SUMMARY,
@@ -233,7 +240,7 @@ pub struct Park {
 /// Whether `name` is an event that parks a ticket: `parked`, or
 /// `spend.stopped` (parks.md section 2). A park subject's `seq` is one.
 pub fn is_stop_event(name: &str) -> bool {
-    name == "parked" || name == crate::dispatcher::SPEND_STOPPED
+    name == "parked" || name == crate::values::constants::SPEND_STOPPED
 }
 
 /// The role whose own stop the newest stop in `events` is: its `stopped_by`.
@@ -255,7 +262,9 @@ fn last_job_stopper(events: &[EventRow]) -> Option<String> {
     events
         .iter()
         .rev()
-        .take_while(|event| event.name != crate::dispatcher::UNPARKED && event.name != PARK_MOVED)
+        .take_while(|event| {
+            event.name != crate::values::constants::UNPARKED && event.name != PARK_MOVED
+        })
         .find(|event| event.name == "job.stopped")?
         .payload["by"]
         .as_str()
@@ -267,7 +276,7 @@ fn last_job_stopper(events: &[EventRow]) -> Option<String> {
 pub(crate) fn stop_reason(name: &str, payload: &Value) -> Option<String> {
     match name {
         "parked" => Some(payload["reason"].as_str().unwrap_or_default().to_string()),
-        crate::dispatcher::SPEND_STOPPED => Some(name.to_string()),
+        crate::values::constants::SPEND_STOPPED => Some(name.to_string()),
         _ => None,
     }
 }
@@ -290,7 +299,7 @@ pub(super) fn run_start<'a>(
             Some(earlier) if earlier == reason => since = event,
             None if matches!(
                 event.name.as_str(),
-                crate::dispatcher::UNPARKED | "close.requested"
+                crate::values::constants::UNPARKED | "close.requested"
             ) =>
             {
                 break;
@@ -379,13 +388,15 @@ impl Store {
         Ok(())
     }
 
-    /// The store with each repo's `environment_hints` from `config`.
-    pub(crate) fn with_environment_hints(mut self, config: &crate::config::Config) -> Store {
-        self.hints = config
-            .repos
-            .iter()
-            .map(|(name, repo)| (name.clone(), repo.environment_hints.clone()))
-            .collect();
+    /// Install already converted per-repo environment hints.
+    pub fn with_hint_inputs(
+        mut self,
+        hints: std::collections::BTreeMap<
+            String,
+            Vec<crate::values::environment_hint::EnvironmentHint>,
+        >,
+    ) -> Store {
+        self.hints = hints;
         self
     }
 
@@ -421,7 +432,7 @@ impl Store {
         if !shape.pipeline.has_group() || !self.is_claimed(ticket.id)? {
             return Ok(None);
         }
-        let events = crate::conductor::event_read::lenient(&self.events(ticket.id)?);
+        let events = crate::store::event_read::lenient(&self.events(ticket.id)?);
         let facts = crate::conductor::Facts::fold(&events);
         Ok(
             match crate::conductor::place(shape, &facts, None).position {
@@ -434,22 +445,11 @@ impl Store {
         )
     }
 
-    /// The store with the `[forms.<name>]` and each repo's `split_lines` of `config`.
-    pub fn with_forms(mut self, config: &crate::config::Config) -> Store {
-        self.forms = config.pipelines.forms.clone();
-        self.pipelines = Some((
-            config.pipelines.clone(),
-            config
-                .repos
-                .iter()
-                .map(|(name, repo)| (name.clone(), repo.pipeline.clone()))
-                .collect(),
-        ));
-        self.split_lines = config
-            .repos
-            .iter()
-            .map(|(name, repo)| (name.clone(), repo.split_lines))
-            .collect();
+    /// Install validated forms, pipeline choices and per-repo split limits.
+    pub fn with_form_inputs(mut self, inputs: FormInputs) -> Store {
+        self.forms = inputs.loaded.forms.clone();
+        self.pipelines = Some((inputs.loaded, inputs.pipelines));
+        self.split_lines = inputs.split_lines;
         self
     }
 
@@ -818,7 +818,7 @@ impl Store {
         name: &str,
         payload: &mut Value,
     ) -> Result<AfterAppend, StoreError> {
-        if matches!(name, crate::dispatcher::UNPARKED | "close.requested") {
+        if matches!(name, crate::values::constants::UNPARKED | "close.requested") {
             let by = payload["by"].as_str().unwrap_or_default();
             let text = match (name, by) {
                 ("close.requested", "") => "closed: close requested".to_string(),

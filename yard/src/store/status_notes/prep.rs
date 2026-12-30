@@ -11,10 +11,10 @@ use rusqlite::{OptionalExtension, params};
 
 use super::failures::Repeat;
 use super::{LINE_MAX, WEEK_MS, one_line, park_says};
-use crate::brief::when;
 use crate::store::parks::{Park, run_start, stop_reason};
 use crate::store::{CommitmentState, OWNER, Store, StoreError, Subject, SubjectKind};
 use crate::types::Timestamp;
+use crate::values::text::when;
 
 /// One preparation run: `by` is who the note is for, and `note` the
 /// `status_notes` row its end queued, none until then.
@@ -349,7 +349,8 @@ impl Store {
         let start = run_start(&events, last, &park.reason);
         let before = events.iter().rev().find(|event| {
             event.seq < start.seq
-                && (is_stop(event) || crate::dispatcher::RELEASES.contains(&event.name.as_str()))
+                && (is_stop(event)
+                    || crate::values::constants::RELEASES.contains(&event.name.as_str()))
         });
         let from = match before {
             Some(event) if is_stop(event) => Some(start),

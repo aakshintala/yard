@@ -134,7 +134,7 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     let mut rt = crate::ui_tests::home_owing(7, size);
     crate::ui_tests::inbox(&mut rt);
     settled(&mut rt);
-    out.push(("needs", rt));
+    out.push(("recent", rt));
     let mut rt = home_ready(size);
     rt.update(|st, _| crate::ui::recent::open(st));
     until(&mut rt, crate::ui::recent::loaded);
@@ -398,7 +398,6 @@ fn no_screen_draws_anything_in_the_band() {
                     Screen::Field(_) => "field",
                     Screen::Home(_) => "home",
                     Screen::Image(_) => "image",
-                    Screen::Needs(_) => "needs",
                     Screen::Recent(_) => "recent",
                     Screen::Notifications(_) => "notifications",
                     Screen::Passkey(_) => "passkey",

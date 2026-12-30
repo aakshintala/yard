@@ -117,7 +117,7 @@ impl Store {
     }
 
     /// Set the `[quota]` keys a condition's detail reads readings with.
-    pub(crate) fn with_quota(mut self, quota: crate::config::Quota) -> Store {
+    pub(crate) fn with_quota(mut self, quota: crate::values::quota::Quota) -> Store {
         self.quota = quota;
         self
     }
@@ -192,7 +192,7 @@ impl Store {
         &self,
         provider: &str,
         quota_key: Option<&str>,
-        quota: &crate::config::Quota,
+        quota: &crate::values::quota::Quota,
     ) -> Result<Option<Timestamp>, StoreError> {
         let now = self.now();
         let readings = self.quota_readings()?;
@@ -224,7 +224,10 @@ impl Store {
     /// the provider's `min_left`), those `critical`, and those known to
     /// have room, with the paces of their limits. A feed reading older than
     /// `max_age_minutes` is `unknown`, as is any status but the four.
-    pub(crate) fn quota_view(&self, quota: &crate::config::Quota) -> Result<QuotaView, StoreError> {
+    pub(crate) fn quota_view(
+        &self,
+        quota: &crate::values::quota::Quota,
+    ) -> Result<QuotaView, StoreError> {
         let now = self.now();
         let mut view = QuotaView::default();
         for reading in self.quota_readings()? {
@@ -277,7 +280,7 @@ impl Store {
 }
 
 /// Whether a feed reading is older than `[quota] max_age_minutes`.
-fn stale(reading: &QuotaReading, now: Timestamp, quota: &crate::config::Quota) -> bool {
+fn stale(reading: &QuotaReading, now: Timestamp, quota: &crate::values::quota::Quota) -> bool {
     let max_age = i64::from(quota.max_age_minutes) * 60_000;
     now.0.saturating_sub(reading.at.0) > max_age
 }
@@ -441,9 +444,10 @@ impl Store {
              ORDER BY seq",
         )?;
         let rows: Vec<(i64, i64)> = statement
-            .query_map(params![crate::dispatcher::UNPARKED, since.0], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?
+            .query_map(
+                params![crate::values::constants::UNPARKED, since.0],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
             .collect::<Result<_, _>>()?;
         let mut last: std::collections::BTreeMap<i64, i64> = std::collections::BTreeMap::new();
         for (ticket, seq) in &rows {
@@ -689,7 +693,11 @@ mod tests {
         );
         // No unpark carries a model before M5: no move (D-184-1).
         store
-            .append_event(id, crate::dispatcher::UNPARKED, &json!({"by": "flywheel"}))
+            .append_event(
+                id,
+                crate::values::constants::UNPARKED,
+                &json!({"by": "flywheel"}),
+            )
             .unwrap();
         assert_eq!(store.model_moves(since).unwrap(), ModelMoves::default());
     }

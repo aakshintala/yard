@@ -131,7 +131,7 @@ impl Store {
         if parked {
             self.append_event(
                 id,
-                crate::dispatcher::UNPARKED,
+                crate::values::constants::UNPARKED,
                 &serde_json::json!({"by": "yard ticket hold"}),
             )?;
         }

@@ -85,6 +85,8 @@ A ticket with no running job waiting on another ticket's `merge_lock` is not sta
 
 Two more conditions alert a role, once per condition, closed with the clearing line when they end. A GitHub outage on one repo is `github:<repo>`, and alerts the role `[alerts] github_repo` names after `[waits] alert_after_minutes`. A required check queued over an hour is `ci-queued:<repo>`; it alerts the role `[alerts] ci_queued` names, beside the `ci:<repo>` alert. Neither goes to `owner` unless console-api.md (Alerts a role acts on) sends it on. A stored row under the outage's old name is read as `github:<repo>`; no migration rewrites it.
 
+`session-log:<role>` holds no ticket. It opens when one or more of the role's sessions ended more than 15 minutes ago, within the last 24 hours, and their logs have not been stored whole; a session with no events counts too. One alert per opening names the role and number of sessions, routed exactly as `yardd:cpu` (`[alerts] yardd`, unset: `host`). It closes and resolves that alert when no session in the window remains incomplete. Completion is a transport receipt, not the presence of a harness `end` event (harness.md section 3).
+
 `yardd` watches its own process the same way (t-1747): `yardd:memory` and `yardd:cpu`, from the samples it keeps (contracts.md, Service). The limits are `NOW_LIMIT_MB` of memory now and `CPU_LIMIT_PERCENT`, 50% of one core. They hold no ticket.
 
 | Rule | Detail |

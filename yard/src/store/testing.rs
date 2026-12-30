@@ -227,7 +227,7 @@ pub(crate) fn store() -> (Store, Arc<FakeClock>) {
 /// The routing of `yard.example.toml`, its three roles and what each
 /// takes, less its repo's role.
 pub(crate) fn team() -> super::ParkRouting {
-    use crate::config::RoleList;
+    use crate::values::authority::RoleList;
     let switchyard = RoleList::of(&["switchyard"]);
     let flywheel = RoleList::of(&["flywheel"]);
     super::ParkRouting {
@@ -244,7 +244,7 @@ pub(crate) fn team() -> super::ParkRouting {
         ]
         .map(|(role, ratifier)| (role.to_string(), ratifier.to_string()))
         .into(),
-        alerts: crate::config::Alerts {
+        alerts: crate::values::routing::Alerts {
             host: switchyard.clone(),
             github_repo: switchyard.clone(),
             ci_queued: switchyard.clone(),
@@ -547,4 +547,63 @@ pub(crate) fn set_applied(store: &Store, id: i64, at: i64) {
             rusqlite::params![id, at],
         )
         .unwrap();
+}
+
+/// Give `name` as the display name of host `key`.
+pub(crate) fn name_host(key: &str, name: &str) {
+    crate::values::host_names::publish([(key.to_string(), Some(name.to_string()))]);
+}
+
+/// An activation that failed before its harness started.
+pub(crate) fn activation_failed_to_start(store: &Store) {
+    store
+        .activation_host_ended(
+            crate::store::EndReason::Failed,
+            &crate::store::Ended {
+                tokens: Some(0),
+                startup_error: Some("claude: Permission denied (os error 13)".to_string()),
+                ..crate::store::Ended::default()
+            },
+        )
+        .unwrap();
+}
+
+/// The open park threads of `ticket`: a park opens none now, so these are
+/// threads an old store holds (t-697).
+pub(crate) fn open_park_roots(store: &Store, ticket: TicketId) -> i64 {
+    store
+        .conn
+        .query_row(
+            &format!(
+                "SELECT COUNT(*) FROM posts r WHERE r.kind = 'park' AND r.ticket = ?1
+                   AND r.id IN (SELECT root FROM topic_roots)
+                   AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {})",
+                super::posts::CLOSES
+            ),
+            [ticket.0],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// An open park thread on `ticket`, as an old store holds.
+pub(crate) fn stale_root(store: &Store, ticket: TicketId) {
+    store
+        .old_park_thread(ticket, "flywheel", &[], "stopped in build: older")
+        .unwrap();
+}
+
+/// A copy of `testdata/pre_squash.db`, which the build before the newest
+/// squash wrote: its baseline and every migration that squash replaced
+/// recorded, and one ticket.
+pub(crate) fn store_from_before(dir: &std::path::Path) -> std::path::PathBuf {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join("yard.db");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store/testdata/pre_squash.db"),
+        &path,
+    )
+    .unwrap();
+    path
 }

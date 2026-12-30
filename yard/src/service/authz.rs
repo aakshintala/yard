@@ -200,6 +200,10 @@ pub(crate) fn authorize(
     };
     let role = matches!(who, Who::Role(_));
     match command {
+        Command::Outside { .. } => match who {
+            Who::Role(_) => Ok(()),
+            _ => refuse("ask for an outside GitHub post: only a role may"),
+        },
         Command::Guide { .. } => Ok(()),
         Command::Ticket { command } => match command {
             TicketCommand::Show(_)
@@ -1178,7 +1182,7 @@ pub(crate) fn owner_token_may(command: &Command) -> bool {
 /// What a job's or a worker's token is refused `yard work edit` with, after
 /// its name and "may not" (console-api.md, Channels).
 pub(crate) const CHANNEL_EDITORS: &str =
-    "edit a channel: only the owner, or a role that opened or keeps it, may";
+    "edit a channel: only the owner, or a role that opened it, may";
 
 /// Whether `command` is `yard work edit`.
 pub(crate) fn edits_a_channel(command: &Command) -> bool {
@@ -1257,7 +1261,8 @@ pub(crate) fn always_applied(command: &Command) -> bool {
     }
     matches!(
         command,
-        Command::Token { .. }
+        Command::Outside { .. }
+            | Command::Token { .. }
             | Command::Owner { .. }
             | Command::Edit(_)
             | Command::Push { .. }

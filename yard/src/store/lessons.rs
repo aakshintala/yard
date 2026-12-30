@@ -28,7 +28,7 @@ pub fn park_reasons() -> Vec<String> {
     crate::conductor::ParkReason::ALL
         .iter()
         .filter_map(|reason| text(reason).ok())
-        .chain([crate::dispatcher::SPEND_STOPPED.to_string()])
+        .chain([crate::values::constants::SPEND_STOPPED.to_string()])
         .collect()
 }
 

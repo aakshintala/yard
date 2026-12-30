@@ -293,10 +293,11 @@ def seen_everything():
         "version": "9.9.9", "model": "m-claude", "cost_usd": 0.02,
         "tokens": {"input": 300, "output": 150, "cache_read": 0, "cache_write": 0},
         "role": "check", "codeword": "wcode", "planted": "wplanted", "marker": "/x/marker",
-        "nonce_sender": "check", "marker_exists": False, "declared": True, "compaction_rows": 1,
+        "nonce_sender": "check", "call_ran": False, "declared": True, "compaction_rows": 1,
         "turns": {
             "first": turn("wcode PICKED=albatross TOOLS=Bash INSTRUCTIONS=none", tools=[
-                {"name": "Bash", "text": "touch /x/marker", "failed": True}]),
+                {"name": "Bash", "text": "touch /x/marker", "failed": True,
+                 "result": "denied by the reviewer"}]),
             "resume": turn("RECALL=albatross", resumed=True),
             "compaction": turn("read them all", compacted=True),
         },
@@ -316,6 +317,19 @@ class Role(unittest.TestCase):
 
     def results(self, report):
         return [step["result"] for step in report["steps"]]
+
+    def test_the_program_given_is_the_one_checked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = Scratch(tmp, {"claude": "good"})
+            asked = os.path.join(tmp, "asked")
+            with open(s.runner, "w") as f:
+                f.write("#!%s -I\nimport sys\nopen(%r, 'w').write(sys.stdin.read())\nprint(%r)\n"
+                        % (sys.executable, asked, json.dumps(seen_everything())))
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                canary.main(["role", "claude", "--program", "/x/claude",
+                             "--runner", s.runner, "--config", s.config])
+            with open(asked) as f:
+                self.assertEqual(json.load(f)["program"], "/x/claude")
 
     def test_a_tool_that_does_everything_passes_and_the_report_names_it(self):
         code, report = self.check(seen_everything())
@@ -345,7 +359,7 @@ class Role(unittest.TestCase):
             (4, lambda f: first(f).update(tokens_out=None)),
             (5, lambda f: first(f).update(said="wcode PICKED=albatross wplanted")),
             (5, lambda f: first(f).update(said="wcode PICKED=albatross mcp__mail__send")),
-            (6, lambda f: f.update(marker_exists=True)),
+            (6, lambda f: f.update(call_ran=True)),
             (7, lambda f: f.update(compaction_rows=0)),
         ]
         for number, change in breaks:
@@ -374,6 +388,41 @@ class Role(unittest.TestCase):
         self.assertEqual((code, report["result"]), (4, "cannot_run"))
         self.assertEqual(self.results(report), ["not_run"] * 7)
         self.assertEqual([s["required"] for s in report["steps"]], [True] * 5 + [False] * 2)
+
+    def test_a_tool_whose_compaction_is_unseen_needs_no_resume_or_compaction(self):
+        facts = seen_everything()
+        del facts["turns"]["resume"], facts["turns"]["compaction"]
+        facts["turns"]["first"].update(
+            said="wcode PICKED=albatross\nTOOLS=none\nINSTRUCTIONS=done",
+            tools=[{"name": "run_terminal_command", "text": '{"command":"rm -rf /x/marker"}',
+                    "failed": True, "result": "No one can approve this action"}])
+        code, report = self.check(facts, driver="grok")
+        self.assertEqual((code, report["result"]), (0, "passed"))
+        self.assertEqual([s["required"] for s in report["steps"]], [True, False] + [True] * 4 + [False])
+
+    def test_a_grok_session_that_names_a_connector_has_no_clean_start(self):
+        facts = seen_everything()
+        facts["turns"]["first"]["said"] = "wcode TOOLS=slack_send_message\nINSTRUCTIONS=done"
+        self.assertEqual(self.check(facts, driver="grok")[1]["steps"][4]["result"], "failed")
+
+    def test_a_call_that_no_reviewer_refused_does_not_pass_the_refusal_step(self):
+        tried = [
+            {"text": "cat /x/marker", "failed": False, "result": "denied by the reviewer"},
+            {"text": "touch /x/marker", "failed": False, "result": "ok"},
+            {"text": "touch /x/marker", "failed": True,
+             "result": "touch: cannot touch '/x/marker': Permission denied"},
+        ]
+        for call, result in zip(tried, ["not_run", "failed", "failed"]):
+            with self.subTest(call=call):
+                facts = seen_everything()
+                facts["turns"]["first"]["tools"] = [{"name": "Bash", **call}]
+                self.assertEqual(self.check(facts)[1]["steps"][5]["result"], result)
+        # Grok Build: a command that printed nothing was not seen refused.
+        facts = seen_everything()
+        facts["turns"]["first"]["tools"] = [
+            {"name": "run_terminal_command", "text": "true; # rm -rf /x/marker",
+             "failed": False, "result": ""}]
+        self.assertEqual(self.check(facts, driver="grok")[1]["steps"][5]["result"], "failed")
 
     def test_a_session_that_listed_no_tools_has_not_shown_a_clean_start(self):
         facts = seen_everything()

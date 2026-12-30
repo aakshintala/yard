@@ -1,4 +1,4 @@
-//! `GET /api/inbox`, in the shape console-api.md gives it (Read endpoints, Inbox). The console's
+//! `GET /api/inbox`, in the shape console-api.md gives it (Read endpoints). The console's
 //! own fixture comes with its read (t-485); until then the app's tests keep this one.
 
 pub(crate) const INBOX: &str = r##"{

@@ -343,11 +343,9 @@ impl Console {
     /// Whether a write to `path` is one-use: an answer to a question whose
     /// `keep_list` is set, and every write that is not a reply, a close, a
     /// note or an answer (the buttons, pause and resume). An answer that
-    /// names no question is left to the write to refuse. Opening a channel
-    /// with a keeper, and an edit of one that names `keeper`, are one-use;
-    /// opening one without, editing its name or scope, a thread, placing,
-    /// muting and renaming are not.
-    fn signed_tier(store: &Store, path: &str, body: &[u8]) -> Result<bool, StoreError> {
+    /// channel opens and edits, a thread, placing, muting and renaming are
+    /// session writes.
+    fn signed_tier(store: &Store, path: &str, _body: &[u8]) -> Result<bool, StoreError> {
         // Notifications (Amendment (9)) change what reaches the owner's
         // devices, like a mute: a session's write.
         if super::push::routed(path) {
@@ -370,6 +368,8 @@ impl Console {
                 | Target::Retract(_)
                 | Target::End(_)
                 | Target::Open
+                | Target::Work(_)
+                | Target::Works
                 | Target::AppReport
                 | Target::Place(_)
                 | Target::Subscribe(_)
@@ -402,16 +402,6 @@ impl Console {
                 | Target::Settings
                 | Target::Passkey(_),
             ) => return Ok(false),
-            // A body that does not parse is left to the write to refuse.
-            // An edit that names `keeper`, to whatever, is one-use.
-            Some(Target::Work(_)) => {
-                return Ok(serde_json::from_slice::<serde_json::Value>(body)
-                    .is_ok_and(|edit| edit.get("keeper").is_some()));
-            }
-            Some(Target::Works) => {
-                return Ok(serde_json::from_slice::<serde_json::Value>(body)
-                    .is_ok_and(|works| works["keeper"].is_string()));
-            }
             // Confirming a pending record approves a keep-list item: the
             // tier of an answer to a keep-list question.
             Some(Target::Unpark(_) | Target::ParkMove(_) | Target::Confirm(_) | Target::TicketHold(_) | Target::TicketClose(_)) => return Ok(true),

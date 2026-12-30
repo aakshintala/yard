@@ -284,14 +284,8 @@ fn state_of(store: &Store, ticket: Ticket) -> Result<&'static str, StoreError> {
     state_with_ready(store, ticket, &mut ReadyList::default())
 }
 
-/// A ticket's group as System reads it (console-api.md, Amendment 13, "A
-/// group"): the name of its piece of work when it has one; else the words of
-/// its title before its number, when the title reads `<words> <n>: <rest>`;
-/// else its repo's name.
-pub(crate) fn group(store: &Store, ticket: &Ticket) -> Result<String, StoreError> {
-    if let Some(work) = store.ticket_work(ticket.id)? {
-        return Ok(work.name);
-    }
+/// A ticket's group is its title prefix before a number, or its repo.
+pub(crate) fn group(_store: &Store, ticket: &Ticket) -> Result<String, StoreError> {
     Ok(title_group(&ticket.title)
         .unwrap_or_else(|| repo_name(&ticket.repo))
         .to_string())

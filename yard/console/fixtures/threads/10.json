@@ -502,6 +502,10 @@
       }
     }
   ],
+  "reply_goes_to": {
+    "lead": ["design"],
+    "waiting": []
+  },
   "refs": [],
   "reading": [],
   "root_text": "Touch ID needed for every decision I send is ridiculous. What's the threat model?",

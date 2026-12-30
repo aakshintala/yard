@@ -42,16 +42,16 @@ thread-working "Flywheel is working, 66 min · Surveyor has it, 65 min" 16 2090 
 reply "" 18 2217 354 51 bg=#e0e0e0 ink=#808080
 send "" 316 2268 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 home-bar "" 0 2334 390 66 bg=#e0e0e0 ink=#806000
-bar-home "" 16 2342 72 44 bg=#e0e0e0 ink=#2080e0 label="Home"
-- "Home" 36 2369 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 88 2342 72 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
-- "4" 139 2343 7 12 bg=#e0e0e0 ink=#806000
-- "Inbox" 109 2369 29 12 bg=#e0e0e0 ink=#606060
-bar-recent "" 159 2342 72 44 bg=#e0e0e0 ink=#606060 label="Recent"
-- "Recent" 177 2369 36 12 bg=#e0e0e0 ink=#606060
-bar-tickets "" 231 2342 72 44 bg=#e0e0e0 ink=#606060 label="Tickets"
-- "Tickets" 248 2369 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 302 2342 72 44 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 320 2369 37 12 bg=#e0e0e0 ink=#606060
+bar-home "" 16 2342 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 2369 31 12 bg=#e0e0e0 ink=#2080e0
+bar-recent "" 106 2342 90 44 bg=#e0e0e0 ink=#806000 label="Recent, 4 need you"
+bar-recent-icon "" 139 2347 22 22 bg=#e0e0e0 ink=#606060
+bar-recent-count "" 161 2341 16 16 bg=#e0e0e0 ink=#806000
+- "4" 166 2343 7 12 bg=#e0e0e0 ink=#806000
+- "Recent" 132 2369 36 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 2342 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 2369 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 2342 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 2369 37 12 bg=#e0e0e0 ink=#606060
 - "#50" 158 1960 26 23 bg=#e0e0e0 ink=#2080e0 label="#50"
 - "@flywheel" 56 2068 79 23 bg=#e0e0e0 ink=#202020 label="@flywheel"

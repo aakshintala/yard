@@ -40,9 +40,29 @@ local/remote conversation transfer. Worker route fences bind only after runner
 acceptance. Remote sends validate at the runner but post as the trusted worker
 uid; supervisor acknowledgement waits have no turn-length deadline and close
 on link loss. The activation service still supplies no remote routes:
-remote placement remains disabled. Reconnect inventory, relay installation,
-message acknowledgement/reconciliation and per-host holds remain later slices
-of ticket 4; tickets 5–7 remain unbuilt. No target placement is enabled. The chief's outside-yard repair session
+remote placement remains disabled. Ticket t-3025 adds slice 2: route-scoped
+reconnect inventory recovers each saved job independently of lane inventory;
+missing links remain unknown rather than authorizing a second launch. Results,
+usage and bounded logs use the original saved route. Activation recovery retains
+running reservations and unacknowledged stops. Completion fences older placement
+generations: their log and usage remain history without settling messages,
+updating the conversation or starting a retry. Startup-failure streaks and holds
+are per execution host; existing resume/reload/restart still clear all holds,
+with host-selective controls awaiting ticket 6. Fake-link recovery tests lose
+the launch reply, reconnect without a configured route and recover one job with
+its usage and log; activation tests cover unknown and stop-pending recovery.
+Relay installation remains outstanding. Ticket t-3026 adds slice 3's durable
+message identifiers and acknowledgement reconciliation: the trusted worker
+journals each store delivery ID with its immutable route and exact message
+before posting, retains the supervisor acknowledgement across link loss and
+worker restart, and answers retries from that receipt without reposting.
+A claim without an acknowledgement stays pending/uncertain, including after
+job completion; it cannot silently rearm a message or authorize a second post.
+Fake-link tests disconnect after delivery and recover one message and its
+acknowledgement after recreating the worker. Tests also cover changed message
+or generation bindings and missing acknowledgements. Relay installation,
+tickets 5–7 and the selected tool's role support remain prerequisites; no
+target placement is enabled. The chief's outside-yard repair session
 remains outside this mechanism.
 
 ## 1. Placement
@@ -172,7 +192,20 @@ and keep files/logs locally. yard commands fail closed while disconnected;
 mutating commands are not buffered for later replay. Owner messages remain
 pending and are reconciled against acknowledged delivery IDs after reconnect,
 so a message is not silently consumed or sent twice. An uncertain delivery is
-shown as such until reconciled. No second session for the subject starts while
+shown as such until reconciled. Each delivery uses its durable store send ID,
+scoped to the immutable job route; retries must carry the identical message.
+The trusted worker durably claims that ID before posting and records the
+supervisor's `sent`, `held` or `ended` acknowledgement before replying to yardd.
+The service link is checked before claiming; a claimed send proceeds to its
+post even if that link drops. It continues collecting the acknowledgement
+after service-link loss, but a requested worker restart interrupts the wait
+so an unbounded model turn cannot block the restart. A retry returns a recorded
+acknowledgement without posting again, including after worker restart. A claim
+without a receipt (for example a worker restart or crash while waiting for an
+acknowledgement) remains uncertain rather than being automatically replayed or
+reported delivered; reconnect alone cannot resolve an absent acknowledgement.
+Job completion does not settle an in-flight or uncertain send as undelivered.
+No second session for the subject starts while
 the first might live. Stop shows `stop pending` until that machine acknowledges
 termination. Revocation prevents yard writes but is not proof of process death.
 
