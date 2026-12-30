@@ -9,7 +9,7 @@ use rusqlite::{OptionalExtension, params};
 
 use super::rounds::nearest_rank;
 use super::{Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// The one limit a ticket waited on: a closed list, so a refusal `yardd`
 /// gains later gets a name here before it merges.
@@ -409,7 +409,7 @@ impl Store {
     /// Start a run of `yardd` of this binary's version: see
     /// [`Store::start_yardd_run_of`].
     pub fn start_yardd_run(&self) -> Result<(), StoreError> {
-        self.start_yardd_run_of(crate::worker::protocol::VERSION)
+        self.start_yardd_run_of(crate::values::constants::VERSION)
     }
 
     /// Start a run of `yardd` running `version`: end every open row at the

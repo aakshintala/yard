@@ -1665,9 +1665,4 @@ pub(super) fn ids(tickets: &[TicketId]) -> String {
 }
 
 /// The word a snake_case enum serializes to.
-pub(crate) fn word<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
-    match serde_json::to_value(value)? {
-        Value::String(word) => Ok(word),
-        other => Ok(other.to_string()),
-    }
-}
+pub(crate) use crate::values::text::word;

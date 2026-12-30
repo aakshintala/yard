@@ -8,8 +8,9 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 use super::posts::fit_template;
 use super::{QuestionBody, QuestionDiff, QuestionOption};
-use crate::conductor::{WorkflowChange, WorkflowRisk};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
+use crate::values::workflow_edit::WorkflowChange;
+use crate::values::workflow_edit::WorkflowRisk;
 
 /// The key of the option that approves the push.
 pub(super) const APPROVE: &str = "A";

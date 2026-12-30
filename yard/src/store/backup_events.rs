@@ -9,7 +9,7 @@ use rusqlite::params;
 use serde_json::json;
 
 use super::{Store, StoreError};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 /// One destination's push of one copy.
 #[derive(Debug, Clone, PartialEq, Eq)]

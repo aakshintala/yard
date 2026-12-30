@@ -5,7 +5,7 @@
 use rusqlite::params;
 
 use super::{Cause, Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// Fix rounds over a window. A fix round is a `fix.done`, as the position
 /// fold counts them.
@@ -58,8 +58,8 @@ pub(crate) struct ParkStat {
 /// are not counted (D-1260-1).
 pub(crate) const ASSISTED: &[&str] = &[
     "parked",
-    crate::dispatcher::SPEND_STOPPED,
-    crate::dispatcher::UNPARKED,
+    crate::values::constants::SPEND_STOPPED,
+    crate::values::constants::UNPARKED,
     "questions.answered",
     "findings.settled",
     "findings.cause_set",
@@ -193,7 +193,7 @@ impl Store {
                     }
                 } else if matches!(
                     event.name.as_str(),
-                    crate::dispatcher::UNPARKED | "close.requested" | "after_merge.done"
+                    crate::values::constants::UNPARKED | "close.requested" | "after_merge.done"
                 ) && let Some(park) = open
                 {
                     park.end = Some(event.at.0);
@@ -254,9 +254,9 @@ impl Store {
                     let review = event.name == "parked"
                         && event.payload["reason"].as_str() == Some("plan_review");
                     let accept = reviewing
-                        && event.name == crate::dispatcher::UNPARKED
+                        && event.name == crate::values::constants::UNPARKED
                         && event.payload["ruling"].is_null();
-                    if event.name == "parked" || event.name == crate::dispatcher::UNPARKED {
+                    if event.name == "parked" || event.name == crate::values::constants::UNPARKED {
                         reviewing = review;
                     }
                     let replan = reviewing && event.name == "ticket.placed";

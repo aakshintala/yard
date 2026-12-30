@@ -6,7 +6,7 @@ use rusqlite::{OptionalExtension, params};
 
 use super::posts::TITLE_MAX;
 use super::{Store, StoreError};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 impl Store {
     /// The role of `repo`, the config's `[repos.<name>] role`: whom a

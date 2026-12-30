@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::posts::check_sender;
 use super::{Store, StoreError, SweepItem, TEXT_MAX_BYTES, parsed, text};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// The scope forms a lesson may name, as the refusal of any other lists
 /// them.
@@ -25,10 +25,10 @@ pub const SCOPE_FORMS: &str = "always, repo:<owner/name>, tool:<name>, \
 /// The reasons a `park:<reason>` scope takes: every reason a `parked` event
 /// can carry, and `spend.stopped` (parks.md, section 2).
 pub fn park_reasons() -> Vec<String> {
-    crate::conductor::ParkReason::ALL
+    crate::values::step::ParkReason::ALL
         .iter()
         .filter_map(|reason| text(reason).ok())
-        .chain([crate::dispatcher::SPEND_STOPPED.to_string()])
+        .chain([crate::values::constants::SPEND_STOPPED.to_string()])
         .collect()
 }
 

@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use super::tickets::bad_why;
 use super::{EventRow, Held, Store, StoreError, TicketState};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 mod until;
 

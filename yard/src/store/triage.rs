@@ -10,7 +10,7 @@ use rusqlite::{OptionalExtension, params};
 use super::posts::{CLOSES, COLUMNS, OWNER, Topic, row_post};
 use super::works::Work;
 use super::{Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// How long a triage note may stay unplaced and untagged before System
 /// shows it.

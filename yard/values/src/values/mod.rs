@@ -7,11 +7,17 @@
 //! placement, pipeline walking, membership, review supersession, canonical
 //! failure identity and workflow assessment. Inputs are
 //! values, never a Store, Config or callback into execution. Configured pipeline
-//! selection, hint and merge-measurement behaviour stays above this leaf.
+//! selection and merge-measurement behaviour stays above this leaf; pure hint
+//! matching consumes explicit lower hint inputs here.
 
+pub mod admission;
+pub mod admission_history;
+pub mod allocator;
 pub mod authority;
+pub mod check_report;
 pub mod clock;
 pub mod constants;
+pub mod decision;
 pub mod environment_hint;
 pub mod failure_identity;
 pub mod git;
@@ -20,10 +26,19 @@ pub mod host_names;
 pub mod ids;
 pub mod job_key;
 pub mod limits;
+pub mod markdown;
+pub mod model_name;
+pub mod position_labels;
 pub mod quota;
 pub mod redact;
+pub mod relay;
+pub mod rental;
+pub mod scans;
 pub mod secret_removal;
+pub mod text;
+pub mod ticket_body;
 pub mod tokens;
+pub mod transcript;
 pub mod workflow_edit;
 
 pub mod event;

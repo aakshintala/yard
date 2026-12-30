@@ -12,7 +12,7 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::store::{Activation, Commitment, CommitmentState, EventRow, Store, StoreError, Subject};
 use crate::store::{SubjectKind, Wake};
-use crate::types::{Priority, TicketId, Timestamp};
+use crate::values::ids::{Priority, TicketId, Timestamp};
 
 mod patient;
 mod posts;

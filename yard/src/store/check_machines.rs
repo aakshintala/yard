@@ -7,9 +7,9 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Store, StoreError};
-use crate::ports::rental::{self, Limits};
-use crate::types::{CommitSha, TicketId, Timestamp};
 use crate::values::git::Worktree;
+use crate::values::ids::{CommitSha, TicketId, Timestamp};
+use crate::values::rental::{self, Limits};
 
 /// `{key, machine, head, base, max_seconds, hourly_dollars, dollars}`. The key
 /// is a job key, globally unique; `machine` is the machine's label; `head` and

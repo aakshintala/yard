@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use super::{Activation, Store, StoreError, Subject, SubjectKind};
-use crate::service::actor::Actor;
+use crate::values::authority::Actor;
 
 /// A selected machine, not evidence that a process runs there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
