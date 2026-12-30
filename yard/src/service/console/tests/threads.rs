@@ -496,8 +496,8 @@ fn nav_counts_works_general_and_direct_and_states_the_system() {
         "t1 failed.",
     );
     let nav = json_of(&world, "/api/nav");
-    assert_eq!(nav["works"][2]["kind"], "stream");
-    assert_eq!(nav["works"][2]["keeper"], "switchyard");
+    assert_eq!(nav["works"][2]["kind"], "work");
+    assert_eq!(nav["works"][2]["keeper"], Value::Null);
     assert_eq!(nav["works"][2]["open"], 1);
     assert_eq!(nav["needs_you"], 1);
 
@@ -1542,7 +1542,7 @@ fn a_thread_started_with_no_role_is_triaged_and_is_trouble_after_an_hour_until_p
 }
 
 #[test]
-fn works_opens_a_channel_in_a_session_and_one_with_a_keeper_with_its_challenge() {
+fn works_opens_channels_in_a_session_ignoring_legacy_keeper() {
     let (world, phone) = enrolled_with("threads-works", false);
     let works = "/api/works";
     let value = ok(
@@ -1573,12 +1573,7 @@ fn works_opens_a_channel_in_a_session_and_one_with_a_keeper_with_its_challenge()
     ] {
         refused(&world, &phone, works, bad, "400");
     }
-    // A keeper's body is checked once its challenge is through.
-    let bad = json!({"name": "Docs", "scope": "Odd keeper.", "keeper": "nobody"});
-    let (code, value) = pressed(&world, &phone, works, &bad.to_string());
-    assert_eq!(code, "400", "{bad}: {value}");
-    // The console's old `stream` flag is read and ignored: it opens a
-    // channel without a keeper.
+    // Old `stream` and `keeper` fields are ignored on a session write.
     let (code, value) = write(
         &world,
         &phone,
@@ -1586,26 +1581,13 @@ fn works_opens_a_channel_in_a_session_and_one_with_a_keeper_with_its_challenge()
         &json!({"name": "Docs", "scope": "Old flag.", "stream": true}),
     );
     assert_eq!(code, "200", "{value}");
-    // A keeper is an action: refused without its challenge, then opened.
-    let stream = json!({"name": "Flaky tests", "scope": "One per test.", "keeper": "switchyard"})
-        .to_string();
-    let answer = request(
-        world.addr,
-        Some(&phone.session),
-        "POST",
-        works,
-        &stream,
-        None,
-    );
-    assert_eq!(status(&answer), "401", "{answer}");
-    let error: Value = serde_json::from_str(body(&answer)).unwrap();
-    assert_eq!(error["error"], "challenge_required");
-    let (code, value) = pressed(&world, &phone, works, &stream);
+    let stream = json!({"name": "Flaky tests", "scope": "One per test.", "keeper": "nobody"});
+    let (code, value) = write(&world, &phone, works, &stream);
     assert_eq!(code, "200", "{value}");
     let nav = json_of(&world, "/api/nav");
     assert_eq!(
         (&nav["works"][2]["slug"], &nav["works"][2]["keeper"]),
-        (&json!("flaky-tests"), &json!("switchyard"))
+        (&json!("flaky-tests"), &Value::Null)
     );
 }
 
@@ -1614,11 +1596,7 @@ fn with_signed_writes_a_kept_channel_needs_an_assertion_and_the_session_writes_d
     let (world, phone) = enrolled_with("threads-signed", true);
     let stream = json!({"name": "Flaky tests", "scope": "One per test.", "keeper": "switchyard"});
     let (code, value) = write(&world, &phone, "/api/works", &stream);
-    assert_eq!(
-        (code.as_str(), &value["error"]),
-        ("401", &json!("assertion_required")),
-        "{value}"
-    );
+    assert_eq!(code, "200", "{value}");
     ok(
         &world,
         &phone,
@@ -1735,7 +1713,7 @@ fn a_channel_lists_every_thread_in_it_the_owner_subscribed_or_not() {
     assert!(!list("work=eval").contains(&elsewhere));
     // The owner's default list still holds only what it takes part in.
     assert!(!list("").contains(&between));
-    // A channel with a keeper reads the same way.
+    // Another channel reads the same way.
     assert_eq!(list("work=flaky-tests"), [in_kept]);
     // Its count is the threads in it that need the owner: none here.
     let nav = json_of(&world, "/api/nav");

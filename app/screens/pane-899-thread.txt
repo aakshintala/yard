@@ -24,7 +24,7 @@ mark-owner "" 16 502 28 28 bg=#e0e0e0 ink=#202020
 - "12:01" 84 506 26 12 bg=#e0e0e0 ink=#808080
 - "Good.\u{a0}\u{e000}" 54 524 829 22 bg=#e0e0e0 ink=#202020
 reply "" 18 617 863 51 bg=#e0e0e0 ink=#808080
-send "" 825 668 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+send "" 825 668 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 742 173 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 87 769 31 12 bg=#e0e0e0 ink=#2080e0

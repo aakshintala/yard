@@ -917,6 +917,7 @@ impl Store {
                 )?;
             }
         }
+        self.revoke_activation_relay_tokens(id)?;
         let row = self.activation(id)?;
         tx.commit()?;
         Ok(row)

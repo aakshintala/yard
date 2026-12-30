@@ -532,6 +532,60 @@ fn on_the_iphone_a_swipe_right_on_a_post_replies() {
     assert!(read(&mut rt, |st| !matches!(st.top(), Screen::Thread(_))));
 }
 
+/// A coasting thread's selectable reply text can hand a horizontal drag to its reply row.
+#[test]
+fn a_swipe_on_selectable_reply_text_during_a_coast_can_reply() {
+    fn gesture(
+        rt: &mut Runtime<State>,
+        moves: usize,
+        step: (f32, f32),
+        dt: f64,
+    ) -> (usize, usize, Option<u64>) {
+        let [x, y, _, h] = rect(rt, "body-91");
+        let (x, y) = (x + 10.0, y + (h / 2.0).min(20.0));
+        drop(rt.take_haptics());
+        rt.touch(1, TouchPhase::Started, x, y, 0.0);
+        frames(rt, 1);
+        for i in 1..=moves {
+            rt.touch(
+                1,
+                TouchPhase::Moved,
+                x + step.0 * i as f32,
+                y + step.1 * i as f32,
+                dt * i as f64,
+            );
+            frames(rt, 1);
+        }
+        let held = rt.take_haptics().len();
+        rt.touch(
+            1,
+            TouchPhase::Ended,
+            x + step.0 * moves as f32,
+            y + step.1 * moves as f32,
+            dt * moves as f64,
+        );
+        frames(rt, 20);
+        (held, held + rt.take_haptics().len(), quoting(rt))
+    }
+    for (moves, step, dt, expected) in [
+        (2, (10.0, 0.0), 0.01, (0, 1, Some(91))),
+        (8, (2.5, 0.0), 0.0025, (0, 1, Some(91))),
+        (13, (5.0, 0.0), 0.1, (1, 1, Some(91))),
+    ] {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 90);
+        assert_eq!(gesture(&mut rt, 4, (10.0, 30.0), 0.01), (0, 0, None));
+        let offset = rect(&rt, "body-91")[1];
+        frames(&mut rt, 1);
+        assert_ne!(
+            rect(&rt, "body-91")[1],
+            offset,
+            "the list must still be coasting"
+        );
+        assert_eq!(gesture(&mut rt, moves, step, dt), expected);
+    }
+}
+
 #[test]
 fn a_swipe_inside_a_block_that_scrolls_sideways_scrolls_it_and_does_not_reply() {
     let fake = Arc::new(Fake::console());

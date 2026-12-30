@@ -270,8 +270,10 @@ once its owning design exists; do not depend on a speculative crate name.
 First, land the event interpretation extraction (t-2661) in its own PR, then
 the one-event transition and prefix-equivalence proof (t-2662) in its own PR,
 also ahead of migration. t-2662 retains the prior full fold only in tests;
-unit-test folds compare every prefix, including the all-event corpus and
-legacy rows whose clocks move backwards. Preserve independent round and guard literals,
+unit-test folds compare every prefix of a history's first 200 events, then only
+the whole history, because the reference replays it all each time. The all-event
+corpus and the legacy rows whose clocks move backwards must stay within 200
+events, so every prefix of them is compared. Preserve independent round and guard literals,
 strict malformed-event errors and the outside `review_epoch` input. These
 preparatory changes add no tables or stored values, and callers still load
 the history.

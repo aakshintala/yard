@@ -1280,6 +1280,7 @@ mod results;
 mod review;
 mod role;
 mod role_jobs;
+mod role_lifecycle;
 mod rotation;
 mod seed;
 mod serving;

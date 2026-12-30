@@ -723,12 +723,13 @@ Commitments open before this followed the new rules without being added again.
 ### The shared sweep (t-2202, t-2203 and t-2204; t-2194; P-14338)
 
 One session handles the stopped tickets, role asks, reminders and alerts that wait for a
-role, so ten small matters do not cost ten starts. Two keys of `[roles]` set it:
+role, so ten small matters do not cost ten starts. Three keys of `[roles]` set it:
 
 | Key | Default | Meaning |
 |---|---|---|
 | `sweep_minutes` | `0`; the shipped config sets `15` | Minutes between boundaries, on the clock (:00, :15, :30, :45). `0` turns the shared sweep off: alerts and timed reminders keep their own 10-minute sweeps (above), an event reminder starts when it fires, and a stopped ticket when it stops |
 | `sweep_max_members` | `10` | Members of one session at most |
+| `sweep_patient_minutes` | `60` | Minutes patient members wait before they start a session by themselves (What waits, below). `0` makes no member patient; a value below `sweep_minutes` acts at the next boundary. No effect with `sweep_minutes = 0` |
 
 The app's ticket page and `yard status` show an eligible stop as waiting for the
 sweep, when it began waiting, and the boundary due. A frozen member waiting to
@@ -746,6 +747,18 @@ asks another role for an answer waits too: the existing concern, subscription,
 Each recipient has its own membership. A matching `wake_on` does not bypass the
 sweep for that recipient's ask; unrelated matches keep their own starts.
 
+Members are prompt or patient (t-3016). A **prompt** one makes the next boundary
+start a session. A **patient** one does not by itself; it is one of:
+
+- a timed reminder (`at:`, `in:`, `every:`) whose ticket, if it has one, is
+  neither parked nor urgent;
+- the alert `yardd:cpu` or `yardd:memory`. The list is in the code, so an alert
+  with any other key, a new one too, is prompt.
+
+Every other member is prompt, as is one that an earlier session left or handed
+up. A repeating reminder delivered by a clean run is not left by its next fire.
+A patient member whose ticket becomes parked or urgent is prompt from then on.
+
 **What starts at once.** The owner's posts, answers and decisions, and a reminder
 one of them fires; a decision to ratify; a reminder added with `--on-time`; the
 alert of a red main (`main:`), of a red release run (`release:<repo>`) and of a
@@ -762,6 +775,12 @@ waiting first, in parts of at most `sweep_max_members`, and queues one `due`
 activation, `due:S-<part id>`, for each. A role's boundary is swept once: what
 comes later, or while a part is queued or running, waits for the next.
 
+With a prompt member, the patient members waiting join it under the same order
+and limits. With only patient ones, the boundary queues nothing until the oldest
+has waited `sweep_patient_minutes`; then all of them go. The wait counts from
+when the member first began waiting: a restart of `yardd` does not reset it, nor
+does a repeating reminder firing again.
+
 **Just before a part starts:**
 
 1. Members closed, answered or cleared since leave it: for a stop, one whose
@@ -771,7 +790,10 @@ comes later, or while a part is queued or running, waits for the next.
    the same boundary, queued at once. At least one member always stays.
 3. The model is chosen from the members that stay (section 10, "The model of a
    session"). When the part runs on a cheaper one, members marked
-   `--normal-model` leave together for a further part on `model`.
+   `--normal-model` leave together for a further part on `model`. When all of
+   those are patient reminders that have not waited `sweep_patient_minutes`,
+   they go on waiting instead, as they do when a part holds nothing else: they
+   join only a part that runs on `model` anyway, or share one at their time.
 
 Reminder sweeps leaves what does not fit to the next boundary; here that would
 be 15 minutes more for each full brief.

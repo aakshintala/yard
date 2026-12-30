@@ -99,6 +99,34 @@ pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
                         }
                     }
                 }
+                Part::DonutChart {
+                    id,
+                    label,
+                    slices,
+                    from,
+                    ..
+                } => {
+                    lines.push(label.as_ref().unwrap_or(id).clone());
+                    if let Some(source) = from {
+                        lines.push(format!("Filled by query: {}", source.query));
+                    }
+                    if let Some(slices) = slices {
+                        let max = slices.iter().map(|s| s.value).fold(0.0_f64, f64::max);
+                        if max == 0.0 {
+                            lines.push("No figures".into());
+                        } else {
+                            let total: f64 = slices.iter().map(|s| s.value / max).sum();
+                            for slice in slices {
+                                lines.push(format!(
+                                    "{}: {} ({}%)",
+                                    slice.name,
+                                    slice.value,
+                                    (slice.value / max / total * 100.0 * 100.0).round() / 100.0
+                                ));
+                            }
+                        }
+                    }
+                }
                 Part::LineChart {
                     id,
                     label,

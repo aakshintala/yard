@@ -220,7 +220,8 @@ fn unread(st: &State, id: u64) -> Option<u64> {
         return Some(post);
     }
     let open = st.nav.entries();
-    let screen = st.conversation_screens()
+    let screen = st
+        .conversation_screens()
         .filter(|(i, _)| open.contains(i))
         .find_map(|(_, s)| match s {
             Screen::Thread(t) if t.id == id => match &t.read {
