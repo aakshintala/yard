@@ -12,7 +12,7 @@ use rune_kit::markdown::MissingImage;
 use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextInput};
 
 use super::section::{Kind, Section};
-use super::{Screen, State, home, settings};
+use super::{Screen, State, home, recent, settings};
 use crate::client::picture::WriteError;
 use crate::client::system::{self as client, Recorded, System};
 
@@ -138,31 +138,31 @@ pub(super) fn forget(st: &mut State) {
     st.confirms.reveal = None;
 }
 
-/// Whether a notification's card is still to be shown: Needs you then opens with no thread over
+/// Whether a notification's card is still to be shown: Recent then opens with no thread over
 /// it (`places.rs`).
 pub(super) fn wanted(st: &State) -> bool {
     st.confirms.reveal.is_some()
 }
 
-/// Runs each frame: scrolls Needs you to the card a notification asked for, once it is drawn.
+/// Runs each frame: scrolls Recent's Needs you to the card a notification asked for, once it is drawn.
 /// Another screen the owner opened before that ends the wait.
 pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
     let Some(decision) = st.confirms.reveal.clone() else {
         return false;
     };
-    if !matches!(st.top(), Screen::Needs(_) | Screen::Home(_)) && !home::inbox_wanted(st) {
+    let Screen::Recent(r) = st.top() else {
+        forget(st);
+        return false;
+    };
+    if r.filter != recent::Filter::NeedsYou {
         forget(st);
         return false;
     }
-    let drawn = matches!(
-        st.top(),
-        Screen::Needs(n) if n.recorded.iter().any(|a| a.decision == decision)
-    );
-    if !drawn {
+    if !r.recorded.iter().any(|a| a.decision == decision) {
         return false;
     }
     st.confirms.reveal = None;
-    tx.scroll_center_in_instant("needs-list", format!("confirm-{decision}"));
+    tx.scroll_center_in_instant("recent-needs-list", format!("confirm-{decision}"));
     true
 }
 
@@ -549,14 +549,15 @@ pub(super) fn card(c: &Cards, a: &Recorded, at: At, inert: bool, k: &Kit) -> El 
                         .label(format!("Confirm: {}", a.text)),
                 );
             }
+            // Its label wraps: on the narrowest phone at the largest text it is wider than the card.
             pair = pair.child(
-                Button::new("Not what I said")
-                    .variant(ButtonVariant::Outline)
-                    .disabled(inert)
-                    .on_press(ask(at, d.clone(), Act::Retract))
-                    .build(k)
-                    .key(format!("confirm-{d}-no"))
-                    .label(format!("Not what I said: {}", a.text)),
+                super::wrapping("Not what I said".into(), k, |b| {
+                    b.variant(ButtonVariant::Outline)
+                        .disabled(inert)
+                        .on_press(ask(at, d.clone(), Act::Retract))
+                })
+                .key(format!("confirm-{d}-no"))
+                .label(format!("Not what I said: {}", a.text)),
             );
             if holds {
                 pair = pair.child(
