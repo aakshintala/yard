@@ -170,7 +170,7 @@ None of these is settled here. Each is a question for the owner, and the documen
 | The monthly cost of test logins | The same | What is the most they may cost, and with which daily limit? |
 | A test GitHub account with its App and a small repo | Steps 3 and 4 | Who holds the account? |
 | An Apple-chip Mac to run clean Mac images | Steps 4 to 6, and t-1941 on every release | Which one, and may it be busy for that long? |
-| An ARM Linux machine | Step 4 | Owned; rental is not planned |
+| An ARM Linux machine | Step 4 | Which owned machine is available? Rental is planned, but this test does not depend on it |
 | A boat.dev account and plan | Step 9 | machines.md section 6 gives $20 a month and $0.036 an hour. Is it bought for the test? |
 | A real Mac to sleep and restart; an iPhone | Steps 7 and 8 | The owner's time: about an hour is a guess, UNVERIFIED |
 

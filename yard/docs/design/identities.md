@@ -2,7 +2,7 @@
 
 Status: draft 3, 2026-12-02. Makes spec 4.6 ("the owner signs in with a passkey; each role and each lane gets its own token; lanes run as their own Unix user") buildable. Items marked UNVERIFIED are claims nobody has checked.
 
-Planned again since 2026-12-30: one GitHub App per install is planned, design first, for anyone to use on Ubuntu first. The unbuilt plans for a Mac as yard's only home and browser and QR sign-in come later and are not being built yet. Role accounts are still being built.
+Planned again since 2026-12-30: one GitHub App per install is planned, design first, for anyone to use on Ubuntu first. Browser approval for the planned Linux app is planned too ("Approving an app from the browser", below). The unbuilt plans for a Mac as yard's only home and QR sign-in come later and are not being built yet. Role accounts are still being built.
 
 ## 0. The one rule
 
