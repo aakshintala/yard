@@ -13,7 +13,7 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use super::{EventRow, Store, StoreError, Ticket, TicketState};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// The line a question to the owner is withdrawn with when its ticket closes
 /// with no merge (console-api.md, Kinds, `question`): "Withdrawn: t-<n>

@@ -6,7 +6,7 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::{Store, StoreError};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// The two sections' text from the handoff; "" is a section with none.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

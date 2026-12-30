@@ -8,7 +8,7 @@ use rusqlite::params;
 
 use super::posts::{NewPost, PostKind};
 use super::{Store, StoreError};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 /// How long a host serves none of the ready repos before the condition
 /// opens: longer than a worker's first heartbeat and repo scan. A constant,

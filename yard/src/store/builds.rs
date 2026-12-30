@@ -10,7 +10,7 @@ use rusqlite::{OptionalExtension, params};
 
 use super::rounds::nearest_rank;
 use super::{SlotHold, Store, StoreError};
-use crate::ports::job_runner::BuildMeasure;
+use crate::values::runner::BuildMeasure;
 
 /// The window the figures cover.
 pub(crate) const BUILD_DAYS: i64 = 7;

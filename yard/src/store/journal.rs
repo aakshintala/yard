@@ -17,7 +17,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 
 use super::{Store, StoreError, SubjectKind};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
 
 /// The most bytes a line may hold.
 pub(crate) const JOURNAL_TEXT_MAX: usize = 400;

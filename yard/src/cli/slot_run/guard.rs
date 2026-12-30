@@ -154,8 +154,8 @@ pub(super) enum Claimed {
 /// host's CPU pressure.
 const CPU_HELD_PAUSE: Duration = Duration::from_secs(2);
 
-/// The guard's claim: an answer saying the host is past its CPU ceiling
-/// ([`CPU_HELD`]), and no answer at all ([`CliError::Unreachable`]), are
+/// The guard's claim: host CPU pressure ([`CPU_HELD`]), no answer at all
+/// ([`CliError::Unreachable`]), a locked store, or an unfinished deploy is
 /// asked again every `pause` until yardd takes the claim, `gone` says the
 /// caller left, or `out_of_time`, given the reason, says the caller's cap has
 /// passed. Any other error, such as a refused token, ends it at once.
@@ -172,12 +172,15 @@ pub(super) fn claim_waiting(
             Ok(()) if out_of_time("the claim came after the cap") => return Claimed::OutOfTime,
             Ok(()) => return Claimed::Taken,
             Err(error)
-                if matches!(error, CliError::Unreachable(_))
+                if matches!(error, CliError::Unreachable(_) | CliError::Deploying(_))
                     || store_locked(&error)
                     || error.to_string().contains(CPU_HELD) =>
             {
                 if gone() {
                     return Claimed::Refused;
+                }
+                if matches!(error, CliError::Deploying(_)) {
+                    eprintln!("yard slot-guard: waiting for the deploy: {error}");
                 }
                 let text = error.to_string();
                 let why = match error {

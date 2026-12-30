@@ -8,7 +8,7 @@ use super::commitments::YARDD;
 use super::posts::{CLOSES, NewPost, OWNER, Post, PostKind, Topic, check_name};
 use super::triage::{MOVED_PREFIX, PLACED_PREFIX};
 use super::{Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::Timestamp;
 
 /// The name the console gives the channel of threads with no work; no work
 /// it names can be hidden.
@@ -287,43 +287,6 @@ impl Store {
             params![work.id, hidden],
         )?;
         self.work(slug)
-    }
-
-    /// Put `ticket` in the piece of work `slug` (console-api.md, Amendment
-    /// 13): `yard ticket new --work` and `yard ticket edit --work`. Refused,
-    /// writing nothing, for a slug no channel has or a ticket the store does
-    /// not hold.
-    pub(crate) fn set_ticket_work(&self, ticket: TicketId, slug: &str) -> Result<Work, StoreError> {
-        self.ticket(ticket)?;
-        let work = self.work_for_ticket(slug)?;
-        self.conn.execute(
-            "UPDATE tickets SET work = ?1 WHERE id = ?2",
-            params![work.id, ticket.0],
-        )?;
-        Ok(work)
-    }
-
-    /// The channel `slug` names, for a ticket to go in; refused for a slug
-    /// no channel has.
-    pub(crate) fn work_for_ticket(&self, slug: &str) -> Result<Work, StoreError> {
-        let work = self
-            .work(slug)
-            .map_err(|_| StoreError::Board(format!("--work {slug}: no channel has that slug")))?;
-        Ok(work)
-    }
-
-    /// The piece of work `ticket` is in, if any.
-    pub(crate) fn ticket_work(&self, ticket: TicketId) -> Result<Option<Work>, StoreError> {
-        let id: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT work FROM tickets WHERE id = ?1",
-                [ticket.0],
-                |row| row.get(0),
-            )
-            .optional()?
-            .flatten();
-        id.map(|id| self.work_by_id(id)).transpose()
     }
 
     /// The channel the topic of root `root` is in.

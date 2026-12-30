@@ -2,9 +2,10 @@
 //! Edit this module when changing how those states and events are described.
 
 use super::{Group, Read};
-use crate::conductor::{Event, Facts, ParkReason, Position, Shape, Step, members_at, place};
+use crate::conductor::{Event, ParkReason, Position, Step, place};
+#[cfg(test)]
+use crate::conductor::{Facts, Shape};
 use crate::dispatcher::SPEND_STOPPED;
-use crate::ports::job_runner::JobKind;
 use serde_json::json;
 
 /// A park's reason in words, as the ticket read's `park.reason` gives it.
@@ -30,43 +31,7 @@ pub(super) fn stop(read: &Read) -> Option<&Event> {
     }
 }
 
-pub(in crate::service::console) fn park_reason(reason: ParkReason) -> &'static str {
-    match reason {
-        ParkReason::JobFailed => "a job failed",
-        ParkReason::MergeConflict => "merge conflict with main",
-        ParkReason::CiFailed => "CI failed",
-        ParkReason::CiMissing => "CI never started",
-        ParkReason::PrClosed => "PR closed without merging",
-        ParkReason::RoundLimit => "round limit reached",
-        ParkReason::Questions => "waiting on answers to its questions",
-        ParkReason::Surveyor => "waiting on surveyor",
-        ParkReason::HeadMoved => "someone else pushed to the branch",
-        ParkReason::PassFailed => "passes kept failing",
-        ParkReason::NoProgress => "no progress",
-        ParkReason::NothingBuilt => "the build job built nothing",
-        ParkReason::BranchMissing => "the ticket's branch is gone from the remote",
-        ParkReason::MergeRefused => "GitHub kept refusing the merge",
-        ParkReason::FindingStuck => "a finding two verifies left open",
-        ParkReason::Stopped => "its job was stopped by hand",
-        ParkReason::Imported => "imported: a role says what it waits on",
-        ParkReason::Environment => "the machine or a tool failed",
-        ParkReason::Denied => "a guard refused a command",
-        ParkReason::HostLost => "its host was forgotten",
-        ParkReason::ReadyFailed => "GitHub would not mark its draft pull request ready",
-        ParkReason::NoIssue => "its PR title or commit format needs an issue it lacks",
-        ParkReason::HostFit => "its host can run no model entry of its step",
-        ParkReason::WorkflowEdit => "the change edits a workflow file",
-        ParkReason::MergeWorkflow => "merge this PR by hand: it changes a workflow file",
-        ParkReason::SpecGap => "waiting on a ruling the ticket does not settle",
-        ParkReason::CauseNotFound => "the diagnosis found no cause",
-        ParkReason::NoCiJob => "no CI job proves the fix where the bug shows",
-        ParkReason::Question => "waiting on the answer to a job's question",
-        ParkReason::PipelineChanged => "its pipeline changed: a role places it at a node",
-        ParkReason::Evicted => "its lane went to the fix of a red main",
-        ParkReason::TooBig => "its change is too big: split it or rule it whole",
-        ParkReason::PlanReview => "its plan waits on the role's review",
-    }
-}
+pub(in crate::service::console) use crate::values::position_labels::park_reason;
 
 /// An edge wait: the ticket waits on a role or the owner, not on a repair.
 fn edge(reason: ParkReason) -> bool {
@@ -137,76 +102,19 @@ pub(super) fn current(read: &Read) -> Step {
     step_in(&derived(read))
 }
 
-fn step_in(position: &Position) -> Step {
-    match position {
-        Position::Run(step) | Position::Wait { step, .. } => *step,
-        Position::Park(report) => report.step,
-        Position::Finished => Step::AfterMerge,
-    }
-}
+use crate::values::position_labels::step_in;
 
 /// The step a record puts its ticket at, for the status note's facts pack.
-pub(crate) fn step_of(shape: Shape, facts: &Facts) -> Step {
-    step_in(&place(shape, facts, None).position)
-}
+pub(crate) use crate::values::position_labels::step_of;
 
 /// The words for where a record puts its ticket in flight.
-pub(crate) fn doing_of(
-    shape: Shape,
-    facts: &Facts,
-    running: &[(JobKind, Option<String>)],
-) -> String {
-    let position = place(shape, facts, None).position;
-    if let Position::Park(report) = &position {
-        return format!("parking: {}", park_reason(report.reason));
-    }
-    let step = step_in(&position);
-    if let Position::Run(_) = position
-        && let Some(members) = members_at(shape, facts, step, running)
-    {
-        if members.is_empty() {
-            return "waiting to start".to_string();
-        }
-        return members;
-    }
-    match step {
-        Step::Claim => "claiming".to_string(),
-        Step::Questions => "question pass".to_string(),
-        Step::Diagnose => "diagnosing".to_string(),
-        Step::Build => "building".to_string(),
-        Step::Check => "checking locally".to_string(),
-        Step::Command => "running a command".to_string(),
-        Step::Park => "parked by a pipeline node".to_string(),
-        Step::Push => "pushing".to_string(),
-        Step::OpenPr => "opening the PR".to_string(),
-        Step::WaitCi => "waiting on CI".to_string(),
-        Step::RerunCi => "rerunning failed CI jobs".to_string(),
-        Step::MergeMain => "merging main into the branch".to_string(),
-        Step::Review => "in review".to_string(),
-        Step::Fix if !facts.open_findings.is_empty() => format!(
-            "fixing {}",
-            plural(facts.open_findings.len(), "review finding")
-        ),
-        Step::Fix if facts.ci_failed_on(facts.head.as_ref()) => "fixing failed CI".to_string(),
-        Step::Fix => "fixing".to_string(),
-        Step::Verify => format!("review round {}", facts.fixes),
-        Step::Merge => "merging".to_string(),
-        Step::AfterMerge => "closing".to_string(),
-        Step::Plan => "planning".to_string(),
-        Step::PlanVerify => "verifying the plan".to_string(),
-    }
-}
+pub(crate) use crate::values::position_labels::doing_of;
 
 pub(super) fn doing(read: &Read) -> String {
     doing_of(read.shape, &read.facts, &read.running)
 }
 
-fn plural(n: usize, noun: &str) -> String {
-    match n {
-        1 => format!("1 {noun}"),
-        n => format!("{n} {noun}s"),
-    }
-}
+use crate::values::position_labels::plural;
 
 pub(super) fn capitalised(text: &str) -> String {
     let mut chars = text.chars();

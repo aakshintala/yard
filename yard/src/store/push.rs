@@ -1,6 +1,6 @@
 //! The devices notifications go to and the owner's switches
 //! (docs/design/console-api.md, Amendment 2026-12-05 (9)). The key pair that
-//! signs the sends is a file ([`crate::push::PushKey`]), never a row.
+//! signs the sends is a file (docs/design/console-api.md), never a row.
 //! Also holds the sender's durable progress and per-device delivery obligations.
 
 use rusqlite::{OptionalExtension, params};
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{Store, StoreError};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 /// A device was subscribed.
 pub(crate) const PUSH_SUBSCRIBED: &str = "push.subscribed";

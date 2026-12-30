@@ -10,6 +10,7 @@
 
 mod activation_host;
 mod activations;
+pub(crate) mod admission;
 pub(crate) mod alerts;
 mod app_reports;
 mod archive;
@@ -19,6 +20,7 @@ mod backup_events;
 mod baseline;
 mod blocks;
 mod board_search;
+pub(crate) mod event_read;
 mod role_placements;
 pub(crate) use board_search::{
     BoardHit, BoardKey, BoardPlace, BoardQuery, TicketHit, TopicHit, board_words,
@@ -103,6 +105,7 @@ pub(crate) mod major;
 mod marks;
 mod merge_holds;
 mod migrate;
+pub(crate) mod render;
 
 #[cfg(test)]
 use migrate::back_up_before_folding;
@@ -126,6 +129,7 @@ mod unread_marks_tests;
 pub(crate) use owner_rulings::OwnerRuling;
 #[cfg(test)]
 mod board_memory_tests;
+pub(crate) mod outside;
 mod owner_said;
 mod park_offers;
 mod park_until;
@@ -252,8 +256,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::ports::clock::Clock;
-use crate::types::Timestamp;
+use crate::values::clock::Clock;
+use crate::values::ids::Timestamp;
 
 pub use activations::{
     ATTACH_STALE_SECS, Activating, Activation, ActivationState, DECLARED_WHY_MAX, Declare,
@@ -524,6 +528,24 @@ pub(crate) fn next_instance() -> u64 {
     INSTANCES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Connections opened on this thread, for dispatcher diagnostics and tests.
+/// Storage records its own observations; no callback into its callers.
+pub(crate) mod connection_counts {
+    use std::cell::Cell;
+
+    thread_local! {
+        static OPENED: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn opened() {
+        OPENED.with(|count| count.set(count.get() + 1));
+    }
+
+    pub(crate) fn now() -> u64 {
+        OPENED.with(Cell::get)
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod open_counts {
     use std::collections::HashMap;
@@ -667,7 +689,7 @@ impl Store {
                 .open(path);
         }
         let conn = Connection::open(path)?;
-        crate::dispatcher::counts::store_opened();
+        connection_counts::opened();
         conn.busy_timeout(wal::BUSY_WAIT)?;
         wal::into_wal(&conn)?;
         // A test store never outlives an OS crash (template.rs).

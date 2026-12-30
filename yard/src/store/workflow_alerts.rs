@@ -7,7 +7,7 @@
 use rusqlite::params;
 
 use super::{Store, StoreError};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
 
 /// The repo, workflow and `<run>.<attempt>` of a `workflow:` condition.
 pub(super) fn parts(name: &str) -> Option<(&str, &str, &str)> {

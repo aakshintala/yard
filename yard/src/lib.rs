@@ -29,6 +29,7 @@ pub(crate) mod export;
 pub mod gauges;
 pub(crate) mod import;
 pub(crate) mod improve;
+pub mod local_effects;
 pub mod memory;
 pub mod pages;
 pub mod ports;

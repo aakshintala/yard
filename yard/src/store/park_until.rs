@@ -19,7 +19,7 @@ use super::lessons::{Subject, SubjectKind};
 use super::parks::{open_stop, stop_reason};
 use super::posts::{OWNER, PostKind};
 use super::{NewPost, Store, StoreError, TicketState, Trigger};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// A held trigger older than this is a command's that died: no stop takes
 /// as long.

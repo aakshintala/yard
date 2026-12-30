@@ -248,9 +248,6 @@ pub(super) fn ticket_command(
                 if new.fixes_main {
                     store.set_fixes_main(ticket.id, true, by, new.why.as_deref())?;
                 }
-                if let Some(slug) = &new.work {
-                    store.set_ticket_work(ticket.id, slug)?;
-                }
                 for label in &new.labels {
                     store.label(ticket.id, label, false)?;
                 }
@@ -554,7 +551,6 @@ pub(super) fn ticket_command(
             summary,
             visible,
             running,
-            work,
             labels,
             by,
         }) => {
@@ -575,31 +571,14 @@ pub(super) fn ticket_command(
             };
             let body = read_body(body_file.as_deref(), stdin)?;
             if title.is_none() && body.is_none() {
-                // Only the piece of work, labels or the summary: no text
-                // changes, so no revision.
-                return store
-                    .atomically(|| {
-                        let placed = work
-                            .as_deref()
-                            .map(|slug| store.set_ticket_work(*ticket, slug))
-                            .transpose()?;
-                        for label in labels {
-                            store.label(*ticket, label, false)?;
-                        }
-                        mark()?;
-                        Ok::<_, CliError>(placed)
-                    })
-                    .and_then(|placed| match placed {
-                        Some(placed) if labels.is_empty() && !marked => {
-                            let text = format!("{ticket} is in {} now", placed.slug);
-                            Output::new(placed, text)
-                        }
-                        _ => show(store, *ticket),
-                    });
-            }
-            // An unknown slug is refused before the text is changed.
-            if let Some(slug) = work {
-                store.work_for_ticket(slug)?;
+                // Labels or summary alone do not change the revision.
+                return store.atomically(|| {
+                    for label in labels {
+                        store.label(*ticket, label, false)?;
+                    }
+                    mark()?;
+                    show(store, *ticket)
+                });
             }
             let (edited, row) = store.edit_ticket(
                 *ticket,
@@ -611,9 +590,6 @@ pub(super) fn ticket_command(
                     running: *running,
                 },
             )?;
-            if let Some(slug) = work {
-                store.set_ticket_work(*ticket, slug)?;
-            }
             for label in labels {
                 store.label(*ticket, label, false)?;
             }
@@ -1681,9 +1657,4 @@ pub(super) fn ids(tickets: &[TicketId]) -> String {
 }
 
 /// The word a snake_case enum serializes to.
-pub(crate) fn word<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
-    match serde_json::to_value(value)? {
-        Value::String(word) => Ok(word),
-        other => Ok(other.to_string()),
-    }
-}
+pub(crate) use crate::values::text::word;
