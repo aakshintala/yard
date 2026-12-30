@@ -552,6 +552,29 @@ impl Store {
         self.topic_with(root, replies)
     }
 
+    /// Read just the replies after a cursor, retaining the current thread state
+    /// and newest visible post even when neither is in the returned slice.
+    pub(crate) fn topic_after(&self, id: i64, after: i64) -> Result<(Topic, i64), StoreError> {
+        self.reading(|| self.topic_after_in_snapshot(id, after))
+    }
+
+    fn topic_after_in_snapshot(&self, id: i64, after: i64) -> Result<(Topic, i64), StoreError> {
+        let root = self.topic_root(id)?;
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM posts WHERE topic = ?1 AND id > ?2 AND kind <> 'closed' ORDER BY id"
+        ))?;
+        let replies = statement
+            .query_map(rusqlite::params![root.id, after], row_post)?
+            .collect::<Result<Vec<_>, _>>()?;
+        let (newest, closed): (i64, Option<i64>) = self.conn.query_row(
+            "SELECT MAX(?1, COALESCE((SELECT id FROM posts WHERE topic = ?1 AND kind <> 'closed' ORDER BY id DESC LIMIT 1), ?1)), closed_id FROM topic_last WHERE root = ?1",
+            [root.id], |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let mut topic = self.topic_with(root, replies)?;
+        topic.open = closed.is_none();
+        Ok((topic, newest))
+    }
+
     /// The topic of root `root` with no replies read, for its title, root
     /// and subscribers only: it reads as open whatever its replies did.
     pub(crate) fn topic_head(&self, root: i64) -> Result<Topic, StoreError> {
