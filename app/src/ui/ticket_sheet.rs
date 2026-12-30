@@ -116,7 +116,9 @@ fn confirm(st: &mut State) {
                 s.line = Some("Say why you are moving it".into());
                 return;
             }
-            Arc::new(move |f, o| client::park_move(f, &*passkey, o, &ticket, &to, &words).map(Sent::Move))
+            Arc::new(move |f, o| {
+                client::park_move(f, &*passkey, o, &ticket, &to, &words).map(Sent::Move)
+            })
         }
     };
     s.busy = true;
@@ -161,9 +163,7 @@ fn landed(st: &mut State, id: u64, answer: Result<Sent, WriteError>) {
             s.line = None;
             return;
         }
-        Ok(Sent::Unpark(Unparked::Done(words))) => {
-            settings::said(Ok(words), "Unparked")
-        }
+        Ok(Sent::Unpark(Unparked::Done(words))) => settings::said(Ok(words), "Unparked"),
         Ok(Sent::Move(words)) => settings::said(Ok(words), "Moved"),
         Err(e) => {
             s.line = Some(e.line());
@@ -216,7 +216,8 @@ pub(crate) fn view(s: &TicketSheet, k: &Kit, back: bool, _device: &Device) -> El
     };
     body = body.child(
         col().w_full().px(16.0).pt(8.0).child(
-            TextInput::new(&s.words).selection_color(crate::ui::theme::selection(k))
+            TextInput::new(&s.words)
+                .selection_color(crate::ui::theme::selection(k))
                 .label(label)
                 .width(None)
                 .read_only(s.busy)
@@ -234,10 +235,19 @@ pub(crate) fn view(s: &TicketSheet, k: &Kit, back: bool, _device: &Device) -> El
             .px(16.0)
             .pt(12.0)
             .gap(4.0)
-            .child(text("These blockers are still open:").font(k.ty.ui_medium).color(k.c.text_base));
+            .child(
+                text("These blockers are still open:")
+                    .font(k.ty.ui_medium)
+                    .color(k.c.text_base),
+            );
         for b in blockers {
             list = list.child(super::icons::bulleted(
-                text(b.clone()).font(k.ty.ui).color(k.c.text_base).wrap().grow(1.0).min_w(0.0),
+                text(b.clone())
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .wrap()
+                    .grow(1.0)
+                    .min_w(0.0),
                 k.ty.ui,
                 k.c.text_base,
             ));
@@ -262,5 +272,12 @@ pub(crate) fn view(s: &TicketSheet, k: &Kit, back: bool, _device: &Device) -> El
         .w_full()
         .h_full()
         .child(settings::head(&title, back, k))
-        .child(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body))
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(body),
+        )
 }

@@ -7,7 +7,8 @@
 //! call that appends the matching event or writes the matching post, on ticket
 //! close, and on the dispatcher's tick for `at:`. The triggers on what
 //! `yardd` itself knows (`live:`, job end, host free, deploy) are parsed
-//! in `trigger.rs` and fired in `fact_triggers.rs`. Date and time utilities
+//! in `trigger.rs` and fired in `fact_triggers.rs`. `count:` commitments are
+//! added in `count.rs`. Date and time utilities
 //! live in `time.rs`.
 //!
 //! Commitment tests and their shared helpers live in `commitments/tests/`.
@@ -18,20 +19,23 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 
 mod ci_ended;
+mod count;
 mod main_green;
 mod reminders;
 mod run_ended;
+mod shipped;
 mod time;
 mod trigger;
 
 pub use ci_ended::CiEnd;
+pub use shipped::{ReleaseTarget, ReleaseWait};
 pub use time::{
     age_words, days_from_civil, format_at, format_stamp, parse_at, parse_day, parse_stamp,
     stamp_before,
 };
 pub(super) use time::{civil_from_days, file_stamp, parse_file_stamp};
 use trigger::Repeating;
-pub use trigger::{CommitmentState, Trigger};
+pub use trigger::{CommitmentState, Counts, Trigger};
 
 use super::posts::check_sender;
 use super::{
@@ -55,6 +59,7 @@ pub const TRIGGER_FORMS: &str = "ticket:<id>:closed, ticket:<id>:merged, \
      post:<kind>:<ticket>, topic:<id>:closed, live:<ticket>, job:<id>:ended, \
      ticket:<id>:job_ended, ticket:<id>:ci_ended, main:<owner>/<name>:green:<sha>, \
      run:<owner>/<name>:<run id>:ended, \
+     release:<ticket>, release:<ticket>:prerelease, release:<ticket>:nightly, \
      host:<name>:free, deploy:done, at:<YYYY-MM-DDTHH:MM>[Z], \
      in:<n>m, in:<n>h, in:<n>d";
 
@@ -151,6 +156,14 @@ pub struct Commitment {
     pub(crate) about_ticket: Option<TicketId>,
     /// Marked by its role: the run it wakes is on the role's `model`.
     pub(crate) normal_model: bool,
+    /// The SELECT of a `count:` commitment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) query: Option<String>,
+    /// The number its query last returned, and when it was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) count_read_at: Option<Timestamp>,
 }
 
 impl Commitment {
@@ -162,7 +175,8 @@ impl Commitment {
 
 pub(super) const COLUMNS: &str = "id, role, trigger, ticket, fire_at, text, state, created_at, created_by, \
      activation, fired_at, fired_post, closed_at, closed_by, closed_text, repeat, fires, \
-     subject_kind, subject_id, even_if_closed, about_ticket, normal_model";
+     subject_kind, subject_id, even_if_closed, about_ticket, normal_model, \
+     count_query, count_last, count_read_at";
 
 pub(super) fn row_commitment(row: &Row<'_>) -> rusqlite::Result<Commitment> {
     let time = |index| -> rusqlite::Result<Option<Timestamp>> {
@@ -196,6 +210,9 @@ pub(super) fn row_commitment(row: &Row<'_>) -> rusqlite::Result<Commitment> {
         even_if_closed: row.get(19)?,
         about_ticket: row.get::<_, Option<i64>>(20)?.map(TicketId),
         normal_model: row.get(21)?,
+        query: row.get(22)?,
+        count: row.get(23)?,
+        count_read_at: time(24)?,
     })
 }
 
@@ -302,9 +319,10 @@ impl Store {
         if let Some(why) = self.removed_role(role)? {
             return Err(StoreError::Board(why));
         }
-        // A ticket is live after it closes: `live:` checks its own.
+        // A ticket is live and released after it closes: `live:` and
+        // `release:` check their own.
         if let Some(id) = trigger.ticket()
-            && !matches!(trigger, Trigger::Live(_))
+            && !matches!(trigger, Trigger::Live(_) | Trigger::Released { .. })
         {
             let ticket = self.ticket(id)?;
             if ticket.state == TicketState::Closed {
@@ -386,12 +404,7 @@ impl Store {
         budget: Option<u64>,
     ) -> Result<Commitment, StoreError> {
         check_sender(role)?;
-        if budget.is_none() {
-            return Err(StoreError::Repeat(format!(
-                "{role} has no max_tokens_per_day: a role holds a repeating commitment only \
-                 under that daily budget, which the owner sets in [roles.{role}]"
-            )));
-        }
+        check_budget(role, budget)?;
         let fire_at = match Repeating::parse(trigger)? {
             Repeating::Every(every) => Some(self.now().0 + every),
             Repeating::Wake(_) => None,
@@ -401,20 +414,7 @@ impl Store {
         if let Some(why) = self.removed_role(role)? {
             return Err(StoreError::Board(why));
         }
-        let held: Vec<String> = self
-            .commitments(Some(role), &[CommitmentState::Open])?
-            .iter()
-            .filter(|commitment| commitment.repeat)
-            .map(Commitment::name)
-            .collect();
-        if held.len() >= REPEAT_MAX {
-            return Err(StoreError::Repeat(format!(
-                "{role} holds {} repeating commitments, the most a role may hold ({REPEAT_MAX}): \
-                 {}; drop one first",
-                held.len(),
-                held.join(", ")
-            )));
-        }
+        self.check_repeat_room(role)?;
         self.check_cap(role, cap)?;
         let id: i64 = self.conn.query_row(
             "INSERT INTO commitments
@@ -440,6 +440,25 @@ impl Store {
             tx.commit()?;
         }
         Ok(commitment)
+    }
+
+    /// Refused when `role` already holds [`REPEAT_MAX`] repeating ones.
+    fn check_repeat_room(&self, role: &str) -> Result<(), StoreError> {
+        let held: Vec<String> = self
+            .commitments(Some(role), &[CommitmentState::Open])?
+            .iter()
+            .filter(|commitment| commitment.repeat)
+            .map(Commitment::name)
+            .collect();
+        if held.len() >= REPEAT_MAX {
+            return Err(StoreError::Repeat(format!(
+                "{role} holds {} repeating commitments, the most a role may hold ({REPEAT_MAX}): \
+                 {}; drop one first",
+                held.len(),
+                held.join(", ")
+            )));
+        }
+        Ok(())
     }
 
     /// Refused when `role` already has `cap` open commitments.
@@ -842,6 +861,11 @@ impl Store {
             if matches!(trigger, Ok(Trigger::Live(_))) && self.merged(ticket)? {
                 continue;
             }
+            // A release comes after the close; one closed unmerged is told
+            // by the dispatcher's next read (`shipped.rs`).
+            if matches!(trigger, Ok(Trigger::Released { .. })) {
+                continue;
+            }
             let closed = matches!(trigger, Ok(Trigger::Closed(_)));
             if keep_closed && closed {
                 continue;
@@ -955,7 +979,59 @@ impl Store {
             return Ok(None);
         }
         let at = self.now();
-        let post = self.insert_post(Post {
+        let post = self.post_due(commitment, matched, about, at)?;
+        let state = match commitment.repeat {
+            true => CommitmentState::Open,
+            false => CommitmentState::Fired,
+        };
+        let next = match (commitment.repeat, Repeating::parse(&commitment.trigger)) {
+            (true, Ok(Repeating::Every(every))) => commitment.fire_at.map(|due| {
+                // The next time on the add time's grid after now: a tick
+                // that comes late, after a restart, fires once.
+                due.0 + every * ((at.0 - due.0).max(0) / every + 1)
+            }),
+            _ => commitment.fire_at.map(|due| due.0),
+        };
+        self.conn.execute(
+            "UPDATE commitments SET state = ?2, fired_at = ?3, fired_post = ?4,
+                 fires = fires + 1, fire_at = ?5
+             WHERE id = ?1",
+            params![commitment.id, text_of(state)?, at.0, post.id, next],
+        )?;
+        // A match of a repeating trigger is its own subject: the activation
+        // keeps that match and its ticket, and a second match does not fold
+        // into the first. An `every:` fire has no match, so its fires fold.
+        // A repeating `count:` fire is a match too: each keeps its number.
+        let matches = matches!(
+            Repeating::parse(&commitment.trigger),
+            Ok(Repeating::Wake(_))
+        ) || commitment.query.is_some();
+        let subject = match commitment.repeat && matches {
+            true => Subject {
+                kind: SubjectKind::Due,
+                id: Some(post.id),
+                wake: Some(Wake::Fire),
+            },
+            false => Subject::of(SubjectKind::Due, Some(commitment.id)),
+        };
+        // A reminder waits for the role's next sweep, unless it is urgent.
+        let match_post = (subject.wake == Some(Wake::Fire)).then_some(post.id);
+        if wake && !self.wait_for_sweep(commitment.id, match_post, at)? {
+            self.activate_on_fire(&commitment.role, subject, post.ticket)?;
+        }
+        Ok(Some(post))
+    }
+
+    /// Write the `due` post of `commitment` at `at`, changing nothing of the
+    /// commitment itself.
+    fn post_due(
+        &self,
+        commitment: &Commitment,
+        matched: &str,
+        about: Option<TicketId>,
+        at: Timestamp,
+    ) -> Result<Post, StoreError> {
+        self.insert_post(Post {
             id: 0,
             at,
             sender: YARDD.to_string(),
@@ -989,42 +1065,18 @@ impl Store {
             turn: true,
             revision: 1,
             edited: false,
-        })?;
-        let state = match commitment.repeat {
-            true => CommitmentState::Open,
-            false => CommitmentState::Fired,
-        };
-        let next = match (commitment.repeat, Repeating::parse(&commitment.trigger)) {
-            (true, Ok(Repeating::Every(every))) => commitment.fire_at.map(|due| {
-                // The next time on the add time's grid after now: a tick
-                // that comes late, after a restart, fires once.
-                due.0 + every * ((at.0 - due.0).max(0) / every + 1)
-            }),
-            _ => commitment.fire_at.map(|due| due.0),
-        };
-        self.conn.execute(
-            "UPDATE commitments SET state = ?2, fired_at = ?3, fired_post = ?4,
-                 fires = fires + 1, fire_at = ?5
-             WHERE id = ?1",
-            params![commitment.id, text_of(state)?, at.0, post.id, next],
-        )?;
-        // A match of a repeating trigger is its own subject: the activation
-        // keeps that match and its ticket, and a second match does not fold
-        // into the first. An `every:` fire has no match, so its fires fold.
-        let subject = match (commitment.repeat, Repeating::parse(&commitment.trigger)) {
-            (true, Ok(Repeating::Wake(_))) => Subject {
-                kind: SubjectKind::Due,
-                id: Some(post.id),
-                wake: Some(Wake::Fire),
-            },
-            _ => Subject::of(SubjectKind::Due, Some(commitment.id)),
-        };
-        // A reminder waits for the role's next sweep, unless it is urgent.
-        let match_post = (subject.wake == Some(Wake::Fire)).then_some(post.id);
-        if wake && !self.wait_for_sweep(commitment.id, match_post, at)? {
-            self.activate_on_fire(&commitment.role, subject, post.ticket)?;
-        }
-        Ok(Some(post))
+        })
+    }
+}
+
+/// A repeating commitment is held only under a daily budget.
+fn check_budget(role: &str, budget: Option<u64>) -> Result<(), StoreError> {
+    match budget {
+        Some(_) => Ok(()),
+        None => Err(StoreError::Repeat(format!(
+            "{role} has no max_tokens_per_day: a role holds a repeating commitment only \
+             under that daily budget, which the owner sets in [roles.{role}]"
+        ))),
     }
 }
 

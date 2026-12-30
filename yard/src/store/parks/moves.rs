@@ -30,11 +30,12 @@ impl Store {
     /// `park.moved` records since `since`, counted per reason of the park
     /// they moved and per pair of roles, most moves first.
     pub(crate) fn park_moves(&self, since: Timestamp) -> Result<Vec<ParkMoves>, StoreError> {
-        let mut statement = self
-            .conn
-            .prepare("SELECT DISTINCT ticket_id FROM events WHERE name = ?1 AND at >= ?2")?;
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT ticket_id FROM events INDEXED BY events_park_moved
+                 WHERE name = 'park.moved' AND at >= ?1 ORDER BY ticket_id",
+        )?;
         let tickets: Vec<i64> = statement
-            .query_map(rusqlite::params![PARK_MOVED, since.0], |row| row.get(0))?
+            .query_map(rusqlite::params![since.0], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         let mut counts: Vec<ParkMoves> = Vec::new();
         for ticket in tickets {
@@ -203,7 +204,27 @@ impl Store {
         from: &str,
         to: &str,
     ) -> Result<LaneMove, StoreError> {
-        self.move_ticket(ticket, from, to, YARDD, Mover::LaneWait { dry: false })
+        let mover = Mover::Wait {
+            dry: false,
+            slot_age: None,
+        };
+        self.move_ticket(ticket, from, to, YARDD, mover)
+    }
+
+    /// [`Store::move_after_lane_wait`] for a ticket that waited `age` for a
+    /// build slot (`why: "slot_wait"`): its wait goes with it, that old.
+    pub(crate) fn move_after_slot_wait(
+        &self,
+        ticket: TicketId,
+        from: &str,
+        to: &str,
+        age: std::time::Duration,
+    ) -> Result<LaneMove, StoreError> {
+        let mover = Mover::Wait {
+            dry: false,
+            slot_age: Some(age),
+        };
+        self.move_ticket(ticket, from, to, YARDD, mover)
     }
 
     /// Whether [`Store::move_after_lane_wait`] would give no work up for
@@ -214,7 +235,10 @@ impl Store {
         ticket: TicketId,
         from: &str,
     ) -> Result<LaneMove, StoreError> {
-        let mover = Mover::LaneWait { dry: true };
+        let mover = Mover::Wait {
+            dry: true,
+            slot_age: None,
+        };
         self.move_ticket(ticket, from, "", YARDD, mover)
     }
 
@@ -250,7 +274,7 @@ impl Store {
         // The dispatcher chose the ticket before this transaction began: a
         // role may have marked, held, blocked, parked or closed it since, and
         // a move then would override that choice.
-        if matches!(mover, Mover::LaneWait { .. }) {
+        if matches!(mover, Mover::Wait { .. }) {
             let now = self.ticket(ticket)?;
             let why = if now.state != super::super::tickets::TicketState::Open {
                 Some("it is not open")
@@ -266,7 +290,7 @@ impl Store {
                 None
             };
             if let Some(why) = why {
-                return Err(refuse(format!("{why} now, and a lane wait move leaves it")));
+                return Err(refuse(format!("{why} now, and a wait move leaves it")));
             }
         }
         if let Some(stop) = open_stop(&events)
@@ -305,7 +329,7 @@ impl Store {
                         .and_then(|event| event.payload["commit"].as_str())
                         .unwrap_or("none")
                         .to_string(),
-                    (None, false) if matches!(mover, Mover::LaneWait { .. }) => {
+                    (None, false) if matches!(mover, Mover::Wait { .. }) => {
                         return Ok(LaneMove::NoSave);
                     }
                     (None, false) => {
@@ -326,7 +350,7 @@ impl Store {
                 }
             }
         };
-        if let Mover::LaneWait { dry: true, .. } = mover {
+        if let Mover::Wait { dry: true, .. } = mover {
             return Ok(LaneMove::Ready);
         }
         if let Mover::Mark { .. } = mover {
@@ -335,8 +359,18 @@ impl Store {
         self.conn
             .execute("DELETE FROM claims WHERE ticket_id = ?1", [ticket.0])?;
         let mut payload = serde_json::json!({ "from": from, "to": to, "by": by, "saved": saved });
-        if let Mover::LaneWait { .. } = mover {
-            payload["why"] = serde_json::json!("lane_wait");
+        if let Mover::Wait { slot_age, .. } = mover {
+            payload["why"] = serde_json::json!(match slot_age {
+                Some(_) => "slot_wait",
+                None => "lane_wait",
+            });
+            if let Some(age) = slot_age {
+                let age = i64::try_from(age.as_millis()).unwrap_or(i64::MAX);
+                self.conn.execute(
+                    "UPDATE slot_waits SET since_ms = ?2 WHERE ticket = ?1",
+                    rusqlite::params![ticket.0, self.now().0.saturating_sub(age)],
+                )?;
+            }
         }
         let saved_after_last = events
             .iter()
@@ -365,8 +399,15 @@ impl Store {
 /// Who moves a placed ticket: a role's mark, or `yardd` after a lane wait.
 #[derive(Debug, Clone, Copy)]
 enum Mover {
-    Mark { from_branch: bool },
-    LaneWait { dry: bool },
+    Mark {
+        from_branch: bool,
+    },
+    /// `yardd`'s own: after a wait for a lane, or with `slot_age`, for a
+    /// build slot.
+    Wait {
+        dry: bool,
+        slot_age: Option<std::time::Duration>,
+    },
 }
 
 /// What [`Store::move_after_lane_wait`] did.

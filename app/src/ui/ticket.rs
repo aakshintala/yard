@@ -10,6 +10,7 @@
 //! "No ticket t-<n>" page. The Unpark and Move to a role sheets are in `ticket_sheet.rs`; the
 //! Tickets list is `tickets.rs`.
 
+pub(super) mod comments;
 mod activity;
 mod decisions;
 mod head;
@@ -73,6 +74,7 @@ pub(crate) struct Ticket {
     room: super::tabbed::Room,
     /// Opened from the Tickets list as the second card beside it, not as a page.
     card: bool,
+    comments: comments::Comments,
 }
 
 pub(crate) enum Read {
@@ -136,7 +138,9 @@ fn open_as(st: &mut State, id: String, card: bool, decision: Option<String>) {
     }
     let nav = home::nav(st).cloned();
     let tab = st.ticket_tabs.get(&id).copied().unwrap_or_default();
+    let comments = comments::restored(st, &origin, &id);
     let page = Ticket {
+        comments,
         id,
         at: 0,
         origin,
@@ -188,8 +192,9 @@ pub(super) fn refresh(st: &mut State, at: u64) {
         };
         (detail, runs)
     };
-    let started =
-        super::run(st, work, move |st, (detail, runs), tx| landed(st, at, epoch, detail.ok(), runs, tx));
+    let started = super::run(st, work, move |st, (detail, runs), tx| {
+        landed(st, at, epoch, detail.ok(), runs, tx)
+    });
     if !started {
         landed(st, at, epoch, None, None, &mut Tx::default());
     }
@@ -270,7 +275,11 @@ fn landed(
             if runs.is_some() || t.runs.is_none() {
                 t.runs = runs;
             }
-            if let Some(g) = t.goto.take().filter(|g| d.decisions.iter().any(|dec| &dec.id == g)) {
+            if let Some(g) = t
+                .goto
+                .take()
+                .filter(|g| d.decisions.iter().any(|dec| &dec.id == g))
+            {
                 tx.scroll_into_view(format!("decision-{g}"));
                 t.sought = Some(g);
             }
@@ -287,12 +296,17 @@ fn landed(
         None if matches!(t.read, Read::Ready(_)) => {}
         None => t.read = Read::Failed,
     }
+    comments::refresh(st, at);
 }
 
 /// The role a park waits on: the first role its `who` names, else surveyor, which takes a park
 /// no role filed (console-api.md, Who may post).
 fn taker(d: &Detail, roles: &[String]) -> String {
-    let who = d.park.as_ref().and_then(|p| p.who.as_deref()).unwrap_or_default();
+    let who = d
+        .park
+        .as_ref()
+        .and_then(|p| p.who.as_deref())
+        .unwrap_or_default();
     let words: Vec<String> = who
         .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
         .map(str::to_lowercase)
@@ -312,7 +326,9 @@ fn answer(at: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
         let Read::Ready(d) = &t.read else { return };
         let origin = t.origin.clone();
         if let Some(q) = d.question {
-            return super::places::route(st, q as u64, |st| thread::open(st, origin, q as u64, "Question".into()));
+            return super::places::route(st, q as u64, |st| {
+                thread::open(st, origin, q as u64, "Question".into())
+            });
         }
         if let Some(th) = d.threads.last() {
             let (topic, title) = (th.topic as u64, th.title.clone());
@@ -402,8 +418,13 @@ pub(super) enum Kind {
 impl Kind {
     fn of(d: &Detail) -> Kind {
         // An unclaimed ticket with no group is held while its position says so, else blocked.
-        let held = d.group.is_none() && d.position.as_deref().is_some_and(|p| p.starts_with("held"));
-        if held { Kind::Held } else { Kind::of_word(d.group.as_deref()) }
+        let held =
+            d.group.is_none() && d.position.as_deref().is_some_and(|p| p.starts_with("held"));
+        if held {
+            Kind::Held
+        } else {
+            Kind::of_word(d.group.as_deref())
+        }
     }
 
     /// The kind a state word names. A null word is a blocked, unclaimed ticket.
@@ -439,13 +460,17 @@ impl Kind {
             Kind::Held => (&icons::HELD, k.c.text_muted),
             Kind::Done => (&icons::CHECK, k.c.success.fg),
         };
-        rune::icon(glyph, k.ty.ui.size).color(colour).label(self.word())
+        rune::icon(glyph, k.ty.ui.size)
+            .color(colour)
+            .label(self.word())
     }
 }
 
 fn capital(s: &str) -> String {
     let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
 }
 
 pub(crate) fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
@@ -508,14 +533,16 @@ pub(crate) fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
     let d = match &t.read {
         Read::Ready(d) => d,
         Read::Loading => return page.child(note("Reading", k)),
-        Read::Failed => return page.child(note("Could not read the ticket", k).key("ticket-error")),
+        Read::Failed => {
+            return page.child(note("Could not read the ticket", k).key("ticket-error"));
+        }
         Read::Missing => {
             return page.child(note(format!("No ticket {}", t.id), k).key("ticket-missing"));
         }
     };
     let at = t.at;
     let body = match t.tab {
-        Tab::Overview => overview::overview(t, d, at, k),
+        Tab::Overview => overview::overview(t, d, at, k, device),
         Tab::Activity => activity::activity(t, d, at, k),
         Tab::Decisions => decisions::decisions(t, d, at, k),
         Tab::Runs => runs::runs(t, d, (device.now)(), k),
@@ -526,19 +553,30 @@ pub(crate) fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
 
 /// The page's reading size: the ticket's text and its Details.
 fn reading(k: &Kit) -> TextStyle {
-    TextStyle { size: k.text_size(15.0), line_height: k.text_size(22.0), ..k.ty.body }
+    TextStyle {
+        size: k.text_size(15.0),
+        line_height: k.text_size(22.0),
+        ..k.ty.body
+    }
 }
 
 /// A section's heading.
 fn heading(k: &Kit) -> TextStyle {
-    TextStyle { size: k.text_size(17.0), weight: 600.0, line_height: k.text_size(23.0), ..k.ty.body }
+    TextStyle {
+        size: k.text_size(17.0),
+        weight: 600.0,
+        line_height: k.text_size(23.0),
+        ..k.ty.body
+    }
 }
 
 /// A section: its heading with a quiet count, then its body.
 fn section(key: &str, name: &str, count: Option<String>, k: &Kit) -> El {
-    let mut top = row().w_full().gap(8.0).center_y().child(
-        text(name.to_owned()).font(heading(k)).color(k.c.text_base),
-    );
+    let mut top = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(text(name.to_owned()).font(heading(k)).color(k.c.text_base));
     if let Some(c) = count {
         top = top.child(text(c).font(reading(k)).color(k.c.text_muted).grow(1.0));
     }
@@ -559,17 +597,24 @@ fn listed(key: &str, rows: Vec<El>, k: &Kit) -> El {
 
 /// The one line of a tab with nothing in it.
 fn nothing(words: &str, k: &Kit) -> El {
-    text(words.to_owned()).font(reading(k)).color(k.c.text_muted).wrap()
+    text(words.to_owned())
+        .font(reading(k))
+        .color(k.c.text_muted)
+        .wrap()
 }
 
 /// What a link in the page's Markdown may name: the roles and channels in its nav, and the
 /// ticket's repo, read from its PR's link, for a bare `PR #<n>`.
 fn known(t: &Ticket, d: &Detail) -> links::Known {
-    let repo = d.pr_url.as_deref().and_then(|u| u.strip_prefix("https://github.com/")).and_then(|path| {
-        let mut parts = path.split('/');
-        let (owner, name) = (parts.next()?, parts.next()?);
-        Some(format!("{owner}/{name}"))
-    });
+    let repo = d
+        .pr_url
+        .as_deref()
+        .and_then(|u| u.strip_prefix("https://github.com/"))
+        .and_then(|path| {
+            let mut parts = path.split('/');
+            let (owner, name) = (parts.next()?, parts.next()?);
+            Some(format!("{owner}/{name}"))
+        });
     links::Known::of(t.nav.as_ref(), repo.as_deref(), None)
 }
 
@@ -577,7 +622,13 @@ fn known(t: &Ticket, d: &Detail) -> links::Known {
 fn prose(id: impl Into<String>, words: &str, known: &links::Known, k: &Kit) -> El {
     let style = MarkdownStyle::from_kit(k).body_font(reading(k));
     let shown = links::link(words, known);
-    let drawn = super::tables::build_styled(links::drawn(&shown), &shown, style, super::code::Doc::new(id), k);
+    let drawn = super::tables::build_styled(
+        links::drawn(&shown),
+        &shown,
+        style,
+        super::code::Doc::new(id),
+        k,
+    );
     let drawn = crate::ui::theme::select_tree(drawn, k);
     el().w_full().min_w(0.0).child(drawn)
 }
@@ -586,7 +637,13 @@ fn prose(id: impl Into<String>, words: &str, known: &links::Known, k: &Kit) -> E
 fn prose_in(id: String, words: &str, known: &links::Known, ink: Color, k: &Kit) -> El {
     let style = MarkdownStyle::from_kit(k).body_font(k.ty.ui).text(ink);
     let shown = links::link(words, known);
-    let drawn = super::tables::build_styled(links::drawn(&shown), &shown, style, super::code::Doc::new(id), k);
+    let drawn = super::tables::build_styled(
+        links::drawn(&shown),
+        &shown,
+        style,
+        super::code::Doc::new(id),
+        k,
+    );
     let drawn = crate::ui::theme::select_tree(drawn, k);
     el().w_full().min_w(0.0).child(drawn)
 }
@@ -594,6 +651,10 @@ fn prose_in(id: String, words: &str, known: &links::Known, ink: Color, k: &Kit) 
 #[cfg(test)]
 #[path = "ticket_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ticket/comment_tests.rs"]
+mod comment_tests;
 
 #[cfg(test)]
 #[path = "ticket/tab_tests.rs"]

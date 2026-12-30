@@ -78,6 +78,22 @@ fn a_ci_failure_runs_fix_ci_at_once_and_its_fix_goes_back_through_check() {
 }
 
 #[test]
+fn an_unavailable_flake_rerun_clears_the_failure_without_losing_its_round() {
+    let mut events = waiting_for_ci();
+    events.extend([
+        rerun("c1", 1),
+        ci_failed("c1", false),
+        flake("c1"),
+        Event::FlakeRerunUnavailable { commit: sha("c1") },
+    ]);
+    let facts = Facts::fold(&events);
+    assert_eq!(facts.fix_ci_rounds, 1);
+    assert!(facts.ci_failure.is_none());
+    assert!(facts.flake_owed.is_none());
+    assert_eq!(facts.flake_no_runs, Some(sha("c1")));
+}
+
+#[test]
 fn a_suspected_flake_counts_a_round_and_waits_on_the_rerun() {
     let mut events = waiting_for_ci();
     events.push(rerun("c1", 1));
@@ -225,6 +241,7 @@ fn ci_verify(from: &str, alone: bool, jobs: &[i64]) -> CiFixVerify {
     CiFixVerify {
         from: sha(from),
         alone,
+        has_ci_fix: true,
         fixes: jobs.iter().map(checks).collect(),
     }
 }

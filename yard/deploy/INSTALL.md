@@ -93,6 +93,14 @@ sudo install -m 644 briefs/*.md /usr/local/share/yard/briefs/
 
 yardd reads the briefs at run time and will not start without all of them.
 
+A repo may have its own briefs, which win file by file for its jobs (`docs/design/repos.md`, "A repo's own briefs"). Yard's repo normally uses the shipped briefs. When selecting a pipeline with no behaviour review, install `deploy/briefs/one-review/review.md` as `review.md` in a repo-specific briefs directory and set `briefs` in Yard's repo table to that directory; it supplies the combined review. For example:
+
+```sh
+sudo install -D -m 644 deploy/briefs/one-review/review.md /usr/local/share/yard/briefs-yard/review.md
+```
+
+Then set `briefs = "/usr/local/share/yard/briefs-yard"` in the `[repos."<owner>/<name>"]` table.
+
 Yard's own repo also names its macOS check, so an app change built on a Linux host is checked on the Mac host before its merge, with no hand step (`docs/design/repos.md`, section 2, `host_checks`). Put this line in the same table; the host must be in `[hosts]` and run a worker. `app/Cargo.toml` holds the Rune pin:
 
 ```toml
@@ -1168,26 +1176,42 @@ When every step passes, the last line the script prints is a version marker, `# 
 
 ### Preparing one check
 
-Before each check, as `lane` (not root), on a checkout that the setup step made:
+Before preparing, as root, copy the script outside lane's home; preparation empties that home and must not delete its own script. From the setup checkout:
 
 ```sh
-bash ~/yard/yard/deploy/prepare-check.sh <repo-url> refs/yard/wip/<ticket> <sha> <base-sha> <need-free-gb>
+sudo install -d -m 755 /opt/yard-check
+sudo install -m 755 ~/yard/yard/deploy/prepare-check.sh /opt/yard-check/prepare-check.sh
 ```
+
+Before each check, as `lane` (not root):
+
+```sh
+bash /opt/yard-check/prepare-check.sh <repo-url> refs/yard/wip/<ticket> <sha> <base-sha> 32
+```
+
+The script adds `$HOME/.cargo/bin` to its own PATH, even with a plain caller PATH. Its export cannot change the caller's environment. The check command must set that PATH too. As `lane`, after preparation, substitute the repo's configured check command below:
+
+```sh
+cd ~/checkout
+PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$HOME/build" FIBER_CHECK_DISK_FLOORS=ci sh -c '<repo-check-command>'
+```
+
+Use the repo's configured `check` and `check_env` when different from this example. `FIBER_CHECK_DISK_FLOORS=ci` is machine-only; never add it to local checks. The check-machine settings `env` and `need_free_gb` describe this environment and the 32 decimal GB floor. Dispatch remains off.
 
 The script does these things, in this order:
 
 1. Fetches the saved commit from its `refs/yard/wip/` ref on the repo's origin, and refuses unless that commit is the sha given. Nothing is removed before this check.
 2. Ends every process that `lane` runs, except itself and its parents.
-3. Makes the checkout afresh, detached and clean, and sets `refs/remotes/origin/main` to the base sha given.
-4. Empties `lane`'s temp directory and the rest of its home. It keeps `~/.rustup`, `~/build`, and cargo's `bin`, `registry` and `git` directories.
+3. Empties `lane`'s temp directory and the rest of its home. It keeps `~/.rustup`, `~/build`, and cargo's `bin`, `registry` and `git` directories.
+4. Makes the checkout afresh, detached and clean, and sets `refs/remotes/origin/main` to the base sha given.
 5. Runs `cargo clean -p` for each package the workspace has, so dependencies stay in `~/build`.
-6. Checks the free space against `<need-free-gb>`. When short, it removes `~/build`, then cargo's `registry` and `git` directories if still short, and prints what it removed and the space left. It exits 75 if still short.
+6. Checks the free space against the GB argument (32 above). When short, it removes `~/build`, then cargo's `registry` and `git` directories if still short, and prints what it removed and the space left. It exits 75 if still short.
 
 Fiber's check needs about 31.4 GB free at its start. The empty machine has about 53 GB free.
 
 The kept trees are writable by `lane`: rustup's toolchains, cargo's `bin` and downloads, and the build directory. Code from an earlier ticket can change them, and a later check trusts them. Only the older Fiber binary is root-owned.
 
-The check-machine table's setting for the setup script names it: a copy of `setup-check-machine.sh` beside `yard.toml`. That setting is t-2689's and is not built yet, so until it is, the setup script is run by hand. No setting names `prepare-check.sh`: how yard sends and runs it is t-2685's. Both scripts are run by hand until then.
+The check-machine table's `setup_script` setting names a copy of `setup-check-machine.sh` beside `yard.toml`. No setting names `prepare-check.sh`: dispatch and sending the scripts are later slices of t-2685. Both scripts are run by hand until then.
 
 ## Logs
 

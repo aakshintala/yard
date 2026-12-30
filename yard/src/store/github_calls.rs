@@ -13,7 +13,8 @@ pub struct GithubCall {
     pub(crate) method: String,
     /// The route template, such as `/repos/{owner}/{repo}/pulls`.
     pub route: String,
-    /// The HTTP status, or `None` when no answer came back.
+    /// The HTTP status, or `None` when no answer came back, or on a `gh`
+    /// row, whose trace gives none.
     pub(crate) status: Option<u16>,
     /// The rate limit left after the call, when GitHub said.
     pub(crate) remaining: Option<i64>,
@@ -31,8 +32,7 @@ pub struct GithubCall {
     /// `granted`, `refused`, `unconfigured` or `github_error`. `None` on a
     /// row for one HTTP request.
     pub outcome: Option<String>,
-    /// The part of yard that read one pull request; `None` for every other
-    /// request.
+    /// The part of yard that made the request, when named.
     pub caller: Option<String>,
 }
 
@@ -44,6 +44,24 @@ pub(crate) struct GithubAllowance {
     /// Unix seconds, as GitHub reports it.
     pub(crate) reset: i64,
     pub(crate) window: i64,
+}
+
+/// The allowance one reset window spent with no row in the call log.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct GithubGap {
+    pub(crate) app: String,
+    /// Unix seconds, as GitHub reports it.
+    pub(crate) reset: i64,
+    pub(crate) unrecorded: i64,
+}
+
+/// Counts for one caller or ticket over all routes in the last hour.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct GithubUsageCount {
+    pub(crate) name: Option<String>,
+    pub(crate) charged: i64,
+    pub(crate) unchanged: i64,
+    pub(crate) unanswered: i64,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -98,6 +116,74 @@ impl Store {
                 limit: row.get(2)?,
                 reset: row.get(3)?,
                 window: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Per core reset window that ended less than an hour ago or is still
+    /// open: the fall from the highest to the lowest `remaining` in its
+    /// rows, less the charged rows after the highest. A row with no figure
+    /// (no answer, or no rate headers) counts against the windows whose
+    /// first and last rows it falls between, as it may have been charged.
+    /// Windows are never merged, so two counters never mix.
+    pub(crate) fn github_gaps(&self) -> Result<Vec<GithubGap>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT app, rate_reset, MAX(0, fall - (SELECT COUNT(*) FROM github_calls u
+              WHERE u.app = w.app AND u.installation_token = 1 AND u.method != 'gh-token'
+              AND (u.remaining IS NULL OR u.rate_reset IS NULL)
+              AND (u.status IS NULL OR u.status != 304)
+              AND (u.rate_resource IS NULL OR u.rate_resource = 'core')
+              AND u.route NOT IN ('/graphql', '/rate_limit') AND u.route NOT LIKE '/search%'
+              AND u.at BETWEEN w.first AND w.last))
+             FROM (SELECT app, rate_limit, rate_reset, MIN(at) AS first, MAX(at) AS last,
+              MAX(remaining) - MIN(remaining)
+              - (SUM(status != 304) - MAX(status != 304 AND remaining = top)) AS fall
+             FROM (SELECT app, rate_limit, rate_reset, remaining, status, at,
+              MAX(remaining) OVER (PARTITION BY app, rate_limit, rate_reset) AS top
+              FROM github_calls WHERE at >= ?1 AND rate_reset > ?2
+              AND rate_resource = 'core' AND installation_token = 1
+              AND remaining IS NOT NULL AND status IS NOT NULL)
+             GROUP BY app, rate_limit, rate_reset) w ORDER BY app, rate_reset",
+        )?;
+        let now = self.now().0;
+        let rows = statement.query_map([now - 7_200_000, now / 1000 - 3600], |row| {
+            Ok(GithubGap {
+                app: row.get(0)?,
+                reset: row.get(1)?,
+                unrecorded: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Last-hour request counts across all routes; unanswered calls are not
+    /// assumed to have spent an allowance. A `gh` row has no status: it
+    /// counts as charged, unless it read `/rate_limit`.
+    pub(crate) fn github_usage_counts(
+        &self,
+        by_ticket: bool,
+    ) -> Result<Vec<GithubUsageCount>, StoreError> {
+        let group = if by_ticket {
+            "CAST(ticket AS TEXT)"
+        } else {
+            "caller"
+        };
+        let sql = format!(
+            "SELECT {group}, SUM(CASE WHEN method = 'gh' THEN route != '/rate_limit'
+             ELSE status IS NOT NULL AND status != 304 END),
+            COALESCE(SUM(status = 304), 0), SUM(status IS NULL AND method != 'gh')
+            FROM github_calls
+            WHERE at >= ?1 AND method != 'gh-token' GROUP BY {group}
+            ORDER BY 2 DESC, 3 DESC, 1"
+        );
+        let mut statement = self.conn.prepare(&sql)?;
+        let rows = statement.query_map([self.now().0 - 3_600_000], |row| {
+            Ok(GithubUsageCount {
+                name: row.get(0)?,
+                charged: row.get(1)?,
+                unchanged: row.get(2)?,
+                unanswered: row.get(3)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -265,6 +351,57 @@ mod tests {
     }
 
     #[test]
+    fn usage_counts_exclude_old_calls_and_handouts_and_order_groups() {
+        let (store, clock) = store();
+        let mut old = call("/old", Some(200));
+        old.caller = Some("old".into());
+        old.ticket = Some(TicketId(99));
+        store.record_github_call(&old).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let mut boundary = call("/boundary", Some(304));
+        boundary.caller = Some("beta".into());
+        boundary.ticket = Some(TicketId(2));
+        store.record_github_call(&boundary).unwrap();
+        clock.advance(Duration::from_secs(3600));
+        for (caller, ticket, status) in [
+            ("beta", 2, Some(200)),
+            ("alpha", 1, Some(200)),
+            ("alpha", 1, Some(200)),
+            ("gamma", 3, Some(200)),
+            ("gamma", 3, Some(304)),
+            ("aardvark", 4, Some(200)),
+        ] {
+            let mut request = call("/new", status);
+            request.caller = Some(caller.into());
+            request.ticket = Some(TicketId(ticket));
+            store.record_github_call(&request).unwrap();
+        }
+        let mut handout = call("/token", Some(200));
+        handout.method = "gh-token".into();
+        handout.caller = Some("handout".into());
+        handout.ticket = Some(TicketId(88));
+        store.record_github_call(&handout).unwrap();
+        assert_eq!(
+            serde_json::to_value(store.github_usage_counts(false).unwrap()).unwrap(),
+            serde_json::json!([
+                {"name":"alpha", "charged":2, "unchanged":0, "unanswered":0},
+                {"name":"beta", "charged":1, "unchanged":1, "unanswered":0},
+                {"name":"gamma", "charged":1, "unchanged":1, "unanswered":0},
+                {"name":"aardvark", "charged":1, "unchanged":0, "unanswered":0}
+            ])
+        );
+        assert_eq!(
+            serde_json::to_value(store.github_usage_counts(true).unwrap()).unwrap(),
+            serde_json::json!([
+                {"name":"1", "charged":2, "unchanged":0, "unanswered":0},
+                {"name":"2", "charged":1, "unchanged":1, "unanswered":0},
+                {"name":"3", "charged":1, "unchanged":1, "unanswered":0},
+                {"name":"4", "charged":1, "unchanged":0, "unanswered":0}
+            ])
+        );
+    }
+
+    #[test]
     fn route_counts_are_sql_grouped_ordered_and_only_last_hour_requests() {
         let (store, clock) = store();
         store.record_github_call(&call("/old", Some(200))).unwrap();
@@ -322,6 +459,45 @@ mod tests {
         assert_eq!(store.github_allowances().unwrap()[0].remaining, 4999);
         clock.advance(Duration::from_secs(3599));
         assert!(store.github_allowances().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_gap_is_the_fall_no_row_accounts_for_within_one_window() {
+        let (store, clock) = store();
+        // Window 3600: 100 down to 94 with three charged rows after the
+        // first, one 304 and one that got no answer, so 2 are nobody's.
+        // Window 3601 has none.
+        for (reset, remaining, status) in [
+            (3600, 100, 200),
+            (3601, 50, 200),
+            (3600, 99, 200),
+            (3600, 99, 304),
+            (3600, 95, 200),
+            (3601, 49, 200),
+            (3600, 94, 200),
+        ] {
+            let mut row = call("/a", Some(status));
+            row.remaining = Some(remaining);
+            row.rate_reset = Some(reset);
+            row.rate_resource = Some("core".into());
+            row.installation_token = Some(true);
+            store.record_github_call(&row).unwrap();
+        }
+        // After window 3601's last row, so it lowers only window 3600.
+        clock.advance(Duration::from_secs(1));
+        let mut timed_out = call("/a", None);
+        timed_out.remaining = None;
+        timed_out.installation_token = Some(true);
+        store.record_github_call(&timed_out).unwrap();
+        let mut last = call("/a", Some(304));
+        last.remaining = Some(94);
+        last.rate_reset = Some(3600);
+        last.rate_resource = Some("core".into());
+        last.installation_token = Some(true);
+        store.record_github_call(&last).unwrap();
+        let gaps = store.github_gaps().unwrap();
+        let found: Vec<_> = gaps.iter().map(|g| (g.reset, g.unrecorded)).collect();
+        assert_eq!(found, [(3600, 2), (3601, 0)]);
     }
 
     #[test]

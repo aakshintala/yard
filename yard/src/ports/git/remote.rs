@@ -289,6 +289,12 @@ impl Git for RemoteGit {
         self.call(ticket, GitCall::WorktreeOn { repo, branch })
     }
 
+    fn set_aside_saved_copies(&self, worktree: &Worktree) -> Result<(), PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::SetAsideSavedCopies {
+            worktree,
+        })
+    }
+
     fn changed(&self, worktree: &Worktree) -> Result<bool, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::Changed { worktree })
     }

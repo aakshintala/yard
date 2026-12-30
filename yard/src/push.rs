@@ -23,6 +23,8 @@
 //! ([`text`]).
 
 pub(crate) mod apns;
+#[cfg(feature = "app-live-tests")]
+pub(crate) mod app_live;
 mod h2;
 pub(crate) mod text;
 

@@ -379,8 +379,15 @@ impl Dispatcher {
                     .map(|(entry, why)| format!("{entry} ({why})"))
                     .collect();
                 match entries.is_empty() {
-                    true => format!("{host}: {step}: no entry it can run"),
-                    false => format!("{host}: {step}: {}", entries.join(", ")),
+                    true => format!(
+                        "{host}: {step}: no entry it can run",
+                        host = crate::config::shown_host(host)
+                    ),
+                    false => format!(
+                        "{host}: {step}: {}",
+                        entries.join(", "),
+                        host = crate::config::shown_host(host)
+                    ),
                 }
             })
             .collect()
@@ -427,11 +434,20 @@ impl Dispatcher {
             self.sample_cpu_pressure(name);
             for limit in Limit::ALL {
                 let condition = limit.condition(name);
-                let shortages = if limit == Limit::Disk {
+                let mut shortages = if limit == Limit::Disk {
                     slots.disk_shortages()
                 } else {
                     Vec::new()
                 };
+                if !shortages.is_empty() {
+                    let held = shortages.iter().filter_map(|(id, _, _, _)| *id).collect();
+                    if let Ok(active) = self.waiting_on(name, &held) {
+                        for id in held.difference(&active.into_iter().collect()) {
+                            slots.clear_restored_disk_wait(*id);
+                        }
+                        shortages = slots.disk_shortages();
+                    }
+                }
                 let passed = slots.passed(limit);
                 if passed.is_none() {
                     slots.clear_guarded(limit);

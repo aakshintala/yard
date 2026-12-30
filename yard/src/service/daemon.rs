@@ -365,6 +365,13 @@ impl gate::HoldLedger for StoreHolds {
             .ok()
     }
 
+    fn left_merge(&self, ticket: crate::types::TicketId) -> Option<i64> {
+        Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| store.last_merge_leave(ticket))
+            .map_err(|error| eprintln!("yardd: reading whether {ticket} left merge: {error}"))
+            .ok()
+    }
+
     fn passed(&self, hold: &crate::store::SlotHold, now_ms: i64) -> bool {
         super::slot::deadline_passed(&self.config, hold, now_ms, now_ms)
     }
@@ -654,11 +661,15 @@ pub(super) fn start_pusher(
     shared: &Arc<Shared>,
 ) -> Result<(), ServiceError> {
     let config = current.get();
+    let transport: Arc<dyn crate::push::Transport> =
+        Arc::new(crate::push::Live::new(crate::push::SEND_LIMIT));
+    #[cfg(feature = "app-live-tests")]
+    let transport = crate::push::app_live::transport(transport);
     let pusher = crate::push::Pusher::new(
         (*config).clone(),
         clock.clone(),
         shared.push.clone(),
-        Arc::new(crate::push::Live::new(crate::push::SEND_LIMIT)),
+        transport,
         &Store::open_configured(&config, clock.clone())?,
     )?
     .following(current.clone());

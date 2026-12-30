@@ -17,6 +17,7 @@
 //! section 10).
 
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -39,6 +40,9 @@ pub(crate) const QUERY_ROWS: usize = 500;
 /// The longest a query may run.
 pub(crate) const QUERY_TIME: Duration = Duration::from_secs(5);
 
+/// How long a `count:` commitment's query may run.
+const COUNT_TIME: Duration = Duration::from_secs(1);
+
 /// The tables `yard query` reads, as section 10 lists them. A table the
 /// store does not have yet is left out of `--schema` and refused as unknown.
 pub(crate) const QUERY_TABLES: &[&str] = &[
@@ -58,6 +62,7 @@ pub(crate) const QUERY_TABLES: &[&str] = &[
     "reviews",
     "findings",
     "jobs",
+    "github_call_log",
 ];
 
 /// Query-only aliases: (table, accepted name, source expression).
@@ -211,6 +216,9 @@ pub(crate) struct QueryRows {
     pub(crate) rows: Vec<Vec<serde_json::Value>>,
     /// More rows matched than [`QUERY_ROWS`]; only the first are shown.
     pub(crate) more: bool,
+    /// A REAL with no JSON number (an infinity) reads as null in `rows`.
+    #[serde(skip)]
+    non_finite: bool,
 }
 
 /// One table `yard query` reads and its columns.
@@ -299,7 +307,7 @@ fn hidden_view(view: &str) -> Result<String, StoreError> {
 
 /// The hidden view of each table of [`GUARDED`], in its order: the only
 /// view a role's read of that table is allowed from.
-type Hidden = [String; 4];
+type Hidden = [String; 5];
 
 /// Why the authorizer refused `action`, or None when it allows it.
 /// `journal_reader` is the role a caller's journal and session log reads
@@ -334,6 +342,15 @@ fn refused(
             if (view && db.is_none_or(|db| db == "temp"))
                 || (db == Some("temp") && QUERY_ALIASES.iter().any(|(name, _, _)| *name == table))
             {
+                return None;
+            }
+            if table == "github_calls" {
+                return match context.accessor {
+                    Some(accessor) if accessor == hidden[4] => None,
+                    _ => Some("github_calls is readable only through github_call_log".to_string()),
+                };
+            }
+            if table == "github_call_log" && db == Some("temp") {
                 return None;
             }
             if let Some(db) = db.filter(|db| *db != "main") {
@@ -423,6 +440,9 @@ impl Store {
         let Some(role) = self.lookup_reader(kind)? else {
             return Ok(());
         };
+        if self.unconfirmed_deploy()?.is_some() {
+            return Ok(());
+        }
         let activation = self.activation.as_ref().map(|(id, _)| *id);
         self.conn.execute(
             "INSERT INTO lookups (role, activation, kind, rows, at) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -510,6 +530,24 @@ impl Store {
         Ok(hits)
     }
 
+    fn query_path(&self) -> Result<String, StoreError> {
+        self.conn
+            .path()
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| StoreError::Lookup("the store is not a file: no query runs".into()))
+    }
+
+    /// [`count_at`] on this store's file.
+    pub(super) fn count_as(&self, role: &str, sql: &str) -> Result<i64, StoreError> {
+        count_at(Path::new(&self.query_path()?), role, sql)
+    }
+
+    /// The store's file, for a count check to open.
+    pub(crate) fn count_path(&self) -> Result<PathBuf, StoreError> {
+        self.query_path().map(PathBuf::from)
+    }
+
     /// The tables `yard query` reads that the store has, with their
     /// columns. A role sees `journal` as the view it reads it through.
     pub(crate) fn query_schema(&self) -> Result<Vec<QueryTable>, StoreError> {
@@ -536,24 +574,50 @@ impl Store {
     /// counted, as one that returned no rows.
     pub(crate) fn query_within(&self, sql: &str, time: Duration) -> Result<QueryRows, StoreError> {
         let reader = self.lookup_reader("query")?;
-        let path = self
-            .conn
-            .path()
-            .filter(|path| !path.is_empty())
-            .ok_or_else(|| StoreError::Lookup("the store is not a file: no query runs".into()))?
-            .to_string();
-        let (send, receive) = std::sync::mpsc::channel();
-        let (own_reader, own_sql) = (reader.clone(), sql.to_string());
-        std::thread::spawn(move || {
-            let _ = send.send(run_query(&path, own_reader, &own_sql, time));
-        });
-        let result = match receive.recv_timeout(time) {
-            Ok(result) => result,
-            Err(_) => Err(StoreError::Lookup(stopped(time))),
-        };
+        let path = self.query_path()?;
+        let result = run_timed(path, reader.clone(), sql, time);
         let counted = result.as_ref().map_or(0, |rows| rows.rows.len());
         self.record_lookup("query", counted)?;
         result
+    }
+}
+
+/// The number a `count:` commitment's `sql` returns from the store at
+/// `path`, read as `role`'s `yard query` would read it, whoever the caller
+/// is, in at most [`COUNT_TIME`]. It must be one row of one whole number;
+/// NULL is 0. A statement past the time is abandoned on its thread, so a
+/// caller that goes on checking runs this in a process it then ends
+/// (`yard count-check`).
+pub fn count_at(path: &Path, role: &str, sql: &str) -> Result<i64, StoreError> {
+    let path = path.to_string_lossy().into_owned();
+    let result = run_timed(path, Some(role.to_string()), sql, COUNT_TIME)?;
+    let number = match (result.rows.as_slice(), result.columns.len(), result.more) {
+        ([row], 1, false) => match &row[0] {
+            serde_json::Value::Null if !result.non_finite => Some(0),
+            value => value.as_i64(),
+        },
+        _ => None,
+    };
+    number.ok_or_else(|| {
+        StoreError::Count("--query must return one row with one whole number".to_string())
+    })
+}
+
+/// [`run_query`] on a thread of its own, waited for at most `time`.
+fn run_timed(
+    path: String,
+    reader: Option<String>,
+    sql: &str,
+    time: Duration,
+) -> Result<QueryRows, StoreError> {
+    let (send, receive) = std::sync::mpsc::channel();
+    let sql = sql.to_string();
+    std::thread::spawn(move || {
+        let _ = send.send(run_query(&path, reader, &sql, time));
+    });
+    match receive.recv_timeout(time) {
+        Ok(result) => result,
+        Err(_) => Err(StoreError::Lookup(stopped(time))),
     }
 }
 
@@ -591,6 +655,29 @@ fn starts_a_select(sql: &str) -> bool {
 fn schema_on(conn: &Connection, reader: Option<&str>) -> Result<Vec<QueryTable>, StoreError> {
     let mut tables = Vec::new();
     for table in QUERY_TABLES {
+        if *table == "github_call_log" {
+            tables.push(QueryTable {
+                name: table.to_string(),
+                columns: [
+                    "at",
+                    "app",
+                    "method",
+                    "route",
+                    "status",
+                    "remaining",
+                    "ticket",
+                    "rate_limit",
+                    "rate_reset",
+                    "rate_resource",
+                    "installation_token",
+                    "caller",
+                ]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            });
+            continue;
+        }
         let mut statement = conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
         let columns: Vec<String> = statement
             .query_map([table], |row| row.get(0))?
@@ -663,8 +750,9 @@ fn run_query_try(
             hidden_view(SESSION_RUNS_VIEW)?,
             hidden_view(SESSION_EVENTS_VIEW)?,
             hidden_view(DECISIONS_VIEW)?,
+            hidden_view("github_call_log")?,
         ];
-        let [journal, runs, events, decisions] = &hidden;
+        let [journal, runs, events, decisions, github_calls] = &hidden;
         let (rows, readable) = match &reader {
             Some(role) => (
                 format!("WHERE role = {}", quoted(role)),
@@ -685,6 +773,7 @@ fn run_query_try(
                  CREATE TEMP VIEW {DECISIONS_VIEW} AS SELECT * FROM {decisions};"
             ))?;
         }
+        conn.execute_batch(&format!("CREATE TEMP VIEW {github_calls} AS SELECT at, app, method, route, status, remaining, ticket, rate_limit, rate_reset, rate_resource, installation_token, caller FROM main.github_calls WHERE method != 'gh-token'; CREATE TEMP VIEW github_call_log AS SELECT * FROM {github_calls};"))?;
         conn.execute_batch(&format!(
             "CREATE TEMP VIEW {journal} AS SELECT * FROM main.journal {rows};
              CREATE TEMP VIEW {JOURNAL_VIEW} AS SELECT * FROM {journal};
@@ -783,7 +872,7 @@ fn run_query_try(
                 }),
             }
         };
-        let numbered = ticket_ids::numbered(sql).map_err(StoreError::Lookup)?;
+        let numbered = ticket_ids::numbered(sql, aliases).map_err(StoreError::Lookup)?;
         let mut statement = match conn.prepare(&numbered) {
             Ok(statement) => statement,
             Err(error) => {
@@ -821,6 +910,7 @@ fn run_query_try(
         let width = columns.len();
         let mut out = Vec::new();
         let mut more = false;
+        let mut non_finite = false;
         let mut rows = statement.query([]).map_err(refusal)?;
         while let Some(row) = rows.next().map_err(refusal)? {
             if out.len() == QUERY_ROWS {
@@ -828,7 +918,11 @@ fn run_query_try(
                 break;
             }
             let values = (0..width)
-                .map(|at| row.get_ref(at).map(json_value))
+                .map(|at| {
+                    let value = row.get_ref(at)?;
+                    non_finite |= matches!(value, ValueRef::Real(x) if !x.is_finite());
+                    Ok::<_, rusqlite::Error>(json_value(value))
+                })
                 .collect::<Result<Vec<_>, _>>()?;
             out.push(values);
         }
@@ -838,6 +932,7 @@ fn run_query_try(
             columns,
             rows: out,
             more,
+            non_finite,
         })
     }
 }
@@ -1089,6 +1184,13 @@ mod tests {
                 "SELECT count(*) FROM (SELECT * FROM (SELECT t.id one FROM tickets t))
                      WHERE one = 't-#'",
                 "SELECT count(*) FROM (SELECT id AS wanted FROM tickets WHERE wanted = 't-#')",
+                "SELECT count(*) FROM ((SELECT id FROM tickets)) WHERE id = 't-#'",
+                "SELECT count(*) FROM (tickets) WHERE id = 't-#'",
+                "SELECT count(*) FROM jobs JOIN ((SELECT id FROM tickets)) AS chosen ON chosen.id = 't-#' WHERE key = 't-#'",
+                "SELECT count(*) FROM (SELECT key AS ticket, count(*) FROM jobs GROUP BY key HAVING ticket = 't-#')",
+                // The missing ticket_id triggers the alias-view retry. On that
+                // view SQLite resolves ticket to the new column, not key.
+                "SELECT count(*) FROM (SELECT key AS ticket, ticket_id FROM jobs WHERE ticket = 't-#')",
                 "SELECT count(*) FROM (SELECT ticket_id FROM events WHERE name = 'probe')
                      WHERE ticket_id = 't-#'",
                 // Text is compared as written.
@@ -1837,6 +1939,46 @@ mod tests {
             rows.rows,
             [vec![serde_json::json!(4), serde_json::Value::Null]]
         );
+    }
+
+    #[test]
+    fn role_queries_safe_github_log_not_the_underlying_table() {
+        let (store, _files) = on_disk("github-call-log");
+        let call = crate::store::GithubCall {
+            app: "agents".into(),
+            method: "GET".into(),
+            route: "/repos/{owner}/{repo}/pulls".into(),
+            status: Some(304),
+            remaining: Some(42),
+            ticket: Some(TicketId(7)),
+            actor: None,
+            outcome: None,
+            rate_limit: None,
+            rate_reset: None,
+            rate_resource: None,
+            installation_token: Some(true),
+            caller: Some("conductor".into()),
+        };
+        store.record_github_call(&call).unwrap();
+        let mut handout = call.clone();
+        handout.method = "gh-token".into();
+        handout.route = "secret-token".into();
+        store.record_github_call(&handout).unwrap();
+        let role = store.with_caller("flywheel");
+        let rows = role
+            .query("SELECT route, ticket, status, caller FROM github_call_log")
+            .unwrap();
+        assert_eq!(
+            rows.rows,
+            [vec![
+                serde_json::json!("/repos/{owner}/{repo}/pulls"),
+                serde_json::json!(7),
+                serde_json::json!(304),
+                serde_json::json!("conductor")
+            ]]
+        );
+        assert!(role.query("SELECT * FROM main.github_calls").is_err());
+        assert!(role.query("WITH github_call_log AS (SELECT * FROM main.github_calls) SELECT * FROM github_call_log").is_err());
     }
 
     #[test]

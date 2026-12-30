@@ -120,9 +120,14 @@ class PrepareTests(unittest.TestCase):
         self.df = self.tmp / 'df'
         self.df.write_text(DF_STUB)
         self.df.chmod(0o755)
+        # A real rustup proxy in the location setup installs it. Preparation
+        # must find it even when a non-login caller has only the system PATH.
+        (self.home / '.cargo' / 'bin' / 'cargo').symlink_to(
+            Path(TOOLCHAIN_ENV['CARGO_HOME']) / 'bin' / 'cargo')
 
     def prepare(self, sha, df_mode, need='50', df_bytes=''):
         env = {**os.environ, **TOOLCHAIN_ENV,
+               'PATH': '/usr/bin:/bin',
                'HOME': str(self.home), 'TMPDIR': str(self.scratch),
                'YARD_CHECK_ALLOW_ANY_USER': '1',
                'YARD_CHECK_DF': str(self.df), 'DF_MODE': df_mode,
