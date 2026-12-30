@@ -13,8 +13,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::parks::stop_reason;
-use super::{EventRow, Held, NewPost, PARK_BUNDLED, PostKind, Store, StoreError, YARDD, open_stop};
+use super::{EventRow, Held, NewPost, PARK_BUNDLED, PostKind, Store, StoreError, YARDD};
 use crate::values::git::Outgoing;
 use crate::values::ids::{CommitSha, TicketId};
 use crate::values::workflow_edit::WorkflowEdits;
@@ -147,25 +146,32 @@ impl Store {
         Ok(())
     }
 
+    /// The newest commit held for a park, and the newest release, before
+    /// `before`: what says which commit a park holds.
+    fn held_records(&self, ticket: TicketId, before: i64) -> Result<Vec<EventRow>, StoreError> {
+        let [unparked, closing] = crate::values::constants::RELEASES;
+        self.newest_named(ticket, &[unparked, closing, PUSH_HELD, CLOSE_HELD], before)
+    }
+
     /// The commit a `workflow_edit` park holds, for its taker to push: the
     /// held head, or the commit a close's save would have pushed, with the
     /// ref it goes to. Refused when the ticket's open park is not
     /// `workflow_edit`.
     pub(crate) fn held_commit(&self, ticket: TicketId) -> Result<(CommitSha, String), StoreError> {
-        let rows = self.events(ticket)?;
+        let rows = self.newest_named(ticket, &super::parks::STOP_RECORDS, i64::MAX)?;
         let refused = |reason: String| StoreError::Refused { ticket, reason };
-        let open = since_release(&rows);
-        let park = open
+        let park = since_release(&rows)
             .iter()
-            .rposition(|row| row.name == "parked")
-            .filter(|&at| open[at].payload["reason"] == "workflow_edit")
+            .rfind(|row| row.name == "parked")
+            .filter(|row| row.payload["reason"] == "workflow_edit")
             .filter(|_| super::parks::open_stop(&rows).is_some());
         let Some(park) = park else {
             return Err(refused(format!(
                 "{ticket} is not parked workflow_edit: only that park holds a commit to bundle"
             )));
         };
-        let held = open[..park]
+        let before = self.held_records(ticket, park.seq)?;
+        let held = since_release(&before)
             .iter()
             .rev()
             .find(|row| row.name == PUSH_HELD || row.name == CLOSE_HELD)
@@ -507,12 +513,11 @@ impl Store {
             ticket,
             reason: format!("{ticket}'s commit not bundled: {why}"),
         };
-        let events = self.events(ticket)?;
-        let (Some(stop), Some(root)) = (open_stop(&events), self.open_park(ticket)?) else {
+        let (Some(stop), Some(root)) = (self.kept_stop(ticket)?, self.open_park(ticket)?) else {
             return Err(refuse("it is not parked".to_string()));
         };
-        let park = &events[stop];
-        let reason = stop_reason(&park.name, &park.payload).unwrap_or_default();
+        let park = &stop.row;
+        let reason = &stop.reason;
         if reason != "workflow_edit" {
             return Err(refuse(format!(
                 "it is parked {reason}; only a workflow_edit park holds a commit for its taker \
@@ -530,11 +535,12 @@ impl Store {
                 "the park's taker is {taker}, not {caller}; only the taker gets its commit"
             )));
         }
+        let before = self.held_records(ticket, park.seq)?;
         // A close's park: the commit is what the close saves.
         if park.payload["step"] == "after_merge" {
             // The commit `close.held` recorded, not a new snapshot: the
             // worktree may have changed since the park.
-            let commit = since_release(&events[..stop])
+            let commit = since_release(&before)
                 .iter()
                 .rev()
                 .find(|row| row.name == CLOSE_HELD)
@@ -549,7 +555,7 @@ impl Store {
                 reference: crate::values::git::closed_ref(ticket),
             });
         }
-        let Some(held) = since_release(&events[..stop])
+        let Some(held) = since_release(&before)
             .iter()
             .rev()
             .find(|row| row.name == PUSH_HELD)
