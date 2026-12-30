@@ -11,6 +11,10 @@
 //! a usage limit gives, and a compaction in the shape of Fiber's
 //! docs/events.md.
 //!
+//! `fiber-role-reviewer` is from a scratch activation on Fiber
+//! 1.2.0-nightly.20261229. Paths and action ids are replaced, and unrelated
+//! fields are removed: its reviewer allowed the harmless scratch deletion.
+//!
 //! The fake hub assigns each line it sends a `seq`. After the prompt's ack
 //! it sends the stream's lines up to its `fiber_exited`, which it holds
 //! until the client's `close`; a stream with no `turn_completed` exits at
@@ -268,6 +272,66 @@ fn pinned_tools_reach_fiber_session() {
         "pinned tools missing from Fiber start.env: {}",
         start["args"]
     );
+}
+
+#[test]
+fn the_recorded_role_call_was_allowed_not_refused() {
+    let mut lines = stream("fiber-clean-end");
+    let end = lines
+        .iter()
+        .position(|line| line.contains("\"turn_completed\""))
+        .unwrap();
+    lines.splice(end..end, stream("fiber-role-reviewer"));
+    let hub = hub(vec![Turn::Play(lines)]);
+    let mut events = Vec::new();
+    let done = harness::run(&spec(&hub), &Handle::default(), &mut |e| {
+        events.push(e.clone())
+    });
+    assert_eq!(done.status, "DONE");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::Permission {
+        action: Some(action), decision, decided_by, ..
+    } if action == "a_scratch" && decision == "allow" && decided_by == "reviewer"))
+    );
+    assert!(events.iter().any(|event| matches!(event, Event::Tool {
+        action: Some(action), failed: false, ..
+    } if action == "a_scratch")));
+}
+
+#[test]
+fn role_start_keeps_identity_out_of_the_hub_request() {
+    let hub = hub(vec![Turn::Play(stream("fiber-clean-end"))]);
+    let mut s = spec(&hub);
+    s.startup = Some(harness::Startup::default());
+    s.env.extend([
+        ("BASH_ENV".into(), "/state/.sessions/check/role-env".into()),
+        ("YARD_TOKEN".into(), "secret-token".into()),
+        ("YARD_ACTIVATION".into(), "secret-activation".into()),
+    ]);
+    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    assert_eq!(done.status, "DONE");
+    let cmds = commands(&hub);
+    let start = &named(&cmds, "start")[0]["args"];
+    assert_eq!(
+        start["env"],
+        json!(["YARD_TOKEN=", "BASH_ENV=/state/.sessions/check/role-env"])
+    );
+    assert_eq!(
+        start["overrides"],
+        json!([
+            "reviewer.enabled=true",
+            "sandbox.enabled=true",
+            "sandbox.allow_write=[]",
+            "sandbox.deny_read=[\"/etc/shadow\"]",
+            "extensions.\"github.com/aakshintala/fiber/extensions/codemode\".enabled=false",
+            "extensions.\"github.com/aakshintala/fiber/providers/codex\".enabled=false",
+            "extensions.\"github.com/aakshintala/fiber/providers/opencode\".enabled=false",
+            "skills.disabled=[\"code-review\"]"
+        ])
+    );
+    assert!(!cmds.iter().any(|c| c.to_string().contains("secret-")));
 }
 
 #[test]

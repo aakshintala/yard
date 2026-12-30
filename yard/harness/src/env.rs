@@ -115,6 +115,7 @@ pub(crate) const FIBER_SESSION: &[&str] = &[
     "YARD_WORKTREE",
     "YARD_SLOT_WAITS",
     "YARD_SLOT_JOB_FILE",
+    "BASH_ENV",
 ];
 
 /// What a job's supervisor reads itself, beyond the system and yard names.

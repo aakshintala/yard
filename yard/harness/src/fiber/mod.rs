@@ -163,12 +163,31 @@ fn start_overrides(spec: &Spec) -> Vec<String> {
     if let Some(tokens) = spec.compact_tokens {
         overrides.push(format!("compaction.tokens={tokens}"));
     }
+    if spec.startup.is_some() {
+        // Exclude the home extensions and skill seen in the role trial; this
+        // is not a general clean start for other accounts (harness.md).
+        overrides.extend([
+            "reviewer.enabled=true".to_string(),
+            "sandbox.enabled=true".to_string(),
+            "sandbox.allow_write=[]".to_string(),
+            "sandbox.deny_read=[\"/etc/shadow\"]".to_string(),
+            "extensions.\"github.com/aakshintala/fiber/extensions/codemode\".enabled=false"
+                .to_string(),
+            "extensions.\"github.com/aakshintala/fiber/providers/codex\".enabled=false".to_string(),
+            "extensions.\"github.com/aakshintala/fiber/providers/opencode\".enabled=false"
+                .to_string(),
+            "skills.disabled=[\"code-review\"]".to_string(),
+        ]);
+    }
     overrides
 }
 
 /// The hub's socket for a job: `FIBER_HOME` from the job's environment when
 /// it sets one, else the process's, else `~/.fiber`.
 pub(crate) fn socket(spec: &Spec) -> Result<PathBuf, String> {
+    if spec.startup.is_some() && !spec.env.iter().any(|(name, _)| name == "FIBER_HOME") {
+        return hub::hub_socket_path(&hub::fiber_home_from(None)?);
+    }
     socket_in(&spec.env)
 }
 
