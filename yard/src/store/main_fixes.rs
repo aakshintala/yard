@@ -7,7 +7,7 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use super::{NewTicket, Store, StoreError, TicketState, YARDD};
-use crate::types::{Priority, TicketId};
+use crate::values::ids::{Priority, TicketId};
 
 /// On the fix ticket's record: yardd filed it as the fix for its repo's main,
 /// red at `commit` in run `run` failing `tests` (`docs/design/pipeline.md`,

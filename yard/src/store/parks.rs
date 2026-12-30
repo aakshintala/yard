@@ -8,7 +8,7 @@ mod routing;
 pub use moves::{LaneMove, MoveWhy, PARK_MOVED, ParkMoves};
 pub use routing::ParkRouting;
 
-use crate::ticket_state::step::ParkReportHints;
+use crate::values::step::ParkReportHints;
 
 /// Validated form and pipeline inputs, assembled without configuration parsing in storage.
 #[derive(Debug, Clone)]
@@ -26,8 +26,8 @@ use serde_json::Value;
 use super::commitments::YARDD;
 use super::posts::{CLOSES, COLUMNS, row_post};
 use super::{EventRow, Job, Post, PostKind, Store, StoreError};
-use crate::ports::job_runner::JobKind;
-use crate::types::{TicketId, Timestamp};
+use crate::values::ids::{TicketId, Timestamp};
+use crate::values::runner::JobKind;
 
 /// The event `yard park bundle <ticket> --out <file>` appends
 /// (`docs/design/parks.md`, section 3b): `commit` (the commit the bundle
@@ -46,7 +46,7 @@ use crate::types::{TicketId, Timestamp};
 /// `park.moved`, an annotation.
 pub const PARK_BUNDLED: &str = "park.bundled";
 
-pub use crate::ticket_state::values::{WIP_FAILED, WIP_SAVED};
+pub use crate::values::ticket::{WIP_FAILED, WIP_SAVED};
 
 /// Appended by the conductor when a `workflow_edit` park's head did not reach
 /// yardd's clone (parks.md section 3b, D-816-1): `{commit, branch, error}`. At
@@ -57,13 +57,13 @@ pub use crate::ticket_state::values::{WIP_FAILED, WIP_SAVED};
 /// an annotation.
 pub const PARKED_SAVE_FAILED: &str = "parked_save.failed";
 
-pub use crate::ticket_state::values::BUILD_CLEARED;
+pub use crate::values::ticket::BUILD_CLEARED;
 
 /// A role's approval of a head for merge (`yard approve`): it is no act of
 /// the ticket, so it leaves a park the last record.
 pub(crate) const SECOND_REVIEW_APPROVED: &str = "second_review.approved";
 
-pub use crate::ticket_state::values::is_wip;
+pub use crate::values::ticket::is_wip;
 
 /// What a record says of where a ticket's work was last saved.
 struct SaveRecord<'a> {
@@ -90,7 +90,7 @@ fn after_one_of(event: &EventRow, reviewers: &[i64]) -> bool {
 fn save_record<'a>(jobs: &[Job], events: &'a [EventRow]) -> SaveRecord<'a> {
     let reviewers: Vec<i64> = jobs
         .iter()
-        .filter(|job| crate::conductor::is_reviewer(job.kind))
+        .filter(|job| crate::values::runner::is_reviewer(job.kind))
         .map(|job| job.id.0)
         .collect();
     let last_job = jobs
@@ -102,16 +102,16 @@ fn save_record<'a>(jobs: &[Job], events: &'a [EventRow]) -> SaveRecord<'a> {
     // The old `wip.saved` stays void only for the jobs that had ended by the
     // move: a job that ended since was never given up, so it needs its own
     // save.
-    let given_up = crate::dispatcher::saved_given_up(events)
+    let given_up = crate::values::admission_history::saved_given_up(events)
         && events
             .iter()
             .rev()
-            .find(|event| event.name == crate::dispatcher::PLACEMENT_MOVED)
+            .find(|event| event.name == crate::values::constants::PLACEMENT_MOVED)
             .and_then(|event| event.payload["after_job"].as_i64())
             .is_none_or(|after| last_job.is_some_and(|job| job <= after));
     let last_wip = events.iter().rev().find(|event| {
         (is_wip(&event.name) && !after_one_of(event, &reviewers))
-            || (event.name == crate::dispatcher::PLACEMENT_MOVED
+            || (event.name == crate::values::constants::PLACEMENT_MOVED
                 && event.payload["after_job"].is_i64()
                 && event.payload["saved"] != "branch")
     });
@@ -148,7 +148,7 @@ pub fn open_stop(events: &[EventRow]) -> Option<usize> {
         .rposition(|event| stop_reason(&event.name, &event.payload).is_some())?;
     let released = events[stop + 1..]
         .iter()
-        .any(|event| crate::dispatcher::RELEASES.contains(&event.name.as_str()));
+        .any(|event| crate::values::constants::RELEASES.contains(&event.name.as_str()));
     (!released).then_some(stop)
 }
 
@@ -191,7 +191,7 @@ pub fn is_annotation(name: &str) -> bool {
         "ticket.notes",
         "ticket.priority",
         SECOND_REVIEW_APPROVED,
-        crate::dispatcher::PLACEMENT_MOVED,
+        crate::values::constants::PLACEMENT_MOVED,
         super::TICKET_NOT_HARNESS,
         super::TICKET_RUN_MARKED,
         super::TICKET_SUMMARY,
@@ -240,7 +240,7 @@ pub struct Park {
 /// Whether `name` is an event that parks a ticket: `parked`, or
 /// `spend.stopped` (parks.md section 2). A park subject's `seq` is one.
 pub fn is_stop_event(name: &str) -> bool {
-    name == "parked" || name == crate::dispatcher::SPEND_STOPPED
+    name == "parked" || name == crate::values::constants::SPEND_STOPPED
 }
 
 /// The role whose own stop the newest stop in `events` is: its `stopped_by`.
@@ -262,7 +262,9 @@ fn last_job_stopper(events: &[EventRow]) -> Option<String> {
     events
         .iter()
         .rev()
-        .take_while(|event| event.name != crate::dispatcher::UNPARKED && event.name != PARK_MOVED)
+        .take_while(|event| {
+            event.name != crate::values::constants::UNPARKED && event.name != PARK_MOVED
+        })
         .find(|event| event.name == "job.stopped")?
         .payload["by"]
         .as_str()
@@ -274,7 +276,7 @@ fn last_job_stopper(events: &[EventRow]) -> Option<String> {
 pub(crate) fn stop_reason(name: &str, payload: &Value) -> Option<String> {
     match name {
         "parked" => Some(payload["reason"].as_str().unwrap_or_default().to_string()),
-        crate::dispatcher::SPEND_STOPPED => Some(name.to_string()),
+        crate::values::constants::SPEND_STOPPED => Some(name.to_string()),
         _ => None,
     }
 }
@@ -297,7 +299,7 @@ pub(super) fn run_start<'a>(
             Some(earlier) if earlier == reason => since = event,
             None if matches!(
                 event.name.as_str(),
-                crate::dispatcher::UNPARKED | "close.requested"
+                crate::values::constants::UNPARKED | "close.requested"
             ) =>
             {
                 break;
@@ -400,8 +402,8 @@ impl Store {
 
     /// The shape of `ticket` on its repo's pipeline for its kind; on the
     /// built-in one in a store opened with no config.
-    pub fn shape(&self, ticket: &super::Ticket) -> crate::conductor::Shape {
-        let shape = crate::conductor::Shape::from(ticket);
+    pub fn shape(&self, ticket: &super::Ticket) -> crate::values::position::Shape {
+        let shape = crate::values::position::Shape::from(ticket);
         let Some((loaded, settings)) = &self.pipelines else {
             return shape;
         };
@@ -423,20 +425,20 @@ impl Store {
     }
 
     /// The running members of the `group` node `ticket` is at, as
-    /// [`crate::conductor::members_at`] words them; `None` when it is at no
+    /// [`crate::values::position::members_at`] words them; `None` when it is at no
     /// group.
     pub fn members_at(&self, ticket: &super::Ticket) -> Result<Option<String>, StoreError> {
         let shape = self.shape(ticket);
         if !shape.pipeline.has_group() || !self.is_claimed(ticket.id)? {
             return Ok(None);
         }
-        let events = crate::conductor::event_read::lenient(&self.events(ticket.id)?);
-        let facts = crate::conductor::Facts::fold(&events);
+        let events = crate::store::event_read::lenient(&self.events(ticket.id)?);
+        let facts = crate::values::position::Facts::fold(&events);
         Ok(
-            match crate::conductor::place(shape, &facts, None).position {
-                crate::conductor::Position::Run(step) => {
+            match crate::values::position::place(shape, &facts, None).position {
+                crate::values::position::Position::Run(step) => {
                     let running = self.started_jobs(ticket.id)?;
-                    crate::conductor::members_at(shape, &facts, step, &running)
+                    crate::values::position::members_at(shape, &facts, step, &running)
                 }
                 _ => None,
             },
@@ -466,8 +468,8 @@ impl Store {
     pub(crate) fn hinted(
         &self,
         repo: &str,
-        report: crate::conductor::ParkReport,
-    ) -> crate::conductor::ParkReport {
+        report: crate::values::step::ParkReport,
+    ) -> crate::values::step::ParkReport {
         report.with_hints(self.hints.get(repo).map_or(&[], Vec::as_slice))
     }
 
@@ -816,7 +818,7 @@ impl Store {
         name: &str,
         payload: &mut Value,
     ) -> Result<AfterAppend, StoreError> {
-        if matches!(name, crate::dispatcher::UNPARKED | "close.requested") {
+        if matches!(name, crate::values::constants::UNPARKED | "close.requested") {
             let by = payload["by"].as_str().unwrap_or_default();
             let text = match (name, by) {
                 ("close.requested", "") => "closed: close requested".to_string(),

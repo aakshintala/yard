@@ -20,7 +20,7 @@ use super::lessons::Subject;
 use super::{
     ActivationState, Commitment, CommitmentState, Store, StoreError, TicketState, Trigger,
 };
-use crate::types::{JobId, TicketId};
+use crate::values::ids::{JobId, TicketId};
 
 /// The trigger of a commitment on the end of `job`, as written.
 pub(super) fn job_ended(job: JobId) -> String {

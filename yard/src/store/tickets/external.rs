@@ -7,8 +7,8 @@ use serde::Serialize;
 
 use super::super::{Store, StoreError};
 use super::Hold;
-use crate::ports::github::ExternalState;
-use crate::types::{IssueNumber, TicketId, Timestamp};
+use crate::values::github::ExternalState;
+use crate::values::ids::{IssueNumber, TicketId, Timestamp};
 
 /// An external hold as `yard ticket show` and the console give it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

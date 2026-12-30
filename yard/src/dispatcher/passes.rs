@@ -435,7 +435,12 @@ fn merge_wait_stands(store: &Store, config: &Config, open: &OpenWait) -> Result<
                 .repos
                 .get(&repo)
                 .map_or(240, |repo| repo.overlap_wait_minutes);
-            overlap_stands(store, id, Duration::from_secs(minutes.saturating_mul(60)))?
+            overlap_stands(
+                store,
+                config,
+                id,
+                Duration::from_secs(minutes.saturating_mul(60)),
+            )?
         }
         _ => store.merge_hold(id)?.is_some(),
     })

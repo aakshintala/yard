@@ -11,7 +11,7 @@ use rusqlite::{OptionalExtension, params};
 
 use super::tickets::TicketState;
 use super::{OWNER, Store, StoreError, Ticket};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 /// The setter of a label the import or the poll carried from its issue.
 const CARRIED_BY_IMPORT: &str = "import";

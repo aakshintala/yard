@@ -377,7 +377,7 @@ impl Store {
     pub(crate) fn decision_in_force_at(
         &self,
         post: &Post,
-    ) -> Result<crate::types::Timestamp, StoreError> {
+    ) -> Result<crate::values::ids::Timestamp, StoreError> {
         if !post.decision.as_ref().is_some_and(|reach| reach.major) {
             return Ok(post.at);
         }
@@ -395,7 +395,7 @@ impl Store {
             [post.id],
             |row| row.get(0),
         )?;
-        Ok(at.map_or(post.at, crate::types::Timestamp))
+        Ok(at.map_or(post.at, crate::values::ids::Timestamp))
     }
 
     /// The addressee of a reply whose first line is a verdict on decision

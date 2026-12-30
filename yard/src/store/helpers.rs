@@ -15,8 +15,8 @@ use serde::Serialize;
 
 use super::commitments::text_of;
 use super::{Commitment, CommitmentState, Store, StoreError, parsed, text};
-use crate::ports::job_runner::{JobKind, JobState, Usage};
-use crate::types::{JobId, Timestamp};
+use crate::values::ids::{JobId, Timestamp};
+use crate::values::runner::{JobKind, JobState, Usage};
 
 /// A helper job's row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

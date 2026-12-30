@@ -471,7 +471,7 @@ impl Store {
     /// (console-api.md, `refs[]`). `None` when it was filed from none.
     pub(super) fn filing_topic(
         &self,
-        ticket: crate::types::TicketId,
+        ticket: crate::values::ids::TicketId,
     ) -> Result<Option<i64>, StoreError> {
         Ok(self
             .conn

@@ -10,8 +10,10 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use super::{Cause, DecisionKind, Store, StoreError, text};
-use crate::conductor::{Event, Facts, ParkReason};
-use crate::types::{FindingId, TicketId};
+use crate::values::event::Event;
+use crate::values::ids::{FindingId, TicketId};
+use crate::values::position::Facts;
+use crate::values::step::ParkReason;
 
 /// Where the reason for a correction is: a decision already recorded on the
 /// ticket, or the words of a new `role` decision.

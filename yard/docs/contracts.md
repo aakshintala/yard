@@ -159,10 +159,35 @@ remote route retain their existing direct socket/shared-account behaviour.
   worker, not the role account runner, posts to the supervisor socket derived
   from the protected mapping and checked key. The supervisor still accepts only
   the service uid, never the role's own uid. Sends return only its explicit
-  `sent`, `held` or `ended` acknowledgement (a missing supervisor means `ended`).
+  `sent`, `held` or `ended` acknowledgement. Under `role_call`, `send.text`
+  is a JSON-encoded `[delivery_id, text]` envelope; the positive delivery ID is
+  the store send row ID, scoped to the immutable job key. Unidentified remote
+  sends are refused. Lane and local socket send framing is unchanged.
+  Ticket t-3026 adds worker receipts under `role-deliveries/<job-key>/`:
+  `<delivery-id>.json` durably binds the full route and exact text before any
+  supervisor post; the service link is checked before creating that claim,
+  not between the claim and its post. A claimed send completes the post even
+  if the service link drops or is replaced. `<delivery-id>.ack` is atomically
+  published and synced before the service reply. Another message or route for
+  an existing ID is refused.
+  Retries return the saved acknowledgement without a second post. An unfinished
+  claim returns uncertainty, never `ended` or permission to repost. A missing
+  supervisor before any post gives a durable `ended` receipt.
   The control RPC deadline does not limit this acknowledgement wait: turns and
-  tool calls may run longer. Losing/replacing the worker link or restarting
-  interrupts the wait without reporting delivery.
+  tool calls may run longer. Losing/replacing the service link does not cancel
+  an already posted send's acknowledgement collection; its receipt remains
+  recoverable after reconnect or worker restart. A requested worker restart
+  interrupts the acknowledgement wait so an unbounded model turn cannot hold
+  the restart drain; without a receipt the delivery remains uncertain. A worker
+  crash without a receipt likewise leaves the send pending/uncertain, not
+  automatically replayed. yardd retains the existing `sending` marker across a
+  lost reply only for remote role deliveries with a saved route and reconciles
+  even after job completion; stale-send cleanup and activation end cannot turn
+  that unknown outcome into `ended` and rearm it. Lane and local activation
+  sends still clear `sending` on `HostDown`; completion answers them `ended`,
+  leaving undelivered notes for the next author-side brief. Public delivery
+  stays pending until a receipt is available; richer machine/uncertainty labels
+  remain ticket 6 work. Remote placement remains disabled.
 - Ticket t-3025 adds route-scoped reconnect inventory. `role_inventory {id,
   key}` is nested in `role_call` and returns one `JobEntry` or null; it cannot
   enumerate another route or the lane runner. The service recovers each known
@@ -182,10 +207,11 @@ remote route retain their existing direct socket/shared-account behaviour.
   not held, and running work is still reconciled. Existing explicit resume,
   successful reload and service restart clear the holds; host-selective user
   controls remain in the later placement-controls ticket.
-- CLI relay installation/reinstallation and durable message acknowledgement
-  reconciliation remain the final slice. Remote scheduling and user-visible
-  placement controls remain disabled; these internal recovery paths do not
-  enable remote starts or claim exactly-once message delivery.
+- Durable message acknowledgement reconciliation is built by t-3026 as
+  described above. CLI relay installation/reinstallation remains outstanding.
+  Remote scheduling and user-visible placement controls remain disabled until
+  the remaining prerequisites land; these internal recovery paths do not
+  enable remote starts.
 
 ## Shared values below storage
 
@@ -220,12 +246,28 @@ remain in store and conductor. No dependency, including a dev-dependency, points
 back from yard-values to yard. Configuration publishes explicit host display
 names into a passive lower map; error formatting uses that map, never config.
 The build-specific VERSION stays in yard. Application-owned extension traits
-assemble configured pipelines, redactors and park hints on the shared values;
-the values crate contains no callback into these owners.
+assemble configured pipelines and redactors on the shared values;
+pure park-hint assembly lives in `values::step`, with matching and hint inputs
+in `values::environment_hint`. The values crate contains no callback into
+application owners.
 
-Runner request assembly and port traits remain upstairs. Configured park hints
-stay in `ticket_state::step`, and merge measurement stays in
-`ticket_state::measure`; only their passive records move down. Existing
+The admission/history rules are shared below scheduling too: runner values own
+reviewer/build-slot/job-slot classification; `values::admission` owns lane
+standing and wait classification, and `values::admission_history` owns ordered
+placement, saved-work, rerooting, resume-age and stop/release readers. The
+store-backed admission reader supplies facts without changing query order or
+short circuits; dispatcher retains its former public reader paths as exports.
+`store::event_read` owns strict StoreError conversion and lenient logging/drop
+accounting, re-exported through the conductor's old path. Passive decisions and
+amendments and their pure conversion live in `values::decision`, with the old
+store and conductor paths retained. SQL, transaction boundaries, refusal text,
+release-time checks and scheduling remain in their original layers.
+
+Runner request assembly and port traits remain upstairs. Pure park-hint assembly
+lives in `values::step`, with matching and hint inputs in
+`values::environment_hint`; `ticket_state::step` keeps the compatibility
+re-export. Configured hint inputs are assembled upstairs. Merge measurement
+stays in `ticket_state::measure`; its passive records live below. Existing
 `ticket_state` and conductor paths re-export the same payload definitions;
 event names, defaults, serialized histories and decode errors are unchanged.
 The redaction core (`values::redact`) and shared secret remover/log rules
@@ -362,7 +404,10 @@ placement, group membership, review supersession and the pure pipeline walk
 and round rules. They take shared values only: no Store, Config or execution
 callback. `src/ticket_state/` and the conductor retain their existing paths as
 re-exports of the same definitions; persistence adapts tickets into `Shape`.
-Configured park hints and merge measurement stay in `ticket_state`; strict
+Pure park-hint assembly lives in `values::step`, with matching and hint inputs
+in `values::environment_hint`; `ticket_state::step` is a compatibility re-export.
+Configured hint inputs are assembled upstairs; merge measurement stays in
+`ticket_state`. Strict
 read errors and lenient drop reporting stay in the conductor's event reader.
 This boundary changes neither event payloads nor stored state.
 
@@ -399,7 +444,7 @@ Yard's own repo's `merge_check` runs the migration-version check and quick sourc
 Before a fresh build job, the conductor fetches and merges main into its worktree, recording `build.main_refreshed` with `commit` when main changes the head or a conflict starts; that record is not a build result. A conflict takes the same repair and overlap path below. The refresh is skipped for an unfinished build or another attempt sharing its baseline, and an up-to-date branch gets no refresh record (pipeline.md, "Already on main").
 
 - Every conflicting merge of main goes back to the lane (conductor-holes.md section 4). The conductor leaves the merge in progress in the worktree, appends `merge.repair_started` with the main commit and the conflicted files, and starts one fix job (the ticket's fix model) whose prompt is `briefs/merge.md`: the files, keep both sides' behaviour, run the repo's check, commit the merge, never push. The job is recorded with the main commit as its commit, so a pass that died while it ran waits on it, and one that died after it finished judges what it left; neither starts a second. The newest fix job on the main commit that started after the repair's `after_job` is the one waited on or judged, so an unpark after a failed repair starts a new job even against the same main; when it failed with a refusal whose `job.retried` is recorded, its retry is started instead of judging it. A worktree made again (`worktree.rerooted`) after the repair started holds no merge in progress, so before a new job starts there main is merged again: a conflict appends a new `merge.repair_started`, and a clean merge, or a branch that holds main already, appends `wait_ci.merged_main_before_rerun`, which ends the repair (t-1510). A clean worktree whose head is a merge commit with parents the head before and the main commit or a descendant of it (even if main was force-pushed), or whose first-parent history from the head reaches such a merge commit through single-parent commits and later merges whose second parent is an ancestor of or equal to the clone's current `refs/remotes/origin/<main>` (t-2567; a later merge of another branch is refused), and no `<<<<<<< ` or `>>>>>>> ` line in the conflicted files (nor more `=======` lines than the two parents have there together, less those in their merge base), is recorded as `merge.repaired` with the main it merged, and check, push and wait-CI run on it as on any new head. A repair with multiple merges resets the code and behaviour reviews; its first merge is measured alone, and main's changes in later merges are not counted as the job's text. A merge of an older main, or of no main, is refused. A model wrote that merge, so before `merge.repaired` is appended the conductor sets the PR's body to the ticket's body plus a note listing each repaired merge of the ticket: the main commit it merged, the conflicted files, the merge commit and any commits after it (`<merge>..<head>`), and whether one review of the resolution read it or the code and behaviour reviews ran again and why; `merge.repaired` goes in with its `merge.resolved`. A repair that fails parks with `merge_conflict`, and its `seen` reads `merging main <main> conflicts in <files>, and <way>`, the way one of: the repair job failed, the repair left uncommitted changes, the repair made no merge commit, the repair left conflict markers in <files>, or the repaired merge fails the local check. The first four put the worktree back at the head before; a failed local check on the repaired merge gets no check repair and no host ticket, whatever the base does with the failed tests. A `merge_conflict` park ends the repair in progress, and the next conflict after its unpark gets a repair of its own. Each repair is a job, so it counts toward the spend brake, and `no_progress` still parks three equal records in a row. At a ticket's third `merge.repaired`, and every third after, `yardd` posts a `report`, in the transaction that appends the event, to the role that takes `merge_conflict` parks: the number of repairs, `git diff --shortstat` of the branch against main, and the files that conflicted each time. It stops nothing.
-- A conflict waits for an overlapping ticket ahead (conductor-holes.md section 4, "Overlap waits for the ticket ahead"; t-948). Before `merge.repair_started`, the conductor takes the conflicted files no `generated` glob matches. When an open ticket of the same repo that is ahead (it has passed every review node and this one has not; otherwise its PR number is lower, and a ticket with no PR is behind) has a PR and a pushed head, and `Git::pushed_paths` of that pushed head, read in this ticket's worktree, lists one of those files (a read that fails is an error, not an absence of overlap), the merge is dropped (`Git::abort_merge`), `merge.overlap_wait` is appended and the pass ends with `Wait::Overlap` at its step, cause `overlap`, detail `waits for t-A (files)`. No repair and no rerun start, and the lane is released. Of several tickets ahead, one that passed the reviews first, then the lowest PR number. A ticket whose chain of open overlap waits reaches this one is never ahead of it, and a parked ticket is never ahead. Before each merge of main the open wait is checked, whether or not the merge then conflicts; while it is open a conflict waits again on the same ticket, until that ticket merges, closes (closed, or after its merge or close was recorded) or parks, or `[repos.<name>] overlap_wait_minutes` passed since the wait began: then `merge.overlap_done` with the reason is appended. However the wait ended the conflict is repaired at once, with no other ticket picked; a conflict after that repair started is judged afresh, so a fixed set of N tickets repairs at most N-1 times.
+- A conflict waits for an overlapping ticket ahead (conductor-holes.md section 4, "Overlap waits for the ticket ahead"; t-948). Before `merge.repair_started`, the conductor takes the conflicted files no `generated` glob matches. When an open ticket of the same repo that is ahead (it has passed every review node and this one has not; otherwise its PR number is lower, and a ticket with no PR is behind) has a PR and a pushed head, and `Git::pushed_paths` of that pushed head, read in this ticket's worktree, lists one of those files (a read that fails is an error, not an absence of overlap), the merge is dropped (`Git::abort_merge`), `merge.overlap_wait` is appended and the pass ends with `Wait::Overlap` at its step, cause `overlap`, detail `waits for t-A (files)`. No repair and no rerun start, and the lane is released. Of several tickets ahead, one that passed the reviews first, then the lowest PR number. A ticket whose chain of open overlap waits reaches this one is never ahead of it, and a parked ticket is never ahead. When the waiting ticket has passed every review node, a ticket ahead whose last `wait_ci.failed` is at least 60 minutes old with no subsequent push, check rerun or passed checks is also skipped. A later failure starts the clock again; local checks and unpushed commits do not clear it. Before each merge of main the open wait is checked, whether or not the merge then conflicts; while it is open a conflict waits again on the same ticket, until that ticket merges, closes (closed, or after its merge or close was recorded), parks, or becomes stale after the waiting ticket's reviews, or `[repos.<name>] overlap_wait_minutes` passed since the wait began: then `merge.overlap_done` records the first applicable reason in order `merged`, `closed`, `parked`, `failed`, `timeout`. However the wait ended the conflict is repaired at once, with no other ticket picked; a conflict after that repair started is judged afresh. The N-1 repair bound does not hold when a ticket ahead is stale.
 - Merge needs a read it can trust: at Merge, a `Wait` read or no read is `Wait`. Review runs on a `Wait` read once CI passed on the head.
 - `Git::conflicts_with_main` fetches the base and tests a pushed commit with an in-memory merge, without moving the branch or changing the worktree; a failed read is an error, not a clean merge. The CI wait uses it before a `ci_missing` park when GitHub still reports unknown mergeability (`docs/design/pipeline.md`).
 
@@ -572,7 +617,7 @@ Not drops, and not logged here: a request answered as asked, the deploy helper's
 - `[repos.<name>] mac_checks = ["<check>"]` (default none): checks that run only on macOS; a CI failure only in them sends the next fix job to a connected Mac host, or parks `ci_failed` with none (repos.md section 2). Yard's `check-macos` runs on a timer and not on pull requests, so it reaches a pushed head only when started by hand (t-2337).
 - `[repos.<name>] generated = [{ paths = "<glob>", regenerate = "<command>" }]` (repos.md section 2; t-838): generated files and the command that writes them, default none. `paths` is a glob as `merge_uncounted`'s; an empty `regenerate`, a glob that does not parse or an unknown key fails config load. A glob that matches no file `git ls-files` lists in the repo's clone is a warning at load and at `yard config reload`, not a refusal; a host with no clone checks nothing.
 - `[repos.<name>] split_lines` (repos.md section 2; t-955): default 800, at least 1 (0 fails the load). A questions job estimating more lines ends with a split, and a branch over twice it parks `too_big` at PR open.
-- `[repos.<name>] overlap_wait_minutes` (default 240; repos.md section 2; t-948): how long a conflict waits for an overlapping ticket ahead before it is repaired anyway, recorded as `merge.overlap_done` `timeout`.
+- `[repos.<name>] overlap_wait_minutes` (default 240; repos.md section 2; t-948): how long a conflict waits for an overlapping ticket ahead before it is repaired anyway, recorded as `merge.overlap_done` `timeout`; a stale failure after the waiting ticket's reviews may end the wait sooner as `failed`. Values under 60 minutes still time out first.
 - `[repos.<name>] ci_verdict` (ci-throughput.md section 1, Settings): unset (the checks decide, as before), `"known_failing"` or `"strict"`; changes with `yard config reload`. `[repos.<name>] ci_test_jobs = [{ job = "<job name>", artifact = "<suite>-junit-<os>", parts = ["<part name>"] }]` names each test job, its artifact holding `junit.xml` and `binaries.json`, and its optional parts (default empty); the list itself defaults to none. Part names must be unique and cannot also be test job names. A failed part is judged by its failed test job's report in the same run, retaining the test job's identity; otherwise unsuccessful parts remain failures (ci-throughput.md section 1, Prerequisites).
 - `[repos.<name>] quiet_close = { days = <n>, base_runs = <m> }` (move.md section 4a): `days` required, `base_runs` default 0; absent, no ticket closes `quiet`.
 - `[repos."<owner>/<name>"]` takes `pr_title` (default `"{title}"`) and `commit_message` (default: the PR's title), templates over `{id}`, `{title}` and `{issue}` (the bare issue number) for the PR's title and the squash commit's subject before ` (#N)` (`docs/design/repos.md`, section 2). An unknown placeholder fails config load. The text is made one line, trimmed and cut at 80 characters. A template naming `{issue}` on a ticket with no linked issue parks `no_issue` at the step that fills it. Each is read from the config in force at the PR step and the merge, so `yard config reload` changes it.
@@ -733,7 +778,7 @@ A Direct thread is an ordinary topic with no work, and `direct_splits` (`root`, 
 
 ## Rules
 
-`yard job end` reads its form once, including from stdin, and asks yardd again in two cases, with a line on stderr per retry. When yardd is unreachable: after 1 second, doubling the pause, for at most 60 seconds in all. When yardd answers `deploying` (docs/design/worker.md, section 9a): after 1 second, doubling to at most 10 seconds, for as long as that is the answer; the 60 seconds start again after each such answer, since yardd may restart in between. yardd gives `yard job end` that answer until the deploy is kept (t-2413). Every other command prints a `deploying` refusal and exits 30. Other errors are returned at once; when the limit runs out the last unreachable error is returned. An identical repeat for the same job, outcome and JSON form returns the recorded handoff without another write; a different outcome or form is refused.
+`yard job end` reads its form once, including from stdin, and asks yardd again in two cases, with a line on stderr per retry. When yardd is unreachable: after 1 second, doubling the pause, for at most 60 seconds in all. When yardd answers `deploying` (docs/design/worker.md, section 9a): after 1 second, doubling to at most 10 seconds, for as long as that is the answer; the 60 seconds start again after each such answer, since yardd may restart in between. yardd gives `yard job end` that answer until the deploy is kept (t-2413). Other errors are returned at once; when the limit runs out the last unreachable error is returned. An identical repeat for the same job, outcome and JSON form returns the recorded handoff without another write; a different outcome or form is refused. `yard slot run` also retries `deploying` at take and claim within its normal wait cap, naming the deploy on exit 75 if the cap runs out (t-3050; worker.md section 9a). Other commands print a `deploying` refusal and exit 30.
 
 1. Single writer. Only `src/store/` contains SQL or opens the database, and one process writes it. The `yard` command asks `yardd` over its socket; it opens the file itself only with `--direct`, for tests and recovery, and `yardd` holds an exclusive `flock` on `<store>.lock` for its lifetime (named after the file the configured path resolves to, its directory canonicalized and a symlinked file followed to its target, so two names for one file take one lock; a symlink whose target's directory does not exist is refused), so `Store::open_configured` in any other process, `--direct` among them, refuses while it runs and names its pid; that process holds a shared `flock` on the same file while its store is open, so `yardd` refuses to start beside it. `yard doctor` reads the store with `Store::open_read_only`, which writes nothing. A `--direct` run's jobs cannot run `yard job end`, and `yard --direct job end` is refused, so a review (behaviour and merge reviews too), verify or diagnose, whose result comes only through it, cannot end there: `yard --direct run` says at its start which of these it will not run, and on reaching one starts no job, writes no park or failure, prints `t-N is at <step>, which needs yardd: start yardd and it goes on from here` and exits non-zero, leaving the ticket at that step for `yardd`. The question pass is the exception: there its missing result reads as no questions, with a warning.
 2. No derived ids. A ticket id is never worked out from a GitHub issue or PR number, nor the reverse. Keep `TicketId`, `IssueNumber` and `PrNumber` as separate types and never convert between them.

@@ -4,7 +4,7 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::super::{EventRow, PostKind, Store, StoreError, Subject, SubjectKind};
-use crate::types::TicketId;
+use crate::values::ids::TicketId;
 
 #[cfg(test)]
 mod tests;

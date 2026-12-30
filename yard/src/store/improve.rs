@@ -1,6 +1,6 @@
 //! The self-improvement run's records (`docs/design/roles.md`, section 4;
 //! ticket R8): the `refusals` table, when a role's run is due, its period,
-//! and each input's entries, rendered whole. [`crate::improve`] fits them
+//! and each input's entries, rendered whole. The improvement engine fits them
 //! to their budgets.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::{OptionalExtension, params};
 
 use super::{Post, Store, StoreError, Subject, SubjectKind};
-use crate::brief::{cut, plain, when};
-use crate::types::Timestamp;
+use crate::values::ids::Timestamp;
+use crate::values::text::{cut, plain, when};
 
 /// The label a ticket an `improve` activation filed carries.
 pub(crate) const IMPROVE_LABEL: &str = "improve";
@@ -781,7 +781,12 @@ impl Store {
         });
         let mut entries: Vec<String> = live
             .iter()
-            .map(|decision| format!("{}\n", one_line(&crate::brief::repo_entry(decision))))
+            .map(|decision| {
+                format!(
+                    "{}\n",
+                    one_line(&crate::store::render::repo_entry(decision))
+                )
+            })
             .collect();
         // Both kinds of `ticket` decision: decision posts, and the rows an
         // answer, a settle or an unpark's ruling wrote.
@@ -899,7 +904,7 @@ impl Store {
                 format!(
                     "- {} {} [{}] evidence {}, created {}, last applied {applied}, left out {out}: {}\n",
                     lesson.name(),
-                    crate::cli::word(&lesson.kind).unwrap_or_default(),
+                    crate::values::text::word(&lesson.kind).unwrap_or_default(),
                     lesson.scopes.join(", "),
                     lesson.evidence,
                     when(lesson.created_at),
