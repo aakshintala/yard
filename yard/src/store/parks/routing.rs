@@ -96,7 +96,7 @@ impl Default for ParkRouting {
             alerts: crate::config::Alerts::default(),
             questions: crate::config::Questions::default(),
             ratifiers: BTreeMap::new(),
-            workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
+            workflow_diff_max_lines: crate::values::constants::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
             unbudgeted: Vec::new(),
             budgeted: Vec::new(),
             starting: Vec::new(),

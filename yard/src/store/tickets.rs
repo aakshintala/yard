@@ -13,10 +13,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{EventRow, OWNER, Store, StoreError, parsed, text};
-use crate::config::Limits;
 use crate::ticket_state::pipeline::Pipeline;
 use crate::ticket_state::position::Shape;
 use crate::types::{IssueNumber, Priority, TicketId, Tier, Timestamp};
+use crate::values::limits::Limits;
 
 mod close;
 mod external;

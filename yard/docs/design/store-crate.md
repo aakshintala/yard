@@ -111,6 +111,19 @@ back into yard. Every `crate::` reference under `yard/values/src/`, tests
 included, stays within the values leaf. Relative imports and Cargo dependencies
 were inspected too. Standalone validation copies only this crate outside the
 workspace and runs its tests without yard or its build script.
+The passive configuration-input slice (t-3032) lowers `Quota` (including
+provider policy, defaults and pure pattern validation) and `EnvironmentHint`
+into `yard-values`. Config retains the same type re-exports and parsing
+checks. Store now names the lower quota/hint, RepoOf, bare-token authority,
+Limits and shared split/workflow defaults directly. SQL freshness/floor checks,
+selector resolution and transactional permissions stay in store. Configured
+opening, effective-settings caching and routing assembly remain for later slices.
+The repeated inventory on fetched main `b4aa7aa28` finds 377 named upward
+references and 1,522 `crate::` references in store; this slice finds 363 and
+1,521. The new leaf modules import only serde, collections and regex; there
+is no reverse dependency on config or store. Existing config and store tests
+remain in their owners, unchanged apart from one hint type path.
+
 No store crate split has yet been built or measured. [compile-memory.md](compile-memory.md)
 retains the supplied Linux baseline and explicitly marks the unbuilt comparison. This design
 supersedes only the single-store preparation step of that study, not the
