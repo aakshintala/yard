@@ -70,5 +70,20 @@ class LiteralMainCheck(unittest.TestCase):
             self.assertIn("yard/values/src/values/git.rs:1: let branch", result.stdout)
 
 
+    def test_a_missing_scanned_folder_is_an_error(self):
+        for missing in ("yard/src", "yard/values/src"):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                for folder in ("yard/src", "yard/values/src"):
+                    if folder != missing:
+                        (root / folder).mkdir(parents=True)
+                result = subprocess.run(
+                    ["python3", "-B", str(SCRIPTS / "literal-main.py")],
+                    cwd=root, text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"no source directory: {missing}", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
