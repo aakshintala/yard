@@ -70,7 +70,7 @@ fn day_line(at: i64) -> String {
     format!("{} {date} {}", DAYS[day(at).rem_euclid(7) as usize], t.year)
 }
 
-/// The first part of a long body: up to [`LONG`] bytes, cut at a line end.
+/// The first part of a long body: up to [`LONG`] bytes, cut at a line end or a link's end.
 pub(super) fn cut(body: &str) -> Option<&str> {
     cut_at(body, LONG)
 }
@@ -270,8 +270,14 @@ fn post(t: &Thread, p: &Post, first: bool, k: &Kit, phone: bool) -> El {
     let row = post_actions::wrap(at, label, row, k);
     if t.comment.is_some() {
         let (id, post) = (t.id, p.id);
-        row.on_visible(move |st: &mut State, shown: bool, _: &mut Tx| { if shown { comments::visible(st, id, post); } })
-    } else { row }
+        row.on_visible(move |st: &mut State, shown: bool, _: &mut Tx| {
+            if shown {
+                comments::visible(st, id, post);
+            }
+        })
+    } else {
+        row
+    }
 }
 
 /// Post `p` of thread `t`, for its actions.
@@ -672,19 +678,21 @@ pub(crate) fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         Read::Ready(thread) => Some(&**thread),
         _ => None,
     };
-    conversation::Conversation::thread(t, k, device).mount(col()
-        .key("thread")
-        .w_full()
-        .h_full()
-        // Escape closes the thread as its bar's Close does. A menu, a list or an edit that is
-        // open takes Escape first (console-api.md, The thread beside its channel, Closing).
-        .on_escape(|st: &mut State, _: &mut Tx| crate::ui::places::close_thread(st))
-        .child(bar::bar(
-            t,
-            ready,
-            back,
-            device.pane[0] >= crate::ui::WIDE,
-            k,
-            device,
-        )))
+    conversation::Conversation::thread(t, k, device).mount(
+        col()
+            .key("thread")
+            .w_full()
+            .h_full()
+            // Escape closes the thread as its bar's Close does. A menu, a list or an edit that is
+            // open takes Escape first (console-api.md, The thread beside its channel, Closing).
+            .on_escape(|st: &mut State, _: &mut Tx| crate::ui::places::close_thread(st))
+            .child(bar::bar(
+                t,
+                ready,
+                back,
+                device.pane[0] >= crate::ui::WIDE,
+                k,
+                device,
+            )),
+    )
 }

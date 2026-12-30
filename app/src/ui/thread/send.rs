@@ -152,7 +152,11 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
         let unsure = Unsure {
             draft: draft.clone(),
             words: words.clone(),
-            picks: if comment.is_some() { picks.clone() } else { Default::default() },
+            picks: if comment.is_some() {
+                picks.clone()
+            } else {
+                Default::default()
+            },
             files: Vec::new(),
             attached: files.len(),
             at: now,
@@ -199,7 +203,16 @@ fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
             )),
             (None, None) if comment.is_some() => {
                 let c = comment.as_ref().unwrap();
-                Some(crate::client::ticket::comment_body(fetch, &origin, &c.ticket, &sent, picks.model.as_deref(), picks.effort.as_deref(), &up.all(), &tags))
+                Some(crate::client::ticket::comment_body(
+                    fetch,
+                    &origin,
+                    &c.ticket,
+                    &sent,
+                    picks.model.as_deref(),
+                    picks.effort.as_deref(),
+                    &up.all(),
+                    &tags,
+                ))
             }
             (None, None) => Some(client::reply(
                 fetch,

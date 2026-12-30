@@ -309,6 +309,26 @@ fn a_comment_by_a_sighting_login_ends_the_sighting_hold() {
 }
 
 #[test]
+fn a_github_actions_sighting_needs_its_login_configured() {
+    for configured in [false, true] {
+        let (store, _clock) = store();
+        let github = FakeCodeHost::new();
+        let mut config = config();
+        config.repos.get_mut(REPO).unwrap().sighting_logins = if configured {
+            vec!["github-actions[bot]".to_string()]
+        } else {
+            vec![]
+        };
+        github.add_issue(issue(1, "member", &["yard"]));
+        let id = poll(&store, &config, &github, REPO, &same).unwrap().made[0];
+        store.hold(id, &Hold::Sighting).unwrap();
+        github.add_comment(IssueNumber(1), comment(1, "github-actions[bot]", "The test `x` passed after a retry on ubuntu-24.04: https://github.com/example/widgets/actions/runs/123"));
+        poll(&store, &config, &github, REPO, &same).unwrap();
+        assert_eq!(store.holds(id).unwrap().is_empty(), configured);
+    }
+}
+
+#[test]
 fn a_carried_label_changed_on_github_is_put_back_and_others_stay() {
     let (store, _clock) = store();
     let github = FakeCodeHost::new();

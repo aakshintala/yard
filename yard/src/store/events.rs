@@ -551,6 +551,37 @@ impl Store {
             .collect()
     }
 
+    /// Owner ticket edits since `since`, selected by the partial Activity index.
+    pub(crate) fn owner_ticket_edits_since(
+        &self,
+        since: Timestamp,
+    ) -> Result<Vec<EventRow>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT seq, ticket_id, payload, at FROM events INDEXED BY owner_ticket_edits_at WHERE name = 'ticket.edited' AND json_extract(payload, '$.by') = 'owner' AND at >= ?1 ORDER BY seq",
+        )?;
+        let rows = statement
+            .query_map([since.0], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    TicketId(row.get(1)?),
+                    row.get::<_, String>(2)?,
+                    Timestamp(row.get(3)?),
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|(seq, ticket, payload, at)| {
+                Ok(EventRow {
+                    seq,
+                    ticket,
+                    name: "ticket.edited".into(),
+                    payload: serde_json::from_str(&payload)?,
+                    at,
+                })
+            })
+            .collect()
+    }
+
     /// The pass currently running for the ticket.
     pub fn latest_pass(&self, ticket: TicketId) -> Result<RunId, StoreError> {
         Ok(RunId(self.conn.query_row(

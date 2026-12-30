@@ -694,8 +694,6 @@ fn every_row_of_the_table_for_every_column() {
     row(&["work", "list"], &facts, "yyyyyyyy-");
     let open = ["work", "open", "--name", "N", "--slug", "n", "--scope", "S"];
     row(&open, &facts, "yyyyy----");
-    let kept = [&open[..], &["--keeper", "flywheel"]].concat();
-    row(&kept, &facts, "yyyyy----");
     let edit = ["work", "edit", "n", "--name", "M"];
     row(&edit, &facts, "yyyyy----");
     assert!(always_applied(&command(&edit)));
@@ -704,7 +702,7 @@ fn every_row_of_the_table_for_every_column() {
         let actor = Actor::Identity(name.to_string());
         let refusal = authorize(&actor, &command(&edit), &facts, config()).unwrap_err();
         assert!(
-            refusal.0.contains("a role that opened or keeps it"),
+            refusal.0.contains("a role that opened it"),
             "{name}: {}",
             refusal.0
         );
@@ -1291,20 +1289,19 @@ fn a_lane_is_refused_an_upload() {
     );
 }
 
-/// Descriptions D3, D-88-1: every role and admin edits any open ticket,
-/// whoever filed it; a lane, a worker and the console owner do not.
+/// A role, admin or console owner edits; lanes and workers cannot.
 #[test]
 fn a_role_or_admin_edits_a_ticket_and_a_lane_does_not() {
     let facts = holding();
     row(
         &["ticket", "edit", "t-1", "--at", "1", "--title", "T"],
         &facts,
-        "-yyyy----",
+        "yyyyy----",
     );
     row(
         &["ticket", "edit", "t-1", "--at", "1", "--body-file", "-"],
         &facts,
-        "-yyyy----",
+        "yyyyy----",
     );
 }
 

@@ -29,7 +29,9 @@ impl TargetAccount {
     pub(crate) fn call(&self, message: &crate::worker::protocol::Message) -> Result<(), String> {
         use crate::worker::protocol::Message;
         let key = match message {
-            Message::RoleLaunch { key, .. }
+            Message::OpenRoleRelay { route, .. } => Some(&route.key),
+            Message::RoleInventory { key, .. }
+            | Message::RoleLaunch { key, .. }
             | Message::Find { key, .. }
             | Message::Result { key, .. }
             | Message::Tokens { key, .. }

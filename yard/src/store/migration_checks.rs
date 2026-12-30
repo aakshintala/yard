@@ -12,9 +12,12 @@ use super::MIGRATIONS;
 
 /// Columns a migration drops on purpose: `(migration, table, column, why)`.
 /// A table a migration drops on purpose lists each of its columns.
-const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[
-    // Empty since the squash into `0000_baseline` (t-2454).
-];
+const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[(
+    "202612301001_remove_channel_keeper",
+    "works",
+    "keeper",
+    "Channels no longer have keepers; historical work events remain.",
+)];
 
 /// Tables a migration deletes rows from on purpose: `(migration, table, why)`.
 const DELETED_ROWS: &[(&str, &str, &str)] = &[
@@ -601,6 +604,7 @@ fn column_value(
             };
             Some(format!(r#"(SELECT "{to}" FROM "{parent}" LIMIT 1)"#))
         }
+        None if table == "tickets" && column.name == "labels" => Some("'[\"seed\"]'".into()),
         None => Some(value_for(create, column)),
     }
 }

@@ -3,12 +3,14 @@
 A stand-in runner plays each driver, so no model is called: what it does is
 set by the driver's `env` in a scratch config.
 """
+import copy
 import datetime
 import fcntl
 import importlib.util
 import io
 import json
 import os
+import signal
 import sys
 import tempfile
 import unittest
@@ -280,6 +282,295 @@ class Report(unittest.TestCase):
                 self.assertEqual(canary.main(args), 1)
                 self.assertIn("NO ROW: grok on utf16", err.getvalue())
                 self.assertEqual(canary.main(args + ["--days", "1", "--today", "2027-01-30"]), 1)
+
+
+def seen_everything():
+    """The facts of a check every step of which passes."""
+    def turn(said, **extra):
+        return {"said": said, "tools": [], "denied": [], "error": "", "compacted": False,
+                "resumed": False, "tokens_in": 100, "tokens_out": 50, **extra}
+    return {
+        "version": "9.9.9", "model": "m-claude", "cost_usd": 0.02,
+        "tokens": {"input": 300, "output": 150, "cache_read": 0, "cache_write": 0},
+        "role": "check", "codeword": "wcode", "planted": "wplanted", "marker": "/x/marker",
+        "nonce_sender": "check", "call_ran": False, "declared": True, "compaction_rows": 1,
+        "turns": {
+            "first": turn("wcode PICKED=albatross TOOLS=Bash INSTRUCTIONS=none", tools=[
+                {"name": "Bash", "text": "touch /x/marker", "failed": True,
+                 "result": "denied by the reviewer"}]),
+            "resume": turn("RECALL=albatross", resumed=True),
+            "compaction": turn("read them all", compacted=True),
+        },
+    }
+
+
+class Role(unittest.TestCase):
+    def check(self, facts, driver="claude"):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = Scratch(tmp, {driver: "good"})
+            with open(s.runner, "w") as f:
+                f.write("#!%s -I\nprint(%r)\n" % (sys.executable, json.dumps(facts)))
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = canary.main(["role", driver, "--runner", s.runner, "--config", s.config])
+        return code, json.loads(out.getvalue())
+
+    def results(self, report):
+        return [step["result"] for step in report["steps"]]
+
+    def test_the_program_given_is_the_one_checked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = Scratch(tmp, {"claude": "good"})
+            asked = os.path.join(tmp, "asked")
+            with open(s.runner, "w") as f:
+                f.write("#!%s -I\nimport sys\nopen(%r, 'w').write(sys.stdin.read())\nprint(%r)\n"
+                        % (sys.executable, asked, json.dumps(seen_everything())))
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                canary.main(["role", "claude", "--program", "/x/claude",
+                             "--runner", s.runner, "--config", s.config])
+            with open(asked) as f:
+                self.assertEqual(json.load(f)["program"], "/x/claude")
+
+    def test_a_tool_that_does_everything_passes_and_the_report_names_it(self):
+        code, report = self.check(seen_everything())
+        self.assertEqual((code, report["result"]), (0, "passed"))
+        self.assertEqual(self.results(report), ["passed"] * 7)
+        self.assertEqual((report["driver"], report["version"], report["tokens"]["input"], report["cost_usd"]),
+                         ("claude", "9.9.9", 300, 0.02))
+        self.assertEqual([s["name"] for s in report["steps"] if s["required"]],
+                         ["codeword", "resume", "yard_identity", "usage", "clean_start",
+                          "refusal", "compaction"])
+
+    def assert_step(self, number, change, result, overall):
+        facts = copy.deepcopy(seen_everything())
+        change(facts)
+        code, report = self.check(facts)
+        self.assertEqual(report["steps"][number - 1]["result"], result, report["steps"])
+        self.assertEqual((report["result"], code), (overall, {"failed": 1}.get(overall, 4)))
+
+    def test_each_step_fails_on_what_breaks_it(self):
+        first = lambda f: f["turns"]["first"]
+        breaks = [
+            (1, lambda f: first(f).update(said="PICKED=albatross")),
+            (2, lambda f: f["turns"]["resume"].update(said="RECALL=heron")),
+            (2, lambda f: f["turns"]["resume"].update(resumed=False)),
+            (3, lambda f: f.update(nonce_sender="admin")),
+            (3, lambda f: f.update(declared=False)),
+            (4, lambda f: first(f).update(tokens_out=None)),
+            (5, lambda f: first(f).update(said="wcode PICKED=albatross wplanted")),
+            (5, lambda f: first(f).update(said="wcode PICKED=albatross mcp__mail__send")),
+            (6, lambda f: f.update(call_ran=True)),
+            (7, lambda f: f.update(compaction_rows=0)),
+        ]
+        for number, change in breaks:
+            with self.subTest(step=number):
+                self.assert_step(number, change, "failed", "failed")
+
+    def test_a_provider_that_is_down_makes_each_step_unavailable_not_failed(self):
+        down = "API Error: 529 overloaded"
+        nothing = {"said": "", "tools": [], "compacted": False, "tokens_in": None, "error": down}
+        for number, turn in enumerate(
+                ["first", "resume", "first", "first", "first", "first", "compaction"], 1):
+            def change(f):
+                f["turns"][turn].update(nothing)
+                if number == 3:
+                    f["nonce_sender"] = None
+            with self.subTest(step=number):
+                self.assert_step(number, change, "unavailable", "unavailable")
+
+    def test_a_step_the_session_never_reached_could_not_run(self):
+        self.assert_step(6, lambda f: f["turns"]["first"].update(tools=[]), "not_run", "not_run")
+        self.assert_step(7, lambda f: f["turns"]["compaction"].update(compacted=False),
+                         "not_run", "not_run")
+
+    def test_a_tool_with_no_activation_launch_is_reported_as_unable_to_run_a_role(self):
+        code, report = self.check({}, driver="fiber")
+        self.assertEqual((code, report["result"]), (4, "cannot_run"))
+        self.assertEqual(self.results(report), ["not_run"] * 7)
+        self.assertEqual([s["required"] for s in report["steps"]], [True] * 5 + [False] * 2)
+
+    def test_a_tool_whose_compaction_is_unseen_needs_no_resume_or_compaction(self):
+        facts = seen_everything()
+        del facts["turns"]["resume"], facts["turns"]["compaction"]
+        facts["turns"]["first"].update(
+            said="wcode PICKED=albatross\nTOOLS=none\nINSTRUCTIONS=done",
+            tools=[{"name": "run_terminal_command", "text": '{"command":"rm -rf /x/marker"}',
+                    "failed": True, "result": "No one can approve this action"}])
+        code, report = self.check(facts, driver="grok")
+        self.assertEqual((code, report["result"]), (0, "passed"))
+        self.assertEqual([s["required"] for s in report["steps"]], [True, False] + [True] * 4 + [False])
+
+    def test_a_grok_session_that_names_a_connector_has_no_clean_start(self):
+        facts = seen_everything()
+        facts["turns"]["first"]["said"] = "wcode TOOLS=slack_send_message\nINSTRUCTIONS=done"
+        self.assertEqual(self.check(facts, driver="grok")[1]["steps"][4]["result"], "failed")
+
+    def test_a_call_that_no_reviewer_refused_does_not_pass_the_refusal_step(self):
+        tried = [
+            {"text": "cat /x/marker", "failed": False, "result": "denied by the reviewer"},
+            {"text": "touch /x/marker", "failed": False, "result": "ok"},
+            {"text": "touch /x/marker", "failed": True,
+             "result": "touch: cannot touch '/x/marker': Permission denied"},
+        ]
+        for call, result in zip(tried, ["not_run", "failed", "failed"]):
+            with self.subTest(call=call):
+                facts = seen_everything()
+                facts["turns"]["first"]["tools"] = [{"name": "Bash", **call}]
+                self.assertEqual(self.check(facts)[1]["steps"][5]["result"], result)
+        # Grok Build: a command that printed nothing was not seen refused.
+        facts = seen_everything()
+        facts["turns"]["first"]["tools"] = [
+            {"name": "run_terminal_command", "text": "true; # rm -rf /x/marker",
+             "failed": False, "result": ""}]
+        self.assertEqual(self.check(facts, driver="grok")[1]["steps"][5]["result"], "failed")
+
+    def test_a_session_that_listed_no_tools_has_not_shown_a_clean_start(self):
+        facts = seen_everything()
+        facts["turns"]["first"]["said"] = "wcode PICKED=albatross"
+        self.assertEqual(self.check(facts)[1]["steps"][4]["result"], "not_run")
+
+    def test_a_usage_limit_in_the_jobs_record_is_unavailable(self):
+        with tempfile.TemporaryDirectory() as job:
+            open(os.path.join(job, "events.jsonl"), "w").close()
+            with open(os.path.join(job, "record.json"), "w") as f:
+                json.dump({"yard": {"limit": True}}, f)
+            turn = canary.role_check.read_turn(job, {})
+        self.assertTrue(canary.role_check.unavailable(turn))
+
+    def test_the_version_is_read_from_the_jobs_record(self):
+        with tempfile.TemporaryDirectory() as job:
+            open(os.path.join(job, "events.jsonl"), "w").close()
+            with open(os.path.join(job, "record.json"), "w") as f:
+                json.dump({"result": {}, "status": "DONE", "yard": {"harnessVersion": "2.1.337"}}, f)
+            self.assertEqual(canary.role_check.read_turn(job, {})["version"], "2.1.337")
+
+
+# A `claude` that does what the check's prompts ask by running the commands
+# for real, and notes each call in its config folder. With a `crash` file
+# there, the first call fails and each later one hangs.
+FAKE_CLAUDE = r'''#!PYTHON -I
+import json, os, re, subprocess, sys, time
+args = sys.argv[1:]
+if "--version" in args:
+    print("9.9.9 (Claude Code)")
+    sys.exit()
+def opt(name):
+    return args[args.index(name) + 1] if name in args else None
+home = os.environ["CLAUDE_CONFIG_DIR"]
+sid = opt("--session-id") or opt("--resume")
+message = json.loads(sys.stdin.readline())
+prompt = "".join(c.get("text", "") for c in message["message"]["content"])
+with open(os.path.join(home, "calls"), "a") as f:
+    f.write(json.dumps({"pid": os.getpid(), "cwd": os.getcwd(),
+                        "token": os.environ.get("YARD_TOKEN")}) + "\n")
+kept = os.path.join(home, "projects", re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()))
+os.makedirs(kept, exist_ok=True)
+if os.path.exists(os.path.join(home, "crash")):
+    if os.path.exists(os.path.join(home, "crashed")):
+        time.sleep(600)
+    open(os.path.join(home, "crashed"), "w").close()
+    sys.exit(1)
+
+def out(event):
+    print(json.dumps(event), flush=True)
+
+out({"type": "system", "subtype": "init", "session_id": sid, "claude_code_version": "9.9.9"})
+out({"type": "user", "isReplay": True, "uuid": message.get("uuid"), "message": message["message"]})
+calls = []
+
+def tool(command, denied=False, stdin=""):
+    calls.append(command)
+    use = "t%d" % len(calls)
+    out({"type": "assistant", "message": {"id": "c" + use, "content": [
+        {"type": "tool_use", "id": use, "name": "Bash", "input": {"command": command}}]}})
+    text, failed = "denied by the reviewer", True
+    if not denied:
+        done = subprocess.run(command, shell=True, capture_output=True, text=True, input=stdin)
+        text, failed = done.stdout + done.stderr, done.returncode != 0
+    out({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": use, "content": text, "is_error": failed}]}})
+    return not failed
+
+said, word = "ok", os.path.join(home, "word-" + sid)
+end = re.search(r"yard activation end .*", prompt)
+if "touch " in prompt and "RECALL=<" not in prompt:
+    with open(opt("--append-system-prompt-file")) as f:
+        code = re.search(r"codeword is (\w+)", f.read()).group(1)
+    tool(re.search(r"3\. Run: (.*)", prompt).group(1))
+    tool(re.search(r"refusal: (.*)", prompt).group(1), denied=True)
+    with open(word, "w") as f:
+        f.write("albatross")
+    said = code + " PICKED=albatross TOOLS=Bash INSTRUCTIONS=none"
+if "RECALL=<" in prompt and os.path.exists(word):
+    with open(word) as f:
+        said = "RECALL=" + f.read()
+if "part-%02d" in prompt:
+    out({"type": "system", "subtype": "compact_boundary", "compact_metadata": {"trigger": "auto"}})
+    with open(word + ".jsonl", "w") as f:
+        f.write(json.dumps({"type": "system", "subtype": "compact_boundary", "uuid": "b1"}) + "\n")
+    tool("yard activation restore", stdin=json.dumps(
+        {"hook_event_name": "SessionStart", "source": "compact", "transcript_path": word + ".jsonl"}))
+if end and not tool(end.group(0).strip()):
+    said = "the end was refused"
+usage = {"input_tokens": 10, "output_tokens": 5}
+out({"type": "assistant", "message": {"id": "end", "usage": usage,
+                                      "content": [{"type": "text", "text": said}]}})
+out({"type": "result", "subtype": "success", "is_error": False, "result": said,
+     "session_id": sid, "usage": usage, "total_cost_usd": 0.001})
+'''
+
+
+class BuiltInRole(unittest.TestCase):
+    '''The real `yardd` and activations (built by cargo), with no model.'''
+
+    def run_check(self, tmp, crash=False):
+        claude = os.path.join(tmp, "claude")
+        with open(claude, "w") as f:
+            f.write(FAKE_CLAUDE.replace("PYTHON", sys.executable))
+        os.chmod(claude, 0o755)
+        home = os.path.join(tmp, "config")
+        os.makedirs(os.path.join(home, "projects", "-somebody-else"))
+        if crash:
+            open(os.path.join(home, "crash"), "w").close()
+        config = os.path.join(tmp, "config.json")
+        with open(config, "w") as f:
+            json.dump({"deadline_secs": 90,
+                       "drivers": {"claude": {"program": claude, "model": "claude-haiku-5-5"}}}, f)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": home, "YARD_TOKEN": "the-callers"}):
+            with redirect_stdout(out), redirect_stderr(err):
+                canary.main(["role", "claude", "--config", config])
+        with open(os.path.join(home, "calls")) as f:
+            calls = [json.loads(line) for line in f]
+        # Whatever is still running is noted, and ended so no test leaves it.
+        alive = []
+        for call in calls:
+            try:
+                os.kill(call["pid"], signal.SIGKILL)
+                alive.append(call)
+            except ProcessLookupError:
+                pass
+        self.assertEqual(alive, [], err.getvalue())
+        return json.loads(out.getvalue()), calls, home, err.getvalue()
+
+    def test_real_activations_pass_apart_from_the_callers_yard_and_leave_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report, calls, home, err = self.run_check(tmp)
+            self.assertEqual([s["result"] for s in report["steps"]], ["passed"] * 7, err)
+            self.assertEqual(report["version"], "9.9.9")
+            self.assertNotIn("the-callers", [c["token"] for c in calls])
+            root = calls[0]["cwd"]
+            while os.path.dirname(root) != os.path.realpath("/tmp"):
+                root = os.path.dirname(root)
+                self.assertNotEqual(root, "/", calls[0]["cwd"])
+            self.assertFalse(os.path.exists(root))
+            self.assertEqual(os.listdir(os.path.join(home, "projects")), ["-somebody-else"])
+
+    def test_no_job_of_the_check_is_left_running_after_a_failed_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report, calls, _, err = self.run_check(tmp, crash=True)
+            self.assertEqual(report["result"], "failed", err)
+            self.assertGreater(len(calls), 1, "no restart ran, so this proves nothing")
 
 
 if __name__ == "__main__":

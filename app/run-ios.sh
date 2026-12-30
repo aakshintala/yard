@@ -3,6 +3,8 @@
 # runs it on a simulator: UDID=<id> if given, else the iPhone named $SIM_NAME (default "iPhone 17",
 # the one simulator the Mac keeps), else a booted iPhone, else the first available one.
 # NO_GUI=1 leaves the Simulator window closed.
+# PROFILE=release makes an optimised build; PAGE_VIEWER=1 enables the inspection-only viewer.
+# Arguments go to the simulator app.
 set -euo pipefail
 cd "$(dirname "$0")"
 TARGET=aarch64-apple-ios-sim
@@ -23,14 +25,18 @@ if [ -z "$UDID" ]; then
   exit 1
 fi
 export IPHONEOS_DEPLOYMENT_TARGET=15.0
-cargo build --target "$TARGET"
+PROFILE=${PROFILE:-debug}
+args=(--target "$TARGET")
+if [ "$PROFILE" = release ]; then args+=(--release); fi
+if [ "${PAGE_VIEWER:-0}" = 1 ]; then args+=(--features page-viewer); fi
+cargo build "${args[@]}"
 # The commit About shows, as install.py writes it.
 COMMIT=$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
 [ -z "$(git status --porcelain -- . 2>/dev/null)" ] || COMMIT="$COMMIT with changes"
 APP=target/ios/Yard.app
 rm -rf "$APP"
 mkdir -p "$APP"
-cp "target/$TARGET/debug/yard-app" "$APP/yard-app"
+cp "${CARGO_TARGET_DIR:-target}/$TARGET/$PROFILE/yard-app" "$APP/yard-app"
 cat > "$APP/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -63,5 +69,5 @@ xcrun simctl bootstatus "$UDID" -b >/dev/null
 [ "${NO_GUI:-0}" = 1 ] || open -a Simulator --args -CurrentDeviceUDID "$UDID" || true
 xcrun simctl install "$UDID" "$APP"
 xcrun simctl terminate "$UDID" dev.yard.app >/dev/null 2>&1 || true
-xcrun simctl launch "$UDID" dev.yard.app
+xcrun simctl launch "$UDID" dev.yard.app "$@"
 echo "Running on simulator $UDID"

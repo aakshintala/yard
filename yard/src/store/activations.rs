@@ -29,6 +29,8 @@ pub use end::{DECLARED_WHY_MAX, Declare, Declared, EndReason, Ended, Exit};
 mod wake;
 pub use wake::{Activating, WAKE_ON_FORMS, WakeOn};
 #[cfg(test)]
+mod reply_tests;
+#[cfg(test)]
 mod tests;
 
 /// The start of every token-cap card's key.
@@ -121,6 +123,10 @@ pub struct Activation {
     pub(crate) prompt_cache: Option<String>,
     /// This run's wake reason; older runs have none.
     pub(crate) wake_reason: Option<String>,
+    /// Why it is queued and may not start yet, when its tool holds it
+    /// (harness.md, "When a tool updates").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) held: Option<String>,
     pub(crate) tokens_out: Option<i64>,
     pub(crate) wall_ms: Option<i64>,
     pub(crate) cost_usd: Option<f64>,
@@ -143,13 +149,13 @@ pub struct Activation {
     /// The end it declared with `yard activation end`, the last one when
     /// it declared more than once (section 3; D-1156-1).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) declared: Option<Declared>,
+    pub(crate) declared: Option<Box<Declared>>,
     /// `yard activation end --waiting-on <ticket>`: the ticket its park
     /// waits on, and why. A clean exit ends it `waiting` while the park is
     /// parked, and that ticket's merge or close wakes the role on the park
     /// (section 3; D-1174-1).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) wait: Option<super::TicketWait>,
+    pub(crate) wait: Option<Box<super::TicketWait>>,
 }
 
 // A cost is read from JSON, which has no NaN.
@@ -180,7 +186,8 @@ const COLUMNS: &str = "id, role, subject_kind, subject_id, ticket, state, end_re
        WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
      (SELECT COUNT(*) - COUNT(jobs.tokens) FROM jobs \
        WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
-     pass_post, wait_ticket, wait_why, call1_input, call1_cache_read, call1_cache_write, prompt_cache, wake_reason";
+     pass_post, wait_ticket, wait_why, call1_input, call1_cache_read, call1_cache_write, prompt_cache, wake_reason, \
+     CASE WHEN state = 'queued' THEN held END";
 
 fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
     let kind: String = row.get(2)?;
@@ -242,6 +249,7 @@ fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
         call1_cache_write: row.get(50)?,
         prompt_cache: row.get(51)?,
         wake_reason: row.get(52)?,
+        held: row.get(53)?,
         tokens_out: row.get(32)?,
         wall_ms: row.get(33)?,
         cost_usd: row.get(34)?,
@@ -260,23 +268,23 @@ fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
             }
         },
         declared: match row.get::<_, Option<String>>(38)? {
-            Some(_) => Some(Declared {
+            Some(_) => Some(Box::new(Declared {
                 end: parsed(row, 38)?,
                 on: row.get(39)?,
                 why: row.get::<_, Option<String>>(40)?.unwrap_or_default(),
                 at: Timestamp(row.get::<_, Option<i64>>(41)?.unwrap_or_default()),
                 post: row.get(45)?,
-            }),
+            })),
             None => None,
         },
         wait: match (
             row.get::<_, Option<i64>>(46)?,
             row.get::<_, Option<String>>(47)?,
         ) {
-            (Some(ticket), Some(why)) => Some(super::TicketWait {
+            (Some(ticket), Some(why)) => Some(Box::new(super::TicketWait {
                 ticket: TicketId(ticket),
                 why,
-            }),
+            })),
             _ => None,
         },
     })
@@ -512,9 +520,6 @@ impl Store {
         &self,
         host: Option<&str>,
     ) -> Result<Vec<Activation>, StoreError> {
-        if self.activations_held()? {
-            return Ok(Vec::new());
-        }
         let tx = self.transaction()?;
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM activations WHERE state IN ('queued', 'running')
@@ -533,6 +538,11 @@ impl Store {
         let mut beside = std::collections::BTreeMap::<String, u32>::new();
         let mut startable = Vec::new();
         for row in rows {
+            if row.state == ActivationState::Queued
+                && self.activations_held_on(&self.activation_placement(row.id)?.host)?
+            {
+                continue;
+            }
             if row.state == ActivationState::Queued
                 && let Some(host) = host
                 && self.activation_placement(row.id)?.host != host
@@ -915,6 +925,7 @@ impl Store {
                 )?;
             }
         }
+        self.revoke_activation_relay_tokens(id)?;
         let row = self.activation(id)?;
         tx.commit()?;
         Ok(row)

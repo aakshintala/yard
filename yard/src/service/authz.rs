@@ -255,7 +255,7 @@ pub(crate) fn authorize(
             // Any role edits any open ticket, whoever filed it: the event
             // keeps the text it replaced (descriptions.md D3, D-88-1).
             TicketCommand::Edit(crate::cli::EditArgs { .. }) => match who {
-                Admin => Ok(()),
+                Owner | Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("edit a ticket: only a role or admin may"),
             },
@@ -1178,7 +1178,7 @@ pub(crate) fn owner_token_may(command: &Command) -> bool {
 /// What a job's or a worker's token is refused `yard work edit` with, after
 /// its name and "may not" (console-api.md, Channels).
 pub(crate) const CHANNEL_EDITORS: &str =
-    "edit a channel: only the owner, or a role that opened or keeps it, may";
+    "edit a channel: only the owner, or a role that opened it, may";
 
 /// Whether `command` is `yard work edit`.
 pub(crate) fn edits_a_channel(command: &Command) -> bool {

@@ -1825,7 +1825,7 @@ pub(crate) mod tests {
             ("a _b_ c", "a b c", Shape),
             ("a ~~b~~ c", "a b c", Same([1.0, 1.0, 1.03])),
             ("a `b` c", "a b c", Atleast([1.0, 1.3, 1.0])),
-            ("a [b](https://x.io) c", "a b c", Same([1.0, 1.15, 1.04])),
+            ("a [n](https://x.io) c", "a n c", Same([1.0, 1.15, 1.04])),
             ("- a\n- b", "a\n\nb", Atleast([2.5, 0.5, 1.3])),
             ("1. a\n2. b", "a\n\nb", Atleast([3.0, 0.5, 1.5])),
             ("> a", "a", Atleast([2.5, 1.2, 1.1])),

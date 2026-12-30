@@ -148,6 +148,20 @@ impl Store {
     fn hand_up(&self, id: i64, why: &str, corrected: bool) -> Result<(), StoreError> {
         let tx = self.transaction()?;
         let why = self.check_hand_up(id, why)?;
+        self.record_hand_up(id, &why, corrected)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Records a hand-up by run `id` whose `why` [`Store::check_hand_up`]
+    /// has checked: the line, and the run's move. Opens no transaction of
+    /// its own, so a caller's transaction holds it.
+    pub(in crate::store) fn record_hand_up(
+        &self,
+        id: i64,
+        why: &str,
+        corrected: bool,
+    ) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE activations SET hand_up = ?2 WHERE id = ?1",
             params![id, why],
@@ -158,9 +172,7 @@ impl Store {
             true => "corrected",
             false => "asked",
         };
-        self.record_run_move(id, sign)?;
-        tx.commit()?;
-        Ok(())
+        self.record_run_move(id, sign)
     }
 
     /// The reason of a hand-up by run `id`, refused from one that may make
@@ -428,21 +440,27 @@ impl Store {
         // A post still on its way when the session ended was not read in
         // it: it starts the activation again as it would have
         // (`docs/design/harness.md` section 2).
-        if self.activation(id)?.state != ActivationState::Ended {
+        let current = self.activation_placement_current(id)?;
+        if current && self.activation(id)?.state != ActivationState::Ended {
             self.end_pending_sends(id)?;
         }
         let row = self.activation(id)?;
         if row.state == ActivationState::Ended {
             return Err(StoreError::Activation(format!("A-{id} has already ended")));
         }
-        let reason = match exit {
-            Exit::Stopped => EndReason::Stopped,
-            Exit::Timeout => EndReason::Timeout,
-            Exit::Compacted => EndReason::Compacted,
-            Exit::Interrupted => EndReason::Interrupted,
-            Exit::Job { succeeded } => self.end_reason(&row, succeeded)?,
+        let reason = match (current, exit) {
+            (false, _) => EndReason::Stopped,
+            (true, exit) => match exit {
+                Exit::Stopped => EndReason::Stopped,
+                Exit::Timeout => EndReason::Timeout,
+                Exit::Compacted => EndReason::Compacted,
+                Exit::Interrupted => EndReason::Interrupted,
+                Exit::Job { succeeded } => self.end_reason(&row, succeeded)?,
+            },
         };
-        self.activation_host_ended(reason, ended)?;
+        if current {
+            self.activation_host_ended_on(&self.activation_placement(id)?.host, reason, ended)?;
+        }
         let now = self.now();
         let figure = |value: Option<u64>| value.map(|value| value as i64);
         self.conn.execute(
@@ -468,6 +486,14 @@ impl Store {
                 figure(ended.last_context),
             ],
         )?;
+        // Retain late usage/logs as history, but never settle messages, end
+        // the replacement's conversation, retry or publish an old outcome.
+        if !current {
+            self.revoke_activation_tokens(id)?;
+            let row = self.activation(id)?;
+            tx.commit()?;
+            return Ok(row);
+        }
         // A model answers only once it has every message it was started with,
         // so a run that used tokens or ended well took them all. Of any
         // other that did not say, none is known to be read.
@@ -808,6 +834,10 @@ impl Store {
         writes: Option<&[String]>,
     ) -> Result<(), StoreError> {
         let id = row.id;
+        let host = self.activation_placement(id)?.host;
+        if self.activations_held_on(&host)? {
+            return Ok(());
+        }
         let reason = text(&reason)?;
         let doing = self.subject_words(subject, row.ticket)?;
         let work = self.alert_work_of(subject, row.ticket)?;
@@ -873,7 +903,7 @@ impl Store {
             subject: Some(row.role.clone()),
             away: None,
         };
-        let post = self.raise_alert(raise)?;
+        let post = self.raise_alert_on(raise, &host)?;
         // A list too long for the detail goes on in the alert's topic, and
         // in each copy's (D-527-1).
         if let Some(post) = post {

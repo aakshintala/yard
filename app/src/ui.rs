@@ -29,13 +29,42 @@ use crate::flags::Flags;
 use crate::platform::{self, Passkey};
 use crate::profile::{self, Profile};
 
+// Each screen's module is declared here as a plain item, not by the macro below: `cargo fmt`
+// does not follow a module that a macro declares, so its file would escape the format check.
+pub mod act;
+pub mod channel;
+pub mod field;
+pub mod hidden;
+pub mod home;
+pub mod image;
+pub mod new_channel;
+pub mod no_post;
+pub mod notifications;
+pub mod passkey;
+pub mod picture;
+pub mod recent;
+pub mod report;
+pub mod search;
+pub mod section;
+pub mod session;
+pub mod setting;
+pub mod settings;
+pub mod sheet;
+pub mod shelf;
+pub mod stub;
+pub mod system;
+pub mod text_file;
+pub mod thread;
+pub mod ticket;
+pub mod ticket_sheet;
+pub mod tickets;
+
 /// The list of screens. Each line is `Variant: module`, where `src/ui/<module>.rs` holds
 /// `pub struct Variant` and `pub fn view(&Variant, &Kit, back: bool, &Device) -> El`; `back` is true when a
-/// screen is under it on the stack. A new screen adds one line here.
+/// screen is under it on the stack. A new screen adds two lines: `pub mod <module>;` above, and
+/// `Variant: module` here.
 macro_rules! screens {
     ($($variant:ident: $module:ident),* $(,)?) => {
-        $(pub mod $module;)*
-
         // The stack holds few screens; their size does not matter.
         #[allow(clippy::large_enum_variant)]
         pub(crate) enum Screen {
@@ -64,7 +93,6 @@ screens! {
     Hidden: hidden,
     Home: home,
     Image: image,
-    Needs: needs,
     NewChannel: new_channel,
     NoPost: no_post,
     Notifications: notifications,
@@ -109,6 +137,7 @@ pub(crate) mod icons;
 mod last;
 mod layout;
 mod lines;
+mod link_cut;
 pub(crate) mod links;
 pub(crate) mod mac;
 mod mac_box;
@@ -117,13 +146,16 @@ mod measure;
 mod model_pick;
 mod moved;
 mod nav;
+mod needs;
 mod new_thread;
 mod notify;
 mod owner_cards;
-// Nothing reachable draws a page yet.
+// Only the feature-gated inspection window draws a page today.
 #[cfg_attr(not(test), allow(dead_code))]
 mod page;
 mod page_cache;
+#[cfg(all(feature = "page-viewer", not(target_arch = "wasm32")))]
+pub mod page_viewer;
 mod pause;
 mod phone_box;
 mod places;
@@ -162,8 +194,6 @@ mod every_role_tests;
 mod find_lint_tests;
 #[cfg(test)]
 mod foot_tests;
-#[cfg(test)]
-mod inbox_tests;
 #[cfg(test)]
 mod places_tests;
 #[cfg(test)]
@@ -733,9 +763,6 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     if home::pulled(st) {
         changed |= home::pull_read(st);
     }
-    if home::inbox_pulled(st) {
-        changed |= home::pull_inbox_read(st);
-    }
     changed |= home::title_moved(st);
     // The browser test waits for this (`web-test.mjs`).
     #[cfg(target_arch = "wasm32")]
@@ -744,7 +771,6 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= channel::pulled(st);
     changed |= thread::pulled(st);
-    changed |= needs::pulled(st);
     changed |= recent::pulled(st);
     changed |= home::open_kept(st);
     match st.due {

@@ -13,10 +13,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{EventRow, OWNER, Store, StoreError, parsed, text};
-use crate::config::Limits;
 use crate::ticket_state::pipeline::Pipeline;
 use crate::ticket_state::position::Shape;
 use crate::types::{IssueNumber, Priority, TicketId, Tier, Timestamp};
+use crate::values::limits::Limits;
 
 mod close;
 mod external;
@@ -648,7 +648,7 @@ impl Store {
         id: TicketId,
         edit: &TicketEdit<'_>,
     ) -> Result<(Ticket, EventRow), StoreError> {
-        let tx = self.transaction()?;
+        let tx = self.join()?;
         let before = self.ticket(id)?;
         if before.state == TicketState::Closed {
             return Err(StoreError::Closed(id));
@@ -694,7 +694,9 @@ impl Store {
             }),
         )?;
         let ticket = self.ticket(id)?;
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok((ticket, row))
     }
 
@@ -1097,6 +1099,17 @@ impl Store {
             |row| row.get(0),
         )?;
         Ok(earlier > 0)
+    }
+
+    /// Distinct labels used by tickets of one repo, in name order.
+    pub(crate) fn repo_ticket_labels(&self, repo: &str) -> Result<Vec<String>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT label FROM repo_ticket_labels WHERE repo = ?1 ORDER BY label")?;
+        let labels = statement
+            .query_map([repo], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(labels)
     }
 
     /// Every ticket, oldest first.

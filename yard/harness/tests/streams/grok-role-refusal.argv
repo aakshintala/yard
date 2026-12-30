@@ -1,0 +1,1 @@
+grok --no-auto-update -p --output-format streaming-json --permission-mode auto --no-memory --model grok-4.7 --cwd /tmp/w 

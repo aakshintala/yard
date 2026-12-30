@@ -10,8 +10,8 @@
 //! "No ticket t-<n>" page. The Unpark and Move to a role sheets are in `ticket_sheet.rs`; the
 //! Tickets list is `tickets.rs`.
 
-pub(super) mod comments;
 mod activity;
+pub(super) mod comments;
 mod decisions;
 mod head;
 mod overview;

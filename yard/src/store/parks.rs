@@ -5,8 +5,19 @@
 
 mod moves;
 mod routing;
-pub use moves::{LaneMove, PARK_MOVED, ParkMoves};
+pub use moves::{LaneMove, MoveWhy, PARK_MOVED, ParkMoves};
 pub use routing::ParkRouting;
+
+use crate::ticket_state::step::ParkReportHints;
+
+/// Validated form and pipeline inputs, assembled without configuration parsing in storage.
+#[derive(Debug, Clone)]
+pub struct FormInputs {
+    pub loaded: crate::values::pipeline_load::Loaded,
+    pub pipelines:
+        std::collections::BTreeMap<String, Option<crate::values::pipeline_load::PipelineSetting>>,
+    pub split_lines: std::collections::BTreeMap<String, u32>,
+}
 
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -375,13 +386,15 @@ impl Store {
         Ok(())
     }
 
-    /// The store with each repo's `environment_hints` from `config`.
-    pub(crate) fn with_environment_hints(mut self, config: &crate::config::Config) -> Store {
-        self.hints = config
-            .repos
-            .iter()
-            .map(|(name, repo)| (name.clone(), repo.environment_hints.clone()))
-            .collect();
+    /// Install already converted per-repo environment hints.
+    pub fn with_hint_inputs(
+        mut self,
+        hints: std::collections::BTreeMap<
+            String,
+            Vec<crate::values::environment_hint::EnvironmentHint>,
+        >,
+    ) -> Store {
+        self.hints = hints;
         self
     }
 
@@ -430,22 +443,11 @@ impl Store {
         )
     }
 
-    /// The store with the `[forms.<name>]` and each repo's `split_lines` of `config`.
-    pub fn with_forms(mut self, config: &crate::config::Config) -> Store {
-        self.forms = config.pipelines.forms.clone();
-        self.pipelines = Some((
-            config.pipelines.clone(),
-            config
-                .repos
-                .iter()
-                .map(|(name, repo)| (name.clone(), repo.pipeline.clone()))
-                .collect(),
-        ));
-        self.split_lines = config
-            .repos
-            .iter()
-            .map(|(name, repo)| (name.clone(), repo.split_lines))
-            .collect();
+    /// Install validated forms, pipeline choices and per-repo split limits.
+    pub fn with_form_inputs(mut self, inputs: FormInputs) -> Store {
+        self.forms = inputs.loaded.forms.clone();
+        self.pipelines = Some((inputs.loaded, inputs.pipelines));
+        self.split_lines = inputs.split_lines;
         self
     }
 

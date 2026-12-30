@@ -15,7 +15,9 @@ cycle. Separating these responsibilities changes interfaces in independently
 sensitive paths (migration backup, redaction, park release and job completion).
 They need separate reviews before a mechanical crate move.
 
-No Cargo settings, test selection or CI changes are authorized by this design.
+No CI, check or test-selection changes are authorized by this design.
+Packaging the closed shared-values leaf adds its Cargo workspace member; normal
+workspace discovery continues to run its moved tests without a new filter.
 The first slice (t-2955) lowers shared identities, clocks, passive runner/git/
 GitHub records, port errors, reference names, role/permission vocabulary,
 job-key parsing and shared constants into `src/values/`, with old-path
@@ -69,7 +71,78 @@ upward references and 1,484 `crate::` references in store; this worktree has
 347 and 1,468. The moved rules and tests import only values and external
 libraries, including relative imports. Packaging `yard-values` waits for the
 remaining history-interpretation slices and their reverse-import audit.
-No crate split has yet been built or measured. [compile-memory.md](compile-memory.md)
+The history slice (t-2998) now lowers `position` (including Facts/fold and
+`members_at`), ordered member operations, review supersession, group park
+interpretation and the pipeline history walk into `values`. The fold and walk
+remain one implementation with their schema and round semantics; former
+`ticket_state` and conductor paths re-export the same definitions. Shape takes
+the already-lowered Limits, labels, kind and pipeline values, and placement
+reads only folded facts and passive PR values. Event decoding already lives
+in `values::event::Event::from_row`; strict StoreError conversion and lenient
+logging/drop counts remain in `conductor::event_read`, unchanged. Pure fold,
+member, supersession and walk tests move with their rules; the placement tests
+stay at their existing paths, including the store-backed verify scenario.
+The t-2998 inventory repeated on fetched main `581f8f886` finds 373 named
+upward references and 1,507 `crate::` references in store; this worktree has
+373 and 1,506. The moved history closure, tests included, imports only values
+and external libraries, including relative imports. The wider values audit
+still finds two pre-existing `crate::config::shown_host` references in
+`values/port.rs`; packaging remains for the final slice, along with failure
+identity and workflow assessment. No checks or test selections change.
+The final interpretation slice (t-2999) lowers canonical failure identity and
+matching and pure workflow assessment, including its existing tests. Old
+conductor paths re-export the same definitions. Permission questions, held-push
+transactions and execution remain in their original owners. Shared values now
+build as `yard-values` in `yard/values/`, with only external dependencies and no
+yard dependency, including dev-dependencies. `yard::values` and the older
+module paths remain compatibility exports; there is no copied interpretation.
+The audit covers absolute and relative imports, tests, build inputs and inherent
+implementations attached outside the leaf. Host display-name storage is passive
+and lower; config still publishes explicit name changes only when in force.
+The application build version remains in yard. Config-dependent pipeline,
+redactor and hint assembly use application-owned extension traits, rather than
+illegal inherent implementations on external types or callbacks into yard.
+Shared pipeline examples and fake-clock/token helpers remain available to the
+application's existing tests without a dev cycle or feature-selection change.
+The t-2999 inventory repeated on fetched main `445c816bd` finds 373 named
+upward references and 1,509 `crate::` references in store. This worktree finds
+375 and 1,511: the added edges import application assembly traits, not values
+back into yard. Every `crate::` reference under `yard/values/src/`, tests
+included, stays within the values leaf. Relative imports and Cargo dependencies
+were inspected too. Standalone validation copies only this crate outside the
+workspace and runs its tests without yard or its build script.
+The passive configuration-input slice (t-3032) lowers `Quota` (including
+provider policy, defaults and pure pattern validation) and `EnvironmentHint`
+into `yard-values`. Config retains the same type re-exports and parsing
+checks. Store now names the lower quota/hint, RepoOf, bare-token authority,
+Limits and shared split/workflow defaults directly. SQL freshness/floor checks,
+selector resolution and transactional permissions stay in store. Configured
+opening, effective-settings caching and routing assembly remain for later slices.
+The repeated inventory on fetched main `b4aa7aa28` finds 377 named upward
+references and 1,522 `crate::` references in store; this slice finds 363 and
+1,521. The new leaf modules import only serde, collections and regex; there
+is no reverse dependency on config or store. Existing config and store tests
+remain in their owners, unchanged apart from one hint type path.
+
+The routing/form slice (t-3033) moves Alerts, Questions, Standup and Sweep,
+including their defaults and pure fallback rules, into `yard-values::routing`.
+Config keeps its former type paths as re-exports and retains parsing, role
+validation and configured routing conversion. PipelineSetting and pure
+kind selection now live beside the lower pipeline loader; the former
+conductor paths and LoadedConfig method forward to those same definitions.
+Storage accepts FormInputs (loaded forms/pipelines, per-repo choices and split
+limits) and per-repo hint values. The compatible Store builders accepting
+Config are implemented in `config::store_inputs`, not in storage. Routing
+refusals, role-default synchronization, budgeted-post cleanup and backfills
+stay in store, as do SQL checks and transactions. Existing integration and
+invariant tests remain in place without weakened assertions. Configured
+opening and effective-settings caching remain for the final assembly slice.
+The repeated scans on fetched main `496cb9ded` and this worktree find
+363/1,524 and 340/1,524 named-upward/all-crate references respectively; the
+lower routing and pipeline definitions import no application modules.
+
+
+No store crate split has yet been built or measured. [compile-memory.md](compile-memory.md)
 retains the supplied Linux baseline and explicitly marks the unbuilt comparison. This design
 supersedes only the single-store preparation step of that study, not the
 full test-selection design in [crates.md](crates.md).

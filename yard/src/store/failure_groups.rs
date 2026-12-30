@@ -182,7 +182,7 @@ impl Store {
     }
 
     /// Each test that failed on a ticket of `repo` since `since`, with its
-    /// failures, by [`crate::conductor::test_identity`].
+    /// failures, by [`crate::values::failure_identity::identity`].
     fn failed_tests(
         &self,
         repo: &str,
@@ -333,7 +333,7 @@ impl Store {
     }
 
     /// The roles told of a failed check outside `repo`'s `main_checks`.
-    pub(crate) fn outside_main_roles(&self, repo: &str) -> crate::config::RoleList {
+    pub(crate) fn outside_main_roles(&self, repo: &str) -> crate::values::authority::RoleList {
         self.routing.alerts.outside_main(|| self.repo_role(repo))
     }
 

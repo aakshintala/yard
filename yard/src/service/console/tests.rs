@@ -1443,6 +1443,7 @@ mod settings;
 mod shelf;
 mod system;
 mod threads;
+mod ticket_edit;
 mod ticket_tabs;
 mod ticket_title;
 mod tickets;

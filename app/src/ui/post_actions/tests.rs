@@ -14,7 +14,8 @@ use crate::ui::Screen;
 use crate::ui::channel::Place;
 use crate::ui::thread::tests::opened;
 use crate::ui_tests::{
-    KEPT, MAC, PHONE, WIDE, compare, has, home_ready, inbox, press, read, rect, texts, until,
+    KEPT, MAC, PHONE, WIDE, compare, has, home_ready, inbox, press, read, rect, texts,
+    unread_filter, until,
 };
 
 fn frames(rt: &mut Runtime<State>, n: usize) {
@@ -530,6 +531,60 @@ fn on_the_iphone_a_swipe_right_on_a_post_replies() {
     rt.touch(1, TouchPhase::Ended, 205.0, 320.0, 1.0);
     frames(&mut rt, 60);
     assert!(read(&mut rt, |st| !matches!(st.top(), Screen::Thread(_))));
+}
+
+/// A coasting thread's selectable reply text can hand a horizontal drag to its reply row.
+#[test]
+fn a_swipe_on_selectable_reply_text_during_a_coast_can_reply() {
+    fn gesture(
+        rt: &mut Runtime<State>,
+        moves: usize,
+        step: (f32, f32),
+        dt: f64,
+    ) -> (usize, usize, Option<u64>) {
+        let [x, y, _, h] = rect(rt, "body-91");
+        let (x, y) = (x + 10.0, y + (h / 2.0).min(20.0));
+        drop(rt.take_haptics());
+        rt.touch(1, TouchPhase::Started, x, y, 0.0);
+        frames(rt, 1);
+        for i in 1..=moves {
+            rt.touch(
+                1,
+                TouchPhase::Moved,
+                x + step.0 * i as f32,
+                y + step.1 * i as f32,
+                dt * i as f64,
+            );
+            frames(rt, 1);
+        }
+        let held = rt.take_haptics().len();
+        rt.touch(
+            1,
+            TouchPhase::Ended,
+            x + step.0 * moves as f32,
+            y + step.1 * moves as f32,
+            dt * moves as f64,
+        );
+        frames(rt, 20);
+        (held, held + rt.take_haptics().len(), quoting(rt))
+    }
+    for (moves, step, dt, expected) in [
+        (2, (10.0, 0.0), 0.01, (0, 1, Some(91))),
+        (8, (2.5, 0.0), 0.0025, (0, 1, Some(91))),
+        (13, (5.0, 0.0), 0.1, (1, 1, Some(91))),
+    ] {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 90);
+        assert_eq!(gesture(&mut rt, 4, (10.0, 30.0), 0.01), (0, 0, None));
+        let offset = rect(&rt, "body-91")[1];
+        frames(&mut rt, 1);
+        assert_ne!(
+            rect(&rt, "body-91")[1],
+            offset,
+            "the list must still be coasting"
+        );
+        assert_eq!(gesture(&mut rt, moves, step, dt), expected);
+    }
 }
 
 #[test]
@@ -1126,7 +1181,7 @@ fn rows_in_lists_have_no_swipe_and_a_long_press_opens_the_threads_menu() {
     // Inbox's rows are the list (t-786: Home's left column holds Inbox on top).
     inbox(&mut rt);
     assert!(!keys(&rt).iter().any(|k| k.starts_with("acts-")));
-    long_press(&mut rt, "owed-2");
+    long_press(&mut rt, "unread-2");
     for k in ["thread-rename", "thread-move", "thread-unsubscribe"] {
         assert!(has(&rt, k), "no {k}: {:?}", keys(&rt));
     }
@@ -1640,7 +1695,7 @@ fn plus_one_and_eyes_each_react_in_one_press() {
 fn on_the_mac_a_right_click_on_a_list_row_opens_the_threads_menu() {
     let mut rt = home_ready(WIDE);
     inbox(&mut rt);
-    let [x, y, w, h] = rect(&rt, "owed-2");
+    let [x, y, w, h] = rect(&rt, "unread-2");
     rt.secondary_down(x + w / 2.0, y + h / 2.0);
     rt.secondary_up(x + w / 2.0, y + h / 2.0);
     frames(&mut rt, 2);
@@ -1652,7 +1707,7 @@ fn on_the_mac_a_right_click_on_a_list_row_opens_the_threads_menu() {
 #[test]
 fn on_the_mac_a_right_click_on_an_unread_row_opens_the_threads_menu() {
     let mut rt = home_ready(WIDE);
-    inbox(&mut rt);
+    unread_filter(&mut rt);
     let [x, y, w, h] = rect(&rt, "unread-50");
     rt.secondary_down(x + w / 2.0, y + h / 2.0);
     rt.secondary_up(x + w / 2.0, y + h / 2.0);
@@ -1680,7 +1735,7 @@ fn inbox_served_with(size: (f32, f32), unread: &str, topics: &str) -> (Runtime<S
     let mut rt = crate::ui_tests::runtime(&fake, crate::ui_tests::kept(KEPT), size);
     rt.update(|st, _| crate::ui::home::refresh(st));
     until(&mut rt, crate::ui_tests::home_and_beside_settled(size.0));
-    inbox(&mut rt);
+    unread_filter(&mut rt);
     frames(&mut rt, 60);
     (rt, fake)
 }
@@ -1853,6 +1908,8 @@ fn a_read_elsewhere_while_the_menu_is_open_keeps_it_on_that_thread() {
 /// A Needs you row for `key` in a fresh Inbox with `topics`, right clicked; returns the runtime.
 fn needs_you_right_click(topics: &str, key: &str) -> Runtime<State> {
     let mut rt = inbox_served(WIDE, "[]", topics);
+    inbox(&mut rt);
+    frames(&mut rt, 60);
     let [x, y, w, h] = rect(&rt, key);
     rt.secondary_down(x + w / 2.0, y + h / 2.0);
     rt.secondary_up(x + w / 2.0, y + h / 2.0);
@@ -1862,7 +1919,7 @@ fn needs_you_right_click(topics: &str, key: &str) -> Runtime<State> {
 
 #[test]
 fn on_the_mac_a_right_click_on_a_needs_you_channel_row_opens_its_full_menu() {
-    let mut rt = needs_you_right_click(&format!("[{}]", owed_entry(50, "", "null")), "owed-50");
+    let mut rt = needs_you_right_click(&format!("[{}]", owed_entry(50, "", "null")), "unread-50");
     // The owner does not follow thread 50, so its follow row is Subscribe.
     follow_read(&mut rt, "thread-subscribe");
     for k in ["thread-rename", "thread-move"] {
@@ -1874,7 +1931,7 @@ fn on_the_mac_a_right_click_on_a_needs_you_channel_row_opens_its_full_menu() {
 fn on_the_mac_a_right_click_on_a_needs_you_conversation_row_opens_no_menu() {
     let rt = needs_you_right_click(
         &format!("[{}]", owed_entry(51, "design", "null")),
-        "owed-51",
+        "unread-51",
     );
     assert!(
         !has(&rt, "thread-move"),
@@ -1886,7 +1943,7 @@ fn on_the_mac_a_right_click_on_a_needs_you_conversation_row_opens_no_menu() {
 #[test]
 fn on_the_mac_a_right_click_on_a_needs_you_thread_inside_a_conversation_offers_move_alone() {
     let topic = owed_entry(52, "design", THREAD_IN_DIRECT);
-    let rt = needs_you_right_click(&format!("[{topic}]"), "owed-52");
+    let rt = needs_you_right_click(&format!("[{topic}]"), "unread-52");
     assert!(has(&rt, "thread-move"), "no menu: {:?}", keys(&rt));
     assert!(
         !has(&rt, "thread-rename") && !has(&rt, "thread-unsubscribe"),
@@ -1899,6 +1956,8 @@ fn on_the_mac_a_right_click_on_a_needs_you_thread_inside_a_conversation_offers_m
 /// runtime.
 fn needs_you_long_press(topics: &str, key: &str) -> Runtime<State> {
     let mut rt = inbox_served(PHONE, "[]", topics);
+    inbox(&mut rt);
+    frames(&mut rt, 60);
     long_press(&mut rt, key);
     frames(&mut rt, 2);
     rt
@@ -1906,7 +1965,7 @@ fn needs_you_long_press(topics: &str, key: &str) -> Runtime<State> {
 
 #[test]
 fn on_the_iphone_a_long_press_on_a_needs_you_channel_row_opens_its_full_menu() {
-    let mut rt = needs_you_long_press(&format!("[{}]", owed_entry(50, "", "null")), "owed-50");
+    let mut rt = needs_you_long_press(&format!("[{}]", owed_entry(50, "", "null")), "unread-50");
     // The owner does not follow thread 50, so its follow row is Subscribe.
     follow_read(&mut rt, "thread-subscribe");
     for k in ["thread-rename", "thread-move"] {
@@ -1918,7 +1977,7 @@ fn on_the_iphone_a_long_press_on_a_needs_you_channel_row_opens_its_full_menu() {
 fn on_the_iphone_a_long_press_on_a_needs_you_conversation_row_opens_no_menu() {
     let rt = needs_you_long_press(
         &format!("[{}]", owed_entry(51, "design", "null")),
-        "owed-51",
+        "unread-51",
     );
     assert!(
         !has(&rt, "thread-move") && !has(&rt, "thread-actions-sheet"),
@@ -1931,7 +1990,9 @@ fn on_the_iphone_a_long_press_on_a_needs_you_conversation_row_opens_no_menu() {
 fn on_the_iphone_a_long_press_on_a_needs_you_thread_inside_a_conversation_offers_move_alone() {
     let topic = owed_entry(52, "design", THREAD_IN_DIRECT);
     let (mut rt, fake) = inbox_served_with(PHONE, "[]", &format!("[{topic}]"));
-    long_press(&mut rt, "owed-52");
+    inbox(&mut rt);
+    frames(&mut rt, 60);
+    long_press(&mut rt, "unread-52");
     frames(&mut rt, 2);
     assert!(has(&rt, "thread-move"), "no menu: {:?}", keys(&rt));
     for k in ["thread-rename", "thread-subscribe", "thread-unsubscribe"] {

@@ -56,7 +56,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `ticket close` | | yes | yes | | held (after merge only) | |
 | `ticket tier` | | yes | yes | | | |
 | `ticket reopen` (move.md 4a) | | yes | yes | | | |
-| `ticket edit` (descriptions.md, section 7) | | yes | yes, any ticket | | | |
+| `ticket edit` (descriptions.md, section 7) | yes, console title and body | yes | yes, any ticket | | | |
 | `ticket priority`, `ticket new --priority` (order.md) | | yes | yes | | | |
 | `ticket fixes-main`, `ticket new --fixes-main` (order.md) | yes | yes | yes | | | |
 | `ticket block`, `unblock` | | yes | yes | | | |
@@ -128,7 +128,7 @@ Roles are team mates who run the factory. A role may do everything except what i
 - A host's ceiling is not a role's: a role raises or lowers a host's lane and build caps, and the effective cap is never above the `capacity` in the worker's own file (worker.md section 6). On a host short of memory or disk that file is the bound that keeps a raised cap from taking the host down, so a ceiling the owner has stated for a host is written there when the host is set up. A host with no worker (worker.md: `yardd`'s own host, in process) has no such file: its ceiling is `[hosts.<name>] lanes` and `builds` in the config, which no role edits, and a role's cap takes effect only at or below them.
 - No role command destroys work that cannot be got back. Closing a ticket that has not merged keeps the worktree's state, uncommitted work included, for 30 days (Closing a ticket saves its work, below).
 - Undoing another role's act says so. `yard resume` of a pause another role set, and stopping a job (`yard job stop`, which the table's `job cancel` row and parks.md name `job cancel`), take a required `--why`; the role that paused, or the role that takes the `stopped` park (the ticket's repo's role unless a `parks` list holds `stopped`, parks.md), gets a `report` with it. The act is not refused: the reason and the report are what keep two roles from working against each other unseen. A pause stays its setter's: a second `yard pause` from another name is refused and changes neither the pauser nor the reason, so a bare `resume` cannot lift what the owner or another role set by pausing over it first.
-- No command is split between roles. Which role is asked first is a separate thing: a park names its taker (parks.md section 2), a stream has its keeper, a new thread goes to the triage role. Those say who is expected to act, and any role may act.
+- No command is split between roles. Which role is asked first is a separate thing: a park names its taker (parks.md section 2), a new thread goes to the triage role. Those say who is expected to act, and any role may act.
 - What a role does not hold is what is kept for the owner: issuing and revoking tokens, enrolling a passkey, `review trust-on`, the App keys, a token that can push workflow files (below), a role's `max_tokens_per_day`, the config file, the authority file and any edit of a role's charter that gives more power in its `## May decide` section (every other edit, a reword of that section included, changes by a ratified team decision, roles.md section 1), and making a guard allow more (a guard is whatever refuses an agent's command: a harness's permission rules, its classifier, a hook or fence script). Making a guard refuse more is a role's.
 - A guard that refuses wrongly does not stop the work. When a job is refused a command that is not kept for the owner, a role may rule the refusal false, and once a second role has ratified that decision the job runs the same command once more, or a role does it for the job from outside the lane's worktree, and the record says so (A false refusal is overridden by a ratified decision, below). When the role is refused as well, it goes to the owner. The guard itself is not edited, and a command kept for the owner is never overridden. A setting the owner made by hand (a priority set in the console, a thread the owner started) is changed only by the owner; a role that wants it changed asks.
 - A lane sets no ticket's priority, under every `enforce` value: yardd refuses a lane token's `ticket priority` and `ticket new --priority` whatever `--by` it types, and the store refuses a `--by` naming a lane. A level `owner` set is changed only by `owner`; a role's change is refused, naming `owner` (order.md, section 2). Nor does a lane set or clear the `fixes_main` mark: `ticket fixes-main` and `ticket new --fixes-main` from a lane token are refused the same way (order.md, section 4).
@@ -616,6 +616,49 @@ Two more tests, both passed before any role moves. Each needs a real harness log
 Not closed by this: a role can still change its own tool's settings in its home, as it can today. How far a root-owned file would close it for Claude Code is below (Managed settings and the role rules).
 
 Cost: one login per role to the tool it runs on, done by the owner. Creating the accounts, logins and tokens is on the keep list, so nothing is created on rh2 until the owner says yes to that exact question.
+
+### Remote role command relay
+
+Built as an inactive transport foundation by t-2834, following
+[role-machines.md section 3](role-machines.md#3-remote-yard-commands-and-credentials).
+This does not enable remote placement; the remaining role-machine tickets and
+chosen tool's role support still gate it. Existing local roles, including the
+legacy shared account, keep their token and socket behavior.
+
+A remote activation's grant is a uid-bound token with an explicit `scope.relay`
+route: role, activation, job key, host, placement generation, account, runner and
+mapping revision. Helpers have distinct job-bound grants; a kept helper's grant
+can outlive its parent but never its own job. Issuance and use require identity
+enforcement `on`, a live job and the unchanged stored route and account mapping.
+A stopped activation's relay tokens are revoked immediately, before process
+termination is acknowledged. Expiry, explicit revocation, a fenced placement or
+a changed mapping refuses use. Renewal must pass the same immutable-route check.
+The slot-guard cleanup exception remains: a retired helper grant may free only
+its own job's slots through the same attested relay, with enforcement on and the
+unchanged host, uid, placement and account mapping. It allows no other command,
+and never works through direct socket or TCP bearer presentation.
+
+The provisioned account runner creates a private, job-specific CLI socket and
+sets the job's `YARD_URL=unix://<absolute socket>`. It checks the kernel peer uid
+before reading a request. Only the administrator-installed role mapping selects
+the worker's runner socket; its root-owned 0640 mapping is readable by the
+service peer's primary group, not writable by the service or role. The worker
+checks that socket's peer uid and sends
+requests on its current authenticated host link. Neither the CLI frame nor a
+remote uid alone establishes host identity. Direct socket and TCP presentation
+of a relay token is refused under every enforcement mode. `yardd` resolves the
+original role/helper actor through normal command authorization; token-use audit
+retains the host, activation and job key, and command records retain the caller.
+The token and uploaded bytes are omitted from relay-frame debug output.
+
+The relay carries the existing bounded JSON CLI framing, including waits and
+stdin file uploads; it runs no shell or arbitrary network forwarding. Losing the
+worker link closes the relay and drops outstanding requests without replay.
+Lifecycle installation/reconnection of the relay belongs to the later remote
+lifecycle ticket, not local activation startup. No worker token or yardd store
+access reaches the role account. Code already running as that account retains
+its permitted role authority until revocation; a trusted worker or machine root
+can impersonate its host's live relay assertions, not another host or owner.
 
 ### Managed settings and the role rules (2026-12-24)
 

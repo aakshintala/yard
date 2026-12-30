@@ -2,7 +2,8 @@
 //! job's end, a pass's end, a socket command that changes what a tick acts
 //! on, and a config reload, so the next tick runs once the two-second floor has passed instead of waiting out `tick_secs`.
 //!
-//! Holds: The wake flag and the wait on it.
+//! Holds: The wake flag, the wait on it, and the slot-wake mailbox and
+//! per-ticket allowance shared by all hosts. Neither locks dispatcher state.
 //!
 //! Edit it for: How a wake is raised, waited on or taken.
 
@@ -18,9 +19,71 @@ pub(crate) struct Wake {
     changed: Condvar,
     /// Threads inside [`Wake::wait`] now.
     waiting: AtomicUsize,
+    /// Separate from dispatcher state: slot callers enqueue after releasing
+    /// their lock. Requests for a running pass survive until it finishes.
+    slots: Mutex<std::collections::BTreeSet<crate::types::TicketId>>,
+    slot_again: Mutex<std::collections::HashMap<crate::types::TicketId, Duration>>,
 }
 
 impl Wake {
+    pub(crate) fn slot_cooldown(
+        &self,
+        ticket: crate::types::TicketId,
+        now: Duration,
+    ) -> Option<Duration> {
+        self.slot_again
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&ticket)
+            .copied()
+            .filter(|again| now < *again)
+    }
+
+    /// Reserve the cross-host allowance without raising the wake or touching
+    /// dispatcher state. The slot caller raises it after releasing its lock.
+    pub(crate) fn claim_slot(
+        &self,
+        ticket: crate::types::TicketId,
+        now: Duration,
+        retry: Duration,
+    ) -> Result<(), Duration> {
+        let mut again = self
+            .slot_again
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        again.retain(|_, until| now < *until);
+        if let Some(until) = again.get(&ticket) {
+            return Err(*until);
+        }
+        again.insert(ticket, now + retry);
+        Ok(())
+    }
+
+    pub(crate) fn slot(&self, ticket: crate::types::TicketId) {
+        self.slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(ticket);
+        self.raise();
+    }
+
+    /// With dispatcher state locked, consume only requests whose pass has
+    /// finished. A rate limit, error or other wait keeps its retry time.
+    pub(crate) fn retry_slots(&self, state: &mut crate::service::State) {
+        self.slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|ticket| {
+                if state.running.contains(ticket) {
+                    return true;
+                }
+                if state.build_slot_waits.contains(ticket) {
+                    state.not_before.remove(ticket);
+                }
+                false
+            });
+    }
+
     /// Ask for a tick soon. Cheap, never blocks on the dispatcher.
     pub(crate) fn raise(&self) {
         *self.raised.lock().unwrap_or_else(PoisonError::into_inner) = true;

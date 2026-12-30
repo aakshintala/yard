@@ -128,6 +128,8 @@ fn fake_claude(marks: &Path, held: Held, model: Model, gate: &str) -> String {
     };
     format!(
         r#"#!/bin/sh
+# `yardd` reads the version before it starts an activation (t-1821).
+if [ "$1" = --version ]; then echo '1.0.0 (Claude Code)'; exit 0; fi
 yard={yard:?}
 marks={marks:?}
 prompt="$marks/prompt.$$"

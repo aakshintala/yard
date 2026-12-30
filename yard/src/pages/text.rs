@@ -1,6 +1,6 @@
 //! Plain-text rendering of validated pages, without evaluating queries.
 
-use super::{Cell, Figure, Page, Part, Row, Trend};
+use super::{BarSource, Cell, Figure, Page, Part, Row, Trend};
 
 /// Render page content and identify only actual query-fed figures.
 pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
@@ -64,6 +64,45 @@ pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
                     id,
                     label,
                     bars,
+                    labels,
+                    series,
+                    from,
+                    ..
+                } => {
+                    lines.push(label.as_ref().unwrap_or(id).clone());
+                    if let Some(source) = from {
+                        let query = match source {
+                            BarSource::Single(f) => &f.query,
+                            BarSource::Stacked(f) => &f.query,
+                        };
+                        lines.push(format!("Filled by query: {query}"));
+                    }
+                    if let Some(bars) = bars {
+                        for bar in bars {
+                            lines.push(format!("{}: {}", bar.name, bar.value));
+                        }
+                    }
+                    if let Some(labels) = labels {
+                        lines.push(labels.join(" | "));
+                    }
+                    if let Some(series) = series {
+                        for s in series {
+                            lines.push(format!(
+                                "{}: {}",
+                                s.name,
+                                s.values
+                                    .iter()
+                                    .map(ToString::to_string)
+                                    .collect::<Vec<_>>()
+                                    .join(" | ")
+                            ));
+                        }
+                    }
+                }
+                Part::DonutChart {
+                    id,
+                    label,
+                    slices,
                     from,
                     ..
                 } => {
@@ -71,9 +110,20 @@ pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
                     if let Some(source) = from {
                         lines.push(format!("Filled by query: {}", source.query));
                     }
-                    if let Some(bars) = bars {
-                        for bar in bars {
-                            lines.push(format!("{}: {}", bar.name, bar.value));
+                    if let Some(slices) = slices {
+                        let max = slices.iter().map(|s| s.value).fold(0.0_f64, f64::max);
+                        if max == 0.0 {
+                            lines.push("No figures".into());
+                        } else {
+                            let total: f64 = slices.iter().map(|s| s.value / max).sum();
+                            for slice in slices {
+                                lines.push(format!(
+                                    "{}: {} ({}%)",
+                                    slice.name,
+                                    slice.value,
+                                    (slice.value / max / total * 100.0 * 100.0).round() / 100.0
+                                ));
+                            }
                         }
                     }
                 }

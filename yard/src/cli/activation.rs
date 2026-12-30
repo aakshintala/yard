@@ -238,8 +238,12 @@ pub(crate) fn activation_line(row: &crate::store::Activation) -> String {
         Some(wait) => format!(" waiting on {}: {}", wait.ticket, wait.why),
         None => String::new(),
     };
+    let held = match &row.held {
+        Some(why) => format!(" held: {why}"),
+        None => String::new(),
+    };
     format!(
-        "A-{} {} {} {}{tokens}{delegated} queued {}{declared}{wait}",
+        "A-{} {} {} {}{tokens}{delegated} queued {}{declared}{wait}{held}",
         row.id,
         row.role,
         row.subject,
@@ -435,12 +439,18 @@ pub(super) fn activation_command(
                 )
             })?;
             if !only.is_empty() {
-                store.hand_up_members(id, why, only)?;
-                let text = format!(
-                    "A-{id} hands up {}: {}; go on with the others",
-                    only.join(", "),
-                    why.trim()
-                );
+                let whole = store.hand_up_members(id, why, only)?;
+                let text = match whole {
+                    true => format!(
+                        "A-{id} hands up: {}; a normal-model run follows a clean exit",
+                        why.trim()
+                    ),
+                    false => format!(
+                        "A-{id} hands up {}: {}; go on with the others",
+                        only.join(", "),
+                        why.trim()
+                    ),
+                };
                 return Output::new(store.activation(id)?, text);
             }
             match corrected {

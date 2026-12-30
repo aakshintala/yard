@@ -1,5 +1,7 @@
 //! Tracking a pass's conditions and parks, and saving a job's work.
 
+use crate::ticket_state::step::ParkReportHints;
+
 use super::*;
 
 /// The wait of a ticket the open blockers `by` keep from starting a job.
@@ -68,6 +70,7 @@ impl Conductor<'_> {
                     | Wait::BuildSlot(_)
                     | Wait::PassRunning
                     | Wait::Lane
+                    | Wait::Moving
                     | Wait::Held(..),
                 ..
             } => {}
@@ -98,6 +101,7 @@ impl Conductor<'_> {
                     | Wait::BuildSlot(_)
                     | Wait::PassRunning
                     | Wait::Lane
+                    | Wait::Moving
                     | Wait::PrNotRead
                     | Wait::Pr(_),
                 ..
@@ -281,6 +285,7 @@ impl Conductor<'_> {
                     | Wait::BuildSlot(_)
                     | Wait::PassRunning
                     | Wait::Lane
+                    | Wait::Moving
                     | Wait::Held(..)
                     | Wait::RateLimited(_),
                 ..

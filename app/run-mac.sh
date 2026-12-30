@@ -1,17 +1,21 @@
 #!/bin/bash
 # Builds the Mac app, wraps it in target/Yard.app (signed ad hoc, for this Mac only) and opens it.
-# PROFILE=release builds the release app. Arguments go to the app.
+# PROFILE=release builds the release app; PAGE_VIEWER=1 enables its inspection-only viewer.
+# Arguments go to the app.
 set -euo pipefail
 cd "$(dirname "$0")"
 PROFILE="${PROFILE:-debug}"
-if [ "$PROFILE" = release ]; then cargo build --release; else cargo build; fi
+args=()
+if [ "$PROFILE" = release ]; then args+=(--release); fi
+if [ "${PAGE_VIEWER:-0}" = 1 ]; then args+=(--features page-viewer); fi
+cargo build ${args[@]+"${args[@]}"}
 # The commit About shows, as install.py writes it.
 COMMIT=$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
 [ -z "$(git status --porcelain -- . 2>/dev/null)" ] || COMMIT="$COMMIT with changes"
 APP=target/Yard.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
-cp "target/$PROFILE/yard-app" "$APP/Contents/MacOS/yard-app"
+cp "${CARGO_TARGET_DIR:-target}/$PROFILE/yard-app" "$APP/Contents/MacOS/yard-app"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -30,4 +34,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 python3 install.py icon mac "$APP"
 codesign --force --sign - "$APP" >/dev/null
-open "$APP" --args "$@"
+if [ "${PAGE_VIEWER:-0}" = 1 ]; then
+    open -n --env "YARD_PAGE_COUNT=${YARD_PAGE_COUNT:-2}" "$APP" --args "$@"
+else
+    open "$APP" --args "$@"
+fi

@@ -30,6 +30,8 @@ mod fixture_audit;
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]
+mod macro_mods_tests;
+#[cfg(test)]
 mod qa;
 #[cfg(test)]
 mod shots;

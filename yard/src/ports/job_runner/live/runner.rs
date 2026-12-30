@@ -2,6 +2,8 @@
 //! commands that start supervisors, waiting on them, and a check's rerun
 //! and base runs.
 
+use crate::ports::github::redact::KnownConfig;
+
 use super::*;
 
 /// `path` with the directory of `yard`, the build this process runs, put
@@ -443,7 +445,13 @@ impl LiveJobRunner {
             _ => command.env(slot_waits::ENV, dir.join(slot_waits::DIR)),
         };
         if self.config.sender_uid.is_some() {
-            command.env("YARD_URL", super::SOCKET_URL);
+            let url = self
+                .config
+                .url
+                .as_deref()
+                .filter(|url| url.starts_with("unix://"))
+                .unwrap_or(super::SOCKET_URL);
+            command.env("YARD_URL", url);
         }
         // Activations all run as one user, so each gets a temp dir of its
         // own, which the supervisor makes and removes (t-1691).

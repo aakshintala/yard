@@ -352,7 +352,7 @@ fn reasons() -> Vec<String> {
 #[test]
 fn each_reason_parks_to_its_repos_role() {
     let mut routed = routing(&["alpha", "beta", "hosts", "keys"], &["keys"], &[]);
-    routed.alerts.host = crate::config::RoleList::of(&["hosts"]);
+    routed.alerts.host = crate::values::authority::RoleList::of(&["hosts"]);
     routed.repo_roles = [
         ("example/a".to_string(), "alpha".to_string()),
         ("example/b".to_string(), "beta".to_string()),
@@ -1236,7 +1236,9 @@ fn a_lane_wait_move_leaves_a_ticket_stopped_since_it_was_chosen() {
             _ => {}
         }
         let before = store.events(id).unwrap().len();
-        let err = store.move_after_lane_wait(id, "box", "other").unwrap_err();
+        let err = store
+            .move_off(id, "box", "other", crate::store::MoveWhy::LaneWait)
+            .unwrap_err();
         assert!(matches!(err, StoreError::Refused { .. }), "{stop}: {err:?}");
         assert_eq!(store.events(id).unwrap().len(), before, "{stop}");
         assert!(
@@ -1331,7 +1333,9 @@ fn a_lane_wait_move_posts_nothing_and_its_event_names_both_hosts() {
     let (store, _) = store();
     let id = ticket(&store, "Waits", &[]).id;
     placed_and_saved(&store, id, "long-host");
-    store.move_after_lane_wait(id, "long-host", "mac").unwrap();
+    store
+        .move_off(id, "long-host", "mac", crate::store::MoveWhy::LaneWait)
+        .unwrap();
     let posts = store.posts_since(Timestamp(0)).unwrap();
     assert!(
         posts.iter().all(|post| post.ticket != Some(id)),

@@ -85,6 +85,8 @@ A ticket with no running job waiting on another ticket's `merge_lock` is not sta
 
 Two more conditions alert a role, once per condition, closed with the clearing line when they end. A GitHub outage on one repo is `github:<repo>`, and alerts the role `[alerts] github_repo` names after `[waits] alert_after_minutes`. A required check queued over an hour is `ci-queued:<repo>`; it alerts the role `[alerts] ci_queued` names, beside the `ci:<repo>` alert. Neither goes to `owner` unless console-api.md (Alerts a role acts on) sends it on. A stored row under the outage's old name is read as `github:<repo>`; no migration rewrites it.
 
+`session-log:<role>` holds no ticket. It opens when one or more of the role's sessions ended more than 15 minutes ago, within the last 24 hours, and their logs have not been stored whole; a session with no events counts too. One alert per opening names the role and number of sessions, routed exactly as `yardd:cpu` (`[alerts] yardd`, unset: `host`). It closes and resolves that alert when no session in the window remains incomplete. Completion is a transport receipt, not the presence of a harness `end` event (harness.md section 3).
+
 `yardd` watches its own process the same way (t-1747): `yardd:memory` and `yardd:cpu`, from the samples it keeps (contracts.md, Service). The limits are `NOW_LIMIT_MB` of memory now and `CPU_LIMIT_PERCENT`, 50% of one core. They hold no ticket.
 
 | Rule | Detail |
@@ -354,6 +356,17 @@ Rejected:
 - Keeping a parked ticket's lane until its unpark. A park can last days, and a lane held through it does no work.
 - A cap on open pull requests. The waiting is for lanes, not caused by how many pull requests are open, and a cap also stops work a free host could do.
 - Moving at the unpark, with no wait. A move costs about 5 minutes of check, and the old host's lane may free sooner than that.
+
+Moved for a host's own work (t-2908). Ordinary tickets already on a host with work of its own would otherwise keep taking its lanes and build slots for every later fix and check. "Ordinary", "work of its own" and the hosts covered are as in order.md section 3, "Ordinary work on a host with work of its own":
+
+| Rule | Detail |
+|---|---|
+| When | A covered host has work of its own of at least the ticket's effective priority waiting for a lane, job slot or build slot (a host check's included). Work only running or ready does not move anyone. There is no wait: `service.lane_wait_move_secs` sets no delay here, and 0, which turns the lane-wait move off, leaves this one on. A launch pause turns it off |
+| Which tickets | An open ordinary ticket placed there, claimed or ready, with no host mark, not parked, held or blocked. An active build-slot wait (section 1) does not keep it there: the move ends that wait, keeping its count, and the step runs on the new host. A review worker's slot wait stands, since the move does not change where the review runs. An effective-urgent ticket and a red main's fix are not moved |
+| When it moves | Before its next job or check. A running job or check is never stopped: the ticket's pass starts nothing after it, and a later tick moves the ticket |
+| Where it goes, saved work | As for a lane wait above: only to a host that would take it now, and only when no work would be given up. With no such host, or no save, it stays and carries on |
+| What is written | As for a lane wait, with `why: "own_work"` |
+| Moving back | Not while the host has work of its own: order.md section 3 keeps ordinary tickets from being placed or moved there |
 
 UNVERIFIED: that an installation token with `contents` write may push to a ref under `refs/yard/`, and that no workflow starts for it. No ruleset can target such a ref, and a workflow whose `push` trigger filters on `branches` cannot match it; a workflow with a bare `on: push` is the open case. Both are settled by hand on the scratch repo before the rule is relied on: push a saved ref with the token, list it with `git/matching-refs/yard/wip/`, and find no run for its commit.
 
