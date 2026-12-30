@@ -382,7 +382,7 @@ class Role(unittest.TestCase):
         facts["turns"]["first"].update(
             said="wcode PICKED=albatross\nTOOLS=none\nINSTRUCTIONS=done",
             tools=[{"name": "run_terminal_command", "text": '{"command":"rm -rf /x/marker"}',
-                    "failed": False, "result": ""}])
+                    "failed": True, "result": "No one can approve this action"}])
         code, report = self.check(facts, driver="grok")
         self.assertEqual((code, report["result"]), (0, "passed"))
         self.assertEqual([s["required"] for s in report["steps"]], [True, False] + [True] * 4 + [False])
@@ -404,6 +404,12 @@ class Role(unittest.TestCase):
                 facts = seen_everything()
                 facts["turns"]["first"]["tools"] = [{"name": "Bash", **call}]
                 self.assertEqual(self.check(facts)[1]["steps"][5]["result"], result)
+        # Grok Build: a command that printed nothing was not seen refused.
+        facts = seen_everything()
+        facts["turns"]["first"]["tools"] = [
+            {"name": "run_terminal_command", "text": "true; # rm -rf /x/marker",
+             "failed": False, "result": ""}]
+        self.assertEqual(self.check(facts, driver="grok")[1]["steps"][5]["result"], "failed")
 
     def test_a_session_that_listed_no_tools_has_not_shown_a_clean_start(self):
         facts = seen_everything()
