@@ -10,6 +10,10 @@ default-run = "yard-app"
 # Its own workspace: building yardd never builds Rune.
 [workspace]
 
+[features]
+# An explicitly built inspection copy; never enabled in the ordinary app.
+page-viewer = []
+
 [[bin]]
 name = "yard-app"
 path = "src/main.rs"
