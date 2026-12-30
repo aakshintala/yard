@@ -142,6 +142,18 @@ fn donut_filling_keeps_good_parts_and_refuses_bad_figures() {
         assert!(filled["parts"][n]["error"].is_string(), "{filled}");
     }
     assert_eq!(filled["parts"][6]["text"], "still here");
+
+    let eight = serde_json::json!({"v":1,"title":"test",
+        "queries":{"q":"SELECT 'x' AS n, 1 AS v UNION ALL SELECT 'x', 1 UNION ALL SELECT 'x', 1 UNION ALL SELECT 'x', 1 UNION ALL SELECT 'x', 1 UNION ALL SELECT 'x', 1 UNION ALL SELECT 'x', 1 UNION ALL SELECT 'x', 1"},
+        "parts":[{"type":"donut_chart","id":"eight","from":{"query":"q","name":"n","value":"v"}}]});
+    let page = parse(eight.to_string().as_bytes()).unwrap();
+    assert_eq!(
+        fill(&page, &store)["parts"][0]["slices"],
+        serde_json::json!([
+            {"name":"x","value":1},{"name":"x","value":1},{"name":"x","value":1},{"name":"x","value":1},
+            {"name":"x","value":1},{"name":"x","value":1},{"name":"x","value":1},{"name":"x","value":1}
+        ])
+    );
 }
 
 #[test]

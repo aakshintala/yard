@@ -178,6 +178,46 @@ fn donut_legend_empty_and_validation() {
         );
         assert!(overflowing(&rt).is_empty(), "{:?}", overflowing(&rt));
     }
+    let eight = page_of(
+        serde_json::json!({"type":"donut_chart","id":"eight","slices":[
+            {"name":"A","value":1},{"name":"B","value":1},{"name":"C","value":1},{"name":"D","value":1},
+            {"name":"E","value":1},{"name":"F","value":1},{"name":"G","value":1},{"name":"H","value":1}
+        ]}),
+    );
+    let rt = drawn(&eight, PHONE, false);
+    let seen = texts(&rt);
+    for name in ["A", "B", "C", "D", "E", "F", "G", "H"] {
+        assert!(seen.contains(&format!("{name}: 1 (12.5%)")), "{seen}");
+    }
+
+    // A single nonzero share must paint a full ring, not just a legend or half a ring.
+    let single = page_of(
+        serde_json::json!({"type":"donut_chart","id":"single","slices":[{"name":"All","value":7}]}),
+    );
+    let mut rt = drawn(&single, PHONE, false);
+    let rect = rt
+        .elements()
+        .iter()
+        .find(|e| e.label.as_deref() == Some("All: 7 (100%)"))
+        .unwrap()
+        .rect;
+    let (width, _height, rgba) = rt
+        .capture_subtree_pixels("kit-root")
+        .unwrap()
+        .to_rgba()
+        .unwrap();
+    let scale = width as f32 / PHONE.0;
+    let pixel = |x: f32, y: f32| {
+        let index = (((rect[1] + y * rect[3]) * scale) as usize * width as usize
+            + ((rect[0] + x * rect[2]) * scale) as usize)
+            * 4;
+        &rgba[index..index + 4]
+    };
+    let center = pixel(0.5, 0.5);
+    for (x, y) in [(0.5, 0.12), (0.88, 0.5), (0.5, 0.88), (0.12, 0.5)] {
+        assert_ne!(pixel(x, y), center, "missing ring at {x}, {y}");
+    }
+
     for slices in [
         r#"[{"name":"bad","value":-1}]"#.to_string(),
         format!("[{}]", [r#"{"name":"x","value":1}"#; 9].join(",")),

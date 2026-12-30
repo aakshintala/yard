@@ -798,9 +798,16 @@ mod tests {
         ] {
             assert!(parse(wrap(&bad).as_bytes()).is_err(), "{bad}");
         }
-        assert!(
-            parse(wrap(r#"{"type":"donut_chart","id":"share","slices":[]}"#).as_bytes()).is_ok()
+        let eight = format!(
+            r#"{{"type":"donut_chart","id":"share","slices":[{}]}}"#,
+            [r#"{"name":"x","value":1}"#; 8].join(",")
         );
+        assert!(parse(wrap(&eight).as_bytes()).is_ok());
+        for slices in [r#"[]"#, r#"[{"name":"none","value":0}]"#] {
+            let part = format!(r#"{{"type":"donut_chart","id":"share","slices":{slices}}}"#);
+            let page = parse(wrap(&part).as_bytes()).unwrap();
+            assert_eq!(plain_text(&page).unwrap(), "Shares\nshare\nNo figures");
+        }
     }
     #[test]
     fn limits_and_unknown_properties() {
