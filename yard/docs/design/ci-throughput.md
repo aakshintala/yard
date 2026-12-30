@@ -35,7 +35,7 @@ The status's description names what was forgiven: "passed; 2 tests known failing
 
 After a CI rerun, only an original failure absent from the head's latest verdict failures and forgiven list is a flake sighting; a forgiven failure neither files nor reopens a flake ticket. Log-derived names are compared to verdict identities by their bare test name. With `flake = "fail"`, a rerun with a passing test still parks, but one whose named failures all remain forgiven passes without a flake park. Without a verdict, reruns keep their existing behavior.
 
-A failed job whose log names no test is sighted and filed as `job:<workflow>/<job>`, except an aggregate job that failed only because a job it needs did not succeed, when that job is named in the same attempt. yard reads this from the aggregate's log: every step with an error either lists needed results (`tests: cancelled`), each failed or cancelled one named; or is `merge-parts.py` reporting only named parts (or the missing list of a named `build`); or is the quarantine check finding no test list after that. Any other error keeps the job filed: the lint or root checks it runs itself, a problem in merging complete reports, a report missing from a part that succeeded, or a log that cannot be read.
+A failed job whose log names no test is sighted and filed as `job:<workflow>/<job>`, except an aggregate job that failed only because a job it needs did not succeed, when that job is named in the same attempt. yard reads this from the aggregate's log: every step with an error either lists needed results (`tests: cancelled`), each failed or cancelled one named; or is `merge-parts.py` reporting only named parts (or the missing list of a named `build` or `app-build`); or is the quarantine check finding no test list after that. Any other error keeps the job filed: the lint or root checks it runs itself, a problem in merging complete reports, a report missing from a part that succeeded, or a log that cannot be read.
 
 ### What "main fails now" means
 
@@ -96,11 +96,23 @@ One Linux machine took about 26 minutes over a pull request, 22 of them in the t
 | `lint` | clippy, fmt, repo-checks, the quarantine check, the console's checks and contract, eval | |
 | `check` | no check of its own: joins the parts' reports, holds the quarantine entries against the full list, and passes only if every job above ended `success` | all of them |
 
+On pull requests **and main**, app.yml runs the app's suite in four parts (t-3167):
+
+| Job | What it runs | Waits for |
+|---|---|---|
+| `app-build` | the test archive and full filtered test list | |
+| `app-tests (1)` to `(3)` | the non-`live-build` tests, `--partition hash:<n>/3` | `app-build` |
+| `app-tests (4)` | the `live-build` group, after building its live-test programs | `app-build` |
+| `app-lint` | fmt, clippy, the two Python tests, the web build and browser test | |
+| `app` | joins reports, checks quarantine entries against the list and requires every job above to succeed | all of them |
+
+The live filter is read from the group's nextest override, so group membership and part selection cannot drift. Each part unpacks the archive over its checkout at the build path and is itself red when its tests fail. The aggregate runs even after a failed, skipped or cancelled job and fails unless all succeeded. A scope skip leaves all jobs running with their checks skipped and `app` uploads an empty report. The merged `app-junit-linux` retains the two files and test identities of the original job; `merge-parts.py` accepts the app's separate artifact prefix. Only main saves caches: the archive build owns `web-quick`, lint owns its own key, and part 4 saves the live dependencies without yard's crates. Main also publishes the tested release web bundle and warms the quick web cache. The live `ci_test_jobs` setting must name the four parts before the split merges.
+
 - `check` stays the one required job. It runs whatever the others ended as (`always()`), since GitHub takes a skipped required check as passed; a job that failed, was cancelled or was skipped fails it.
 - A docs-only change runs every job with its Rust steps skipped, and `check` uploads the empty report. No job is skipped, so `check` needs no exception for one.
 - The app job (app.yml) skips its steps the same way when a pull request changes only documentation: the `docs` pattern of yard.yml's scope step. Documentation that the app's tests or the yardd build read is never skipped: `yard/docs/design/app.md` (`app/tests/design_lines.rs`), `yard/docs/design/settings.md` (`yard/src/settings.rs`), and anything under `yard/briefs/` or `yard/console/`. A pull request that mixes documentation with another file, or whose changed files cannot be listed or are none, runs every step. A change to nothing under `app/`, `yard/` or app.yml still skips, as before.
 - The app's macOS `platform` job runs only on main pushes, when the app or its workflow changes or the scope cannot be determined. Its Rust cache uses a separate `v1-rust` prefix and attempts a save on failure too. The 50-minute job limit leaves time for a cold build and cache save; the nextest step, which also compiles, has a 35-minute limit so an overlong test step fails rather than leaving the job cancelled at its limit (t-2823). After a lock-file change, check that a main run saves the cache and a subsequent run restores an exact match and passes in under 20 minutes. If the new prefix also cannot be saved, investigate cache space.
-- On main nothing is split: `check` runs every step itself. The steps are written once, in `check`, and the split's jobs name them by YAML alias. The build cache is saved on main only, and the split's jobs read it.
+- On main yard.yml is not split: `check` runs every step itself. The steps are written once, in `check`, and the split's jobs name them by YAML alias. The build cache is saved on main only, and the split's jobs read it.
 - The tests read files by the path they were built at, so a part unpacks the archive over its own checkout, at the same path.
 
 How the verdict reads it:
@@ -156,7 +168,7 @@ The PR opens later, at `publish`, after review. Review notes from passes before 
 
 The fix-CI brief differs from the review-findings fix brief in what it is given and in its steps:
 
-- Given: the failed jobs, each failing test by full identity, the failing lines of each log, and the verdict's list of new failures. main's failures are not its business: the verdict already left them out. When the verdict supplies a synthetic `yard/ci` failure while the PR check read still shows the jobs pending, the brief selects their logs by the new failures' full workflow/job identities, and includes each `fix_first_pattern` match as for a failed job read directly.
+- Given: the failed jobs, each failing test by full identity, the full available log of each selected job (including any panic or assertion, wherever it appears), and the verdict's list of new failures. main's failures are not its business: the verdict already left them out. When the verdict supplies a synthetic `yard/ci` failure while the PR check read still shows the jobs pending, the brief selects their logs by the new failures' full workflow/job identities, and includes each `fix_first_pattern` match as for a failed job read directly.
 - Steps, in order: reproduce each failing test locally, through `yard slot run`, or directly when it compiles nothing (`briefs/host-cpu.md` holds the list, t-2014). Name the cause in the handoff before changing code; change the code; run each failing test again, by exact name, and name the result.
 - A test it cannot make fail locally, and whose log shows no cause in the change, it may report as a suspected flake: the job ends `blocked` with kind `flake`. yard then reruns that test's job once more, outside `wait_ci`'s one rerun. A pass records `flake.seen` and the ticket goes on; a second failure counts the round and starts the next `fix_ci`, told the rerun failed. A claim is never a flake record on its own.
 
@@ -183,7 +195,7 @@ The local check runs, on the slot's checkout of the head:
 - the tests of the modules the change touches, chosen from the diff by a script in the repo;
 - every build-script test when `build.rs` or `build_version.rs` changes;
 - the app's live tests when the change touches yard's service or wire types (`yard/src/service`, `yard/src/types`, or the shared identities now defined in `yard/values/src/values/ids.rs`);
-- the console check when `console/`, `console-api.md` or `app.md` change, the eval unit tests when `eval/` changes, and the Python tests in `deploy/` and `deploy/setup/` when any `deploy/` file changes; either deploy test part failing fails the check.
+- the console check when `console/`, `console-api.md` or `app.md` change, the eval unit tests when `eval/` changes, and the Python tests in `deploy/` and `deploy/setup/` when any `deploy/` file changes; either deploy test part failing fails the check. CI and the local check run eval through `python3 eval/run_tests.py`: it discovers each `test_*.py` file and runs one process per file, with at most four workers and no more than available cores. It runs all files even on failure, reports failed output and the total test count, and fails for no files, a file running no tests, or any failed process.
 
 A changed path the script cannot map selects the whole workspace's tests, including yard-values. Packaged identity changes retain the app-live gate and use this fallback to run the moved values tests. The choice is a script in the repo, not yard config, so yard stays ignorant of cargo, as repos.md section 3 holds.
 
