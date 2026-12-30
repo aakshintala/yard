@@ -580,6 +580,9 @@ impl Store {
         let mut asked = Vec::new();
         for id in self.untriaged_bugs(None)? {
             let repo = self.ticket(id)?.repo;
+            if self.repo_access_only(&repo) {
+                continue;
+            }
             if self.ask_one(id, self.routing.repo_triage(&repo))? {
                 asked.push(id);
             }

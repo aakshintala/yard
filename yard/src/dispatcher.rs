@@ -418,6 +418,14 @@ impl Dispatcher {
                     .ticket(ticket)
                     .map_err(|error| error.to_string())
                     .and_then(|row| {
+                        if self
+                            .config
+                            .repos
+                            .get(&row.repo)
+                            .is_some_and(|repo| repo.access_only)
+                        {
+                            return Ok(());
+                        }
                         let scratch_only =
                             crate::service::hosts::keeps_worktree_on(&self.store, ticket, host)
                                 .map_err(|error| error.to_string())?;
@@ -524,6 +532,7 @@ impl Dispatcher {
                     eprintln!("yardd: taking the set alert routing: {error}");
                 }
                 self.config = config;
+                self.start_releases();
                 self.forget_removed_hosts();
             }
             Err(error) => {
@@ -580,6 +589,7 @@ impl Dispatcher {
         self.passes.retain(|pass| !pass.is_finished());
         progress.step("taking the config in force");
         self.take_config()?;
+        self.clear_access_only()?;
         progress.step("checking on a deploy of yard");
         // Until a deploy's build is kept, yardd only answers: work done now
         // would be forgotten by a store restored from before it.

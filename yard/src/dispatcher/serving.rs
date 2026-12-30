@@ -72,6 +72,14 @@ impl Dispatcher {
         }
         let mut missed: BTreeMap<&str, &str> = BTreeMap::new();
         for (ticket, _) in ready {
+            if self
+                .config
+                .repos
+                .get(&ticket.repo)
+                .is_some_and(|repo| repo.access_only)
+            {
+                continue;
+            }
             if !capacity.repos.contains(&ticket.repo) {
                 missed.insert(&ticket.repo, "no clone");
             } else if ticket.host_mark.as_deref().is_some_and(|mark| mark != host) {

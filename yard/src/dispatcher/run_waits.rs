@@ -16,6 +16,14 @@ impl Dispatcher {
             }
         };
         for (id, repo, run) in waits {
+            if self
+                .config
+                .repos
+                .get(&repo)
+                .is_some_and(|settings| settings.access_only)
+            {
+                continue;
+            }
             let line = match self.lanes.workflow_run(&repo, run) {
                 Ok(Some(found)) => run_end_line(&found),
                 Ok(None) => Some(run_unreadable_line(&repo, run, None)),

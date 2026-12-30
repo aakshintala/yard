@@ -223,6 +223,7 @@ impl Console {
             .get()
             .repos
             .iter()
+            .filter(|(_, settings)| !settings.access_only)
             .map(|(repo, settings)| {
                 // A red main holds merges only: work goes on. A red release
                 // run holds them too (order.md, Amendment 2026-12-09). A

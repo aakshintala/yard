@@ -22,6 +22,14 @@ impl Dispatcher {
             }
         };
         for ask in asks {
+            if self
+                .config
+                .repos
+                .get(&ask.ticket.repo)
+                .is_some_and(|repo| repo.access_only)
+            {
+                continue;
+            }
             let id = ask.ticket.id;
             if let Err(error) = self.answer(ask) {
                 eprintln!("yardd: marking {id} for its host: {error}");

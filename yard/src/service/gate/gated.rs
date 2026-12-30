@@ -68,12 +68,18 @@ fn filled(_: &mut JobSpec) -> Result<(), PortError> {
 
 impl Gated<'_> {
     /// Recheck at the start fence as well as before entering a slot queue.
-    fn launch_pause(&self, kind: JobKind) -> Result<(), PortError> {
-        if self
-            .store
-            .pause()
-            .map_err(|error| failed(format!("reading the global pause: {error}")))?
-            .is_some()
+    fn launch_pause(&self, key: &str, spec: &JobSpec) -> Result<(), PortError> {
+        let kind = spec.kind;
+        let repo_pause = (self.paused)();
+        let access_only = repo_pause
+            .as_ref()
+            .is_some_and(|repo| repo.ends_with(": access_only"));
+        if !access_only
+            && self
+                .store
+                .pause()
+                .map_err(|error| failed(format!("reading the global pause: {error}")))?
+                .is_some()
         {
             return Err(PortError::RateLimited {
                 port: "yardd",
@@ -82,13 +88,34 @@ impl Gated<'_> {
                 held_by: HeldBy::Paused,
             });
         }
-        if let Some(repo) = (self.paused)() {
+        if let Some(repo) = repo_pause {
+            let message = if access_only {
+                let message = format!("{repo}; no {kind} job starts");
+                self.store
+                    .end_unstarted_job(
+                        Held {
+                            ticket: spec.ticket,
+                            holder: self.holder,
+                            lease: self.lease,
+                        },
+                        key,
+                        &format!("{NOT_STARTED}{message}"),
+                    )
+                    .map_err(|error| failed(format!("ending the unstarted job: {error}")))?;
+                for slots in [Some(self.slots), self.review_slots].into_iter().flatten() {
+                    slots.free_key_reason(key, "access_only");
+                    slots.forget_job_waiter(spec.ticket);
+                }
+                message
+            } else {
+                format!(
+                    "launching is paused for {repo}, so the {kind} job waits for `yard resume --repo {repo}`"
+                )
+            };
             return Err(PortError::RateLimited {
                 port: "yardd",
                 wait: self.retry,
-                message: format!(
-                    "launching is paused for {repo}, so the {kind} job waits for `yard resume --repo {repo}`"
-                ),
+                message,
                 held_by: HeldBy::RepoPaused(repo),
             });
         }
@@ -666,7 +693,7 @@ impl Gated<'_> {
         fill: &Fill,
         go: impl FnOnce(&JobSpec, Option<bool>) -> Result<JobHandle, PortError>,
     ) -> Result<JobHandle, PortError> {
-        self.launch_pause(spec.kind)?;
+        self.launch_pause(key, spec)?;
         self.brake(key, spec)?;
         let slot = takes_a_slot(spec.kind);
         let job = takes_a_job(spec.kind);
@@ -907,7 +934,7 @@ impl Gated<'_> {
             };
             // Nor one `yard job stop` stopped since it asked for its slot.
             ready
-                .and_then(|()| self.launch_pause(spec.kind))
+                .and_then(|()| self.launch_pause(key, spec))
                 .and_then(|()| match self.job_stopped(spec, key)? {
                     true => Err(stopped_job(spec.kind)),
                     false => Ok(()),
@@ -1005,7 +1032,7 @@ impl Gated<'_> {
         let ready = || {
             *fence.borrow_mut() = Some(self.starts.start(spec.ticket));
             self.still_held(spec.ticket)?;
-            self.launch_pause(spec.kind)?;
+            self.launch_pause(key, &spec)?;
             match self.job_stopped(&spec, key)? {
                 true => Err(stopped_job(spec.kind)),
                 false => Ok(()),

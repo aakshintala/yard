@@ -865,6 +865,25 @@ fn parked_unfit(store: &Store, host: &str) -> TicketId {
 /// models.md M6: a `host_fit` park ends on the tick a config change
 /// makes its host fit, and not before.
 #[test]
+fn access_only_host_fit_park_stays_even_when_host_fits() {
+    let (mut config, _dir) = config("fit-access-only");
+    config.repos.get_mut("example/widgets").unwrap().access_only = true;
+    let host = config.hosts.keys().next().unwrap().clone();
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let id = parked_unfit(&store, &host);
+    let lanes = Arc::new(RefusesReview {
+        refusing: host,
+        fits: Mutex::new(true),
+        ran_on: Mutex::new(Vec::new()),
+    });
+    let mut dispatcher = Dispatcher::new(config, clock, lanes, Arc::new(Shared::new(4))).unwrap();
+    dispatcher.tick().unwrap();
+    assert_eq!(stopped(&store.events(id).unwrap()), Some("parked"));
+}
+
+#[test]
 fn a_host_fit_park_ends_once_its_host_fits() {
     let (config, _dir) = config("fit-unpark");
     let host = config.hosts.keys().next().unwrap().clone();

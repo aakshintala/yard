@@ -25,6 +25,14 @@ impl Dispatcher {
         }
         let config = Arc::new(self.config.clone());
         for (repo, waits) in repos {
+            if self
+                .config
+                .repos
+                .get(&repo)
+                .is_some_and(|settings| settings.access_only)
+            {
+                continue;
+            }
             let settings = Settings::new(config.clone(), &repo);
             let (main, required) = (settings.main_checks(), settings.required_checks());
             let shas: Vec<&str> = waits.iter().map(|(_, sha)| sha.as_str()).collect();
