@@ -1,17 +1,15 @@
 # The Yard app: Mac and iPhone
 
-Not planned since 2026-12-25: yard is built only for its owner. Unbuilt plans for the web version and Linux app are kept for reference; what is built stays true.
+The unbuilt web version comes later and is not being built yet; the Linux app remains not planned. What is built stays true.
 
 `console-api.md` is the console's contract and stands. This page adds a client of it: a native app for the Mac and the iPhone, in one Rust codebase. The page in the browser takes no new work and is deleted once the app covers it, except three break-glass pages (console-api.md, The page's end).
-
-This replaces two lines of `console-cards.md`: that the app waits until the screens are settled, and that its toolkit is not chosen.
 
 ## Decisions
 
 | Decision | Rejected, and why |
 |---|---|
 | One codebase for both platforms, on the Rune toolkit (`anomalyco/rune`) | SwiftUI: every build and check needs a Mac, and an agent cannot drive it to check its own work. Two front ends, one per platform: each screen is built and kept twice |
-| The platform code is Rust too. A Swift shell around the app is the fallback for a platform call that cannot be reached from Rust | A Swift shell from the start: a second language and an Xcode project to keep in step with a toolkit that changes daily. A prototype reached the push address, the badge and the passkey call from Rust alone |
+| The platform code is Rust too. A Swift shell around the app is the fallback for a platform call that cannot be reached from Rust | A Swift shell from the start: a second language and an Xcode project to keep in step with a toolkit that changes daily |
 | The app is built screen by screen, the conversation core first. The owner starts using it once Home, a channel, a thread and a card draw what the running `yardd` holds | Building everything before any use: weeks on screens opened rarely, with no use to steer them |
 | Installed directly from the Mac, signed for development. No store, no TestFlight | TestFlight: an upload for each build, and a store-signed build cannot use a passkey for a console that only the tailnet reaches (Sign-in) |
 | Signs in with the console's passkey | A pairing scheme with a key per device: more to build, and needed only if the app is ever handed to someone through a store |
@@ -30,7 +28,7 @@ Nothing the app draws sits under the window's own controls. On the Mac every scr
 
 ## The toolkit
 
-Rune has no release. The app pins one commit of its `dev` branch, with the patch entries Rune's README lists at the same commit. The 2026-12-30 move pins `0fd8df2c22868b647138cae634ff9f9911ac6344`; Rune's Rust version remains 1.99.1. A bump of the pin is its own pull request. It carries the changes the bump forces, such as a call Rune renamed, and no other change to the app.
+Rune has no release. The app pins one commit of its `dev` branch, with the patch entries Rune's README lists at the same commit. The 2026-12-30 move pins `d7dad815d5e35bc05a3c5def6b700a8564f1ce88`; Rune's Rust version remains 1.99.1. A bump of the pin is its own pull request. It carries the changes the bump forces, such as a call Rune renamed, and no other change to the app.
 
 yard pins the Rust version the app pins, in `yard/rust-toolchain.toml` and `app/rust-toolchain.toml`. A pin move that changes the version changes both files and carries the fixes yard needs on the new one. A check (`yard/scripts/repo-checks.sh toolchain`) fails when the two files differ.
 
@@ -57,7 +55,7 @@ The app's own flags sit beside Rune's `--text-scale`; `app/src/flags.rs` reads t
 
 A copy built with the `page-viewer` Cargo feature accepts `--show-page <file>` for one page, `--show-pages <folder>` for its JSON files in name order, or `--show-page-samples` for the bundled samples. Only one source may be chosen; a missing or empty path is an error. These flags open an inspection window instead of the normal app. With none of them, or in an ordinary build without the feature, the app opens as before. The samples make the viewer reachable on an iPhone test build without a file picker. The check and drawing are in `pages.md`.
 
-`hidden` is a whole-app hide, as Command-H is: Rune's `Tx::hide_app` runs `NSApplication hide:` (Rune PR 9645), which hides every window of the app and makes the app inactive. Until t-1108 it was a window hide (`AppHandle::hide`, the one window ordered out), and the hidden numbers below and in `app-footprint.md` from 2026-12-16 and 2026-12-18 are window-hide numbers. The whole-app hide was measured on 2026-12-23 (`app-footprint.md`, Hidden and minimised): 66 to 68 MB at 60 s, one drawing surface, CPU 0.13 to 0.15%. OPEN: a Command-H key press on the Mac is not measured; the next run of step 4 (t-826) takes it. The `measuring hidden` line printed on the 2026-12-23 whole-app hide, so the visibility callback reported the window gone (`--measure-state`, above). UNVERIFIED: whether Rune's timer wake-ups keep firing while the window is hidden or minimised; the hidden line does not depend on them, the minimised line does, and t-826 checks both on the Mac.
+`hidden` is a whole-app hide, as Command-H is: Rune's `Tx::hide_app` runs `NSApplication hide:`, which hides every window of the app and makes the app inactive. OPEN: a Command-H key press on the Mac is not measured; the next run of step 4 (t-826) takes it. UNVERIFIED: whether Rune's timer wake-ups keep firing while the window is hidden or minimised; the hidden line does not depend on them, the minimised line does, and t-826 checks both on the Mac.
 
 `scrolling` opens the listed channel with the most open threads, waits for its list to be laid out and its threads read, and glides it from its foot to its top and back every 5 seconds; a trip turns round only once every older page is read and the list is at its top. When that list is no taller than its view, it tries the next channel, longest first. When none is taller than its view, so no channel scrolls, it prints `yard-app: measuring scrolling: unavailable, no list scrolls` and exits 3 without measuring (D-763-2). The live step-4 run is t-826's (D-763-1).
 
@@ -287,11 +285,11 @@ Every fenced or indented code block and every diff block drawn from Markdown, wh
 
 ## Platforms
 
-Linux desktop and the web were tried on 2026-12-24 (t-1726): the app at af993e4d53fe, Rune 080b6271e3f0, a lane host with no GPU, a throwaway `yardd` filled by `yard/examples/app_store.rs`. Sizes: S, one small change; M, a ticket with new platform code; L, a design first or several tickets.
+Sizes: S, one small change; M, a ticket with new platform code; L, a design first or several tickets.
 
 ### Linux desktop
 
-The unchanged app builds, and its own binary starts and draws the sample data in a window on a virtual display, in software. With the throwaway `yardd`'s `http` address written into its settings (the address screen wants `https`), its first screen is sign-in, which fails. With one stub (the session token read from the environment) it listed and opened threads, sent a message that reached the store, drew Settings and Notifications, pasted with Ctrl+V and kept the theme across a relaunch. It needs the libraries `app/README.md` lists. Only Latin fonts were installed: CJK and emoji drew as boxes until Noto fonts were added.
+Linux needs the libraries `app/README.md` lists and fonts for the scripts it draws.
 
 | Gap | Cause | Size |
 |---|---|---|
@@ -415,15 +413,10 @@ The app signs in with the passkey the console already holds. Every read wants a 
 
 ### What each device does
 
-Written from Apple's documentation, then rewritten from the owner's sign-in on each device on 2026-12-11, run against `main` at 73433a72 (t-522).
-
-- iPhone: developer mode for associated domains works for an app signed with a development profile, once switched on under Settings, Developer, Associated Domains Development. Seen on an iPhone: the app installed with `install.py iphone` signed in with its passkey, and `yardd` accepted the assertion.
-- Mac: developer mode works the same way, and is switched on with `sudo swcutil developer-mode -e true`. That needs an administrator, so it is the owner's own act. Seen on a Mac: with developer mode switched on, the app installed with `install.py mac` signed in with its passkey, and `yardd` accepted the assertion.
-- Port: the entry names a host and no port, so the console is served on port 443 of its host (`tailscale serve`); the install script refuses a `console_host` with a port. Seen on an iPhone and a Mac: both signed in against that entry.
-- Origin in the assertion: the device writes `https://<rp_id>`, the console's origin on port 443, into the assertion's client data, which is what `yardd` checks. Seen on an iPhone and a Mac: `yardd` logged `(its origin: "https://<rp_id>")` for each, the bare `rp_id` with no port (the next bullet).
-- The origin in the app's assertion is `https://<rp_id>`, with no port: Apple's platform ties the app to the domain, not to a page, so it never writes `[console] origin`'s port. Seen on a device on 2026-12-11: the app's sign-in on an iPhone was accepted, and `yardd` logged `console passkey: assertion accepted (its origin: "https://<rp_id>")`, the bare `rp_id`. (An earlier run on an iPhone was refused as not `[console] origin`; the log line did not then name the origin.) `yardd` logs the origin of every assertion it checks, accepted or refused, as `(its origin: ...)`. `yardd` allows `https://<rp_id>` only when finishing a sign-in that asks for a token (`"token": true`) or an enrolment (`POST /auth/enrol`, whose client data holds the origin; its options request carries none), and only while `[console] app_ids` is set (D-790-1). Enrolment from that origin widens nothing that matters: it still needs a one-time code, which only `yard owner enroll` on the host makes or, once built, a signed-in device after a fresh passkey assertion (`identities.md` section 4), and the app's link to `rp_id` is already checked through its associated domain. While `app_ids` is empty an enrolment from `https://<rp_id>` is refused as before. A cookie sign-in, an enrolment that also signs in (`"sign_in": true`, not built), registration from the console's page and the step-up check stay held to `[console] origin` alone, and the sign-in's begin request stays under the `Origin` rule, so a page at `https://<rp_id>` gets no challenge to sign.
-
-The owner signed in once on each device; on the Mac, the owner first ran `sudo swcutil developer-mode -e true`. Had the Mac not signed in, the iPhone's part would have merged alone and the Mac's sheet would read "Sign-in on this Mac is not ready yet. Use the console in a browser to write.", with one button, "Close". The Mac signed in, so its sheet is the same as the iPhone's.
+- iPhone: developer mode for associated domains works for an app signed with a development profile, once switched on under Settings, Developer, Associated Domains Development.
+- Mac: developer mode works the same way, and is switched on with `sudo swcutil developer-mode -e true`. That needs an administrator, so it is the owner's own act.
+- Port: the entry names a host and no port, so the console is served on port 443 of its host (`tailscale serve`); the install script refuses a `console_host` with a port.
+- The origin in the app's assertion is `https://<rp_id>`, with no port: Apple's platform ties the app to the domain, not to a page, so it never writes `[console] origin`'s port. `yardd` logs the origin of every assertion it checks, accepted or refused, as `(its origin: ...)`. `yardd` allows `https://<rp_id>` only when finishing a sign-in that asks for a token (`"token": true`) or an enrolment (`POST /auth/enrol`, whose client data holds the origin; its options request carries none), and only while `[console] app_ids` is set (D-790-1). Enrolment from that origin widens nothing that matters: it still needs a one-time code, which only `yard owner enroll` on the host makes or, once built, a signed-in device after a fresh passkey assertion (`identities.md` section 4), and the app's link to `rp_id` is already checked through its associated domain. While `app_ids` is empty an enrolment from `https://<rp_id>` is refused as before. A cookie sign-in, an enrolment that also signs in (`"sign_in": true`, not built), registration from the console's page and the step-up check stay held to `[console] origin` alone, and the sign-in's begin request stays under the `Origin` rule, so a page at `https://<rp_id>` gets no challenge to sign.
 
 ### The sign-in sheet
 
@@ -724,7 +717,7 @@ The reply box and the new-thread box on iPhone take the whole width, so the text
 - Selecting and the cursor, in every message box (t-1413):
   - A double tap selects the word. The selection, its handles and the edit menu stay until a tap elsewhere, typing, or a pick from the menu; Cut, Copy and Paste act on the selection.
   - In the closed one-line box the taps only open the card (D-1413-1): no later tap of the same double or triple tap selects anything or opens the menu, since the text has moved under the finger. Selection starts with the next tap in the card. An empty box behaves the same as before. One exception is Rune's: a second tap that lands before the keyboard has raised the card may open Paste | Select All, and selects nothing (D-1413-4).
-  - The cursor of a focused box is dragged by touch within its paragraph. Rune's drag stops at a line break; crossing one waits for Rune (t-3039). So does a triple tap to select a paragraph (t-3031).
+  - The cursor of a focused box is dragged by touch within its paragraph. The pinned Rune contains fixes for dragging across line breaks (t-3039) and triple tapping to select a paragraph (t-3031); those tickets check the iPhone behaviour.
 
 ## The box on the Mac
 

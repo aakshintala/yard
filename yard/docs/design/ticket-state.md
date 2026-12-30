@@ -4,13 +4,13 @@ Design for t-2648, answering P-17069. Steps 1 to 3 of the last section are
 built; the chief ratified their store migration (D-2657-1). The rest is a
 proposal. "As built" in section 3 says what the store keeps now.
 
-Source read: `8555e63cb6f6b0f0725e91ee0f70f8cf89af541a`. The ticket's
-approximate call counts were measured at `d912627cfa26`; they are evidence of
-spread, not a fresh benchmark. The local cost exception ledger is
-`yard/src/testing/history_cost.rs`. No t-2607 timings or D-2435-1/D-2435-2
-records are present in this checkout; their numeric measurements remain
-UNVERIFIED here. D-2435-2's shared raw-history cache is compared below as the
-ticket describes it. Do not claim a measured speedup from this design.
+Source read: `8555e63cb6f6b0f0725e91ee0f70f8cf89af541a`.
+
+The local cost exception ledger is `yard/src/testing/history_cost.rs`. No
+t-2607 timings or D-2435-1/D-2435-2 records are present in this checkout;
+their numeric measurements remain UNVERIFIED here. D-2435-2's shared
+raw-history cache is compared below as the ticket describes it. Do not claim
+a measured speedup from this design.
 
 ## 1. The kept value and its reader
 
@@ -93,8 +93,7 @@ the round alert) takes the commands and approvals keyed by the head and the
 pushed head alone and no published commit; the conductor's steps, which ask about older heads, read
 every member. Plan verdicts, parks, retries, captures, repairs, reruns, check
 results and finding records are read whole. Each gains a member only when a job,
-check or stop ends, never per event, and the walk of the graph uses them. On the
-live store on 12-29 one ticket had at most 7 plan verifies and 22 merge repairs.
+check or stop ends, never per event, and the walk of the graph uses them.
 If one grows into the hundreds on a real ticket, key it then: the rows are
 derived, so that is a version raise and a rebuild.
 
@@ -340,9 +339,6 @@ refuse and say to start `yardd`; rebuild runs under worker.md section 9a's
 `migrating` marker; and the migration adds only tables and indexes, never
 changes the event log. Move stops, commands and briefs before the remaining
 conductor passes.
-
-t-2973 removed the `t-2435` and `t-2613` entries of
-`testing/history_cost.rs`, with no threshold loosened.
 
 No local t-2607 numeric ranking was found. Before implementation, read its
 figures if available and put baseline SQL steps, loaded event rows, append
