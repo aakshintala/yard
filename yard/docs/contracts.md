@@ -34,7 +34,8 @@ land. No fallback host or additional account access is granted.
   when the service host, account or runner configuration changes.
   Route account/socket fields
   are internal, never public labels. Existing local shared-account roles remain
-  supported. Remote mapping, relay, moves and lifecycle routing are later work.
+  supported. Remote lifecycle routing and moves are later work; the inactive
+  relay/grant foundation is described below.
 
 ## Provisioned target role runners
 
@@ -61,7 +62,8 @@ refused until the remaining role-machine tickets and chosen harness support land
 - `role_launch` carries `id`, `key`, stable `role`, `policy_digest`, `order` and
   optional activation `token`. Only activation/plain-helper keys under `t-0`
   are accepted. Ordinary `launch`, lane/git/cache and unscoped calls are refused
-  by a target runner. This adds no worker role routing or remote CLI relay.
+  by a target runner. Remote lifecycle routing remains later work; the CLI
+  relay transport foundation is described below.
 - A separate root provisioner installs immutable bundles under the protected
   policy root, in `<digest>/settings.json` and `<digest>/system.md`. Digest is
   lowercase SHA-256 of each file's u64 big-endian byte length then bytes, settings
@@ -69,6 +71,55 @@ refused until the remaining role-machine tickets and chosen harness support land
   files and ancestors and checks the bytes against the ordered digest at launch.
   It replaces caller-supplied inline policy/paths with those protected files.
   Policy updates add a bundle; they never overwrite one a job may still read.
+
+## Route-bound role CLI relay
+
+Ticket t-2834 adds the inactive transport/grant foundation for
+`design/role-machines.md` section 3. Remote placement stays refused. The later
+lifecycle ticket installs and reconciles these relays before remote launch;
+legacy local and shared-account launches do not use them.
+
+- A relay token uses the existing token table with `scope.relay` containing the
+  immutable role, activation, job key, host, placement generation, account uid,
+  account, runner and mapping revision. `bind_uid` remains set. Neither direct
+  Unix-socket nor TCP bearer authentication accepts this scope, even with
+  enforcement off. Relay issuance/use requires enforcement on, a matching live
+  job, persisted placement/route and unchanged administrator account mapping.
+  Stop revokes activation relay tokens immediately; helpers have separate
+  job-bound tokens, with kept helpers independent of their parent's lifetime.
+  A changed placement generation or mapping invalidates the old grant; a new
+  token cannot renew a different route. No schema migration is needed.
+  The existing slot-guard cleanup exception also applies on the attested
+  relay: a retired helper token may only free that helper's own slots, with
+  enforcement on and the same live registered host link, uid and unchanged
+  route/mapping. It grants no reads, takes or other commands. Direct transports
+  never accept this exception for relay scope.
+- `open_role_relay {id, route}` is a trusted service call, answered with the
+  existing `reply` envelope containing `{url: "unix://<absolute socket>"}`.
+  On the worker, the role selects only its protected administrator mapping
+  installed by the provisioner; its socket, uid and service uid must match.
+  The root-owned 0640 mapping is readable by the service peer's primary group,
+  never writable by it or the role. Setup ignores unrelated runner `ended`
+  notifications until the matching reply/error; these are not lane completions.
+  The runner accepts only its provisioned role/account and creates a 0600
+  job-specific socket inside its private state directory. The kernel peer uid
+  must match before any CLI bytes are read. Launches with an installed relay
+  receive its URL instead of yardd's local socket URL.
+- `role_command {id, command: {route, peer_uid, request}}` goes from account
+  runner through the worker's current authenticated link. `request` is one
+  existing CLI JSON frame, at most `server::MAX_REQUEST` bytes (1 MiB), including
+  stdin for bounded uploads. Debug output redacts the frame. Only the live,
+  registered connection for the route's host can authenticate it; a remote uid
+  is never passed to local admin/uid resolution. Normal command authorization
+  and caller/activation attribution still apply. `role_command_reply {id,
+  response}` returns the existing CLI response frame, including waits.
+  A full worker pending-call table answers the CLI with a busy error, never
+  consumes a command without completing it.
+- Outstanding calls are bound to the exact connection, not an unsent queue.
+  Link loss or worker restart closes the runner connection and CLI socket;
+  no mutating request is replayed after reconnect. Revocation prevents future
+  commands, not proof of process death. Neither socket is a shell or a general
+  proxy, and no session receives the worker credential.
 
 ## Shared values below storage
 

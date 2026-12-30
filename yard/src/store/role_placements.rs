@@ -105,7 +105,7 @@ impl Store {
 
     /// Post and topic aliases share the thread's root, including a Direct
     /// root; a Direct conversation as a whole is never the placement key.
-    fn placement_subject(&self, subject: Subject) -> Result<Option<String>, StoreError> {
+    pub(super) fn placement_subject(&self, subject: Subject) -> Result<Option<String>, StoreError> {
         match (subject.kind, subject.id) {
             (SubjectKind::Topic | SubjectKind::Post, Some(id)) => match self.topic_root(id) {
                 Ok(root) => Ok(Some(format!("topic:{}", root.id))),
