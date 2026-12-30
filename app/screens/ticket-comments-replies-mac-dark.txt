@@ -61,15 +61,15 @@ ticket-main "" 300 222 792 490 bg=#000000 ink=#e0e0e0
 ticket-facts "" 340 273 712 40 bg=#000000 ink=#e0e0e0
 - "State" 340 282 112 22 bg=#000000 ink=#e0e0e0
 - "Done" 483 282 37 22 bg=#000000 ink=#e0e0e0
-ticket-comments "" 340 341 712 322 bg=#000000 ink=#e0e0e0
+ticket-comments "" 340 341 712 334 bg=#000000 ink=#e0e0e0
 ticket-comments-heading "Comments" 340 341 712 23 bg=#000000 ink=#e0e0e0 label="Comments"
-mark-owner "" 340 386 28 28 bg=#404040 ink=#e0e0e0
-- "Y" 350 394 8 12 bg=#404040 ink=#e0e0e0
-- "You" 378 386 24 20 bg=#000000 ink=#e0e0e0
-- "08:26" 408 390 30 12 bg=#000000 ink=#c0c0c0
-- "First comment" 378 408 674 22 bg=#000000 ink=#e0e0e0
-- "Design" 378 452 43 20 bg=#000000 ink=#e0e0e0
-- "08:27" 427 456 30 12 bg=#000000 ink=#c0c0c0
-- "Reply 1" 378 474 674 22 bg=#000000 ink=#e0e0e0
-ticket-comment "" 342 554 708 51 bg=#000000 ink=#c0c0c0
-ticket-comment-send "" 994 605 44 44 bg=#606060 ink=#000000 label="Send"
+mark-owner "" 340 392 28 28 bg=#404040 ink=#e0e0e0
+- "Y" 350 400 8 12 bg=#404040 ink=#e0e0e0
+- "You" 378 392 24 20 bg=#000000 ink=#e0e0e0
+- "08:26" 408 396 30 12 bg=#000000 ink=#c0c0c0
+- "First comment" 378 414 674 22 bg=#000000 ink=#e0e0e0
+- "Design" 378 464 43 20 bg=#000000 ink=#e0e0e0
+- "08:27" 427 468 30 12 bg=#000000 ink=#c0c0c0
+- "Reply 1" 378 486 674 22 bg=#000000 ink=#e0e0e0
+ticket-comment "" 342 566 708 51 bg=#000000 ink=#c0c0c0
+ticket-comment-send "" 994 617 44 44 bg=#606060 ink=#000000 label="Send"

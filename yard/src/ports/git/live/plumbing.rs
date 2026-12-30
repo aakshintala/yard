@@ -1889,7 +1889,12 @@ impl LiveGit {
         let path = &worktree.path;
         let remote = {
             // The fetch writes the shared `origin/<branch>` ref: queue behind other lanes.
-            let _clone = self.lock_clone_of(worktree)?;
+            // Lane callers use their worktree; handoffs read yardd's clone
+            // directly, even after the lane worktree has gone.
+            let _clone = match path.strip_prefix(&self.clones) {
+                Ok(relative) => self.lock_clone(relative)?,
+                Err(_) => self.lock_clone_of(worktree)?,
+            };
             // Main as it is now: a head that merged a main this clone has not
             // fetched (a lane moved from another host, a merge made by hand)
             // would otherwise be measured against an older base, and the

@@ -1063,6 +1063,10 @@ pub struct LiveJobRunner {
     /// test whose measured runs are shorter than the second it takes.
     #[cfg(test)]
     sample_every: Option<Duration>,
+    /// Made-up variables a test adds to what a model job's supervisor
+    /// would inherit.
+    #[cfg(test)]
+    parent_env: Vec<(String, String)>,
     /// The worker's own environment as a test gives it, for the bare
     /// `check_env` entries of a model job; [`process_env`] outside a test.
     own_env: fn(&str) -> Option<OsString>,

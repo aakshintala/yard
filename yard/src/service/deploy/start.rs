@@ -180,9 +180,15 @@ pub(crate) fn status(
             with_hosts("no deploy yet".to_string(), &hosts),
         ));
     };
+    let verification =
+        super::verification::read(&config.database, deploy.id).unwrap_or_else(|reason| {
+            Some(super::verification::ResultState::Failed {
+                reason: format!("report unavailable: {reason}"),
+            })
+        });
     let waits = match outcome {
         Some(_) => Vec::new(),
-        None => waits_on(config, store, shared, clock, &deploy)?,
+        None => waits_on(config, store, shared, clock, &deploy, verification.as_ref())?,
     };
     let state = match &outcome {
         Some(outcome) => format!("ended: {outcome}"),
@@ -192,6 +198,9 @@ pub(crate) fn status(
         true => format!("{}, {}: {state}", deploy.name(), deploy.what()),
         false => format!("{} of {}: {state}", deploy.name(), deploy.commit),
     };
+    if let Some(result) = &verification {
+        text.push_str(&format!("\n{}", super::verification::describe(result)));
+    }
     for wait in &waits {
         text.push_str(&format!("\nwaits on {wait}"));
     }
@@ -199,6 +208,7 @@ pub(crate) fn status(
         text.push_str(&format!("\nleft out: {}", deploy.without.join(", ")));
     }
     let value = json!({
+        "verification": verification,
         "deploy": deploy.name(), "sha": deploy.commit, "outcome": outcome,
         "step": deploy.step.as_str(), "waits_on": waits, "without": deploy.without,
         "started_at": deploy.started_at, "rollback": deploy.rollback, "hosts": hosts,
@@ -223,6 +233,7 @@ fn waits_on(
     shared: &Shared,
     clock: &dyn Clock,
     deploy: &Deploy,
+    verification: Option<&super::verification::ResultState>,
 ) -> Result<Vec<String>, CliError> {
     if deploy.confirmed_at.is_some() || deploy.step == DeployStep::Caps {
         return Ok(vec!["the caps to go back: the build is kept".to_string()]);
@@ -257,10 +268,17 @@ fn waits_on(
         }
         (DeployStep::Workers, None) => {
             let limit = until(back_by(deploy));
-            not_back(config, shared, deploy)
+            let mut waits: Vec<String> = not_back(config, shared, deploy)
                 .iter()
                 .map(|waited| format!("{waited}, {limit}"))
-                .collect()
+                .collect();
+            if matches!(
+                verification,
+                Some(super::verification::ResultState::Waiting)
+            ) {
+                waits.push(format!("state verification, {limit}"));
+            }
+            waits
         }
         (DeployStep::Workers, Some(DeployEnding::Undo)) => {
             vec![format!("the undo on every host: {}", answer())]
