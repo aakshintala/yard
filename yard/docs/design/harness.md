@@ -463,7 +463,10 @@ The repo's role writes one note per pack, so every pack is a fresh session (role
 
 ## What a role needs from its tool
 
-**Machine extension — decided, not built (t-2809):**
+**Machine extension — partly built (t-2809, t-2836):** activation start asks a
+placed role's account runner for its tool, login and version, and reads a pass
+kept for that host, account and policy revision; running the activation check
+on a target is not built.
 [role-machines.md](role-machines.md), section 7, applies these capabilities and
 t-1818's config/doctor checks in the selected machine's actual role account.
 A program or login on yardd's host proves nothing about another machine.

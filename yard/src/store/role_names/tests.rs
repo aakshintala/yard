@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::ports::clock::SystemClock;
-use crate::testing::TempDir;
+use crate::store::testing::TempDir;
+use crate::values::clock::SystemClock;
 
 const ROLES: [&str; 3] = ["flywheel", "surveyor", "switchyard"];
 

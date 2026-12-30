@@ -48,7 +48,7 @@ fn chip(emoji: &str, by: &[&str]) -> (String, Vec<String>) {
     )
 }
 
-fn later(clock: &crate::ports::clock::fake::FakeClock, ms: u64) {
+fn later(clock: &crate::values::clock::fake::FakeClock, ms: u64) {
     clock.advance(Duration::from_millis(ms));
 }
 

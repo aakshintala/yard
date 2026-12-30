@@ -4,8 +4,7 @@
 //! around them. The history-cost bound and its exception list are in
 //! [`history_cost`].
 
-#[path = "testing/hermetic.rs"]
-mod hermetic;
+pub(crate) use crate::store::testing::hermetic;
 pub(crate) mod history_cost;
 
 pub(crate) use hermetic::*;

@@ -605,7 +605,7 @@ mod tests {
                 .new_post_placed(&about(id), &[], Some(slug), None)
                 .unwrap()
         };
-        let alert = |id: Option<crate::types::TicketId>| {
+        let alert = |id: Option<crate::values::ids::TicketId>| {
             let post = store
                 .new_post(&NewPost {
                     sender: YARDD.to_string(),

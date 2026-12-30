@@ -203,7 +203,7 @@ mod tests {
     fn a_held_head_already_on_the_remote_offers_the_plain_continue() {
         let (store, _) = store();
         let heads: crate::store::BranchHeads =
-            std::sync::Arc::new(|_, _| Ok(Some(crate::types::CommitSha("c1".into()))));
+            std::sync::Arc::new(|_, _| Ok(Some(crate::values::ids::CommitSha("c1".into()))));
         let store = store.with_branch_heads(heads);
         let id = ticket(&store, "Fix it", &[]).id;
         let payload = json!({"commit": "c1", "branch": "b", "remote": "c0"});
@@ -253,7 +253,7 @@ mod tests {
     fn a_plain_unpark_of_a_held_push_names_the_missing_push() {
         let (store, _) = store();
         let heads: crate::store::BranchHeads =
-            std::sync::Arc::new(|_, _| Ok(Some(crate::types::CommitSha("c0".into()))));
+            std::sync::Arc::new(|_, _| Ok(Some(crate::values::ids::CommitSha("c0".into()))));
         let store = store.with_branch_heads(heads);
         let id = ticket(&store, "Fix it", &[]).id;
         let payload = json!({"commit": "c1", "branch": "b", "remote": "c0"});
@@ -275,7 +275,7 @@ mod tests {
     fn an_unpark_after_a_hand_push_records_the_sha_and_the_why() {
         let (store, _) = store();
         let heads: crate::store::BranchHeads =
-            std::sync::Arc::new(|_, _| Ok(Some(crate::types::CommitSha("c1".into()))));
+            std::sync::Arc::new(|_, _| Ok(Some(crate::values::ids::CommitSha("c1".into()))));
         let store = store.with_branch_heads(heads);
         let id = ticket(&store, "Fix it", &[]).id;
         let payload = json!({"commit": "c1", "branch": "b", "remote": "c0"});

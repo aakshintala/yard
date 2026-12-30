@@ -28,7 +28,8 @@ use super::live::{LiveJobRunner, ORDER, Order, PolicyFiles, check_key};
 use super::remote::Workers;
 use super::remote::take_result;
 use super::{
-    JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick, SessionStop, builtin,
+    JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick, SessionStop, TargetTool,
+    builtin,
 };
 use crate::ports::PortError;
 use crate::worker::key_kind;
@@ -98,6 +99,20 @@ struct Mark {
     policy: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     remote: Option<RemoteRole>,
+}
+
+/// The variable naming a placed role session to its own `yard slot run`.
+pub(crate) const SLOT_JOB: &str = "YARD_SLOT_JOB";
+
+/// The folder a placed role session's slot guard records itself under: its
+/// account runner's state folder, set by that runner as it launches.
+pub(crate) const SLOT_GUARDS: &str = "YARD_SLOT_GUARDS";
+
+/// The saved route of the job in `dir`; `None` for a job not placed.
+pub(crate) fn marked_route(dir: &Path) -> Result<Option<RelayRoute>, PortError> {
+    Ok(read_mark(&dir.join(MARK))?
+        .and_then(|mark| mark.remote)
+        .map(|remote| remote.route))
 }
 
 /// A trusted saved route and the administrator-installed policy for its launch.
@@ -371,6 +386,12 @@ impl RoleJobRunner<'_> {
                 mark.policy = policy_files(&spec.worktree, key, &mut order)?;
             }
             order.worktree = PathBuf::new();
+            // A placed session's own `yard slot run` names it by this. Not
+            // `YARD_JOB`: the session ends no job.
+            if self.remote.is_some() {
+                order.env.retain(|(name, _)| name != SLOT_JOB);
+                order.env.push((SLOT_JOB.to_string(), key.to_string()));
+            }
         }
         // The job reaches `yardd` by the socket this config names, whether or
         // not the role's runner was started with one.
@@ -470,6 +491,30 @@ impl JobRunner for RoleJobRunner<'_> {
             return self.find(key).map(drop);
         }
         self.value(Message::Jobs { id: 0 }).map(drop)
+    }
+
+    fn target_tool(
+        &self,
+        key: &str,
+        harness: &str,
+        program: &str,
+    ) -> Result<Option<TargetTool>, PortError> {
+        // A role on this host is checked as this host's tools are.
+        let _ = key;
+        let Some(remote) = &self.remote else {
+            return Ok(None);
+        };
+        let report = self.typed(Message::Tool {
+            id: 0,
+            harness: harness.to_string(),
+            program: program.to_string(),
+        })?;
+        Ok(Some(TargetTool {
+            host: remote.route.host.clone(),
+            account: remote.route.account.clone(),
+            policy_digest: remote.policy_digest.clone(),
+            report,
+        }))
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
@@ -771,8 +816,26 @@ impl JobRunner for RoleRouter {
         self.at(key)?.runner().ready(key)
     }
 
+    fn target_tool(
+        &self,
+        key: &str,
+        harness: &str,
+        program: &str,
+    ) -> Result<Option<TargetTool>, PortError> {
+        self.at(key)?.runner().target_tool(key, harness, program)
+    }
+
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         self.at(key)?.runner().start(key, spec)
+    }
+
+    fn rerun_check(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        first: &super::CheckRerun,
+    ) -> Result<JobHandle, PortError> {
+        self.at(key)?.runner().rerun_check(key, spec, first)
     }
 
     /// A session the account's runner never ran is resumed by its harness

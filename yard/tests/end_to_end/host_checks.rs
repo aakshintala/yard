@@ -169,6 +169,65 @@ fn the_host_check_runs_during_the_ci_wait_and_the_merge_takes_its_receipt() {
     assert_eq!(mac.checks().len(), 1, "run again at the merge");
 }
 
+/// A reload while a host check runs must stop further PR reads.
+#[test]
+fn enabling_access_only_during_host_check_stops_further_pr_reads() {
+    struct ReloadDuringCheck<'a> {
+        mac: &'a Mac,
+        github: &'a FakeCodeHost,
+        access: &'a Cell<bool>,
+        reads_at_reload: &'a Cell<u32>,
+    }
+    impl OtherHosts for ReloadDuringCheck<'_> {
+        fn on_host(
+            &self,
+            host: &str,
+            check: &str,
+            run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
+        ) -> Result<(), PortError> {
+            self.mac.on_host(host, check, run)?;
+            self.reads_at_reload.set(self.github.pr_reads());
+            self.access.set(true);
+            Ok(())
+        }
+    }
+    let world = World::new();
+    let mac = Mac::new();
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    world.code_host.open_with(CheckState::Pending);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.run(ticket);
+    let access = Cell::new(false);
+    let reads = Cell::new(0);
+    let reload = ReloadDuringCheck {
+        mac: &mac,
+        github: &world.code_host,
+        access: &access,
+        reads_at_reload: &reads,
+    };
+    let mut conductor = checked_on(&world, &mac, "test-host");
+    let initial = conductor.config.clone();
+    let fresh = || {
+        let mut config = (*initial).clone();
+        if access.get() {
+            let repo: yard::config::Repo =
+                toml::from_str("base_branch = 'main'\naccess_only = true\n").unwrap();
+            config.repos.insert("example/widgets".to_string(), repo);
+        }
+        Arc::new(config)
+    };
+    conductor.fresh = Some(&fresh);
+    conductor.others = Some(&reload);
+    conductor.run(ticket).unwrap();
+    assert_eq!(mac.checks().len(), 1);
+    assert!(access.get());
+    assert_eq!(
+        world.code_host.pr_reads(),
+        reads.get(),
+        "no PR read after access_only takes effect"
+    );
+}
+
 /// A ticket that is to move reaches no other host for a check that is due:
 /// its pass stops there for `yardd` to move it (parks.md section 3).
 #[test]

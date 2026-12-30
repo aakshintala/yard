@@ -149,7 +149,11 @@ fn idle_worktree(
     }
     // Its repo's git is not reached for a ticket the config no longer names:
     // its close does not touch the repo (t-1776).
-    if !config.repos.contains_key(&ticket.repo) {
+    if config
+        .repos
+        .get(&ticket.repo)
+        .is_none_or(|repo| repo.access_only)
+    {
         return Ok(None);
     }
     let events = store.events_named(ticket.id, &WORKTREE_RECORDS)?;

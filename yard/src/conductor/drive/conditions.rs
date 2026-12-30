@@ -30,6 +30,9 @@ impl Conductor<'_> {
         read: Option<PrRead>,
     ) -> Result<(), ConductorError> {
         let repo = &ticket.repo;
+        if self.settings().access_only() {
+            return Ok(());
+        }
         let outages = ["github".to_string(), format!("github:{repo}")];
         let (checks, queued) = (format!("ci:{repo}"), format!("ci-queued:{repo}"));
         let waits = self.settings().waits();

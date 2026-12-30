@@ -5,8 +5,8 @@
 //! detached on a machine of its own and settles its bill. A run lives in its
 //! ticket's `check_machine.*` events alone, so a new pass, or a restarted
 //! `yardd`, goes on where the last one stopped and never starts it twice.
-//! Only a pass counts. Every other end reads as a job lost with its host, and
-//! the check runs whole on the lane's own host.
+//! Only a pass counts. Every other end reads as a job lost with its host;
+//! named failures start the existing local rerun, all others a whole check.
 //!
 //! Edit it for: which checks are sent, a run's steps on its machine, how it is
 //! stopped, and what it is billed.
@@ -43,6 +43,10 @@ const COOLDOWN_MS: i64 = 60 * 60 * 1000;
 /// How often a run on a machine is asked about.
 pub(crate) const POLL: Duration = Duration::from_secs(15);
 const PREFIX: &str = "check-machine:";
+
+mod evidence;
+use evidence::outcome;
+pub(crate) use evidence::{abandon, lost, remember_wait, rerun, restore_wait, result};
 
 const PREPARE: &str = include_str!("../../deploy/prepare-check.sh");
 const DRIVER: &str = include_str!("../../deploy/run-check.sh");
@@ -140,6 +144,7 @@ pub struct Remote<'a> {
     pub(crate) repo: &'a str,
     /// The repo's own check, and its environment with placeholders unfilled.
     pub(crate) check: &'a str,
+    pub(crate) test_report: Option<&'a str>,
     pub(crate) check_env: Vec<String>,
     /// The role told when machines keep giving no result.
     pub(crate) role: Option<&'a str>,
@@ -162,6 +167,7 @@ impl<'a> Remote<'a> {
             settings: &config.check_machines,
             repo,
             check: &settings.check,
+            test_report: settings.test_report.as_deref(),
             check_env: config.repo_check_env(settings),
             role: config.repo_role(repo),
             git,
@@ -368,7 +374,15 @@ impl<'a> Remote<'a> {
                     }
                     Step::Later
                 }
-                CommandState::Exited => Step::Ended(outcome(&status, &run.reservation.head.0)),
+                CommandState::Exited => {
+                    let end = outcome(&status, &run.reservation.head.0);
+                    // Keep evidence before releasing the machine to another check.
+                    // A missing report is deliberately a whole local check.
+                    if end.result == CheckMachineResult::Failed {
+                        evidence::remember(self, store, run, &start.machine_id, &status)?;
+                    }
+                    Step::Ended(end)
+                }
                 CommandState::Lost => {
                     Step::Ended(End::no_result("the machine lost its command", false))
                 }
@@ -507,7 +521,10 @@ impl<'a> Remote<'a> {
             run.reservation.base.0.clone(),
             self.settings.need_free_gb.to_string(),
             (self.settings.timeout_mins * 60).to_string(),
-            self.check.to_string(),
+            match self.test_report {
+                Some(path) => format!("rm -f -- {} && {}", quoted(path), self.check),
+                None => self.check.to_string(),
+            },
         ];
         let filled = fill_check_env(&self.check_env, Some(&paths));
         args.extend(filled.into_iter().filter(|entry| entry.contains('=')));
@@ -576,29 +593,6 @@ fn load(store: &Store, key: &str) -> Result<CheckMachineRun, PortError> {
         .check_machine_run(key)
         .map_err(stored)?
         .ok_or_else(|| failed(format!("{key} has no run on a check machine")))
-}
-
-/// What the ended command says of `head`. Only the driver's own last line and
-/// exit code count, as `deploy/run-check.sh` states them.
-fn outcome(status: &CommandStatus, head: &str) -> End {
-    let last = status.stdout.lines().next_back().unwrap_or_default();
-    let passed = format!("# yard-check passed {head}");
-    if status.exit_code == Some(0) && last == passed {
-        return End {
-            result: CheckMachineResult::Pass,
-            why: "the check passed".into(),
-            clean: true,
-        };
-    }
-    if let Some(code) = last.strip_prefix("# yard-check failed ") {
-        return End {
-            result: CheckMachineResult::Failed,
-            why: format!("the check exited {code}; it runs again on its host"),
-            clean: true,
-        };
-    }
-    let said = status.stderr.lines().next_back().unwrap_or("no answer");
-    End::no_result(format!("exit {:?}: {said}", status.exit_code), true)
 }
 
 /// The id of the run's machine, when it has one.
@@ -726,67 +720,6 @@ pub(crate) fn stop(rental: Option<&dyn Rental>, store: &Store, key: &str) -> Res
         }
     };
     settle(store, &run, after, CheckMachineResult::Stopped)
-}
-
-/// What a settled run gives the conductor. A pass is a check's own pass; the
-/// log names the machine and the cost.
-pub(crate) fn result(store: &Store, handle: &JobHandle) -> Result<JobResult, PortError> {
-    let key = key_of(&handle.0).unwrap_or(&handle.0);
-    let run = load(store, key)?;
-    let usage = run
-        .usage
-        .ok_or_else(|| failed(format!("{key} has not ended")))?;
-    let (did, exit) = match usage.result {
-        CheckMachineResult::Pass => ("passed", "0"),
-        CheckMachineResult::Failed => ("failed", "1"),
-        CheckMachineResult::NoResult => ("gave no result", "75"),
-        CheckMachineResult::Stopped => ("was stopped", "143"),
-    };
-    Ok(JobResult {
-        log: format!(
-            "the check {did} on check machine {} ({} s, ${:.2})",
-            usage.machine, usage.seconds, usage.dollars
-        ),
-        tokens: None,
-        usage: Default::default(),
-        output: JobOutput::Check {
-            failed: vec![],
-            failed_on_base: vec![],
-            exit: exit.to_string(),
-            flaky: vec![],
-            running: vec![],
-            base_timed_out: false,
-            token_lost: false,
-            test_report: None,
-        },
-        errors: None,
-        cut: false,
-    })
-}
-
-/// Whether the run behind `handle` ended with anything but a pass: the job is
-/// lost, not failed, and its check runs whole on its own host.
-pub(crate) fn lost(store: &Store, handle: &JobHandle) -> bool {
-    key_of(&handle.0).is_some_and(|key| {
-        let run = store.check_machine_run(key).ok().flatten();
-        run.and_then(|run| run.usage)
-            .is_some_and(|usage| usage.result != CheckMachineResult::Pass)
-    })
-}
-
-/// Settle a run no rental is configured for any more, so its check falls back
-/// to its host.
-pub(crate) fn abandon(store: &Store, key: &str) -> Result<JobState, PortError> {
-    let run = load(store, key)?;
-    match run.usage {
-        Some(usage) if usage.result == CheckMachineResult::Pass => Ok(JobState::Succeeded),
-        Some(_) => Ok(JobState::Failed),
-        None => {
-            let most = run.reservation.max_seconds;
-            settle(store, &run, most, CheckMachineResult::NoResult)?;
-            Ok(JobState::Failed)
-        }
-    }
 }
 
 /// The lines `yard ticket show` adds for the runs of `ticket`'s events: where

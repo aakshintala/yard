@@ -137,11 +137,22 @@ pub fn run_pass_reaching(
         .low_disk(host);
     };
     let paused = || {
-        shared
-            .lock()
-            .paused_repos
-            .contains_key(&repo)
-            .then(|| repo.clone())
+        let now = live.map(crate::config::Live::get);
+        let access_only = now
+            .as_deref()
+            .unwrap_or(config)
+            .repos
+            .get(&repo)
+            .is_some_and(|settings| settings.access_only);
+        if access_only {
+            Some(format!("{repo}: access_only"))
+        } else {
+            shared
+                .lock()
+                .paused_repos
+                .contains_key(&repo)
+                .then(|| repo.clone())
+        }
     };
     let rental = check_machines::rental_of(config);
     let remote = rental
@@ -1082,6 +1093,14 @@ impl JobRunner for FreshJobs<'_> {
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         self.fresh()?.start(key, spec)
     }
+    fn rerun_check(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        first: &crate::ports::job_runner::CheckRerun,
+    ) -> Result<JobHandle, PortError> {
+        self.fresh()?.rerun_check(key, spec, first)
+    }
     fn start_routed(
         &self,
         key: &str,
@@ -1204,5 +1223,7 @@ impl JobRunner for FreshJobs<'_> {
     }
 }
 
+#[cfg(test)]
+mod access_only_tests;
 #[cfg(test)]
 mod tests;

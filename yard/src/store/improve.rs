@@ -1007,9 +1007,9 @@ mod tests {
     use rusqlite::params;
 
     use super::*;
-    use crate::ports::clock::fake::FakeClock;
     use crate::store::Activating;
     use crate::store::testing::{execute, ticket};
+    use crate::values::clock::fake::FakeClock;
 
     const ROLE: &str = "flywheel";
     const DAY_MS: i64 = 24 * HOUR_MS;
@@ -1379,7 +1379,7 @@ mod tests {
             ticket(&store, "three", &[]).id,
             ticket(&store, "four", &[]).id,
         );
-        let on = |ticket: crate::types::TicketId, at: i64, body: &str| {
+        let on = |ticket: crate::values::ids::TicketId, at: i64, body: &str| {
             let id = decision(&store, at, body);
             set(&store, id, "ticket", ticket.0.into());
             id
@@ -1899,7 +1899,7 @@ mod tests {
     fn a_retry_reads_the_restarts_final_text_too() {
         let (store, _) = store(24);
         let now = 10 * DAY_MS;
-        let dir = crate::testing::temp_path("improve-retries");
+        let dir = crate::store::testing::temp_path("improve-retries");
         std::fs::create_dir_all(&dir).unwrap();
         let (first, second) = (dir.join("first.log"), dir.join("second.log"));
         std::fs::write(&first, "the first ran out of time").unwrap();

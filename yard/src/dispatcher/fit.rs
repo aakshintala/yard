@@ -43,6 +43,14 @@ impl Dispatcher {
     pub(super) fn end_fit_parks(&self) -> Result<(), StoreError> {
         let mut fits = HashMap::new();
         for ticket in self.store.open_tickets()? {
+            if self
+                .config
+                .repos
+                .get(&ticket.repo)
+                .is_some_and(|repo| repo.access_only)
+            {
+                continue;
+            }
             let events = self.store.lane_records(ticket.id)?;
             let park = events.iter().rev().find(|event| event.name == "parked");
             let host_fit = park.is_some_and(|park| park.payload["reason"] == "host_fit");

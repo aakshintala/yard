@@ -2,13 +2,50 @@
 //!
 //! Edit this file when changing these shared test helpers.
 
+#[path = "../testing/hermetic.rs"]
+pub(crate) mod hermetic;
+pub(crate) use hermetic::*;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::Store;
-use crate::ports::clock::fake::FakeClock;
 use crate::store::{NewTicket, Ticket, TicketKind};
-use crate::types::{TicketId, Timestamp};
+use crate::values::clock::fake::FakeClock;
+use crate::values::ids::{TicketId, Timestamp};
+
+pub(crate) const REPO: &str = "example/widgets";
+
+pub(crate) fn decision(ticket: Option<TicketId>, body: &str) -> super::NewPost {
+    super::NewPost {
+        sender: "surveyor".to_string(),
+        addressee: Some("flywheel".to_string()),
+        kind: super::PostKind::Decision,
+        ticket,
+        reply_to: None,
+        body: body.to_string(),
+    }
+}
+
+pub(crate) fn repo_reach(doc: &str) -> super::NewReach {
+    super::NewReach {
+        reach: Some(super::ReachKind::Repo),
+        doc: Some(doc.to_string()),
+        repos: vec![REPO.to_string(), "example/other".to_string()],
+        ..super::NewReach::default()
+    }
+}
+
+/// Raw fixture access for yard-owned integration tests. Production callers
+/// must use Store operations; hooks and deliberate corruptions belong here.
+pub(crate) fn connection(store: &Store) -> &rusqlite::Connection {
+    &store.conn
+}
+
+/// A mutable fixture connection, for installing SQLite accounting hooks.
+pub(crate) fn connection_mut(store: &mut Store) -> &mut rusqlite::Connection {
+    &mut store.conn
+}
 
 /// An ended, settled activation of `role` on a ticketless post subject,
 /// started at `started` and ended at `ended` (ms), with `figures` as
@@ -61,7 +98,7 @@ pub(crate) fn seed_activation_posts(store: &Store, activation: i64, count: i64) 
 pub(crate) use super::work::{Taken, count_operation};
 
 /// Replace the clock on an in-memory fixture.
-pub(crate) fn set_clock(store: &mut Store, clock: Arc<dyn crate::ports::clock::Clock>) {
+pub(crate) fn set_clock(store: &mut Store, clock: Arc<dyn crate::values::clock::Clock>) {
     store.clock = clock;
 }
 
@@ -280,7 +317,7 @@ pub(crate) fn new_ticket(title: &str, blocked_by: &[TicketId]) -> NewTicket {
         body: String::new(),
         kind: TicketKind::Task,
         internal: false,
-        tier: crate::types::Tier::Normal,
+        tier: crate::values::ids::Tier::Normal,
         blocked_by: blocked_by.to_vec(),
     }
 }
@@ -367,7 +404,7 @@ pub(crate) fn ended_kept_helper(
     role: &str,
     token: &str,
     log: &std::path::Path,
-) -> (Store, crate::types::JobId) {
+) -> (Store, crate::values::ids::JobId) {
     let activation = running_activation(&store, role);
     // Not `improve`, whose activations may not run a job.
     execute(
@@ -375,7 +412,7 @@ pub(crate) fn ended_kept_helper(
         "UPDATE activations SET subject_kind = 'post', subject_id = 1 WHERE id = ?1",
         [activation],
     );
-    let hash = crate::service::actor::hash(token);
+    let hash = crate::local_effects::hash(token);
     store
         .issue_activation_token(activation, role, &hash, Timestamp(i64::MAX))
         .unwrap();
@@ -384,7 +421,7 @@ pub(crate) fn ended_kept_helper(
     store
         .finish_helper(
             helper.id,
-            crate::ports::job_runner::JobState::Succeeded,
+            crate::values::runner::JobState::Succeeded,
             &log.display().to_string(),
             (None, &Default::default()),
             None,
@@ -615,4 +652,14 @@ pub(crate) fn store_from_before(dir: &std::path::Path) -> std::path::PathBuf {
     )
     .unwrap();
     path
+}
+/// The store's owner-card builder, for comparison with yard's workflow analysis.
+pub(crate) fn permissions_question(
+    title: &str,
+    id: crate::values::ids::TicketId,
+    repo: &str,
+    changes: &[crate::values::workflow_edit::WorkflowChange],
+    max_lines: usize,
+) -> super::QuestionBody {
+    super::workflow_question::permissions_question(title, id, repo, changes, max_lines)
 }

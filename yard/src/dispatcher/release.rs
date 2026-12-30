@@ -28,8 +28,8 @@ pub(super) const RED: [&str; 3] = ["failure", "timed_out", "startup_failure"];
 /// and the jobs of each completed run attempt it has read.
 #[derive(Default)]
 pub(crate) struct Reads {
-    last: HashMap<String, Duration>,
-    jobs: HashMap<(String, i64, u32), Vec<RunJob>>,
+    pub(super) last: HashMap<String, Duration>,
+    pub(super) jobs: HashMap<(String, i64, u32), Vec<RunJob>>,
 }
 
 /// The run that decides, and whether it is red.
@@ -135,12 +135,20 @@ pub(crate) fn detail(run: &RedRun) -> String {
 }
 
 impl Dispatcher {
-    /// Mark each repo with a `release_hold` as `Unread` until its first
-    /// read: its merges wait, but a marked ticket's.
+    /// Mark each active repo with a `release_hold` as `Unread` until its
+    /// first read, including after a reload enables it. Keep an already-read
+    /// state so an unrelated reload does not hold merges again.
     pub(super) fn start_releases(&self) {
         let mut state = self.shared.lock();
+        state.access_only_repos = self
+            .config
+            .repos
+            .iter()
+            .filter(|(_, settings)| settings.access_only)
+            .map(|(repo, _)| repo.clone())
+            .collect();
         for (repo, settings) in &self.config.repos {
-            if settings.release_hold.is_some() {
+            if !settings.access_only && settings.release_hold.is_some() {
                 state.release.entry(repo.clone()).or_insert(Release::Unread);
             }
         }

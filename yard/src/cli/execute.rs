@@ -211,6 +211,13 @@ pub(crate) fn import_command(
         dry_run,
         by,
     } = command;
+    if config
+        .repos
+        .get(repo)
+        .is_some_and(|settings| settings.access_only)
+    {
+        return Err(CliError::Usage(format!("{repo} is access_only")));
+    }
     let files: Vec<(String, String)> = match parks {
         None => Vec::new(),
         Some(path) if path.as_os_str() == "-" => {

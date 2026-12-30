@@ -639,8 +639,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::ports::job_runner::JobKind;
     use crate::store::testing::{new_ticket, store, ticket};
+    use crate::values::runner::JobKind;
 
     const LEASE: Duration = Duration::from_secs(60);
 
@@ -781,7 +781,7 @@ mod tests {
                     job,
                     &causeless(bodies),
                     |review, ids| {
-                        crate::conductor::Event::Reviewed {
+                        crate::values::event::Event::Reviewed {
                             job,
                             review,
                             commit: commit.clone(),
@@ -835,7 +835,7 @@ mod tests {
                 job,
                 &causeless(bodies),
                 |review, ids| {
-                    crate::conductor::Event::Reviewed {
+                    crate::values::event::Event::Reviewed {
                         job,
                         review,
                         commit: commit.clone(),

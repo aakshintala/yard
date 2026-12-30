@@ -236,17 +236,10 @@ pub(crate) fn roles_running(store: &Store) -> Result<Vec<Value>, StoreError> {
     Ok(rows.into_iter().map(|(.., row)| row).collect())
 }
 
-/// A thread's `activity` entries (console-api.md, Whether anything is being
-/// done; D-271-1, P-809), as `(state, since, role)`, 0 for `working` and 1
-/// for `has_it`: one per role. A role is `working` while a job of it started
-/// by this thread runs (a topic or post subject, or a park subject whose
-/// topic this is), since the job started; else `has_it` while it has picked
-/// up the owner's newest post in the open thread and posted nothing after
-/// it, since the pick-up. Ordered `working` first, then the earliest state,
-/// so the row does not flip between roles; a tie goes to the role the
-/// owner's newest post names first. Empty when no role is in either state.
+/// A thread's activity, ordered working, queued, then picked up, with one
+/// entry per role. Jobs count only when their subject belongs to this thread.
 fn activity_entries(store: &Store, topic: &Topic) -> Result<Vec<(u8, i64, String)>, StoreError> {
-    let jobs = store.running_activations()?;
+    let jobs = store.active_activations()?;
     activity_entries_with(store, topic, &jobs)
 }
 
@@ -273,10 +266,24 @@ fn activity_entries_with(
         if !started_here {
             continue;
         }
-        let since = job.started_at.unwrap_or(job.queued_at).0;
+        let state = if job.state == crate::store::ActivationState::Running {
+            0
+        } else {
+            1
+        };
+        let since = if state == 0 {
+            job.started_at.unwrap_or(job.queued_at).0
+        } else {
+            job.queued_at.0
+        };
         match held.iter_mut().find(|(_, _, role)| *role == job.role) {
-            Some(entry) => entry.1 = entry.1.min(since),
-            None => held.push((0, since, job.role.clone())),
+            Some(entry) if state < entry.0 => {
+                entry.0 = state;
+                entry.1 = since;
+            }
+            Some(entry) if state == entry.0 => entry.1 = entry.1.min(since),
+            Some(_) => {}
+            None => held.push((state, since, job.role.clone())),
         }
     }
     let asked = posts.iter().rev().find(|post| post.sender == OWNER);
@@ -289,7 +296,7 @@ fn activity_entries_with(
                 .iter()
                 .any(|post| post.id > asked.id && post.sender == pickup.role);
             if !posted && !held.iter().any(|(_, _, role)| *role == pickup.role) {
-                held.push((1, pickup.at.0, pickup.role.clone()));
+                held.push((2, pickup.at.0, pickup.role.clone()));
             }
         }
     }
@@ -301,7 +308,7 @@ fn activity_entries_with(
 fn entry_json((state, since, role): &(u8, i64, String)) -> Value {
     json!({
         "role": role,
-        "state": if *state == 0 { "working" } else { "has_it" },
+        "state": match *state { 0 => "working", 1 => "queued", _ => "has_it" },
         "since": since,
     })
 }

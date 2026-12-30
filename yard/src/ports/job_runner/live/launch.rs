@@ -394,6 +394,21 @@ impl LiveJobRunner {
         let order = recorded.as_ref().unwrap_or(order);
         refuse(order, refused, &format!("job {key}"))?;
         let kind = self.kind(key)?;
+        // The atomic inputs already contain the remote log, report and exit.
+        if kind == JobKind::Check
+            && order
+                .check
+                .as_ref()
+                .is_some_and(|check| check.first.is_some())
+        {
+            if let Some(token) = token {
+                self.tokens
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(key.to_string(), token);
+            }
+            return Ok(JobHandle(key.to_string()));
+        }
         let mut command = match (kind, &order.check) {
             (JobKind::Check, Some(check)) => {
                 let rev = order.head.as_ref().map(|head| head.0.clone());

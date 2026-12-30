@@ -1377,6 +1377,8 @@ fn peer_closed(stream: &UnixStream) -> bool {
 }
 
 #[cfg(test)]
+mod access_only_tests;
+#[cfg(test)]
 mod bound_token_tests;
 #[cfg(test)]
 mod deploy_gate_tests;

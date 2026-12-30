@@ -663,7 +663,9 @@ pub(crate) use guard::guard;
 pub use guard::guard_main;
 pub(crate) use guard::guard_with;
 #[cfg(test)]
-use guard::{Claimed, Steps, claim_waiting, leader_exited, record_guard, run_guarded, within};
+use guard::{
+    Claimed, Steps, claim_waiting, guard_root, leader_exited, record_guard, run_guarded, within,
+};
 
 /// Call `yard slot <verb> <key>` under `config`, when it names one, as this
 /// process: with the lane's token it inherited.

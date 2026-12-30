@@ -1084,9 +1084,9 @@ mod tests {
     fn a_jobs_lookup_and_its_event_are_one_transaction() {
         use std::sync::Arc;
 
-        use crate::ports::clock::SystemClock;
+        use crate::values::clock::SystemClock;
 
-        let path = crate::testing::temp_path("runs-stop.db");
+        let path = crate::store::testing::temp_path("runs-stop.db");
         let _ = std::fs::remove_file(&path);
         let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
         let id = ticket(&store, "work", &[]).id;

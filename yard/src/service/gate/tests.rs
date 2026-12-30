@@ -29,6 +29,7 @@ struct Held {
     /// The slot each start was given, by key.
     slots: Mutex<Vec<(String, Option<u32>)>>,
     builds: Mutex<Vec<Option<u32>>>,
+    reruns: Mutex<Vec<crate::ports::job_runner::CheckRerun>>,
 }
 
 impl Held {
@@ -47,6 +48,16 @@ impl Held {
 }
 
 impl JobRunner for Held {
+    fn rerun_check(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        first: &crate::ports::job_runner::CheckRerun,
+    ) -> Result<JobHandle, PortError> {
+        self.reruns.lock().unwrap().push(first.clone());
+        self.start(key, spec)
+    }
+
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         let model = format!("example/{}", spec.kind);
         let family = "example".to_string();

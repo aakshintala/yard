@@ -581,7 +581,7 @@ mod snapshot_tests {
 
     #[test]
     fn filing_a_dependent_during_priority_read_does_not_panic() {
-        let dir = crate::testing::TempDir::new("order", "snapshot");
+        let dir = crate::store::testing::TempDir::new("order", "snapshot");
         let path = dir.path().join("yard.db");
         let reader = Store::open(&path, Arc::new(SystemClock)).unwrap();
         let blocker = ticket(&reader, "blocker", &[]).id;

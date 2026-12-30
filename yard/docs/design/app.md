@@ -627,6 +627,7 @@ A thread whose root names a ticket says which, as "About t-1484: <title>". The t
 
 - In an open thread it is the first line of the first block, wraps, and the whole of it is a link that opens the ticket's page.
 - A channel's entry, and every entry of a role's Direct conversation whose root names a ticket, draws it on one quiet line under the starter's name, cut at the end with "…"; pressing it opens the ticket. A message of the conversation whose own post names a ticket draws the line too, with a thread or without one. A reply drawn under its root does not repeat it.
+- A thread's queued or working roles appear as quiet elapsed-time lines at its foot; a short reply leaves them there until the session ends. Recent's rows under each filter and thread search results show the first such line instead of their preview. Pick-ups alone draw no activity line (console-api.md, Whether anything is being done).
 - A Recent row draws the same quiet line, which is no link of its own: the row opens the thread. Home's Needs you rows and Search do not draw it.
 
 At a text size over the plain one the quiet line wraps, as other cut lines do. Ticket ids inside a message stay links of their own.

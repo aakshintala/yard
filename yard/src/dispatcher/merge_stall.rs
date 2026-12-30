@@ -66,6 +66,13 @@ impl Dispatcher {
         self.store
             .open_tickets()?
             .into_iter()
+            .filter(|ticket| {
+                !self
+                    .config
+                    .repos
+                    .get(&ticket.repo)
+                    .is_some_and(|repo| repo.access_only)
+            })
             .map(|ticket| {
                 let events = self.watch_records(ticket.id)?;
                 Ok((ticket, events))

@@ -298,8 +298,8 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::ports::clock::Clock;
     use crate::store::testing::store;
+    use crate::values::clock::Clock;
 
     fn call(route: &str, status: Option<u16>) -> GithubCall {
         GithubCall {

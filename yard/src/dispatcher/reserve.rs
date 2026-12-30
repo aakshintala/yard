@@ -128,6 +128,11 @@ impl Dispatcher {
             let ticket = self.store.ticket(*id)?;
             if !holding.contains(&ticket.repo)
                 || paused.contains_key(&ticket.repo)
+                || self
+                    .config
+                    .repos
+                    .get(&ticket.repo)
+                    .is_some_and(|repo| repo.access_only)
                 || stands_down(&self.store, *id, false)?
             {
                 continue;

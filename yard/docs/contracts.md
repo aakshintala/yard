@@ -64,6 +64,19 @@ refused until the remaining role-machine tickets and chosen harness support land
   are accepted. Ordinary `launch`, lane/git/cache and unscoped calls are refused
   by a target runner. Remote lifecycle routing remains later work; the CLI
   relay transport foundation is described below.
+- A target runner answers `tool` for its route's key.
+  `JobRunner::target_tool(key, harness, program)` returns none for a local job;
+  for a placed one it returns the route's host, account and policy digest with
+  the runner's `ToolReport` (installed, login, and `version`: the first line of
+  `--version`, absent when it cannot be read). A failure to ask is an error, never
+  a fallback to yardd's own tools. Activation start holds on it (t-2836), and on
+  `login_unread`: the tool has a login status command that could not start or did
+  not finish. A tool with no such command reports neither.
+- A placed role session's `yard slot take`, `waited` and `free` are accepted
+  only under its route-bound token, for its own route key, on its route's host
+  (role-machines.md section 8). Its job environment holds `YARD_SLOT_JOB`, which
+  `yard slot run` reads when `YARD_JOB` is unset. Its `free` is a live command,
+  not the retired helper's cleanup grant (t-2836).
 - A separate root provisioner installs immutable bundles under the protected
   policy root, in `<digest>/settings.json` and `<digest>/system.md`. Digest is
   lowercase SHA-256 of each file's u64 big-endian byte length then bytes, settings
@@ -105,6 +118,17 @@ legacy local and shared-account launches do not use them.
   job-specific socket inside its private state directory. The kernel peer uid
   must match before any CLI bytes are read. Launches with an installed relay
   receive its URL instead of yardd's local socket URL.
+- A placed role session's slot hold names no repo. Its runner sets
+  `YARD_SLOT_GUARDS` on the session to the runner's own state folder, and
+  `yard slot run` records its guard in `.guards` there, whatever folder it is
+  run from; without that variable it runs nothing. The worker's guard listing
+  never names it. While the hold is claimed, the gate asks the role's account
+  runner, with a `cache` guards listing sent as a lifecycle call on the job's
+  saved route: a listed guard keeps the hold, one not listed gives it back, and
+  no answer keeps it. The worker heartbeat drops no such hold. At its deadline
+  the expiry is recorded and the slot freed without a call to the worker, which
+  cannot reach the role's processes; the guard ends its own command.
+  Neither account writes in the other's folders.
 - `role_command {id, command: {route, peer_uid, request}}` goes from account
   runner through the worker's current authenticated link. `request` is one
   existing CLI JSON frame, at most `server::MAX_REQUEST` bytes (1 MiB), including
@@ -287,13 +311,17 @@ The check-machine `Rental` port, its fake and boat.dev adapter live in `src/port
 
 Check-machine accounting lives in `src/store/check_machines.rs`. `check_machine.reserved`, `check_machine.started` and `check_machine.usage` are per-ticket annotations, not check receipts. Reservation atomically includes all unsettled reservations and this UTC month's settled usage, requires a fresh readable rental limits result with at least two hours, and never authorizes the same job key or occupied machine twice. Settlement is ticket- and machine-bound and idempotent for the same final bill; unknown billing retains the reservation across restarts and month boundaries. A settlement may append a `correction` usage event to an earlier run on the same machine; a key's newest usage event is its bill. Payloads and rounding are owned by machines.md, Check-machine spending. A sent check's job handle is `check-machine:<job key>`, and `Git::saved_head` reads the head saved on the remote before one is sent.
 
+## Check-machine fallback
+
+`JobRunner::rerun_check` accepts the remote log and JUnit report for a named failure, after the normal local gate has granted a build slot and token. Live and worker runners persist them with the check order and reuse the existing local rerun, base comparison and repair; a runner without this support runs a whole local check instead. No remote failure grants a host mark or fails a ticket by itself. The first wait and both logs survive the fallback; `check_machine.wait` and `check_machine.failure` are evidence events, never receipts. Their payloads and the exact-head rule are owned by machines.md, Fallback evidence. A worker exposes the combined remote and local output as its ordinary `stdout` or `rerun/stdout` job file, leaving the raw logs unchanged.
+
 ## Page check
 
 `yard page fill <file> [--out <path>]` checks the page, then runs each named query once through the caller's `yard query` rights and views. Only configured roles, the owner and admin may fill; lanes are refused. Each query has one second and 500 rows; a query with more rows fails rather than being truncated. Results total at most 512 KiB per page. The result is JSON with `filled_at` in epoch milliseconds and an `errors` map of failed queries. Each affected part has `error` instead of figures; other parts fill and the command exits successfully. Missing columns, no first row for a stat, wrong types and part limits fail the affected part. Empty chart, table and timeline results are valid; NULL is an empty table cell and an error in a chart. No page is stored. `--out` writes the result on the caller's machine.
 
 `yard page check <file>` reads the caller's file and sends its contents to yardd, which validates it without running queries or storing the page. A configured role, the owner or admin may check; lanes and other callers are refused under every authorization mode. Success exits 0 with the plain-text form, including the name of each query feeding a part. Invalid pages are refused with locations and reasons. `--json` returns the text in `text`.
 
-- The activation check (t-1821; harness.md, "When a tool updates"). When the dispatcher starts a queued activation, after it picks the run's model, it reads the version of the tool serving that model: `--version` of the `[harness.<name>]` program, looked up on `[jobs] path`, killed after 10 seconds and then not asked for a minute. A version with no pass leaves the row `queued` with the reason in `activations.held` (`held` in the JSON of `yard activation list` and `show`, and ` held: <why>` on the line). `yardd` runs `[jobs] activation_check` with `<tool> --program <file>` added, one at a time per tool, its stdout and stderr in `<[jobs] state>/tool-check/<tool>.json` and `.log`. It reads the JSON report's `driver`, `version`, `result` and `steps` (`step`, `name`, `required`, `result`, `detail`; eval.md section 12) and keeps them per host and tool in `tool_checks` (migration `202612301002_tool_checks`): `passed` lets roles start; `failed` holds them; any other result, a report of another tool or version, no report, or a run over an hour keeps what that version had. A report's `version` matches when it is the whole `--version` line or its first word. A report of a version that is no longer installed is dropped. A step `failed`, required or not, raises one owner alert per tool and version, resolved when a later check of the tool passes. With the setting unset, the first version seen is kept as `unchecked` and goes on, any other is held, and each raises an owner alert; `[]` turns the hold off.
+- The activation check (t-1821; harness.md, "When a tool updates"). When the dispatcher starts a queued activation, after it picks the run's model, it reads the version of the tool serving that model: `--version` of the `[harness.<name>]` program, looked up on `[jobs] path`, killed after 10 seconds and then not asked for a minute. A version with no pass leaves the row `queued` with the reason in `activations.held` (`held` in the JSON of `yard activation list` and `show`, and ` held: <why>` on the line). `yardd` runs `[jobs] activation_check` with `<tool> --program <file>` added, one at a time per tool, its stdout and stderr in `<[jobs] state>/tool-check/<tool>.json` and `.log`. It reads the JSON report's `driver`, `version`, `result` and `steps` (`step`, `name`, `required`, `result`, `detail`; eval.md section 12) and keeps them per host and tool in `tool_checks` (migration `202612301002_tool_checks`): `passed` lets roles start; `failed` holds them; any other result, a report of another tool or version, no report, or a run over an hour keeps what that version had. A report's `version` matches when it is the whole `--version` line or its first word. A report of a version that is no longer installed is dropped. A step `failed`, required or not, raises one owner alert per tool and version, resolved when a later check of the tool passes. With the setting unset, the first version seen is kept as `unchecked` and goes on, any other is held, and each raises an owner alert; `[]` turns the hold off. A role placed on another host uses only its target's report: a pass is read from `tool_checks` with `<host>/<account>/<policy digest>` in the host column, for the version the target reports. Nothing writes such a row yet, so a placed role is held unless the setting is `[]`, which still requires the tool installed and logged in (t-2836).
 
 ## Migrations
 
@@ -583,6 +611,8 @@ Every connection `yardd` drops or refuses, and every request it refuses, leaves 
 Not drops, and not logged here: a request answered as asked, the deploy helper's `{"build":true}` on the Unix socket (answered `{"build":"<12 hex>"}`, to any caller that can open the socket, with no token: `docs/design/worker.md`, section 9a), a 404 or other refusal of a route's own, and a worker that closes its own connection (logged as that).
 
 ## Config
+
+- `[repos.<name>] access_only` is a boolean, default `false`, file only and never role-set. It keeps the repo's existing required keys and token access, but disables factory automation and its GitHub reads. Loading never consults stored work. Existing jobs finish and save, then the pass releases its claim, lane and slot wait without starting another job; tickets and worktrees remain. Requested closes use the unconfigured-repo close path without GitHub. Repo conditions and alerts resolve on the first tick and retained main/release state is unused and omitted from views. `ticket new` and issue import refuse with the repo and `access_only`. Status exposes `access_only_repos[]` and `<repo>: access only`; existing tickets remain listed. Clearing the key on normal reload resumes saved work and fresh reads, independently of a stored repo pause. See repos.md section 2.
 
 - `[rentals.<name>]` and `[check_machines]` configure opt-in check machines as in machines.md, Check-machine settings. Loading checks references, limits and credential file names but never reads a rental key; with `enabled` true, a listed repo's check that would wait goes to a machine (machines.md, Sending a check). Machine-only `env` (default empty) never enters local `check_env`; `need_free_gb` (default 32, nonzero decimal GB) is the preparation floor.
 

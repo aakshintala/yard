@@ -20,6 +20,40 @@ impl Dispatcher {
         self.move_slot_waited()?;
         self.move_waited()?;
         self.shared.wake.retry_slots(&mut self.shared.lock());
+        // Observation of an already-started job must survive a reload or a
+        // daemon restart. These passes may finish and save, but the conductor
+        // boundary and start gate forbid new work and PR reads.
+        let closing_access = self.store.close_requested()?;
+        for ticket in self.store.open_tickets()? {
+            if !self
+                .config
+                .repos
+                .get(&ticket.repo)
+                .is_some_and(|repo| repo.access_only)
+                || closing_access.contains(&ticket.id)
+                || self.shared.lock().running.contains(&ticket.id)
+            {
+                continue;
+            }
+            let jobs = self.store.unfinished_jobs(ticket.id)?;
+            if jobs.is_empty() {
+                continue;
+            }
+            let Some(on) = self.store.job_host(&jobs[0].key)? else {
+                continue;
+            };
+            if !self.config.hosts.contains_key(&on) || !connected(&self.config, &self.shared, &on) {
+                continue;
+            }
+            {
+                let mut state = self.shared.lock();
+                if !state.running.insert(ticket.id) {
+                    continue;
+                }
+                state.on_host.insert(ticket.id, on);
+            }
+            self.start(ticket.id);
+        }
         let state = self.shared.lock().clone();
         // Held tickets run on the host that holds them; ready ones are
         // placed below; a requested close drops the claim and may have open
@@ -206,6 +240,27 @@ impl Dispatcher {
                 if ticket.state == TicketState::Closed
                     || !self.config.repos.contains_key(&ticket.repo)
                 {
+                    continue;
+                }
+                if state.access_only_repos.contains(&ticket.repo) && !closing.contains(&id) {
+                    if !busy.contains(&id) {
+                        for on in self.config.hosts.keys() {
+                            shared.slots(on).forget_job_waiter(id);
+                            if self.store.unfinished_jobs(id)?.is_empty() {
+                                self.store.release_claim(id, &holder(on))?;
+                            }
+                        }
+                        shared
+                            .slots(crate::store::REVIEW_WORKER)
+                            .forget_job_waiter(id);
+                        rows.push((
+                            id,
+                            Some(
+                                Waiting::new(Reason::Paused)
+                                    .detail(format!("{}: access_only", ticket.repo)),
+                            ),
+                        ));
+                    }
                     continue;
                 }
                 let is_ready = ready.iter().any(|(ready, _)| ready.id == id);

@@ -29,6 +29,14 @@ impl Dispatcher {
         let in_flight = in_flight(&self.store, &self.config, &self.shared, None)?;
         let needing = self.fixes_needing_lanes()?;
         for ticket in self.store.open_tickets()? {
+            if self
+                .config
+                .repos
+                .get(&ticket.repo)
+                .is_some_and(|repo| repo.access_only)
+            {
+                continue;
+            }
             let events = self.store.lane_records(ticket.id)?;
             let park = events.iter().rev().find(|event| event.name == "parked");
             let evicted = park.is_some_and(|park| park.payload["reason"] == "evicted");
@@ -151,6 +159,14 @@ impl Dispatcher {
             .collect();
         let mut fixes: Vec<(Option<Timestamp>, Ticket)> = Vec::new();
         for ticket in self.store.open_tickets()? {
+            if self
+                .config
+                .repos
+                .get(&ticket.repo)
+                .is_some_and(|repo| repo.access_only)
+            {
+                continue;
+            }
             let Some(at) = effective
                 .get(&ticket.id)
                 .and_then(|level| level.fixes_main_at)
@@ -221,7 +237,14 @@ impl Dispatcher {
                     continue;
                 }
                 let ticket = self.store.ticket(id)?;
-                if ticket.state != TicketState::Open || ticket.fixes_main {
+                if ticket.state != TicketState::Open
+                    || ticket.fixes_main
+                    || self
+                        .config
+                        .repos
+                        .get(&ticket.repo)
+                        .is_some_and(|repo| repo.access_only)
+                {
                     continue;
                 }
                 let in_wait_ci = self
