@@ -26,7 +26,7 @@ Setting it:
 
 | Who | May set |
 |---|---|
-| The owner | Raises a level with a role, which sets it; the console sets none. A level recorded as the owner's is changed only by the owner: a role's change is refused, naming who set it |
+| The owner | Sets any level in the console; `urgent` needs a reason. A level recorded as the owner's is changed only by the owner: a role's change is refused, naming who set it |
 | Any role | Any level on any ticket, with `--why` required for `urgent` |
 | A lane | Nothing |
 
@@ -474,7 +474,7 @@ A later milestone's tickets are not imported as `low`: the milestone key of sect
 
 ## 6. What the owner sees
 
-- The console sets no priority. A role sets it with `yard ticket priority`, after the owner raises it with the role, because the role may know why the ticket stands where it does.
+- The owner sets priority through the console's session write, under the same limits as a role; an owner-set level is changed only by the owner.
 - A ticket in the console's reads carries `priority`, `priority_effective`, `priority_by`, `priority_why`, `priority_from` (a ticket id or null) and `fixes_main`.
 - A Tickets row shows the "urgent" chip while its effective priority is `urgent` (console-api.md (The Tickets place)).
 
@@ -533,7 +533,7 @@ Two larger designs were weighed and left until the data asks for them:
 | Old amendment | Now in |
 |---|---|
 | Amendment 2026-12-09: a red release run holds merges | Section 4, A red release run holds merges; section 4, Waits at merge; Contract changes |
-| Amendment 2026-12-10: every bug leaves triage with a milestone, and the console sets no priority | Section 7; section 6; section 2 (the owner's row) |
+| Amendment 2026-12-10: every bug leaves triage with a milestone (the later console priority write replaces the original restriction) | Section 7; section 6; section 2 (the owner's row) |
 | Amendment 2026-12-10 (2): a started ticket goes before an unstarted one | Section 3, key 2 and the paragraphs after the list |
 | Amendment 2026-12-12 (main's known failing tests, inline in section 4) | Section 4, Main's known failing tests |
 | Amendment 2026-12-12: the fix of a red main goes first for a build slot and gets one review round | Section 4, The fix of a red main goes first for a build slot |
